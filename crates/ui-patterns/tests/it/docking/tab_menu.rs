@@ -1,6 +1,6 @@
 //! The tab menu of `DockConfig::tab_context_menu`: a right click on a docked group's tab opens the panel's short
-//! menu, and a right click on a docked iconic column's icon opens the same menu for that panel; everything the
-//! option does not cover keeps the group's panel menu.
+//! menu; everything the option does not cover keeps the group's panel menu, and a collapsed column's icon keeps the
+//! dock's own icon menu.
 
 use craft_behavior::Axis;
 use craft_behavior::Mixed;
@@ -219,22 +219,6 @@ fn the_close_rows_grey_for_a_panel_that_may_not_close() {
     assert!(fixture.tree().is_disabled_key(close.node), "Close greys for a panel that may not close");
 }
 
-/// With the option on, a right click on a collapsed column's icon shows its menu: Close, Close Tab Group, then
-/// Expand Panels and Auto-Collapse Iconic Panels, and the host's rows last. Minimize and the float rows are not
-/// there, and the icon's flyout does not open.
-#[trial]
-fn a_collapsed_icon_right_click_shows_the_icon_menu() {
-    let (mut fixture, _workspace, flyout, _events) = bed(option_on(), Specs::default(), true, false);
-    let icon = fixture.by_label("Panel 0").expect("the collapsed column's icon");
-    right_click(&mut fixture, icon.center());
-    let names = ["Close", "Close Tab Group", "Expand Panels", "Auto-Collapse Iconic Panels", HOST_ROW];
-    assert_top_to_bottom(&menu_order(&fixture, &names), &names);
-    for gone in ["Float", "Minimize", "Collapse to Icons"] {
-        assert!(fixture.by_label(gone).is_none(), "{gone} is not in the icon menu");
-    }
-    assert_eq!(*flyout.borrow(), None, "the right click opens the menu, not the flyout");
-}
-
 /// A left click on an icon still opens its flyout with the option on.
 #[trial]
 fn a_left_click_on_an_icon_still_opens_its_flyout() {
@@ -244,42 +228,8 @@ fn a_left_click_on_an_icon_still_opens_its_flyout() {
     assert_eq!(*flyout.borrow(), Some(0), "the flyout still opens on a click");
 }
 
-/// With no rows for the icon (the option off), today's behaviour stands: a right click on an icon opens no menu
-/// and leaves the flyout as it was.
-#[trial]
-fn without_the_option_an_icon_right_click_opens_nothing() {
-    let (mut fixture, _workspace, flyout, _events) = bed(DockConfig::default().group_order_items(true), Specs::default(), true, false);
-    let icon = fixture.by_label("Panel 0").expect("the collapsed column's icon");
-    right_click(&mut fixture, icon.center());
-    assert!(fixture.by_label("Expand Panels").is_none(), "the icon has no menu of its own");
-    assert!(fixture.by_label("Close").is_none(), "no Close row shows either");
-    assert_eq!(*flyout.borrow(), None, "and the flyout stays as it was");
-}
-
-/// The icon menu's rows act on the panel of the icon they were opened on, not the group's shown panel: Close on
-/// the second icon's menu closes that panel, and Expand Panels expands the column.
-#[trial]
-fn the_icon_menu_acts_on_the_icon_it_was_opened_on() {
-    let (mut fixture, workspace, _flyout, _events) = bed(option_on(), Specs::default(), true, false);
-    let icon = fixture.by_label("Panel 1").expect("the collapsed column's second icon");
-    right_click(&mut fixture, icon.center());
-    let close = fixture.by_label("Close").expect("the icon menu's Close row");
-    fixture.click(&close).idle(3);
-    let mut panels: Vec<usize> = workspace.borrow().layout().panels().into_iter().copied().collect();
-    panels.sort_unstable();
-    assert_eq!(panels, vec![0, 2], "Close closes the panel of the icon it was opened on");
-    let icon = fixture.by_label("Panel 0").expect("the collapsed column's icon");
-    right_click(&mut fixture, icon.center());
-    let expand = fixture.by_label("Expand Panels").expect("the icon menu's Expand Panels row");
-    fixture.click(&expand).idle(3);
-    let held = workspace.borrow();
-    let place = held.layout().place(&0).expect("panel 0 is placed");
-    let column = held.layout().column(&place).expect("panel 0 is in a column");
-    assert!(!column.iconic, "Expand Panels expands the column of the icon it was opened on");
-}
-
 /// A wide collapsed column gives each cell a name beside its icon: a right click on that name half opens the same
-/// icon menu a right click on the icon square does.
+/// icon menu a right click on the icon square does. The icon menu is the dock's own, which takes no `tab_rows`.
 #[trial]
 fn a_right_click_on_a_wide_column_s_name_half_shows_the_icon_menu() {
     let (mut fixture, _workspace, flyout, _events) = bed_at(option_on(), Specs::default(), true, WIDE_ICONIC_COLUMN, false);
@@ -289,7 +239,7 @@ fn a_right_click_on_a_wide_column_s_name_half_shows_the_icon_menu() {
     let icon = fixture.by_label("Panel 0").expect("the wide column's icon");
     assert!(icon.rect.width() < WIDE_ICONIC_COLUMN, "the icon keeps its square: {:?}", icon.rect);
     right_click(&mut fixture, icon.rect.right_center() + Vec2::new(icon.rect.width(), 0.0));
-    let names = ["Close", "Close Tab Group", "Expand Panels", "Auto-Collapse Iconic Panels", HOST_ROW];
+    let names = ["Close", "Close Tab Group", "Expand Panels", "Auto-Collapse Iconic Panels"];
     assert_top_to_bottom(&menu_order(&fixture, &names), &names);
     assert_eq!(*flyout.borrow(), None, "the right click opens the menu, not the flyout");
 }
@@ -341,7 +291,7 @@ fn a_flyout_tab_an_accordion_section_and_a_window_tab_keep_the_group_menu() {
     assert!(fixture.by_label(HOST_ROW).is_none(), "and no tab menu of its own");
 }
 
-/// The Auto-Collapse Iconic Panels row of both menus is checked from the dock's setting, and running it reports
+/// The Auto-Collapse Iconic Panels row of the tab menu is checked from the dock's setting, and running it reports
 /// the host's toggle event.
 #[trial]
 fn the_auto_collapse_row_follows_the_setting_and_reports_the_event() {
