@@ -1,9 +1,59 @@
 //! The in-window bar's own rules over the model.
 
 use craft_host::target::Os;
-use craft_menu::{Item, Menu, MenuBar, MenuBarUi, Node};
+use craft_menu::{Item, ItemKind, Menu, MenuBar, MenuBarUi, Node, Row, from_items};
 use craft_ui::contract::Tracked;
+use craft_ui::runtime::commands::{CommandRef, CommandState, FireSource};
+use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::{Fixture, trial};
+
+#[trial]
+fn opted_in_commands_keep_the_cascade_open_for_pointer_and_keyboard_picks() {
+    use craft_behavior::Mixed;
+    use egui::{Key, Modifiers};
+
+    let path = &["View", "Show"];
+    let bar = Tracked::new(from_items(
+        &["View"],
+        &[
+            Row::new(path, "view.grid", "Grid").kind(ItemKind::Check(false)).keep_open(true),
+            Row::new(path, "view.rulers", "Rulers").kind(ItemKind::Check(false)).keep_open(true),
+            Row::new(path, "view.options", "Options").kind(ItemKind::Check(false)),
+        ],
+    ));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let open = |fixture: &mut Fixture| {
+        let view = fixture.by_label("View").expect("View title");
+        fixture.click(&view).settle();
+        let show = fixture.by_label("Show").expect("Show submenu");
+        fixture.click(&show).settle();
+    };
+    let fired = |fixture: &Fixture| take_output(fixture.ctx()).fired.into_iter().map(|fire| (fire.command, fire.source)).collect::<Vec<_>>();
+
+    open(&mut fixture);
+    let grid = fixture.by_label("Grid").expect("Grid command");
+    assert_eq!(fixture.tree().toggled_of(grid.node), Some(Mixed::Same(false)));
+    fixture.click(&grid).settle();
+    assert_eq!(fired(&fixture), [(CommandRef::new("view.grid"), FireSource::Menu)]);
+    fixture.command_state("view.grid", CommandState::new().checked(true)).settle();
+    let grid = fixture.by_label("Grid").expect("Grid stays visible after picking it");
+    assert_eq!(fixture.tree().toggled_of(grid.node), Some(Mixed::Same(true)));
+
+    fixture.type_key(Key::R, "r").settle();
+    assert_eq!(fired(&fixture), [(CommandRef::new("view.rulers"), FireSource::Menu)]);
+    let options = fixture.by_label("Options").expect("the submenu stays open after the keyboard pick");
+    fixture.click(&options).settle();
+    assert_eq!(fired(&fixture), [(CommandRef::new("view.options"), FireSource::Menu)]);
+    assert!(fixture.by_label("Show").is_none(), "an ordinary command closes the whole menu, even with a check mark");
+
+    open(&mut fixture);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Grid").is_none(), "Escape still dismisses the submenu");
+    assert!(fired(&fixture).is_empty(), "Escape does not run a command");
+}
 
 /// A display-only submenu can remain reachable without making any of its children runnable.
 #[trial]
