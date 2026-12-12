@@ -93,6 +93,7 @@ impl VideoSpec {
     pub fn for_codec(params: &CodecParams, rate: u32, scale: u32) -> Option<VideoSpec> {
         let fourcc = match params.codec {
             CodecId::Mpeg4Video => *b"FMP4",
+            CodecId::H263 => *b"H263",
             CodecId::H264 => *b"H264",
             CodecId::Hevc => *b"HEVC",
             CodecId::Mjpeg => *b"MJPG",

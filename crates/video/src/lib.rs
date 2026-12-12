@@ -9,7 +9,8 @@
 //! | `apv` | `apv` | APV (RFC 9924): decoder (`apv-decode`) and encoder (`apv-encode`) |
 //! | `vp8` | `vp8` | VP8 (RFC 6386): decoder (`vp8-decode`) and key-frame encoder (`vp8-encode`) |
 //! | `mpeg2` | `mpeg2` | MPEG-2 video (ITU-T H.262) and MPEG-1 video: decoder (`mpeg2-decode`) and MPEG-2 I/P/B encoder with CBR / VBR (`mpeg2-encode`) |
-//! | `mpeg4` | `mpeg4` | MPEG-4 Part 2 video (ISO/IEC 14496-2, Xvid/DivX): Simple profile encoder (`mpeg4-encode`) |
+//! | `h263` | `h263` | H.263 video (ITU-T H.263): decoder (`h263-decode`) and encoder (`h263-encode`) |
+//! | `mpeg4` | `mpeg4` | MPEG-4 Part 2 video (ISO/IEC 14496-2, Xvid/DivX): decoder (`mpeg4-decode`) and Simple profile encoder (`mpeg4-encode`) |
 //! | `ffv1` | `ffv1` | FFV1 lossless video (RFC 9043): version 3, range coder, decoder and encoder |
 //! | `rawvideo` | `rawvideo` | Uncompressed packed pictures: UYVY, YUYV, YVYU, v210, r210, R10k |
 //! | `hap` | `hap` | Vidvox Hap, Hap Alpha, Hap Q, Hap Q Alpha, Hap Alpha-Only: decoder and encoder |
@@ -32,7 +33,8 @@
 //! they all convert into (`VideoFrame::try_from`).
 //!
 //! `TrackDecoder` picks the decoder for a track from its `craft_media::CodecParams` and returns
-//! `VideoFrame`s, for H.264, HEVC, VP9, AV1, MPEG-2, ProRes, DNx, APV, FFV1 and VP8
+//! `VideoFrame`s, for H.264, HEVC, VP9, AV1, MPEG-2, MPEG-4 Part 2, H.263, ProRes, DNx, APV,
+//! FFV1 and VP8
 //! (built with any of their decoder features).
 //!
 //! Containers and bit-level I/O are in `craft-media`; the codecs here share its `bitstream`
@@ -50,6 +52,8 @@ pub use error::VideoError;
     feature = "vp9-decode",
     feature = "av1-decode",
     feature = "mpeg2-decode",
+    feature = "mpeg4-decode",
+    feature = "h263-decode",
     feature = "prores",
     feature = "dnx",
     feature = "apv-decode",
@@ -64,6 +68,8 @@ mod track;
     feature = "vp9-decode",
     feature = "av1-decode",
     feature = "mpeg2-decode",
+    feature = "mpeg4-decode",
+    feature = "h263-decode",
     feature = "prores",
     feature = "dnx",
     feature = "apv-decode",
@@ -72,6 +78,11 @@ mod track;
     feature = "mjpeg"
 ))]
 pub use track::{TrackDecoder, TrackDecoderOptions};
+
+#[cfg(feature = "h263-encode")]
+mod track_encode;
+#[cfg(feature = "h263-encode")]
+pub use track_encode::{Planar8, TrackEncoder};
 
 #[cfg(any(feature = "apv-decode", feature = "apv-encode"))]
 pub mod apv;
@@ -91,8 +102,13 @@ pub mod vp8;
 #[cfg(feature = "mpeg2-decode")]
 pub mod mpeg2;
 
-#[cfg(feature = "mpeg4-encode")]
+#[cfg(any(feature = "mpeg4-decode", feature = "mpeg4-encode"))]
 pub mod mpeg4;
+
+#[cfg(any(feature = "h263-decode", feature = "h263-encode"))]
+pub mod h263;
+#[cfg(all(feature = "mpeg4-decode", not(any(feature = "h263-decode", feature = "h263-encode"))))]
+mod h263;
 
 #[cfg(feature = "ffv1")]
 pub mod ffv1;

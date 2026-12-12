@@ -138,6 +138,8 @@ pub enum CodecId {
     Mpeg2Video,
     /// MPEG-4 Part 2 video.
     Mpeg4Video,
+    /// H.263 video.
+    H263,
     /// Theora.
     Theora,
     /// Avid DNxHD / DNxHR.
@@ -186,6 +188,7 @@ impl CodecId {
             CodecId::Mjpeg => "Motion JPEG",
             CodecId::Mpeg2Video => "MPEG-2",
             CodecId::Mpeg4Video => "MPEG-4",
+            CodecId::H263 => "H.263",
             CodecId::Theora => "Theora",
             CodecId::Dnxhd => "DNxHD",
             CodecId::Apv => "APV",
@@ -236,6 +239,7 @@ impl CodecId {
                 | CodecId::Mjpeg
                 | CodecId::Mpeg2Video
                 | CodecId::Mpeg4Video
+                | CodecId::H263
                 | CodecId::Theora
                 | CodecId::Dnxhd
                 | CodecId::Apv
