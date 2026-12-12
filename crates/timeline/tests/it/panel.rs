@@ -897,6 +897,91 @@ fn a_hovering_transition_span_is_a_keyed_node_named_by_its_label() {
     assert!(panel.fixture.tree().find_key("timeline.transitionDropPreview").is_empty(), "the span goes with the drop");
 }
 
+/// What a press on a switch reports while it is down, and what Escape reports then: the track, the value, `exclusive`
+/// and `every`.
+type Reported = Vec<(TrackId, bool, bool, bool)>;
+
+fn pressed_then_escaped(name: &str, row: &str, held: Modifiers) -> (Reported, Reported) {
+    const V2: TrackId = TrackId(40);
+    const A2: TrackId = TrackId(41);
+    let tracks = [(V2, TrackKind::Video, "V2"), (V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1"), (A2, TrackKind::Audio, "A2")];
+    let mut panel = panel_with(named(&tracks), None);
+    let row = panel.row(row);
+    let switch = panel.in_row(name, row);
+    let reported = |panel: &Panel| -> Reported {
+        let switches = panel.edits().into_iter().filter_map(|edit| match edit {
+            TimelineEdit::Switch { track, value, exclusive, every, .. } => Some((track, value, exclusive, every)),
+            _ => None,
+        });
+        switches.collect()
+    };
+    panel.clear();
+    panel.fixture.hold(held);
+    panel.fixture.press(&switch);
+    let pressed = reported(&panel);
+    panel.clear();
+    panel.fixture.key(Key::Escape, Modifiers::NONE);
+    let escaped = reported(&panel);
+    panel.fixture.release_at(switch.center());
+    panel.fixture.hold(Modifiers::NONE);
+    (pressed, escaped)
+}
+
+/// A press with Shift asks for every track of the pane and one with Alt on an eye for only its own, once; Escape
+/// before the release puts each track back by itself, so the host never reads the keys that are still held.
+#[trial]
+fn escape_after_a_shift_or_alt_press_on_a_switch_puts_every_track_back() {
+    for (name, row, held) in [
+        ("Toggle Track Output", "V1", Modifiers::SHIFT),
+        ("Toggle Track Lock", "V1", Modifiers::SHIFT),
+        ("Mute Track", "A1", Modifiers::SHIFT),
+        ("Toggle Track Output", "V1", Modifiers::ALT),
+        ("Mute Track", "A1", Modifiers::ALT),
+    ] {
+        let (pressed, escaped) = pressed_then_escaped(name, row, held);
+        assert_eq!(pressed.len(), 1, "{name} with {held:?}: {pressed:?}");
+        assert_eq!((pressed[0].2, pressed[0].3), (held.alt, held.shift), "{name} with {held:?}: {pressed:?}");
+        assert_eq!(escaped.len(), 2, "both tracks of the pane go back: {escaped:?}");
+        assert!(escaped.iter().all(|(_, value, exclusive, every)| *value != pressed[0].1 && !exclusive && !every), "{escaped:?}");
+    }
+}
+
+/// A Shift press whose tracks all go while it is held is over: the next press is its own, and so is its Escape.
+#[trial]
+fn a_shift_press_whose_pane_goes_leaves_nothing_for_the_next_press() {
+    const A2: TrackId = TrackId(41);
+    let tracks = [(V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1"), (A2, TrackKind::Audio, "A2")];
+    for next in ["Toggle Track Lock", "Mute Track"] {
+        let mut panel = panel_with(named(&tracks), None);
+        let lock = panel.in_row("Toggle Track Lock", panel.row("V1"));
+        panel.fixture.hold(Modifiers::SHIFT);
+        panel.fixture.press(&lock);
+        panel.set(|sequence| sequence.tracks.retain(|(_, kind, _)| *kind == TrackKind::Audio));
+        panel.fixture.release_at(lock.center());
+        panel.fixture.hold(Modifiers::NONE);
+        panel.clear();
+
+        let switch = panel.in_row(next, panel.row("A1"));
+        panel.fixture.press(&switch);
+        panel.fixture.key(Key::Escape, Modifiers::NONE);
+        panel.fixture.release_at(switch.center());
+        let reported: Vec<(TrackId, bool)> = panel
+            .edits()
+            .into_iter()
+            .filter_map(|edit| if let TimelineEdit::Switch { track, value, .. } = edit { Some((track, value)) } else { None })
+            .collect();
+        assert_eq!(reported, vec![(A1, true), (A1, false)], "{next}: the press and its Escape");
+    }
+}
+
+/// Without a modifier a press and its Escape are its own track's.
+#[trial]
+fn a_plain_press_reaches_one_track() {
+    let (pressed, escaped) = pressed_then_escaped("Toggle Track Output", "V1", Modifiers::NONE);
+    assert_eq!(pressed, vec![(V1, false, false, false)]);
+    assert_eq!(escaped, vec![(V1, true, false, false)]);
+}
+
 /// A drop over the tracks reports the row under the pointer and a frame-snapped time; above the top video row (the
 /// room `TimelineLook::Video` keeps there) it asks for a new video track; the rule's refusal (a picture on an audio row) and Escape drop nothing. Items and files are
 /// two registrations, and each drop carries the payload of its own type.
