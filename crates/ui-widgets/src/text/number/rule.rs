@@ -35,25 +35,28 @@ impl<'a> NumberStepper<'a> {
 /// The most notches one wheel share steps a stepper by; a share that carries more steps this many.
 pub(crate) const MOST_WHEEL_NOTCHES: f64 = 1000.0;
 
-/// The value after `count` notches from `from`, at most [`MOST_WHEEL_NOTCHES`], each one the value `notch` gives for
-/// the value before it. The walk stops at the first notch that gives `None`, a value that is not a number, or the
-/// value before that notch (the end of the range or of the ladder), and keeps the notches taken before it. `None` when
-/// the first notch does not move the value.
-pub(crate) fn walk_notches(from: f64, count: f64, notch: impl Fn(f64) -> Option<f64>) -> Option<f64> {
+/// Walk at most [`MOST_WHEEL_NOTCHES`] notches. Each call returns the raw proposal and its checked stored value;
+/// only the checked value feeds the next notch. Keep the last raw proposal so the edit pipeline checks it once,
+/// even when a later notch cannot move. Preserve blank and named corrections for the next notch.
+/// `last` lets the final notch leave checking to that pipeline.
+pub(crate) fn walk_notches<V: NumberValue>(from: V, count: f64, mut notch: impl FnMut(V, bool) -> Option<(V, V)>) -> Option<V> {
     let mut at = from;
-    let mut moved = false;
+    let mut proposal = None;
     let mut left = count.min(MOST_WHEEL_NOTCHES);
-    while left >= 1.0 {
-        match notch(at) {
-            Some(next) if next != at && !next.is_nan() => {
-                at = next;
-                moved = true;
+    while left >= 1.0 && !at.number().is_some_and(f64::is_nan) {
+        match notch(at.clone(), left < 2.0) {
+            Some((raw, checked)) if raw != at && !raw.number().is_some_and(f64::is_nan) => {
+                proposal = Some(raw);
+                if checked == at {
+                    break;
+                }
+                at = checked;
             }
             _ => break,
         }
         left -= 1.0;
     }
-    moved.then_some(at)
+    proposal
 }
 
 /// The most an f32 rounding may put a value off a multiple of the step, in steps, for the value to count as on it. A

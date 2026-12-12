@@ -186,8 +186,8 @@ pub fn wheel_notches(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bo
             }
         }
     };
-    // A line count that is not a number steps nothing.
-    if lines.is_nan() {
+    // Non-finite line counts step nothing.
+    if !lines.is_finite() {
         return None;
     }
     let count = match rule {

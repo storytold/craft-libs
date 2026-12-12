@@ -748,6 +748,192 @@ fn a_focused_number_field_with_a_stepper_round_trips_each_wheel_notch_through_f3
     assert_eq!(after(&[2.0]), separate, "two lines in one share round through storage as two separate shares do");
 }
 
+/// Checked wheel walks use each corrected intermediate value, on fields and sliders, while errors and refusals
+/// keep their update behavior. A correction to the current value stops the walk.
+fn checked_steppers_match_separate_wheel_notches(slider: bool) {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::Message;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    fn after(slider: bool, mode: u8, shares: &[f32]) -> f64 {
+        let value = Rc::new(RefCell::new(Some(match mode {
+            8 => 5.0,
+            9 => -5.0,
+            _ => 0.0,
+        })));
+        let shown = Rc::clone(&value);
+        let owner = Rc::new(Cell::new(None));
+        let field_owner = Rc::clone(&owner);
+        let mut fixture = Fixture::new(move |ui| {
+            fn check(mode: &u8, value: &f64) -> Validity<f64> {
+                match *mode {
+                    1 if *value == 1.0 => Validity::Fix(2.0),
+                    2 => Validity::Fix(0.0),
+                    5 => Validity::Fix(*value + 1.0),
+                    6..=7 if *value == 1.0 => Validity::Fix(2.0),
+                    6..=7 if *value == 2.0 => Validity::Fix(10.0),
+                    8 => Validity::Fix(value.min(4.0)),
+                    9 => Validity::Fix(value.max(-4.0)),
+                    3 => Validity::Error(Message::new("Invalid value")),
+                    4 => Validity::Refuse(Message::new("Refused value")),
+                    _ => Validity::Ok,
+                }
+            }
+            let stepper = move |from: f64, direction: i32, scale: f64| {
+                if from >= 2.0 {
+                    match mode {
+                        6 => return f64::NAN,
+                        7 => return from,
+                        _ => {}
+                    }
+                }
+                from + f64::from(direction) * scale
+            };
+            let mut held = shown.borrow_mut();
+            let id = if slider {
+                let mut number = held.unwrap();
+                let out = Slider::new(Bind::bound(&mut number).check_with(mode, check), -100.0..=100.0)
+                    .label("Checked")
+                    .stepper(stepper)
+                    .show_at(ui, FIELD);
+                *held = Some(number);
+                out.response.id
+            } else {
+                NumberField::new(
+                    "Checked",
+                    Bind::bound(&mut *held).check_with(mode, |mode, value| match check(mode, &value.unwrap()) {
+                        Validity::Fix(value) => Validity::Fix(Some(value)),
+                        Validity::Error(message) => Validity::Error(message),
+                        Validity::Refuse(message) => Validity::Refuse(message),
+                        _ => Validity::Ok,
+                    }),
+                )
+                .stepper(stepper)
+                .show(ui)
+                .response
+                .id
+            };
+            field_owner.set(Some(id));
+        });
+        fixture.motion(MotionMode::Off).settle();
+        request(fixture.ctx(), FocusTarget::Id(owner.get().expect("the control showed")));
+        fixture.settle();
+        let field = fixture.by_label("Checked").expect("the checked control");
+        fixture.frame(vec![pointer::moved(field.rect.center())]);
+        for share in shares {
+            fixture.frame(vec![pointer::wheel_lines(if mode == 9 { -*share } else { *share })]);
+        }
+        // Read the running proposal before a refused commit can restore its start.
+        let held = value.borrow();
+        held.unwrap()
+    }
+
+    for (mode, expected) in [(0, 2.0), (1, 3.0), (2, 0.0), (3, 2.0), (4, 2.0), (5, 4.0), (6, 2.0), (7, 2.0), (8, 4.0), (9, -4.0)] {
+        let separate = after(slider, mode, &[1.0, 1.0]);
+        assert_eq!(separate, expected, "slider {slider}, mode {mode}: separate shares");
+        assert_eq!(after(slider, mode, &[2.0]), separate, "slider {slider}, mode {mode}: batched shares");
+    }
+}
+
+#[trial]
+fn checked_number_steppers_match_separate_wheel_notches() {
+    checked_steppers_match_separate_wheel_notches(false);
+}
+
+#[trial]
+fn checked_slider_steppers_match_separate_wheel_notches() {
+    checked_steppers_match_separate_wheel_notches(true);
+}
+
+/// A correction can leave a blank or named value. Its next notch starts at the range's blank origin,
+/// while a stopped walk still submits the raw proposal for the final correction.
+fn nonnumeric_corrections_match_separate_wheel_notches<V: craft_ui::text::NumberValue + std::fmt::Debug>(empty: V) {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    fn after<V: craft_ui::text::NumberValue>(direction: i32, mode: u8, shares: &[f32]) -> V {
+        let value = Rc::new(RefCell::new(V::of_number(5.0 * f64::from(direction))));
+        let shown = Rc::clone(&value);
+        let owner = Rc::new(Cell::new(None));
+        let field_owner = Rc::clone(&owner);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let field = NumberField::named(
+                "Checked blank",
+                Bind::bound(&mut *held).check_with(direction, |direction, value| {
+                    if value.number() == Some(6.0 * f64::from(*direction)) {
+                        Validity::Fix(V::blank().or_else(|| V::from_name(0)).expect("a blank or named test value"))
+                    } else {
+                        Validity::Ok
+                    }
+                }),
+            )
+            .stepper(move |from, direction, scale| {
+                if from == 0.0 {
+                    match mode {
+                        1 => return from,
+                        2 => return f64::NAN,
+                        _ => {}
+                    }
+                }
+                from + f64::from(direction) * scale
+            });
+            field_owner.set(Some(field.show(ui).response.id));
+        });
+        fixture.motion(MotionMode::Off).settle();
+        request(fixture.ctx(), FocusTarget::Id(owner.get().expect("the field showed")));
+        fixture.settle();
+        let field = fixture.by_label("Checked blank").expect("the checked field");
+        fixture.frame(vec![pointer::moved(field.rect.center())]);
+        for share in shares {
+            fixture.frame(vec![pointer::wheel_lines(*share * direction as f32)]);
+        }
+        let held = value.borrow();
+        held.clone()
+    }
+
+    for direction in [-1, 1] {
+        for mode in 0..3 {
+            let separate = after::<V>(direction, mode, &[1.0, 1.0]);
+            let expected = match mode {
+                1 => V::of_number(0.0),
+                2 => empty.clone(),
+                _ => V::of_number(f64::from(direction)),
+            };
+            assert_eq!(separate, expected, "direction {direction}, mode {mode}: separate shares");
+            assert_eq!(after::<V>(direction, mode, &[2.0]), separate, "direction {direction}, mode {mode}: batched shares");
+        }
+    }
+}
+
+#[trial]
+fn checked_blank_number_steppers_match_separate_wheel_notches() {
+    nonnumeric_corrections_match_separate_wheel_notches(None::<f64>);
+}
+
+#[trial]
+fn checked_named_number_steppers_match_separate_wheel_notches() {
+    use craft_ui::text::{NamedOr, NumberName};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Name {
+        Auto,
+    }
+    impl NumberName for Name {
+        fn id(self) -> u32 {
+            0
+        }
+        fn from_id(id: u32) -> Option<Self> {
+            (id == 0).then_some(Self::Auto)
+        }
+    }
+    nonnumeric_corrections_match_separate_wheel_notches(NamedOr::Named(Name::Auto));
+}
+
 /// A slider with a stepper steps once per wheel notch: an event of two lines takes two steps of the ladder, so it goes
 /// past a stop that one step of two would stop at; two Shift lines take two steps of ten; and one share takes at most
 /// 1000 steps, as a number field's does.

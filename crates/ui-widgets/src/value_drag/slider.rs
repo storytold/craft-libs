@@ -7,7 +7,7 @@
 use super::track::{self, Along, Fill, MarkInk, MarkSpace, Marks, Press, Scale, SliderScale, ThumbRing, TrackFace, Travel};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
-    Props, Remember as _, Role, Styled as _,
+    Props, Remember as _, Role, Styled as _, Validity,
 };
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
@@ -631,8 +631,25 @@ impl Component for Slider<'_> {
                 wheel_notches(&ladder_steps(), ValueAxes::Both, &wheel, rtl, WheelRule::Scaled).and_then(|turn| {
                     let steps = turn.scale * f64::from(turn.direction);
                     let from = cx.value().copied();
+                    let check = self.value.reborrow();
+                    let checked = |value, last| {
+                        if last {
+                            value
+                        } else {
+                            match check.validity(&value) {
+                                Validity::Fix(fixed) => fixed,
+                                _ => value,
+                            }
+                        }
+                    };
                     let first = ladder_value(stepper, &scale, from, steps)?;
-                    let rest = walk_notches(first, turn.count.min(MOST_WHEEL_NOTCHES) - 1.0, |at| ladder_value(stepper, &scale, Some(at), steps));
+                    let at = checked(first, turn.count < 2.0);
+                    if from == Some(at) {
+                        return Some(first);
+                    }
+                    let rest = walk_notches(at, turn.count.min(MOST_WHEEL_NOTCHES) - 1.0, |at, last| {
+                        ladder_value(stepper, &scale, Some(at), steps).map(|value| (value, checked(value, last)))
+                    });
                     Some(rest.unwrap_or(first))
                 })
             } else {

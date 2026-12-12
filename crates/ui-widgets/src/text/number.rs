@@ -13,7 +13,7 @@ use super::{FieldStyle, text_part};
 use crate::buttons::IconButton;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, MeasureCx, Numeric, OverlayUi, Overlays as _, PaintUi,
-    PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, WordSetCx as _,
+    PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, Validity, WordSetCx as _,
 };
 use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
@@ -1342,17 +1342,32 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             // A stepper runs once per notch, each notch by the modifiers' scale as an arrow key's step is (Alt's tenth
             // only where the decimals show it), so a share of several notches or a Shift notch on a ladder goes as far
             // as that many key steps.
-            let next = match &self.stepper {
+            // Keep the callback outside the field while borrowing its binding for intermediate checks.
+            let stepper = self.stepper.take();
+            let next = match &stepper {
                 _ if refused => None,
                 Some(stepper) => wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule).and_then(|turn| {
                     let scale = if turn.scale < 1.0 && !fine_shows { 1.0 } else { turn.scale };
-                    let stored_from = cx.value().and_then(NumberValue::number).unwrap_or_else(|| self.to_stored(from));
-                    // Each notch reads the value back through storage, as a separate share does.
-                    walk_notches(stored_from, turn.count, |at| {
-                        let at = self.shown_number(Some(&V::of_number(at)))?;
-                        let next = rule.settle(stepper.next(at, turn.direction, scale));
+                    let stored_from = cx.value().cloned().unwrap_or_else(|| V::of_number(self.to_stored(from)));
+                    // Each intermediate notch reads the checked stored value, as a separate share does.
+                    // The final proposal goes through the normal edit check once.
+                    walk_notches(stored_from, turn.count, |at, last| {
+                        let shown = self.shown_number(Some(&at)).unwrap_or_else(|| rule.blank());
+                        let next = rule.settle(stepper.next(shown, turn.direction, scale));
                         let stored = self.write_number(self.to_stored(next))?;
-                        V::of_number(stored).number()
+                        let raw = V::of_number(stored);
+                        if raw == at {
+                            return None;
+                        }
+                        let checked = if last {
+                            raw.clone()
+                        } else {
+                            match self.value.reborrow().validity(&raw) {
+                                Validity::Fix(fixed) => fixed,
+                                _ => raw.clone(),
+                            }
+                        };
+                        Some((raw, checked))
                     })
                 }),
                 None => match wheel_step_by(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule) {
@@ -1360,9 +1375,12 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                     StepResult::Set(next) => Some(round_to(next + origin, decimals_for_step(rule.step / LARGE_STEPS))),
                     _ => None,
                 }
-                .and_then(|next| self.write_number(self.to_stored(rule.settle(next)))),
+                .and_then(|next| self.write_number(self.to_stored(rule.settle(next))))
+                .filter(|next| *next != self.to_stored(from))
+                .map(V::of_number),
             };
-            let next = next.filter(|next| *next != self.to_stored(from)).map(V::of_number);
+            self.stepper = stepper;
+            // A checked walk can return to its origin before the final binding correction; keep that proposal.
             self.stepped |= next.is_some();
             cx.wheel_run(wheel.phase, next);
         }
