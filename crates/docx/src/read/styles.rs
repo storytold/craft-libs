@@ -404,14 +404,23 @@ impl Reader<'_> {
                 let Some(raw_level) = o.attr("w:ilvl") else { continue };
                 let Some(lvl) = numbering_level_index(Some(raw_level)) else { continue };
                 let lvl = lvl as u8;
-                if let Some(s) = o.child_val("w:startOverride").and_then(u32_of) {
-                    start_overrides.push((lvl, s));
-                } else if let Some(s) = o.child("w:lvl").and_then(|l| l.child_val("w:start")).and_then(u32_of) {
-                    start_overrides.push((lvl, s));
+                // Only a `w:startOverride` restarts the level, and then at the start of the level
+                // this list defines, if it gives one, else at the override's (measured in Word for
+                // Windows, wordcraft#7381). A `w:lvl` alone goes on counting with the abstract list.
+                let override_start = o.child_val("w:startOverride").and_then(u32_of);
+                let own = o.child("w:lvl").and_then(|l| l.child_val("w:start")).and_then(u32_of);
+                if let Some(s) = override_start {
+                    start_overrides.push((lvl, own.unwrap_or(s)));
                 }
-                // A whole level definition replaces the abstract list's for this list.
+                // A whole level definition replaces the abstract list's for this list. One with no
+                // start beside a start override takes the override's, as Word does, so a save that
+                // writes the level's start keeps it.
                 if let Some(l) = o.child("w:lvl") {
-                    level_overrides.push((lvl, self.level(l, lvl as usize)));
+                    let mut level = self.level(l, lvl as usize);
+                    if let (None, Some(s)) = (own, override_start) {
+                        level.start = s;
+                    }
+                    level_overrides.push((lvl, level));
                 }
             }
             nums.push(Num { id, abstract_id: abs, start_overrides, level_overrides });

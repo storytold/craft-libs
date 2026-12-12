@@ -2857,7 +2857,10 @@ fn missing_list_start_keeps_instance_overrides() {
         ("", r#"<w:startOverride w:val="0"/>"#, 0),
         ("", r#"<w:startOverride w:val="1"/>"#, 1),
         (r#"<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 0),
-        (r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 1),
+        // A level the list defines itself first counts from the abstract list's start (Word for
+        // Windows: 0. 1. 2.; wordcraft#7381). Its own start is used when a start override is beside
+        // it, or when a paragraph of a higher level restarts it.
+        (r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 0),
         (r#"<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, r#"<w:startOverride w:val="5"/>"#, 5),
     ] {
         let instance = format!(r#"<w:lvlOverride w:ilvl="0">{explicit_override}{definition}</w:lvlOverride>"#);
