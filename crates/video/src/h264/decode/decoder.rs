@@ -738,6 +738,11 @@ fn gap_frame<T: Pixel>(id: u32, last: Option<&Stored>, (mb_w, mb_h): (usize, usi
     Frame::from_planes(id, 0, &planes)
 }
 
+/// Pictures whose decoding panicked, in the whole test process. A test that must see every panic
+/// looks here: an error of its own can keep [`Decoder::decode`] from returning the one of the job.
+#[cfg(test)]
+pub(super) static JOB_PANICS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Decode all slices of one picture and publish its rows.
 fn run_job(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, draft: bool) {
     // Buffers of the other sample type cannot be reused: free them when the stream switches type.
@@ -790,6 +795,8 @@ fn run_job_t<T: Pixel>(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, 
     let pic = match result {
         Ok(pic) => Some(pic),
         Err(_) => {
+            #[cfg(test)]
+            JOB_PANICS.fetch_add(1, Ordering::SeqCst);
             // (an error of damaged data must not hide this one)
             if let Ok(mut slot) = shared.error.lock() {
                 *slot = Some(Error::Invalid("internal error while decoding a picture".into()));
