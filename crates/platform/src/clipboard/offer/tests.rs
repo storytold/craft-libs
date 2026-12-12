@@ -308,8 +308,6 @@ fn a_wayland_bitmap_from_pixels_keeps_its_svg_and_pdf() {
     assert_eq!(offer[0], (PNG, b"given".to_vec()));
 }
 
-// An X11 transfer sent in pieces (INCR) is read until its empty piece, and a piece that would take
-// the bytes past the cap, counting what is left of it unread, ends the read as too large.
 // A Wayland transfer whose owner sends part of it and keeps the pipe open reads as nothing once
 // its deadline passes, instead of holding the paste; one the owner finishes reads whole.
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -336,6 +334,8 @@ fn a_wayland_transfer_the_owner_stops_sending_reads_as_nothing_at_its_deadline()
     assert_eq!(read, Ok(Some(b"a whole picture".to_vec())));
 }
 
+// An X11 transfer sent in pieces (INCR) is read until its empty piece, and a piece that would take
+// the bytes past the cap, counting what is left of it unread, ends the read as too large.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn pieces_add_up_to_the_cap() {
