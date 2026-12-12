@@ -233,6 +233,7 @@ fn satin_keeps_its_controls_under_one_structure_heading() {
         (Role::SPIN_BUTTON, "Angle"),
         (Role::SLIDER, "Distance"),
         (Role::SLIDER, "Size"),
+        (Role::COMBO_BOX, "Contour"),
         (Role::CHECK_BOX, "Anti-aliased"),
         (Role::CHECK_BOX, "Invert"),
     ] {
