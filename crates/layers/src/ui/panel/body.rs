@@ -17,8 +17,8 @@ use craft_ui::contract::{
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
-use craft_ui::list::List;
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::list::{HoverTint, List};
+use craft_ui::runtime::env::{Env, Label, with_env};
 use egui::Ui;
 
 use super::Session;
@@ -104,19 +104,33 @@ pub(super) fn show_body<T: LayerTree>(
         list = list.reveal(key);
     }
     let mut hovered = None;
-    let out = list.show_items(ui, rows, &mut |key, item| {
-        if item.row.hovered
-            && let LayerRowKey::Layer(id) = key
-        {
-            hovered = Some(id.clone());
-        }
-        let row = build_row(cx, key).cells(item.cells()).state(item.row.clone());
-        match rows.rows().get(item.at) {
-            Some(shown) if shown.has_children => row.depth(shown.paint_depth).group(shown.open),
-            Some(shown) => row.depth(shown.paint_depth),
-            None => row,
-        }
-    });
+    let show_rows = |ui: &mut Ui| {
+        list.show_items(ui, rows, &mut |key, item| {
+            if item.row.hovered
+                && let LayerRowKey::Layer(id) = key
+            {
+                hovered = Some(id.clone());
+            }
+            let row = build_row(cx, key).cells(item.cells()).state(item.row.clone());
+            match rows.rows().get(item.at) {
+                Some(shown) if shown.has_children => row.depth(shown.paint_depth).group(shown.open),
+                Some(shown) => row.depth(shown.paint_depth),
+                None => row,
+            }
+        })
+    };
+    // A host's tint (LayersPanel::hover_tint) stands on the rows' scope alone: other lists in the app keep the theme's
+    // hover fill. Without a tint the rows draw exactly as before.
+    let out = match cx.hover_tint {
+        Some(color) => with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(HoverTint::new(color));
+            },
+            show_rows,
+        ),
+        None => show_rows(ui),
+    };
 
     // The memoized order is the only filtering truth. Keep the list present even with no
     // rows: it owns selection, keys, drops, focus and the empty-area menu. This nonallocating,
