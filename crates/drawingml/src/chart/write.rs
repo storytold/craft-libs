@@ -175,13 +175,14 @@ fn title(w: &mut Writer, text: &str, c: &Chart) {
 }
 
 /// Points one cache writes. Excel and PowerPoint hold 32,000 points per series, so this is far
-/// above any chart they make; a longer vector is cut here with a warning, not refused.
-const MAX_CACHE_POINTS: usize = 1_000_000;
+/// above any chart they make; a longer vector is cut here with a warning, not refused. It is the
+/// reader's cap, so every cache written reads back whole.
+const MAX_CACHE_POINTS: usize = super::read::MAX_CACHE_POINTS;
 
 /// `vals` cut to [`MAX_CACHE_POINTS`].
 fn capped<T>(vals: &[T]) -> &[T] {
     if vals.len() > MAX_CACHE_POINTS {
-        log::warn!("pptx: chart data cache cut from {} to {MAX_CACHE_POINTS} points", vals.len());
+        log::warn!("chart: data cache cut on save from {} to {MAX_CACHE_POINTS} points; the points past the cap are not written", vals.len());
     }
     &vals[..vals.len().min(MAX_CACHE_POINTS)]
 }
