@@ -73,7 +73,7 @@ type PayloadAdder<'a> = Box<dyn for<'b> Fn(PresetBrowser<'b, SwatchKey>) -> Pres
 /// - Tooltips name the swatch and its value; AccessKit as the preset browser's grid, each swatch named.
 /// - The files of Import, Replace and Export go out as `PresetFileRequest`s from the panel menu; the host answers
 ///   them with [`SwatchesPanel::apply_file`].
-/// - The browser's options [`thumb`](SwatchesPanel::thumb), [`tools`](SwatchesPanel::tools),
+/// - The browser's options [`thumb`](SwatchesPanel::thumb), [`tools`](SwatchesPanel::tools), [`band`](SwatchesPanel::band),
 ///   [`drop_zone`](SwatchesPanel::drop_zone), [`footer`](SwatchesPanel::footer), [`reveal`](SwatchesPanel::reveal),
 ///   [`search`](SwatchesPanel::search), [`row_icons`](SwatchesPanel::row_icons), [`takes_drop`](SwatchesPanel::takes_drop),
 ///   [`row_items`](SwatchesPanel::row_items) and [`columns`](SwatchesPanel::columns) pass through; the events they cause come out in
@@ -93,6 +93,7 @@ pub struct SwatchesPanel<'a> {
     thumb: Option<HostThumb<'a>>,
     tools: Option<ToolsFn<'a>>,
     tools_at_start: bool,
+    band: Option<ToolsFn<'a>>,
     drop_zone: Option<DropZone>,
     footer: Option<Option<PresetFooterOptions<'a>>>,
     reveal: Option<SwatchKey>,
@@ -130,6 +131,7 @@ impl<'a> SwatchesPanel<'a> {
             thumb: None,
             tools: None,
             tools_at_start: false,
+            band: None,
             drop_zone: None,
             footer: None,
             reveal: None,
@@ -172,6 +174,13 @@ impl<'a> SwatchesPanel<'a> {
     /// Places the host's tools before the browser controls in the toolbar. Off by default.
     pub fn tools_at_start(mut self, at_start: bool) -> Self {
         self.tools_at_start = at_start;
+        self
+    }
+
+    /// The host's content between the browser's toolbar and the swatches (a row of recent colours). The closure can run
+    /// more than once a pass, so a host keeps what its last run reports.
+    pub fn band(mut self, band: impl FnMut(&mut Ui) + 'a) -> Self {
+        self.band = Some(Box::new(band));
         self
     }
 
@@ -299,6 +308,7 @@ impl<'a> SwatchesPanel<'a> {
             thumb,
             mut tools,
             tools_at_start,
+            mut band,
             drop_zone,
             footer,
             reveal,
@@ -368,6 +378,12 @@ impl<'a> SwatchesPanel<'a> {
                 }
                 if let Some(tools) = tools.as_mut() {
                     browser = browser.tools(|ui: &mut Ui| tools(ui));
+                }
+                if let Some(band) = band.as_mut() {
+                    browser = browser.band(|ui: &mut Ui| {
+                        band(ui);
+                        Vec::new()
+                    });
                 }
                 if let Some(items) = &row_items {
                     browser = browser.row_menu(PresetRowMenu::Host).row_items(|key: &SwatchKey| items(key));
