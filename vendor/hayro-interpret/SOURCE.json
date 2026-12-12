@@ -212,7 +212,7 @@
       "path": "src/font/blob.rs",
       "source_sha256": "30a9dadf498829ee03eb1ddc6deaeb09a06ee42415f288d46f4a67640582c575",
       "source_git_blob": "6eabc26b9bc30bdc51f0b5fdd5e4b556d7583ec5",
-      "sha256": "831e96f92127faa7225d5cde341e9308ddf0f440b6a20280c14bbc712bc4f72e"
+      "sha256": "93b68555b036380a507a4e73da9b9617b0f51eff939ae0f088e3e38a5aa6ae0d"
     },
     {
       "path": "src/font/cid.rs",
