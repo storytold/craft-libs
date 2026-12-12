@@ -341,6 +341,8 @@ Breaking (migrate as shown):
   `interchange::Project`, as its FCP7 XML, FCPXML and OTIO readers do: bins, media, generated media, subclips,
   adjustment layers, every sequence with nested clips, links, markers, Motion, levels in dB, Lumetri through the
   app's catalog and joined transitions. What the model has no place for is reported or kept in `ext` under `"prproj"`.
+- `Sequence::open` says whether the project lists the sequence as open in a timeline when it was saved, so an app
+  can open the import on one of those instead of a stale copy.
 
 ### craft-ui-panels: one unsaved-changes dialog
 

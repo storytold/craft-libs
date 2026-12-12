@@ -32,6 +32,13 @@ group.
   preview size can differ from the frame (a 2560 × 1440 sequence previewing at 1920 × 1080). At
   most 32,768 per side and 268,435,456 pixels.
 - **Work area**: `MZ.WorkOutPoint`.
+- **Open**: the `Project` object's `Node/Properties` holds one
+  `MZ.PrefixKey.OpenSequenceGuidList.<n>` element per sequence that was open in a timeline when the
+  project was saved, each holding a sequence's ObjectUID. A sequence one of them names has `open`
+  set; an ObjectUID no sequence has is ignored. The elements are not stored in the order of `<n>`
+  and nothing read says which sequence was in front, so an app choosing a sequence to show can
+  prefer the open ones but must still choose among them. Seen in three projects from one
+  contributor.
 
 ## Tracks
 

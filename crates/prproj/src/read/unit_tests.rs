@@ -399,6 +399,7 @@ fn nesting_depth_is_checked_even_with_shortcuts_to_shared_sequences() {
     for i in 0..65 {
         let items = if i < 64 { vec![item("64".into()), item((i + 1).to_string())] } else { vec![] };
         seqs.push(Sequence {
+            open: false,
             object_uid: i.to_string(),
             name: i.to_string(),
             width: 16,
@@ -992,6 +993,21 @@ fn bins_and_their_items_are_read() {
     // A project with neither sequences nor project items is still empty.
     let empty = r#"<PremiereData><Project ObjectID="p"><RootProjectItem ObjectURef="r"/></Project><RootProjectItem ObjectUID="r"/></PremiereData>"#;
     assert!(matches!(read_test(empty.as_bytes()), Err(Error::Empty)));
+}
+#[test]
+fn a_sequence_the_project_lists_as_open_is_marked_open() {
+    // Hand-written: two sequences; the project lists the second and an ObjectUID no sequence has.
+    let xml = fixture().replace(
+        "</PremiereData>",
+        r#"<Sequence ObjectUID="other"><Name>Other</Name></Sequence>
+<Project ObjectID="project"><Node><Properties><MZ.PrefixKey.OpenSequenceGuidList.2>gone</MZ.PrefixKey.OpenSequenceGuidList.2><MZ.PrefixKey.OpenSequenceGuidList.1>other</MZ.PrefixKey.OpenSequenceGuidList.1></Properties></Node></Project></PremiereData>"#,
+    );
+    let (tree, _) = read_test(xml.as_bytes()).unwrap();
+    let open: Vec<_> = tree.sequences.iter().filter(|s| s.open).map(|s| s.object_uid.as_str()).collect();
+    assert_eq!(open, ["other"]);
+    // A project that lists none marks none.
+    let (tree, _) = read_test(fixture().as_bytes()).unwrap();
+    assert!(tree.sequences.iter().all(|s| !s.open));
 }
 // Hand-written: one file cut on a video and an audio track, its master clip filed in a bin.
 // `groups` orders the sequence's track groups, so either kind of clip can come first.
