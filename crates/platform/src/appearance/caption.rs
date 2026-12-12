@@ -14,9 +14,9 @@
 //! - `config`: the window managers' configuration files and GTK's `settings.ini`, looked at once a second while the app
 //!   is active (every ten seconds otherwise, and at once when it becomes active).
 //!
-//! Every source runs on the appearance watcher's one worker, so none of them may wait in a blocking call: the X server
-//! is reached on a short-lived thread with a deadline, and a file is opened without waiting and read only when it is a
-//! regular file. Dropping the watcher ends them and kills the monitor.
+//! The appearance worker publishes every reading. X11 setup has a deadline; a separate reader follows X settings so
+//! a slow reply can't stall other sources. Files are opened without waiting and read only when regular. Dropping the
+//! watcher stops delivery and kills the monitor; an X call in progress can outlive it.
 
 mod config;
 mod gsettings;

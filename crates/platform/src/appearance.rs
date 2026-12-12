@@ -74,6 +74,9 @@ struct Shared {
     /// manager's key to it.
     #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
     captions_asked: AtomicBool,
+    /// Wakes the local monitor when the portal gains or loses the window manager's key.
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    desktop_key_changed: (async_channel::Sender<()>, async_channel::Receiver<()>),
     /// GNOME's `icon-theme` name as the desktop reported it; `None` until an answer arrives.
     icons: Mutex<Option<String>>,
     /// `XDG_CURRENT_DESKTOP` names GNOME; read once when the watcher starts.
@@ -108,6 +111,8 @@ impl Shared {
             nudge: async_channel::bounded(1),
             #[cfg(all(unix, not(target_os = "macos")))]
             captions_asked: AtomicBool::new(false),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            desktop_key_changed: async_channel::bounded(1),
             icons: Mutex::new(None),
             #[cfg(all(unix, not(target_os = "macos")))]
             gnome: is_gnome_session(&|k| std::env::var(k).ok()),
@@ -209,9 +214,14 @@ impl Shared {
         version.fetch_add(1, Ordering::AcqRel);
         let best = |captions: &[Option<LayoutReading>]| captions.iter().flatten().next().cloned();
         let before = best(&*captions);
+        let key_changed = source == LayoutSource::DesktopPortal && captions[source.rank()].is_some() != reading.is_some();
         captions[source.rank()] = reading;
         let after = best(&*captions);
         drop(captions);
+        if key_changed {
+            // The standard placement can still be best while the desktop key comes and goes.
+            let _ = self.desktop_key_changed.0.try_send(());
+        }
         if before != after {
             match &after {
                 Some(reading) => log::debug!("window buttons: {:?} from {} ({:?})", reading.raw, reading.origin, reading.source),
@@ -359,8 +369,8 @@ impl Watcher {
     /// (`craft_host::caption_layout::LayoutSource`):
     ///
     /// 1. the settings portal's standard `org.freedesktop.appearance` `button-placement`;
-    /// 2. the window manager's own setting: GNOME's, Cinnamon's or MATE's `button-layout` exported by the portal, then
-    ///    from `gsettings` (watched with `gsettings monitor`), or xfwm4's from Xfconf over D-Bus;
+    /// 2. the window manager's own setting: GNOME's, Cinnamon's or MATE's `button-layout` exported by the portal, or
+    ///    from `gsettings` while the portal has no reading for that key, or xfwm4's from Xfconf over D-Bus;
     /// 3. the window manager's configuration file: KWin's `kwinrc` (with the system's files and their locks), xfwm4's
     ///    channel file, Openbox's or labwc's `rc.xml` (Budgie's in `budgie-desktop/labwc`);
     /// 4. GTK's `Gtk/DecorationLayout` from the X settings manager (not on MATE, whose manager does not follow Marco),

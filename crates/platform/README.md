@@ -78,8 +78,8 @@ where it was read. Each source keeps its own answer and the best one present dec
 better source replaces a quick worse one and never the other way round:
 
 1. the settings portal's standard `org.freedesktop.appearance` `button-placement` (`(asas)`, leading and trailing);
-2. the window manager's own setting: GNOME's, Cinnamon's or MATE's `button-layout` exported by the portal, then read
-   with `gsettings get` and followed with one owned `gsettings monitor`; xfwm4's Xfconf property over D-Bus;
+2. the window manager's own setting: GNOME's, Cinnamon's or MATE's `button-layout` exported by the portal, or
+   `gsettings get` and one owned `gsettings monitor` while the portal has no reading for that key; xfwm4's Xfconf property over D-Bus;
 3. the window manager's configuration file, looked at once a second while the app is active: KWin's `kwinrc` with
    the system's files and their `[$i]` locks, xfwm4's channel file, Openbox's or labwc's `rc.xml` (Budgie's in
    `budgie-desktop/labwc`);
@@ -94,13 +94,15 @@ Which window manager's setting counts follows `craft_host::caption_layout::Layou
 the X11 window manager's EWMH name on an X11 session, LXQt's chosen window manager and labwc's `LABWC_PID`. It is
 found once, for every source: the portal is asked for that window manager's keys only. Nothing of this runs before
 the first `caption_layout()` call: no X11 connection, file poll, helper or portal read of the layout keys, so an
-app that never asks pays for none of them. Only an X11 session's X server is asked, on a short-lived thread with a
-500 ms deadline: a connection on a Wayland session could start Xwayland. Every source shares the watcher's one
-worker, so none waits there on a special file or a helper: every file the worker reads (the window managers', GTK's
+app that never asks pays for none of them. Only an X11 session's X server is asked: a connection on a Wayland
+session could start Xwayland. Setup has a 500 ms deadline. After setup one reader thread follows X settings.
+A slow reply leaves the last layout in place without delaying the other sources. The reader resumes on the same
+connection when the reply arrives. An outstanding X call can outlive the watcher; the reader holds no watcher state.
+
+The worker never waits on a special file or a helper: every file it reads (the window managers', GTK's
 and the reduced-motion fallback's) is opened without waiting and read only when it is a regular file of at most 1 MiB
 (256 KiB for the motion fallback's), so a FIFO, device or socket in its place is no answer, and each `gsettings` and
-D-Bus call has a time limit. The X settings source's round trips after it connects have none: that server is the one
-the app's own window is on. Nor do the file calls themselves: a configuration folder on a stalled network mount holds
+D-Bus call has a time limit. Post-setup X calls and file calls have none: a configuration folder on a stalled network mount holds
 up the worker's other sources, though not the app's frames beyond `wait_first`'s timeout. In a Flatpak `gsettings`
 is not asked (it reads the sandbox's own settings), system configuration folders are the runtime's and not read,
 and a window manager's built-in default is not taken for a file out of the sandbox's reach; Xfconf needs

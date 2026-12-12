@@ -5,7 +5,7 @@
 //! Not in a sandbox: there `gsettings` reads the sandbox's own settings, which hold the schema's default, not the
 //! user's choice, and the settings portal (`portal.rs`) answers instead. Nor while the portal exports the same key
 //! (GNOME's portal does): the source waits for the portal's first answer, at most `PORTAL_FIRST`, and runs only while
-//! the portal has none, looking again every `PORTAL_AGAIN`.
+//! the portal has none. Gaining the key stops the monitor; losing it starts a fresh read and monitor.
 
 use super::super::{LayoutSource, RawLayout, Shared};
 use super::{Env, RETRY, RETRY_MAX, back_off};
@@ -24,9 +24,8 @@ const QUIET: Duration = Duration::from_millis(50);
 const BURST_MAX: Duration = Duration::from_millis(500);
 /// A monitor that ran this long before it ended was working: the next one starts after the shortest wait again.
 const STEADY: Duration = Duration::from_secs(60);
-/// How long the source waits for the portal's first answer, and how often it looks whether the portal still has one.
+/// How long the source waits for the portal's first answer.
 const PORTAL_FIRST: Duration = Duration::from_secs(5);
-const PORTAL_AGAIN: Duration = Duration::from_secs(60);
 
 /// Follows `desktop`'s GSettings key until the watcher is dropped; returns at once in a sandbox, on a desktop without
 /// such a key and where no `gsettings` is found.
@@ -39,11 +38,19 @@ pub(super) async fn watch(shared: &Shared, env: &Env, desktop: LayoutDesktop) {
     while !shared.captions_asked.load(Ordering::Acquire) && Instant::now() < asked {
         async_io::Timer::after(Duration::from_millis(100)).await;
     }
-    // The portal's export of the same key is live and ranks first; one process less while it answers.
-    while shared.has_caption(LayoutSource::DesktopPortal) {
-        async_io::Timer::after(PORTAL_AGAIN).await;
+    loop {
+        wait_for_key(shared, false).await;
+        // Dropping `follow` cancels even an in-flight get or a monitor restart in backoff.
+        futures_lite::future::or(wait_for_key(shared, true), follow(shared, &exe, schema, LayoutSource::DesktopService, RETRY)).await;
+        shared.publish_caption(LayoutSource::DesktopService, None);
     }
-    follow(shared, &exe, schema, LayoutSource::DesktopService, RETRY).await;
+}
+
+/// Notifications can coalesce; only the portal slot says whether it has the key now.
+async fn wait_for_key(shared: &Shared, present: bool) {
+    while shared.has_caption(LayoutSource::DesktopPortal) != present {
+        let _ = shared.desktop_key_changed.1.recv().await;
+    }
 }
 
 /// Reads `schema`'s key with `exe` into `source`'s place, and reads it again at each change the monitor reports and on a
@@ -191,6 +198,36 @@ mod tests {
         assert!(eventually(|| names(&watcher) == Some(RawLayout::Names("close,minimize:maximize".into()))), "the change is read");
         drop(watcher);
         assert!(eventually(|| !alive(&pid)), "the monitor ended with the watcher");
+        Ok(())
+    }
+
+    // A late portal answer retires the monitor and its old reading. If the key goes away, read it afresh.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_monitor_yields_to_the_portal_and_returns_when_the_key_goes_away() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{Env, LayoutDesktop, LayoutReading};
+        let dir = crate::temp::TempDir::new("craft-caption-handoff")?;
+        let value = dir.path().join("value");
+        std::fs::write(&value, "close:")?;
+        stand_in(dir.path(), "echo \"'$(cat \"$dir/value\")'\"", "exec sleep 30")?;
+        let env = Env { sandboxed: false, config_home: None, config_dirs: Vec::new(), path: Some(dir.path().into()), x11: false };
+        let shared = Shared::new(false, Box::new(|| {}));
+        shared.captions_asked.store(true, std::sync::atomic::Ordering::Release);
+        let watcher = Watcher::spawn_shared(shared, move |shared| async move {
+            super::watch(&shared, &env, LayoutDesktop::Cinnamon).await;
+        })
+        .ok_or("worker creation failed")?;
+        let pid = || std::fs::read_to_string(dir.path().join("monitor.pid")).ok().filter(|pid| pid.ends_with('\n') && alive(pid));
+        assert!(eventually(|| pid().is_some() && names(&watcher) == Some(RawLayout::Names("close:".into()))));
+        let first = pid().ok_or("no monitor")?;
+        let portal = LayoutSource::DesktopPortal;
+        let answer = RawLayout::Names(":close".into());
+        watcher.shared.publish_caption(portal, Some(LayoutReading::new(portal, answer.clone(), "portal")));
+        assert_eq!(names(&watcher), Some(answer));
+        assert!(eventually(|| !alive(&first) && !watcher.shared.has_caption(LayoutSource::DesktopService)), "the helper yielded");
+        std::fs::write(&value, "close:maximize")?;
+        watcher.shared.publish_caption(portal, None);
+        assert!(eventually(|| pid().is_some() && names(&watcher) == Some(RawLayout::Names("close:maximize".into()))), "a new monitor and read");
         Ok(())
     }
 

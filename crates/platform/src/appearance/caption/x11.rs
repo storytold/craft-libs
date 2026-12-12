@@ -29,6 +29,8 @@ const SETTINGS_LONGS: u32 = 64 * 1024 / 4;
 const SETTING: &[u8] = b"Gtk/DecorationLayout";
 const SOURCE: LayoutSource = LayoutSource::XSettings;
 
+type Updates = async_channel::Sender<Option<LayoutReading>>;
+
 /// A connection to the session's X server, with the atoms the sources use.
 pub(in crate::appearance) struct X11 {
     conn: RustConnection,
@@ -114,20 +116,39 @@ impl X11 {
 
     /// Publishes the layout `owner`'s settings hold: none without a manager, a property that is missing, too big or
     /// malformed, or no `Gtk/DecorationLayout` string in it.
-    fn publish(&self, shared: &Shared, owner: Window) {
+    fn publish(&self, updates: &Updates, owner: Window) {
+        if updates.is_closed() {
+            return;
+        }
         let layout = (owner != x11rb::NONE)
             .then(|| self.conn.get_property(false, owner, self.settings, AtomEnum::ANY, 0, SETTINGS_LONGS).ok()?.reply().ok())
             .flatten()
             .filter(|reply| reply.type_ == self.settings && reply.format == 8 && reply.bytes_after == 0)
             .and_then(|reply| decoration_layout(&reply.value).ok().flatten());
         let reading = layout.map(|layout| LayoutReading::new(SOURCE, RawLayout::Names(layout), "X settings manager, Gtk/DecorationLayout"));
-        shared.publish_caption(SOURCE, reading);
+        let _ = updates.send_blocking(reading);
     }
 }
 
-/// Follows the settings manager's layout until the connection ends or the watcher is dropped.
+/// Run the synchronous X requests on one reader, not the shared appearance worker. A slow reply is not a disconnect:
+/// keep the last reading and follow subsequent changes on the same connection. Only the worker can wake the host.
 pub(super) async fn watch(shared: &Shared, x11: Option<X11>) {
     let Some(x11) = x11 else { return };
+    let (send, receive) = async_channel::bounded(1);
+    let reader = std::thread::Builder::new().name("desktop-xsettings".into()).spawn(move || {
+        // Dropping the receiver wakes an idle reader. An outstanding X call may outlive it but holds no watcher state.
+        futures_lite::future::block_on(futures_lite::future::or(send.closed(), follow(&send, x11)));
+    });
+    if reader.is_err() {
+        return;
+    }
+    while let Ok(reading) = receive.recv().await {
+        shared.publish_caption(SOURCE, reading);
+    }
+    shared.publish_caption(SOURCE, None);
+}
+
+async fn follow(shared: &Updates, x11: X11) {
     let Some(readable) = x11.conn.stream().as_fd().try_clone_to_owned().ok().and_then(|fd| async_io::Async::new(fd).ok()) else { return };
     // The root window gets the `MANAGER` message of a manager that starts later.
     let root = ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY);
@@ -136,35 +157,32 @@ pub(super) async fn watch(shared: &Shared, x11: Option<X11>) {
     }
     let Some(mut owner) = x11.take_owner() else { return };
     x11.publish(shared, owner);
-    loop {
-        // What x11rb has already read, then what the server sends.
-        loop {
-            match x11.conn.poll_for_event() {
-                Ok(Some(event)) => owner = handle(&x11, shared, owner, event),
-                Ok(None) => break,
-                Err(_) => {
-                    shared.publish_caption(SOURCE, None);
+    // Drain what x11rb already read before waiting for more input.
+    while !shared.is_closed() {
+        match x11.conn.poll_for_event() {
+            Ok(Some(event)) => owner = handle(&x11, shared, owner, event),
+            Ok(None) => {
+                if readable.readable().await.is_err() {
                     return;
                 }
             }
-        }
-        if readable.readable().await.is_err() {
-            shared.publish_caption(SOURCE, None);
-            return;
+            Err(_) => return,
         }
     }
 }
 
 /// One event: the manager's settings changed, its window went away (its settings with it), or a new manager took the
 /// selection. The manager's window after it.
-fn handle(x11: &X11, shared: &Shared, owner: Window, event: Event) -> Window {
+fn handle(x11: &X11, shared: &Updates, owner: Window, event: Event) -> Window {
     match event {
         Event::PropertyNotify(event) if event.window == owner && event.atom == x11.settings => {
             x11.publish(shared, owner);
             owner
         }
         Event::DestroyNotify(event) if event.window == owner && owner != x11rb::NONE => {
-            shared.publish_caption(SOURCE, None);
+            if shared.send_blocking(None).is_err() {
+                return x11rb::NONE;
+            }
             let owner = x11.take_owner().unwrap_or(x11rb::NONE);
             x11.publish(shared, owner);
             owner
@@ -242,6 +260,60 @@ pub(super) fn decoration_layout(bytes: &[u8]) -> Result<Option<String>, Malforme
 #[cfg(test)]
 mod tests {
     use super::{Malformed, decoration_layout};
+
+    // Synthetic X11 setup on a socket pair. Withhold the selection reply until a sibling source has run.
+    #[test]
+    fn a_pending_selection_reply_does_not_hold_up_other_sources() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::appearance::{Watcher, fake_bus::eventually};
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+        use x11rb::protocol::xproto::{GET_SELECTION_OWNER_REQUEST, Screen, Setup};
+        use x11rb::rust_connection::{DefaultStream, RustConnection};
+        use x11rb::x11_utils::Serialize;
+
+        let (client, mut peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+        let setup = Setup {
+            status: 1,
+            protocol_major_version: 11,
+            length: 18,
+            resource_id_base: 1 << 24,
+            resource_id_mask: 0x1f_ffff,
+            maximum_request_length: u16::MAX,
+            roots: vec![Screen { root: 1, ..Default::default() }],
+            ..Default::default()
+        };
+        peer.write_all(&setup.serialize())?;
+        let (stream, _) = DefaultStream::from_unix_stream(client)?;
+        let conn = RustConnection::connect_to_stream_with_auth_info(stream, 0, Vec::new(), Vec::new())?;
+        let x11 = super::X11 { conn, root: 1, selection: 2, settings: 3, manager: 4, check: 5, wm_name: 6, utf8: 7 };
+        let (ask, asked) = async_channel::bounded(1);
+        let watcher = Watcher::spawn(
+            false,
+            || {},
+            move |shared| async move {
+                futures_lite::future::zip(super::watch(&shared, Some(x11)), async {
+                    let _ = asked.recv().await;
+                    shared.publish_motion(true);
+                })
+                .await;
+            },
+        )
+        .ok_or("worker creation failed")?;
+        peer.read_exact(&mut [0; 12])?; // Setup request, no authentication data.
+        loop {
+            let mut header = [0; 4];
+            peer.read_exact(&mut header)?;
+            let words = u16::from_ne_bytes([header[2], header[3]]);
+            peer.read_exact(&mut vec![0; usize::from(words) * 4 - 4])?;
+            if header[0] == GET_SELECTION_OWNER_REQUEST {
+                break;
+            }
+        }
+        ask.try_send(())?;
+        assert!(eventually(|| watcher.reduced_motion() == Some(true)));
+        Ok(())
+    }
 
     /// One setting of an `_XSETTINGS_SETTINGS` property.
     enum Setting<'a> {
