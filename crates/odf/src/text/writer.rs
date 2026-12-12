@@ -778,6 +778,9 @@ impl Writer {
     }
 
     fn para_in(&mut self, p: &Para, chain: Option<&Vec<Para>>, out: &mut String) {
+        // The first paragraph takes the line numbering start, written from the model or as read
+        // (its markup then has it: the pages, line numbering with them, are as read).
+        let line_number = self.line_number_start.take();
         if chain.is_none() && (self.master.is_none() || self.kept_pages) && self.kept_para(p, out) {
             // Its own page start, if any, is in its markup.
             self.master = None;
@@ -785,7 +788,6 @@ impl Writer {
         }
         let paras: &[Para] = chain.map(Vec::as_slice).unwrap_or(std::slice::from_ref(p));
         let start = self.master.take();
-        let line_number = self.line_number_start.take();
         self.chain = chain.map(|c| c.iter().map(|q| self.para_style(q)).collect()).unwrap_or_default();
         self.part = 0;
         self.para_line_number = line_number;
@@ -889,6 +891,8 @@ impl Writer {
         out.push_str(&markup);
         self.close_wrap(last.as_ref(), 0, out);
         self.master = None;
+        // Its first paragraph's line numbering start, if any, is in its markup too.
+        self.line_number_start = None;
         // A list kept so: a list continuing it, written from the model, names it.
         if let Some(l) = list
             && let Some(id) = markup.find("<text:list").and_then(|i| markup.get(i..)).and_then(list_xml_id)

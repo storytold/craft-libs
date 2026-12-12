@@ -1801,7 +1801,9 @@ impl Styles {
         let borders = own().find_map(|(_, s)| s.para_borders).filter(|b| b.takes_room());
         let shading = own().find_map(|(_, s)| s.para_shading).flatten();
         let contextual = own().find_map(|(_, s)| s.contextual);
-        let line_number = own().find_map(|(_, s)| s.line_number);
+        // Not direct formatting: the restart is the section's start, from whichever style gives it
+        // (a common style's own included).
+        let line_number = chain.iter().find_map(|(_, s)| s.line_number);
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
         let keep_lines = own().find_map(|(_, s)| s.keep_lines);

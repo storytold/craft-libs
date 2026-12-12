@@ -5,7 +5,7 @@
 use crate::text::tests::{NS_T, content_of, export_model, package};
 use crate::text::{export, import};
 use craft_wordmodel::section::{LineNumberRestart, LineNumbering};
-use craft_wordmodel::{Document, Paragraph, para_block};
+use craft_wordmodel::{Document, Paragraph, Pos, para_block};
 
 fn open(restart_on_page: bool, props: &str) -> Document {
     let styles = format!(
@@ -13,6 +13,19 @@ fn open(restart_on_page: bool, props: &str) -> Document {
     );
     let content = format!(
         r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties {props}/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">First</text:p><text:p>Second</text:p></office:text></office:body></office:document-content>"#
+    );
+    import(&package(&content, Some(&styles))).unwrap()
+}
+
+/// The first paragraph in common style `MyStyle`, which restarts numbering at 41: directly, or
+/// through an automatic style based on it.
+fn open_named(through_auto: bool) -> Document {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="MyStyle" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties text:number-lines="true" text:line-number="41"/></style:style><text:linenumbering-configuration text:number-lines="true" text:increment="1" style:num-format="1" text:number-position="left" text:restart-on-page="false"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+    );
+    let first = if through_auto { "P1" } else { "MyStyle" };
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="MyStyle"><style:paragraph-properties fo:margin-left="0.5in"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="{first}">First</text:p><text:p>Second</text:p></office:text></office:body></office:document-content>"#
     );
     import(&package(&content, Some(&styles))).unwrap()
 }
@@ -27,6 +40,22 @@ fn the_first_paragraphs_line_number_is_the_start() {
     assert_eq!(start(&open(false, r#"text:line-number="41""#)), Some(41), "number-lines left unsaid is true");
     assert_eq!(start(&open(false, r#"text:number-lines="false" text:line-number="41""#)), Some(1), "ignored on an unnumbered paragraph");
     assert_eq!(start(&open(true, r#"text:number-lines="true" text:line-number="41""#)), Some(1), "not every page's start");
+}
+
+#[test]
+fn a_named_styles_line_number_is_the_start() {
+    assert_eq!(start(&open_named(false)), Some(41), "the common style's own");
+    assert_eq!(start(&open_named(true)), Some(41), "an automatic style based on it");
+}
+
+#[test]
+fn a_kept_first_paragraph_keeps_the_start_off_the_next() {
+    let mut d = open(false, r#"text:number-lines="true" text:line-number="41""#);
+    // Only the second paragraph edited: the first is written as read, with its start.
+    d.insert_text(&Pos::body(1, 0), "Now ", &Default::default()).unwrap();
+    let c = content_of(&export(&d).unwrap());
+    assert!(c.contains("Now Second"), "{c}");
+    assert_eq!(c.matches("text:line-number=").count(), 1, "{c}");
 }
 
 #[test]
