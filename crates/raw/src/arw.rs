@@ -44,6 +44,8 @@
 //! frames hold one 2×2 CFA cell per four-component sample ([`read_quad_tiles`]). Other lossless-JPEG layouts go
 //! through the generic TIFF path.
 
+mod srf;
+
 use crate::arw6;
 use crate::lens_metadata::SonyLensGeometry;
 use crate::tiffraw::{Packing, check_image, decode_groups, read_image_in};
@@ -646,6 +648,9 @@ fn declared_arw2_curve(raw: &Ifd, compression: u16, one_byte_per_sample: bool) -
 pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> {
     let tiff = Tiff::parse(bytes)?;
     let ifd0 = tiff.ifds.first().ok_or_else(|| RawError::Corrupt("TIFF without IFDs".into()))?;
+    if srf::matches(ifd0) {
+        return srf::decode(bytes, &tiff, ifd0, mode, limits);
+    }
     let raw = raw_ifd(&tiff).ok_or_else(|| RawError::Unsupported("ARW without a CFA image IFD (old ARW or SR2)".into()))?;
     let info = raw.image()?;
     let (w, h) = (info.width as usize, info.height as usize);
