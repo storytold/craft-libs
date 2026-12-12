@@ -492,6 +492,87 @@ fn a_full_room_header_keeps_its_room_while_a_short_body_fits() {
     assert!((collapsed_room - full).abs() < 0.01, "a collapsed body leaves the header its whole room: {collapsed_room} against {full}");
 }
 
+/// A shortened header can release more room than a scrolling body's content needs. The real view, including
+/// its horizontal bar, ends at the body line above the footer; taller content still uses all released room.
+#[trial]
+fn a_shortened_header_keeps_a_capped_scroll_view_above_the_footer() {
+    use craft_ui::contract::{HeaderRoom, Pad, Scroll};
+    let shown = |height: f32, content: f32, width: f32, scroll: Scroll, footer: f32| {
+        let took = RefCell::new(Took::default());
+        let view = RefCell::new(Rect::NOTHING);
+        let visible = RefCell::new(0.0);
+        let props = ContainerProps::new()
+            .sizing(Sizing::Content)
+            .pad(Pad::Roomy)
+            .header(HeaderRegion::new().rule(true).room(HeaderRoom::Full))
+            .footer(FooterRegion::new())
+            .scroll(scroll);
+        let mut frames = Frames::new();
+        frames.idle(4, |ui| {
+            Regioned {
+                common: Common::new(),
+                props: props.clone(),
+                header: Some(Vec2::new(100.0, 20.0)),
+                end: Vec2::ZERO,
+                footer: Vec2::new(70.0, footer),
+                rows: 1,
+                took: &took,
+            }
+            .show_at(ui, Rect::from_min_size(AREA.min, Vec2::new(AREA.width(), height)), |ui, cx| {
+                if !ui.is_sizing_pass() {
+                    *view.borrow_mut() = cx.rect;
+                    *visible.borrow_mut() = craft_ui::testing::layout::scroll_view(ui).expect("the body has a scrolling view").height();
+                }
+                allocate(ui, Vec2::new(width, content));
+            });
+        });
+        let took = took.into_inner();
+        (took.header.unwrap(), view.into_inner(), took.footer.unwrap(), visible.into_inner())
+    };
+    for scroll in [Scroll::both(), Scroll::vertical(), Scroll::horizontal(), Scroll::both().overlay(), Scroll::both().strips()] {
+        let (full, _, _, _) = shown(200.0, 15.0, 600.0, scroll, 20.0);
+        for content in [0.0, 15.0, 25.0, 200.0] {
+            let height = if content == 0.0 { 88.0 } else { 99.0 };
+            let (header, view, footer, _) = shown(height, content, 600.0, scroll, 20.0);
+            assert!(header.top() < full.top() - EDGE_SLACK, "the short container releases header room: {header:?}, {full:?}");
+            assert!(view.bottom() <= footer.top() + EDGE_SLACK, "the entire scroll view stays above the footer: {view:?}, {footer:?}");
+            assert!((view.bottom() - footer.top()).abs() <= EDGE_SLACK, "the view uses the whole body line: {view:?}, {footer:?}");
+            if content > height {
+                let bottom_pad = AREA.top() + height - footer.bottom();
+                let top_pad = full.top() - AREA.top();
+                assert!((bottom_pad - top_pad).abs() <= EDGE_SLACK, "overflowing content uses all released room: {bottom_pad} against {top_pad}");
+            }
+        }
+        // With a footer shorter than the released room, narrow and horizontally overflowing content can fit. The lane
+        // belongs to the body line too; otherwise it takes height away from content that could all be visible.
+        for width in [100.0, 600.0] {
+            for height in [74.0, 79.0, 84.0, 89.0, 94.0, 99.0, 104.0] {
+                let (_, _, _, available) = shown(height, 200.0, width, scroll, 6.0);
+                for content in [6.0, 15.0, 20.0] {
+                    if available < content {
+                        continue;
+                    }
+                    let (header, view, footer, visible) = shown(height, content, width, scroll, 6.0);
+                    if header.top() >= full.top() - EDGE_SLACK {
+                        continue;
+                    }
+                    assert!(
+                        visible >= content - EDGE_SLACK,
+                        "fitting content stays fully visible beside its horizontal lane: {scroll:?}, {width}, {height}, content {content}, {view:?}, visible {visible}"
+                    );
+                    assert!(view.bottom() <= footer.top() + EDGE_SLACK, "the fitting view and its lane stay above the footer");
+                }
+            }
+        }
+        let (_, empty_view, footer, _) = shown(40.0, 200.0, 600.0, scroll, 20.0);
+        assert!(empty_view.is_finite() && empty_view.height() == 0.0, "no available body room leaves a finite empty view: {empty_view:?}");
+        assert!(empty_view.bottom() <= footer.top() + EDGE_SLACK, "even an empty view stops above the footer");
+        let (_, short, _, _) = shown(99.0, 200.0, 600.0, scroll, 20.0);
+        let (_, tall, _, _) = shown(200.0, 200.0, 600.0, scroll, 20.0);
+        assert!(tall.height() > short.height(), "the full header still leaves the taller container a larger view");
+    }
+}
+
 /// The room the header hook of a filling `RuledHeader` with `props` reads, shown at `AREA`'s top left `height` high for
 /// three idle frames with a body `body` high (none for zero).
 fn header_room_in(props: &ContainerProps, height: f32, body: f32) -> f32 {

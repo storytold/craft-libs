@@ -541,8 +541,10 @@ impl<'b> BodyHooks<'b> {
             // A scrolling body offered no bound (a content-sized container in a body that scrolls) shows all of its
             // content: in the real run its view is the line this pass measured, never an unbounded band. Its measuring
             // run keeps the unbounded band, in which the content takes its whole extent.
-            let unbounded_view = real && !body_room.is_finite() && scroll_of(props).is_some();
-            let bottom = if unbounded_view { line_bottom } else { top + body_room };
+            // A shortened header may release more room than the content needs. Its real scroll view ends at the
+            // resulting body line too, including the horizontal bar, so it cannot overlap an across footer.
+            let measured_view = real && scroll_of(props).is_some() && (!body_room.is_finite() || self.header_view_capped);
+            let bottom = if measured_view { line_bottom } else { top + body_room };
             (bottom, line_bottom)
         } else {
             // A fill-width body is offered the room the parent gives this pass, never the height its content took last

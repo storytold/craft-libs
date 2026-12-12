@@ -9,7 +9,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A ruled header with `HeaderRoom::Full`, as every dialog's title row has, keeps `HeaderRoom::Half`'s room when the
   container's room cannot hold the header, the footer, the end region and a control row of the body (`size.control.md`),
   or the body's own height when shorter, as shown, with the whole room. A body that scrolls, or a collection body that
-  scrolls itself, takes the room the header gave up. On a short screen a dialog's buttons and a row of its
+  scrolls itself, takes the room the header gave up, up to its content and any horizontal scrollbar lane. A capped
+  scroll view, including its horizontal bar, stays above the footer. On a short screen a dialog's buttons and a row of its
   body come into view 1 `space.pad.dialog` sooner, as they did before dialogs took the whole room.
 - `BodyCx::header_room` gives the header hook the room the header keeps above and under its row this pass. The title
   band of `DialogHeaderLook::Band` reads it, so the band still ends at the rule when the header gives up room.
