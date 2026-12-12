@@ -2115,6 +2115,28 @@ fn mbaff_explicit_weights_of_field_macroblocks() {
     assert_eq!(planes_hash(&one), 12712244450079857279, "output differs from ffmpeg's recorded output");
 }
 
+/// The MBAFF form of [`a_frame_after_a_lone_field_predicts_from_its_repeated_lines`]: a field
+/// macroblock of either parity reads the lone field at its full height, not every other line of it.
+#[test]
+fn an_mbaff_frame_after_a_lone_field_predicts_from_its_repeated_lines() {
+    for bottom in [false, true] {
+        let mut seed = 19;
+        let field = pcm_field(&mut seed);
+        let copy = [Mb::Mvd(0, 0), Mb::Mvd(0, 0)];
+        let pairs: Vec<(bool, [Mb; 2])> = (0..PAIRS).map(|i| (i % 3 != 1, copy)).collect();
+        let mut stream = interlaced_sps_with(77, true);
+        stream.extend(pps(false, false));
+        let lone = Pic { idr: true, ref_idc: 2, field: Some(bottom), poc_lsb: Some(0), interlaced: true, mbs: field.clone(), ..Default::default() };
+        stream.extend(slice_nal(&lone, false));
+        stream.extend(mbaff_inter_slice_nal(&Pic { frame_num: 1, ref_idc: 2, poc_lsb: Some(4), deblock_off: true, ..Default::default() }, &pairs));
+        let f = render_pcm(&field, MB_W, FRAME_MB_H / 2);
+        let frame = weave(&f, &f);
+        for threads in [1, 3] {
+            assert!(decode_all(&stream, threads) == [frame.clone(), frame.clone()], "bottom {bottom}, threads {threads}");
+        }
+    }
+}
+
 /// Constrained intra prediction in an MBAFF frame: a field macroblock beside a frame pair of one
 /// intra (I_PCM) and one inter macroblock sees half of its left column as available, the half of
 /// its lines in the intra macroblock (8.3.1.2 with 6.4.12.2): Intra16x16 needs the whole column
