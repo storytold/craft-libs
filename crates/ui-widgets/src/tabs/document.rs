@@ -448,7 +448,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 };
                 let mut tab = Tab::new(document.label.clone());
                 if let Some((icon, description)) = &document.leading_icon {
-                    tab = tab.icon(icon.clone()).description(description.clone());
+                    tab = tab.status_icon(icon.clone(), description.clone());
                 }
                 tab = match closes {
                     TabCloses::Platform => tab.closable(document.closable),

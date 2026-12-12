@@ -294,6 +294,8 @@ pub struct Tab<'a> {
     /// An icon before the label.
     #[prop(into)]
     icon: Option<IconSpec<'a>>,
+    /// The accessible status of the document indicated by its leading icon.
+    status_description: Option<String>,
     /// Unsaved changes: a `*` after the detail, or after the label without one; the marker dot there under
     /// [`DocumentTabLook::Shrinking`](super::DocumentTabLook::Shrinking).
     #[prop(flag)]
@@ -342,6 +344,7 @@ impl<'a> Tab<'a> {
             width: super::TabWidth::Natural,
             detail: None,
             icon: None,
+            status_description: None,
             modified: false,
             spaced_mark: false,
             name_len: None,
@@ -354,6 +357,11 @@ impl<'a> Tab<'a> {
             event: None,
         }
         .label(label)
+    }
+
+    pub(super) fn status_icon(mut self, icon: IconSpec<'a>, description: String) -> Self {
+        self.status_description = Some(description);
+        self.icon(icon)
     }
 
     /// Whether the tab can be closed.
@@ -731,10 +739,18 @@ impl Component for Tab<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let words = cx.words::<TabWords>();
         let label = cx.resolved.label;
-        access.name(Name::Text(self.name(label, &words)));
-        if let Some(description) = cx.resolved.description {
+        let name = self.name(label, &words);
+        if let Some(status) = self.status_description.as_deref().filter(|status| !status.is_empty()) {
+            let tooltip = cx.resolved.tooltip_text(&cx.env);
+            if let Some(tip) = tooltip.filter(|tip| !tip.is_empty() && tip != &name && tip != status) {
+                access.description(format!("{tip}\n{status}"));
+            } else {
+                access.description(status);
+            }
+        } else if let Some(description) = cx.resolved.description {
             access.description(description);
         }
+        access.name(Name::Text(name));
         if let Some(position) = self.position {
             access.position(position);
         }
