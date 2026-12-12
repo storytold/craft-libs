@@ -1,8 +1,9 @@
 # craft-xcf
 
-GIMP XCF images (`.xcf`, `.xcf.gz`), read. Written from the public specification
-(<https://developer.gimp.org/core/standards/xcf/>, versions 0 to 26) and from files GIMP 3.2
-writes; no GIMP code is used.
+Reads GIMP XCF images (`.xcf`, `.xcf.gz`). The
+[public specification](https://developer.gimp.org/core/standards/xcf/) describes
+the file layout. See [the independent framing review and zlib implementation
+record](clean-room/tile-decoding.md) for evidence, scope and outstanding review.
 
 - `is_xcf`, `is_gzipped_xcf`, `gunzip`: recognise a file and inflate a compressed one.
 - `Xcf::parse`: the header, the image properties and every layer structure, as an `Image`:
@@ -23,6 +24,19 @@ The reader repairs what GIMP writes wrongly: the length words of `PROP_COLORMAP`
 Layer modes, colour tags and composite settings stay numbers: what they mean to an application
 is not decided here. Paths, layer effects and text or vector layer data are not read (their
 presence is reported). There is no writer.
+
+## Tile framing
+
+The tile range checks derive from the [published XCF format specification](https://developer.gimp.org/core/standards/xcf/),
+using the sections “XCF file”, “Basic data types”, “Pixel data: Tiles”, “The hierarchy structure” and “Levels”
+as available on December 9, 2026. The first level lists a tile offset for each grid position and ends with a zero.
+A drawable's ordered tile data occupies one contiguous region and can appear before or after its level structure.
+The reader protects the parsed hierarchy header and the active level structure, including the tile table terminator.
+Dummy levels remain unused.
+
+The framing tests generate original byte fixtures from these layouts. They cover both pointer widths and
+structural boundaries. The reader-level uncompressed fixture checks a complete tile before its level table and
+rejects a short tile at the same boundary.
 
 ## Limits
 

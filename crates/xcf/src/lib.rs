@@ -2,8 +2,8 @@
 //! GIMP XCF (`.xcf`, `.xcf.gz`), read. Layout from the public specification
 //! (<https://developer.gimp.org/core/standards/xcf/>, versions 0 to 26): a header, image
 //! properties, then pointers to layer, channel and path structures; each drawable's pixels sit in
-//! 64×64 tiles, uncompressed, RLE-coded or zlib-coded. Written from the specification and from
-//! files GIMP 3.2 writes; no GIMP code.
+//! 64×64 tiles, uncompressed, RLE-coded or zlib-coded. See the crate's
+//! `clean-room/tile-decoding.md` for the scope and limits of the independent review.
 //!
 //! - [`Xcf::parse`] reads the header, the image properties and every layer's structure into an
 //!   [`Image`]: no pixel is decoded.
@@ -17,7 +17,9 @@
 
 #[cfg(test)]
 mod tests;
+mod tile_framing;
 mod tiles;
+mod zlib_tile;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -738,7 +740,8 @@ impl<'a> Xcf<'a> {
         }
         let across = w.div_ceil(TILE) as usize;
         let down = h.div_ceil(TILE) as usize;
-        let tiles = tile_offsets(&mut l, lptr, across * down, keep_going)?;
+        let pointer_bytes = if c.wide { 8 } else { 4 };
+        let tiles = tile_framing::read(self.c.b, hptr..c.pos, lptr, pointer_bytes, across * down, keep_going)?;
         if !keep_going() {
             return Err(Error::Cancelled);
         }
@@ -747,14 +750,13 @@ impl<'a> Xcf<'a> {
         data.resize(count, 0.0f32);
         let stride = w as usize * channels;
         let side = TILE as usize;
-        for (i, &at) in tiles.iter().enumerate() {
+        for (i, range) in tiles.ranges().enumerate() {
             if i % 64 == 0 && !keep_going() {
                 return Err(Error::Cancelled);
             }
             let (tx, ty) = (i % across, i / across);
             let (tw, th) = ((w as usize - tx * side).min(side), (h as usize - ty * side).min(side));
-            let end = tiles.get(i + 1).copied().unwrap_or(self.c.b.len());
-            let input = self.c.b.get(at..end).ok_or_else(|| invalid("a tile pointer is outside the file"))?;
+            let input = self.c.b.get(range).ok_or_else(|| invalid("a tile range is outside the file"))?;
             let raw = tiles::decode(input, self.image.compression, bpp, tw * th)?;
             for (py, row) in raw.chunks_exact(tw * bpp).enumerate() {
                 let start = (ty * side + py) * stride + tx * side * channels;
@@ -777,36 +779,6 @@ impl<'a> Xcf<'a> {
         }
         Ok(Pixels { width: w, height: h, channels, data })
     }
-}
-
-/// The first level has one increasing offset per tile, then a zero terminator.
-/// Validate before allocating the output or deriving a compressed tile's byte extent.
-fn tile_offsets(level: &mut Cursor<'_>, level_start: usize, count: usize, keep_going: &dyn Fn() -> bool) -> Result<Vec<usize>> {
-    let mut tiles = Vec::new();
-    tiles.try_reserve_exact(count).map_err(|_| invalid("not enough memory for tile offsets"))?;
-    for index in 0..count {
-        if index % 64 == 0 && !keep_going() {
-            return Err(Error::Cancelled);
-        }
-        let offset = level.ptr()?;
-        if offset == 0 {
-            return Err(invalid("the tile list ends before every tile"));
-        }
-        if offset >= level.b.len() {
-            return Err(invalid("a tile pointer is outside the file"));
-        }
-        if tiles.last().is_some_and(|&previous| offset <= previous) {
-            return Err(invalid("tile offsets must increase"));
-        }
-        tiles.push(offset);
-    }
-    if level.ptr()? != 0 {
-        return Err(invalid("the tile list is missing its zero terminator"));
-    }
-    if tiles.iter().any(|offset| (level_start..level.pos).contains(offset)) {
-        return Err(invalid("a tile points into its own level table"));
-    }
-    Ok(tiles)
 }
 
 fn image_props(c: &mut Cursor<'_>, image: &mut Image) -> Result<()> {
