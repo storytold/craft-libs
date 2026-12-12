@@ -1318,8 +1318,8 @@ impl Drop for Registered {
 /// open, which gives the same `File` as a scan, its warnings too. A saved index whose units do not
 /// start at their stream's packets in the file, or that was damaged in the store, is not used: the
 /// file is scanned again and saved again. For a transport stream (192-byte packets, garbage that
-/// loses sync once) and a program stream. A buffer without a content version does not use the
-/// store.
+/// loses sync once), a program stream, and a transport stream of Opus (with a trim), AV1 and
+/// MPEG-4 Part 2. A buffer without a content version does not use the store.
 #[test]
 fn an_index_store_keeps_the_scan() {
     let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1335,11 +1335,11 @@ fn an_index_store_keeps_the_scan() {
     }
     let ts = mux.out;
     let ps = work_tests::big_program_stream(false, 40).0;
-    for data in [ts, ps] {
+    for (data, loses_sync) in [(ts, true), (ps, false), (opus_av1_mpeg4::seed(), false)] {
         let reference = open(&data).unwrap();
         let expected = format!("{reference:?}");
         assert!(reference.streams.iter().all(|s| !s.units.is_empty()), "{expected}");
-        if matches!(reference.format, Format::Ts { .. }) {
+        if loses_sync {
             assert!(reference.warnings.iter().any(|w| w.contains("lost packet sync")), "{:?}", reference.warnings);
         }
         let store = std::sync::Arc::new(CountingStore::new());

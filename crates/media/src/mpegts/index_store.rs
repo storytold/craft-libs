@@ -34,7 +34,7 @@
 
 use std::sync::{Arc, PoisonError, RwLock};
 
-use super::{ByteSource, Codec, File, Format, LpcmFormat, PictureInfo, Stream, StreamId, Unit};
+use super::{ByteSource, Codec, File, Format, LpcmFormat, OpusConfig, OpusTrim, PictureInfo, Stream, StreamId, Unit};
 
 /// Where an app keeps transport and program stream indexes between runs (a directory, a
 /// database…).
@@ -68,24 +68,27 @@ pub(crate) fn index_store() -> Option<Arc<dyn IndexStore>> {
 
 /// How much of the end of a file its key is made of (the start: what `open` read to sniff it).
 const TAIL_BYTES: u64 = 64 * 1024;
-/// The first bytes of a saved index: its form, version 1.
-const MAGIC: &[u8; 8] = b"CMTSIX01";
+/// The first bytes of a saved index: its form, version 2 (1 had no Opus, AV1 or MPEG-4 Part 2
+/// streams).
+const MAGIC: &[u8; 8] = b"CMTSIX02";
 /// The craft-media version that wrote a saved index: another version's scan may index a file
 /// differently, so its indexes are not used.
 const WRITER: &str = env!("CARGO_PKG_VERSION");
 /// The seed of a saved index's checksum (FNV-1a of everything before it).
 const CHECK_SEED: u64 = 0xcbf2_9ce4_8422_2325;
 /// The fewest bytes a saved stream takes: its id (3), stream type, codec, language length and
-/// LPCM flag (1 each), packet and skipped byte counts and unit count (8 each).
-const STREAM_BYTES: usize = 3 + 4 + 3 * 8;
+/// LPCM, Opus and AV1 flags (1 each), packet and skipped byte counts and unit count (8 each).
+const STREAM_BYTES: usize = 3 + 6 + 3 * 8;
 /// The fewest bytes a saved unit takes: flags, size, position and offset.
 const UNIT_BYTES: usize = 1 + 4 + 8 + 4;
+/// The bytes a saved Opus trim takes: its unit, start and end.
+const TRIM_BYTES: usize = 8 + 2 + 2;
 /// How many of a stream's units are checked against the file (spread over the table), besides
 /// the last.
 const UNIT_CHECKS: usize = 16;
 /// The codecs that carry no value, by their tag in a saved index. Changing this table changes the
 /// saved form: change [`MAGIC`]'s version with it.
-const PLAIN_CODECS: [Codec; 13] = [
+const PLAIN_CODECS: [Codec; 16] = [
     Codec::Mpeg1Video,
     Codec::Mpeg2Video,
     Codec::H264,
@@ -99,6 +102,9 @@ const PLAIN_CODECS: [Codec; 13] = [
     Codec::TrueHd,
     Codec::LpcmBluray,
     Codec::LpcmDvd,
+    Codec::Mpeg4Part2,
+    Codec::Av1,
+    Codec::Opus,
 ];
 /// The tag of a subtitle codec, followed by its index in [`SUBTITLES`].
 const SUBTITLE_TAG: u8 = 0xFE;
@@ -136,7 +142,8 @@ fn fnv1a(seed: u64, parts: &[&[u8]]) -> u64 {
 
 /// The saved form of `file`, the index of a file `len` bytes long. `None` when it holds something
 /// the form cannot name (a subtitle format not in [`SUBTITLES`], a language that is empty or
-/// longer than 255 bytes, a text longer than 4 GiB).
+/// longer than 255 bytes, an Opus mapping that does not have an entry for each channel, a text
+/// longer than 4 GiB).
 pub(crate) fn encode(file: &File, len: u64) -> Option<Vec<u8>> {
     let units: usize = file.streams.iter().map(|s| s.units.len()).sum();
     let mut out = Vec::with_capacity(64 + file.streams.len() * 64 + units.saturating_mul(UNIT_BYTES + 8));
@@ -209,6 +216,27 @@ fn put_stream(out: &mut Vec<u8>, s: &Stream) -> Option<()> {
             for value in [f.sample_rate, f.channels, f.bits] {
                 out.extend_from_slice(&value.to_le_bytes());
             }
+        }
+        None => out.push(0),
+    }
+    match &s.opus {
+        Some(o) => {
+            out.extend_from_slice(&[1, o.channels, o.family, o.streams, o.coupled]);
+            (o.mapping.len() == usize::from(o.channels)).then_some(())?;
+            out.extend_from_slice(&o.mapping);
+            put_count(out, o.trims.len());
+            for t in &o.trims {
+                out.extend_from_slice(&u64::try_from(t.unit).ok()?.to_le_bytes());
+                out.extend_from_slice(&t.start.to_le_bytes());
+                out.extend_from_slice(&t.end.to_le_bytes());
+            }
+        }
+        None => out.push(0),
+    }
+    match s.av1c {
+        Some(record) => {
+            out.push(1);
+            out.extend_from_slice(&record);
         }
         None => out.push(0),
     }
@@ -326,6 +354,8 @@ fn stream(r: &mut Reader<'_>, format: Format, len: u64) -> Option<Stream> {
         n => Some(std::str::from_utf8(r.take(n)?).ok()?.to_owned()),
     };
     let lpcm = if r.flag()? { Some(LpcmFormat { sample_rate: r.u32()?, channels: r.u32()?, bits: r.u32()? }) } else { None };
+    let opus = if r.flag()? { Some(opus(r)?) } else { None };
+    let av1c = if r.flag()? { Some(r.take(4)?.try_into().ok()?) } else { None };
     let pes_packets = r.u64()?;
     let skipped_bytes = r.u64()?;
     // what a unit's packet holds at least: a whole transport stream packet, a PES packet header
@@ -342,7 +372,27 @@ fn stream(r: &mut Reader<'_>, format: Format, len: u64) -> Option<Stream> {
         }
         units.push(u);
     }
-    Some(Stream { id, stream_type, codec, language, units, lpcm, opus: None, av1c: None, pes_packets, skipped_bytes })
+    // every trim is a unit's
+    if opus.as_ref().is_some_and(|o| o.trims.last().is_some_and(|t| t.unit >= units.len())) {
+        return None;
+    }
+    Some(Stream { id, stream_type, codec, language, units, lpcm, opus, av1c, pes_packets, skipped_bytes })
+}
+
+/// A saved Opus configuration: a mapping entry for each channel, and its trims in unit order.
+fn opus(r: &mut Reader<'_>) -> Option<OpusConfig> {
+    let (channels, family, streams, coupled) = (r.byte()?, r.byte()?, r.byte()?, r.byte()?);
+    let mapping = r.take(usize::from(channels))?.to_vec();
+    let count = r.count(TRIM_BYTES)?;
+    let mut trims: Vec<OpusTrim> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let trim = OpusTrim { unit: usize::try_from(r.u64()?).ok()?, start: r.u16()?, end: r.u16()? };
+        if trims.last().is_some_and(|last| last.unit >= trim.unit) {
+            return None;
+        }
+        trims.push(trim);
+    }
+    Some(OpusConfig { channels, family, streams, coupled, mapping, trims })
 }
 
 fn unit(r: &mut Reader<'_>) -> Option<Unit> {
@@ -494,6 +544,9 @@ mod tests {
             Codec::TrueHd,
             Codec::LpcmBluray,
             Codec::LpcmDvd,
+            Codec::Mpeg4Part2,
+            Codec::Av1,
+            Codec::Opus,
             Codec::Unknown(0),
             Codec::Unknown(0xFF),
         ];
@@ -526,7 +579,12 @@ mod tests {
         let mut lpcm = stream(StreamId::Pid(0x1100), Codec::LpcmBluray, vec![unit(192, None, Some(4), None)]);
         lpcm.language = Some("jpn".into());
         lpcm.lpcm = Some(LpcmFormat { sample_rate: 48_000, channels: 6, bits: 24 });
-        let mut streams = vec![video, lpcm];
+        let mut opus = stream(StreamId::Pid(0x1110), Codec::Opus, vec![unit(192, Some(0), None, None), unit(192 * 2, Some(960), None, None)]);
+        let trims = vec![OpusTrim { unit: 0, start: 312, end: 0 }, OpusTrim { unit: 1, start: 0, end: 100 }];
+        opus.opus = Some(OpusConfig { channels: 3, family: 255, streams: 2, coupled: 1, mapping: vec![0, 255, 1], trims });
+        let mut av1 = stream(StreamId::Pid(0x1120), Codec::Av1, vec![unit(192, Some(0), None, None)]);
+        av1.av1c = Some([0x81, 0x08, 0x0C, 0x1F]);
+        let mut streams = vec![video, lpcm, opus, av1];
         streams.extend(codecs().into_iter().enumerate().map(|(i, codec)| stream(StreamId::Pid(0x1200 + i as u16), codec, Vec::new())));
         streams.push(stream(StreamId::Pid(0x1FFF), Codec::H264, vec![unit(LEN - 192, None, None, None)]));
         File {
@@ -598,6 +656,9 @@ mod tests {
         assert!(refused(&|f| f.streams[0].id = StreamId::Ps { stream_id: 0xE0, sub_id: None }), "a program stream id in a transport stream");
         assert!(refused(&|f| f.format = Format::Ts { packet_size: 188, sync_offset: 4 }), "a packet layout `sniff` never gives");
         assert!(refused(&|f| f.pcr_range = Some((5, 4))), "a clock range that runs backwards");
+        let trim = |f: &mut File, i: usize, unit: usize| f.streams[2].opus.as_mut().expect("Opus").trims[i].unit = unit;
+        assert!(refused(&|f| trim(f, 1, 2)), "a trim past the units");
+        assert!(refused(&|f| trim(f, 0, 1)), "two trims of one unit");
         let mut ps = ps_file();
         ps.streams[0].units[0].pos = LEN - 5;
         assert!(decode(&encode(&ps, LEN).expect("encodes"), LEN).is_none(), "a PES header past the end of the file");
@@ -616,10 +677,10 @@ mod tests {
         broken[warning + 4] = 0xFF;
         assert!(decode(&resealed(&broken), LEN).is_none());
         // A codec tag past the table (the program stream's last stream ends with its codec tag,
-        // language, LPCM flag and three counts).
+        // language, LPCM, Opus and AV1 flags and three counts).
         let ps = encode(&ps_file(), LEN).expect("encodes");
         let mut tagged = ps[..ps.len() - 8].to_vec();
-        let at = tagged.len() - 2 - 3 * 8 - 1;
+        let at = tagged.len() - 4 - 3 * 8 - 1;
         assert_eq!(tagged[at], 0, "MPEG-1 video's tag");
         tagged[at] = PLAIN_CODECS.len() as u8;
         assert!(decode(&resealed(&tagged), LEN).is_none());
@@ -627,6 +688,10 @@ mod tests {
         let mut unnamed = ps_file();
         unnamed.streams[1].codec = Codec::Subtitle("closed captions");
         assert!(encode(&unnamed, LEN).is_none());
+        // Nor is an Opus mapping that leaves a channel out.
+        let mut unmapped = ts_file();
+        unmapped.streams[2].opus.as_mut().expect("Opus").channels = 4;
+        assert!(encode(&unmapped, LEN).is_none());
         // A huge count with nothing behind it (with a checksum that matches) allocates nothing.
         let mut huge = body[..body.len() - UNIT_BYTES - 8].to_vec();
         huge.extend_from_slice(&u64::MAX.to_le_bytes());
