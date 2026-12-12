@@ -342,6 +342,30 @@ mod tests {
         assert_eq!(mask[32 * 64 + 32], 7);
     }
 
+    /// A repair whose donors all sit on the sensor ceiling is no measurement: it averages clipped
+    /// values, so it stays clipped instead of reading as an unclipped ~0.714 inside the plateau.
+    #[test]
+    fn list_two_repair_from_clipped_neighbours_stays_clipped() {
+        let mut bytes = plateau_dng();
+        omit_white_level(&mut bytes);
+        let mut raw = craft_raw::decode(&bytes).unwrap();
+        raw.opcodes.list2.push(Opcode::FixBadPixelsList { bayer_phase: 0, points: vec![(64, 64), (0, 0)], rects: vec![] });
+        let mut tagged = raw.clone();
+        tagged.level_sources.white = craft_raw::LevelSource::Metadata;
+        let unclipped = tagged.normalized().unwrap();
+        assert!(unclipped.data[64 * 128 + 64] < 0.75);
+        let adjusted = raw.normalized().unwrap();
+        assert_eq!(adjusted.data[64 * 128 + 64], 1.);
+        // The low-valued repair at (0, 0) keeps its value.
+        assert!(unclipped.data[0] < 0.5);
+        assert_eq!(adjusted.data[0], unclipped.data[0]);
+        let (preview, mask) = raw.develop_binned_masked(2, 0.99).unwrap().unwrap();
+        assert_eq!(mask[32 * 64 + 32], 7);
+        assert_eq!(preview.get(32, 32), [1.; 3]);
+        assert_eq!(mask[0], 0);
+        assert_eq!(preview.get(0, 0)[0], unclipped.data[0]);
+    }
+
     #[test]
     fn list_two_scaling_preserves_sensor_clipping_and_unclipped_exposure() {
         use craft_raw::opcodes::Area;

@@ -100,7 +100,7 @@ fn op_cost(op: &Opcode, w: usize, h: usize, cpp: usize) -> usize {
 }
 
 pub fn apply_list(list: &[Opcode], buf: &mut [f32], w: usize, h: usize, cpp: usize, cfa: Option<&Cfa>, scale: f32) {
-    apply_list_capped(list, buf, w, h, cpp, cfa, scale, MAX_BAD_PIXELS, |_, _| {});
+    apply_list_capped(list, buf, w, h, cpp, cfa, scale, MAX_BAD_PIXELS, |_, _, _| {});
 }
 
 /// [`apply_list`] with each bad-pixel opcode repairing at most `max_bad_pixels` pixels.
@@ -114,7 +114,7 @@ pub(super) fn apply_list_capped(
     cfa: Option<&Cfa>,
     scale: f32,
     max_bad_pixels: usize,
-    mut repaired: impl FnMut(usize, usize),
+    mut repaired: impl FnMut(usize, usize, &[(usize, usize)]),
 ) {
     let mut budget = w.saturating_mul(h).saturating_mul(cpp).max(1).saturating_mul(MAX_LIST_PASSES);
     for op in list {
@@ -216,7 +216,17 @@ pub(super) fn apply_list_capped(
 }
 
 /// Replace listed pixels with the mean of the nearest same-colour neighbours that are not themselves bad.
-fn fix_pixels(buf: &mut [f32], w: usize, h: usize, cpp: usize, cfa: Option<&Cfa>, bad: &[(usize, usize)], repaired: &mut impl FnMut(usize, usize)) {
+/// `repaired` receives each repaired pixel and the donors its value was averaged from.
+#[allow(clippy::too_many_arguments)]
+fn fix_pixels(
+    buf: &mut [f32],
+    w: usize,
+    h: usize,
+    cpp: usize,
+    cfa: Option<&Cfa>,
+    bad: &[(usize, usize)],
+    repaired: &mut impl FnMut(usize, usize, &[(usize, usize)]),
+) {
     if bad.is_empty() {
         return;
     }
@@ -233,17 +243,19 @@ fn fix_pixels(buf: &mut [f32], w: usize, h: usize, cpp: usize, cfa: Option<&Cfa>
         for p in 0..cpp {
             let mut sum = 0.0;
             let mut n = 0;
+            let mut donors = [(0, 0); 8];
             for (dx, dy) in [(-step, 0), (step, 0), (0, -step), (0, step), (-step, -step), (step, step), (-step, step), (step, -step)] {
                 let (nx, ny) = (x as isize + dx, y as isize + dy);
                 if nx < 0 || ny < 0 || nx >= w as isize || ny >= h as isize || is_bad.contains(&(nx as usize, ny as usize)) {
                     continue;
                 }
                 sum += buf[(ny as usize * w + nx as usize) * cpp + p];
+                donors[n] = (nx as usize, ny as usize);
                 n += 1;
             }
             if n > 0 {
                 buf[(y * w + x) * cpp + p] = sum / n as f32;
-                repaired(x, y);
+                repaired(x, y, &donors[..n]);
             }
         }
     }

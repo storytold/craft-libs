@@ -161,11 +161,21 @@ impl RawDevelopExt for RawImage {
             }
         });
         let cfa = self.cfa.as_ref().map(|c| c.shifted(a.x, a.y));
-        opcodes::apply_list_capped(&self.opcodes.list2, &mut out, a.width, a.height, cpp, cfa.as_ref(), 1.0, opcodes::MAX_BAD_PIXELS, |x, y| {
-            if let Some(saturation) = &mut saturation {
-                saturation.repaired(a.x + x, a.y + y);
-            }
-        });
+        opcodes::apply_list_capped(
+            &self.opcodes.list2,
+            &mut out,
+            a.width,
+            a.height,
+            cpp,
+            cfa.as_ref(),
+            1.0,
+            opcodes::MAX_BAD_PIXELS,
+            |x, y, donors| {
+                if let Some(saturation) = &mut saturation {
+                    saturation.repaired(a.x + x, a.y + y, donors.iter().map(|&(dx, dy)| (a.x + dx, a.y + dy)));
+                }
+            },
+        );
         // List2 can attenuate a value at white or mix it into neighbouring
         // samples. Finish the correction on the original exposure before
         // carrying the sensor clip decision into masks and demosaicing.
