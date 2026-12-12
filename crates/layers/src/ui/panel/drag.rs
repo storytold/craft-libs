@@ -195,8 +195,9 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
 
 /// Whether dragged rows may land before position `insert` of `order`, the keys of the displayed `rows`. A pointer
 /// lands above or among a layer's effects or Smart Filter rows only over that layer's own row, which goes into it.
-/// A stacking key (`over` is `None`) may land right below the owner's row only when it has children and is open;
-/// a gap among its later effects or Smart Filter rows lands before the owner (see `host_place`).
+/// A stacking key redirected from the top level to the owner's first slot also sets `over` to that row. Otherwise
+/// (`over` is `None`), it may land right below the owner's row only when it has children and is open; a gap among its
+/// later effects or Smart Filter rows lands before the owner (see `host_place`).
 pub(super) fn accepts_gap<K: Clone + PartialEq>(
     drag: &ListDrag<LayerRowKey<K>>,
     rows: &dyn DisplayOrder<LayerRowKey<K>>,
@@ -230,7 +231,7 @@ pub(super) fn accepts_drop<T: LayerTree>(
                 LayerPosition::Before | LayerPosition::After => tree.parent(&layers.target),
             };
             // Check the resolved parent even when a flattened view matches neighbors alone: a drop beside a top-level
-            // layer must still obey the tree's top-level restriction, as must a stacking key or a gap below its effects.
+            // layer must still obey the tree's top-level restriction, as must a gap below its effects.
             if parent.is_none() && !tree.top_level_takes(&mv.keys) {
                 return false;
             }
