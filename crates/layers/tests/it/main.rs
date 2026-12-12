@@ -7,6 +7,7 @@ pub(crate) mod inherited_lock;
 mod kind_button_look_tests;
 pub(crate) mod options;
 pub(crate) mod panel_badges;
+pub(crate) mod panel_disabled_scope;
 pub(crate) mod panel_drag_menu;
 pub(crate) mod panel_eye;
 pub(crate) mod panel_eye_menu;
