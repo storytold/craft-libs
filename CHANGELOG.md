@@ -4,6 +4,44 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### Minimized and covered floating windows are no longer painted
+
+- Repinned egui at `dab3e05b3ee4636814834c5d846e12ebcf133dc6`, the head of egui's `next` branch and
+  `craft::egui_fork::REV`. An immediate viewport whose window is minimized or fully covered still runs its pass, but is
+  not painted or presented until it is shown again (storytold/egui#118). Presenting to a minimized window is the likely
+  cause of WordCraft closing on 4th generation Intel graphics under Windows (storytold/wordcraft#10587). The winit pin
+  does not change.
+
+### craft-font-manager: the font menu keeps its size while it is open
+
+- `FontPicker`'s menu keeps its width and its height whatever the filters and the typed text leave in the list, so its
+  edges and the rows of the class column stay where they are. The name column has one width, and a longer name is cut
+  and shows whole in its row's tooltip. The list keeps room for as many rows as it holds with no filter on, up to what
+  fits in the window, also when few families or the empty list's text show. A window too narrow for the least name and
+  sample columns shows the names without their samples.
+- The line of the toolbar's filter summary, and in the `Chips` layout the line of the Show Similar chip, keep their
+  room while no filter is on, and the menu may be one line taller for it. A summary or a family name longer than the
+  menu is cut at its end.
+- The preview banner takes the menu's width instead of widening the menu to its sample.
+
+### craft-ui-patterns: pictures before a choice row's options
+
+- `Param::option_pictures(aspect, paint)` draws a picture before the label of every option of a choice row, in the open
+  list and on the closed field, through `Select::picture`. `paint` gets the option's id. The pictures take the place
+  of the row's option icons. The options keep their labels as their accessible names, and the row stores the same ids.
+
+### craft-ui-canvas, craft-ui-contract: slim ruler strips, and a left ruler that keeps its numbers
+
+- `RulerStrip` sets how thick the canvas rulers' strips are, app-wide. `RulerStrip::Slim` makes them as thin as the
+  numbers and the short ticks allow (14 points compact, 15 comfortable), for a drawing canvas that shows no text or
+  page ruler along them. The default, `RulerStrip::Tall`, keeps the thickness the strips have (18 and 20 points). An app
+  opts in with `root.values.set(RulerStrip::Slim)`.
+- The left ruler keeps its stacked numbers where a shorter tick would run into one, as at many zooms with numbers of two
+  digits or more. The tick is shortened, or left out when a short one would run into the number too; before, the number
+  was left out. A number too long for its step stacks its characters closer, down to 0.8 of their size, and is left out
+  only where it still does not fit. The top ruler shortens the tick that a long number reaches in the same way.
+- `TickRank::length` gives the length of a tick of a rank in a strip of a given depth.
+
 ### craft-ui-contract, craft-ui-panels: a dialog on a short screen keeps its buttons in reach
 
 - A ruled header with `HeaderRoom::Full`, as every dialog's title row has, keeps `HeaderRoom::Half`'s room when the
@@ -22,6 +60,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   it to the splits, dock columns and floating windows that hold the panel from the next pass, on top of
   `PanelSpec::limits`. A minimized group, a group the host's `group_view` shows and a `host_body` panel are not
   measured, and a stepped column (one with steps and a valid `PanelSpec::grid`) keeps the widths of its steps.
+
+### craft-color-ui, craft-ui-panels: a swatch pair can fill its width
+
+- `SwatchPair::fill_width(true)` grows the two wells, in proportion, to take the width of a room wider than their full
+  size, such as under a two-column tool rail. The Default and Swap buttons and the widths of the outlines, the gap and
+  the frame stay. It is off by default.
+- Round wells drawn smaller or larger than their full size keep corners of half their drawn side.
+- A `ToolRail` with `footer_scrolls` measures a footer item whose height follows its width, as this pair's does, at the
+  width the rail gives it.
 
 ### X11 tool windows stay off the taskbar
 
@@ -126,6 +173,33 @@ All crates share the workspace version. See [the versioning policy](docs/version
   end.
 - Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
   a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
+
+### craft-media: the sample description an MP4 track decodes
+
+- `isobmff::Track::decoded_entry` is the sample description `Track::codec_params` describes: the first sample's,
+  or the first entry for a track without samples or when that index names no entry. A track's samples can use
+  another description than its first, so a stream's size, colour or Dolby Vision configuration is described from
+  this entry; `Track::video` and `Track::codec` still read the first entry. A track whose samples use more than
+  one description (`Track::has_mixed_descriptions`) needs the entry per sample: `decoded_entry` describes only the
+  samples that name it, and another sample's is the entry its `Sample::description_index` names in
+  `Track::entries` (storytold/craft-libs#7216).
+
+### craft-media: Matroska block addition mappings
+
+- `matroska::MkvWriter` writes a track's block addition mappings: `TrackSpec::block_addition_mappings`, a list of
+  the new `matroska::BlockAdditionMapping` (RFC 9559 `BlockAdditionMapping`: `BlockAddIDType`, and the optional
+  `BlockAddIDValue`, `BlockAddIDName` and `BlockAddIDExtraData`), goes in the track's `TrackEntry` in order.
+  `TrackSpec::new` sets none, and a track without mappings is written byte for byte as before. `MkvWriter::new`
+  refuses a mapping value under 2, a value with type 0 (whose `BlockAddID` is 1, under the value's range) or a
+  name that isn't printable ASCII, which RFC 9559 doesn't allow, and a track with more than one Dolby Vision
+  mapping, which would read back as no configuration.
+- `BlockAdditionMapping::dolby_vision` (with the `isobmff` feature) is the mapping for an
+  `isobmff::DolbyVisionConfig`: its box type as a big-endian integer and its record. A Matroska file keeps a Dolby
+  Vision source's configuration when the writer adds this mapping to the track's `block_addition_mappings`, which
+  `TrackSpec::new` leaves empty, and `Track::dolby_vision` reads back its summary (storytold/craft-libs#7155).
+- **Breaking:** a `matroska::TrackSpec` written as a struct literal adds `block_addition_mappings: Vec::new()`. No
+  app builds one: the main branches of craft-launcher, designcraft, effectcraft, figcraft, filmcraft, lightcraft,
+  pdfcraft, photocraft and vectorcraft use `TrackSpec::new`.
 
 ### craft-media: Matroska integer elements over 8 bytes
 

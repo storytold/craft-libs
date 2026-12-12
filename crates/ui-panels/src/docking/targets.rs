@@ -516,11 +516,13 @@ pub struct DockTargets<P> {
     /// The groups shown in the pass, in the order they showed, each with its id, layer, rect, active panel and
     /// members.
     groups: Vec<ShownGroup<P>>,
+    /// The view the spots registered now take drops in ([`Self::register_clip`]): a scrolled column's.
+    clip: Option<Rect>,
 }
 
 impl<P> Default for DockTargets<P> {
     fn default() -> Self {
-        DockTargets { targets: Vec::new(), room: None, groups: Vec::new() }
+        DockTargets { targets: Vec::new(), room: None, groups: Vec::new(), clip: None }
     }
 }
 
@@ -558,8 +560,13 @@ impl<P: Clone> DockTargets<P> {
     }
 
     /// Adds `spot`, taking drops over `rect`, over a tab strip only in `over_strip`, and marked against `applies`.
-    /// An empty or non-finite `rect` takes none.
+    /// An empty or non-finite `rect` takes none. Inside a view ([`Self::register_clip`]) the spot takes drops only
+    /// where the view shows it.
     fn add(&mut self, spot: DockSpot<P>, rect: Rect, applies: Rect, over_strip: Rect) {
+        let (rect, over_strip) = match self.clip {
+            Some(clip) => (rect.intersect(clip), over_strip.intersect(clip)),
+            None => (rect, over_strip),
+        };
         if rect.is_finite() && rect.is_positive() {
             self.targets.push(Target { spot, rect, applies, over_strip });
         }
@@ -754,6 +761,17 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
         Self::with_dock(ctx, dock, |targets| targets.room = Some(room));
     }
 
+    /// Registers `clip`, the view the spots and groups of the dock `dock` registered after it take drops and the
+    /// pointer in, until the next call; `None` lifts it. A column whose groups scroll registers its view, so a group
+    /// scrolled out of it takes no drop past the column's edges.
+    pub fn register_clip(ctx: &Context, dock: Id, clip: Option<Rect>) {
+        if !crate::runtime::measure::effect(ctx, "dock::register_target") {
+            return;
+        }
+        Self::journal(ctx, || (dock, clip), |ctx, &(dock, clip)| Self::register_clip(ctx, dock, clip));
+        Self::with_dock(ctx, dock, |targets| targets.clip = clip);
+    }
+
     /// Registers the group `group` (its component id) of the dock `dock`, shown on `layer` at `rect` with `active` as
     /// its shown panel and `members` as the keys of its panels: [`Self::panel_at`] answers from it, and
     /// `open_panel_menu` finds the group holding a panel in it.
@@ -778,7 +796,11 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
             },
         );
         if rect.is_finite() && rect.is_positive() {
-            Self::with_dock(ctx, dock, |targets| targets.groups.push(ShownGroup { group, layer, rect, panels }));
+            // A group scrolled out of the view still holds its panels; it answers no pointer there.
+            Self::with_dock(ctx, dock, |targets| {
+                let rect = targets.clip.map_or(rect, |clip| rect.intersect(clip));
+                targets.groups.push(ShownGroup { group, layer, rect, panels });
+            });
         }
     }
 

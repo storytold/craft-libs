@@ -914,10 +914,10 @@ impl<'a> LayerFilterBar<'a> {
                 FilterBy::Kind => {
                     let kinds = [
                         (FilterKind::Pixel, "image", &words.pixel),
-                        (FilterKind::Adjustment, "adjustment_layer", &words.adjustment),
+                        (FilterKind::Adjustment, "layer_kind_adjustment", &words.adjustment),
                         (FilterKind::Type, "text", &words.type_layers),
-                        (FilterKind::Shape, "square", &words.shape),
-                        (FilterKind::SmartObject, "app_window", &words.smart_object),
+                        (FilterKind::Shape, "layer_kind_shape", &words.shape),
+                        (FilterKind::SmartObject, "layer_kind_smart_object", &words.smart_object),
                     ];
                     toggles(ui, &kinds, FilterKind::name, &mut next.kinds);
                 }
@@ -973,7 +973,7 @@ impl<'a> LayerFilterBar<'a> {
                     let kinds = [
                         (SmartKind::Linked, "link", &words.smart_linked),
                         (SmartKind::Missing, "unlink", &words.smart_missing),
-                        (SmartKind::Embedded, "file", &words.smart_embedded),
+                        (SmartKind::Embedded, "layer_kind_smart_object", &words.smart_embedded),
                     ];
                     toggles(ui, &kinds, smart_salt, &mut next.smart);
                 }
