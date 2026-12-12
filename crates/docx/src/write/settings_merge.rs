@@ -334,8 +334,8 @@ fn is_compat_mode(child: &str) -> bool {
     let mut owned_uri = true;
     for attr in e.attributes().with_checks(false).flatten() {
         match attr.key.as_ref() {
-            b"w:name" => name = attr.value.as_ref() == b"compatibilityMode",
-            b"w:uri" => owned_uri = attr.value.as_ref() == b"http://schemas.microsoft.com/office/word",
+            b"w:name" | b"name" => name = attr.value.as_ref() == b"compatibilityMode",
+            b"w:uri" | b"uri" => owned_uri = attr.value.as_ref() == b"http://schemas.microsoft.com/office/word",
             _ => {}
         }
     }
@@ -380,7 +380,7 @@ fn merge_compat(orig: &str, generated: &str) -> Option<String> {
 /// The original fragment's byte content and unmodeled elements otherwise remain intact.
 fn compat_with_local_word_prefix(fragment: &str, uri: &str) -> Option<String> {
     let (_, _, name, _) = crate::children::first_element(fragment)?;
-    let prefix = name.split_once(':')?.0;
+    let prefix = name.split_once(':').map_or("", |(prefix, _)| prefix);
     if prefix == "w" {
         return Some(fragment.to_string());
     }
@@ -392,24 +392,45 @@ fn compat_with_local_word_prefix(fragment: &str, uri: &str) -> Option<String> {
         let tag = out.get(at..end)?;
         let mut rewritten = String::with_capacity(tag.len());
         let mut j = 0;
+        let mut quote = None;
+        if prefix.is_empty() {
+            let name_at = if tag.starts_with("</") { 2 } else { 1 };
+            rewritten.push_str(tag.get(..name_at)?);
+            rewritten.push_str("w:");
+            rewritten.push_str(tag.get(name_at..)?);
+            out.replace_range(at..end, &rewritten);
+            i = at + rewritten.len();
+            continue;
+        }
         while j < tag.len() {
             let rest = tag.get(j..)?;
             let after_lt = j == 1 || (j == 2 && tag.starts_with("</"));
             let after_space = tag.as_bytes().get(j.wrapping_sub(1)).is_some_and(u8::is_ascii_whitespace);
-            if (after_lt || after_space) && rest.starts_with(&format!("{prefix}:")) {
+            let rewrite = quote.is_none() && (after_lt || after_space) && rest.starts_with(&format!("{prefix}:"));
+            if rewrite {
                 rewritten.push_str("w:");
                 j += prefix.len() + 1;
             } else {
                 let ch = rest.chars().next()?;
                 rewritten.push(ch);
+                if matches!(ch, '\'' | '"') {
+                    quote = if quote == Some(ch) {
+                        None
+                    } else if quote.is_none() {
+                        Some(ch)
+                    } else {
+                        quote
+                    };
+                }
                 j += ch.len_utf8();
             }
         }
         out.replace_range(at..end, &rewritten);
         i = at + rewritten.len();
     }
-    let open_end = tag_end(&out)? + 1;
-    out.insert_str(open_end - 1, &format!(" xmlns:w=\"{uri}\""));
+    let (_, open_end, _, _) = crate::children::first_element(&out)?;
+    let at = out.get(..open_end)?.rfind("/>").unwrap_or(open_end - 1);
+    out.insert_str(at, &format!(" xmlns:w=\"{uri}\""));
     Some(out)
 }
 
@@ -503,7 +524,7 @@ fn root_tag_for_generated(orig: &str, open_end: usize, kids: &[Child]) -> Option
         match declarations.iter().find(|(declared, _)| declared == prefix) {
             Some((_, declared)) if declared == uri => {}
             Some(_) if prefix == "r" => {
-                if let Some((alias, _)) = declarations.iter().find(|(_, declared)| declared == uri) {
+                if let Some((alias, _)) = declarations.iter().find(|(alias, declared)| !alias.is_empty() && declared == uri) {
                     generated_r.clone_from(alias);
                 } else {
                     generated_r = fresh_ns_prefix("r", &declarations);
@@ -530,6 +551,52 @@ fn fresh_ns_prefix(base: &str, declarations: &[(String, String)]) -> String {
         }
         n += 1;
     }
+}
+
+fn rewrite_xml_prefix(markup: &str, from: &str, to: &str) -> Option<String> {
+    if from == to {
+        return Some(markup.to_string());
+    }
+    let mut out = String::with_capacity(markup.len());
+    let mut pos = 0;
+    while pos < markup.len() {
+        let Some(relative) = markup.get(pos..)?.find('<') else {
+            out.push_str(markup.get(pos..)?);
+            break;
+        };
+        let at = pos + relative;
+        out.push_str(markup.get(pos..at)?);
+        let end = at + tag_end(markup.get(at..)?)? + 1;
+        let tag = markup.get(at..end)?;
+        let mut i = 0;
+        let mut quote = None;
+        while i < tag.len() {
+            let rest = tag.get(i..)?;
+            let name_start = i == 1
+                || (i == 2 && tag.starts_with("</"))
+                || (quote.is_none() && tag.as_bytes().get(i.wrapping_sub(1)).is_some_and(u8::is_ascii_whitespace));
+            if quote.is_none() && name_start && rest.starts_with(&format!("{from}:")) {
+                out.push_str(to);
+                out.push(':');
+                i += from.len() + 1;
+                continue;
+            }
+            let ch = rest.chars().next()?;
+            out.push(ch);
+            if matches!(ch, '\'' | '"') {
+                quote = if quote == Some(ch) {
+                    None
+                } else if quote.is_none() {
+                    Some(ch)
+                } else {
+                    quote
+                };
+            }
+            i += ch.len_utf8();
+        }
+        pos = end;
+    }
+    Some(out)
 }
 
 pub fn merge(original: &[u8], generated: &[u8]) -> Option<Vec<u8>> {
@@ -569,7 +636,7 @@ pub fn merge(original: &[u8], generated: &[u8]) -> Option<Vec<u8>> {
         } else {
             text.to_string()
         };
-        Some(value.replace("r:", &format!("{generated_r}:")))
+        rewrite_xml_prefix(&value, "r", &generated_r)
     };
     let mut used = vec![false; g_kids.len()];
     let mark = |name: &str, used: &mut Vec<bool>| -> Option<usize> {
@@ -686,6 +753,34 @@ mod tests {
     }
 
     #[test]
+    fn default_namespace_compat_keeps_unowned_markup_and_siblings() {
+        let uri = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let orig = format!(r#"<settings xmlns="{uri}"><compat><usePrinterMetrics/></compat><rsids><rsidRoot val="00112233"/></rsids></settings>"#);
+        let out = String::from_utf8(merge(orig.as_bytes(), GEN.as_bytes()).unwrap()).unwrap();
+        assert!(out.contains("usePrinterMetrics"), "{out}");
+        assert!(out.contains("00112233"), "{out}");
+    }
+
+    #[test]
+    fn aliased_empty_compat_is_expanded_before_adding_a_binding() {
+        let orig = r#"<x:settings xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><x:compat/></x:settings>"#;
+        let out = String::from_utf8(merge(orig.as_bytes(), GEN.as_bytes()).unwrap()).unwrap();
+        assert!(
+            out.contains("<w:compat xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">")
+                || out.contains("<w:compat xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\""),
+            "{out}"
+        );
+        assert!(out.contains("compatibilityMode"), "{out}");
+    }
+
+    #[test]
+    fn alias_rewriting_does_not_change_quoted_values() {
+        let orig = r#"<x:settings xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><x:compat><x:compatSetting x:name="vendorSetting" x:val="keep x:value"/></x:compat><x:rsids/></x:settings>"#;
+        let out = String::from_utf8(merge(orig.as_bytes(), GEN.as_bytes()).unwrap()).unwrap();
+        assert!(out.contains("w:val=\"keep x:value\""), "{out}");
+    }
+
+    #[test]
     fn vendor_compatibility_mode_is_not_owned() {
         let orig = r#"<w:settings xmlns:w="w"><w:compat><w:doNotExpandShiftReturn/><w:compatSetting w:name="compatibilityMode" w:uri="urn:vendor" w:val="15"/></w:compat></w:settings>"#;
         assert!(has_unowned(orig.as_bytes()));
@@ -701,6 +796,24 @@ mod tests {
         assert!(out.contains("xmlns:r=\"urn:vendor\""), "{out}");
         assert!(out.contains("rel:id=\"rId1\""), "{out}");
         assert!(out.contains("00112233"), "{out}");
+    }
+
+    #[test]
+    fn default_namespace_is_not_used_for_relationship_attributes() {
+        let orig = r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:r="urn:vendor"><w:rsids/></w:settings>"#;
+        let generated = r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:attachedTemplate r:id="rId1"/></w:settings>"#;
+        let out = String::from_utf8(merge(orig.as_bytes(), generated.as_bytes()).unwrap()).unwrap();
+        assert!(out.contains(" r1:id=\"rId1\""), "{out}");
+        assert!(!out.contains(" r:id=\"rId1\""), "{out}");
+    }
+
+    #[test]
+    fn relationship_prefix_rewriting_does_not_touch_mail_merge_values() {
+        let orig = r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="urn:vendor" xmlns:rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:rsids/></w:settings>"#;
+        let generated = r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:mailMerge xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:query w:val="SELECT 'r:Name' AS Name"/><w:dataSource r:id="rId1"/></w:mailMerge></w:settings>"#;
+        let out = String::from_utf8(merge(orig.as_bytes(), generated.as_bytes()).unwrap()).unwrap();
+        assert!(out.contains("rel:id=\"rId1\""), "{out}");
+        assert!(out.contains("SELECT 'r:Name' AS Name"), "{out}");
     }
 
     #[test]

@@ -66,7 +66,7 @@ pub struct FontToEmbed {
     pub faces: Vec<(FontFace, Vec<u8>)>,
 }
 
-fn grouped_requests(files: &[FontToEmbed]) -> BTreeMap<String, Vec<(FontFace, Vec<u8>)>> {
+fn grouped_requests(files: &[FontToEmbed]) -> BTreeMap<String, Vec<(FontFace, &[u8])>> {
     let mut grouped = BTreeMap::new();
     for file in files {
         let name = file.name.trim();
@@ -76,7 +76,7 @@ fn grouped_requests(files: &[FontToEmbed]) -> BTreeMap<String, Vec<(FontFace, Ve
         let faces = grouped.entry(name.to_string()).or_insert_with(Vec::new);
         for (face, bytes) in &file.faces {
             if !bytes.is_empty() && bytes.len() <= MAX_FONT_FILE_BYTES && !faces.iter().any(|(seen, _)| seen == face) {
-                faces.push((*face, bytes.clone()));
+                faces.push((*face, bytes.as_slice()));
             }
         }
     }
@@ -143,32 +143,16 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
     let mut budget = MAX_EMBEDDED_BYTES;
     let mut written = 0usize;
     for (name, requested) in grouped {
-        // One file per face: a face given twice keeps the first one.
-        let mut faces: Vec<(FontFace, Vec<u8>)> = Vec::new();
-        for (face, bytes) in &requested {
-            if faces.iter().any(|(f, _)| f == face) {
-                continue;
-            }
-            if bytes.is_empty() || bytes.len() > MAX_FONT_FILE_BYTES {
-                continue;
-            }
-            let len = bytes.len() as u64;
-            if budget < len {
-                log::warn!("docx: the embedded fonts are past the {MAX_EMBEDDED_BYTES} byte budget; the rest are not written");
-                break;
-            }
-            budget -= len;
-            faces.push((*face, bytes.clone()));
-        }
-        if faces.is_empty() {
+        if requested.is_empty() {
             continue;
         }
         // Find the entry before allocating anything, so a table we cannot edit is left alone.
         let Some(entry) = table.entry(&name) else { continue };
-        let replacing = entry.as_ref().map_or(0, |(_, old)| old.iter().filter(|old| faces.iter().any(|(face, _)| face == &old.face)).count());
+        let replacing = entry.as_ref().map_or(0, |(_, old)| old.iter().filter(|old| requested.iter().any(|(face, _)| face == &old.face)).count());
         let available = MAX_EMBEDDED_FONTS.saturating_sub(existing_faces.saturating_sub(replacing));
-        faces.truncate(available);
-        if faces.is_empty() {
+        let mut candidates = requested;
+        candidates.truncate(available);
+        if candidates.is_empty() {
             continue;
         }
         let entry_close = entry.as_ref().map_or(table.close, |(entry, _)| entry.close_start);
@@ -180,7 +164,7 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
         count_references(&table.canonical, &mut references);
         let mut removed = BTreeMap::<String, usize>::new();
         if let Some((_, old)) = &entry {
-            for old in old.iter().filter(|old| faces.iter().any(|(face, _)| face == &old.face)) {
+            for old in old.iter().filter(|old| candidates.iter().any(|(face, _)| face == &old.face)) {
                 if let Some(id) = old.child.attr("r:id") {
                     *removed.entry(id.to_string()).or_default() += 1;
                 }
@@ -203,15 +187,21 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
                 .count()
         });
         let font_parts = manifest.parts.values().filter(|p| p.content_type == OBFUSCATED_FONT).count();
-        if font_parts.saturating_sub(removed_parts) + faces.len() > crate::package::MAX_EMBEDDED_PARTS
-            || rels.saturating_sub(removed_rels) + faces.len() > crate::package::MAX_EMBEDDED_RELS
-        {
+        let part_slots = crate::package::MAX_EMBEDDED_PARTS.saturating_sub(font_parts.saturating_sub(removed_parts));
+        let rel_slots = crate::package::MAX_EMBEDDED_RELS.saturating_sub(rels.saturating_sub(removed_rels));
+        candidates.truncate(part_slots.min(rel_slots));
+        if candidates.is_empty() {
             continue;
         }
         // The faces in CT_Font's order, whatever order they were given in.
-        faces.sort_by_key(|(face, _)| FACES.iter().position(|(f, _)| f == face).unwrap_or(FACES.len()));
+        candidates.sort_by_key(|(face, _)| FACES.iter().position(|(f, _)| f == face).unwrap_or(FACES.len()));
         let mut new_faces: Vec<(FontFace, String)> = Vec::new();
-        for (face, bytes) in &faces {
+        for (face, bytes) in &candidates {
+            let len = bytes.len() as u64;
+            if budget < len {
+                log::warn!("docx: the embedded fonts are past the {MAX_EMBEDDED_BYTES} byte budget; the rest are not written");
+                break;
+            }
             let Some(key) = fresh_key() else {
                 log::warn!("docx: no obfuscation key for the font {name}; it is not embedded");
                 break;
@@ -227,6 +217,7 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
                 .rels
                 .push(Rel { id: id.clone(), kind: rt::FONT.to_string(), target: part, external: false });
             new_faces.push((*face, table.prefixes.embed(*face, &id, &key)));
+            budget -= len;
         }
         if new_faces.is_empty() {
             continue;

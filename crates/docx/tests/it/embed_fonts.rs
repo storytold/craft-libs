@@ -132,6 +132,33 @@ fn repeated_font_requests_share_one_table_edit_and_face_budget() {
 }
 
 #[test]
+fn faces_rejected_by_the_slot_limit_do_not_consume_the_byte_budget() {
+    let mut d = doc("A");
+    let mut table = String::from(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+    );
+    for i in 0..64 {
+        let name = if i == 0 { "A".to_string() } else { format!("Existing {i}") };
+        let face = if i == 0 { "embedRegular" } else { "embedBold" };
+        table.push_str(&format!(r#"<w:font w:name="{name}"><w:{face} r:id="rId{i}" w:fontKey="{KEY}"/></w:font>"#));
+    }
+    table.push_str("</w:fonts>");
+    d.passthrough.insert("word/fontTable.xml".into(), Arc::new(table.into_bytes()));
+    let too_many = FontToEmbed {
+        name: "0 New".into(),
+        faces: [FontFace::Regular, FontFace::Bold, FontFace::Italic, FontFace::BoldItalic]
+            .into_iter()
+            .map(|face| (face, vec![1; 16 * 1024 * 1024]))
+            .collect(),
+    };
+    let replacement = FontToEmbed { name: "A".into(), faces: vec![(FontFace::Regular, vec![2; 64])] };
+    assert_eq!(craft_docx::embed_fonts(&mut d, &[too_many, replacement]), 1);
+    let written = text(&unzip(&craft_docx::write(&d).unwrap()), "word/fontTable.xml");
+    assert!(written.contains("w:name=\"A\""), "{written}");
+    assert!(!written.contains("w:name=\"0 New\""), "{written}");
+}
+
+#[test]
 fn faces_are_inserted_before_whitespace_padded_font_closing_tags() {
     let mut d = doc("A");
     let table = r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="Other"></w:font><w:font w:name="A">  </w:font   ></w:fonts>"#;
