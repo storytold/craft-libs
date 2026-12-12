@@ -62,6 +62,8 @@ pub const LANE: ColumnKey = ColumnKey::new("lane");
 
 const LABEL: PartKey = PartKey::new("label");
 const HEADER: PartKey = PartKey::new("header");
+/// The detail line of a two-line header, part of the header for its height command.
+const HEADER_DETAIL: PartKey = PartKey::new("headerDetail");
 const EDGE_BOTTOM: PartKey = PartKey::new("heightBottom");
 const EDGE_TOP: PartKey = PartKey::new("heightTop");
 /// A switch's face, at its place in `SWITCHES`. The collection's toggle cell beneath takes the presses.
@@ -1065,8 +1067,12 @@ impl Component for TrackRow<'_> {
         if let Some(name) = self.cell(&NAME) {
             // Under the labelled layout the detail line under the switches is the header's too.
             let detail = self.label_detail(line, cx.style.pad, cx.flow.is_rtl()).filter(|_| labelled);
-            let header = detail.map_or(name, |detail| name.union(detail));
-            cx.part(HEADER, header).sense(Sense::CLICK).pointer_only("the host's track height command");
+            // Two areas, never their bounding box: that would cover the switches on the first line and take their clicks.
+            for (part, area) in [(HEADER, Some(name)), (HEADER_DETAIL, detail)] {
+                if let Some(area) = area {
+                    cx.part(part, area).sense(Sense::CLICK).pointer_only("the host's track height command");
+                }
+            }
         }
         let faces = HeaderFaces::of(cx.tokens, cx.env.get::<TimelineLook>());
         let side = faces.side;
@@ -1209,7 +1215,10 @@ impl Component for TrackRow<'_> {
             }
         }
         // A double click on the header, or AccessKit's click on its node, toggles the height between the two named heights.
-        let double = matches!(cx.part(HEADER).press.phase, PressPhase::Release { start, click: true, .. } if start.clicks == 2);
+        let double = [HEADER, HEADER_DETAIL].into_iter().any(|part| {
+            cx.part_if_declared(part)
+                .is_some_and(|result| matches!(result.press.phase, PressPhase::Release { start, click: true, .. } if start.clicks == 2))
+        });
         if double || matches!(cx.part_activated(HEADER), Some(FireSource::Access)) {
             self.event.height = Some(DragEvent::Set(sizes.toggled(height)));
             self.event.height_from = height;
