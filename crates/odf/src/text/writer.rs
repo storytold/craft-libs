@@ -434,6 +434,10 @@ impl Writer {
         if let Some(c) = p.extra.as_ref().and_then(|x| x.contextual_spacing) {
             props.push_str(&format!(" style:contextual-spacing=\"{c}\""));
         }
+        // Left out of line numbering (ODF 1.3 §20.316 `text:number-lines`).
+        if let Some(s) = p.extra.as_ref().and_then(|x| x.suppress_line_numbers) {
+            props.push_str(&format!(" text:number-lines=\"{}\"", !s));
+        }
         if p.extra.as_ref().and_then(|x| x.bidi) == Some(true) {
             props.push_str(" style:writing-mode=\"rl-tb\"");
         }

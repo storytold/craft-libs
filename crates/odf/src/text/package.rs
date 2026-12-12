@@ -63,6 +63,9 @@ fn kind_styles(doc: &Document, on_outline: &std::collections::BTreeSet<String>) 
         if let Some(c) = pp.contextual_spacing {
             para.push_str(&format!(" style:contextual-spacing=\"{c}\""));
         }
+        if let Some(s) = pp.suppress_line_numbers {
+            para.push_str(&format!(" text:number-lines=\"{}\"", !s));
+        }
         let outline = outline.map(|n| outline_attrs(doc, n, &pp, on_outline.contains(&id))).unwrap_or_default();
         s.push_str(&format!(
             "<style:style style:name=\"{name}\" style:display-name=\"{display}\" style:family=\"paragraph\" style:parent-style-name=\"Standard\" style:next-style-name=\"Standard\"{outline} style:class=\"{class}\"><style:paragraph-properties{para}/><style:text-properties{}/></style:style>",
@@ -155,6 +158,9 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
         }
         if let Some(c) = pp.contextual_spacing {
             attrs.push_str(&format!(" style:contextual-spacing=\"{c}\""));
+        }
+        if let Some(s) = pp.suppress_line_numbers {
+            attrs.push_str(&format!(" text:number-lines=\"{}\"", !s));
         }
         if pp.bidi == Some(true) {
             attrs.push_str(" style:writing-mode=\"rl-tb\"");
