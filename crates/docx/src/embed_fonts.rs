@@ -66,6 +66,23 @@ pub struct FontToEmbed {
     pub faces: Vec<(FontFace, Vec<u8>)>,
 }
 
+fn grouped_requests(files: &[FontToEmbed]) -> BTreeMap<String, Vec<(FontFace, Vec<u8>)>> {
+    let mut grouped = BTreeMap::new();
+    for file in files {
+        let name = file.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let faces = grouped.entry(name.to_string()).or_insert_with(Vec::new);
+        for (face, bytes) in &file.faces {
+            if !bytes.is_empty() && bytes.len() <= MAX_FONT_FILE_BYTES && !faces.iter().any(|(seen, _)| seen == face) {
+                faces.push((*face, bytes.clone()));
+            }
+        }
+    }
+    grouped
+}
+
 /// An edit to the font table: a range to cut out, to replace, or a place to put text.
 enum Edit {
     Cut(usize, usize),
@@ -118,16 +135,17 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
         return 0;
     };
     let mut edits: Vec<Edit> = Vec::new();
+    let grouped = grouped_requests(files);
+    let mut existing_faces =
+        table.canonical.els().flat_map(|font| font.els()).filter(|face| FACES.iter().any(|(_, local)| face.name == format!("w:{local}"))).count();
+    let mut committed_old_ids = BTreeMap::<String, usize>::new();
+    let mut affected_ids = std::collections::BTreeSet::<String>::new();
     let mut budget = MAX_EMBEDDED_BYTES;
     let mut written = 0usize;
-    for file in files.iter().take(MAX_EMBEDDED_FONTS) {
-        let name = file.name.trim();
-        if name.is_empty() {
-            continue;
-        }
+    for (name, requested) in grouped {
         // One file per face: a face given twice keeps the first one.
         let mut faces: Vec<(FontFace, Vec<u8>)> = Vec::new();
-        for (face, bytes) in &file.faces {
+        for (face, bytes) in &requested {
             if faces.iter().any(|(f, _)| f == face) {
                 continue;
             }
@@ -146,7 +164,50 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
             continue;
         }
         // Find the entry before allocating anything, so a table we cannot edit is left alone.
-        let Some(entry) = table.entry(name) else { continue };
+        let Some(entry) = table.entry(&name) else { continue };
+        let replacing = entry.as_ref().map_or(0, |(_, old)| old.iter().filter(|old| faces.iter().any(|(face, _)| face == &old.face)).count());
+        let available = MAX_EMBEDDED_FONTS.saturating_sub(existing_faces.saturating_sub(replacing));
+        faces.truncate(available);
+        if faces.is_empty() {
+            continue;
+        }
+        let entry_close = entry.as_ref().map_or(table.close, |(entry, _)| entry.close_start);
+        // Resolve and reserve the root insertion point before committing any part or relation.
+        if entry_close > table.text.len() {
+            continue;
+        }
+        let mut references = BTreeMap::new();
+        count_references(&table.canonical, &mut references);
+        let mut removed = BTreeMap::<String, usize>::new();
+        if let Some((_, old)) = &entry {
+            for old in old.iter().filter(|old| faces.iter().any(|(face, _)| face == &old.face)) {
+                if let Some(id) = old.child.attr("r:id") {
+                    *removed.entry(id.to_string()).or_default() += 1;
+                }
+            }
+        }
+        let removable: Vec<String> =
+            removed.iter().filter_map(|(id, count)| (references.get(id.as_str()).copied().unwrap_or(0) <= *count).then_some(id.clone())).collect();
+        let rels = manifest.parts.get(&table_key).map_or(0, |p| p.rels.len());
+        let removed_rels = manifest.parts.get(&table_key).map_or(0, |p| p.rels.iter().filter(|r| removable.contains(&r.id)).count());
+        let removed_parts = manifest.parts.get(&table_key).map_or(0, |p| {
+            p.rels
+                .iter()
+                .filter(|r| {
+                    removable.contains(&r.id)
+                        && !manifest
+                            .parts
+                            .values()
+                            .any(|other| other.rels.iter().any(|other_rel| other_rel.target == r.target && other_rel.id != r.id))
+                })
+                .count()
+        });
+        let font_parts = manifest.parts.values().filter(|p| p.content_type == OBFUSCATED_FONT).count();
+        if font_parts.saturating_sub(removed_parts) + faces.len() > crate::package::MAX_EMBEDDED_PARTS
+            || rels.saturating_sub(removed_rels) + faces.len() > crate::package::MAX_EMBEDDED_RELS
+        {
+            continue;
+        }
         // The faces in CT_Font's order, whatever order they were given in.
         faces.sort_by_key(|(face, _)| FACES.iter().position(|(f, _)| f == face).unwrap_or(FACES.len()));
         let mut new_faces: Vec<(FontFace, String)> = Vec::new();
@@ -172,11 +233,16 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
         }
         match entry {
             Some((entry, old)) => {
-                drop_replaced_references(doc, &mut manifest, &table_key, &table.canonical, &old, &new_faces);
+                for old in old.iter().filter(|old| new_faces.iter().any(|(face, _)| face == &old.face)) {
+                    if let Some(id) = old.child.attr("r:id") {
+                        *committed_old_ids.entry(id.to_string()).or_default() += 1;
+                    }
+                }
                 edits.extend(table.prefixes.replace(&table.text, &entry, &old, &new_faces));
             }
-            None => edits.push(Edit::Insert(table.close, table.prefixes.font_entry(name, &new_faces))),
+            None => edits.push(Edit::Insert(entry_close, table.prefixes.font_entry(&name, &new_faces))),
         }
+        existing_faces = existing_faces.saturating_sub(replacing).saturating_add(new_faces.len());
         written += 1;
     }
     if written == 0 {
@@ -193,6 +259,17 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
             Edit::Cut(from, to) => table.text.replace_range(from..to, ""),
             Edit::Insert(at, text) => table.text.insert_str(at, &text),
             Edit::Replace(from, to, text) => table.text.replace_range(from..to, &text),
+        }
+    }
+    let final_table = xml::parse_strict_counted(table.text.as_bytes(), xml::MAX_ELEMENTS).ok().map(|v| v.0);
+    if let Some(final_table) = final_table {
+        let mut remaining = BTreeMap::new();
+        count_references(&final_table, &mut remaining);
+        for id in committed_old_ids.keys().filter(|id| !remaining.contains_key(id.as_str())) {
+            affected_ids.insert(id.clone());
+        }
+        for id in affected_ids {
+            drop_reference(doc, &mut manifest, &table_key, &id);
         }
     }
     manifest.parts.entry(table_key.clone()).or_insert_with(|| EmbeddedPart { content_type: FONT_TABLE.to_string(), rels: Vec::new() });
@@ -220,12 +297,15 @@ impl Table {
         // Elements may use the default namespace; attributes never inherit it.
         let element_w = explicit(w_uri).unwrap_or_default().to_string();
         let attr_w = explicit(w_uri).map(str::to_string).unwrap_or_else(|| fresh_prefix("w", &declarations));
-        let attr_r = explicit(r_uri).map(str::to_string).unwrap_or_else(|| fresh_prefix("r", &declarations));
+        let attr_r = explicit(r_uri)
+            .filter(|prefix| !text.get(open_end..).is_some_and(|rest| rest.contains(&format!("xmlns:{prefix}="))))
+            .map(str::to_string)
+            .unwrap_or_else(|| fresh_prefix("r", &declarations));
         let mut additions = String::new();
         if explicit(w_uri).is_none() {
             additions.push_str(&format!(" xmlns:{attr_w}=\"{w_uri}\""));
         }
-        if explicit(r_uri).is_none() {
+        if explicit(r_uri) != Some(attr_r.as_str()) {
             additions.push_str(&format!(" xmlns:{attr_r}=\"{r_uri}\""));
         }
         if empty {
@@ -314,14 +394,12 @@ impl Prefixes {
         let tag = table.get(entry.start..entry.end).unwrap_or_default();
         if tag.trim_end().ends_with("/>") {
             // An empty entry becomes one with the faces in it.
-            return vec![Edit::Replace(entry.end - 2, entry.end, format!(">{text}</{}>", entry.written_name))];
+            let slash = tag.rfind("/>").map(|at| entry.start + at).unwrap_or(entry.end - 2);
+            return vec![Edit::Replace(slash, entry.end, format!(">{text}</{}>", entry.written_name))];
         }
         let mut edits: Vec<Edit> = old.iter().map(|old| Edit::Cut(old.child.start, old.child.end)).collect();
-        let close = table.get(..entry.end).and_then(|text| text.rfind(&format!("</{}>", entry.written_name)));
-        let at = old.first().map(|old| old.child.start).or(close);
-        if let Some(at) = at {
-            edits.push(Edit::Insert(at, text));
-        }
+        let at = old.first().map(|old| old.child.start).unwrap_or(entry.close_start);
+        edits.push(Edit::Insert(at, text));
         edits
     }
 }
@@ -335,32 +413,6 @@ fn fresh_prefix(base: &str, declarations: &[(String, String)]) -> String {
             return prefix;
         }
         n += 1;
-    }
-}
-
-/// Drop the relationships of the face elements this call replaces, and the parts they name when
-/// nothing else points at them. A relationship another retained element still names stays.
-fn drop_replaced_references(
-    doc: &mut Document,
-    manifest: &mut EmbeddedManifest,
-    table_key: &str,
-    canonical: &El,
-    old: &[OldFace],
-    new: &[(FontFace, String)],
-) {
-    let mut references = BTreeMap::new();
-    count_references(canonical, &mut references);
-    let mut removed: BTreeMap<&str, usize> = BTreeMap::new();
-    for face in old.iter().filter(|old| new.iter().any(|(face, _)| *face == old.face)) {
-        if let Some(id) = face.child.attr("r:id") {
-            *removed.entry(id).or_default() += 1;
-        }
-    }
-    for (id, count) in removed {
-        if references.get(id).copied().unwrap_or(0) > count {
-            continue;
-        }
-        drop_reference(doc, manifest, table_key, id);
     }
 }
 

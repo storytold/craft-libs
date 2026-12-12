@@ -101,6 +101,48 @@ fn the_faces_a_font_has_are_written_one_each() {
     assert_eq!(files.keys().filter(|k| k.starts_with("word/fonts/")).count(), 4, "{:?}", files.keys());
 }
 
+#[test]
+fn repeated_font_requests_share_one_table_edit_and_face_budget() {
+    let mut d = doc("A");
+    d.passthrough.insert("word/fontTable.xml".into(), Arc::new(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="A" /></w:fonts>"#.as_bytes().to_vec(),
+    ));
+    let requests = [
+        FontToEmbed { name: " A ".into(), faces: vec![(FontFace::Regular, vec![1; 64])] },
+        FontToEmbed { name: "A".into(), faces: vec![(FontFace::Bold, vec![2; 64])] },
+    ];
+    assert_eq!(craft_docx::embed_fonts(&mut d, &requests), 1);
+    let written = text(&unzip(&craft_docx::write(&d).unwrap()), "word/fontTable.xml");
+    assert_eq!(written.matches("<w:font ").count(), 1, "{written}");
+    assert_eq!(written.matches("<w:embed").count(), 2, "{written}");
+
+    let mut d = doc("A");
+    let requests: Vec<_> = (0..17)
+        .map(|family| FontToEmbed {
+            name: format!("Family {family}"),
+            faces: [FontFace::Regular, FontFace::Bold, FontFace::Italic, FontFace::BoldItalic]
+                .into_iter()
+                .map(|face| (face, vec![family as u8 + 1; 64]))
+                .collect(),
+        })
+        .collect();
+    craft_docx::embed_fonts(&mut d, &requests);
+    let back = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    assert_eq!(craft_docx::embedded_fonts(&back).len(), 64);
+}
+
+#[test]
+fn faces_are_inserted_before_whitespace_padded_font_closing_tags() {
+    let mut d = doc("A");
+    let table = r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="Other"></w:font><w:font w:name="A">  </w:font   ></w:fonts>"#;
+    d.passthrough.insert("word/fontTable.xml".into(), Arc::new(table.as_bytes().to_vec()));
+    assert_eq!(craft_docx::embed_fonts(&mut d, &[FontToEmbed { name: "A".into(), faces: vec![(FontFace::Regular, vec![3; 64])] }]), 1);
+    let written = text(&unzip(&craft_docx::write(&d).unwrap()), "word/fontTable.xml");
+    let a = written.find("w:name=\"A\"").unwrap();
+    assert!(written[a..].contains("embedRegular"), "{written}");
+    assert!(!written[..written.find("w:name=\"A\"").unwrap()].contains("embedRegular"), "{written}");
+}
+
 const FONT_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/font";
 const FONT_TABLE_CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml";
 const OBFUSCATED_FONT_CT: &str = "application/vnd.openxmlformats-officedocument.obfuscatedFont";

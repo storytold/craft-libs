@@ -327,8 +327,19 @@ fn compat_rank(name: &str) -> Option<usize> {
 fn is_compat_mode(child: &str) -> bool {
     let mut reader = quick_xml::Reader::from_str(child);
     let Ok(quick_xml::events::Event::Start(e) | quick_xml::events::Event::Empty(e)) = reader.read_event() else { return false };
-    e.name().as_ref() == b"w:compatSetting"
-        && e.attributes().with_checks(false).flatten().any(|a| a.key.as_ref() == b"w:name" && a.value.as_ref() == b"compatibilityMode")
+    if e.name().as_ref() != b"w:compatSetting" {
+        return false;
+    }
+    let mut name = false;
+    let mut owned_uri = true;
+    for attr in e.attributes().with_checks(false).flatten() {
+        match attr.key.as_ref() {
+            b"w:name" => name = attr.value.as_ref() == b"compatibilityMode",
+            b"w:uri" => owned_uri = attr.value.as_ref() == b"http://schemas.microsoft.com/office/word",
+            _ => {}
+        }
+    }
+    name && owned_uri
 }
 
 /// The original `w:compat` with what the model owns in it taken from the generated one (`""`
@@ -365,6 +376,50 @@ fn merge_compat(orig: &str, generated: &str) -> Option<String> {
     Some(if kids.is_empty() { String::new() } else { out })
 }
 
+/// Give an aliased compat fragment a local `w` binding and rewrite only tag/attribute names.
+/// The original fragment's byte content and unmodeled elements otherwise remain intact.
+fn compat_with_local_word_prefix(fragment: &str, uri: &str) -> Option<String> {
+    let (_, _, name, _) = crate::children::first_element(fragment)?;
+    let prefix = name.split_once(':')?.0;
+    if prefix == "w" {
+        return Some(fragment.to_string());
+    }
+    let mut out = fragment.to_string();
+    let mut i = 0;
+    while i < out.len() {
+        let at = out.get(i..)?.find('<').map(|n| i + n)?;
+        let end = at + tag_end(out.get(at..)?)? + 1;
+        let tag = out.get(at..end)?;
+        let mut rewritten = String::with_capacity(tag.len());
+        let mut j = 0;
+        while j < tag.len() {
+            let rest = tag.get(j..)?;
+            let after_lt = j == 1 || (j == 2 && tag.starts_with("</"));
+            let after_space = tag.as_bytes().get(j.wrapping_sub(1)).is_some_and(u8::is_ascii_whitespace);
+            if (after_lt || after_space) && rest.starts_with(&format!("{prefix}:")) {
+                rewritten.push_str("w:");
+                j += prefix.len() + 1;
+            } else {
+                let ch = rest.chars().next()?;
+                rewritten.push(ch);
+                j += ch.len_utf8();
+            }
+        }
+        out.replace_range(at..end, &rewritten);
+        i = at + rewritten.len();
+    }
+    let open_end = tag_end(&out)? + 1;
+    out.insert_str(open_end - 1, &format!(" xmlns:w=\"{uri}\""));
+    Some(out)
+}
+
+fn namespace_uri(xml: &str, prefix: &str) -> Option<String> {
+    let (_, _, root, _) = crate::children::first_element(xml)?;
+    let tag = xml.get(..crate::children::first_element(xml)?.1)?;
+    let start = craft_xml::Options::default().first_start(tag.as_bytes(), root.as_str())?;
+    start.ns_decls().find(|(declared, _)| *declared == prefix).map(|(_, uri)| uri.to_string())
+}
+
 /// Does `original` (a settings part) hold anything the model doesn't write? Then the reader keeps
 /// it for [`merge`]. False for parts WordCraft wrote itself, and for anything it can't scan.
 pub fn has_unowned(original: &[u8]) -> bool {
@@ -390,7 +445,9 @@ pub fn has_unowned(original: &[u8]) -> bool {
             |compat| {
                 compat.els().any(|child| {
                     !OWNED_COMPAT_SWITCHES.contains(&child.name.as_str())
-                        && !(child.name == "w:compatSetting" && child.attr_exact("w:name") == Some("compatibilityMode"))
+                        && !(child.name == "w:compatSetting"
+                            && child.attr_exact("w:name") == Some("compatibilityMode")
+                            && child.attr_exact("w:uri").is_none_or(|uri| uri == "http://schemas.microsoft.com/office/word"))
                 })
             },
         ),
@@ -399,7 +456,7 @@ pub fn has_unowned(original: &[u8]) -> bool {
 }
 
 /// The merged settings part, or `None` to fall back to `generated`.
-fn root_tag_for_generated(orig: &str, open_end: usize, kids: &[Child]) -> Option<(String, bool)> {
+fn root_tag_for_generated(orig: &str, open_end: usize, kids: &[Child]) -> Option<(String, bool, String)> {
     let root_name = crate::children::first_element(orig)?.2;
     let mut root_tag = orig.get(..open_end)?.to_string();
     let start = craft_xml::Options::default().first_start(root_tag.as_bytes(), root_name.as_str())?;
@@ -414,7 +471,7 @@ fn root_tag_for_generated(orig: &str, open_end: usize, kids: &[Child]) -> Option
                 return None;
             }
         }
-        return Some((root_tag, false));
+        return Some((root_tag, false, "r".to_string()));
     }
     let expected = [
         (
@@ -437,6 +494,7 @@ fn root_tag_for_generated(orig: &str, open_end: usize, kids: &[Child]) -> Option
             || element.els().any(|child| uses(child, prefix))
     }
     let mut additions = String::new();
+    let mut generated_r = "r".to_string();
     for (prefix, uri) in expected {
         if !kids.iter().any(|kid| kid.name.starts_with(&format!("{prefix}:")) || kid.canonical.as_ref().is_some_and(|element| uses(element, prefix)))
         {
@@ -444,6 +502,14 @@ fn root_tag_for_generated(orig: &str, open_end: usize, kids: &[Child]) -> Option
         }
         match declarations.iter().find(|(declared, _)| declared == prefix) {
             Some((_, declared)) if declared == uri => {}
+            Some(_) if prefix == "r" => {
+                if let Some((alias, _)) = declarations.iter().find(|(_, declared)| declared == uri) {
+                    generated_r.clone_from(alias);
+                } else {
+                    generated_r = fresh_ns_prefix("r", &declarations);
+                    additions.push_str(&format!(" xmlns:{generated_r}=\"{uri}\""));
+                }
+            }
             Some(_) => return None,
             None => additions.push_str(&format!(" xmlns:{prefix}=\"{uri}\"")),
         }
@@ -452,7 +518,18 @@ fn root_tag_for_generated(orig: &str, open_end: usize, kids: &[Child]) -> Option
         let at = root_tag.rfind('>')?;
         root_tag.insert_str(at, &additions);
     }
-    Some((root_tag, strict))
+    Some((root_tag, strict, generated_r))
+}
+
+fn fresh_ns_prefix(base: &str, declarations: &[(String, String)]) -> String {
+    let mut n = 1;
+    loop {
+        let prefix = format!("{base}{n}");
+        if !declarations.iter().any(|(declared, _)| declared == &prefix) {
+            return prefix;
+        }
+        n += 1;
+    }
 }
 
 pub fn merge(original: &[u8], generated: &[u8]) -> Option<Vec<u8>> {
@@ -475,25 +552,24 @@ pub fn merge(original: &[u8], generated: &[u8]) -> Option<Vec<u8>> {
         }
     }
     // Generated children use canonical prefixes; add missing bindings without changing the original ones.
-    let (root_tag, strict) = root_tag_for_generated(orig, o_open, &g_kids)?;
+    let (root_tag, strict, generated_r) = root_tag_for_generated(orig, o_open, &g_kids)?;
     let g_text = |k: &Child| {
         let text = gen_s.get(k.start..k.end)?;
         // Only this generated child declares its own canonical aliases. Match the retained
         // settings root; a fallback to the generated part keeps its Transitional declarations.
-        if strict && k.name == "w:mailMerge" {
-            Some(
-                text.replace(
-                    r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#,
-                    r#"xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main""#,
-                )
-                .replace(
-                    r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#,
-                    r#"xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships""#,
-                ),
+        let value = if strict && k.name == "w:mailMerge" {
+            text.replace(
+                r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#,
+                r#"xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main""#,
+            )
+            .replace(
+                r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#,
+                r#"xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships""#,
             )
         } else {
-            Some(text.to_string())
-        }
+            text.to_string()
+        };
+        Some(value.replace("r:", &format!("{generated_r}:")))
     };
     let mut used = vec![false; g_kids.len()];
     let mark = |name: &str, used: &mut Vec<bool>| -> Option<usize> {
@@ -517,7 +593,15 @@ pub fn merge(original: &[u8], generated: &[u8]) -> Option<Vec<u8>> {
             }
         } else if k.name == "w:compat" {
             let g_compat = mark("w:compat", &mut used).and_then(|gi| g_text(g_kids.get(gi)?));
-            let merged = merge_compat(text, g_compat.as_deref().unwrap_or(""))?;
+            let compat = if k.canonical.is_some() {
+                let (_, _, written, _) = crate::children::first_element(text)?;
+                let prefix = written.split_once(':').map_or("", |(prefix, _)| prefix);
+                let uri = namespace_uri(orig, prefix).unwrap_or_else(|| "http://schemas.openxmlformats.org/wordprocessingml/2006/main".to_string());
+                compat_with_local_word_prefix(text, &uri)?
+            } else {
+                text.to_string()
+            };
+            let merged = merge_compat(&compat, g_compat.as_deref().unwrap_or(""))?;
             if !merged.is_empty() {
                 out.push((k.name.clone(), merged));
             }
@@ -547,7 +631,7 @@ pub fn merge(original: &[u8], generated: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
-    const GEN: &str = r#"<w:settings xmlns:w="w" xmlns:m="m" xmlns:r="r"><w:zoom w:percent="100"/><w:defaultTabStop w:val="720"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="u" w:val="15"/></w:compat></w:settings>"#;
+    const GEN: &str = r#"<w:settings xmlns:w="w" xmlns:m="m" xmlns:r="r"><w:zoom w:percent="100"/><w:defaultTabStop w:val="720"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#;
 
     #[test]
     fn odd_or_hostile_originals_fall_back_or_merge_without_panicking() {
@@ -590,6 +674,33 @@ mod tests {
         assert!(out.contains("<w:useFELayout/>") && out.contains("compatibilityMode"), "{out}");
         assert!(has_unowned(orig.as_bytes()));
         assert!(!has_unowned(GEN.as_bytes()));
+    }
+
+    #[test]
+    fn aliased_compat_keeps_unowned_switches_and_sibling_settings() {
+        let orig = r#"<x:settings xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><x:compat><x:usePrinterMetrics/></x:compat><x:rsids><x:rsidRoot x:val="00112233"/></x:rsids></x:settings>"#;
+        let out = String::from_utf8(merge(orig.as_bytes(), GEN.as_bytes()).unwrap()).unwrap();
+        assert!(out.contains("usePrinterMetrics"), "{out}");
+        assert!(out.contains("00112233"), "{out}");
+        assert!(has_unowned(orig.as_bytes()));
+    }
+
+    #[test]
+    fn vendor_compatibility_mode_is_not_owned() {
+        let orig = r#"<w:settings xmlns:w="w"><w:compat><w:doNotExpandShiftReturn/><w:compatSetting w:name="compatibilityMode" w:uri="urn:vendor" w:val="15"/></w:compat></w:settings>"#;
+        assert!(has_unowned(orig.as_bytes()));
+        let out = String::from_utf8(merge(orig.as_bytes(), GEN.as_bytes()).unwrap()).unwrap();
+        assert!(out.contains("urn:vendor"), "{out}");
+    }
+
+    #[test]
+    fn relationship_prefix_conflicts_reuse_the_relationship_alias() {
+        let orig = r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="urn:vendor" xmlns:rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:rsids><w:rsidRoot w:val="00112233"/></w:rsids></w:settings>"#;
+        let generated = r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:attachedTemplate r:id="rId1"/></w:settings>"#;
+        let out = String::from_utf8(merge(orig.as_bytes(), generated.as_bytes()).unwrap()).unwrap();
+        assert!(out.contains("xmlns:r=\"urn:vendor\""), "{out}");
+        assert!(out.contains("rel:id=\"rId1\""), "{out}");
+        assert!(out.contains("00112233"), "{out}");
     }
 
     #[test]

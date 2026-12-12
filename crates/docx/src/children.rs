@@ -16,6 +16,8 @@ pub(crate) struct Child {
     pub start: usize,
     /// The byte after the element (its end tag, or its start tag when it is empty).
     pub end: usize,
+    /// The start of the closing tag, or `end` for an empty element.
+    pub close_start: usize,
     /// The element's attributes, with canonical names and resolved values, when they came
     /// from [`namespaced_children`].
     pub attrs: Vec<(String, String)>,
@@ -145,7 +147,7 @@ fn scan(xml: &str, from: usize, to: usize, root: Option<&str>) -> Option<(Vec<Ch
             if stack.is_empty() {
                 let (name, start) = cur.take()?;
                 let written_name = name.clone();
-                out.push(Child { name, written_name, start, end: gt, attrs: Vec::new(), canonical: None });
+                out.push(Child { name, written_name, start, end: gt, close_start: at, attrs: Vec::new(), canonical: None });
             }
         } else {
             let name: String = tag.get(1..)?.chars().take_while(|c| !c.is_whitespace() && *c != '>' && *c != '/').collect();
@@ -156,7 +158,7 @@ fn scan(xml: &str, from: usize, to: usize, root: Option<&str>) -> Option<(Vec<Ch
             if stack.is_empty() {
                 if selfclose {
                     let written_name = name.clone();
-                    out.push(Child { name, written_name, start: at, end: gt, attrs: Vec::new(), canonical: None });
+                    out.push(Child { name, written_name, start: at, end: gt, close_start: gt, attrs: Vec::new(), canonical: None });
                 } else {
                     cur = Some((name.clone(), at));
                     stack.push(name);
