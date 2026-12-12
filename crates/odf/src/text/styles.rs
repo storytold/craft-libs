@@ -997,11 +997,8 @@ fn paragraph_properties(a: &Attrs, s: &mut StyleInfo) {
     if let Some(c) = get(a, "style:contextual-spacing") {
         s.contextual = Some(c.trim() == "true");
     }
-    // ODF 1.3 §20.316: lines of the paragraph count in line numbering unless this is false.
-    match get(a, "text:number-lines").map(str::trim) {
-        Some("false") => s.number_lines = Some(false),
-        Some("true") => s.number_lines = Some(true),
-        _ => {}
+    if let Some(n) = number_lines(a) {
+        s.number_lines = Some(n);
     }
     // `page` (the page's direction) is left to the section.
     match get(a, "style:writing-mode").map(str::trim) {
@@ -1114,6 +1111,16 @@ fn list_level(local: &str, a: &Attrs) -> ListLevel {
     }
 }
 
+/// `text:number-lines` (ODF 1.3 §20.316): the paragraph's lines count in line numbering unless
+/// this is false.
+fn number_lines(a: &Attrs) -> Option<bool> {
+    match get(a, "text:number-lines").map(str::trim) {
+        Some("false") => Some(false),
+        Some("true") => Some(true),
+        _ => None,
+    }
+}
+
 /// Widow and orphan control as `fo:widows`/`fo:orphans` state it (on with either above 0, off
 /// with both 0); `None` when neither is stated.
 fn widows(a: &Attrs) -> Option<bool> {
@@ -1153,6 +1160,8 @@ pub(super) struct Styles {
     pub(super) default_kern: bool,
     /// Widow and orphan control `style:default-style` for paragraphs states, if it does.
     default_widows: Option<bool>,
+    /// `text:number-lines` of `style:default-style` for paragraphs, if it states it.
+    default_number_lines: Option<bool>,
     /// The text colour of `style:default-style` for paragraphs (`fo:color`), if it gives one.
     default_color: Option<craft_wordmodel::props::Rgb>,
     /// `style:default-style` for graphics: what every drawing shape's style falls back on.
@@ -1235,6 +1244,7 @@ impl Styles {
                 "paragraph-properties" if in_default && cur.is_none() => {
                     paragraph_spacing(&a, &mut self.default_spacing);
                     self.default_widows = widows(&a);
+                    self.default_number_lines = number_lines(&a);
                     if let Some(d) = get(&a, "style:tab-stop-distance").and_then(length).filter(|d| d.is_finite() && *d > 0.0) {
                         self.default_tab = Some(d.clamp(1.0, MAX_LEN));
                     }
@@ -1670,6 +1680,13 @@ impl Styles {
     /// else in Standard; `None` when neither says.
     pub(super) fn stated_widows(&self) -> Option<bool> {
         self.default_widows.or_else(|| self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.widow_control))
+    }
+
+    /// Whether the document numbers every paragraph's lines, as its default style, else
+    /// Standard, says (`text:number-lines`); `None` when neither says. Standard is left out of
+    /// each paragraph's own look, so its exclusion is the document's.
+    pub(super) fn stated_number_lines(&self) -> Option<bool> {
+        self.default_number_lines.or_else(|| self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.number_lines))
     }
 
     pub(super) fn named_style(&self, odt: &str) -> Option<NamedStyle> {
