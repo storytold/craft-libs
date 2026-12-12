@@ -617,7 +617,8 @@ pub(super) fn links_to(xml: &str, missing: &BTreeSet<String>) -> bool {
 /// The package files `xml` links to (`xlink:href` to a path inside the package), added to
 /// `paths` (at most [`MAX_FILES`]).
 pub(super) fn hrefs(xml: &str, paths: &mut BTreeSet<String>) {
-    if !xml.contains("xlink:href") {
+    // The event reader resolves the prefix, including aliases declared on kept elements.
+    if !xml.contains(":href") {
         return;
     }
     super::xml::events(xml.as_bytes(), |ev| {
