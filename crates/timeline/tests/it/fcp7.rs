@@ -239,12 +239,13 @@ fn assert_master_clip(p: &Project, r: FrameRate) {
 }
 
 fn assert_main_video_and_effects(p: &Project, s: &Sequence, r: FrameRate, rep: &Report) {
-    // V1: -1 start/end resolved from in/out, centred dissolve.
+    // V1: -1 start/end resolved from the centred dissolve (36-60: cut at 48); the second clip's
+    // `in` 100 is its source at the dissolve's start, so at the cut it is 112 (filmcraft#1687).
     let v1 = &s.video_tracks[0];
     assert_eq!(v1.items.len(), 2);
     let (c1, c2) = (&v1.items[0], &v1.items[1]);
     assert_eq!((c1.start, c1.duration), (r.tick_of(0), r.tick_of(48)));
-    assert_eq!((c2.start, c2.duration, c2.source_in), (r.tick_of(48), r.tick_of(72), r.tick_of(100)));
+    assert_eq!((c2.start, c2.duration, c2.source_in), (r.tick_of(48), r.tick_of(72), r.tick_of(112)));
     assert_eq!(c1.label, Label::Cerulean);
     assert_eq!(media_key(p, c2.item), "/proj/media/waves.mov");
     let t = &v1.transitions[0];
@@ -853,4 +854,140 @@ fn optional_report_limit_bounds_distinct_fcp7_diagnostics() {
     let mut ordinary = Report::default();
     assert!(craft_timeline::fcp7::import(&doc, &opts, &mut ordinary).is_ok());
     assert_eq!(ordinary.entries.len(), 10);
+}
+
+/// A 30 fps sequence with one video track of `track`, whose first clip item defines `file-1`.
+fn takes_doc(track: &str) -> String {
+    const R: &str = "<rate><timebase>30</timebase><ntsc>FALSE</ntsc></rate>";
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE xmeml><xmeml version="5"><project><name>Takes</name><children><sequence id="seq-1"><name>Cut</name>{R}<media><video><format><samplecharacteristics>{R}<width>1920</width><height>1080</height></samplecharacteristics></format><track>{track}</track></video></media></sequence></children></project></xmeml>"#
+    )
+}
+
+/// A clip item of [`takes_doc`]; `file` is its `<file>` element.
+fn take(id: usize, (start, end): (i64, i64), (src_in, src_out): (i64, i64), file: &str) -> String {
+    format!(
+        r#"<clipitem id="c{id}"><name>take {id}</name><rate><timebase>30</timebase><ntsc>FALSE</ntsc></rate><start>{start}</start><end>{end}</end><in>{src_in}</in><out>{src_out}</out>{file}</clipitem>"#
+    )
+}
+
+/// A centred 12-frame Cross Dissolve from frame `s`.
+fn dissolve(s: i64) -> String {
+    format!(
+        r#"<transitionitem><rate><timebase>30</timebase><ntsc>FALSE</ntsc></rate><start>{s}</start><end>{}</end><alignment>center</alignment><effect><name>Cross Dissolve</name><effectid>Cross Dissolve</effectid><effecttype>transition</effecttype><mediatype>video</mediatype></effect></transitionitem>"#,
+        s + 12
+    )
+}
+
+const TAKES_FILE: &str = r#"<file id="file-1"><name>takes.mov</name><pathurl>file://localhost/Volumes/S/takes.mov</pathurl><rate><timebase>30</timebase><ntsc>FALSE</ntsc></rate><duration>3000</duration><media><video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video></media></file>"#;
+const TAKES_REF: &str = r#"<file id="file-1"/>"#;
+
+/// A span over both handles is still no change of speed when it is not exact to the tick: Premiere's
+/// ticks a little off the frame grid, a span one frame out, and a 29.97 clip in a 30 fps sequence.
+#[trial]
+fn a_source_span_near_the_whole_transition_is_no_change_of_speed() {
+    let speeds = |first: String| {
+        let track = [first, dissolve(90), take(2, (-1, 198), (50, 158), TAKES_REF)].concat();
+        let (imp, _) = fcp7_import(&takes_doc(&track), None);
+        let s = imp.project.sequence(only_seq(&imp)).unwrap();
+        s.video_tracks[0].items.iter().map(|c| c.speed).collect::<Vec<_>>()
+    };
+    let ticks = format!("<pproTicksIn>0</pproTicksIn><pproTicksOut>{}</pproTicksOut>{TAKES_FILE}", 102 * 8_467_200_000_i64 - 1_000);
+    assert_eq!(speeds(take(1, (0, -1), (0, 102), &ticks)), [1.0, 1.0], "ticks off the frame grid");
+    assert_eq!(speeds(take(1, (0, -1), (0, 103), TAKES_FILE)), [1.0, 1.0], "one frame out");
+    let ntsc = take(1, (0, -1), (0, 102), TAKES_FILE).replacen("<ntsc>FALSE</ntsc>", "<ntsc>TRUE</ntsc>", 1);
+    assert_eq!(speeds(ntsc), [1.0, 1.0], "29.97 in 30");
+}
+
+/// filmcraft#1687: a clip edge under a transition is written as -1 (Premiere and Resolve both do),
+/// meaning the neighbouring `transitionitem` defines it: the edge is the transition's cut, and
+/// `in` / `out` are the source at the transition's start. Six takes joined by five centred
+/// 12-frame dissolves, as Resolve 21 exports them; the expected places and source ins are
+/// Resolve's own API readback. Before the fix the four clips with both edges at -1 were skipped,
+/// and the dissolves with them.
+#[trial]
+fn transition_defined_clip_edges_come_from_the_neighbouring_transition() {
+    let track = [
+        take(1, (54, -1), (589, 787), TAKES_FILE),
+        dissolve(246),
+        take(2, (-1, -1), (789, 828), TAKES_REF),
+        dissolve(285),
+        take(3, (-1, -1), (835, 1151), TAKES_REF),
+        dissolve(601),
+        take(4, (-1, -1), (1170, 1396), TAKES_REF),
+        dissolve(827),
+        take(5, (-1, -1), (1781, 1857), TAKES_REF),
+        dissolve(903),
+        take(6, (-1, 1171), (1870, 2132), TAKES_REF),
+    ]
+    .concat();
+    let (imp, rep) = fcp7_import(&takes_doc(&track), None);
+    assert!(!rep.mentions("skipped"), "{rep}");
+    let s = imp.project.sequence(only_seq(&imp)).unwrap();
+    let r = FrameRate::FPS_30;
+    let v1 = &s.video_tracks[0];
+    let frames = |t: Tick| t.0 / r.tick_of(1).0;
+    let starts: Vec<i64> = v1.items.iter().map(|c| frames(c.start)).collect();
+    let ends: Vec<i64> = v1.items.iter().map(|c| frames(c.end())).collect();
+    let ins: Vec<i64> = v1.items.iter().map(|c| frames(c.source_in)).collect();
+    assert_eq!(starts, [54, 252, 291, 607, 833, 909]);
+    assert_eq!(ends, [252, 291, 607, 833, 909, 1171]);
+    assert_eq!(ins, [589, 795, 841, 1176, 1787, 1876]);
+    assert_eq!(v1.transitions.len(), 5, "{rep}");
+    for (t, (i, at)) in v1.transitions.iter().zip([246, 285, 601, 827, 903].into_iter().enumerate()) {
+        assert_eq!((t.start, t.duration, t.align), (r.tick_of(at), r.tick_of(12), TransitionAlign::CenterAtCut), "dissolve {i}");
+        assert_eq!((t.from, t.to), (Some(v1.items[i].id), Some(v1.items[i + 1].id)), "dissolve {i} joins takes {} and {}", i + 1, i + 2);
+    }
+}
+
+/// filmcraft#1687, the handle before a transition-defined start: at the clip's speed when the
+/// speed comes from the source span (no Time Remap filter), and against the source's direction
+/// when the clip plays in reverse. One 12-frame centred dissolve from 90, so the cut is at 96 and
+/// the handle is six sequence frames.
+#[trial]
+fn a_transition_handle_follows_the_clips_speed_and_direction() {
+    let reverse = r#"<filter><effect><name>Time Remap</name><effectid>timeremap</effectid><parameter><parameterid>speed</parameterid><value>-100</value></parameter></effect></filter>"#;
+    let second = |second: String| {
+        let track = [take(1, (0, -1), (0, 96), TAKES_FILE), dissolve(90), second].concat();
+        let (imp, rep) = fcp7_import(&takes_doc(&track), None);
+        assert!(!rep.mentions("skipped"), "{rep}");
+        let s = imp.project.sequence(only_seq(&imp)).unwrap();
+        let c = s.video_tracks[0].items[1].clone();
+        let one = FrameRate::FPS_30.tick_of(1).0;
+        (c.start.0 / one, c.source_in.0 / one, c.speed, c.reverse)
+    };
+    // 208 source frames over the 104 visible ones (96..200): twice as fast, so the handle is 12 source frames
+    let fast = second(take(2, (-1, 200), (1000, 1208), TAKES_REF));
+    assert_eq!(fast, (96, 1012, 2.0, false), "sped up by its source span");
+    // reversed: the source runs down as the timeline runs on, so the visible part starts 6 frames lower
+    let back = second(take(2, (-1, 200), (1000, 1104), &format!("{TAKES_REF}{reverse}")));
+    assert_eq!(back, (96, 994, 1.0, true), "reversed");
+}
+
+/// filmcraft#1687, the other way of writing a clip under a transition: `in` .. `out` runs over
+/// the whole transition, as in the format's own example (Final Cut Pro XML Interchange Format,
+/// "Basics", a transition between video clips: a 123..153 centred dissolve between a clip with
+/// `end` -1, `in` 74, `out` 227 and one with `start` -1, `end` 243, `in` 36, `out` 156). Both
+/// clips meet at the cut, 138, at normal speed, and the second starts on source frame 51. A
+/// reversed clip written that way keeps the source frame it starts on.
+#[trial]
+fn a_source_span_over_the_whole_transition_is_no_change_of_speed() {
+    let wide = |s: i64| dissolve(s).replace(&format!("<end>{}</end>", s + 12), &format!("<end>{}</end>", s + 30));
+    let track = [take(1, (0, -1), (74, 227), TAKES_FILE), wide(123), take(2, (-1, 243), (36, 156), TAKES_REF)].concat();
+    let (imp, rep) = fcp7_import(&takes_doc(&track), None);
+    assert!(!rep.mentions("skipped"), "{rep}");
+    let s = imp.project.sequence(only_seq(&imp)).unwrap();
+    let one = FrameRate::FPS_30.tick_of(1).0;
+    let got: Vec<_> = s.video_tracks[0].items.iter().map(|c| (c.start.0 / one, c.end().0 / one, c.source_in.0 / one, c.speed)).collect();
+    assert_eq!(got, [(0, 138, 74, 1.0), (138, 243, 51, 1.0)]);
+
+    // Reversed, 102 source frames over 0..102 with a centred dissolve from 90: the clip ends at
+    // the cut, 96, and still starts on its top frame, so its low end is 1006.
+    let reverse = r#"<filter><effect><name>Time Remap</name><effectid>timeremap</effectid><parameter><parameterid>speed</parameterid><value>-100</value></parameter></effect></filter>"#;
+    let track = [take(1, (0, -1), (1000, 1102), &format!("{TAKES_FILE}{reverse}")), dissolve(90), take(2, (-1, 200), (0, 104), TAKES_REF)].concat();
+    let (imp, rep) = fcp7_import(&takes_doc(&track), None);
+    assert!(!rep.mentions("skipped"), "{rep}");
+    let s = imp.project.sequence(only_seq(&imp)).unwrap();
+    let c = &s.video_tracks[0].items[0];
+    assert_eq!((c.end().0 / one, c.source_in.0 / one, c.speed, c.reverse), (96, 1006, 1.0, true));
 }

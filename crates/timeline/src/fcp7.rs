@@ -237,6 +237,23 @@ pub fn import_with_report_limit(text_in: &str, opts: &ImportOptions, report: &mu
     Ok(imported)
 }
 
+/// Where a `transitionitem` cuts (its start for `start` / `start-black` alignment, its end for
+/// `end` / `end-black`, else its middle: `center`, the default), with the transition's start and
+/// end.
+fn transition_cut(t: Node) -> Option<(i64, i64, i64)> {
+    let s = child_i64(t, "start")?;
+    let e = child_i64(t, "end").unwrap_or(s);
+    if s < 0 || e < s {
+        return None;
+    }
+    let cut = match child_text(t, "alignment").unwrap_or("").to_ascii_lowercase().as_str() {
+        "start" | "start-black" => s,
+        "end" | "end-black" => e,
+        _ => s + (e - s) / 2,
+    };
+    Some((cut, s, e))
+}
+
 impl<'a> Imp<'a, '_, '_> {
     /// The `(sequence key, file key)` an audio clip item belongs to, if it references a file.
     fn clip_seq_file(&self, c: Node) -> Option<(String, String)> {
@@ -460,10 +477,13 @@ impl<'a> Imp<'a, '_, '_> {
             t.locked = child_bool(tn, "locked").unwrap_or(false);
         }
         let mut trans_nodes = Vec::new();
-        for c in elements(tn) {
+        let items: Vec<Node<'a>> = elements(tn).collect();
+        for (i, &c) in items.iter().enumerate() {
             match c.name() {
                 "clipitem" | "generatoritem" => {
-                    if let Some((ti_item, refs)) = self.clip_item(c, kind, rate, frame) {
+                    // The track's elements on either side: a transition there defines a -1 edge.
+                    let beside = (i.checked_sub(1).and_then(|p| items.get(p)).copied(), items.get(i + 1).copied());
+                    if let Some((ti_item, refs)) = self.clip_item(c, beside, kind, rate, frame) {
                         let xml_id = node_key(c);
                         self.xml_clip_ids.insert((seq_id, xml_id), ti_item.id);
                         if !refs.is_empty() {
@@ -494,13 +514,42 @@ impl<'a> Imp<'a, '_, '_> {
         }
     }
 
-    fn clip_item(&mut self, c: Node<'a>, kind: TrackKind, seq_rate: FrameRate, frame: (u32, u32)) -> Option<(TrackItem, Vec<String>)> {
+    /// A clip or generator item `c` of a track; `beside` are the track's elements before and after it.
+    fn clip_item(
+        &mut self,
+        c: Node<'a>,
+        beside: (Option<Node<'a>>, Option<Node<'a>>),
+        kind: TrackKind,
+        seq_rate: FrameRate,
+        frame: (u32, u32),
+    ) -> Option<(TrackItem, Vec<String>)> {
         let name = child_text(c, "name").unwrap_or("").to_string();
         let rate = read_rate(c).unwrap_or(seq_rate);
         let item = self.clip_media(c, kind, seq_rate, frame, &name)?;
 
-        let start = child_i64(c, "start").unwrap_or(-1);
-        let end = child_i64(c, "end").unwrap_or(-1);
+        // A clip edge under a transition is written as -1: the neighbouring `transitionitem`
+        // defines it (Premiere and Resolve both write it so, filmcraft#1687). The clip's visible
+        // edge is the transition's cut, and `in` / `out` are the source at the transition's start,
+        // so the source moves up by the handle before the cut. `in_shift` is that handle and
+        // `out_shift` the one after a transition-defined end, in sequence frames.
+        let (start, end, in_shift, out_shift) = {
+            let mut start = child_i64(c, "start").unwrap_or(-1);
+            let mut end = child_i64(c, "end").unwrap_or(-1);
+            let (mut head, mut tail) = (0, 0);
+            if start < 0
+                && let Some((cut, t_start, _)) = beside.0.filter(|t| t.has_tag_name("transitionitem")).and_then(transition_cut)
+            {
+                start = cut;
+                head = cut - t_start;
+            }
+            if end < 0
+                && let Some((cut, _, t_end)) = beside.1.filter(|t| t.has_tag_name("transitionitem")).and_then(transition_cut)
+            {
+                end = cut;
+                tail = t_end - cut;
+            }
+            (start, end, head, tail)
+        };
         let in_f = child_i64(c, "in").unwrap_or(0);
         let out_f = child_i64(c, "out").unwrap_or(in_f);
         let src_in = child_i64(c, "pproTicksIn").map(Tick).unwrap_or_else(|| rate.tick_of(in_f));
@@ -526,9 +575,43 @@ impl<'a> Imp<'a, '_, '_> {
         if dur <= Tick::ZERO {
             return None;
         }
-        if !remap.has_remap && !hold && src_len != dur && src_len > Tick::ZERO {
-            speed = (src_len.0 as f64 / dur.0 as f64 * 10_000.0).round() / 10_000.0;
+        // `in` .. `out` may run over the whole of the transitions beside the clip, as in the
+        // format's own example (a clip whose `out` is extended to the transition's end): the span
+        // then fits the clip with both handles, and is no change of speed. Resolve writes the
+        // span as long as the clip between its cuts instead.
+        // Premiere's ticks can be up to a frame off the frame counts (audio is not on the frame
+        // grid), and an odd transition has no middle frame, so a frame's difference is still that
+        // span; a little more is a clip of a nearby rate (29.97 in 30).
+        let full = dur + seq_rate.tick_of(in_shift) + seq_rate.tick_of(out_shift);
+        let span = unscaled(src_len, speed);
+        let off = (span - full).abs();
+        let frame_len = seq_rate.tick_of(1).max(rate.tick_of(1));
+        let with_handles = (in_shift > 0 || out_shift > 0) && !hold && span != dur && off <= frame_len + Tick(full.0 / 900);
+        let shown = if with_handles { full } else { dur };
+        let same = if with_handles { off <= frame_len } else { src_len == dur };
+        if !remap.has_remap && !hold && !same && src_len > Tick::ZERO {
+            speed = (src_len.0 as f64 / shown.0 as f64 * 10_000.0).round() / 10_000.0;
         }
+        // The handle before a transition-defined start: sequence frames, at the clip's speed (only
+        // known here when it comes from the source span), and against the source's direction for a
+        // reversed clip, whose source runs down as the timeline runs on.
+        // A span over both handles keeps its low end for a reversed clip, which shows that part
+        // last: only the handle after a transition-defined end comes off it there.
+        let handle = |frames: i64| Tick((seq_rate.tick_of(frames).0 as f64 * speed).round() as i64);
+        let (src_in, src_out) = if with_handles && reverse {
+            let d = handle(out_shift);
+            (src_in + d, src_out + d)
+        } else if in_shift > 0 && !hold {
+            let d = handle(in_shift);
+            if reverse {
+                let d = d.min(src_in.min(src_out));
+                (src_in - d, src_out - d)
+            } else {
+                (src_in + d, src_out + d)
+            }
+        } else {
+            (src_in, src_out)
+        };
         let mut ti = self.b.clip(item, kind, if name.is_empty() { "Clip" } else { &name }, start_t, dur, src_in.min(src_out));
         ti.speed = speed;
         ti.reverse = reverse;
