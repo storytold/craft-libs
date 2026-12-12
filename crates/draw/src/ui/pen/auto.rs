@@ -2,7 +2,7 @@
 //! whether it would close the path.
 
 use super::bezier::{BezierHit, BezierOverlay, BezierStyle, EditPath, EditSubpath, HandlesShown, HitMark, PathSelection, paint_mark};
-use super::{PenMode, PenTool};
+use super::{PenMode, PenShape, PenTool};
 use craft_behavior::CanvasView;
 use craft_keymap::Mods;
 use craft_ui::primitives::Draw;
@@ -46,10 +46,16 @@ impl PenTool {
         }
     }
 
+    /// A fresh Curvature path can close with two anchors. Continued paths and explicit closed shapes
+    /// keep their existing minimum.
+    pub(super) fn pointer_close_count(&self) -> usize {
+        if self.mode == PenMode::Curvature && self.kept == 0 && self.shape == PenShape::Open { 2 } else { self.close_count() }
+    }
+
     /// Whether a press at the screen point `pointer` would close `draft`: the draft open, within `reach` of the first
     /// anchor, with enough anchors for the shape and mode.
     pub(super) fn closes_at(&self, draft: &EditSubpath, pointer: Pos2, view: &CanvasView, reach: f32) -> bool {
-        let needed = self.close_count();
+        let needed = self.pointer_close_count();
         draft.knots.len() >= needed && !draft.closed && view.to_screen(draft.knots[0].anchor).distance(pointer) <= reach
     }
 

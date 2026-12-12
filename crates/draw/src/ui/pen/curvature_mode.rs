@@ -47,7 +47,7 @@ impl PenTool {
             self.events.push(PenEvent::Resumed(path, knot));
             return ToolAction::Done;
         }
-        if under == Some(0) && n >= self.close_count() && !draft.closed {
+        if under == Some(0) && n >= self.pointer_close_count() && !draft.closed {
             draft.closed = true;
             draft.reflow_kept(self.kept);
             self.change(draft);
