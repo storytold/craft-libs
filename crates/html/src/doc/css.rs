@@ -35,6 +35,50 @@ pub fn css_len_pt(v: &str) -> Option<f32> {
     }
 }
 
+/// Cell padding from CSS Box Model Level 3, in Flow's top, left, bottom, right order.
+/// A cell without a valid declaration keeps the document's default margins.
+pub(super) fn cell_padding(css: &str) -> Option<[f32; 4]> {
+    let mut padding = None;
+    for (name, value) in decls(css) {
+        let edge = match name.as_str() {
+            "padding" => {
+                let Some(values) = value.split_ascii_whitespace().take(5).map(padding_len_pt).collect::<Option<Vec<_>>>() else { continue };
+                padding = Some(match *values.as_slice() {
+                    [all] => [all; 4],
+                    [vertical, horizontal] => [vertical, horizontal, vertical, horizontal],
+                    [top, horizontal, bottom] => [top, horizontal, bottom, horizontal],
+                    [top, right, bottom, left] => [top, left, bottom, right],
+                    _ => continue,
+                });
+                continue;
+            }
+            "padding-top" => 0,
+            "padding-left" => 1,
+            "padding-bottom" => 2,
+            "padding-right" => 3,
+            _ => continue,
+        };
+        if let Some(length) = padding_len_pt(value) {
+            padding.get_or_insert([0.0; 4])[edge] = length;
+        }
+    }
+    padding
+}
+
+fn padding_len_pt(value: &str) -> Option<f32> {
+    if value.bytes().any(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
+    if value.parse::<f32>().is_ok_and(|v| v == 0.0) {
+        return Some(0.0);
+    }
+    let value = value.to_ascii_lowercase();
+    if !["pt", "px", "in", "cm", "mm"].into_iter().any(|unit| value.ends_with(unit)) {
+        return None;
+    }
+    css_len_pt(&value).filter(|v| v.is_finite() && *v >= 0.0)
+}
+
 pub(super) fn strip_important(v: &str) -> &str {
     let s = v.trim();
     if let Some(pos) = s.rfind('!') {
