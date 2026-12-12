@@ -319,6 +319,8 @@ struct Ended {
     at: Pos2,
     /// The session's window, whose space `at` lies in.
     viewport: ViewportId,
+    /// Where `viewport`'s window lay on the desktop at the release, so another window places `at` even after it moved.
+    origin: Option<Pos2>,
     /// What the topmost target under a release no target took refused.
     refused: Option<Arc<dyn Any + Send + Sync>>,
     frame: u64,
@@ -988,6 +990,7 @@ pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperatio
         return false;
     }
     let source = source_viewport(ctx);
+    let origin = source.and_then(|source| WindowHost::of(ctx).to_desktop(source, Pos2::ZERO));
     // A drop taken in another window lies in that window's space; the source reads it in its own.
     let pointer = session_pointer(ctx).map(|pos| match source {
         Some(source) if source != viewport => WindowHost::of(ctx).offset_between(viewport, source).map_or(pos, |by| pos + by),
@@ -1001,7 +1004,7 @@ pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperatio
         session.taken = true;
         let values = std::iter::once(&session.payload).chain(&session.also).filter(|value| (***value).type_id() == payload).cloned().collect();
         let at = session.dropped_at.or(pointer).unwrap_or_default();
-        board.ended = Some(Ended { source: session.source, values, op: Some(op), at, viewport: session.viewport, refused: None, frame });
+        board.ended = Some(Ended { source: session.source, values, op: Some(op), at, viewport: session.viewport, origin, refused: None, frame });
         true
     })
 }
@@ -1206,15 +1209,15 @@ pub(crate) fn ended<P: Clone + 'static>(ctx: &Context, source: Id) -> Option<Dra
 pub fn ended_with<P: Clone + 'static>(ctx: &Context, layer: egui::LayerId) -> Option<(Option<DropOperation>, Pos2, P)> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
     let frame = pass::root_frame_nr(ctx);
-    let (op, at, from, payload) = board(ctx, |board| {
+    let (op, at, from, origin, payload) = board(ctx, |board| {
         let ended = board.ended.as_ref().filter(|ended| ended.frame + 1 == frame)?;
         let payload = ended.values.iter().find_map(|value| value.downcast_ref::<P>().cloned())?;
-        Some((ended.op, ended.at, ended.viewport, payload))
+        Some((ended.op, ended.at, ended.viewport, ended.origin, payload))
     })?;
-    // A drag that ended in another window lies in that window's space; the reader reads it in its own, or not at all
-    // when either window has no place on the desktop.
+    // A drag that ended in another window lies in that window's space, where it lay at the release; the reader reads it
+    // in its own, or not at all when either window has no place on the desktop.
     let viewport = pass::current_viewport(ctx);
-    let at = if from == viewport { at } else { at + WindowHost::of(ctx).offset_between(from, viewport)? };
+    let at = if from == viewport { at } else { at + (origin? - WindowHost::of(ctx).to_desktop(viewport, Pos2::ZERO)?) };
     let at = areas::layer_map(ctx, layer).map_or(at, |map| map.to_layer(at));
     Some((op, at, payload))
 }
@@ -1267,6 +1270,7 @@ pub(crate) fn end_pass(ctx: &Context) {
         .is_none_or(|(os, button, dropped)| if os { dropped != Some(frame) } else { button_held(ctx, button) });
     let source = source_viewport(ctx);
     let is_source = source == Some(viewport);
+    let origin = source.and_then(|source| WindowHost::of(ctx).to_desktop(source, Pos2::ZERO));
     if is_source {
         windows::note_source_pointer(ctx, viewport, pointer::frame_raw(ctx).pos);
     }
@@ -1307,6 +1311,7 @@ pub(crate) fn end_pass(ctx: &Context) {
                         op: None,
                         at,
                         viewport: session.viewport,
+                        origin,
                         refused: session.refused.clone(),
                         frame,
                     });
