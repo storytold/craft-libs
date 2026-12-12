@@ -39,12 +39,11 @@ struct Shown {
 }
 
 fn shown() -> Shown {
-    shown_with(false)
+    shown_with(gradient(), None, false)
 }
 
-/// The overlay over [`gradient`], with or without `arrows_turn`.
-fn shown_with(arrows_turn: bool) -> Shown {
-    let value = Rc::new(RefCell::new(gradient()));
+fn shown_with(initial: LineGradient, tear_off_distance: Option<f32>, arrows_turn: bool) -> Shown {
+    let value = Rc::new(RefCell::new(initial));
     let selected = Rc::new(RefCell::new(None));
     let requested = Rc::new(RefCell::new(0));
     let ended = Rc::new(RefCell::new((0, 0)));
@@ -62,6 +61,9 @@ fn shown_with(arrows_turn: bool) -> Shown {
             if arrows_turn {
                 overlay = overlay.arrows_turn();
             }
+            if let Some(distance) = tear_off_distance {
+                overlay = overlay.tear_off_distance(distance);
+            }
             let out = overlay.show_at(ui, body.rect);
             *asked.borrow_mut() += usize::from(out.color_requested.is_some());
             let mut edits = edits.borrow_mut();
@@ -72,6 +74,46 @@ fn shown_with(arrows_turn: bool) -> Shown {
     });
     fixture.settle();
     Shown { fixture, value, selected, requested, ended, read_only }
+}
+
+#[trial]
+fn an_overridden_tear_off_distance_includes_the_boundary_and_both_ends() {
+    let mut initial = gradient();
+    let shift = craft_behavior::kurbo::Vec2::new(120.0, 40.0);
+    initial.line.start += shift;
+    initial.line.end += shift;
+    for (delta, left, moved) in [
+        (egui::vec2(0.0, 99.0), 3, Some(0.5)),
+        (egui::vec2(0.0, -100.0), 2, None),
+        (egui::vec2(195.0, 0.0), 3, Some(1.0)),
+        (egui::vec2(-195.0, 0.0), 3, Some(0.0)),
+        (egui::vec2(200.0, 0.0), 2, None),
+        (egui::vec2(-200.0, 0.0), 2, None),
+    ] {
+        let mut s = shown_with(initial.clone(), Some(100.0), false);
+        let stop = s.fixture.by_label("Color stop 2 of 3").expect("the middle stop");
+        s.fixture.drag(&stop, delta).settle();
+        let value = s.value.borrow();
+        assert_eq!(value.stops.color.len(), left, "drag {delta:?}");
+        if let Some(location) = moved {
+            assert_eq!(value.stops.color[1].location, location, "drag {delta:?} clamps to the line");
+        }
+    }
+}
+
+#[trial]
+fn the_default_tear_off_and_two_stop_minimum_still_apply() {
+    let mut default = shown();
+    let middle = default.fixture.by_label("Color stop 2 of 3").expect("the middle stop");
+    default.fixture.drag(&middle, egui::vec2(0.0, 37.0)).settle();
+    assert_eq!(default.value.borrow().stops.color.len(), 2);
+
+    let mut initial = gradient();
+    initial.stops.color.remove(0);
+    let mut minimum = shown_with(initial, Some(100.0), false);
+    let stop = minimum.fixture.by_label("Color stop 1 of 2").expect("the interior stop");
+    minimum.fixture.drag(&stop, egui::vec2(0.0, 101.0)).settle();
+    assert_eq!(minimum.value.borrow().stops.color.len(), 2);
 }
 
 /// The pointer drifting while the second press of a double click on a stop is held asks for its color and moves
@@ -126,7 +168,7 @@ fn focus_line(s: &mut Shown) {
 /// each press is one edit reported as a turn.
 #[trial]
 fn arrows_turn_the_line_about_its_start_and_shift_turns_farther() {
-    let mut s = shown_with(true);
+    let mut s = shown_with(gradient(), None, true);
     focus_line(&mut s);
     let (before, right) = press(&mut s, Key::ArrowRight, Modifiers::NONE);
     assert_eq!(right.line.start, before.line.start, "the start stays");
@@ -145,7 +187,7 @@ fn arrows_turn_the_line_about_its_start_and_shift_turns_farther() {
 /// Under `arrows_turn`, Up and Down change nothing and end no edit.
 #[trial]
 fn under_arrows_turn_up_and_down_do_nothing() {
-    let mut s = shown_with(true);
+    let mut s = shown_with(gradient(), None, true);
     focus_line(&mut s);
     for key in [Key::ArrowUp, Key::ArrowDown] {
         for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
@@ -159,7 +201,7 @@ fn under_arrows_turn_up_and_down_do_nothing() {
 /// A picked stop turns with the line under `arrows_turn`: it keeps its location and its selection.
 #[trial]
 fn under_arrows_turn_a_picked_stop_turns_with_the_line() {
-    let mut s = shown_with(true);
+    let mut s = shown_with(gradient(), None, true);
     let stop = s.fixture.by_label("Color stop 2 of 3").expect("the overlay shows its stops as parts");
     s.fixture.click(&stop).settle();
     assert_eq!(*s.selected.borrow(), Some(StopRef::Color(1)), "the click selects the stop");
@@ -175,7 +217,7 @@ fn under_arrows_turn_a_picked_stop_turns_with_the_line() {
 /// refused.
 #[trial]
 fn under_arrows_turn_a_refused_turn_is_not_reported() {
-    let mut s = shown_with(true);
+    let mut s = shown_with(gradient(), None, true);
     focus_line(&mut s);
     s.read_only.set(true);
     let (before, after) = press(&mut s, Key::ArrowRight, Modifiers::NONE);
@@ -198,7 +240,7 @@ fn without_arrows_turn_right_moves_the_line() {
 /// A picked midpoint keeps its arrows under `arrows_turn`: Right moves it and the line stays.
 #[trial]
 fn under_arrows_turn_a_picked_midpoint_still_moves() {
-    let mut s = shown_with(true);
+    let mut s = shown_with(gradient(), None, true);
     let midpoint = s.fixture.by_label("Midpoint 1").expect("the overlay shows its midpoints as parts");
     s.fixture.click(&midpoint).settle();
     let (before, after) = press(&mut s, Key::ArrowRight, Modifiers::NONE);
