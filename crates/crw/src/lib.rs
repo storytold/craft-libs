@@ -410,7 +410,15 @@ fn parse(bytes: &[u8], limits: &Limits, full: bool) -> Result<Image> {
         }
         payload.strip_suffix(&[0xff, 0xd9]).or_else(|| payload.strip_suffix(&[0xff, 0xd9, 0])).ok_or_else(|| corrupt("missing raw end marker"))?
     } else {
-        if has_low && !payload[q..span].iter().all(|&b| b == 0) {
+        // A wrong width can move q inside the frame header or past EOF.
+        // Without a low plane the entire inspected prefix is padding or
+        // stuffed entropy. Only the terminal EOI may be unstuffed.
+        if !has_low {
+            let scan = payload.strip_suffix(&[0xff, 0xd9, 0]).or_else(|| payload.strip_suffix(&[0xff, 0xd9])).unwrap_or(payload);
+            if scan[..scan.len().min(span)].windows(2).any(|p| p[0] == 0xff && p[1] != 0) {
+                return Err(corrupt("unexpected marker in no-plane stream"));
+            }
+        } else if !payload[q..span].iter().all(|&b| b == 0) {
             return Err(corrupt("invalid low-plane header"));
         }
         payload
