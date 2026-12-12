@@ -215,6 +215,9 @@ impl Read for PipeTransport {
 #[cfg(windows)]
 impl Write for PipeTransport {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // A nonblocking write larger than the pipe's buffer never makes progress. 512 is interprocess's fixed size for
+        // local sockets.
+        let buf = &buf[..buf.len().min(512)];
         Self::poll(self.send_timeout.get(), || match self.stream.write(buf) {
             Ok(0) if !buf.is_empty() => Err(std::io::ErrorKind::WouldBlock.into()),
             result => result,
