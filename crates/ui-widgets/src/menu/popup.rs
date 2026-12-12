@@ -185,7 +185,8 @@ pub fn entry_rows<T>(ui: &mut Ui, entries: &[Entry<T>]) -> Option<usize> {
 /// One entry's row. `owner` is the menu level's automation key, which an entry's own key is a part of.
 fn entry_row<T>(ui: &mut Ui, entry: &Entry<T>, (values, owner): (bool, Option<&str>), shortcut: Option<&Label>) -> bool {
     if entry.is_separator() {
-        Divider::horizontal().show(ui);
+        let divider = if entry.is_emphasized_separator() { Divider::horizontal_emphasized() } else { Divider::horizontal() };
+        divider.show(ui);
         return false;
     }
     if entry.is_heading() {

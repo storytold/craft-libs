@@ -20,7 +20,7 @@ enum Row<T> {
     // Boxed: an item's labels make it far larger than a heading or a separator.
     Item(Box<Item<T>>),
     Heading(Label),
-    Separator,
+    Separator { emphasized: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
@@ -60,7 +60,12 @@ impl<T> Entry<T> {
 
     /// A rule between groups of entries. It is not a row: it takes no pick and no lead.
     pub fn separator() -> Self {
-        Entry { row: Row::Separator }
+        Entry { row: Row::Separator { emphasized: false } }
+    }
+
+    /// A separator that a menu draws with the theme's non-text contrast minimum.
+    pub fn emphasized_separator() -> Self {
+        Entry { row: Row::Separator { emphasized: true } }
     }
 
     /// A caption over the entries after it, up to the next heading or separator, that names their group for assistive
@@ -165,7 +170,7 @@ impl<T> Entry<T> {
     pub fn value(&self) -> Option<&T> {
         match &self.row {
             Row::Item(item) => Some(&item.value),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -174,7 +179,7 @@ impl<T> Entry<T> {
         match &self.row {
             Row::Item(item) => &item.label,
             Row::Heading(label) => label,
-            Row::Separator => &NO_LABEL,
+            Row::Separator { .. } => &NO_LABEL,
         }
     }
 
@@ -190,7 +195,7 @@ impl<T> Entry<T> {
     pub fn icon_spec(&self) -> Option<&IconSpec<'static>> {
         match &self.row {
             Row::Item(item) => item.icon.as_ref(),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -234,7 +239,7 @@ impl<T> Entry<T> {
     pub fn description_text(&self) -> Option<&Label> {
         match &self.row {
             Row::Item(item) => item.description.as_ref(),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -253,7 +258,12 @@ impl<T> Entry<T> {
 
     /// Whether the entry is a separator.
     pub fn is_separator(&self) -> bool {
-        matches!(self.row, Row::Separator)
+        matches!(self.row, Row::Separator { .. })
+    }
+
+    /// Whether this separator requests stronger contrast when shown in a menu.
+    pub fn is_emphasized_separator(&self) -> bool {
+        matches!(self.row, Row::Separator { emphasized: true })
     }
 
     /// Whether the entry is a heading.
