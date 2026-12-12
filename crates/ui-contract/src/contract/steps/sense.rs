@@ -20,7 +20,8 @@ use egui::{Context, Id, Rect};
 /// takes no axis itself waits only for a gated scope: its wheel goes to the view around it. In a
 /// `WheelScope::Directional` scope, a value control that senses the wheel also takes horizontal intent, and takes
 /// vertical intent only while armed. In a `WheelScope::Bar` scope a value control without a text part is free as in
-/// `Free`, and a field waits for focus and then takes the wheel only with the pointer inside `area`, the scope's.
+/// `Free`, and a field waits for focus and then takes the wheel only with the pointer inside `area`, the scope's. In a
+/// `WheelScope::Scroll` scope a value control takes no wheel at all.
 pub(crate) fn register_wheel(
     ctx: &Context,
     sensed: Option<craft_behavior::WheelTaker<Id>>,
@@ -30,6 +31,9 @@ pub(crate) fn register_wheel(
     area: Option<Rect>,
 ) {
     let Some(taker) = sensed else { return };
+    if value_control && scope == WheelScope::Scroll {
+        return;
+    }
     let field = value_control && text;
     let free = !taker.gated && (scope == WheelScope::Free || (scope == WheelScope::Bar && !field));
     let directional = value_control && scope == WheelScope::Directional;
