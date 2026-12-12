@@ -1045,6 +1045,32 @@ fn a_footer_cancel_is_a_filled_button_beside_the_accent_answer() {
     assert!(!seen.contains(&Variant::SECONDARY), "no outlined button in the footer: {seen:?}");
 }
 
+#[trial]
+fn a_standard_prompt_can_preserve_its_button_order_without_moving_its_default() {
+    let wanted = ["Apply", "Cancel", "Continue Without Applying"];
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let answer = Rc::new(Cell::new(None));
+        let received = Rc::clone(&answer);
+        let mut fixture = Fixture::new(move |ui| {
+            let output = StandardPrompt::custom("Apply the pending change?")
+                .button(PromptChoice::Proceed, wanted[0])
+                .button(PromptChoice::Cancel, wanted[1])
+                .button(PromptChoice::Alternate, wanted[2])
+                .alternate_role(DialogRole::Other)
+                .preserve_button_order(true)
+                .show(ui);
+            if let Some(output) = output.answer {
+                received.set(Some(output.choice));
+            }
+        });
+        fixture.os(os).room(vec2(900.0, 600.0)).settle();
+        assert_eq!(left_to_right(&fixture, &wanted), wanted, "{os:?}: the declared order");
+        assert_eq!(fixture.tree().focused_key(), fixture.by_label(wanted[0]).unwrap().node, "{os:?}: Apply has default focus");
+        fixture.key(egui::Key::Enter, Modifiers::NONE).idle(4);
+        assert_eq!(answer.get(), Some(PromptChoice::Proceed), "{os:?}: Enter still applies");
+    }
+}
+
 /// The left edges of a Save anyway / Save as… / Cancel prompt's buttons on Linux, with the Alternate's role set to
 /// `role` when it names one.
 fn alternate_edges(role: Option<DialogRole>) -> (f32, f32, f32) {
