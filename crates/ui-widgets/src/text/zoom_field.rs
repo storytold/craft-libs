@@ -1,8 +1,8 @@
 //! `ZoomField`: the one zoom field, a number field over a canvas view's zoom in percent.
 
-use super::NumberField;
 use super::words::TextWords;
-use crate::contract::{Bind, NoValue, Outcome, Props as _, Show as _};
+use super::{NumberField, NumberPick};
+use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _};
 use crate::runtime::env::{Env, Label, UnitKind};
 use craft_behavior::kurbo::Size;
 use craft_behavior::{CanvasView, EditEvents, ZoomScheme};
@@ -28,6 +28,8 @@ const MESSAGE_DECIMALS: usize = 2;
 /// - With [`ZoomField::clamp_out_of_range`] on, an entry outside the zoom range, zero and negative ones included,
 ///   applies the nearest end when it is committed and reports [`InvalidZoom`] with the "A number between" message.
 ///   While it is typed it stays a draft, so the `0` of `0.25` keeps the view.
+/// - With [`ZoomField::presets`] set, a chevron after the field (and Alt+Down) opens a dropdown of zoom percentages
+///   formatted in the env's zoom format; picking one sets the view's zoom within the zoom scheme's range.
 #[derive(crate::contract::Pattern)]
 pub struct ZoomField {
     label: Label,
@@ -42,6 +44,8 @@ pub struct ZoomField {
     scale: ZoomScale,
     clamp_out_of_range: bool,
     colon_ratio: bool,
+    edit_target: Option<egui::IdSalt>,
+    presets: Vec<f64>,
 }
 
 /// What a zoom field's 100 % means.
@@ -81,6 +85,8 @@ impl ZoomField {
             scale: ZoomScale::Device,
             clamp_out_of_range: false,
             colon_ratio: false,
+            edit_target: None,
+            presets: Vec::new(),
         }
     }
 
@@ -99,6 +105,8 @@ impl ZoomField {
             scale: ZoomScale::Device,
             clamp_out_of_range: false,
             colon_ratio: false,
+            edit_target: None,
+            presets: Vec::new(),
         }
     }
 
@@ -155,6 +163,23 @@ impl ZoomField {
         self
     }
 
+    /// Zoom percentages listed in a dropdown opened by a chevron after the field (and Alt+Down). Non-finite and
+    /// non-positive entries are ignored; an empty list shows no chevron.
+    #[must_use]
+    pub fn presets(mut self, presets: &[f64]) -> Self {
+        self.presets = presets.iter().copied().filter(|p| p.is_finite() && *p > 0.0).collect();
+        self
+    }
+
+    /// Identifies the target of this field's edit, for a control reused across documents or views
+    /// ([`NumberField::edit_target`]). Changing the key discards any uncommitted draft, editor Undo/Redo and
+    /// input-method composition even when the two zoom levels are equal, while keeping identity and focus.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
+    }
+
     /// Shows the field and reports the view changes it made.
     pub fn show(self, ui: &mut Ui) -> ZoomFieldOutput {
         self.show_in(ui, None)
@@ -200,10 +225,13 @@ impl ZoomField {
                 scheme.percent_range(device, document)
             }
         });
-        let mut codec = env.units().zoom_codec().signed_zoom();
+        let units = env.units();
+        let mut codec = units.zoom_codec().signed_zoom();
         if self.colon_ratio {
             codec = codec.colon_ratio();
         }
+        let presets: Vec<Entry<NumberPick>> =
+            self.presets.iter().map(|&percent| Entry::new(NumberPick::Number(percent), units.zoom_percent(percent))).collect();
         let mut field = NumberField::new(self.label, Bind::given(device.map(|device| scheme.percent(device))))
             .codec(codec)
             .unit_kind(UnitKind::Percent)
@@ -223,6 +251,12 @@ impl ZoomField {
         }
         if self.clamp_out_of_range {
             field = field.zero_and_negative_clamp();
+        }
+        if !presets.is_empty() {
+            field = field.presets(&presets);
+        }
+        if let Some(target) = self.edit_target {
+            field = field.edit_target(target);
         }
         let shown = match rect {
             Some(rect) => field.show_at(ui, rect),
