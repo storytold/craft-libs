@@ -271,6 +271,10 @@ pub(crate) fn header_in(
     }
     // The flat strip is a panel header high, as its corner square is; a title bar is a control high.
     let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).align(align).action_look(look).bar(!flat);
+    // The flat title stands the shell's own padding in (a roomy dialog's too), so it lines up with the body.
+    if let Some(pad) = band.filter(|_| flat) {
+        row = row.corner_indent(crate::contract::pad_of(&env.tokens, pad));
+    }
     if let Some(icon) = icon {
         row = row.icon(IconSpec::svg(icon.clone())).icon_ink(Ink::Accent);
     }

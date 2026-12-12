@@ -252,12 +252,15 @@ pub struct TitleRowStyle {
 /// How a corner row ([`TitleActionLook::Corner`]) sets its title in and paints its action squares.
 #[derive(Clone, Debug, PartialEq)]
 struct CornerLook {
-    /// The title's distance from the start edge: the dialog's padding, so it lines up with the body.
+    /// The title's distance from the start edge when the row is given none (`TitleRow::corner_indent`): the
+    /// dialog's padding, so it lines up with the body.
     indent: f32,
     /// The side of an action's glyph.
     glyph: f32,
     /// The glyph at rest, on the row's surface.
     ink: StyleColor,
+    /// The glyph of a disabled row.
+    disabled: StyleColor,
     /// The close square's danger fill under the pointer: the theme's solid danger colour.
     fill: StyleColor,
     /// The danger fill while pressed.
@@ -338,6 +341,10 @@ pub struct TitleRow<'a> {
     /// How the action parts are drawn.
     #[prop]
     action_look: TitleActionLook,
+    /// The title's distance from the start edge under [`TitleActionLook::Corner`]: the padding of the shell the row
+    /// heads, so the title lines up with its body. Unset, the dialog padding (`space.pad.dialog`).
+    #[prop(into)]
+    corner_indent: Option<f32>,
     actions: Vec<HeaderAction>,
     commands: Vec<HeaderCommand>,
     taken: Option<HeaderAction>,
@@ -387,6 +394,7 @@ impl<'a> TitleRow<'a> {
             section: false,
             bar: false,
             action_look: TitleActionLook::Plain,
+            corner_indent: None,
             actions: Vec::new(),
             commands: Vec::new(),
             taken: None,
@@ -520,7 +528,11 @@ impl<'a> TitleRow<'a> {
             ui.draw().fill(&PaintShape::Rect(rect, radius), fill);
         }
         let mut glyph = IconSpec::svg(IconId::new(icon));
-        glyph.color = Some(if lit { look.on_fill } else { look.ink });
+        glyph.color = Some(match (lit, cx.resolved.enabled) {
+            (true, _) => look.on_fill,
+            (false, true) => look.ink,
+            (false, false) => look.disabled,
+        });
         let side = look.glyph.min(part.rect.height());
         ui.draw().icon(Rect::from_center_size(part.rect.center(), Vec2::splat(side)), &glyph);
     }
@@ -582,6 +594,7 @@ impl Component for TitleRow<'_> {
                 indent: cx.tokens.space.pad.dialog,
                 glyph: cx.tokens.size.icon.md,
                 ink: cx.color(text.normal),
+                disabled: cx.color(text.disabled),
                 fill: cx.color(cx.tokens.color.status.bad.solid),
                 pressed: cx.color(cx.tokens.color.status.bad.solid_pressed),
                 on_fill: cx.color(text.on_status),
@@ -605,7 +618,7 @@ impl Component for TitleRow<'_> {
         let side = if corner { height } else { cx.style.action.min(height) };
         let text = title.x + note + subtitle;
         let lead = if self.has_lead() { self.lead_side(height, cx.style.icon.side) - side } else { 0.0 };
-        let indent = if corner { cx.style.corner.indent } else { 0.0 };
+        let indent = if corner { self.corner_indent.unwrap_or(cx.style.corner.indent) } else { 0.0 };
         let natural = text + (side + cx.gap()) * parts as f32 + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead + indent;
         // A row takes the room it is offered, a filling row all of it, and never more: the title elides to what is left.
         let width = cx.room.map_or(natural, |room| if self.fill { room } else { natural.min(room) });
@@ -622,7 +635,7 @@ impl Component for TitleRow<'_> {
         let mut flow = Flow::new(rect, cx.flow.is_rtl());
         let corner = self.action_look == TitleActionLook::Corner;
         if corner {
-            flow = flow.take_start(cx.style.corner.indent).1;
+            flow = flow.take_start(self.corner_indent.unwrap_or(cx.style.corner.indent)).1;
         }
         if self.has_lead() {
             let (lead, rest) = flow.take_start(self.lead_side(side, cx.style.icon.side));
