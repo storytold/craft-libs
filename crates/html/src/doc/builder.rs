@@ -1,4 +1,4 @@
-use super::css::{apply_style, cell_padding, css_len_pt, strip_important, trim_css_whitespace, without_css_comments};
+use super::css::{apply_style, cell_padding, css_len_pt, split_css_declarations, strip_important, trim_css_whitespace, without_css_comments};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
@@ -160,7 +160,7 @@ fn declares_border(attrs: &[(String, String)], css: &str, is_table: bool) -> boo
 /// A declaration block's declarations, at most [`MAX_DECLS`]: (property in lower case, value
 /// without `!important`).
 pub(super) fn decls(css: &str) -> impl Iterator<Item = (String, &str)> {
-    css.split(';').take(MAX_DECLS).filter_map(|d| {
+    split_css_declarations(css).take(MAX_DECLS).filter_map(|d| {
         let (k, v) = d.split_once(':')?;
         Some((trim_css_whitespace(k).to_ascii_lowercase(), strip_important(v)))
     })
@@ -412,7 +412,7 @@ pub(super) fn parse_sheet(css: &str, out: &mut Sheet) {
         if selectors.starts_with('@') || decls.contains('{') || decls.len() > MAX_RULE_CSS {
             continue;
         }
-        let (count, decls) = (decls.split(';').count(), Arc::<str>::from(decls));
+        let (count, decls) = (split_css_declarations(decls).count(), Arc::<str>::from(decls));
         for sel in selectors.split(',') {
             if out.rules.len() >= MAX_RULES {
                 return;
@@ -455,7 +455,7 @@ impl Builder<'_> {
     fn css_of(&mut self, name: &str, attrs: &[(String, String)]) -> String {
         // The `style` attribute's first declarations always fit in what is read of the result.
         let css = without_css_comments(attr(attrs, "style").unwrap_or(""), false);
-        let inline: Vec<&str> = css.split(';').take(INLINE_DECLS).collect();
+        let inline: Vec<&str> = split_css_declarations(&css).take(INLINE_DECLS).collect();
         let inline = inline.join(";");
         let sheet = &self.sheet;
         if sheet.rules.is_empty() || self.css_work == 0 {
@@ -498,7 +498,7 @@ impl Builder<'_> {
 /// ones wherever they come from (CSS Cascade 5 §6.4), an inline one over the sheet's.
 fn important_last(css: &str) -> String {
     let (important, normal): (Vec<&str>, Vec<&str>) =
-        css.split(';').filter(|d| !trim_css_whitespace(d).is_empty()).partition(|d| strip_important(d) != trim_css_whitespace(d));
+        split_css_declarations(css).filter(|d| !trim_css_whitespace(d).is_empty()).partition(|d| strip_important(d) != trim_css_whitespace(d));
     normal.into_iter().chain(important).collect::<Vec<_>>().join(";")
 }
 
@@ -1151,7 +1151,7 @@ impl<'r> Builder<'r> {
                 let mut width = dim("width");
                 let mut height = dim("height");
                 if let Some(style) = attr(attrs, "style") {
-                    for decl in style.split(';') {
+                    for decl in split_css_declarations(style) {
                         if let Some((key, value)) = decl.split_once(':') {
                             match key.trim().to_ascii_lowercase().as_str() {
                                 "width" => width = css_len_pt(value).or(width),

@@ -827,6 +827,48 @@ fn table_cell_padding_respects_comment_and_length_token_boundaries() {
 }
 
 #[test]
+fn quoted_css_semicolons_do_not_override_cell_padding() {
+    use craft_wordmodel::Block;
+
+    let doc = import_page(
+        r#"<style>
+             td.sheet {padding:16pt; font-family:"/*;padding:0;*/"}
+             td.important {padding-left:7pt!important}
+           </style>
+           <table><tr>
+             <td class="sheet">Stylesheet</td>
+             <td style='padding:16pt; font-family:"/*;padding:0;*/"'>Inline</td>
+             <td class="important" style='padding:16pt; font-family:"a\";padding-left:0!important;z"; padding-right:5pt'>Escaped</td>
+             <td style='padding:16pt; background:url(art;variant.png); padding-bottom:8pt'>Function</td>
+           </tr></table>"#,
+        &|_| None,
+    );
+    let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
+    let margins: Vec<_> = table.rows[0].cells.iter().map(|cell| cell.props.margins).collect();
+    assert_eq!(margins, [Some([16.0; 4]), Some([16.0; 4]), Some([16.0, 7.0, 16.0, 5.0]), Some([16.0, 16.0, 8.0, 16.0])]);
+}
+
+#[test]
+fn only_real_css_separators_count_toward_declaration_limits() {
+    use craft_wordmodel::Block;
+
+    let quoted = ";".repeat(512);
+    let full_inline = "color:red;".repeat(64);
+    let html = format!(
+        r#"<style>td.sheet {{font-family:"{quoted}"; padding:16pt}}</style>
+           <table><tr>
+             <td class="sheet">Stylesheet</td>
+             <td style='font-family:"{quoted}"; padding:16pt'>Inline</td>
+             <td style='{full_inline}padding:16pt'>Beyond the inline limit</td>
+           </tr></table>"#
+    );
+    let doc = import_page(&html, &|_| None);
+    let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
+    let margins: Vec<_> = table.rows[0].cells.iter().map(|cell| cell.props.margins).collect();
+    assert_eq!(margins, [Some([16.0; 4]), Some([16.0; 4]), None]);
+}
+
+#[test]
 fn css_comment_normalization_preserves_strings_urls_and_compound_selectors() {
     let sheet = r#"td/**/.inset{font-family:"a/*b*/"; background:url(image/*name*/.png); padding:2pt/* ; } */ 4pt}"#;
     let expected = r#"td.inset{font-family:"a/*b*/"; background:url(image/*name*/.png); padding:2pt  4pt}"#;

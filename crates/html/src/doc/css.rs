@@ -236,6 +236,35 @@ fn css_delimited_end(bytes: &[u8], delimiter: u8) -> usize {
     bytes.len()
 }
 
+/// Split a declaration list at real separators, outside strings and function arguments.
+/// Keep the original slices, including empty declarations, for the cascade and its limits.
+pub(super) fn split_css_declarations(css: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(css);
+    std::iter::from_fn(move || {
+        let css = rest.take()?;
+        let bytes = css.as_bytes();
+        let mut depth = 0usize;
+        let mut i = 0;
+        while let Some(&byte) = bytes.get(i) {
+            let after = &bytes[i + 1..];
+            match byte {
+                b';' if depth == 0 => {
+                    rest = Some(&css[i + 1..]);
+                    return Some(&css[..i]);
+                }
+                b'\\' if !after.is_empty() => i += 1,
+                b'\'' | b'"' => i += css_delimited_end(after, byte),
+                b'(' if starts_raw_css_url(&bytes[..i], after) => i += css_delimited_end(after, b')'),
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            i += 1;
+        }
+        Some(css)
+    })
+}
+
 fn css_name_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') || !b.is_ascii()
 }
