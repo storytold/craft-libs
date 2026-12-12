@@ -96,6 +96,31 @@ fn the_held_sampling_ring_carries_over_to_the_next_pass_tool() {
 }
 
 #[trial]
+fn the_sampling_ring_stays_where_nothing_can_be_sampled() {
+    // The left half of the canvas samples red, the right half nothing (the pasteboard, a clear pixel of the sampled
+    // layer): the ring stays and follows the pointer there, with the colour picked so far, else the previous colour.
+    let (red, yellow) = (Srgba::rgb(1.0, 0.0, 0.0), Srgba::rgb(1.0, 0.8, 0.0));
+    let tool = EyedropperTool::new(EyedropperOptions::default(), move |[x, _], _, _| (x < 200.0).then_some(red)).foreground(yellow);
+    let mut tool = ToolFixture::with_view("Eyedropper", tool, sampler_view, |_, _| {});
+    tool.fixture().room(vec2(800.0, 600.0));
+    tool.fixture().settle();
+    let origin = tool.canvas().rect.min;
+    let (left, right) = (origin + vec2(100.0, 50.0), origin + vec2(300.0, 50.0));
+    tool.press_at(right);
+    let ring = tool.tool().ring().expect("a press with nothing to sample still shows the ring");
+    assert_eq!((ring.center, ring.color), (right, yellow), "both halves the previous colour");
+    assert_eq!(tool.tool_mut().take(), None, "and nothing is picked");
+    tool.move_to(left);
+    assert_eq!(tool.tool().ring().map(|r| r.color), Some(red), "a sampleable pixel shows its colour");
+    let away = right + vec2(20.0, 10.0);
+    tool.move_to(away);
+    let ring = tool.tool().ring().expect("the ring stays off the sampleable area");
+    assert_eq!((ring.center, ring.color), (away, red), "it follows the pointer with the colour picked so far");
+    tool.release_at(away);
+    assert_eq!(tool.tool().ring(), None);
+}
+
+#[trial]
 fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     // A new point: nothing at the press, an Add at the release; off the canvas or on Escape, nothing.
     let mut tool = sampler_fixture(&[]);
@@ -446,6 +471,30 @@ fn the_sampler_tool_meets_the_tool_rules() {
     tool.check();
 }
 
+/// By default the armed eyedropper leaves Escape to the canvas: it reports no dismissal.
+#[trial]
+fn escape_leaves_an_eyedropper_that_does_not_take_it() {
+    let eyedropper = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| Some(PICKED));
+    let mut tool = ToolFixture::with_view("Eyedropper", eyedropper, sampler_view, |_, _| {});
+    tool.fixture().room(vec2(800.0, 600.0));
+    tool.fixture().settle();
+    tool.escape();
+    assert!(!tool.tool_mut().cancelled(), "the tool took no Escape");
+    assert!(tool.tool_mut().take().is_none());
+}
+
+#[trial]
+fn escape_while_the_eyedropper_is_armed_reports_a_dismissal_and_no_pick() {
+    let eyedropper = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| Some(PICKED)).escape_dismisses();
+    let mut tool = ToolFixture::with_view("Eyedropper", eyedropper, sampler_view, |_, _| {});
+    tool.fixture().room(vec2(800.0, 600.0));
+    tool.fixture().settle();
+    tool.escape();
+    assert!(tool.tool_mut().cancelled());
+    assert!(!tool.tool_mut().cancelled());
+    assert!(tool.tool_mut().take().is_none());
+}
+
 /// A monitor of `size` pixels at `origin` in the virtual desktop whose pixel (x, y) is (x, y, `tag`), so a pick shows
 /// which monitor and which pixel it read.
 fn monitor(origin: [i32; 2], size: [u32; 2], tag: u8) -> craft_platform::screen::ScreenImage {
@@ -486,4 +535,170 @@ fn a_release_outside_the_window_picks_the_colour_under_the_pointer_on_any_monito
     };
     assert_eq!(color, under(&monitors[1]), "the pixel under the pointer on the monitor it is over");
     assert_ne!(color, under(&monitors[0]), "not the same coordinates on the first monitor");
+}
+
+#[trial]
+fn the_eyedropper_sample_menu_lists_the_sources_in_menu_order_with_lower_case_no() {
+    use craft_color_ui::ui::{EyedropperWords, SampleSource};
+
+    let words = EyedropperWords::default();
+    let menu: Vec<(&str, String)> = SampleSource::ALL.into_iter().map(|source| (source.id(), source.label(&words).as_str().to_owned())).collect();
+    assert_eq!(
+        menu,
+        [
+            ("current", "Current Layer"),
+            ("currentAndBelow", "Current & Below"),
+            ("all", "All Layers"),
+            ("allNoAdjustments", "All Layers no Adjustments"),
+            ("currentAndBelowNoAdjustments", "Current & Below no Adjustments"),
+        ]
+        .map(|(id, label)| (id, label.to_owned())),
+        "the reference application's Sample list: same ids and order, \"no\" in lower case"
+    );
+}
+
+/// A canvas over a `size` document, Overscroll on, whose view starts at `zoom` around the document's centre and keeps
+/// what the Eyedropper's passes set, as an app copies the host's view back. Returns the fixture, the view and the room.
+fn scrolling_eyedropper(size: craft_behavior::kurbo::Size, zoom: f64) -> (Fixture, Rc<Cell<Option<CanvasView>>>) {
+    let (fixture, (kept, _)) = eyedropper_over(size, zoom, true, None);
+    (fixture, kept)
+}
+
+/// The view a canvas fixture keeps, and the last document point an Eyedropper sampled.
+type Kept = (Rc<Cell<Option<CanvasView>>>, Rc<Cell<Option<[f64; 2]>>>);
+
+/// [`scrolling_eyedropper`] with Overscroll `overscroll`, the view starting around `center` (else the document's
+/// centre), and the last document point the Eyedropper sampled.
+fn eyedropper_over(size: craft_behavior::kurbo::Size, zoom: f64, overscroll: bool, center: Option<Point>) -> (Fixture, Kept) {
+    use craft_ui::canvas::{Canvas, NavigationOptions, ToolHost, tool_pass};
+    use craft_ui::contract::ShowContainer as _;
+    let sampled = Rc::new(Cell::new(None));
+    let at = Rc::clone(&sampled);
+    let sample = move |point: [f64; 2], _, _| {
+        at.set(Some(point));
+        Some(Srgba::rgb(1.0, 0.0, 0.0))
+    };
+    let tool = Rc::new(RefCell::new(EyedropperTool::new(EyedropperOptions::default(), sample)));
+    let kept = Rc::new(Cell::new(None::<CanvasView>));
+    let held = Rc::clone(&kept);
+    let mut navigation = NavigationOptions::default();
+    navigation.overscroll = overscroll;
+    let center = center.unwrap_or(Point::new(size.width / 2.0, size.height / 2.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let mut view = held.get().unwrap_or_else(|| CanvasView::new(room, center, zoom));
+        view.rect = room;
+        let mut reply = None;
+        let _ = Canvas::new("Document").document(size).navigation(navigation).view(view).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()));
+            }
+        });
+        held.set(Some(reply.and_then(|reply| reply.view).unwrap_or(view)));
+    });
+    fixture.room(vec2(800.0, 600.0));
+    fixture.settle();
+    (fixture, (kept, sampled))
+}
+
+/// The view's centre in screen points from its start: how far the drag scrolled.
+fn scrolled(kept: &Rc<Cell<Option<CanvasView>>>, from: CanvasView) -> egui::Vec2 {
+    let now = kept.get().expect("the canvas showed");
+    vec2(((now.center.x - from.center.x) * now.zoom) as f32, ((now.center.y - from.center.y) * now.zoom) as f32)
+}
+
+#[trial]
+fn an_eyedropper_drag_past_the_edge_scrolls_one_step_per_move_and_never_while_held_still() {
+    use craft_ui::testing::pointer;
+    // Measured in the reference application: each pointer move past the edge of the image area scrolls half the
+    // distance past it, 1 to 32 screen points; a pointer held still does not scroll; a release outside scrolls once more.
+    let (mut fixture, kept) = scrolling_eyedropper(craft_behavior::kurbo::Size::new(4000.0, 3000.0), 1.0);
+    let start = kept.get().unwrap();
+    let edge = start.rect.right();
+    let y = start.rect.center().y;
+    fixture.frame(vec![pointer::press(start.rect.center())]);
+    let steps = |fixture: &mut Fixture, d: f32| {
+        let before = kept.get().unwrap();
+        fixture.frame(vec![pointer::moved(Pos2::new(edge + d, y))]);
+        fixture.frame(vec![pointer::moved(Pos2::new(edge + d + 1.0, y))]);
+        scrolled(&kept, before).x / 2.0
+    };
+    let inside = steps(&mut fixture, -2.0);
+    assert_eq!(inside, 0.0, "inside the image area, even next to its edge, nothing scrolls");
+    let near = steps(&mut fixture, 10.0);
+    let far = steps(&mut fixture, 40.0);
+    assert!(near > 0.0 && far > near, "a move further past the edge scrolls further: {near} then {far}");
+    let capped = steps(&mut fixture, 200.0);
+    let further = steps(&mut fixture, 400.0);
+    assert!(capped > far && (further - capped).abs() < 1.0, "the step stops growing: {capped} then {further}");
+    let held = kept.get().unwrap();
+    for _ in 0..5 {
+        fixture.frame(Vec::new());
+    }
+    assert_eq!(scrolled(&kept, held), vec2(0.0, 0.0), "a pointer held still does not scroll");
+    fixture.frame(vec![pointer::release(Pos2::new(edge + 40.0, y))]);
+    assert!(scrolled(&kept, held).x > 0.0, "the release outside scrolls one more step");
+    let released = kept.get().unwrap();
+    fixture.frame(vec![pointer::moved(Pos2::new(edge + 41.0, y))]);
+    assert_eq!(scrolled(&kept, released), vec2(0.0, 0.0), "with the button up a move scrolls nothing");
+}
+
+#[trial]
+fn an_eyedropper_drag_past_a_corner_scrolls_both_axes_the_same_screen_step_at_any_zoom() {
+    use craft_ui::testing::pointer;
+    let mut seen = Vec::new();
+    for zoom in [0.5, 1.0, 2.0] {
+        let (mut fixture, kept) = scrolling_eyedropper(craft_behavior::kurbo::Size::new(4000.0, 3000.0), zoom);
+        let start = kept.get().unwrap();
+        fixture.frame(vec![pointer::press(start.rect.center())]);
+        let corner = start.rect.right_top() + vec2(40.0, -40.0);
+        fixture.frame(vec![pointer::moved(corner)]);
+        let by = scrolled(&kept, start);
+        assert!(by.x > 0.0 && by.y < 0.0, "at {zoom}: past the top right corner both axes scroll toward it: {by:?}");
+        seen.push(by);
+    }
+    assert!(seen.windows(2).all(|w| (w[0] - w[1]).length() < 0.01), "the step is in screen points at every zoom: {seen:?}");
+}
+
+#[trial]
+fn an_eyedropper_drag_scrolls_into_the_pasteboard_up_to_the_scroll_bars_limit_also_when_the_document_fits() {
+    use craft_ui::testing::pointer;
+    for size in [craft_behavior::kurbo::Size::new(4000.0, 3000.0), craft_behavior::kurbo::Size::new(400.0, 300.0)] {
+        let (mut fixture, kept) = scrolling_eyedropper(size, 1.0);
+        let start = kept.get().unwrap();
+        fixture.frame(vec![pointer::press(start.rect.center())]);
+        let past = Pos2::new(start.rect.right() + 100.0, start.rect.center().y);
+        let mut last = start;
+        for k in 0..400 {
+            fixture.frame(vec![pointer::moved(past + vec2(0.0, (k % 2) as f32))]);
+            let now = kept.get().unwrap();
+            if now.center == last.center {
+                break;
+            }
+            last = now;
+        }
+        let now = kept.get().unwrap();
+        let left = now.rect.left() as f64;
+        let doc_right_on_screen = left + (size.width - (now.center.x - f64::from(now.rect.width()) / 2.0 / now.zoom)) * now.zoom;
+        assert!(doc_right_on_screen < f64::from(now.rect.right()), "{size:?}: it scrolls into the pasteboard past the document's edge");
+        assert!(doc_right_on_screen > left, "{size:?}: and stops while part of the document is still in view");
+        fixture.frame(vec![pointer::moved(past + vec2(0.0, 5.0))]);
+        assert_eq!(kept.get().unwrap().center, now.center, "{size:?}: at the limit it stays");
+    }
+}
+
+#[trial]
+fn with_overscroll_off_an_eyedropper_drag_past_the_edge_samples_through_the_view_the_canvas_keeps() {
+    use craft_ui::testing::pointer;
+    // The view starts at the right end of what the canvas allows with Overscroll off: two moves past the right edge in
+    // one pass must not sample through a view the canvas then clamps back.
+    let (mut fixture, (kept, sampled)) =
+        eyedropper_over(craft_behavior::kurbo::Size::new(4000.0, 3000.0), 1.0, false, Some(Point::new(3900.0, 1500.0)));
+    let start = kept.get().unwrap();
+    fixture.frame(vec![pointer::press(start.rect.center())]);
+    let (far, near) = (Pos2::new(start.rect.right() + 40.0, start.rect.center().y), Pos2::new(start.rect.right() - 400.0, start.rect.center().y));
+    fixture.frame(vec![pointer::moved(far), pointer::moved(near)]);
+    let view = kept.get().unwrap();
+    let under = view.to_doc(near);
+    assert_eq!(sampled.get(), Some([under.x, under.y]), "the pick is the pixel under the pointer in the view on screen");
 }

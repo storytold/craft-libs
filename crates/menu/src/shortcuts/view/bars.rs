@@ -13,6 +13,7 @@ use craft_ui::sections::Section;
 use egui::Ui;
 
 use crate::shortcuts::CellEdit;
+use crate::shortcuts::message_undoes;
 use crate::shortcuts::rows::Filter;
 use crate::shortcuts::state::{Answer, DialogState, Env, Prompt, binding_error};
 use crate::shortcuts::words::{ShortcutWords, around_chord};
@@ -148,7 +149,9 @@ fn message(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
     let tone = if m.refused { Tone::Warn } else { Tone::Info };
     let mut notice = Notice::new(tone, text).id_salt("shortcuts.message").layout(NoticeLayout::Inline).dismiss().announce(Politeness::Polite);
     let goto = m.goto.clone();
-    let undo = m.undo && state.can_undo() && !state.modal();
+    // Under `single_undo`, where the footer has Undo that one takes back the reassignment the message reports: the
+    // message offers no second.
+    let undo = m.undo && message_undoes(env.options) && state.can_undo() && !state.modal();
     if goto.is_some() {
         notice = notice.action(NoticeAction::new(words.go_to_conflict.clone()));
     }
@@ -158,8 +161,7 @@ fn message(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
     let out = notice.show(ui);
     match (out.action, &goto) {
         (Some(0), Some(command)) => state.go_to(env, command),
-        (Some(at), Some(_)) if undo && at == 1 => state.undo(env),
-        (Some(0), None) if undo => state.undo(env),
+        (Some(1), Some(_)) | (Some(0), None) if undo => state.undo(env),
         _ => {}
     }
     if out.dismissed {

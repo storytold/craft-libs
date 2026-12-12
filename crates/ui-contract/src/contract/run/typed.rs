@@ -121,6 +121,10 @@ impl<'c, 'h, C: Component> Typed<'c, 'h, C> {
 }
 
 impl<C: Component> Erased for Typed<'_, '_, C> {
+    fn inert(&self) -> bool {
+        self.comp.get_ref().inert()
+    }
+
     fn facts(&self) -> TypeFacts {
         TypeFacts::of::<C>()
     }
@@ -172,6 +176,10 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
 
     fn fills(&self) -> Option<craft_behavior::Axis> {
         self.comp.get_ref().fills()
+    }
+
+    fn height_follows_width(&self) -> bool {
+        self.comp.get_ref().height_follows_width()
     }
 
     fn cut_first(&self) -> bool {
@@ -331,6 +339,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         let measure = steps::measure_cx::<C>(input, self.cx.style, self.cx.core.resolved, self.cx.shown.as_deref());
         let geometry = self.hooks.geometry(self.comp, &measure, (rect, content_rect), rtl);
         let mut pcx = PartsCx {
+            clip: self.cx.core.clip,
             content_rect,
             flow,
             decls: &mut parts.decls,
@@ -351,8 +360,16 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.parts_value.as_deref() != self.cx.shown.as_deref()
     }
 
+    fn refresh_text_target(&mut self, step: &crate::contract::text::TextStep) -> bool {
+        crate::contract::text::refresh_target(self.comp, self.cx, step)
+    }
+
+    fn block_edit_target_scrub(&mut self) {
+        steps::block_edit_target_scrub(self.comp, self.cx);
+    }
+
     fn text(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse, rtl: bool, ink: egui::Color32, underline: f32) {
-        crate::contract::text::run(self.cx, ui, step, keys, rtl, ink, underline);
+        crate::contract::text::run(self.cx, ui, step, keys, rtl, (ink, underline));
     }
 
     fn editor(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse) {
@@ -566,7 +583,8 @@ pub(crate) fn show_leaf<C: Component + Meta<Shape = crate::contract::shape::Leaf
 }
 
 /// Shows a container at `rect` and takes the rect's room in the flow of `ui`, through the one helper that moves a
-/// parent's flow past a rect, so a sibling shown after it lies past it.
+/// parent's flow past a rect, so a sibling shown after it lies past it. An inert container leaves the flow as it was,
+/// unless it is the collection item its scope shows.
 pub(crate) fn show_container_taking<C: Container, R>(
     slot: &mut Option<C>,
     ui: &mut Ui,
@@ -574,9 +592,16 @@ pub(crate) fn show_container_taking<C: Container, R>(
     body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
 ) -> Inner<C::Output, R> {
     let place = Env::of(ui);
+    let inert = {
+        let comp = held(slot);
+        let id = next_id(&*comp, ui);
+        !place.item_facts.as_ref().is_some_and(|item| item.item == id) && comp.inert()
+    };
     let shown = show_container(slot, ui, (ShowAt::Rect(rect), place.clone()), body, None);
-    crate::layout::close_flow_start(ui.ctx(), &place);
-    crate::runtime::egui::alloc::advance_past(ui, rect);
+    if !inert {
+        crate::layout::close_flow_start(ui.ctx(), &place);
+        crate::runtime::egui::alloc::advance_past(ui, rect);
+    }
     shown
 }
 
@@ -598,6 +623,7 @@ pub(crate) fn show_container<C: Container, R>(
         ran |= !cx.memory.is_peek();
         inner = Some(body(ui, cx));
     };
+    held(slot).adapt(&place);
     let mut hooks = crate::contract::body::BodyHooks::of(held(slot), &mut call);
     let mut typed = Typed::owned(slot, &mut *hooks);
     super::run(&mut typed, ui, at, tip, place);
@@ -694,6 +720,7 @@ pub(crate) fn measure_container<C: Container, R>(
     let mut call = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
         body(ui, cx);
     };
+    comp.adapt(&crate::runtime::env::Env::of(ui));
     let mut hooks = crate::contract::body::BodyHooks::of(comp, &mut call);
     measure_shape(comp, ui, None, proposal, None, &mut *hooks, super::MeasureFor::Component)
 }
@@ -718,15 +745,19 @@ pub(crate) fn measured_extent<C: Component>(
 
 /// A face run is steps 1, 2, 4 (read only), 12 and 13 of the face component, inside the composite's step 13, under
 /// the composite's `env` at the composite's resolved size (`PaintUi::face_with`). It registers no id, senses nothing, opens no memory stage and fires nothing. Returns the
-/// face's first text baseline and, for a reported face (`FaceSource::reported`), the record step 16 fills the part's
-/// sub-node from, with the facts the face's `access` declared.
+/// face's first text baseline, the full text of its first run the paint cut, and, for a reported face
+/// (`FaceSource::reported`), the record step 16 fills the part's sub-node from, with the facts the face's `access`
+/// declared.
 pub(crate) fn paint_face<C: Show>(
     ui: &mut Ui,
     env: &Env,
     source: &super::FaceSource<'_>,
     part: PartRef,
     mut face: C,
-) -> (Option<f32>, Option<FaceRecord>) {
+) -> (Option<f32>, Option<String>, Option<FaceRecord>) {
+    if face.inert() {
+        return (None, None, None);
+    }
     let ctx = ui.ctx().clone();
     let common = std::mem::take(face.common_mut(Internal::new()));
     debug_assert!(common.tooltip.is_none(), "a face instance carries no tooltip; use `PartBuilder::tooltip`");
@@ -790,9 +821,12 @@ pub(crate) fn paint_face<C: Show>(
         };
         face.paint(&mut pui, &cx);
     }
-    let baseline = cx.core.paint.borrow().baseline;
+    let (baseline, elided) = {
+        let paint = cx.core.paint.borrow();
+        (paint.baseline, paint.elided.clone())
+    };
     if !source.reported {
-        return (baseline, None);
+        return (baseline, elided, None);
     }
     // The face's own `access` adds its facts; the composite's step 16 fills the part's sub-node from the record.
     let mut access = Access::default();
@@ -801,7 +835,7 @@ pub(crate) fn paint_face<C: Show>(
     face.access(&mut access, &cx);
     // A face that names itself (a `Kbd` by its chord spoken) names its part's sub-node so, as it would its own node;
     // a face that declares no text is named by its label, the full text when elided.
-    let label = || crate::runtime::access::Name::Text(cx.core.paint.borrow().elided.clone().unwrap_or_else(|| step1.label.as_str().to_owned()));
+    let label = || crate::runtime::access::Name::Text(elided.clone().unwrap_or_else(|| step1.label.as_str().to_owned()));
     let name = match access.name {
         crate::runtime::access::Name::FromLabel => label(),
         crate::runtime::access::Name::Text(text) if text.is_empty() => label(),
@@ -818,8 +852,9 @@ pub(crate) fn paint_face<C: Show>(
         baseline,
         value: access.value,
         color: access.color,
+        orientation: access.orientation,
     };
-    (baseline, Some(record))
+    (baseline, elided, Some(record))
 }
 
 /// A member of a collection's run (`Collection::MEMBERS`) after steps 1, 2, 4 (read only) and 7: what the batch join
@@ -857,6 +892,7 @@ pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, row: Rect, hov
         let content_rect = flow.inset(item.padding(row, &style));
         let input = MeasureIn { ui, env, proposal: Proposal::Ideal, room: None };
         let mut pcx = PartsCx {
+            clip: ui.clip_rect(),
             content_rect,
             flow,
             decls: &mut parts.decls,
@@ -892,6 +928,8 @@ pub(crate) struct MemberNode {
     pub item_sense: Sense,
     /// The collection has a node this pass: the member's sub-node is written under it.
     pub reported: bool,
+    /// The item component's `Props::automation_key`, written as the author id of the member node.
+    pub automation_key: Option<std::sync::Arc<str>>,
 }
 
 /// What a member's show leaves for the collection: its output, and its tooltip while the pointer rests on it.
@@ -940,6 +978,7 @@ pub(crate) fn member_show<C: Show>(
     core.content_rect = flow.inset(item.padding(row, &style));
     core.flow = flow;
     core.visible = row.intersect(ui.clip_rect());
+    core.clip = ui.clip_rect();
     core.part_cursors = crate::primitives::sensing::hovered_cursor(decls.parts(), &sensed.parts).into_iter().collect();
     core.results = sensed.parts;
     core.press = sensed.press;
@@ -992,17 +1031,25 @@ fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: cr
     sub.value = access.value.clone();
     sub.color = access.color;
     sub.numeric = access.numeric.clone();
+    sub.orientation = access.orientation;
     sub.expanded = access.expanded;
     sub.position = Some(node.position);
-    sub.flags = node.flags;
+    sub.flags = node.flags | (core.state.flags & Flags::READ_ONLY);
+    // The item's own key names the member node whole: the item has no node of its own to carry it.
+    if let Some(key) = &node.automation_key {
+        sub.full_key(key.clone());
+    }
     let decl = SubDecl {
         owner: node.owner,
         component: "",
         node: &sub,
         rect: core.rect,
+        clip: core.clip,
         enabled: node.enabled,
         focusable: node.enabled && node.item_sense.contains(Sense::FOCUS),
         clickable: node.enabled && node.item_sense.contains(Sense::CLICK),
+        // The collection serves a menu request for each of its items, as it does for a run row's node.
+        context_menu: node.enabled,
         active: false,
         face: None,
         label: "",

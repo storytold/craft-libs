@@ -154,6 +154,26 @@ fn a_length_at_the_measured_precision_shows_finer_decimals() {
     assert!(!whole.is_empty() && whole == number(720.0, None), "a whole length shows no trailing zeros: {whole:?}");
 }
 
+/// At the stepped precision a field with a codec of its own writes each of the codec's decimals in full ("1.00"), as a
+/// stepped field writes its step's; the standard precision trims them ("1").
+#[trial]
+fn a_codec_field_at_the_stepped_precision_writes_its_decimals_in_full() {
+    let shown = |precision: Option<NumberPrecision>| {
+        let mut fixture = Fixture::new(|ui| {
+            let codec = craft_behavior::NumberCodec::new(craft_behavior::Reader::new(), 2);
+            NumberField::new("Duration", Bind::bound(&mut Some(1.0f64))).codec(codec).id_salt("duration").show(ui);
+        });
+        if let Some(precision) = precision {
+            fixture.root_value(precision);
+        }
+        fixture.settle();
+        fixture.texts().iter().map(|run| run.text.clone()).find(|text| text.starts_with('1')).unwrap_or_default()
+    };
+    let (standard, stepped) = (shown(None), shown(Some(NumberPrecision::Stepped)));
+    assert!(!standard.contains(['.', ',']), "the standard precision trims the codec's zeros: {standard:?}");
+    assert!(stepped.len() > standard.len() && stepped.contains(['.', ',']), "the stepped precision writes them: {stepped:?}");
+}
+
 /// At the hundredths precision a point size shows the second decimal the standard precision rounds away, an inch
 /// length drops the standard's third, and a percentage reads whole.
 #[trial]
@@ -211,4 +231,28 @@ fn inches_under_the_inch_mark_read_and_write_with_it() {
     fixture.key(Key::Enter, Modifiers::NONE);
     fixture.settle();
     assert_eq!(value.get(), Some(216.0), "a typed abbreviation reads as inches");
+}
+
+/// A field written in metres under the inline look reads "30mm" as millimetres: its unit's text ends the typed unit
+/// but is not the whole of it.
+#[trial]
+fn an_inline_metres_field_reads_a_typed_millimetre_length_whole() {
+    let value = Rc::new(Cell::new(Some(72.0)));
+    let v = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = v.get();
+        let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Metres, 72.0);
+        NumberField::length("Width", Bind::bound(&mut shown), lengths).show(ui);
+        v.set(shown);
+    });
+    fixture.root_value(NumberLook::Inline);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("30mm");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    let points = value.get().unwrap_or_default();
+    let millimetres = 30.0 / 25.4 * 72.0;
+    assert!((points - millimetres).abs() < 0.5, "30 mm, not 30 m: {points} pt");
 }

@@ -346,6 +346,25 @@ fn a_refused_command_leaves_its_chord_to_the_next_binding() {
     assert_eq!(all, Some(cmd("view.zoomIn")), "a plain press accepts every command");
 }
 
+/// A press whose twin chords (`Cmd++` beside `Cmd+=` for Cmd+Shift+=) are bound in different scopes runs the binding
+/// nearest the focus: the focused panel's own `Cmd+=`, not the app's `Cmd++`; with the panel unfocused, the app's.
+#[test]
+fn twin_chords_run_the_binding_nearest_the_focus() {
+    let km = Keymap::new(
+        vec![in_scope("view.zoomIn", "Canvas", &["Cmd+="]), app("app.zoomIn", &["Cmd++"])],
+        Scopes::new().with_panel("Canvas"),
+        Platform::Linux,
+    );
+    let c = chord("Cmd+Shift++");
+    let input = KeyInput::new(c.mods).with_typed(c.key).with_physical(Key::Equals);
+    let ran = |active: &Active| {
+        let press = Press { input: &input, repeat: false, now: 0.0, active, outer: &[] };
+        Matcher::new().press(&Layout::new(), &km, &press).map(|hit| hit.command)
+    };
+    assert_eq!(ran(&Active::panel("Canvas")), Some(cmd("view.zoomIn")), "the focused panel's twin wins");
+    assert_eq!(ran(&Active::NONE), Some(cmd("app.zoomIn")), "elsewhere the app's chord runs");
+}
+
 /// Of the panels around the focused one, the nearer one's binding runs, whatever the catalog order: a 3D view's F
 /// inside a window whose F cycles the screen mode frames the view.
 #[test]
@@ -497,4 +516,60 @@ fn command_refs_are_equal_when_their_keys_are() {
     assert_eq!(bare, empty, "no parameters and an empty object are one command");
     assert_ne!(bare.key(), given.key());
     assert_ne!(bare, given, "parameters tell commands apart");
+}
+
+/// A press runs a binding only when it holds that binding's modifiers exactly: an extra Shift, Alt or Control is
+/// another chord and never falls through to the shorter binding (Ctrl+Opt+Cmd+N ran New Project, bound to Cmd+Opt+N;
+/// Shift+Delete must be Ripple Delete, not Delete, #680). Off macOS Ctrl and Cmd are one key, so either spelling of a
+/// binding and either flag of a press meet (#245); on a Mac Control is a key of its own.
+#[test]
+fn an_extra_modifier_is_another_chord() {
+    let catalog = || {
+        vec![
+            app("file.new.project", &["Cmd+Alt+N"]),
+            app("file.new", &["Cmd+N"]),
+            app("edit.undo", &["Ctrl+Z"]),
+            app("edit.redo", &["Cmd+Shift+Z"]),
+            app("timeline.delete", &["Delete"]),
+            app("timeline.rippleDelete", &["Shift+Delete"]),
+            app("shuttle.right", &["L"]),
+            app("shuttle.slowRight", &["Shift+L"]),
+            app("clip.markIn", &["I"]),
+        ]
+    };
+    let hit = |platform: Platform, mods: Mods, key: Key| {
+        let km = Keymap::new(catalog(), Scopes::new(), platform);
+        let input = KeyInput::new(mods).with_physical(key);
+        let press = Press { input: &input, repeat: false, now: 0.0, active: &Active::NONE, outer: &[] };
+        Matcher::new().press(&Layout::new(), &km, &press).map(|hit| hit.command)
+    };
+    let held = |cmd: bool, ctrl: bool, alt: bool, shift: bool| Mods { cmd, ctrl, alt, shift };
+    let cmd_alt = held(true, false, true, false);
+    for platform in [Platform::Mac, Platform::Linux, Platform::Windows] {
+        let at = format!("{platform:?}");
+        assert_eq!(hit(platform, cmd_alt, Key::N), Some(cmd("file.new.project")), "{at}: Cmd+Alt+N runs its binding");
+        assert_eq!(hit(platform, held(true, false, false, true), Key::N), None, "{at}: Cmd+Shift+N is not Cmd+N");
+        assert_eq!(hit(platform, held(true, false, true, true), Key::N), None, "{at}: an extra Shift is not Cmd+Alt+N");
+        assert_eq!(hit(platform, Mods::SHIFT, Key::Delete), Some(cmd("timeline.rippleDelete")), "{at}: Shift+Delete is not Delete");
+        assert_eq!(hit(platform, Mods::NONE, Key::Delete), Some(cmd("timeline.delete")), "{at}: a plain Delete is Delete");
+        assert_eq!(hit(platform, Mods::ALT, Key::I), None, "{at}: Alt+I is not I");
+        assert_eq!(hit(platform, Mods::SHIFT, Key::L), Some(cmd("shuttle.slowRight")), "{at}: Shift+L is its own chord");
+        assert_eq!(hit(platform, Mods::NONE, Key::L), Some(cmd("shuttle.right")), "{at}: a chord's Shift is required");
+        assert_eq!(hit(platform, Mods::NONE, Key::Z), None, "{at}: a bare key never stands in for a chord");
+    }
+
+    let ctrl_cmd_alt = held(true, true, true, false);
+    assert_eq!(hit(Platform::Mac, ctrl_cmd_alt, Key::N), None, "on a Mac an extra Control is not Cmd+Alt+N");
+    assert_eq!(hit(Platform::Mac, held(true, true, false, false), Key::N), None, "on a Mac Control+Cmd+N is not Cmd+N");
+    assert_eq!(hit(Platform::Mac, Mods::CMD, Key::Z), None, "on a Mac Cmd is not Control");
+    assert_eq!(hit(Platform::Mac, held(false, true, false, false), Key::Z), Some(cmd("edit.undo")), "on a Mac Control+Z is Ctrl+Z");
+    assert_ne!(chord("Ctrl+Z").effective(Platform::Mac), chord("Cmd+Z").effective(Platform::Mac), "two keys on a Mac");
+    for platform in [Platform::Linux, Platform::Windows] {
+        let at = format!("{platform:?}");
+        for press in [Mods::CMD, held(false, true, false, false), held(true, true, false, false)] {
+            assert_eq!(hit(platform, press, Key::Z), Some(cmd("edit.undo")), "{at}: {press:?} meets a Ctrl+Z binding");
+        }
+        assert_eq!(hit(platform, held(false, true, false, true), Key::Z), Some(cmd("edit.redo")), "{at}: Ctrl+Shift+Z meets Cmd+Shift+Z");
+        assert_eq!(chord("Ctrl+Z").effective(platform), chord("Cmd+Z").effective(platform), "{at}: one key off a Mac");
+    }
 }

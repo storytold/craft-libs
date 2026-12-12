@@ -133,7 +133,7 @@ incrementally (the original bytes untouched) or as a full, garbage-collected rew
 `crypt` and `filters`; the reader (`read`) and writer (`write`) are separate and do not use it.
 
 ```rust
-use craft_pdf::cos::{Document, ObjRef, Object, SaveOptions, write_full, write_full_to, write_incremental};
+use craft_pdf::cos::{Document, ObjRef, Object, SaveOptions, write_full, write_full_to, write_incremental, write_linearized};
 
 let doc = Document::open(bytes)?;                              // Arc<Vec<u8>>
 let doc = Document::open_with_password(bytes, Some("owner"))?; // encrypted files
@@ -144,6 +144,7 @@ let r = doc.add(obj);
 let bytes = write_incremental(&doc, &SaveOptions::default())?; // append a revision
 let bytes = write_full(&doc, &SaveOptions::default())?;        // rewrite what the trailer reaches
 let len = write_full_to(&doc, &SaveOptions::default(), file)?; // the same, streamed to a Write
+let bytes = write_linearized(&doc, &SaveOptions::default())?;  // the same objects, for fast web view
 ```
 
 With `content`, `cos::content` reads and writes page content streams. `parse` keeps each
@@ -182,6 +183,13 @@ interpretation needs.
   - The same document and options give the same bytes as `write_full`, both running one
     serialization. A regenerated identifier is the qualification: without
     `SaveOptions::id_entropy` every save draws fresh entropy, so two saves differ in `/ID`.
+- `write_linearized` writes the objects `write_full` writes as a linearized file (fast web view,
+  ISO 32000-1 Annex F): the catalog with the objects opening the document needs and the
+  encryption dictionary come first, then the page offset and shared object hint tables
+  (encrypted like any stream when the document is), the document's first page, the other pages,
+  the objects they share and the rest. Each page gets the attributes it inherits from the page
+  tree as its own entries. It writes classic cross-reference tables and no object streams, and
+  refuses a document with no pages or a file of 10 GB or more.
 - `Document` is cheap to clone: the bytes, index and caches are shared, so a clone is a
   snapshot for undo or a background job.
 - `Document::decoding_view` gives a stream to decode with its `/DecodeParms` made direct,
@@ -190,7 +198,7 @@ interpretation needs.
 - Images: `ImageBudget::decode` gives an image's samples after its filters, CCITT fax and JBIG2
   included, all images of one operation spending from one allowance. DCT and JPX are not decoded
   here.
-- Not here: streaming files larger than memory, linearized output.
+- Not here: streaming files larger than memory.
 
 The code comes from PdfCraft's `pdfcraft-cos` crate (revision
 `1d2af9907ba772b368f6b54811359805fa5428e9`), unchanged apart from module paths, doc comments

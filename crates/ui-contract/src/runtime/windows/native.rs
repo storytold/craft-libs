@@ -218,7 +218,7 @@ fn set_opacity(ctx: &Context, viewport: ViewportId, opacity: f32) -> bool {
 /// The OS window of `viewport`, found once its window exists: by its title among the thread's windows, when exactly
 /// one starts at the reported client origin. A failed search repeats every `SEARCH_EVERY` passes. The root window's is
 /// set by [`route_root`].
-fn native_of(ctx: &Context, viewport: ViewportId) -> Option<NativeWindow> {
+pub(super) fn native_of(ctx: &Context, viewport: ViewportId) -> Option<NativeWindow> {
     let pass = pass::pass_nr(ctx, viewport);
     let (known, title, searched, facts) =
         PerViewport::<Record>::with(ctx, viewport, |record| (record.native.clone(), record.title.clone(), record.searched, record.facts));
@@ -250,9 +250,18 @@ pub(super) fn route_hit_test(ctx: &Context, viewport: ViewportId) {
     }
 }
 
+/// Keeps `viewport`'s undecorated window borderless ([`NativeWindow::keep_borderless`]) once its OS window is found.
+/// Runs in each of the window's own passes while the app draws its frame: winit gives the window its caption styles
+/// back whenever it changes the window's flags.
+pub(super) fn keep_borderless(ctx: &Context, viewport: ViewportId) {
+    if let Some(native) = native_of(ctx, viewport) {
+        native.keep_borderless(viewports::current(ctx).fullscreen);
+    }
+}
+
 /// Gives the root window its OS window (`handle` finds it from eframe's window handle; it runs until the window is
-/// known) and routes its hit test while the app draws the frame. Runs each pass: a frame that becomes integrated later
-/// is routed then.
+/// known), and while the app draws the frame routes its hit test and keeps it borderless. Runs each pass: a frame that
+/// becomes integrated later is routed then.
 #[cfg(windows)]
 #[doc(hidden)]
 pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) {
@@ -262,6 +271,7 @@ pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) 
     }
     if matches!(shared(ctx, |shared| shared.root_frame.clone()), Some(Frame::Integrated(_))) {
         route_hit_test(ctx, ViewportId::ROOT);
+        keep_borderless(ctx, ViewportId::ROOT);
     }
 }
 

@@ -1,6 +1,6 @@
 //! The transform box: corner, edge, turn and distort drags.
 
-use craft_behavior::geometry::{BoxPart, BoxRules, BoxState, ScaleRule, drag};
+use craft_behavior::geometry::{BoxPart, BoxRules, BoxState, ScaleOrigin, ScaleRule, TransformMode, drag};
 use craft_keymap::Mods;
 use kurbo::{Point, Rect, Vec2};
 
@@ -93,6 +93,20 @@ fn shift_snaps_the_turn_not_the_absolute_angle() {
 }
 
 #[test]
+fn scale_mode_never_turns_the_box_and_cmd_still_only_scales() {
+    let (free, scale) = (BoxRules::default(), BoxRules::in_mode(TransformMode::Scale));
+    let outside = (p(150.0, 25.0), p(150.0, 80.0));
+    assert!(dragged(outside.0, outside.1, Mods::NONE, &free).angle().abs() > 0.1, "Free Transform turns the box from outside");
+    assert_eq!(dragged(outside.0, outside.1, Mods::NONE, &scale), session(), "Scale leaves the box as it was");
+    assert_eq!(scale.drag_kind(BoxPart::Outside, Mods::NONE), None, "the outside takes no drag in Scale");
+    for (from, to) in [(p(100.0, 50.0), p(130.0, 60.0)), (p(100.0, 25.0), p(100.0, 60.0))] {
+        let plain = dragged(from, to, Mods::NONE, &scale);
+        assert_ne!(dragged(from, to, Mods::CMD, &free), plain, "Free Transform distorts or skews with ⌘");
+        assert_eq!(dragged(from, to, Mods::CMD, &scale), plain, "⌘ scales in Scale as a plain drag does");
+    }
+}
+
+#[test]
 fn a_distort_corner_stops_before_the_box_folds() {
     let rules = BoxRules::default();
     let start = session();
@@ -153,4 +167,26 @@ fn a_shape_box_scales_corners_by_the_diagonal_and_edges_on_one_axis() {
         let edge = shaped(p(723.0, 274.5), p(623.0, 274.5), mods, rules);
         assert!(corners_are(&edge, 100.0, 98.0, 623.0, 451.0), "{mods:?}: {:?}", edge.quad);
     }
+}
+
+#[test]
+fn a_scale_about_the_reference_point_keeps_it_still() {
+    let mut start = session();
+    start.pivot = p(25.0, 10.0);
+    // A reference point off the centre distinguishes the edge follower's anchor from the middle.
+    let dragged = |from: Point, to: Point, mods: Mods, rules: &BoxRules| drag(&start, &start, start.part_at(from, 8.0), from, to, mods, rules);
+    let rules = BoxRules::default().with_scale_origin(ScaleOrigin::Reference);
+    let corner = dragged(p(100.0, 50.0), p(150.0, 75.0), Mods::NONE, &rules);
+    assert!(near(corner.pivot, start.pivot));
+    assert!(!near(corner.quad[0], start.quad[0]));
+
+    let opposite = dragged(p(100.0, 50.0), p(150.0, 75.0), Mods { alt: true, ..Mods::NONE }, &rules);
+    assert!(near(opposite.quad[0], start.quad[0]));
+    assert!(!near(opposite.pivot, start.pivot));
+
+    let edge = dragged(p(100.0, 25.0), p(150.0, 25.0), Mods::NONE, &rules);
+    let factor = (edge.quad[1].x - start.pivot.x) / (start.quad[1].x - start.pivot.x);
+    assert!(near(edge.pivot, start.pivot));
+    assert!((edge.quad[0].y - (start.pivot.y + (start.quad[0].y - start.pivot.y) * factor)).abs() < 1e-6);
+    assert!((edge.quad[3].y - (start.pivot.y + (start.quad[3].y - start.pivot.y) * factor)).abs() < 1e-6);
 }

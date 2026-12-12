@@ -8,7 +8,7 @@ use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, FieldLayout, GlyphLabel, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::runtime::env::{Env, Label};
-use egui::{Response, Ui};
+use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 use super::TWO_COLUMNS;
 use super::rows::{LengthRow, Lengths, Toggle, agree, mark, mixed, number_change, toggle_row};
@@ -207,6 +207,8 @@ pub struct ParagraphControls<'a> {
     /// Which direction toggles the direction row shows.
     #[prop]
     direction_row: DirectionRow,
+    /// The paragraphs the number fields edit; see [`edit_target`](Self::edit_target).
+    edit_target: Option<IdSalt>,
 }
 
 impl<'a> ParagraphControls<'a> {
@@ -220,7 +222,18 @@ impl<'a> ParagraphControls<'a> {
             vertical: false,
             hyphenate: true,
             direction_row: DirectionRow::default(),
+            edit_target: None,
         }
+    }
+
+    /// Identifies the paragraphs the controls edit, for controls reused across selections or documents: the five
+    /// number fields (left, right and first-line indent, space before and after) take `key` as their
+    /// [`NumberField::edit_target`](craft_ui::text::NumberField::edit_target). When the key changes, a value typed
+    /// into one of them and not yet committed is discarded, even where the new paragraphs have the same value, and the
+    /// field keeps its focus.
+    pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
+        self.edit_target = Some(IdSalt::new(key));
+        self
     }
 
     /// Shows the controls and returns the changes the user made.
@@ -240,7 +253,7 @@ impl<'a> ParagraphControls<'a> {
         let env = Env::of(ui);
         let words = env.words::<ParagraphWords>();
         let units = env.units();
-        let lengths = Lengths { units: &units, unit: self.unit, target: None };
+        let lengths = Lengths { units: &units, unit: self.unit, target: self.edit_target };
 
         let aligns: Vec<Toggle<ParagraphChange>> =
             align_toggles(values, &words, vertical).into_iter().chain(justify_toggles(values, &words, point_text)).collect();

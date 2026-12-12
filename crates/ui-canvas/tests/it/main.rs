@@ -6,6 +6,7 @@ extern crate craft_ui_canvas as craft_ui;
 pub(crate) mod canvas;
 pub(crate) mod canvas_controls;
 pub(crate) mod contract;
+pub(crate) mod resized_raster;
 // full-window parts
 pub(crate) mod full_window_parts;
 // end of full-window parts

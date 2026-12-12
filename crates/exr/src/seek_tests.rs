@@ -1261,10 +1261,11 @@ fn a_tiny_chunk_declaring_a_gigabyte_block_is_refused_before_it_is_read() {
 
 #[test]
 fn black_frames_that_compress_extremely_well_still_read() {
-    // 4096 × 256 × 4 half channels of zero in DWAB (one 8 MiB block) and of f32 in ZIP16.
+    // DWAB keeps its full 8 MiB block (4096 x 256 x 4 half channels). ZIP16 keeps four full
+    // 1 MiB blocks plus an eight-row tail: enough chunks for the parallel path without repeating 16 full blocks.
     use exr::prelude::f16;
-    let (w, h) = (4096usize, 256usize);
-    for (compression, half) in [(Compression::DWAB(None), true), (Compression::ZIP16, false)] {
+    let w = 4096usize;
+    for (compression, half, h) in [(Compression::DWAB(None), true, 256usize), (Compression::ZIP16, false, 72usize)] {
         let list: Vec<AnyChannel<FlatSamples>> = ["R", "G", "B", "A"]
             .iter()
             .map(|n| AnyChannel::new(*n, if half { FlatSamples::F16(vec![f16::ZERO; w * h]) } else { FlatSamples::F32(vec![0.0; w * h]) }))
@@ -1276,6 +1277,9 @@ fn black_frames_that_compress_extremely_well_still_read() {
         assert_eq!(index.check_blocks(), Ok(()), "{compression:?}, chunks from {smallest} bytes");
         let channels = channels_of(&index, 0);
         let read = read_planes(&mut Cursor::new(&bytes[..]), &index, &Request::new(&channels, usize::MAX), &never).unwrap();
+        // Zero-filled output must not hide an omitted block or partial tail.
+        assert_eq!(read.stats.chunks.iter().sum::<usize>(), index.chunks(0).count(), "{compression:?}: every indexed chunk is read");
+        assert_eq!(read.stats.lines, h, "{compression:?}: every scan line is decoded");
         assert!(read.planes.iter().all(|p| p.len() == w * h && p.iter().all(|v| *v == 0.0)), "{compression:?}");
     }
 }

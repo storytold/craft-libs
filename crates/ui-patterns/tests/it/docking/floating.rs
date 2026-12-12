@@ -1,17 +1,22 @@
-//! `FloatingGroup`: a window unit drag sees the drop targets under its own group, and a window shows within its
-//! panels' size limits whatever rect it is given.
+//! `FloatingGroup`: window dragging, drop coverage, and size limits.
 
-use craft_behavior::dock::DockEdge;
+use super::Numbered;
+use craft_behavior::dock::{DockEdge, Floating, Layout, Node, Workspace};
 use craft_ui::contract::SizeLimits;
+use craft_ui::contract::{Bind, BodyCx, Tracked};
 use craft_ui::contract::{Common, Component, Cx, DropMark, DropOperation, DropTarget, MeasureCx, Pointer as _, Props as _, Role, Show as _, Sizing};
-use craft_ui::docking::{FloatingGroup, FloatingGroupOutput, GroupDrag, WindowColumn};
+use craft_ui::docking::{DockConfig, DockPanels, FloatingGroup, FloatingGroupOutput, GroupDrag, WindowColumn};
+use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag;
+use craft_ui::runtime::drag::OsFiles;
 use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::testing::layout::allocate;
 use craft_ui::testing::snapshot::layer_rects;
 use craft_ui::testing::{Frames, pointer, trial};
 use egui::{Pos2, Rect, Response, Ui, Vec2};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
 
 const START: Rect = Rect { min: Pos2::new(60.0, 70.0), max: Pos2::new(300.0, 250.0) };
 const BOUNDS: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(400.0, 320.0) };
@@ -135,6 +140,128 @@ fn a_window_unit_drag_sees_the_target_under_its_own_group() {
     frames.idle(2, &mut show);
     assert!(drag::active::<GroupDrag<&'static str>>(&frames.ctx).is_some(), "the move started a window drag");
     assert!(drag::mark(&frames.ctx).is_some(), "the target under the moving group takes the drop");
+}
+
+/// The docked panel whose body is a drop target for files.
+const WELL_PANEL: usize = 1;
+/// The panel of the floating window.
+const FLOAT_PANEL: usize = 2;
+/// The floating window, over the left part of the docked panel's body and inside the screen, so the area clamps
+/// nothing.
+const FLOAT_AT: Rect = Rect { min: Pos2::new(120.0, 140.0), max: Pos2::new(360.0, 320.0) };
+/// A point on the floating window's body, below its title row.
+const COVERED: Pos2 = Pos2::new(240.0, 260.0);
+/// A point on the docked body clear of the floating window.
+const OPEN: Pos2 = Pos2::new(600.0, 450.0);
+
+#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+struct WellStyle {
+    #[style(metrics)]
+    metrics: craft_behavior::Metrics,
+}
+
+/// Takes files from the OS anywhere over its rect.
+struct TakesFiles(Rect);
+
+impl DropTarget<OsFiles> for TakesFiles {
+    type Drop = ();
+
+    fn accept(&self, _: &OsFiles, _: Pos2, _: DropOperation) -> Option<()> {
+        Some(())
+    }
+
+    fn mark(&self, _: &()) -> DropMark {
+        DropMark::Into(self.0)
+    }
+}
+
+/// A drop target for files that fills the docked panel's body.
+#[derive(Component)]
+struct Well {
+    #[common]
+    common: Common,
+    area: Rect,
+}
+
+impl Component for Well {
+    const ROLE: Role = Role::GROUP;
+    type Style = WellStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: WellStyleKey) -> WellStyle {
+        WellStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        self.area.size()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let rect = cx.response.rect;
+        cx.drop_target(&TakesFiles(rect));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// The docked panel shows the well and reports its rect; the floating one shows nothing.
+struct WellPanels {
+    well: Rc<Cell<Rect>>,
+}
+
+impl DockPanels<usize> for WellPanels {
+    fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if *panel == WELL_PANEL {
+            let area = ui.max_rect();
+            let shown = Well { common: Common::new(), area }.id_salt("well").show_at(ui, area);
+            self.well.set(shown.rect);
+        }
+    }
+}
+
+/// Files hover at `at` from the OS for a few frames; returns whether a target would take them, then lets them leave.
+fn files_over(frames: &mut Frames, at: Pos2, show: &mut impl FnMut(&mut Ui)) -> bool {
+    frames.hover_files(&["clip.png"]);
+    frames.frame(vec![pointer::moved(at)], &mut *show);
+    frames.idle(2, &mut *show);
+    assert!(drag::active::<OsFiles>(&frames.ctx).is_some(), "the hovering files run a drag session");
+    let marked = drag::mark(&frames.ctx).is_some();
+    frames.leave_files();
+    frames.idle(2, &mut *show);
+    marked
+}
+
+#[trial]
+fn a_floating_panel_over_a_drop_target_takes_its_drops_and_a_hidden_one_does_not() {
+    let layout = Layout::new(Some(Node::tabs(vec![WELL_PANEL], 0)), vec![Floating::single(100, vec![FLOAT_PANEL], 0, FLOAT_AT)]);
+    let mut workspace = Arc::new(Workspace::new(layout));
+    let specs = Tracked::new(Numbered);
+    let well = Rc::new(Cell::new(Rect::NOTHING));
+    let maximized = Cell::new(false);
+    let mut panels = WellPanels { well: Rc::clone(&well) };
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut area = DockArea::new("Drop dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default().native_windows(false));
+        if maximized.get() {
+            area = area.maximized(WELL_PANEL);
+        }
+        area.show(ui);
+    };
+    frames.idle(4, &mut show);
+    assert!(well.get().contains(COVERED) && well.get().contains(OPEN), "both points lie on the docked body: {:?}", well.get());
+    assert!(FLOAT_AT.contains(COVERED) && !FLOAT_AT.contains(OPEN), "only the first point lies under the window");
+
+    assert!(!files_over(&mut frames, COVERED, &mut show), "the target under the floating window takes no drop");
+    assert!(files_over(&mut frames, OPEN, &mut show), "the target clear of the window takes the drop");
+
+    // Maximizing the docked frame hides the floating windows (`docking::frame::maximize`).
+    maximized.set(true);
+    frames.idle(4, &mut show);
+    assert!(well.get().contains(COVERED), "the maximized body still lies under the point: {:?}", well.get());
+    assert!(files_over(&mut frames, COVERED, &mut show), "a hidden floating window covers nothing");
 }
 
 /// The rect the layer of a group that fills `rect` shows at, with `limits` on its body, after it settles.

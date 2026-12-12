@@ -18,8 +18,8 @@ pub(crate) mod path_row;
 pub(crate) mod preview;
 
 pub use dialog::{
-    BelowRows, DialogLayout, HostedParamDialog, ParamDialog, ParamDialogOutput, ParamDialogWords, ParamLayout, ParamPresets, ParamResult, ParamTab,
-    ResetFooter, ResetPick, SharedOverlay, SharedRows, set_param_field,
+    BelowRows, DialogLayout, FormLook, HostedParamDialog, ParamDialog, ParamDialogOutput, ParamDialogWords, ParamLayout, ParamPresets, ParamResult,
+    ParamTab, ResetFooter, ResetPick, SharedOverlay, SharedRows, set_param_field,
 };
 pub use form::{FormButtons, FormCx, FormDialog, FormDialogWords, FormOutput};
 pub use host_requests::{HostRequests, PreviewRequest};
@@ -33,12 +33,15 @@ mod size_model;
 
 pub use size_model::{LinkedSize, MAX_DOCUMENT_SIDE, SizeError, resize_from_scale, resize_from_side};
 
+pub(crate) mod bug_report;
 pub(crate) mod list_manager;
 pub(crate) mod password;
 pub(crate) mod report;
 
+pub use bug_report::{BugReport, BugReportDialog, BugReportKind, BugReportWords, RuntimeDiagnostics, SystemDiagnostics};
 pub use list_manager::{
-    ActionEnabled, HostedListManager, ListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerOutput, ListManagerWords,
+    ActionEnabled, HostedListManager, ListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerLayout, ListManagerOutput,
+    ListManagerWords,
 };
 pub use password::{
     PasswordAnswer, PasswordDialog, PasswordFields, PasswordFieldsOutput, PasswordFiles, PasswordOutput, PasswordPurpose, PasswordStrength,
@@ -69,8 +72,8 @@ pub use new_document::{
 pub(crate) mod about;
 
 pub use about::{
-    AboutAppTab, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutOutput, AboutTab, AboutWords, CommitShare,
-    Contributor, ContributorSort, Credits, HostedAbout, ModelCredit, NameMode,
+    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutOutput, AboutTab, AboutWords,
+    CommitShare, Contributor, ContributorSort, Credits, HostedAbout, ModelCredit, NameMode,
 };
 
 mod color_choice;
@@ -78,9 +81,10 @@ pub(crate) mod guides;
 pub(crate) mod properties;
 
 pub use guides::{
-    GUIDE_LAYOUT_COLOR_KEY, GuideDialogWords, GuideGroup, GuideLayoutDialog, GuideLayoutError, GuideLayoutOptions, GuideLayoutOutput,
-    GuideLayoutPreset, GuideLayoutResult, GuideLayoutValues, GuideLength, GuideRect, GuideTarget, GuideUnits, HostedGuideLayoutDialog,
-    HostedNewGuideDialog, NEW_GUIDE_COLOR_KEY, NewGuideDialog, NewGuideOutput, NewGuideValues,
+    GUIDE_LAYOUT_COLOR_KEY, GuideColoring, GuideDialogWords, GuideGroup, GuideLayoutDialog, GuideLayoutError, GuideLayoutOptions, GuideLayoutOutput,
+    GuideLayoutPreset, GuideLayoutResult, GuideLayoutValues, GuideLength, GuideOrientationChoice, GuideRect, GuideTarget, GuideUnits,
+    HostedGuideLayoutDialog, HostedNewGuideDialog, NEW_GUIDE_COLOR_KEY, NewGuideDialog, NewGuideOutput, NewGuideValues, OrientationControl,
+    OrientationOrder,
 };
 pub use properties::{HostedPropertiesDialog, PropertiesDialog, PropertiesOutput, PropertiesTab, PropertiesWords, PropertyRow, TabLayout};
 

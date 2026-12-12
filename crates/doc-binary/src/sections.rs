@@ -1,9 +1,11 @@
 //! Sections and headers/footers: `PlcfSed` → `Sed` → `Sepx` (grpprls of section sprms) and
 //! the `Plcfhdd` stories of the header subdocument ([MS-DOC] §2.8.25, §2.9.244).
 
+use craft_wordmodel::props::PropChange;
 use craft_wordmodel::section::{Columns, SectionProps, SectionStart};
 
 use crate::fib::{Fib, pair};
+use crate::rmark::{self, PropRMark, Revisions};
 use crate::sprm::{self, Prl};
 
 /// Most sections we read.
@@ -35,7 +37,7 @@ pub(crate) struct Section {
 }
 
 /// Parse `PlcfSed` and each section's `Sepx` grpprl.
-pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib) -> Vec<Section> {
+pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions) -> Vec<Section> {
     let Some((fc, lcb)) = fib.pair(pair::PLCF_SED) else { return Vec::new() };
     let Some(plc) = table.get(fc as usize..(fc as usize).saturating_add(lcb as usize)) else { return Vec::new() };
     // PlcSed: aCp[n+1] u32s + aSed[n] (Sed = fn 2, fcSepx 4, fnMpr 2, fcMpr 4).
@@ -56,6 +58,8 @@ pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib) -> Vec<Section> {
         let mut page_num_start = 0;
         // Sepx: cb u16, then a grpprl of section sprms.
         let mut explicit_orient = false;
+        let mut old_snap: Option<(SectionProps, bool, bool, u32)> = None;
+        let mut prop_rmark = PropRMark::default();
         if let Some(grpprl) =
             word.get(fc_sepx as usize..).and_then(|sepx| sepx.get(..2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize)).and_then(|cb| {
                 let at = (fc_sepx as usize).checked_add(2)?;
@@ -63,44 +67,63 @@ pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib) -> Vec<Section> {
             })
         {
             for prl in sprm::iter(grpprl) {
-                // Only a defined operand counts as explicit; anything else leaves the
-                // orientation to the page shape.
-                if prl.op == S_ORIENTATION && matches!(prl.operand.first(), Some(1 | 2)) {
-                    explicit_orient = true;
-                }
-                // Property storage (2.2.5) applies records in order. Retain the last
-                // valid start, including the full-width form after its legacy form.
                 match prl.op {
-                    S_PGN_RESTART => match prl.operand.first() {
-                        Some(0) => restart = false,
-                        Some(1) => restart = true,
-                        _ => {}
-                    },
-                    S_PGN_START97 => {
-                        if let [b0, b1, ..] = prl.operand {
-                            page_num_start = u16::from_le_bytes([*b0, *b1]) as u32;
-                        }
+                    rmark::S_WALL => {
+                        old_snap = if rmark::wall_on(prl.operand) { Some((props.clone(), explicit_orient, restart, page_num_start)) } else { None };
                     }
-                    S_PGN_START => {
-                        if let [b0, b1, b2, b3, ..] = prl.operand {
-                            let value = u32::from_le_bytes([*b0, *b1, *b2, *b3]);
-                            if value <= 0x7FFF_FFFE {
-                                page_num_start = value;
+                    rmark::S_PROP_RMARK | rmark::S_PROP_RMARK_90 => prop_rmark.apply(prl.operand),
+                    _ => {
+                        // Only a defined operand counts as explicit; anything else leaves the
+                        // orientation to the page shape.
+                        if prl.op == S_ORIENTATION && matches!(prl.operand.first(), Some(1 | 2)) {
+                            explicit_orient = true;
+                        }
+                        // Property storage (2.2.5) applies records in order. Retain the last
+                        // valid start, including the full-width form after its legacy form.
+                        match prl.op {
+                            S_PGN_RESTART => match prl.operand.first() {
+                                Some(0) => restart = false,
+                                Some(1) => restart = true,
+                                _ => {}
+                            },
+                            S_PGN_START97 => {
+                                if let [b0, b1, ..] = prl.operand {
+                                    page_num_start = u16::from_le_bytes([*b0, *b1]) as u32;
+                                }
                             }
+                            S_PGN_START => {
+                                if let [b0, b1, b2, b3, ..] = prl.operand {
+                                    let value = u32::from_le_bytes([*b0, *b1, *b2, *b3]);
+                                    if value <= 0x7FFF_FFFE {
+                                        page_num_start = value;
+                                    }
+                                }
+                            }
+                            _ => apply_section(&mut props, &prl),
                         }
                     }
-                    _ => apply_section(&mut props, &prl),
                 }
             }
         }
         props.page_num_start = restart.then_some(page_num_start);
-        // Without an explicit orientation sprm, infer it from the page shape.
-        if !explicit_orient {
-            if props.page_w < props.page_h {
-                props.landscape = false;
-            } else if props.page_w > props.page_h {
-                props.landscape = true;
+        let infer_orient = |p: &mut SectionProps, explicit: bool| {
+            if !explicit {
+                if p.page_w < p.page_h {
+                    p.landscape = false;
+                } else if p.page_w > p.page_h {
+                    p.landscape = true;
+                }
             }
+        };
+        // Without an explicit orientation sprm, infer it from the page shape.
+        infer_orient(&mut props, explicit_orient);
+        if let Some((mut old, old_explicit, old_restart, old_page_num_start)) = old_snap
+            && let Some(rev) = prop_rmark.revision(revs)
+        {
+            old.page_num_start = old_restart.then_some(old_page_num_start);
+            infer_orient(&mut old, old_explicit);
+            old.fmt_change = None;
+            props.fmt_change = PropChange::boxed(rev, old);
         }
         out.push(Section { end_cp, props });
     }

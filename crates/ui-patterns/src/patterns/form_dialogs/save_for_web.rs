@@ -11,7 +11,7 @@ use crate::patterns::presets::PresetState;
 use crate::runtime::requests::{HostAnswer, PathFilter, PathRequest};
 use crate::sections::{DialogRole, FooterButton};
 
-use crate::contract::{Bind, Held, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 
 use crate::display::Text;
 use crate::layout_components::{Row, Stack};
@@ -97,6 +97,12 @@ const MAX_PERCENT: f64 = 1000.0;
 
 /// The zoom range of the panes, as fractions of the picture's size.
 const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.0001..=32.0;
+
+/// The size the dialog opens at until the user resizes it, in points; a view with fewer panes keeps it.
+const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 760.0);
+
+/// The least size the user can resize the dialog to, in points: two panes beside the settings column.
+const LEAST_SIZE: egui::Vec2 = egui::vec2(720.0, 520.0);
 
 craft_ui::words! {
     /// The words of Save for Web, beside the common OK and Cancel.
@@ -686,10 +692,13 @@ impl<'a> SaveForWebDialog<'a> {
             .ok_label(ok_label.unwrap_or_else(|| words.save.clone()))
             .ok_enabled(!saving)
             .extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true)])
+            // The previews and the settings each scroll on their own, so the body does not.
+            .collection_body(true)
             .outer_gesture(true)
             .answers(answers)
             .on_reset(|cx| cx.memory::<Live>().reset())
-            .accept_stays_open(true);
+            .accept_stays_open(true)
+            .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE)));
         if let Some(open) = open {
             form = form.opened(open);
         }
@@ -768,7 +777,7 @@ impl<'a> SaveForWebDialog<'a> {
 
             let mut slice_click = None;
             let failed = failed_of(&pictures, live.selected);
-            Row::new().show(ui, |ui, _| {
+            Row::new().fill().show(ui, |ui, _| {
                 Stack::new().fill().id_salt("preview").show(ui, |ui, _| {
                     let reads = panes::Panes {
                         words: &words,
@@ -789,7 +798,7 @@ impl<'a> SaveForWebDialog<'a> {
                         Text::new(warning.clone()).role(TypeRole::Caption).tone(Tone::Warn).show(ui);
                     }
                 });
-                Stack::new().id_salt("settings").show(ui, |ui, _| {
+                Stack::new().sizing(Sizing::FillHeight).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
                     let kit = options::Kit {
                         words: &words,
                         sizing: &sizing,

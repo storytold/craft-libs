@@ -518,13 +518,17 @@ pub(crate) mod testutil {
         20.0 * x.log10()
     }
 
-    /// Amplitude of the `freq` component of `x` (single-bin DFT / Goertzel-style correlation).
+    /// Amplitude of the `freq` component of `x` (single-bin DFT).
     pub fn tone_amplitude(x: &[f32], freq: f64, sr: f64) -> f64 {
+        // Advance the unit phasor by the same angle each sample. This keeps the full window
+        // and frequency resolution without evaluating sine and cosine for every sample.
+        let (step_sin, step_cos) = (std::f64::consts::TAU * freq / sr).sin_cos();
+        let (mut cos, mut sin) = (1.0, 0.0);
         let (mut re, mut im) = (0.0f64, 0.0f64);
-        for (i, &v) in x.iter().enumerate() {
-            let w = 2.0 * std::f64::consts::PI * freq * i as f64 / sr;
-            re += v as f64 * w.cos();
-            im += v as f64 * w.sin();
+        for &sample in x {
+            re += f64::from(sample) * cos;
+            im += f64::from(sample) * sin;
+            (cos, sin) = (cos * step_cos - sin * step_sin, sin * step_cos + cos * step_sin);
         }
         2.0 * (re * re + im * im).sqrt() / x.len() as f64
     }

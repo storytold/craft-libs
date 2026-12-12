@@ -4,7 +4,7 @@ use super::DockSizes;
 use crate::contract::SizeLimits;
 use crate::primitives::IconSpec;
 use crate::rails::RailDensity;
-use crate::runtime::commands::CommandRef;
+use crate::runtime::commands::{CommandRef, CommandScope};
 use crate::runtime::env::Label;
 use craft_host::target::WindowKind;
 use craft_theme::Srgba;
@@ -159,6 +159,17 @@ impl DockGrid {
         let most = self.most.max(1);
         (1..=most).find(|steps| height(self.width(*steps)) <= room + WIDTH_SLACK).unwrap_or(most)
     }
+
+    /// The fewest columns more than `steps` at which `height`, the content's height at a width
+    /// ([`width`](Self::width)), fits `room`; the most columns when none fits. The height need not fall as the width
+    /// grows, so counts at or below `steps` are not tried.
+    pub fn steps_above_for_height(self, steps: u16, room: f32, mut height: impl FnMut(f32) -> f32) -> u16 {
+        let most = self.most.max(1);
+        if steps >= most {
+            return most;
+        }
+        (steps + 1..=most).find(|steps| height(self.width(*steps)) <= room + WIDTH_SLACK).unwrap_or(most)
+    }
 }
 
 /// How far a width or height may pass the room and still fit it: the rounding of laid-out sizes.
@@ -224,6 +235,16 @@ pub struct PanelSpec {
     pub icon: Option<IconSpec<'static>>,
     /// Body size limits.
     pub limits: SizeLimits,
+    /// The panel's group is at least as wide as it measures at its least (`Proposal::Min`) with the panel shown, its
+    /// padding included, on top of [`limits`](Self::limits): a dock area keeps a split, a dock column and a floating
+    /// window holding the panel at least that wide, so the floor follows the body's content and the tokens it lays out
+    /// with. The area measures the group once more in each pass that runs it as a dock group with the panel in front (a
+    /// pass that replays a kept view keeps the width measured before), and applies the width from the next pass. It
+    /// does not measure a minimized group, a group the host's `group_view` shows, or a `host_body` panel, whose
+    /// measuring run takes the size it last took. A stepped column (one with steps and a valid panel
+    /// [`grid`](Self::grid)) takes the widths of its steps and not the limits, so the measured width does not change it
+    /// either.
+    pub least_width_from_content: bool,
     /// How the panel's group sizes itself in a dock column until the user resizes it, and under
     /// [`FlyoutHeight::Docked`] the least height of its flyout. `None` shares the column's free height with the
     /// column's last open group, which fills it, and with the other groups that have none.
@@ -272,6 +293,9 @@ pub struct PanelSpec {
     /// the group's spacing, which framework components expect. An app moves onto the framework panel by panel by
     /// clearing it on each panel it ports.
     pub host_body: bool,
+    /// The command scope the panel's body is an instance of: the scope's bindings match while focus is inside the
+    /// body, as they do inside any container of the scope. `None` leaves the body in its group's scope.
+    pub command_scope: Option<CommandScope>,
 }
 
 impl PanelSpec {
@@ -281,6 +305,7 @@ impl PanelSpec {
             label: label.into(),
             icon: None,
             limits: SizeLimits::default(),
+            least_width_from_content: false,
             heights: None,
             flyout_height: FlyoutHeight::Docked,
             float_size: None,
@@ -296,7 +321,15 @@ impl PanelSpec {
             swatch: None,
             documents: Vec::new(),
             host_body: false,
+            command_scope: None,
         }
+    }
+
+    /// The command scope the panel's body is an instance of.
+    #[must_use]
+    pub fn command_scope(mut self, scope: Option<CommandScope>) -> Self {
+        self.command_scope = scope;
+        self
     }
 
     /// Shows `n` after the panel's name on its tab.
@@ -359,6 +392,13 @@ impl PanelSpec {
     #[must_use]
     pub fn limits(mut self, limits: SizeLimits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Sets the field `least_width_from_content`: the panel's group is at least as wide as it measures at its least.
+    #[must_use]
+    pub fn least_width_from_content(mut self) -> Self {
+        self.least_width_from_content = true;
         self
     }
 

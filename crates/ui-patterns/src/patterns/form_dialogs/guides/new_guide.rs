@@ -6,21 +6,22 @@ use crate::runtime::requests::HostAnswer;
 use super::{FormDialog, GUIDE_LIMIT, GuideDialogWords, HostRequests, NEW_GUIDE_COLOR_KEY, apply_color_answers, color_json, color_row, read_color};
 use crate::canvas_data::{Guide, GuideColor, GuideKey};
 
-use crate::choice::Segmented;
-use crate::contract::{Bind, Entry, NoValue, Outcome, SaveKey, Show as _, ShowContainer as _};
+use crate::choice::{Radio, RadioGroup, Segmented};
+use crate::contract::{Bind, Entry, Gap, NoValue, Outcome, Props as _, SaveKey, Show as _, ShowContainer as _};
+use crate::runtime::access::part_key;
 
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use crate::runtime::memory::{saved_value, set_saved_value};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use crate::form::{Field, FieldGroup};
+use crate::layout_components::Row;
 
 use crate::notices::{Notice, NoticeLayout};
 
 use crate::runtime::env::{Env, Label, Units};
-
-use crate::runtime::focus::{self, FocusTarget};
 
 use crate::runtime::overlay::CloseReason;
 use crate::text::NumberField;
@@ -86,11 +87,65 @@ impl Outcome for NewGuideOutput {
     }
 }
 
+/// How a [`NewGuideDialog`] colours the guide it makes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GuideColoring {
+    /// The user picks the colour in a Colour row.
+    #[default]
+    Chosen,
+    /// No Colour row: the guide has no colour of its own (`color: None`) and is drawn in the app's preference.
+    Preference,
+}
+
+/// The control New Guide offers its orientation in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum OrientationControl {
+    /// A segmented control, its choices side by side in one frame.
+    #[default]
+    Segmented,
+    /// A radio button per choice, side by side on the row.
+    Radios,
+}
+
+/// The order New Guide offers its orientations in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum OrientationOrder {
+    /// Horizontal, then Vertical.
+    #[default]
+    HorizontalFirst,
+    /// Vertical, then Horizontal: a video editor's order (FilmCraft's).
+    VerticalFirst,
+}
+
+/// How New Guide offers the orientation app-wide: the control and the order of its choices. An app sets it once at
+/// its root (`RootEnv::values`); the dialog reads it from the env. The default is a segmented control, Horizontal
+/// first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub struct GuideOrientationChoice {
+    /// The control.
+    pub control: OrientationControl,
+    /// The order of the choices.
+    pub order: OrientationOrder,
+}
+
+impl GuideOrientationChoice {
+    /// The choice in `control`, its choices in `order`.
+    pub fn new(control: OrientationControl, order: OrientationOrder) -> Self {
+        GuideOrientationChoice { control, order }
+    }
+}
+
 /// New Guide, and Edit Selected Guides when it edits a guide: an orientation, a position with a unit and a colour.
 ///
+/// - Orientation: in the app's [`GuideOrientationChoice`], a segmented control with Horizontal first by default.
 /// - Keys: Tab walks the fields, Enter is OK, Escape cancels. Holding Alt turns Cancel into Reset, which restores the
-///   values from when the dialog opened and keeps the dialog open. The Position field has the focus when the dialog
-///   opens.
+///   values from when the dialog opened and keeps the dialog open. The Position field, the first field, has the focus
+///   when the dialog opens, unless the app's dialogs open unfocused (`RootEnv::dialog_focus`).
 /// - Position: a number field in the ruler unit over the document's width (vertical guides) or height (horizontal),
 ///   so "50%", "2 cm" and "12 pt" work; text that is not a length is refused with the field's message.
 /// - Colour: Photoshop's nine colours or Custom, which asks the host for a colour (`requests`); the host's answers
@@ -124,6 +179,18 @@ pub struct NewGuideDialog<'a> {
     /// Whether the values already start from the remembered ones, so the first pass recalls nothing: a hosted
     /// dialog recalls before any pass, and automation may have set a field since.
     recalled: bool,
+    /// How the guide is coloured: with a Colour row, or in the app's preference.
+    #[prop]
+    coloring: GuideColoring,
+    /// Gives the dialog the automation key `key`: the footer takes `<key>.ok` and `<key>.cancel`, the orientation's
+    /// entries `<key>.horizontal` and `<key>.vertical`, and the Position field `<key>.position`. Without a key nothing
+    /// is keyed.
+    #[prop(into)]
+    automation_key: Option<Arc<str>>,
+    /// A new guide's title in the app's words, in place of New Guide: an app whose command is Add Guide titles its
+    /// dialog so. Edit Selected Guides keeps its own title.
+    #[prop(into)]
+    title: Option<Label>,
 }
 
 impl<'a> NewGuideDialog<'a> {
@@ -139,6 +206,9 @@ impl<'a> NewGuideDialog<'a> {
             open: None,
             remember: None,
             recalled: false,
+            coloring: GuideColoring::default(),
+            automation_key: None,
+            title: None,
         }
     }
 
@@ -156,16 +226,27 @@ impl<'a> NewGuideDialog<'a> {
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> NewGuideOutput {
         let memory = self.memory_key().cloned();
-        let NewGuideDialog { units, values, edit, key, error, answers, open, recalled, .. } = self;
+        let NewGuideDialog { units, values, edit, key, error, answers, open, recalled, coloring, automation_key, title, .. } = self;
         let env = Env::of(ui);
         let words = env.words::<GuideDialogWords>();
         let number_units = env.units();
-        let title = if edit.is_some() { words.edit_title.clone() } else { words.new_guide_title.clone() };
+        let title = if edit.is_some() { words.edit_title.clone() } else { title.unwrap_or_else(|| words.new_guide_title.clone()) };
         let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true).answers(answers);
+        if let Some(key) = &automation_key {
+            dialog = dialog.automation_key(key.clone());
+        }
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
-        let orientations = [Entry::new(Axis::X, words.horizontal.clone()), Entry::new(Axis::Y, words.vertical.clone())];
+        let choice = env.get::<GuideOrientationChoice>();
+        let mut orientations = [Entry::new(Axis::X, words.horizontal.clone()), Entry::new(Axis::Y, words.vertical.clone())];
+        if let Some(key) = &automation_key {
+            orientations =
+                [orientations[0].clone().full_key(part_key(key, "horizontal")), orientations[1].clone().full_key(part_key(key, "vertical"))];
+        }
+        if choice.order == OrientationOrder::VerticalFirst {
+            orientations.reverse();
+        }
         let mut ok_enabled = true;
         let shown = dialog.show(ui, |ui, form, values| {
             let first = form.first();
@@ -183,12 +264,20 @@ impl<'a> NewGuideDialog<'a> {
             FieldGroup::new(title.clone()).show(ui, |ui, _| {
                 Field::new(words.orientation.clone()).show(ui, |ui, _| {
                     let along = values.along;
-                    if let Some(picked) = Segmented::new(words.orientation.clone(), Bind::given(along), &orientations).show(ui).value().copied() {
+                    let picked = match choice.control {
+                        OrientationControl::Radios => orientation_radios(ui, words.orientation.clone(), along, &orientations),
+                        OrientationControl::Segmented => {
+                            Segmented::new(words.orientation.clone(), Bind::given(along), &orientations).show(ui).value().copied()
+                        }
+                    };
+                    if let Some(picked) = picked {
                         values.along = picked;
                     }
                 });
-                parsed = position_row(ui, &words, &number_units, &units, values, first);
-                color_row(ui, &words, &mut values.color, NEW_GUIDE_COLOR_KEY, form.requests());
+                parsed = position_row(ui, &words, &number_units, &units, values, automation_key.as_deref());
+                if coloring == GuideColoring::Chosen {
+                    color_row(ui, &words, &mut values.color, NEW_GUIDE_COLOR_KEY, form.requests());
+                }
             });
             // A measuring run lays the field out without its typing run, so it never says whether the text parses.
             if !crate::runtime::measure::active(ui.ctx()) {
@@ -200,7 +289,7 @@ impl<'a> NewGuideDialog<'a> {
             if let Some(memory) = &memory {
                 store(ui.ctx(), memory, &values);
             }
-            guide_of(&values, edit.as_ref(), key)
+            guide_of(&values, edit.as_ref(), key, coloring)
         });
         NewGuideOutput { response: shown.response, closed: shown.closed, result, requests: shown.requests, ok_enabled }
     }
@@ -229,10 +318,10 @@ fn store(ctx: &egui::Context, key: &SaveKey, values: &NewGuideValues) {
 
 /// The guide the values make: the edited guide with the values applied, or a new guide with `key`. An edited guide
 /// with no colour of its own stays so while the colour is still the preference it opened with.
-fn guide_of(values: &NewGuideValues, edit: Option<&(Guide, Rgba)>, key: GuideKey) -> Guide {
+fn guide_of(values: &NewGuideValues, edit: Option<&(Guide, Rgba)>, key: GuideKey, coloring: GuideColoring) -> Guide {
     let (base, keeps_preference) = match edit {
         Some((guide, preference)) => (guide.clone(), guide.color.is_none() && values.color == GuideColor::from_rgba(*preference)),
-        None => (Guide::new(key, values.along, values.position_px), false),
+        None => (Guide::new(key, values.along, values.position_px), coloring == GuideColoring::Preference),
     };
     let color = if keeps_preference { None } else { Some(values.color.rgba()) };
     Guide { along: values.along, position: values.position_px, color, ..base }
@@ -258,7 +347,7 @@ fn set_ruler_position(units: &GuideUnits, values: &mut NewGuideValues, typed: f6
 }
 
 /// The Position row; `false` while its text does not parse.
-fn position_row(ui: &mut Ui, words: &GuideDialogWords, numbers: &Units, units: &GuideUnits, values: &mut NewGuideValues, focus_here: bool) -> bool {
+fn position_row(ui: &mut Ui, words: &GuideDialogWords, numbers: &Units, units: &GuideUnits, values: &mut NewGuideValues, key: Option<&str>) -> bool {
     let ruler = units.ruler;
     let extent = position_extent(units, values.along);
     let shown = ruler_position(units, values);
@@ -267,15 +356,15 @@ fn position_row(ui: &mut Ui, words: &GuideDialogWords, numbers: &Units, units: &
     Field::new(words.position.clone())
         .show(ui, |ui, _| {
             let codec = NumberCodec::new(units.reader(numbers, extent), places);
-            let field = NumberField::new(words.position.clone(), Bind::given(Some(shown)))
+            let mut field = NumberField::new(words.position.clone(), Bind::given(Some(shown)))
                 .codec(codec)
                 .range(-high..=high)
                 .step(ruler.step())
-                .unit(numbers.symbol(ruler))
-                .show(ui);
-            if focus_here {
-                focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
+                .unit(numbers.symbol(ruler));
+            if let Some(key) = key {
+                field = field.automation_key(part_key(key, "position"));
             }
+            let field = field.show(ui);
             if let Some(Some(typed)) = field.value().copied() {
                 let scale = 10f64.powi(i32::try_from(places).unwrap_or(0));
                 if (typed * scale).round() != (shown * scale).round() {
@@ -286,6 +375,24 @@ fn position_row(ui: &mut Ui, words: &GuideDialogWords, numbers: &Units, units: &
         })
         .inner
         .unwrap_or(true)
+}
+
+/// The orientation as radio buttons side by side, one per entry in its order, each keyed as its entry; the picked
+/// axis, the pass a radio is picked.
+fn orientation_radios(ui: &mut Ui, name: Label, along: Axis, orientations: &[Entry<Axis>]) -> Option<Axis> {
+    let group = RadioGroup::new(name, Bind::given(along)).show(ui, |ui, _| {
+        Row::new().gap(Gap::Item).show(ui, |ui, _| {
+            for entry in orientations {
+                let Some(&axis) = entry.value() else { continue };
+                let mut radio = Radio::new(axis).label(entry.label().clone());
+                if let Some(key) = entry.full_key_text() {
+                    radio = radio.automation_key(key.to_owned());
+                }
+                radio.show(ui);
+            }
+        });
+    });
+    group.output.value().copied()
 }
 
 /// Builds the dialog over the host-owned values of a [`HostedNewGuideDialog`] for one pass.
@@ -366,14 +473,14 @@ impl StackDialog for HostedNewGuideDialog {
             return None;
         }
         self.recall(ctx);
-        let (memory, edit, key) = {
+        let (memory, edit, key, coloring) = {
             let dialog = (self.build)(Bind::bound(&mut self.values));
-            (dialog.memory_key().cloned(), dialog.edit.clone(), dialog.key)
+            (dialog.memory_key().cloned(), dialog.edit.clone(), dialog.key, dialog.coloring)
         };
         if let Some(memory) = &memory {
             store(ctx, memory, &self.values);
         }
-        Some(guide_of(&self.values, edit.as_ref(), key))
+        Some(guide_of(&self.values, edit.as_ref(), key, coloring))
     }
 
     /// `orientation` (`horizontal` or `vertical`), `position` in the ruler unit as the Position field shows it, and
