@@ -2,9 +2,15 @@
 //! the move gesture, the ⇧ direction rules, the crop frame and the area outside it.
 
 mod crop;
+mod crop_grid_cell;
+mod crop_spiral_orientations;
+mod crop_spiral_smooth;
 mod draft;
+mod draft_lasso_alt_close;
+mod draft_lasso_retract;
 mod lock;
 mod marquee;
+mod marquee_fixed_ratio_fit;
 mod move_gesture;
 mod outside;
 mod quad;

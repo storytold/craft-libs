@@ -60,3 +60,14 @@ fn thinned(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         |ui, at, _| grid().crowding(GridCrowding::Thin).show_at(ui, at),
     )
 }
+
+#[story(CanvasGrid, covers = [Default], drive = Drive::Never)]
+fn dense(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    // At 5 % the 100-unit step is five points, under `Thin`'s minimum: `Dense` keeps it, a fine wash of lines.
+    on_canvas_view(
+        ui,
+        |room, ppp| StoryDocument::STANDARD.view(room, ppp, 5.0),
+        Some(&StoryDocument::STANDARD),
+        |ui, at, _| grid().subdivisions(1).crowding(GridCrowding::Dense).show_at(ui, at),
+    )
+}

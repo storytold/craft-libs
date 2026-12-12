@@ -13,19 +13,32 @@ workspace = true
 [features]
 default = ["stl", "obj", "ply", "gltf", "fbx", "threemf"]
 stl = []
-obj = []
+obj = ["dep:rayon"]
 ply = []
-gltf = ["dep:serde_json"]
-fbx = ["dep:miniz_oxide", "dep:craft-zip"]
+gltf = []
+fbx = ["dep:zlib-rs", "dep:craft-zip", "dep:rayon"]
 threemf = ["dep:craft-opc", "dep:craft-xml"]
 dae = ["dep:craft-xml"]
 abc = []
 
 [dependencies]
-serde_json = { workspace = true, optional = true }
-# zlib-compressed arrays in binary FBX.
-miniz_oxide = { version = "0.9", optional = true }
+# glTF reading and writing, and the `extensions` and `extras` values in the model.
+serde_json = { workspace = true }
+# zlib-compressed arrays in binary FBX. Used directly, not through flate2, so that it does not
+# switch an app's flate2 backend (see crates/zip/Cargo.toml). `std`: runtime SIMD detection.
+zlib-rs = { version = "0.6.8", default-features = false, features = ["std"], optional = true }
 craft-zip = { workspace = true, optional = true }
 # 3MF is an OPC package of XML parts.
 craft-opc = { workspace = true, optional = true }
 craft-xml = { workspace = true, optional = true }
+
+# OBJ: a large file is read in stretches on several threads. wasm32 has none, so it reads in one pass.
+# Binary FBX: a record's compressed arrays inflate on several threads. Not on the web build,
+# which reads them one after another.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The tests write binary FBX arrays with another zlib implementation than the reader's.
+miniz_oxide = "0.9"
+craft-testkit = { workspace = true }

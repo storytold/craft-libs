@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::{EditEvent, Selection, SelectionChange};
+use craft_timeline::ui::keyframes::KeyGroup;
 use craft_timeline::ui::{
     KeyframeId, KeyframeInterpolation, KeyframeLane, KeyframeMark, LabelPalette, TimelineOverview, TimelineView, overview_runs,
 };
@@ -56,6 +57,7 @@ struct Seen {
     gesture: Vec<EditEvent<Tick>>,
     deleted: bool,
     double_clicked: Option<KeyframeId>,
+    clicked: Vec<KeyframeId>,
 }
 
 fn keys() -> Vec<KeyframeMark> {
@@ -64,7 +66,7 @@ fn keys() -> Vec<KeyframeMark> {
 }
 
 /// A lane whose keys stay inside `bounds` and whose Shift-drags snap to `playhead`.
-fn lane_in(bounds: Option<TimeRange>, playhead: Tick) -> (Fixture, Rc<RefCell<Seen>>) {
+fn lane_in(bounds: Option<TimeRange>, playhead: Option<Tick>) -> (Fixture, Rc<RefCell<Seen>>) {
     let seen = Rc::new(RefCell::new(Seen::default()));
     let shown = seen.clone();
     let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, POINTS_PER_SECOND)));
@@ -75,15 +77,17 @@ fn lane_in(bounds: Option<TimeRange>, playhead: Tick) -> (Fixture, Rc<RefCell<Se
         let area = Rect::from_min_size(ui.max_rect().min, vec2(ROOM.x, 28.0));
         let out = TimelineView::new("Timeline", Bind::bound(&mut *view), format(), seconds(10.0))
             .show(ui, |ui, _| {
-                let lane = KeyframeLane::new("Keyframes", &keys, &selection).playhead(playhead);
-                match bounds {
-                    Some(bounds) => lane.bounds(bounds),
-                    None => lane,
+                let mut group = KeyGroup::new(&selection, playhead.unwrap_or(Tick::ZERO));
+                group.lane(&keys, bounds);
+                let lane = KeyframeLane::new("Keyframes", &keys, &selection);
+                match playhead {
+                    Some(_) => lane.group(&group).show_at(ui, area),
+                    None => lane.show_at(ui, area),
                 }
-                .show_at(ui, area)
             })
             .inner;
         if let Some(out) = out {
+            seen.clicked.extend(out.clicked);
             if let Some(change) = out.select {
                 seen.changes.push(change.clone());
                 match change {
@@ -122,20 +126,115 @@ fn key_at(fixture: &Fixture, at: f64) -> Target {
 #[trial]
 fn dragging_keys_snaps_to_frames_and_with_shift_to_the_playhead() {
     let frames = |count| FrameRate::FPS_24.tick_of(count);
-    let (mut fixture, seen) = lane_in(None, seconds(4.0));
+    let (mut fixture, seen) = lane_in(None, None);
     let key = key_at(&fixture, 3.0);
     fixture.drag(&key, vec2(37.0, 0.0));
     assert_eq!(seen.borrow().deltas.last().copied(), Some(frames(18)), "0.74 s is 17.8 frames: the nearest frame");
 
-    let (mut fixture, seen) = lane_in(None, seconds(4.0));
+    let (mut fixture, seen) = lane_in(None, Some(seconds(4.0)));
     let key = key_at(&fixture, 3.0);
     fixture.hold(Modifiers::SHIFT);
     fixture.drag(&key, vec2(48.0, 0.0));
     assert_eq!(seen.borrow().deltas.last().copied(), Some(seconds(1.0)), "2 points from the playhead: snapped to it");
 
-    let (mut fixture, seen) = lane_in(None, seconds(4.0));
+    let (mut fixture, seen) = lane_in(None, Some(seconds(4.0)));
     let key = key_at(&fixture, 3.0);
     fixture.hold(Modifiers::SHIFT);
     fixture.drag(&key, vec2(38.0, 0.0));
     assert_eq!(seen.borrow().deltas.last().copied(), Some(frames(18)), "12 points away: only the frame grid");
+}
+
+/// A click selects and reports a key, while a drag moves it without reporting a click.
+#[trial]
+fn a_click_on_a_key_reports_it_and_a_drag_does_not() {
+    let (mut fixture, seen) = lane_in(None, Some(seconds(4.0)));
+    let first = key_at(&fixture, 1.0);
+    let second = key_at(&fixture, 3.0);
+    fixture.click(&first);
+    assert_eq!(seen.borrow().selection.items, vec![KeyframeId::new(1)]);
+    assert_eq!(seen.borrow().clicked, vec![KeyframeId::new(1)]);
+    fixture.hold(Modifiers::SHIFT);
+    fixture.click(&second);
+    assert!(seen.borrow().selection.contains(&KeyframeId::new(1)) && seen.borrow().selection.contains(&KeyframeId::new(2)));
+    fixture.click(&first);
+    assert_eq!(seen.borrow().selection.items, vec![KeyframeId::new(2)]);
+    fixture.hold(Modifiers::NONE);
+    let (mut fixture, dragged) = lane_in(None, Some(seconds(4.0)));
+    let key = key_at(&fixture, 3.0);
+    fixture.drag(&key, vec2(37.0, 0.0));
+    assert_eq!(dragged.borrow().selection.items, vec![KeyframeId::new(2)]);
+    assert!(!dragged.borrow().deltas.is_empty());
+    assert!(dragged.borrow().clicked.is_empty());
+    fixture.click_at(key.center() + vec2(20.0, 0.0));
+    assert!(dragged.borrow().selection.items.is_empty());
+    assert!(matches!(dragged.borrow().changes.last(), Some(SelectionChange::Clear)));
+}
+
+/// A lane on its own resolves its marquee: a sweep over two keys selects them, as the lane's own output.
+#[trial]
+fn a_marquee_on_a_lane_on_its_own_selects_the_keys_it_covers() {
+    let (mut fixture, seen) = lane_in(None, None);
+    let (first, second) = (key_at(&fixture, 1.0).rect, key_at(&fixture, 3.0).rect);
+    let from = egui::pos2(first.left() - 10.0, first.top() - 2.0);
+    let to = egui::pos2(second.right() + 10.0, second.bottom() + 2.0);
+    fixture.drag_at(from, to - from);
+    let mut picked: Vec<u64> = seen.borrow().selection.items.iter().map(|id| id.get()).collect();
+    picked.sort_unstable();
+    assert_eq!(picked, vec![1, 2], "the swept keys are selected: {:?}", seen.borrow().changes);
+}
+
+/// How a clip lane on its own stops taking edits mid-drag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stop {
+    Locked,
+    ReadOnly,
+    Disabled,
+}
+
+/// A clip drag on a lane on its own that locks, turns read-only or turns disabled mid-drag still ends its gesture, as
+/// cancelled: the host never holds a begun drag open.
+#[trial]
+fn a_clip_drag_on_a_lane_that_stops_taking_edits_ends_cancelled() {
+    use craft_timeline::ui::{ClipLane, TimelineTool};
+    use craft_timeline::{ClipEdit, ClipId, ClipInfo, TrackId};
+    use craft_ui::contract::Props as _;
+    for stop in [Stop::Locked, Stop::ReadOnly, Stop::Disabled] {
+        let off = Rc::new(std::cell::Cell::new(false));
+        let seen: Rc<RefCell<Vec<EditEvent<ClipEdit>>>> = Rc::new(RefCell::new(Vec::new()));
+        let (flag, captured) = (off.clone(), seen.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let clip = ClipInfo {
+                id: ClipId(4),
+                track: TrackId(1),
+                range: TimeRange::from_bounds(seconds(1.0), seconds(4.0)),
+                name: "Standalone",
+                label: None,
+                enabled: true,
+                source: None,
+                ..Default::default()
+            };
+            let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+            TimelineView::new("Timeline", view, format(), seconds(10.0)).strip().show(ui, |ui, _| {
+                let lane = ClipLane::new(std::slice::from_ref(&clip)).tool(TimelineTool::Selection);
+                let lane = match stop {
+                    Stop::Locked => lane.locked(flag.get()),
+                    Stop::ReadOnly => lane.read_only(flag.get()),
+                    Stop::Disabled => lane.enabled(!flag.get()),
+                };
+                captured.borrow_mut().extend(lane.show(ui).edit);
+            });
+        });
+        fixture.room(vec2(900.0, 160.0)).settle();
+        let clip = fixture.by_label("Standalone").expect("the clip").rect;
+        let from = clip.center();
+        fixture.drag_hold_at(from, vec2(40.0, 0.0));
+        assert!(seen.borrow().iter().any(|event| matches!(event, EditEvent::Begin { .. })), "{stop:?}: premise, the drag began");
+        off.set(true);
+        fixture.frame(vec![craft_ui::testing::pointer::moved(from + vec2(60.0, 0.0))]);
+        fixture.release_at(from + vec2(60.0, 0.0));
+        fixture.settle();
+        let seen = seen.borrow();
+        let ends: Vec<_> = seen.iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).collect();
+        assert!(matches!(ends.as_slice(), [EditEvent::Cancel { .. }]), "{stop:?}: the drag ends once, cancelled: {seen:?}");
+    }
 }

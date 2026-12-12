@@ -283,8 +283,8 @@ impl ItemSource<PdfSection> for Pages<'_> {}
 /// and Bleeds, Output, Advanced, Security and Summary) beside the shown section.
 ///
 /// - **Presets.** The row lists the built-in presets and the app's `saved_presets`. Choosing one fills every row; a
-///   change to any value marks the preset as modified. New, Rename and Delete come back as [`PdfPresetEvent`]s, which
-///   the app stores and hands back with `saved_presets`.
+///   change to any value marks the preset as modified, and so do custom flattener options (`custom_flattener`). New,
+///   Rename and Delete come back as [`PdfPresetEvent`]s, which the app stores and hands back with `saved_presets`.
 /// - **Standard.** A standard sets the PDF version it allows and turns off what its files can't have (editing data,
 ///   passwords, PDF layers in PDF/X-1a and PDF/X-3).
 /// - **Checks.** The checks of [`craft_pdf::settings`] run every pass; while one fails its message shows under the
@@ -348,7 +348,7 @@ pub struct PdfExportDialog<'a> {
     /// Binds the shown section.
     #[prop]
     section: Option<Bind<'a, PdfSection>>,
-    /// While on, the flattener select shows `[Custom]`.
+    /// While on, the flattener select shows `[Custom]` and the preset row marks the chosen preset as modified.
     #[prop]
     custom_flattener: bool,
     /// Warnings of the host, shown after the settings' own.
@@ -526,81 +526,83 @@ impl<'a> PdfExportDialog<'a> {
             let rows = PresetSource::new(names.as_slice(), PresetFns::new(preset_rows));
             let selected = live.preset.as_ref().and_then(|name| presets.iter().find(|preset| preset.name == *name));
             let reference = if editor { presets.iter().find(|preset| preset.name == default_name) } else { selected };
+            // Custom flattener options also mark the chosen preset as modified.
             let modified = selected.is_some_and(|preset| {
                 let mut shown = work.clone();
                 shown.clear_passwords();
                 let mut base = preset.settings.clone();
                 base.clear_passwords();
-                shown != base
+                shown != base || custom_flattener
             });
             let held = selected.filter(|_| !modified).map(|preset| preset.name.clone());
             let base = reference.map(|preset| preset.settings.clone()).unwrap_or_default();
             let preset_name = reference.map_or_else(Label::default, |preset| words.preset_name(&preset.name, &app));
             let mut name_refused = false;
-            let named_events = if editor {
-                let check = check_name.as_deref().map(NameCheck::of_host);
-                let naming = Naming::new(check.as_ref(), &preset_words.name_taken, &preset_words.name_invalid);
-                Field::new(words.preset_name.clone()).id_salt("preset-name").show(ui, |ui, _| {
-                    let name = Bind::given(draft.name.clone()).check_with(&naming, |naming, text| match naming.problem(text.trim()) {
-                        Some(message) => Validity::Refuse(Message::new(message)),
-                        None => Validity::Ok,
-                    });
-                    let typed = TextField::new(words.preset_name.clone(), name).id_salt("name").show(ui);
-                    if let Some(text) = typed.value().cloned() {
-                        draft.name = text;
-                    }
-                });
-                name_refused = draft.name.trim().is_empty() || naming.problem(draft.name.trim()).is_some();
-                Vec::new()
-            } else {
-                let mut picker =
-                    PresetPicker::new(words.preset.clone(), Bind::given(held), &rows, Bind::bound(&mut live.picker)).field(PickerField::Name);
-                if modified {
-                    picker = picker.placeholder(Label::from(words.preset_modified.fill(&[("name", preset_name.as_str())])));
-                }
-                NamedPresetRow::new(words.preset.clone(), picker)
-                    .suggest_name(words.new_preset_name.as_str().to_owned())
-                    .check_name(NameCheck::new(presets.iter().map(|preset| preset.name.as_str()).collect::<Vec<_>>(), |names, typed| {
-                        names.iter().any(|name| name.eq_ignore_ascii_case(typed)).then_some(PresetError::NameTaken)
-                    }))
-                    .built_in(|key| built_in.contains(key))
-                    .show(ui)
-                    .events
-            };
-            for event in named_events {
-                match event {
-                    NamedPresetEvent::Apply(key) => {
-                        if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
-                            *work = preset.settings.clone();
-                            live.reset();
-                            live.preset = Some(key);
-                        }
-                    }
-                    NamedPresetEvent::Create { name: created, .. } => {
-                        let mut settings = work.clone();
-                        settings.clear_passwords();
-                        events.push(PdfPresetEvent::Saved(Box::new(PdfPreset { name: created.clone(), description: String::new(), settings })));
-                        live.preset = Some(created);
-                    }
-                    NamedPresetEvent::Rename { key, text, .. } => {
-                        if live.preset.as_ref() == Some(&key) {
-                            live.preset = Some(text.clone());
-                        }
-                        events.push(PdfPresetEvent::Renamed { from: key, to: text });
-                    }
-                    NamedPresetEvent::Delete(key) => {
-                        if live.preset.as_ref() == Some(&key) {
-                            live.preset = None;
-                        }
-                        events.push(PdfPresetEvent::Deleted(key));
-                    }
-                    _ => {}
-                }
-            }
-
-            // Standard and Compatibility.
+            // Preset, Standard and Compatibility line up.
             let mut standard_picked = false;
             FieldGroup::new(words.standard.clone()).show(ui, |ui, _| {
+                let named_events = if editor {
+                    let check = check_name.as_deref().map(NameCheck::of_host);
+                    let naming = Naming::new(check.as_ref(), &preset_words.name_taken, &preset_words.name_invalid);
+                    Field::new(words.preset_name.clone()).id_salt("preset-name").show(ui, |ui, _| {
+                        let name = Bind::given(draft.name.clone()).check_with(&naming, |naming, text| match naming.problem(text.trim()) {
+                            Some(message) => Validity::Refuse(Message::new(message)),
+                            None => Validity::Ok,
+                        });
+                        let typed = TextField::new(words.preset_name.clone(), name).id_salt("name").show(ui);
+                        if let Some(text) = typed.value().cloned() {
+                            draft.name = text;
+                        }
+                    });
+                    name_refused = draft.name.trim().is_empty() || naming.problem(draft.name.trim()).is_some();
+                    Vec::new()
+                } else {
+                    let mut picker = PresetPicker::new(words.preset.clone(), Bind::given(held.clone()), &rows, Bind::bound(&mut live.picker))
+                        .field(PickerField::Name);
+                    if modified {
+                        picker = picker.placeholder(Label::from(words.preset_modified.fill(&[("name", preset_name.as_str())])));
+                    }
+                    NamedPresetRow::new(words.preset.clone(), picker)
+                        .suggest_name(words.new_preset_name.as_str().to_owned())
+                        .check_name(NameCheck::new(presets.iter().map(|preset| preset.name.as_str()).collect::<Vec<_>>(), |names, typed| {
+                            names.iter().any(|name| name.eq_ignore_ascii_case(typed)).then_some(PresetError::NameTaken)
+                        }))
+                        .built_in(|key| built_in.contains(key))
+                        .show(ui)
+                        .events
+                };
+                for event in named_events {
+                    match event {
+                        NamedPresetEvent::Apply(key) => {
+                            if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
+                                *work = preset.settings.clone();
+                                live.reset();
+                                live.preset = Some(key);
+                            }
+                        }
+                        NamedPresetEvent::Create { name: created, .. } => {
+                            let mut settings = work.clone();
+                            settings.clear_passwords();
+                            events.push(PdfPresetEvent::Saved(Box::new(PdfPreset { name: created.clone(), description: String::new(), settings })));
+                            live.preset = Some(created);
+                        }
+                        NamedPresetEvent::Rename { key, text, .. } => {
+                            if live.preset.as_ref() == Some(&key) {
+                                live.preset = Some(text.clone());
+                            }
+                            events.push(PdfPresetEvent::Renamed { from: key, to: text });
+                        }
+                        NamedPresetEvent::Delete(key) => {
+                            if live.preset.as_ref() == Some(&key) {
+                                live.preset = None;
+                            }
+                            events.push(PdfPresetEvent::Deleted(key));
+                        }
+                        _ => {}
+                    }
+                }
+
+                // Standard and Compatibility.
                 let standards: Vec<Entry<Standard>> = <Standard as craft_pdf::settings::Choice>::ALL
                     .iter()
                     .map(|standard| Entry::new(*standard, words.choice("standard", standard.id(), standard.label())))

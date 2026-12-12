@@ -2,7 +2,7 @@
 
 use crate::contract::overlay::{Anchor, Dismiss, OverlayFit};
 use crate::contract::{
-    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, NoValue, Outcome, Overlay, POPUP_PAD, Pad, Props as _, Role, SaveKey,
+    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, NoValue, Outcome, Overlay, POPOVER_PAD, Pad, Props as _, Role, SaveKey,
     Trigger,
 };
 use crate::runtime::env::Label;
@@ -68,7 +68,7 @@ impl Outcome for PopoverOutput {
 /// - Focus moves into the popover on open, to [`initial_focus`](Popover::initial_focus) or the first stop.
 /// - Popups opened from the body (selects, menus, other popovers) belong to the popover: a press in one is not
 ///   outside, and a close closes them.
-/// - Size: fits the body; a [resizable](Popover::resizable) popover saves the size the user leaves it at under
+/// - Size: fits the body, up to a [most width](Popover::max_width) where it names one; a [resizable](Popover::resizable) popover saves the size the user leaves it at under
 ///   [`remember`](Popover::remember).
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
@@ -84,7 +84,7 @@ pub struct Popover<'a> {
 impl<'a> Popover<'a> {
     /// A popover named `label`, open while `open` is true.
     pub fn new(label: impl Into<Label>, open: Bind<'a, bool>) -> Self {
-        let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(POPUP_PAD).mount(Mount::Layer(Overlay::popover()));
+        let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(POPOVER_PAD).mount(Mount::Layer(Overlay::popover()));
         Popover { common: Common::new(), props, open, closed: None }.label(label)
     }
 
@@ -114,6 +114,14 @@ impl<'a> Popover<'a> {
     #[must_use]
     pub fn opened_by(self, opener: &Response) -> Self {
         self.overlay(|overlay| overlay.opened_by(opener, Trigger::Manual))
+    }
+
+    /// The most width the popover takes, from a size role ([`LeastWidth::Popover`](crate::contract::LeastWidth) for
+    /// `size.popover_max`): its content is offered no more room across, so a long line elides or wraps to it instead
+    /// of widening the popover. A popover that sets none is as wide as its content.
+    #[must_use]
+    pub fn max_width(self, role: crate::contract::LeastWidth) -> Self {
+        self.overlay(|overlay| overlay.most_width(role))
     }
 
     /// Whether edge grips resize the popover. The size the user leaves it at is saved under
@@ -173,6 +181,16 @@ impl<'a> Popover<'a> {
         self.overlay(|overlay| {
             let focus = overlay.focus.initial(initial);
             overlay.focus(focus)
+        })
+    }
+
+    /// Keeps the popover open under a modal layer opened above it ([`Dismiss::modal`] off): a range alert its field
+    /// raised shows over it, and the popover is still open after OK.
+    #[must_use]
+    pub fn stays_under_modal(self) -> Self {
+        self.overlay(|mut overlay| {
+            overlay.dismiss = overlay.dismiss.modal(false);
+            overlay
         })
     }
 

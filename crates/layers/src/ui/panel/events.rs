@@ -126,6 +126,8 @@ pub enum LayersEvent<K> {
         button: LayersFooterButton,
         /// What was dropped: layer rows, effects or filter rows, or one [`LayerRowKey::Mask`].
         rows: Vec<LayerRowKey<K>>,
+        /// The modifiers held at release, even if the keys changed before delivery.
+        mods: Mods,
     },
     /// Alt-click on the line between two sibling layers (Photoshop): clip the upper layer to the one below, or release
     /// it when it is clipped already.
@@ -203,9 +205,14 @@ impl<K> LayersEvent<K> {
         Self::FxOpen { layer, open, all }
     }
 
-    /// `rows` dropped on footer `button`.
+    /// `rows` dropped on footer `button` with no modifiers, preserving legacy callers.
     pub fn footer_drop(button: LayersFooterButton, rows: Vec<LayerRowKey<K>>) -> Self {
-        Self::FooterDrop { button, rows }
+        Self::footer_drop_with_mods(button, rows, Mods::NONE)
+    }
+
+    /// `rows` dropped on footer `button`, with the modifiers held at release.
+    pub fn footer_drop_with_mods(button: LayersFooterButton, rows: Vec<LayerRowKey<K>>, mods: Mods) -> Self {
+        Self::FooterDrop { button, rows, mods }
     }
 
     /// A pick of the host's `command` in the row menu opened at `target`.
@@ -424,6 +431,10 @@ pub struct MenuTarget<Id> {
     pub row: Option<LayerRowKey<Id>>,
     /// The thumbnail the press landed on, if known.
     pub part: Option<LayerPart>,
+    /// The pointer opened the menu on the layer's effects badge.
+    pub on_effects_badge: bool,
+    /// The pointer opened the menu on a group's disclosure triangle.
+    pub on_disclosure: bool,
     /// The row is one of several selected rows: the command applies to all of them.
     pub on_selection: bool,
 }
@@ -431,6 +442,6 @@ pub struct MenuTarget<Id> {
 impl<Id> MenuTarget<Id> {
     /// A menu opened on `row` (`None`: the empty space), on no thumbnail and no multi-selection.
     pub fn new(row: Option<LayerRowKey<Id>>) -> Self {
-        Self { row, part: None, on_selection: false }
+        Self { row, part: None, on_effects_badge: false, on_disclosure: false, on_selection: false }
     }
 }

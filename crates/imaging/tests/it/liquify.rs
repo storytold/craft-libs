@@ -3,13 +3,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use craft_behavior::{CancelReason, PixelSize};
 use craft_imaging::ui::liquify::{
-    LiquifyBrush, LiquifyEvent, LiquifyMesh, LiquifyOpen, LiquifySettings, LiquifySource, LiquifyTool, LiquifyWorkspace, MeshSize, StrokeEvent,
-    StrokeRecorder,
+    BackdropLayering, BackdropMode, LayeredImage, LiquifyBrush, LiquifyEvent, LiquifyMesh, LiquifyOpen, LiquifyPanel, LiquifySettings, LiquifySource,
+    LiquifyTool, LiquifyWorkspace, MeshSize, StrokeEvent, StrokeRecorder,
 };
 use craft_ui::canvas::{PixelRect, RasterSource};
+use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, HostedWorkspace};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
@@ -99,8 +101,13 @@ fn source() -> Arc<dyn LiquifySource> {
 
 /// `workspace` over a solid picture, settled.
 fn open_workspace(workspace: LiquifyWorkspace) -> (Fixture, Rc<RefCell<App>>) {
+    host_workspace(HostedWorkspace::new(workspace, source()))
+}
+
+/// `hosted` on a dialog host, settled.
+fn host_workspace(hosted: HostedWorkspace<LiquifyWorkspace>) -> (Fixture, Rc<RefCell<App>>) {
     let mut host = DialogHost::new();
-    host.open(HostedWorkspace::new(workspace, source()));
+    host.open(hosted);
     let app = Rc::new(RefCell::new(App { host, events: Vec::new() }));
     let shown = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
@@ -247,3 +254,334 @@ fn liquify_remembers_its_settings_on_every_change() {
     fixture.settle();
     assert!(app.borrow().hosted().workspace().settings().show_mesh, "the next opening takes the stored settings");
 }
+
+// A select names itself by its label but does not draw it: each choice of View Options shows its label beside it.
+#[trial]
+fn liquify_view_options_label_their_choices() {
+    let layers = [(7, "Sky".to_owned())];
+    let mut fixture = Fixture::new(move |ui| {
+        let settings = LiquifySettings { show_backdrop: true, ..LiquifySettings::default() };
+        let _ = LiquifyPanel::new(Bind::given(settings)).layers(&layers).show(ui);
+    });
+    fixture.room(by(320.0, 2000.0)).settle();
+    for label in ["Mesh Size", "Use", "Mode"] {
+        assert!(fixture.texts().iter().any(|text| text.text.trim_end_matches(':') == label), "{label} is drawn beside its select");
+    }
+}
+
+/// The picture and the backdrop, as the canvas hands them over: sRGBA, premultiplied
+/// (`RasterSource::read`).
+fn premultiplied(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+    let scale = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+    Color32::from_rgba_premultiplied(scale(r), scale(g), scale(b), a)
+}
+
+/// Layered `picture` over `backdrop` and read the whole document back.
+fn layering_read(picture: Color32, backdrop: Color32, layering: BackdropLayering) -> Color32 {
+    let size = PixelSize::new(4, 4);
+    let image = Solid { size, colour: picture };
+    let under = Solid { size, colour: backdrop };
+    let layered = LayeredImage::new(&image, &under, layering);
+    let mut out = ColorImage::filled([4, 4], Color32::TRANSPARENT);
+    layered.read(PixelRect::new(0, 0, 4, 4), 1, &mut out);
+    out.pixels[0]
+}
+
+/// Below 100 the picture is more transparent, never brighter. A premultiplied texel keeps its
+/// colour channels at or below its alpha; fading one by scaling only its alpha breaks that, and the
+/// canvas then adds the picture over what is under it instead of blending it, so it brightens.
+#[trial]
+fn liquify_backdrop_opacity_fades_a_premultiplied_picture() {
+    // A half-transparent mid-grey picture over a transparent backdrop, faded to half.
+    let picture = premultiplied(128, 128, 128, 128);
+    let clear = Color32::TRANSPARENT;
+    for mode in [BackdropMode::Behind, BackdropMode::Blend, BackdropMode::InFront] {
+        for opacity in [50.0, 25.0] {
+            let out = layering_read(picture, clear, BackdropLayering::of(true, mode, opacity));
+            assert!(
+                out.r() <= out.a() && out.g() <= out.a() && out.b() <= out.a(),
+                "{mode:?} at {opacity}: a colour channel is above the alpha ({out:?}), so it draws additively"
+            );
+        }
+    }
+}
+
+/// At the slider endpoints, a fully faded layer contributes no texels and need not be read.
+#[trial]
+fn liquify_backdrop_opacity_endpoints_skip_invisible_inputs() {
+    use std::cell::Cell;
+
+    struct Counted {
+        colour: Color32,
+        reads: Cell<usize>,
+    }
+
+    impl RasterSource for Counted {
+        fn size(&self) -> PixelSize {
+            PixelSize::new(4, 4)
+        }
+
+        fn revision(&self) -> Revision {
+            Revision::new(1)
+        }
+
+        fn damage(&self, _: Revision) -> Option<PixelRect> {
+            None
+        }
+
+        fn read(&self, _: PixelRect, _: u32, out: &mut ColorImage) {
+            self.reads.set(self.reads.get() + 1);
+            out.pixels.fill(self.colour);
+        }
+    }
+
+    let picture = Counted { colour: premultiplied(70, 40, 210, 128), reads: Cell::new(0) };
+    let backdrop = Counted { colour: premultiplied(200, 90, 60, 170), reads: Cell::new(0) };
+    for (mode, opacity, visible, hidden) in [
+        (BackdropMode::InFront, 0.0, &picture, &backdrop),
+        (BackdropMode::Behind, 0.0, &backdrop, &picture),
+        (BackdropMode::Blend, 0.0, &picture, &backdrop),
+        (BackdropMode::Blend, 100.0, &backdrop, &picture),
+    ] {
+        let read_before = visible.reads.get();
+        let hidden_before = hidden.reads.get();
+        let layer = LayeredImage::new(&picture, &backdrop, BackdropLayering::of(true, mode, opacity));
+        let mut out = ColorImage::filled([4, 4], Color32::WHITE);
+        layer.read(PixelRect::new(0, 0, 4, 4), 1, &mut out);
+        assert!(out.pixels.iter().all(|pixel| *pixel == visible.colour), "{mode:?} at {opacity}");
+        assert_eq!(visible.reads.get(), read_before + 1);
+        assert_eq!(hidden.reads.get(), hidden_before, "{mode:?} at {opacity}");
+    }
+}
+
+#[trial]
+fn liquify_opacity_changes_use_the_same_source_pixels_until_the_host_replaces_them() {
+    struct Counted {
+        solid: Solid,
+        reads: AtomicUsize,
+    }
+
+    impl RasterSource for Counted {
+        fn size(&self) -> PixelSize {
+            self.solid.size()
+        }
+
+        fn revision(&self) -> Revision {
+            self.solid.revision()
+        }
+
+        fn damage(&self, since: Revision) -> Option<PixelRect> {
+            self.solid.damage(since)
+        }
+
+        fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            self.solid.read(region, factor, out);
+        }
+    }
+
+    struct Sources {
+        picture: Counted,
+        backdrop: Counted,
+    }
+
+    impl LiquifySource for Sources {
+        fn picture(&self) -> &dyn RasterSource {
+            &self.picture
+        }
+
+        fn freeze_mask(&self) -> Option<(&dyn RasterSource, u32)> {
+            None
+        }
+
+        fn mesh(&self, _: MeshSize) -> Option<LiquifyMesh> {
+            None
+        }
+
+        fn backdrop(&self) -> Option<&dyn RasterSource> {
+            Some(&self.backdrop)
+        }
+
+        fn layers(&self) -> Vec<(u64, String)> {
+            Vec::new()
+        }
+    }
+
+    let sources = |picture, backdrop| {
+        let counted = |colour| Counted { solid: Solid { size: PixelSize::new(DOCUMENT[0], DOCUMENT[1]), colour }, reads: AtomicUsize::new(0) };
+        Arc::new(Sources { picture: counted(picture), backdrop: counted(backdrop) })
+    };
+    let counts = |source: &Sources| [source.picture.reads.load(Ordering::Relaxed), source.backdrop.reads.load(Ordering::Relaxed)];
+    let settings = LiquifySettings { show_backdrop: true, backdrop_mode: BackdropMode::Blend, backdrop_opacity: 25.0, ..LiquifySettings::default() };
+    let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo").settings(settings));
+    let first = sources(premultiplied(200, 120, 40, 170), premultiplied(30, 90, 210, 200));
+    let (mut fixture, app) = host_workspace(HostedWorkspace::new(workspace, first.clone()));
+    fixture.record_paint();
+
+    let update_opacity = |fixture: &mut Fixture, source: &Sources, opacity| {
+        app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().unwrap().workspace_mut().settings_mut().backdrop_opacity = opacity;
+        fixture.settle();
+        let mut painted = fixture.take_paint().expect("the canvas repainted");
+        let expected =
+            layering_read(source.picture.solid.colour, source.backdrop.solid.colour, BackdropLayering::of(true, BackdropMode::Blend, opacity));
+        let size = DOCUMENT.map(|side| side as usize);
+        let picture = painted.textures_delta.set.values().flatten().find_map(|delta| match &delta.image {
+            egui::ImageData::Color(image) if image.size == size => Some(Arc::clone(image)),
+            _ => None,
+        });
+        painted.textures_delta.clear();
+        let picture = picture.expect("the canvas updated the picture texture");
+        assert!(picture.pixels.iter().all(|pixel| *pixel == expected), "the canvas showed the expected composite");
+    };
+
+    let initially = counts(&first);
+    assert!(initially.into_iter().all(|reads| reads > 0), "opening the workspace reads both inputs");
+    update_opacity(&mut fixture, &first, 50.0);
+    update_opacity(&mut fixture, &first, 75.0);
+    assert_eq!(counts(&first), initially, "opacity changes reuse the same raster inputs");
+
+    let replacement = sources(premultiplied(180, 50, 150, 180), premultiplied(100, 130, 200, 250));
+    app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().unwrap().set_source(replacement.clone());
+    // The replacement must repaint even if opacity and both raster revisions stay the same.
+    update_opacity(&mut fixture, &replacement, 75.0);
+    let fresh = counts(&replacement);
+    assert!(fresh.into_iter().all(|reads| reads > 0), "new source pixels are read even when the raster revisions match");
+    update_opacity(&mut fixture, &replacement, 50.0);
+    assert_eq!(counts(&replacement), fresh, "the new inputs are reused");
+}
+
+/// Fading is a scale of the premultiplied texel, so the picture fades towards the backdrop rather
+/// than gaining brightness: over black at half opacity it is darker than the picture at full.
+#[trial]
+fn liquify_backdrop_opacity_darkens_rather_than_brightens() {
+    let picture = premultiplied(200, 200, 200, 255);
+    let black = premultiplied(0, 0, 0, 255);
+    let full = layering_read(picture, black, BackdropLayering::of(true, BackdropMode::Behind, 100.0));
+    let half = layering_read(picture, black, BackdropLayering::of(true, BackdropMode::Behind, 50.0));
+    assert!(half.r() < full.r(), "half opacity is not brighter than full: {half:?} vs {full:?}");
+    assert!(half.r() > 0, "and the picture is still half there: {half:?}");
+}
+
+/// Opacity 100 draws the layer as it was, whatever the mode: at full opacity a layer is opaque, so
+/// the backdrop in front hides the picture and the picture in front hides the backdrop.
+#[trial]
+fn liquify_backdrop_at_full_opacity_draws_the_layer_as_it_is() {
+    let picture = premultiplied(120, 200, 40, 255);
+    let black = premultiplied(0, 0, 0, 255);
+    // In Front: the opaque backdrop is in front, so nothing of the picture shows.
+    let out = layering_read(picture, black, BackdropLayering::of(true, BackdropMode::InFront, 100.0));
+    assert_eq!((out.r(), out.g(), out.b()), (0, 0, 0), "InFront");
+    // Blend at 100 fades the picture to nothing under the opaque backdrop.
+    let out = layering_read(picture, black, BackdropLayering::of(true, BackdropMode::Blend, 100.0));
+    assert_eq!((out.r(), out.g(), out.b()), (0, 0, 0), "Blend");
+    // Behind at 100 leaves the opaque picture in front of the backdrop.
+    let blue = premultiplied(0, 0, 255, 255);
+    let out = layering_read(picture, blue, BackdropLayering::of(true, BackdropMode::Behind, 100.0));
+    assert_eq!((out.r(), out.g(), out.b()), (picture.r(), picture.g(), picture.b()), "Behind");
+    // And with no backdrop shown the picture is untouched.
+    let out = layering_read(picture, black, BackdropLayering::of(false, BackdropMode::InFront, 50.0));
+    assert_eq!((out.r(), out.g(), out.b()), (picture.r(), picture.g(), picture.b()), "not shown");
+}
+
+// With the app holding OK (photocraft#16664), Enter and the OK button each hand the strokes to the app and keep the
+// workspace open until the app answers; the app's answer closes it.
+#[trial]
+fn a_held_ok_by_enter_or_button_files_the_strokes_until_the_app_answers() {
+    for by_enter in [true, false] {
+        let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo"));
+        let (mut fixture, app) = host_workspace(HostedWorkspace::new(workspace, source()).held_ok());
+        let at = canvas_point(&fixture, by(-40.0, 0.0));
+        drag(&mut fixture, primary, at, at + by(80.0, 0.0));
+        if by_enter {
+            fixture.key(Key::Enter, Modifiers::NONE);
+        } else {
+            let ok = fixture.by_label("OK").expect("OK");
+            fixture.click(&ok);
+        }
+        fixture.settle();
+        let held = app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("OK keeps the workspace open").take_ok();
+        assert_eq!(held.map(|done| done.steps.len()), Some(1), "OK files the stroke for the app (Enter: {by_enter})");
+        app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("open").answer_ok(Ok(()));
+        fixture.settle();
+        assert!(app.borrow().host.get::<HostedWorkspace<LiquifyWorkspace>>().is_none(), "the app's answer closes the workspace");
+    }
+}
+
+// While a held OK waits for the app, the filed strokes are what the app applies: a stroke or Undo made then would be
+// lost when the app accepts, so the workspace takes none until the app answers.
+#[trial]
+fn a_held_ok_takes_no_stroke_or_undo_until_the_app_answers() {
+    let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo"));
+    let (mut fixture, app) = host_workspace(HostedWorkspace::new(workspace, source()).held_ok());
+    let at = canvas_point(&fixture, by(-40.0, 0.0));
+    drag(&mut fixture, primary, at, at + by(80.0, 0.0));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let steps =
+        |app: &Rc<RefCell<App>>| app.borrow().host.get::<HostedWorkspace<LiquifyWorkspace>>().expect("open").workspace().session().steps().len();
+    assert_eq!(steps(&app), 1, "the stroke before OK");
+    drag(&mut fixture, primary, at, at + by(0.0, 60.0));
+    assert_eq!(steps(&app), 1, "no stroke while OK waits");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(steps(&app), 1, "no Undo while OK waits");
+    app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("open").answer_ok(Err("refused".into()));
+    fixture.settle();
+    drag(&mut fixture, primary, at, at + by(0.0, 60.0));
+    assert!(steps(&app) > 1, "a refused OK takes strokes again");
+}
+
+// Enter during a drag: a held OK ends the stroke in progress and files it, so the app applies what the canvas shows,
+// and a refused OK leaves no stroke open behind the Hand that runs while OK waits.
+#[trial]
+fn a_held_ok_during_a_drag_files_the_open_stroke() {
+    let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo"));
+    let (mut fixture, app) = host_workspace(HostedWorkspace::new(workspace, source()).held_ok());
+    let at = canvas_point(&fixture, by(-40.0, 0.0));
+    open_stroke(&mut fixture, at);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let held = app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("open").take_ok();
+    assert_eq!(held.map(|done| done.steps.len()), Some(1), "OK files the stroke in progress");
+    fixture.frame(vec![pointer::release(at + by(30.0, 0.0))]);
+    app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("open").answer_ok(Err("refused".into()));
+    fixture.settle();
+    let hosted = app.borrow();
+    let workspace = hosted.host.get::<HostedWorkspace<LiquifyWorkspace>>().expect("a refused OK keeps it open").workspace();
+    assert_eq!(workspace.session().steps().len(), 1, "the stroke is recorded once");
+}
+
+// Enter during an Alt + right-drag brush resize: the held OK cancels the resize, and the size it puts back is what the
+// workspace files and remembers, even when the app accepts before another pass runs. A refusal shows the app's reason.
+#[trial]
+fn a_held_ok_during_a_resize_files_and_remembers_the_brush_it_puts_back() {
+    for accept in [true, false] {
+        let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo")).remember(REMEMBERED);
+        let (mut fixture, app) = host_workspace(HostedWorkspace::new(workspace, source()).held_ok());
+        let size = |app: &Rc<RefCell<App>>| app.borrow().hosted().workspace().settings().brush.size;
+        let before = size(&app);
+        let at = canvas_point(&fixture, by(0.0, 0.0));
+        fixture.hold(Modifiers::ALT);
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::secondary(at, true)]);
+        fixture.frame(vec![pointer::moved(at + by(60.0, 0.0))]);
+        fixture.frame(vec![pointer::moved(at + by(120.0, 0.0))]);
+        assert_ne!(size(&app), before, "the drag resizes the brush");
+        fixture.hold(Modifiers::NONE);
+        fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+        let held = app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("OK waits").take_ok();
+        assert_eq!(held.map(|done| done.settings.brush.size), Some(before), "OK files the brush the resize puts back");
+        let answer = if accept { Ok(()) } else { Err(REFUSED.into()) };
+        app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("OK waits").answer_ok(answer);
+        fixture.settle();
+        let stored = saved_value::<Option<LiquifySettings>>(fixture.ctx(), &REMEMBERED);
+        assert_eq!(stored.map(|settings| settings.brush.size), Some(before), "the brush put back is remembered (accepted: {accept})");
+        assert_eq!(fixture.by_label(REFUSED).is_some(), !accept, "a refusal shows its reason (accepted: {accept})");
+        if !accept {
+            let ctx = fixture.ctx().clone();
+            let _ = app.borrow_mut().host.confirm::<HostedWorkspace<LiquifyWorkspace>>(&ctx);
+            fixture.settle();
+            assert!(fixture.by_label(REFUSED).is_none(), "a confirm from automation is a new OK and clears the refusal");
+        }
+    }
+}
+
+/// The reason the app gives for refusing a held OK.
+const REFUSED: &str = "The layer is no longer there.";
