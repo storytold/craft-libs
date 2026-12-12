@@ -84,20 +84,20 @@ fn paragraph_text_direction_round_trips_through_two_saves_and_json() {
     use craft_wordmodel::props::ParaProps;
     use craft_wordmodel::props::ParagraphTextDirection;
 
-    let values = ["lrTb", "lrTbV", "tb", "tbRl", "tbRlV", "tbLr", "tbLrV", "btLr", "tbV", "rl", "rlV", "lr", "lrV"];
+    let values = ["lrTb", "lrTbV", "tb", "tbRl", "tbRlV", "tbLr", "tbLrV", "btLr", "btLrV", "tbV", "rl", "rlV", "lr", "lrV"];
     let mut body: String =
         values.iter().map(|value| format!(r#"<w:p><w:pPr><w:textDirection w:val="{value}"/></w:pPr><w:r><w:t>{value}</w:t></w:r></w:p>"#)).collect();
     body.push_str(r#"<w:p><w:r><w:t>Inherited</w:t></w:r></w:p>"#);
     let d = craft_docx::read(&docx(&body)).unwrap();
     let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
     for (para, value) in paras.iter().zip(values) {
-        assert_eq!(para.props.text_direction, ParagraphTextDirection::from_ooxml(value), "{value}");
+        assert_eq!(para.props.text_direction.map(ParagraphTextDirection::ooxml), Some(value), "{value}");
+        let json = serde_json::to_value(&para.props).unwrap();
+        assert_eq!(json["textDirection"], value);
+        let decoded: ParaProps = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded.text_direction, para.props.text_direction, "{value}");
     }
     assert_eq!(paras[values.len()].props.text_direction, None);
-    let json = serde_json::to_value(&paras[0].props).unwrap();
-    assert_eq!(json["textDirection"], "lrTb");
-    let decoded: ParaProps = serde_json::from_value(json).unwrap();
-    assert_eq!(decoded.text_direction, Some(ParagraphTextDirection::LrTb));
 
     let first = craft_docx::write(&d).unwrap();
     let xml = document_xml(&first);

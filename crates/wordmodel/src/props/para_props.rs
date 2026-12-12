@@ -85,6 +85,8 @@ pub enum ParagraphTextDirection {
     RlV,
     Lr,
     LrV,
+    /// Bottom-to-top flow with vertical glyphs, distinct from `btLr`.
+    BtLrV,
 }
 
 impl ParagraphTextDirection {
@@ -98,6 +100,7 @@ impl ParagraphTextDirection {
             "tbLr" => Some(Self::TbLr),
             "tbLrV" => Some(Self::TbLrV),
             "btLr" => Some(Self::BtLr),
+            "btLrV" => Some(Self::BtLrV),
             "tbV" => Some(Self::TbV),
             "rl" => Some(Self::Rl),
             "rlV" => Some(Self::RlV),
@@ -117,6 +120,7 @@ impl ParagraphTextDirection {
             Self::TbLr => "tbLr",
             Self::TbLrV => "tbLrV",
             Self::BtLr => "btLr",
+            Self::BtLrV => "btLrV",
             Self::TbV => "tbV",
             Self::Rl => "rl",
             Self::RlV => "rlV",
