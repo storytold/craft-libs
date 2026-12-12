@@ -102,6 +102,8 @@ pub(super) struct LabelLeaf {
     pub(super) named: bool,
     /// The words a short label stands for: its accessible name; `None` names it by the text it shows.
     pub(super) words: Option<String>,
+    /// The access key the name underlines while Alt is held (`SideLabel::access_key`).
+    pub(super) access_key: Option<(char, Option<usize>)>,
     double_click: bool,
     dot_click: bool,
     activated: bool,
@@ -110,6 +112,19 @@ pub(super) struct LabelLeaf {
 impl LabelLeaf {
     fn detail_run<'a>(&self, detail: &'a Label, ink: StyleColor) -> TextRun<'a> {
         TextRun::new(detail.as_str()).color(ink).wrap(Wrap::Wrap)
+    }
+
+    /// The character of the name its access key underlines in this pass: only while Alt is held, never on macOS, whose
+    /// Option types characters. The given index where the character there types the letter, else the first that does.
+    fn shown_access_key(&self, cx: &Cx<'_, Self>) -> Option<usize> {
+        let (letter, at) = self.access_key?;
+        let ctx = &cx.core.ctx;
+        if !crate::runtime::pointer::mods(ctx).alt || crate::runtime::windows::os_of(ctx).is_mac() {
+            return None;
+        }
+        let types = |c: char| c.to_uppercase().eq(letter.to_uppercase());
+        let text = cx.core.resolved.label;
+        at.filter(|at| text.chars().nth(*at).is_some_and(types)).or_else(|| text.chars().position(types))
     }
 
     /// The width the trailing content and its gap take at the end of the label.
@@ -147,6 +162,7 @@ impl LabelLeaf {
             trailing: Vec2::ZERO,
             named: true,
             words: None,
+            access_key: None,
             double_click: false,
             dot_click: false,
             activated: false,
@@ -397,7 +413,7 @@ impl Component for LabelLeaf {
             let named = if self.link && underline.is_none() {
                 TextRun::spans(vec![Span::new(cx.core.resolved.label).underline()])
             } else {
-                TextRun::new(cx.core.resolved.label)
+                TextRun::mnemonic(cx.core.resolved.label, self.shown_access_key(cx))
             };
             let run = named.role(cx.style.name.role).color(name_ink);
             let run = if wrapped { run.wrap(Wrap::Wrap) } else { run.elide() };

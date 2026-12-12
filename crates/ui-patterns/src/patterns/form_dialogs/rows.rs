@@ -34,7 +34,7 @@ use crate::value_drag::{AngleDial, PointPicker, SliderScale};
 
 use craft_behavior::{CancelReason, EditEvent, EditEvents, GesturePhase, IconId, Mixed, NumberCodec, decimals_for_step};
 use craft_host::PickRequest;
-use craft_keymap::{Chord, Key};
+use craft_keymap::{Chord, Key, Mods};
 
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
@@ -371,6 +371,8 @@ impl<'a> ParamRows<'a> {
                     _ => None,
                 };
                 pass.begin(&filled, state, cx.keep::<Memo>().clone());
+                let scope = Env::of(ui);
+                pass.access_keys = !read_only && scope.enabled && !scope.read_only && params.iter().any(|param| param.access().is_some());
                 if !read_only {
                     pass.blend_keys(cx, params);
                 }
@@ -381,6 +383,13 @@ impl<'a> ParamRows<'a> {
                     crate::runtime::keys::capture(ui.ctx(), cx.id, ESCAPE);
                     crate::runtime::keys::take_claimed(ui.ctx(), cx.id, ESCAPE)
                 };
+                // On Windows and Linux, Alt with a row's access key reaches it while the rows are in the top modal
+                // dialog, whatever has the focus; on macOS Option types a character. The capture holds the chord, so
+                // the focused field types nothing and the menu bar opens no menu.
+                let os = crate::runtime::windows::os_of(ui.ctx());
+                if pass.access_keys && !ui.is_sizing_pass() && !os.is_mac() && crate::runtime::overlay::drawing_top_modal(ui.ctx()) {
+                    pass.access_keys(ui.ctx(), cx.id.with("access-keys"), &name);
+                }
                 if escaped {
                     pass.memo.armed = None;
                     pass.memo.ended = true;
@@ -509,6 +518,27 @@ struct Pass<'p> {
     heading: Option<String>,
     /// The rows share a line with the rows beside them ([`Param::beside_previous`]): each is compact, as a pair's.
     beside_run: bool,
+    /// Some row has an access key ([`Param::access_key`]): the pass notes where each row stands and which holds focus.
+    access_keys: bool,
+    /// How many rows the pass has shown.
+    shown_rows: usize,
+    /// The place among the shown rows of the one that holds focus.
+    focused_row: Option<usize>,
+    /// The shown, enabled rows with an access key, in the order shown.
+    keyed: Vec<Keyed>,
+}
+
+/// A shown, enabled row with an access key, as the pass showed it.
+struct Keyed {
+    /// The letter, upper case.
+    letter: char,
+    param: Param,
+    /// The row's place among the shown rows.
+    at: usize,
+    /// The first stop the row's control registered.
+    first: Option<crate::runtime::focus::FocusTarget>,
+    /// A Bool row's default: the press toggles its check box too.
+    check: Option<bool>,
 }
 
 /// A parameter as the pass shows it: its key, its label without the colon, and whether it takes input.
@@ -571,10 +601,13 @@ impl Line<'_> {
             if own_caption {
                 field = field.layout(FieldLayout::Above);
             }
-        } else if resettable || options.caption_icon.is_some() {
+        } else if resettable || options.caption_icon.is_some() || self.param.access().is_some() {
             let mut side = SideLabel::new().reset_dot(resettable);
             if let Some(icon) = options.caption_icon.as_ref() {
                 side = side.icon(icon.clone());
+            }
+            if let Some((letter, at)) = self.param.access() {
+                side = side.access_key(letter, at);
             }
             field = field.side(side);
         }
@@ -704,6 +737,10 @@ impl<'p> Pass<'p> {
             shaded: false,
             heading: None,
             beside_run: false,
+            access_keys: false,
+            shown_rows: 0,
+            focused_row: None,
+            keyed: Vec::new(),
         }
     }
 
@@ -729,6 +766,9 @@ impl<'p> Pass<'p> {
         self.out_of_range = None;
         self.action = None;
         self.sampling = false;
+        self.shown_rows = 0;
+        self.focused_row = None;
+        self.keyed.clear();
     }
 
     /// The blend keys of the first visible Blend row: Shift+= and Shift+- step its mode, Shift+Alt and a letter pick
@@ -988,7 +1028,27 @@ impl<'p> Pass<'p> {
             work.set(line.key, shown.clone());
             std::mem::replace(&mut self.work, work)
         });
-        param.with_draft_owner(ui, |ui| self.show_row(ui, &line));
+        if self.access_keys {
+            // The row takes its place before the rows nested in its control (a radio option's), and focus on a nested
+            // row is that row's.
+            let at = self.shown_rows;
+            self.shown_rows += 1;
+            let ctx = ui.ctx().clone();
+            let ((), stops) = crate::runtime::focus::stops_in(&ctx, || param.with_draft_owner(ui, |ui| self.show_row(ui, &line)));
+            if stops.focused && self.focused_row.is_none() {
+                self.focused_row = Some(at);
+            }
+            let scope = Env::of(ui);
+            if let Some((letter, _)) = param.access().filter(|_| line.enabled && scope.enabled && !scope.read_only) {
+                let check = match param.kind {
+                    ParamKind::Bool { default } => Some(default),
+                    _ => None,
+                };
+                self.keyed.push(Keyed { letter: letter.to_ascii_uppercase(), param: param.clone(), at, first: stops.first, check });
+            }
+        } else {
+            param.with_draft_owner(ui, |ui| self.show_row(ui, &line));
+        }
         if let Some(own) = own {
             self.work = own;
         }
@@ -1004,6 +1064,42 @@ impl<'p> Pass<'p> {
         }
         if matches!(param.kind, ParamKind::Bool { .. }) {
             self.under(ui, nested, line.key, false);
+        }
+    }
+
+    /// Takes this pass's presses of Alt with the rows' access keys, captured for `owner`: each moves the focus to the
+    /// first enabled row with the letter after the focused row, else to the first with it, and toggles a Bool row's
+    /// value.
+    fn access_keys(&mut self, ctx: &egui::Context, owner: Id, name: &Arc<str>) {
+        self.keyed.sort_unstable_by_key(|row| row.at);
+        let mut letters: Vec<char> = self.keyed.iter().map(|row| row.letter).collect();
+        letters.sort_unstable();
+        letters.dedup();
+        let bindings: Vec<_> =
+            letters.into_iter().filter_map(|letter| Key::from_char(letter).map(|key| (Chord::new(Mods::ALT, key), letter))).collect();
+        let chords: Vec<_> = bindings.iter().map(|(chord, _)| *chord).collect();
+        for &chord in &chords {
+            crate::runtime::keys::capture(ctx, owner, chord);
+        }
+        while let Some(chord) = crate::runtime::keys::take_first_claimed(ctx, owner, &chords) {
+            let Some(letter) = bindings.iter().find_map(|(key, letter)| (*key == chord).then_some(*letter)) else { continue };
+            let eligible = || self.keyed.iter().filter(|row| row.letter == letter && row.param.visible(&self.work) && row.param.enabled(&self.work));
+            let Some(row) = eligible().find(|row| self.focused_row.is_none_or(|focused| row.at > focused)).or_else(|| eligible().next()) else {
+                continue;
+            };
+            if let Some(default) = row.check {
+                let key = &row.param.key;
+                let before = self.work.clone();
+                let on = self.work.bool(key).unwrap_or(default);
+                self.work.set(key, FieldValue::Bool(!on));
+                row.param.changed(before.get(key), &mut self.work);
+                self.events.push(EditEvent::set(Mixed::Same(before), self.work.clone(), name.clone(), None));
+            }
+            if let Some(target) = row.first {
+                crate::runtime::focus::request(ctx, target);
+            }
+            // Another press in the pass goes on from the row this one reached.
+            self.focused_row = Some(row.at);
         }
     }
 
@@ -1369,7 +1465,11 @@ impl<'p> Pass<'p> {
             if let Some(tip) = line.param.tooltip_text() {
                 check = check.tooltip(tip.clone());
             }
-            check
+            match line.param.access() {
+                Some((letter, Some(at))) => check.access_key_at(letter, at),
+                Some((letter, None)) => check.access_key(letter),
+                None => check,
+            }
         };
         let shown = match line.param.option().check_caption() {
             // A captioned check row is a field: its caption, then the box with its own text in a row, as a field shows
