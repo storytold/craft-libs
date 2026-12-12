@@ -1119,6 +1119,29 @@ fn paragraph_formatting_change_round_trips() {
     assert_eq!(change.old.align, Some(Align::Right));
 }
 
+/// A tracked paragraph formatting change keeps the old formatting's widow control: a paragraph
+/// that had it off keeps it off when the change is rejected, rather than the writer putting
+/// `\widctlpar` in `\oldpprops` and turning it on.
+#[test]
+fn old_paragraph_formatting_keeps_its_widow_control() {
+    use craft_wordmodel::props::{CharProps, ParaProps, PropChange};
+    use craft_wordmodel::{Align, Revision, RevisionKind};
+    // Bob centred a paragraph whose widow control was off before and after.
+    let mut p = craft_wordmodel::Paragraph::with_text("Centred", CharProps::default());
+    p.props.align = Some(Align::Center);
+    p.props.widow_control = Some(false);
+    p.props.fmt_change = PropChange::boxed(0, ParaProps { align: Some(Align::Right), widow_control: Some(false), ..Default::default() });
+    let doc = doc_with(vec![p], vec![Revision::new(RevisionKind::Format, "Bob", "2025-01-02T08:05:00Z")]);
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\*\\oldpprops"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = doc_paras(&back)[0];
+    assert_eq!(p.props.widow_control, Some(false), "the paragraph keeps widow control off");
+    let change = p.props.fmt_change.as_deref().expect("paragraph formatting change read back");
+    assert_eq!(change.old.widow_control, Some(false), "the old formatting keeps widow control off");
+    assert_eq!(change.old.formatting().widow_control, Some(false), "Reject does not turn it on");
+}
+
 #[test]
 fn paragraph_mark_revisions_round_trip() {
     use craft_wordmodel::props::CharProps;
@@ -2434,4 +2457,49 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
             .unwrap();
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
+}
+
+/// Widow control is off unless the file asks for it: `\widowctrl` or `\widctlpar` turn it on
+/// and `\nowidctlpar` turns it back off, instead of every paragraph importing as on (#7098).
+#[test]
+fn widow_control_follows_the_widow_words() {
+    let d = import(br"{\rtf1\ansi\pard\sl-240 Two lines\line here\par}").unwrap();
+    assert_eq!(d.body[0].as_para().unwrap().props.widow_control, Some(false), "off without the words");
+    let on = import(br"{\rtf1\ansi\widowctrl\pard\sl-240 Two lines\line here\par}").unwrap();
+    assert_eq!(on.body[0].as_para().unwrap().props.widow_control, Some(true), "\\widowctrl turns it on");
+    let on2 = import(br"{\rtf1\ansi\pard\widctlpar\sl-240 Two lines\line here\par}").unwrap();
+    assert_eq!(on2.body[0].as_para().unwrap().props.widow_control, Some(true), "\\widctlpar turns it on");
+    let off = import(br"{\rtf1\ansi\widowctrl\pard\widctlpar\nowidctlpar\sl-240 Two lines\line here\par}").unwrap();
+    assert_eq!(off.body[0].as_para().unwrap().props.widow_control, Some(false), "\\nowidctlpar turns it off");
+}
+
+/// A style definition's `\widctlpar`/`\nowidctlpar` carry the setting: a paragraph of the style
+/// keeps it, a direct word on the paragraph wins, and a style without them falls to the
+/// document default.
+#[test]
+fn widow_control_in_a_style_definition_is_read() {
+    let d = import(
+        br"{\rtf1\ansi{\stylesheet{\s1\widctlpar Custom;}{\s0 Default;}}\pard\s1 Styled\par\pard\s0 Plain\par\pard\s1\nowidctlpar Overridden\par}",
+    )
+    .unwrap();
+    let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras[0].props.widow_control, Some(true), "the style's \\widctlpar carries");
+    assert_eq!(paras[1].props.widow_control, Some(false), "a style without the words falls to the document default");
+    assert_eq!(paras[2].props.widow_control, Some(false), "the paragraph's own \\nowidctlpar wins over the style");
+}
+
+/// Our own writer keeps widow control: paragraphs that have it (the model default) and those
+/// that have it off both come back as they were written, not all off.
+#[test]
+fn widow_control_survives_export_and_import() {
+    use craft_wordmodel::props::CharProps;
+    let on = craft_wordmodel::Paragraph::with_text("Default", CharProps::default());
+    let mut off = craft_wordmodel::Paragraph::with_text("Off", CharProps::default());
+    off.props.widow_control = Some(false);
+    let mut explicit = craft_wordmodel::Paragraph::with_text("Explicit", CharProps::default());
+    explicit.props.widow_control = Some(true);
+    let doc = doc_with(vec![on, off, explicit], Vec::new());
+    let back = import(export(&doc).as_bytes()).unwrap();
+    let got: Vec<_> = doc_paras(&back).iter().map(|p| (p.text.clone(), p.props.widow_control)).collect();
+    assert_eq!(got, [("Default".to_string(), Some(true)), ("Off".to_string(), Some(false)), ("Explicit".to_string(), Some(true))]);
 }

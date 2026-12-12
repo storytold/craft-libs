@@ -698,6 +698,10 @@ impl Writer {
         if p.page_break {
             out.push_str("\\pagebb");
         }
+        // Widow control is written either way: a paragraph without the words follows the
+        // document's `\widowctrl`, which the reader leaves off unless the file asks for it.
+        let widow_off = p.extra.as_ref().is_some_and(|x| x.widow_control == Some(false));
+        out.push_str(if widow_off { "\\nowidctlpar" } else { "\\widctlpar" });
         match p.kind {
             Kind::Quote => out.push_str("\\li720\\ri720\\i"),
             Kind::Code => {
@@ -922,7 +926,7 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
 }
 
 fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionProps, generator: &str) -> String {
-    let mut out = String::from("{\\rtf1\\ansi\\ansicpg1252\\deff0\\deflang1033\\uc1\n{\\fonttbl");
+    let mut out = String::from("{\\rtf1\\ansi\\ansicpg1252\\deff0\\deflang1033\\uc1\\widowctrl\n{\\fonttbl");
     for (i, f) in w.t.fonts.items.iter().enumerate() {
         let fam = if model::is_mono(f) { "\\fmodern" } else { "\\fswiss" };
         out.push_str(&format!("{{\\f{i}{fam}\\fcharset0 {};}}", esc_font(f)));
