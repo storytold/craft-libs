@@ -7,7 +7,8 @@
 //! the track to page by one view minus 16 screen points. With overscroll on, the extent also takes in the pasteboard
 //! around the document, as in the reference application: at either end of a track [`KEPT_IN_VIEW`] points of the document stay in view at
 //! the opposite edge, whether the document is larger or smaller than the window. With overscroll off the app clamps the
-//! view before it draws ([`CanvasScrollbars::clamp`]).
+//! view before it draws ([`CanvasScrollbars::clamp`]); with it on, the bars' range is also the limit of a Hand drag
+//! ([`CanvasScrollbars::clamp_overscroll`]).
 //! With [`ScrollBounds::Image`], an upright image overflowing either axis uses that range on both axes with overscroll off.
 //!
 //! A thumb drag keeps the extent it began with and follows the pointer from the press: the thumb stays under the

@@ -682,7 +682,12 @@ impl<'a> Canvas<'a> {
         // elsewhere a middle drag pans the view 1:1.
         let (middle_pan, held_pan) = self.middle_pan(cx, &press, on_region, &mut motion);
         if let Some(delta) = middle_pan {
+            let before = view;
             motion.pan_rest.pan(&mut view, delta, pixels_per_point);
+            // A middle-button drag is a Hand drag too: with Overscroll on it stops at the same limit as the tool's own
+            // (photocraft#12025), without pulling back a view that already lay past it; with Overscroll off
+            // [`clamped`] stops it at the document's edges.
+            tools::limit_drag(&before, &mut view, |view| self.limit_scroll(view));
             jumped = true;
         }
         let mut swallowing = false;
