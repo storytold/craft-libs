@@ -7,7 +7,7 @@ use craft_theme::variant::Tone;
 use craft_theme::{Srgba, TypeRole};
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Checkbox, Swatch};
-use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::layout::RowAlign;
@@ -30,8 +30,6 @@ use crate::layer_style::{
 
 /// The angle field shows whole degrees.
 const WHOLE: usize = 0;
-/// The angle dial's range, in degrees.
-const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
 
 /// What a part of the dialog did to the style: the operation an event replays on the style it started from.
 #[derive(Clone, Debug)]
@@ -111,8 +109,10 @@ pub(super) struct PageOutput {
 ///
 /// - `Slider`: a `SliderField` over the range with the unit, whole numbers; a drag is a gesture, a typed value or an
 ///   arrow a `Set`.
-/// - `Angle`: an `AngleDial` beside a number field, −180..=180; with the instance's `useGlobalLight` on its edits go to
-///   the shared light angle.
+/// - `Angle`: an `AngleDial` beside a number field, both over the field's `min..=max`; the field holds a typed value to
+///   that range and writes it as typed; with the instance's `useGlobalLight` on its edits go to the shared light angle.
+///   With a `reset_alignment` key, a Reset Alignment button right of the field sets that point back to (0, 0) in one
+///   edit.
 /// - `Color`: a `Swatch`; a click or Space reports `pick_color`.
 /// - `Blend`: a `Select` over `blend_modes`; a value missing from the list shows as its key.
 /// - `Choice`: a `Select` over the options; a missing value shows the first.
@@ -217,33 +217,77 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 }
             }
         }
-        FieldKind::Angle => {
-            let value = shown.number(key).unwrap_or(0.0);
-            let edits = Field::new(label.clone())
-                .id_salt(key)
-                .show(ui, |ui, _| {
-                    Row::new()
-                        .show(ui, |ui, _| {
-                            let dial = AngleDial::new(Bind::given(value)).label(label.clone()).id_salt("dial").show(ui);
-                            let number = NumberField::new(label.clone(), Bind::given(Some(value)))
-                                .codec(NumberCodec::new(input.units.reader(Some(UnitKind::Degrees)), WHOLE))
-                                .unit_kind(UnitKind::Degrees)
-                                .range(ANGLE_RANGE)
-                                .id_salt("field")
-                                .show(ui);
-                            (dial, number)
-                        })
-                        .inner
-                })
-                .inner
-                .flatten();
-            if let Some((dial, number)) = edits {
-                push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
+        FieldKind::Angle { min, max, reset_alignment } => {
+            // A value outside the field's range (a shared light angle of 200 from Drop Shadow, on Bevel & Emboss's
+            // −180..=180) shows as the same angle inside it, so a step moves it one degree; nothing is written until
+            // an edit.
+            let raw = shown.number(key).unwrap_or(0.0);
+            let value = if (*min..=*max).contains(&raw) || *max - *min < 360.0 { raw } else { (raw - *min).rem_euclid(360.0) + *min };
+            Field::new(label.clone()).id_salt(key).show(ui, |ui, cx| {
+                let Some((dial, number, reset)) = Row::new()
+                    .show(ui, |ui, _| {
+                        // The dial takes the field's range, so its proposals are values the field keeps as they are:
+                        // a value the host applies comes back unchanged and the drag goes on.
+                        let dial = AngleDial::new(Bind::given(value)).label(label.clone()).range(*min..=*max).id_salt("dial").show(ui);
+                        let number = NumberField::new(label.clone(), Bind::given(Some(value)))
+                            .codec(NumberCodec::new(input.units.reader(Some(UnitKind::Degrees)), WHOLE))
+                            .unit_kind(UnitKind::Degrees)
+                            .range(*min..=*max)
+                            .id_salt("field")
+                            .show(ui);
+                        let reset =
+                            reset_alignment.is_some() && clicked(&Button::new(words.reset_alignment.clone()).id_salt("resetAlignment").show(ui));
+                        (dial, number, reset)
+                    })
+                    .inner
+                else {
+                    return;
+                };
                 if let Some(alert) = number.out_of_range {
                     out.range_alert = Some((alert, number.edit.response.id));
                 }
-                push_edit(&mut out.edit, style_edit(&number.edit.map(|v| v.unwrap_or(value)), input.style, |v| param(StyleValue::Number(*v))));
-            }
+                let number = number.edit;
+                // A wrapped value stands for the stored one: an edit's value before (and a cancel's) is the stored
+                // style, so undo puts back 200, not −160. A drag runs over several passes and the host applies its
+                // previews, so the wrapped value and the stored angle it stood for when the gesture began are kept
+                // in the field's memory until it ends.
+                let number = number.map(|v| v.unwrap_or(value));
+                let shown_now = (value != raw).then_some((value, raw));
+                let began = dial.events.began() || number.events.began();
+                let running = dial.events.iter().chain(number.events.iter()).any(|event| event.id().is_some());
+                let origin = match *cx.memory_at::<Option<(f64, f64)>>("angle-origin") {
+                    Some(kept) if running && !began => Some(kept),
+                    _ => shown_now,
+                };
+                let angle_edit = |edit: &EditResponse<f64>| -> EditEvents<LayerStyle> {
+                    edit.events.clone().map(|v| {
+                        let after = match origin.filter(|(shown, _)| *shown == v) {
+                            // The style still holds the stored angle (the gesture's first pass).
+                            Some((_, stored)) if stored == raw => None,
+                            Some((_, stored)) => apply_op(&param(StyleValue::Number(stored)), input.style),
+                            None => apply_op(&param(StyleValue::Number(v)), input.style),
+                        };
+                        after.unwrap_or_else(|| input.style.clone())
+                    })
+                };
+                push_edit(&mut out.edit, angle_edit(&dial));
+                push_edit(&mut out.edit, angle_edit(&number));
+                let ended = dial.events.ended().is_some() || number.events.ended().is_some();
+                // A pass of the gesture can carry no event (the pointer held still): the origin stays until it ends.
+                let kept = cx.memory_at::<Option<(f64, f64)>>("angle-origin");
+                match origin.filter(|_| began && !ended) {
+                    Some(origin) => *kept = Some(origin),
+                    None if began || ended => *kept = None,
+                    None => {}
+                }
+                // Reset Alignment puts the offset back to the centre and leaves every other value alone; an offset
+                // already at the centre, or none at all, has nothing to reset.
+                const CENTRE: StyleValue = StyleValue::Point([0.0, 0.0]);
+                if let Some(offset) = reset_alignment.as_deref().filter(|offset| reset && shown.get(offset).is_some_and(|at| *at != CENTRE)) {
+                    let op = StyleOp::Param { id, key: offset.to_owned(), value: CENTRE };
+                    push_edit(&mut out.edit, set_edit(input.style, &op, words.reset_alignment.as_str()));
+                }
+            });
         }
         FieldKind::Color => {
             let color = match shown.get(key) {
@@ -407,7 +451,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
 fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s EffectField> {
     let wrong = |key: &str, ok: fn(&StyleValue) -> bool| params.get(key).is_some_and(|v| !ok(v));
     spec.fields.iter().find(|field| match &field.kind {
-        FieldKind::Slider { .. } | FieldKind::Angle => wrong(&field.key, |v| matches!(v, StyleValue::Number(_))),
+        FieldKind::Slider { .. } | FieldKind::Angle { .. } => wrong(&field.key, |v| matches!(v, StyleValue::Number(_))),
         FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
         FieldKind::Color => wrong(&field.key, |v| matches!(v, StyleValue::Color(_))),
         FieldKind::Gradient => wrong(&field.key, |v| matches!(v, StyleValue::Gradient(_))),
