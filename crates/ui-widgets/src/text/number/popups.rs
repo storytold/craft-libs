@@ -180,7 +180,9 @@ fn stops_on_grid(step: f64, range: &RangeInclusive<f64>, grid: f64) -> bool {
     let reach = 1.0 + 2.0 * low.abs() * (f64::EPSILON / f64::from(f32::EPSILON));
     let first = ((-reach - low) / step).floor().max(0.0);
     let last = ((reach - low) / step).ceil().min(((high - low) / step).ceil());
-    if last - first + 1.0 > WINDOW_STOPS {
+    // A range and step whose count of steps overflows leave a window that is no number: it keeps the grid too.
+    let window = last - first + 1.0;
+    if window.is_nan() || window > WINDOW_STOPS {
         return false;
     }
     let mut near_zero = 0.0f64;
