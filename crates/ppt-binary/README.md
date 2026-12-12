@@ -79,7 +79,7 @@ off from where PowerPoint 95 puts it. Freeforms read as custom paths through the
 their box, with
 their format's fill, line and shadow, and open ones with their arrowheads. Groups read as groups
 of their members, which keep their places on the slide (PowerPoint 95 can't turn or flip a
-group), nested up to 32 deep. Pictures and notes come later.
+group), nested up to 12 deep; a deeper group is left out, and the import says shapes were left out. Pictures and notes come later.
 
 The caller's `craft_pptx::Defaults` supplies the master each of the file's masters starts from:
 its layouts and placeholders. The file's masters then place and style the placeholders that

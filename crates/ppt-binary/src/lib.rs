@@ -55,8 +55,9 @@ pub fn sniff(bytes: &[u8]) -> bool {
     craft_cfb::sniff(bytes) && CompoundFile::open(bytes).is_ok_and(|f| f.has_stream(DOCUMENT_STREAM))
 }
 
-/// The entry [`import_checked`] adds when the drawing-record limit left shapes out.
-pub const DRAWINGS_CUT: &str = "shapes past the drawing record limit";
+/// The entry [`import_checked`] adds when the drawing limits (the record budget, or groups nested
+/// past the depth limit) left shapes out.
+pub const DRAWINGS_CUT: &str = "shapes past the drawing limits";
 
 /// Read a `.ppt` / `.pot` / `.pps` file. `defaults` gives the master each of the file's masters
 /// starts from, and the one used when the file has none it can read.

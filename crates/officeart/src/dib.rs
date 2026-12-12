@@ -111,32 +111,37 @@ pub fn to_png(dib: &[u8], limit: usize, work: &mut Decode) -> Option<Dib> {
     limits.max_alloc = Some((256 << 20).min(limit as u64));
     reader.limits(limits);
     // The PNG may be at most what is left of `work` (and `limit`); what it takes is charged.
-    let mut png = PictureWriter { bytes: Vec::new(), limit: limit.min(work.left) };
-    match reader.decode() {
-        Ok(img)
-            if image::codecs::png::PngEncoder::new(&mut png).write_image(img.as_bytes(), img.width(), img.height(), img.color().into()).is_ok()
-                && work.charge(png.bytes.len(), "bitmap") =>
-        {
-            Some(Dib::Png(png.bytes))
-        }
-        _ => Some(Dib::Bmp(bmp)),
-    }
+    let mut png = PictureWriter { bytes: Vec::new(), limit: limit.min(work.left), refused: false };
+    let Ok(img) = reader.decode() else { return Some(Dib::Bmp(bmp)) };
+    let encoded = image::codecs::png::PngEncoder::new(&mut png).write_image(img.as_bytes(), img.width(), img.height(), img.color().into()).is_ok();
+    // What the encoder wrote is charged whether or not the PNG is kept, as a failed inflate is; it
+    // fits, since the writer refuses bytes past what is left. The encoder writes the PNG's end
+    // chunk as it is dropped and ignores an error there, so a refused write anywhere means the PNG
+    // isn't whole.
+    let charged = work.charge(png.bytes.len(), "bitmap");
+    if encoded && !png.refused && charged { Some(Dib::Png(png.bytes)) } else { Some(Dib::Bmp(bmp)) }
 }
 
 /// Cap encoded bytes while the PNG encoder writes, before the buffer can grow.
 struct PictureWriter {
     bytes: Vec<u8>,
     limit: usize,
+    /// Whether a write was refused, even one whose error the encoder dropped.
+    refused: bool,
 }
 
 impl Write for PictureWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let Some(end) = self.bytes.len().checked_add(buf.len()).filter(|&end| end <= self.limit) else {
+            self.refused = true;
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "picture exceeds remaining media budget"));
         };
         if end > self.bytes.capacity() {
             let new_capacity = self.bytes.capacity().saturating_mul(2).max(end).min(self.limit);
-            self.bytes.try_reserve_exact(new_capacity - self.bytes.len()).map_err(std::io::Error::other)?;
+            if let Err(e) = self.bytes.try_reserve_exact(new_capacity - self.bytes.len()) {
+                self.refused = true;
+                return Err(std::io::Error::other(e));
+            }
         }
         self.bytes.extend_from_slice(buf);
         Ok(buf.len())

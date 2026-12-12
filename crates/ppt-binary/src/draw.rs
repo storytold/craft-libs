@@ -52,15 +52,17 @@ pub struct RawShape<'a> {
 pub struct Drawing<'a> {
     pub shapes: Vec<RawShape<'a>>,
     pub background: Option<RawShape<'a>>,
-    /// Whether the record budget ran out before the drawing was read whole, so shapes (or the
-    /// background) are missing.
+    /// Whether shapes (or the background) are missing: the record budget ran out before the
+    /// drawing was read whole, or a group was nested past [`MAX_DEPTH`].
     pub cut: bool,
 }
 
-/// Drawing records a presentation may still read, and whether one it needed was left unread.
+/// Drawing records a presentation may still read, whether one it needed was left unread, and
+/// whether a group was left out for its depth (which, unlike a spent budget, doesn't stop the walk).
 struct Budget {
     left: usize,
     cut: bool,
+    deep: bool,
 }
 
 /// Read the drawing of a slide, master or notes container, reading at most `budget` records more
@@ -78,10 +80,10 @@ pub fn shapes<'a>(container: &Rec<'a>, budget: &mut usize) -> Drawing<'a> {
 }
 
 fn read<'a>(container: &Rec<'a>, records: &mut usize, with_background: bool) -> Drawing<'a> {
-    let mut budget = Budget { left: *records, cut: false };
+    let mut budget = Budget { left: *records, cut: false, deep: false };
     let out = read_within(container, &mut budget, with_background);
     *records = budget.left;
-    Drawing { cut: budget.cut, ..out }
+    Drawing { cut: budget.cut || budget.deep, ..out }
 }
 
 fn read_within<'a>(container: &Rec<'a>, budget: &mut Budget, with_background: bool) -> Drawing<'a> {
@@ -126,7 +128,7 @@ fn take(budget: &mut Budget) -> bool {
 }
 
 /// The shapes and groups among a group container's records, nested at most [`MAX_DEPTH`] groups
-/// deep (a deeper group is left out, shapes beside it kept), reading at most `budget` records
+/// deep (a deeper group is left out and reported, shapes beside it kept), reading at most `budget` records
 /// more (shared by the whole presentation). A group whose members the budget cuts short is left
 /// out, as a shape is, rather than kept without them.
 fn members<'a>(records: crate::record::Records<'a>, depth: usize, budget: &mut Budget) -> Vec<RawShape<'a>> {
@@ -153,6 +155,7 @@ fn members<'a>(records: crate::record::Records<'a>, depth: usize, budget: &mut B
                 }
                 out.push(g);
             }
+            rt::SPGR_CONTAINER => budget.deep = true,
             _ => {}
         }
     }
@@ -294,7 +297,7 @@ mod tests {
         let fsp = atom(rt::FSP, 1, &[1025u32.to_le_bytes(), 0u32.to_le_bytes()].concat());
         let anchor = atom(rt::CHILD_ANCHOR, 0, &[1i32, 2, 3, 4].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
         let sp = container(rt::SP_CONTAINER, 0, &[fsp, fopt(&entries, &name), anchor]);
-        let s = shape(&Rec::at(&sp, 0).unwrap(), &mut Budget { left: MAX_RECORDS, cut: false }).unwrap();
+        let s = shape(&Rec::at(&sp, 0).unwrap(), &mut Budget { left: MAX_RECORDS, cut: false, deep: false }).unwrap();
         assert_eq!(s.props.len(), MAX_PROPS);
         assert_eq!(s.props.string(prop::NAME).as_deref(), Some("Kept"));
         assert_eq!(s.props.get(0x1000), Some(0));
@@ -325,7 +328,7 @@ mod tests {
             0,
             &[fsp, secondary, fopt(&[(prop::FILL_COLOR, 1), (prop::LINE_WIDTH, 1)], &[]), fopt(&[(prop::FILL_COLOR, 2)], &[])],
         );
-        let s = shape(&Rec::at(&sp, 0).unwrap(), &mut Budget { left: MAX_RECORDS, cut: false }).unwrap();
+        let s = shape(&Rec::at(&sp, 0).unwrap(), &mut Budget { left: MAX_RECORDS, cut: false, deep: false }).unwrap();
         assert_eq!((s.props.get(prop::FILL_COLOR), s.props.get(prop::LINE_WIDTH), s.props.get(prop::LINE_COLOR)), (Some(2), Some(1), Some(3)));
     }
 
@@ -361,6 +364,10 @@ mod tests {
         // A group at the next level is left out, not read as an empty group.
         assert_eq!(read(limit + 1), limit - 1, "the group past the limit is left out");
         assert_eq!(read(limit + 8), limit - 1, "the groups past the limit are left out");
+        // A group left out for its depth is reported, as one the record budget leaves out is.
+        let cut = |levels: usize| super::drawing(&Rec::at(&slide_of(vec![nested(levels)]), 0).unwrap(), &mut MAX_RECORDS.clone()).cut;
+        assert!(!cut(limit), "nothing past the limit, nothing reported");
+        assert!(cut(limit + 1), "a group past the limit is reported");
     }
 
     /// A presentation's drawings read at most [`MAX_RECORDS`] records together, however many shapes
