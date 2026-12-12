@@ -1,0 +1,183 @@
+//! The local Qwen3-VL GGUF path.
+//!
+//! Quantized vision-language models are served today by llama.cpp's `llama-server`, which loads
+//! the language model and its vision projector (`mmproj`) and exposes the OpenAI chat shape on
+//! loopback. This module owns the policy around that runtime: the model folder, the pinned
+//! manifest, the installed-state check before every request, and a refusal to talk to anything
+//! that is not loopback. It never spawns the server, never downloads at startup, and never
+//! ships weights.
+//!
+//! The `local` feature gates this module; [`crate::OpenAiVision`] is the same transport for a
+//! remote BYO endpoint.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::error::VlmError;
+use crate::http::HttpClient;
+use crate::manifest::{ModelManifest, ModelState, ModelStatus, check_dir, model_dir, qwen3_vl_2b};
+use crate::openai::{OpenAiVision, is_loopback};
+use crate::provider::Recognizer;
+use crate::request::VisionRequest;
+
+/// A local Qwen3-VL runtime on loopback, pinned to one manifest and one folder.
+pub struct LocalVlm {
+    manifest: ModelManifest,
+    dir: PathBuf,
+    endpoint: String,
+    model: String,
+    vision: OpenAiVision,
+}
+
+impl LocalVlm {
+    /// Point at a llama.cpp server on loopback and the folder its model files live in.
+    ///
+    /// The endpoint must be loopback: a "local" adapter that sends the image to a remote host
+    /// would break the promise the UI makes. Construction performs no network request.
+    pub fn new(
+        manifest: ModelManifest,
+        model_root: &Path,
+        endpoint: impl Into<String>,
+        model: impl Into<String>,
+        client: Arc<dyn HttpClient>,
+    ) -> Result<Self, VlmError> {
+        let endpoint = endpoint.into();
+        if !is_loopback(&endpoint) {
+            return Err(VlmError::NotLocal(endpoint));
+        }
+        let model = model.into();
+        Ok(Self {
+            dir: model_dir(model_root, &manifest),
+            manifest,
+            vision: OpenAiVision::with_client(endpoint.clone(), None, model.clone(), client),
+            endpoint,
+            model,
+        })
+    }
+
+    /// The default pairing: [`qwen3_vl_2b`], the server's model name and its loopback endpoint.
+    pub fn qwen3_vl_2b(model_root: &Path, endpoint: impl Into<String>, client: Arc<dyn HttpClient>) -> Result<Self, VlmError> {
+        let manifest = qwen3_vl_2b();
+        let model = manifest.name.clone();
+        Self::new(manifest, model_root, endpoint, model, client)
+    }
+
+    pub fn manifest(&self) -> &ModelManifest {
+        &self.manifest
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    /// Re-hash every model file and report what is installed. A model panel calls this; a
+    /// recognize call checks it before sending anything.
+    pub fn status(&self) -> ModelStatus {
+        check_dir(&self.manifest, &self.dir)
+    }
+
+    /// The llama.cpp command line for the installed pair, for a model panel to show or copy.
+    /// The app decides whether to run it; this crate never does.
+    pub fn server_command(&self, port: u16) -> Vec<String> {
+        let mut args = vec!["llama-server".to_string()];
+        if let Some(model) = self.manifest.files.first() {
+            args.push("-m".into());
+            args.push(self.dir.join(&model.name).display().to_string());
+        }
+        if let Some(projector) = self.manifest.files.get(1) {
+            args.push("--mmproj".into());
+            args.push(self.dir.join(&projector.name).display().to_string());
+        }
+        args.push("--host".into());
+        args.push("127.0.0.1".into());
+        args.push("--port".into());
+        args.push(port.to_string());
+        args
+    }
+
+    /// The model name the server advertises (the manifest name).
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+}
+
+impl Recognizer for LocalVlm {
+    fn name(&self) -> String {
+        format!("local {} at {}", self.manifest.name, self.endpoint)
+    }
+
+    fn is_local(&self) -> bool {
+        true
+    }
+
+    fn recognize(&self, request: &VisionRequest<'_>) -> Result<String, VlmError> {
+        match self.status().state {
+            ModelState::Ready => {}
+            ModelState::Absent => return Err(VlmError::ModelMissing { dir: self.dir.display().to_string() }),
+            ModelState::Incomplete | ModelState::Corrupt => {
+                return Err(VlmError::ModelCorrupt { file: self.dir.display().to_string(), problem: self.status().problem.unwrap_or_default() });
+            }
+        }
+        self.vision.recognize(request)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::{HttpError, HttpClient};
+
+    struct Never;
+
+    impl HttpClient for Never {
+        fn post_json(&self, _: &str, _: Option<&str>, _: &[u8], _: usize) -> Result<Vec<u8>, HttpError> {
+            Err(HttpError::new("a request must not be sent"))
+        }
+    }
+
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+    #[test]
+    fn a_remote_endpoint_is_refused_even_when_it_is_named_localhost() {
+        let error = match LocalVlm::qwen3_vl_2b(Path::new("models"), "https://localhost.example.com/v1", Arc::new(Never)) {
+            Ok(_) => panic!("accepted a remote endpoint"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, VlmError::NotLocal(_)));
+    }
+
+    #[test]
+    fn a_missing_model_names_its_folder_before_any_request() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let local = LocalVlm::qwen3_vl_2b(dir.path(), "http://127.0.0.1:8080/v1", Arc::new(Never)).expect("local");
+        let request = VisionRequest { image: PNG, media_type: "image/png", prompt: "read" };
+        let error = local.recognize(&request).expect_err("missing");
+        let VlmError::ModelMissing { dir } = error else { panic!("wrong error") };
+        assert!(dir.contains(crate::manifest::QWEN3_VL_2B_ID), "{dir}");
+    }
+
+    #[test]
+    fn a_corrupt_model_is_refused_before_any_request() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let local = LocalVlm::qwen3_vl_2b(root.path(), "http://127.0.0.1:8080/v1", Arc::new(Never)).expect("local");
+        std::fs::create_dir_all(local.dir()).expect("dir");
+        std::fs::write(local.dir().join("Qwen3VL-2B-Instruct-Q4_K_M.gguf"), b"not the model").expect("write");
+        let request = VisionRequest { image: PNG, media_type: "image/png", prompt: "read" };
+        assert!(matches!(local.recognize(&request), Err(VlmError::ModelCorrupt { .. })));
+    }
+
+    #[test]
+    fn the_server_command_names_both_files_and_loopback() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let local = LocalVlm::qwen3_vl_2b(root.path(), "http://127.0.0.1:8080/v1", Arc::new(Never)).expect("local");
+        let command = local.server_command(8080);
+        assert_eq!(command[0], "llama-server");
+        assert!(command.iter().any(|arg| arg.ends_with("Qwen3VL-2B-Instruct-Q4_K_M.gguf")));
+        assert!(command.iter().any(|arg| arg.ends_with("mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf")));
+        assert_eq!(command[command.len() - 1], "8080");
+    }
+}
