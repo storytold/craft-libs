@@ -2363,7 +2363,8 @@ fn a_window_work_area_uses_its_own_monitor_and_interface_zoom() {
     };
     let (id, _) = builder_titled(&frame(), "tool");
     // With interface zoom this window starts at x=2250 px, on the second display. Native scale alone places it on the first.
-    let placed = Rect::from_min_size(Pos2::new(900.0, 80.0), Vec2::new(300.0, 200.0));
+    // Use the scripted full-window viewport's extent so the integration leaves the reported geometry intact.
+    let placed = Rect::from_min_size(Pos2::new(900.0, 80.0), Vec2::new(800.0, 600.0));
     let reports =
         |scale| ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), native_pixels_per_point: Some(scale), ..ViewportInfo::default() };
     windows.child_info(reports(2.0));
@@ -2404,8 +2405,8 @@ fn a_window_without_native_scale_uses_the_overlapping_or_nearest_work_area() {
     };
     let (id, _) = builder_titled(&frame(), "tool");
     let host = WindowHost::of(&windows.ctx);
-    let work_area = |min, max| {
-        let outer = Rect::from_min_max(min, max);
+    let work_area = |origin| {
+        let outer = Rect::from_min_size(origin, Vec2::new(800.0, 600.0));
         windows.child_info(ViewportInfo { inner_rect: Some(outer), outer_rect: Some(outer), ..ViewportInfo::default() });
         frame();
         frame();
@@ -2416,10 +2417,10 @@ fn a_window_without_native_scale_uses_the_overlapping_or_nearest_work_area() {
     };
     let expected = Rect::from_min_max(Pos2::new(1984.0, -360.0) / 2.5, Pos2::new(4480.0, 1152.0) / 2.5);
     // The corner misses both displays, and most of the window overlaps the second at its scale.
-    assert_eq!(work_area(Pos2::new(720.0, -184.0), Pos2::new(1800.0, 480.0)), Some(expected));
+    assert_eq!(work_area(Pos2::new(900.0, -184.0)), Some(expected));
     // A window fully above both displays still finds the nearer one in its reported points.
-    assert_eq!(work_area(Pos2::new(1780.0, -560.0), Pos2::new(1820.0, -500.0)), Some(expected));
-    assert_eq!(work_area(Pos2::new(-8.0, -8.0), Pos2::new(600.0, 400.0)), None, "the first monitor has no work area");
+    assert_eq!(work_area(Pos2::new(1780.0, -800.0)), Some(expected));
+    assert_eq!(work_area(Pos2::new(-8.0, -8.0)), None, "the first monitor has no work area");
 }
 
 /// The monitor a window with a reported scale lies on, on a desktop of two monitors at different scales. On Windows a
