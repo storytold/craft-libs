@@ -946,6 +946,34 @@ fn escape_after_a_shift_or_alt_press_on_a_switch_puts_every_track_back() {
     }
 }
 
+/// A Shift press whose tracks all go while it is held is over: the next press is its own, and so is its Escape.
+#[trial]
+fn a_shift_press_whose_pane_goes_leaves_nothing_for_the_next_press() {
+    const A2: TrackId = TrackId(41);
+    let tracks = [(V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1"), (A2, TrackKind::Audio, "A2")];
+    for next in ["Toggle Track Lock", "Mute Track"] {
+        let mut panel = panel_with(named(&tracks), None);
+        let lock = panel.in_row("Toggle Track Lock", panel.row("V1"));
+        panel.fixture.hold(Modifiers::SHIFT);
+        panel.fixture.press(&lock);
+        panel.set(|sequence| sequence.tracks.retain(|(_, kind, _)| *kind == TrackKind::Audio));
+        panel.fixture.release_at(lock.center());
+        panel.fixture.hold(Modifiers::NONE);
+        panel.clear();
+
+        let switch = panel.in_row(next, panel.row("A1"));
+        panel.fixture.press(&switch);
+        panel.fixture.key(Key::Escape, Modifiers::NONE);
+        panel.fixture.release_at(switch.center());
+        let reported: Vec<(TrackId, bool)> = panel
+            .edits()
+            .into_iter()
+            .filter_map(|edit| if let TimelineEdit::Switch { track, value, .. } = edit { Some((track, value)) } else { None })
+            .collect();
+        assert_eq!(reported, vec![(A1, true), (A1, false)], "{next}: the press and its Escape");
+    }
+}
+
 /// Without a modifier a press and its Escape are its own track's.
 #[trial]
 fn a_plain_press_reaches_one_track() {
