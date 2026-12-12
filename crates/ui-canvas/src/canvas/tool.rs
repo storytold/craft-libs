@@ -366,7 +366,7 @@ impl<'a> ToolContext<'a> {
     /// Fit on Screen under this canvas's fit policy, margins and zoom scheme.
     pub fn fit_view(&self) -> Option<CanvasView> {
         let space = self.space?;
-        let target = self.view_target.or_else(|| space.document().map(ViewTarget::new))?;
+        let target = self.view_target.or_else(|| space.document_bounds().map(ViewTarget::over))?;
         let mut view = space.target();
         ViewCommands::FitOnScreen.apply(&mut view, &target, None, space.pixels_per_point, &space.zoom_scheme());
         Some(view)
@@ -515,8 +515,8 @@ impl<'a> ToolContext<'a> {
     /// view the tool samples through is the one the host keeps. A canvas without a document, and a turned view, are left
     /// as they are.
     pub fn limit_to_scroll_range(&self, view: &mut CanvasView) {
-        if let Some(document) = self.space.and_then(|space| space.document()) {
-            super::CanvasScrollbars::clamp_overscroll(view, kurbo::Rect::from_origin_size(Point::ZERO, document));
+        if let Some(document) = self.space.and_then(|space| space.document_bounds()) {
+            super::CanvasScrollbars::clamp_overscroll(view, document);
         }
         if let Some(navigation) = &self.navigation {
             *view = super::clamped(*view, self.view_target, navigation);
@@ -848,12 +848,23 @@ impl ToolClaims {
 pub struct ToolRegion {
     /// The corners in order, in document units.
     pub points: Vec<Point>,
+    /// A recorded primary-button qualifier. Hover follows held modifiers; presses use button-down modifiers.
+    pub primary_modifiers: Option<Mods>,
 }
 
 impl ToolRegion {
+    /// Qualifies this predeclared region for primary presses with exactly `mods`. Its geometry is recorded
+    /// before a press arrives; a same-batch modifier release cannot give that press to a canvas control.
+    /// Hover uses held modifiers. Other buttons and nonmatching presses keep the ordinary controls.
+    #[must_use]
+    pub fn primary_modifiers(mut self, mods: Mods) -> Self {
+        self.primary_modifiers = Some(mods);
+        self
+    }
+
     /// The polygon with the corners `points`, in document units.
     pub fn polygon(points: Vec<Point>) -> Self {
-        ToolRegion { points }
+        ToolRegion { points, primary_modifiers: None }
     }
 }
 
@@ -900,7 +911,8 @@ pub trait CanvasTool {
     /// reach). The app asks it before it shows the canvas and hands the result to
     /// [`Canvas::tool_regions`](super::Canvas::tool_regions); a press there is the canvas's background press. A tool
     /// that runs a gesture from a press in a region keeps claiming that region until the release: a region that is
-    /// gone in the next pass takes the press with it. Default: none.
+    /// gone in the next pass takes the press with it. For a modifier-dependent override, predeclare the geometry
+    /// with [`ToolRegion::primary_modifiers`] instead of adding it only after a modifier event arrives. Default: none.
     fn regions(&self) -> Vec<ToolRegion> {
         Vec::new()
     }

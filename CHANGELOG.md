@@ -14,6 +14,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Native only. Additive: nothing in an app changes until it adopts it (storytold/craft-libs#599, points 1 to 4).
   The format is in `docs/suite-themes.md`.
 
+### craft-ui-contract, craft-ui-panels: a dialog on a short screen keeps its buttons in reach
+
+- A ruled header with `HeaderRoom::Full`, as every dialog's title row has, keeps `HeaderRoom::Half`'s room when the
+  container's room cannot hold the header, the footer, the end region and a control row of the body (`size.control.md`),
+  or the body's own height when shorter, as shown, with the whole room. A body that scrolls, or a collection body that
+  scrolls itself, takes the room the header gave up, up to its content and any horizontal scrollbar lane. A capped
+  scroll view, including its horizontal bar, stays above the footer. On a short screen a dialog's buttons and a row of its
+  body come into view 1 `space.pad.dialog` sooner, as they did before dialogs took the whole room.
+- `BodyCx::header_room` gives the header hook the room the header keeps above and under its row this pass. The title
+  band of `DialogHeaderLook::Band` reads it, so the band still ends at the rule when the header gives up room.
+
+### craft-ui-panels: a panel's least width can follow its content
+
+- `PanelSpec::least_width_from_content` keeps the panel's group at least as wide as the group measures at its least
+  with the panel shown, padding included. `DockArea` measures it in each pass that runs the panel's group and applies
+  it to the splits, dock columns and floating windows that hold the panel from the next pass, on top of
+  `PanelSpec::limits`. A minimized group, a group the host's `group_view` shows and a `host_body` panel are not
+  measured, and a stepped column (one with steps and a valid `PanelSpec::grid`) keeps the widths of its steps.
+
 ### X11 tool windows stay off the taskbar
 
 - Repinned egui at `131f0f905fe8836407e92f2d7a3628133e2bcb6e`, the head of egui's `next` branch and
@@ -65,6 +84,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - Opening a Windows menu sends release events for held keys ([winit#67](https://github.com/storytold/winit/pull/67)).
 
+### canvas: modifier-qualified tool regions
+
+- `ToolRegion::primary_modifiers` and `PartBuilder::primary_modifiers` opt a predeclared area into primary presses
+  with exactly the captured button-down modifiers. Hover follows the held modifiers, and an existing drag keeps
+  its original owner when modifiers change. Existing regions and parts keep their default routing.
+- The non-exhaustive `craft_behavior::Shape` carries the optional qualification in its recorded hit metadata;
+  its existing constructor defaults it to none. No input is rewritten or replayed to another owner.
+
 ### craft-scraft-format: recording identity on session sources (breaking)
 
 - `Source` gains three optional fields, absent in existing sessions and not written when empty: `media_identity`
@@ -109,6 +136,42 @@ All crates share the workspace version. See [the versioning policy](docs/version
   end.
 - Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
   a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
+
+### craft-media: the sample description an MP4 track decodes
+
+- `isobmff::Track::decoded_entry` is the sample description `Track::codec_params` describes: the first sample's,
+  or the first entry for a track without samples or when that index names no entry. A track's samples can use
+  another description than its first, so a stream's size, colour or Dolby Vision configuration is described from
+  this entry; `Track::video` and `Track::codec` still read the first entry. A track whose samples use more than
+  one description (`Track::has_mixed_descriptions`) needs the entry per sample: `decoded_entry` describes only the
+  samples that name it, and another sample's is the entry its `Sample::description_index` names in
+  `Track::entries` (storytold/craft-libs#7216).
+
+### craft-media: Matroska block addition mappings
+
+- `matroska::MkvWriter` writes a track's block addition mappings: `TrackSpec::block_addition_mappings`, a list of
+  the new `matroska::BlockAdditionMapping` (RFC 9559 `BlockAdditionMapping`: `BlockAddIDType`, and the optional
+  `BlockAddIDValue`, `BlockAddIDName` and `BlockAddIDExtraData`), goes in the track's `TrackEntry` in order.
+  `TrackSpec::new` sets none, and a track without mappings is written byte for byte as before. `MkvWriter::new`
+  refuses a mapping value under 2, a value with type 0 (whose `BlockAddID` is 1, under the value's range) or a
+  name that isn't printable ASCII, which RFC 9559 doesn't allow, and a track with more than one Dolby Vision
+  mapping, which would read back as no configuration.
+- `BlockAdditionMapping::dolby_vision` (with the `isobmff` feature) is the mapping for an
+  `isobmff::DolbyVisionConfig`: its box type as a big-endian integer and its record. A Matroska file keeps a Dolby
+  Vision source's configuration when the writer adds this mapping to the track's `block_addition_mappings`, which
+  `TrackSpec::new` leaves empty, and `Track::dolby_vision` reads back its summary (storytold/craft-libs#7155).
+- **Breaking:** a `matroska::TrackSpec` written as a struct literal adds `block_addition_mappings: Vec::new()`. No
+  app builds one: the main branches of craft-launcher, designcraft, effectcraft, figcraft, filmcraft, lightcraft,
+  pdfcraft, photocraft and vectorcraft use `TrackSpec::new`.
+
+### craft-media: Matroska integer elements over 8 bytes
+
+- The demuxer reads an integer element over 8 bytes, which EBML does not allow, as absent: the field keeps its default,
+  or what an earlier copy of the element set. It read the element's first 8 bytes before, so a damaged header limit,
+  version, timestamp, track number or other integer could take a value the file does not state.
+- Breaking: `matroska::ebml::uint` returns `Option<u64>` and `matroska::ebml::int` returns `Option<i64>`, `None` for
+  data over the new `matroska::ebml::MAX_INT_LEN` (8) bytes; 0 to 8 bytes read as before. No app used them at the time
+  of writing. Migrate by treating `None` as an absent element, for example `uint(data).unwrap_or(default)`.
 
 ### craft-media-source: a video stream's Dolby Vision configuration
 

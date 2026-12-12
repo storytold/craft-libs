@@ -52,6 +52,12 @@ impl<C: Component> MeasureCx<'_, C> {
         self.env.measure()
     }
 
+    /// How far in this layer's points a shape's feathered edge spans when tessellated into [`Draw::kept_mesh`](crate::primitives::Draw::kept_mesh)
+    /// (`0.0` when feathering is off).
+    pub fn feather_reach(&self) -> f32 {
+        crate::runtime::egui::areas::feather_reach(self.ui.ctx(), self.ui.layer_id())
+    }
+
     /// The bound command as step 1 resolved it, with the scoped bindings of the scopes above the component.
     pub fn command(&self) -> Option<&ResolvedCommand> {
         self.resolved.command
