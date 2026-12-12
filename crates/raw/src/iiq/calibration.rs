@@ -65,6 +65,33 @@ fn curves(cal: &Directory) -> Option<[Vec<(f32, f32)>; 4]> {
     Some(curves)
 }
 
+// A signal with a separate power of 2^64. Up to 4096 grids with gains
+// below two can overflow binary32 before later gains bring it back, so
+// fold the exponent out after each gain and quantize only at the end.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Scaled(f32, i32);
+
+impl Scaled {
+    const STEP: f32 = 18446744073709551616.;
+
+    fn mul(&mut self, gain: f32) {
+        self.0 *= gain;
+        let m = self.0.abs();
+        if m >= Self::STEP {
+            self.0 /= Self::STEP;
+            self.1 += 1;
+        } else if m != 0. && m < 1. / Self::STEP {
+            self.0 *= Self::STEP;
+            self.1 -= 1;
+        }
+    }
+
+    // Beyond two steps the value is saturated or below one code anyway.
+    fn value(self) -> f32 {
+        self.0 * Self::STEP.powi(self.1.clamp(-2, 2))
+    }
+}
+
 // Repeated flat-field records: a rectangle, sample spacing, then
 // unsigned Q15 gains. 0x410 is common, 0x40b interleaves red and blue.
 struct Grid<'a> {
@@ -101,7 +128,7 @@ impl<'a> Grid<'a> {
         Some(Self { x, y, w, h, dx, dy, cols, rows, channels, values: v.as_chunks::<2>().0 })
     }
 
-    fn apply_row(&self, line: &mut [f32], row: usize, origin: (usize, usize)) {
+    fn apply_row(&self, line: &mut [Scaled], row: usize, origin: (usize, usize)) {
         let Self { x, y, w, h, dx, dy, cols, rows, channels, values } = *self;
         if !(y..y + h).contains(&row) {
             return;
@@ -121,7 +148,7 @@ impl<'a> Grid<'a> {
             let step = (vertical((i + 1).min(cols - 1)) - a) / dx as f32;
             for (k, v) in cell.iter_mut().enumerate() {
                 if channels == 1 || (x + i * dx + k + origin.0) % 2 == channel {
-                    *v *= (a + k as f32 * step) / 32768.;
+                    v.mul((a + k as f32 * step) / 32768.);
                 }
             }
         }
@@ -202,13 +229,13 @@ pub(super) fn apply(
     let black = f32::from(black);
     let tables = curves.each_ref().map(|curve| (0..=u16::MAX).map(|v| response(curve, f32::from(v) - black)).collect::<Vec<_>>());
     data.par_chunks_exact_mut(width).enumerate().for_each_init(
-        || vec![0f32; width],
+        || vec![Scaled::default(); width],
         |signal, (y, row)| {
             let side = 2 * usize::from(y >= my);
             for (x, (s, &v)) in signal.iter_mut().zip(row.iter()).enumerate() {
                 let q = side + usize::from(x >= mx);
                 let code = trimmed(x, y, v);
-                *s = tables[q].get(code as usize).copied().unwrap_or_else(|| response(&curves[q], code as f32 - black));
+                *s = Scaled(tables[q].get(code as usize).copied().unwrap_or_else(|| response(&curves[q], code as f32 - black)), 0);
             }
             for (group, rows) in by_row.iter().enumerate() {
                 let mut bits = rows[y];
@@ -218,7 +245,7 @@ pub(super) fn apply(
                 }
             }
             for (v, &s) in row.iter_mut().zip(signal.iter()) {
-                *v = (black + s).round() as u16;
+                *v = (black + s.value()).round() as u16;
             }
         },
     );
@@ -255,6 +282,33 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_grids_cannot_overflow_before_the_last_gain() {
+        // 128 near-doubling grids, then 128 halving grids, over one patch.
+        let at = 20 + 257 * 12;
+        let mut b = b"IIII".to_vec();
+        b.extend([1u32, 12, 257, 0, 0x431, 144, at].into_iter().flat_map(u32::to_le_bytes));
+        for (n, gain) in [(128, 0), (128, 24)] {
+            for _ in 0..n {
+                b.extend([0x410, 24, at + 144 + gain].into_iter().flat_map(u32::to_le_bytes));
+            }
+        }
+        for level in 1..=7u32 {
+            b.extend((level * 1000).to_le_bytes());
+        }
+        b.extend(10000u32.to_le_bytes().repeat(28));
+        b.extend(1u32.to_le_bytes());
+        for gain in [65535u16, 16384] {
+            b.extend([0u16, 0, 2, 2, 1, 1, 0, 0, gain, gain, gain, gain].into_iter().flat_map(u16::to_le_bytes));
+        }
+        let entries = [0x222u32, 4, 4, 10, 0x224, 4, 4, 10, 0x110, 7, b.len() as u32, 0].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+        let dir = Directory { base: &b, entries: &entries, stride: 16 };
+        let mut data = [2022u16; 400];
+        apply(&dir, 20, &mut data, 0, (0, 0), |_, _, v| i32::from(v)).unwrap();
+        let expected = (2022. * (65535f64 / 65536.).powi(128)).round() as u16;
+        assert_eq!([data[0], data[1], data[20], data[21], data[2], data[40]], [expected, expected, expected, expected, 2022, 2022]);
+    }
+
+    #[test]
     fn gains_align_four_amplifiers_without_moving_black() {
         let mut b = b"IIII".to_vec();
         b.extend([1u32, 12, 1, 0, 0x431, 144, 32].into_iter().flat_map(u32::to_le_bytes));
@@ -281,15 +335,15 @@ mod tests {
             .into_iter()
             .flat_map(u16::to_le_bytes)
             .collect::<Vec<_>>();
-        let mut image = [1000.; 16];
+        let mut image = [Scaled(1000., 0); 16];
         let grid = Grid::parse(&b, 2, 4, 4).unwrap();
         for (y, row) in image.chunks_mut(4).enumerate() {
             grid.apply_row(row, y, (0, 0));
         }
-        assert_eq!(image[5], 500.);
-        assert_eq!(image[10], 1250.);
-        assert_eq!(image[6], 1000.);
-        assert_eq!(image[15], 1000.);
+        assert_eq!(image[5], Scaled(500., 0));
+        assert_eq!(image[10], Scaled(1250., 0));
+        assert_eq!(image[6], Scaled(1000., 0));
+        assert_eq!(image[15], Scaled(1000., 0));
         assert!(Grid::parse(&b[..b.len() - 1], 2, 4, 4).is_none());
         b[8..10].fill(0);
         assert!(Grid::parse(&b, 2, 4, 4).is_none());
