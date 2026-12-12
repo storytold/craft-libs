@@ -340,7 +340,9 @@ impl Reader {
     pub(super) fn finish_shape(&mut self) {
         self.end_shape_text();
         let Some(s) = self.shape.as_deref_mut() else { return };
-        let Some(kind) = s.props.shape_type.and_then(kind) else { return };
+        // A shape of a type without a kind here still keeps the text it holds, as a text box.
+        let shape_kind = s.props.shape_type.and_then(kind);
+        let Some(kind) = shape_kind.or_else(|| (!s.blocks.is_empty()).then_some(ShapeKind::TextBox)) else { return };
         let p = &s.props;
         let [l, t, r, b] = s.rect;
         let (w, h) = (points(r.saturating_sub(l), TWIPS), points(b.saturating_sub(t), TWIPS));
