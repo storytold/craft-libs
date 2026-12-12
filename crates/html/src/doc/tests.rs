@@ -804,6 +804,40 @@ fn page_import_preserves_explicit_cell_padding_and_widths() {
 }
 
 #[test]
+fn table_cell_padding_respects_comment_and_length_token_boundaries() {
+    use craft_wordmodel::Block;
+
+    let doc = import_page(
+        "<style>
+          td/**/.from-sheet {padding:16pt/**/8pt; padding-left:4px!/**/important; padding-right:1/**/pt}
+          t/**/d.from-sheet {padding-right:99pt!important}
+         </style>
+         <table><tr>
+         <td style='padding:16pt /* inset; still in the comment */'>Trailing</td>
+         <td class='from-sheet' style='padding-left:1pt'>Sheet</td>
+         <td style='padding:16pt; padding:1&nbsp;pt; padding-right:1/**/pt; padding-left:&nbsp;0'>Invalid boundaries</td>
+         <td style='padding:1pt/**/2pt 3pt/**/4pt; padding-left:0'>Shorthand</td>
+         <td style='padding:+.5in 1e1px 2.54cm 25.4mm; padding-top:1.pt'>Numbers</td>
+         </tr></table>",
+        &|_| None,
+    );
+    let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
+    let margins: Vec<_> = table.rows[0].cells.iter().map(|cell| cell.props.margins).collect();
+    assert_eq!(margins, [Some([16.0; 4]), Some([16.0, 3.0, 16.0, 8.0]), Some([16.0; 4]), Some([1.0, 0.0, 3.0, 2.0]), Some([36.0, 72.0, 72.0, 7.5])],);
+}
+
+#[test]
+fn css_comment_normalization_preserves_strings_urls_and_compound_selectors() {
+    let sheet = r#"td/**/.inset{font-family:"a/*b*/"; background:url(image/*name*/.png); padding:2pt/* ; } */ 4pt}"#;
+    let expected = r#"td.inset{font-family:"a/*b*/"; background:url(image/*name*/.png); padding:2pt  4pt}"#;
+    assert_eq!(super::css::without_css_comments(sheet, true), expected);
+
+    let inline = r#"background:URL("image/*name*/.png");font-family:'a\'/*b*/';padding:2pt/**/4pt"#;
+    let expected = r#"background:URL("image/*name*/.png");font-family:'a\'/*b*/';padding:2pt 4pt"#;
+    assert_eq!(super::css::without_css_comments(inline, false), expected);
+}
+
+#[test]
 fn col_elements_give_table_column_widths() {
     let f = parse("<table><colgroup><col width=100><col style='width: 150pt'></colgroup><tr><td>A</td><td>B</td></tr></table>");
     let FBlock::Table(t) = &f.blocks[0] else { panic!() };

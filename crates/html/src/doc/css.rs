@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::builder::decls;
 use super::import::PAGE_FONT;
 use super::{Align, Fmt, Rgb, model, parse_color};
@@ -42,7 +44,11 @@ pub(super) fn cell_padding(css: &str) -> Option<[f32; 4]> {
     for (name, value) in decls(css) {
         let edge = match name.as_str() {
             "padding" => {
-                let Some(values) = value.split_ascii_whitespace().take(5).map(padding_len_pt).collect::<Option<Vec<_>>>() else { continue };
+                let Some(values) =
+                    value.split(is_css_whitespace).filter(|token| !token.is_empty()).take(5).map(padding_len_pt).collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
                 padding = Some(match *values.as_slice() {
                     [all] => [all; 4],
                     [vertical, horizontal] => [vertical, horizontal, vertical, horizontal],
@@ -66,25 +72,50 @@ pub(super) fn cell_padding(css: &str) -> Option<[f32; 4]> {
 }
 
 fn padding_len_pt(value: &str) -> Option<f32> {
-    if value.bytes().any(|b| b.is_ascii_whitespace()) {
-        return None;
-    }
-    if value.parse::<f32>().is_ok_and(|v| v == 0.0) {
-        return Some(0.0);
-    }
     let value = value.to_ascii_lowercase();
-    if !["pt", "px", "in", "cm", "mm"].into_iter().any(|unit| value.ends_with(unit)) {
+    if let Some(coefficient) = ["pt", "px", "in", "cm", "mm"].into_iter().find_map(|unit| value.strip_suffix(unit)) {
+        let number = css_number(coefficient)?;
+        if number >= 0.0 {
+            return css_len_pt(&value).filter(|v| v.is_finite());
+        }
         return None;
     }
-    css_len_pt(&value).filter(|v| v.is_finite() && *v >= 0.0)
+    css_number(&value).filter(|n| *n == 0.0).map(|_| 0.0)
+}
+
+/// A complete CSS number, with no whitespace before a unit or inside the coefficient.
+fn css_number(s: &str) -> Option<f64> {
+    let digit = |c: char| c.is_ascii_digit();
+    let whole = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let rest = whole.trim_start_matches(digit);
+    let rest = if let Some(fraction) = rest.strip_prefix('.') {
+        let end = fraction.trim_start_matches(digit);
+        if end.len() == fraction.len() {
+            return None;
+        }
+        end
+    } else if rest.len() < whole.len() {
+        rest
+    } else {
+        return None;
+    };
+    if let Some(exponent) = rest.strip_prefix(['e', 'E']) {
+        let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    } else if !rest.is_empty() {
+        return None;
+    }
+    s.parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
 pub(super) fn strip_important(v: &str) -> &str {
-    let s = v.trim();
+    let s = trim_css_whitespace(v);
     if let Some(pos) = s.rfind('!') {
-        let after = s[pos + 1..].trim();
+        let after = trim_css_whitespace(&s[pos + 1..]);
         if after.eq_ignore_ascii_case("important") {
-            return s[..pos].trim();
+            return trim_css_whitespace(&s[..pos]);
         }
     }
     s
@@ -144,8 +175,80 @@ fn is_css_whitespace(c: char) -> bool {
 }
 
 /// Trims leading and trailing CSS whitespace from a string slice according to CSS Syntax Level 3 § 4.2.
-fn trim_css_whitespace(s: &str) -> &str {
+pub(super) fn trim_css_whitespace(s: &str) -> &str {
     s.trim_matches(is_css_whitespace)
+}
+
+/// Remove real CSS comments before splitting declarations. A comment in a declaration
+/// separates neighboring tokens, but a comment between a selector's tag and class does
+/// not turn that compound selector into a descendant selector.
+pub(super) fn without_css_comments(css: &str, stylesheet: bool) -> Cow<'_, str> {
+    if !css.contains("/*") {
+        return Cow::Borrowed(css);
+    }
+    let bytes = css.as_bytes();
+    let mut out = String::with_capacity(css.len());
+    let (mut i, mut copied) = (0, 0);
+    let (mut braces, mut parens) = (0usize, 0usize);
+    while let Some(&c) = bytes.get(i) {
+        let after = &bytes[i + 1..];
+        match c {
+            b'\\' => i += if after.is_empty() { 1 } else { 2 },
+            b'\'' | b'"' => i += 1 + css_delimited_end(after, c),
+            b'(' if starts_raw_css_url(&bytes[..i], after) => i += 1 + css_delimited_end(after, b')'),
+            b'/' if after.starts_with(b"*") => {
+                out.push_str(&css[copied..i]);
+                let body = &css[i + 2..];
+                i = body.find("*/").map_or(css.len(), |end| i + end + 4);
+                if !stylesheet || braces > 0 || selector_words_would_join(out.as_bytes().last().copied(), bytes.get(i).copied()) {
+                    out.push(' ');
+                }
+                copied = i;
+            }
+            _ => {
+                match c {
+                    b'(' => parens += 1,
+                    b')' => parens = parens.saturating_sub(1),
+                    b'{' if parens == 0 => braces += 1,
+                    b'}' if parens == 0 => braces = braces.saturating_sub(1),
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+    }
+    out.push_str(&css[copied..]);
+    Cow::Owned(out)
+}
+
+/// The length through the closing delimiter, ignoring delimiters escaped with a backslash.
+fn css_delimited_end(bytes: &[u8], delimiter: u8) -> usize {
+    let mut escaped = false;
+    for (i, b) in bytes.iter().copied().enumerate() {
+        if escaped {
+            escaped = false;
+        } else if b == delimiter {
+            return i + 1;
+        } else {
+            escaped = b == b'\\';
+        }
+    }
+    bytes.len()
+}
+
+fn css_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') || !b.is_ascii()
+}
+
+fn selector_words_would_join(before: Option<u8>, after: Option<u8>) -> bool {
+    before.is_some_and(css_name_byte) && after.is_some_and(css_name_byte)
+}
+
+fn starts_raw_css_url(before: &[u8], after: &[u8]) -> bool {
+    let Some(start) = before.len().checked_sub(3) else { return false };
+    before[start..].eq_ignore_ascii_case(b"url")
+        && before[..start].last().is_none_or(|&b| !css_name_byte(b) && b != b'\\')
+        && !matches!(after.iter().copied().find(|b| !b.is_ascii_whitespace()), Some(b'\'' | b'"'))
 }
 
 /// Check whether a token is a valid CSS length or percentage value.

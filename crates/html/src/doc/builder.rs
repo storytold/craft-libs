@@ -1,4 +1,4 @@
-use super::css::{apply_style, cell_padding, css_len_pt, strip_important};
+use super::css::{apply_style, cell_padding, css_len_pt, strip_important, trim_css_whitespace, without_css_comments};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
@@ -162,7 +162,7 @@ fn declares_border(attrs: &[(String, String)], css: &str, is_table: bool) -> boo
 pub(super) fn decls(css: &str) -> impl Iterator<Item = (String, &str)> {
     css.split(';').take(MAX_DECLS).filter_map(|d| {
         let (k, v) = d.split_once(':')?;
-        Some((k.trim().to_ascii_lowercase(), strip_important(v)))
+        Some((trim_css_whitespace(k).to_ascii_lowercase(), strip_important(v)))
     })
 }
 
@@ -384,15 +384,8 @@ impl Sheet {
 /// Read the rules of a style sheet into `out`. At-rules (`@media`, `@page`…) and rules whose
 /// selectors aren't simple (descendants, pseudo-classes, attributes…) are skipped.
 pub(super) fn parse_sheet(css: &str, out: &mut Sheet) {
-    // Comments go, as do the `<!-- -->` old pages hide their styles in.
-    let mut text = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some(i) = rest.find("/*") {
-        text.push_str(rest.get(..i).unwrap_or(""));
-        rest = rest.get(i + 2..).and_then(|r| r.find("*/").and_then(|j| r.get(j + 2..))).unwrap_or("");
-    }
-    text.push_str(rest);
-    let text = text.replace("<!--", " ").replace("-->", " ");
+    // Keep comment boundaries within declarations and the old HTML style wrappers out.
+    let text = without_css_comments(css, true).replace("<!--", " ").replace("-->", " ");
     let mut rest = text.as_str();
     while let Some(open) = rest.find('{') {
         // A statement at-rule before it (`@charset "x";`, `@import url(a);`) isn't a selector.
@@ -461,7 +454,8 @@ impl Builder<'_> {
     /// then its `style` attribute (later declarations win).
     fn css_of(&mut self, name: &str, attrs: &[(String, String)]) -> String {
         // The `style` attribute's first declarations always fit in what is read of the result.
-        let inline: Vec<&str> = attr(attrs, "style").unwrap_or("").split(';').take(INLINE_DECLS).collect();
+        let css = without_css_comments(attr(attrs, "style").unwrap_or(""), false);
+        let inline: Vec<&str> = css.split(';').take(INLINE_DECLS).collect();
         let inline = inline.join(";");
         let sheet = &self.sheet;
         if sheet.rules.is_empty() || self.css_work == 0 {
@@ -503,7 +497,8 @@ impl Builder<'_> {
 /// `css`'s declarations in order, the `!important` ones after the others: they win over normal
 /// ones wherever they come from (CSS Cascade 5 §6.4), an inline one over the sheet's.
 fn important_last(css: &str) -> String {
-    let (important, normal): (Vec<&str>, Vec<&str>) = css.split(';').filter(|d| !d.trim().is_empty()).partition(|d| strip_important(d) != d.trim());
+    let (important, normal): (Vec<&str>, Vec<&str>) =
+        css.split(';').filter(|d| !trim_css_whitespace(d).is_empty()).partition(|d| strip_important(d) != trim_css_whitespace(d));
     normal.into_iter().chain(important).collect::<Vec<_>>().join(";")
 }
 
