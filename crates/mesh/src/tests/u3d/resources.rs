@@ -109,6 +109,52 @@ fn texture(name: &str, png: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (block(0xffff_ff55, &d), block(0xffff_ff5c, &c))
 }
 
+#[cfg(feature = "gltf")]
+#[test]
+fn gequal_keeps_a_passing_constant_opacity_blended_in_glb() {
+    let export = |opacity: f32, flags: u32| {
+        let mut glass = Vec::new();
+        string(&mut glass, "glass");
+        u32s(&mut glass, &[0x22]); // diffuse and opacity
+        floats(&mut glass, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, opacity]);
+        let mut paint = Vec::new();
+        string(&mut paint, "paint");
+        u32s(&mut paint, &[flags]);
+        floats(&mut paint, &[0.5]);
+        u32s(&mut paint, &[0x616, 0x606, 1, 0, 0]); // GEQUAL, FB_ALPHA_BLEND, one pass, no layers
+        string(&mut paint, "glass");
+
+        let (decl, geometry) = if flags & 4 != 0 {
+            let colours = [0.0, 0.5, 1.0].map(|a| [1.0, 1.0, 1.0, a]);
+            let mut data = conversion::base_data("shape", 1, &colours, &[]);
+            u32s(&mut data, &[0, 0, 0, 1, 1, 2, 2]);
+            (declaration_with("shape", [1, 3, 0, 3, 0, 0], 3, 1, 1, 0), block(0xffff_ff3b, &data))
+        } else {
+            (declaration("shape", 1, 3, 3), base("shape"))
+        };
+        let shape = chain("shape", 1, &[decl, shading("shape", "paint")]);
+        let bytes = file(&[shape, node("part", "", Some("shape"), 0.0), block(0xffff_ff53, &paint), block(0xffff_ff54, &glass)], &[geometry]);
+        let limits = Limits::default();
+        let scene = crate::u3d::read(&bytes, &limits).unwrap();
+        let glb = crate::gltf::write_glb(&scene, &limits).unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(crate::gltf::split_glb(&glb).unwrap().0).unwrap();
+        let primitive = &doc["meshes"][0]["primitives"][0];
+        assert_eq!(primitive["attributes"].get("COLOR_0").is_some(), flags & 4 != 0);
+        let material = &doc["materials"][primitive["material"].as_u64().unwrap() as usize];
+        assert_eq!(material["pbrMetallicRoughness"]["baseColorFactor"][3], opacity);
+        material.clone()
+    };
+    // Below the cutoff or with varying corner opacity, the test cannot be dropped.
+    for masked in [export(0.25, 3), export(0.75, 7)] {
+        assert_eq!(masked["alphaMode"], "MASK");
+        assert_eq!(masked["alphaCutoff"], 0.5);
+    }
+    for blended in [export(0.25, 1), export(0.75, 3), export(0.5, 3)] {
+        assert_eq!(blended["alphaMode"], "BLEND");
+        assert!(blended.get("alphaCutoff").is_none());
+    }
+}
+
 #[test]
 fn shading_names_resolve_forward_to_material_colours_and_opacity() {
     let mesh = chain("shape", 1, &[declaration("shape", 1, 3, 3), shading("shape", "paint")]);

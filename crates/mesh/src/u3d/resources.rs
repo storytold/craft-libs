@@ -369,7 +369,16 @@ impl Resources {
             material.double_sided = true;
             if shader.flags & 2 != 0 {
                 if shader.alpha_function == 0x616 {
-                    material.alpha_mode = AlphaMode::Mask(shader.alpha_reference);
+                    // GEQUAL tests before framebuffer blending (§§9.8.3.4–5). A passing constant
+                    // opacity still blends; a GLB mask would make every passing fragment opaque.
+                    let constant_blend_passes = shader.blend == 0x606
+                        && shader.layers.is_empty()
+                        && shader.flags & 4 == 0
+                        && material.alpha_mode == AlphaMode::Blend
+                        && material.base_color[3] >= shader.alpha_reference;
+                    if !constant_blend_passes {
+                        material.alpha_mode = AlphaMode::Mask(shader.alpha_reference);
+                    }
                 } else {
                     skipped_alpha_tests += 1;
                 }
