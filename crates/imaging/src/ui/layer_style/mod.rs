@@ -43,5 +43,6 @@ pub use dialog::{LayerStyleDialog, LayerStyleOutput};
 pub use hosted::{HostedLayerStyle, LayerStyleAsk};
 pub use labels::LayerStyleWords;
 pub use list::LayerStyleCommand;
+pub use page::PatternPickerFn;
 
 pub use crate::layer_style::LayerStylePage;

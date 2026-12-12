@@ -32,6 +32,12 @@ const WHOLE: usize = 0;
 /// The angle dial's range, in degrees.
 const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
 
+/// A host's settings for the picker of every Pattern field: it takes the picker the page builds and returns it with
+/// the host's props, such as a gear menu in the browser's toolbar (`tools`), the field's thumbnail size
+/// (`face_thumb_size`), groups closed when the presets open (`default_open`) or a click that keeps them open
+/// (`keep_open`). The page keeps the value, the presets and the edits.
+pub type PatternPickerFn = dyn for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync;
+
 /// What a part of the dialog did to the style: the operation an event replays on the style it started from.
 #[derive(Clone, Debug)]
 pub(super) enum StyleOp {
@@ -75,6 +81,9 @@ pub(super) struct PageInput<'a> {
     pub style: &'a LayerStyle,
     pub blend_modes: &'a [Entry<String>],
     pub patterns: &'a PresetSource<'a, String>,
+    pub pattern_picker: Option<&'a PatternPickerFn>,
+    /// The title of the page's group in place of the effect's name.
+    pub group_title: Option<&'a Label>,
     pub user_contours: &'a [Contour],
     pub sampler: Option<ContourSampler>,
     pub gradient_presets: &'a [(String, GradientStops)],
@@ -105,7 +114,7 @@ pub(super) struct PageOutput {
     pub range_alert: Option<(RangeAlert, egui::Id)>,
 }
 
-/// Draws the page body: each field of `input.spec` in order, showing the spec's defaults under the instance's values
+/// Draws the page body in a group titled `group_title`, else the effect's name: each field of `input.spec` in order, showing the spec's defaults under the instance's values
 /// ([`StyleParams::over`]), so only real edits reach the instance. By [`FieldKind`]:
 ///
 /// - `Slider`: a `SliderField` over the range with the unit, whole numbers; a drag is a gesture, a typed value or an
@@ -119,8 +128,8 @@ pub(super) struct PageOutput {
 ///   first while the stops match no preset; a pick is one edit of the stops, an editor click on a stop's colour reports
 ///   `pick_color` keyed `"{instance id}/{parameter key}/{stop index}"`.
 /// - `GradientMethod`: Smooth, Perceptual, Linear, Classic, with Custom first while the value names none of them.
-/// - `Pattern`: a `PresetPicker` over `patterns`; an empty value shows the first pattern and reports it as
-///   `fill_default`, not as an edit.
+/// - `Pattern`: a `PresetPicker` over `patterns`, with the host's `pattern_picker` settings; an empty value shows the
+///   first pattern and reports it as `fill_default`, not as an edit.
 /// - `Contour`: a [`ContourField`] with the Anti-aliased check of the field's `anti_alias` key.
 /// - `Check`: a `Checkbox`.
 ///
@@ -129,7 +138,7 @@ pub(super) struct PageOutput {
 /// first such field, instead of the fields, and the value stays as it is.
 pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
     let mut out = PageOutput::default();
-    let title = input.words.effect(input.instance.kind).clone();
+    let title = input.group_title.cloned().unwrap_or_else(|| input.words.effect(input.instance.kind).clone());
     FieldGroup::new(title).id_salt(("effectPage", input.instance.id.0)).show(ui, |ui, _| {
         if let Some(field) = first_invalid(input.spec, &input.instance.params) {
             let name = field_label(input, field);
@@ -330,7 +339,13 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let current = stored.map(str::to_owned).or(first.clone());
             let picker = Field::new(label.clone())
                 .id_salt(key)
-                .show(ui, |ui, _| PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept()).show(ui).edit)
+                .show(ui, |ui, _| {
+                    let picker = PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept());
+                    match input.pattern_picker {
+                        Some(adjust) => adjust(picker).show(ui).edit,
+                        None => picker.show(ui).edit,
+                    }
+                })
                 .inner;
             if let Some(edit) = picker {
                 if edit.events.is_empty() && stored.is_none() && first.is_some() {
