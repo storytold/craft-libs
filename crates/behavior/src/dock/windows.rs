@@ -173,12 +173,7 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
             return;
         }
 
-        let columns = match self.arrangement {
-            Some(Arrangement::Tile) => tile_columns(self.docked.len()),
-            Some(Arrangement::FourUp) => 2,
-            Some(Arrangement::SixUp) => 3,
-            _ => 1,
-        };
+        let columns = self.docked_columns();
         let docked = (0..columns).flat_map(|column| self.docked.iter().skip(column).step_by(columns));
         let mut panes: Vec<_> = docked.chain(self.floating.iter().map(|(group, _)| group)).collect();
         let Some(lead) = active.and_then(|doc| panes.iter().position(|group| group.documents.contains(doc))) else {
@@ -229,6 +224,89 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
             docked.push(DocumentGroup { id, documents: chunk, shown });
         }
         self.docked = docked;
+    }
+
+    /// Keep whole panes where possible when regrouping for an n-up layout. The host supplies
+    /// floating windows in back-to-front order and sets the arrangement after this succeeds.
+    /// Returns false without editing when the layout or current panes need the legacy path.
+    pub fn split_into_in_pane_order(&mut self, arrangement: Arrangement, active: Option<&D>) -> bool {
+        let (Some(count), Some(active)) = (arrangement.group_count(0).filter(|count| *count > 1), active) else {
+            return false;
+        };
+        let custom_split = self.docked.len() > 1 && self.arrangement.is_none();
+        let mixed_layout = self.docked.len() > 1 && self.floating.len() > 1;
+        let grouped_float = self.floating.iter().any(|(group, _)| group.documents.len() != 1);
+        let has_empty_pane = self.docked.iter().any(|group| group.documents.is_empty());
+        let mut seen = std::collections::HashSet::new();
+        if custom_split
+            || mixed_layout
+            || grouped_float
+            || has_empty_pane
+            || !self.documents().all(|doc| seen.insert(doc))
+            || seen.len() < count
+            || !seen.contains(active)
+        {
+            return false;
+        }
+
+        self.transpose_panes(self.docked_columns());
+        self.docked.extend(self.floating.drain(..).map(|(group, _)| group));
+        if self.docked.len() > count
+            && let Some(lead) = self.docked.iter().position(|group| group.documents.contains(active))
+        {
+            let mut first = self.docked.remove(lead);
+            first.shown = Some(active.clone());
+            let tail = self.docked.split_off(count - 1);
+            first.documents.extend(tail.into_iter().flat_map(|group| group.documents));
+            self.docked.insert(0, first);
+        } else if self.docked.len() < count {
+            if let Some(group) = self.docked.iter_mut().find(|group| group.documents.contains(active)) {
+                group.shown = Some(active.clone());
+            }
+            self.split_tail_panes(count, active);
+        }
+        if matches!(arrangement, Arrangement::FourUp | Arrangement::SixUp) {
+            // Dock storage remains in the row order used by arrange_rects.
+            self.transpose_panes(2);
+        }
+        true
+    }
+
+    fn docked_columns(&self) -> usize {
+        match self.arrangement {
+            Some(Arrangement::Tile) => tile_columns(self.docked.len()),
+            Some(Arrangement::FourUp) => 2,
+            Some(Arrangement::SixUp) => 3,
+            _ => 1,
+        }
+    }
+
+    fn transpose_panes(&mut self, stride: usize) {
+        if stride > 1 {
+            let mut panes: Vec<_> = self.docked.drain(..).enumerate().collect();
+            panes.sort_unstable_by_key(|(i, _)| (i % stride, i / stride));
+            self.docked.extend(panes.into_iter().map(|(_, group)| group));
+        }
+    }
+
+    fn split_tail_panes(&mut self, count: usize, active: &D) {
+        while self.docked.len() < count {
+            let Some((group, tab)) = self.docked.iter_mut().rev().find_map(|group| {
+                if group.documents.len() < 2 {
+                    return None;
+                }
+                let tab = group.documents.iter().rposition(|doc| doc != active)?;
+                Some((group, tab))
+            }) else {
+                break;
+            };
+            let document = group.documents.remove(tab);
+            if group.shown.as_ref() == Some(&document) {
+                group.shown = group.documents.last().cloned();
+            }
+            let id = self.fresh_id();
+            self.docked.push(DocumentGroup { id, documents: vec![document.clone()], shown: Some(document) });
+        }
     }
 
     /// An id no group of `self` and none of `building` has.

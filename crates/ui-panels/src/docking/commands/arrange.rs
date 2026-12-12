@@ -141,12 +141,13 @@ pub struct ArrangeSpace<D> {
     /// The active document.
     pub active: Option<D>,
     consolidate_in_pane_order: bool,
+    n_up_in_pane_order: bool,
 }
 
 impl<D> ArrangeSpace<D> {
     /// The document area `area`, new windows of `size` stepped by `step`, and the `active` document.
     pub fn new(area: Rect, size: Vec2, step: f32, active: Option<D>) -> Self {
-        ArrangeSpace { area, size, step, active, consolidate_in_pane_order: false }
+        ArrangeSpace { area, size, step, active, consolidate_in_pane_order: false, n_up_in_pane_order: false }
     }
 
     /// Consolidate All to Tabs joins the active pane first, then the remaining panes. The host
@@ -155,6 +156,14 @@ impl<D> ArrangeSpace<D> {
     #[must_use]
     pub fn consolidate_in_pane_order(mut self) -> Self {
         self.consolidate_in_pane_order = true;
+        self
+    }
+
+    /// Keep existing panes when changing an n-up layout and split or join only what is needed.
+    /// The host supplies floating panes in back-to-front order.
+    #[must_use]
+    pub fn n_up_in_pane_order(mut self) -> Self {
+        self.n_up_in_pane_order = true;
         self
     }
 }
@@ -197,8 +206,10 @@ pub fn arrange<D: Clone + Eq + Hash>(windows: &mut DocumentWindows<D>, command: 
         | Arrangement::ThreeUpStacked
         | Arrangement::FourUp
         | Arrangement::SixUp => {
-            windows.consolidate(active.as_ref());
-            windows.split_into(arrangement.group_count(0).unwrap_or(0));
+            if !space.n_up_in_pane_order || !windows.split_into_in_pane_order(arrangement, active.as_ref()) {
+                windows.consolidate(active.as_ref());
+                windows.split_into(arrangement.group_count(0).unwrap_or(0));
+            }
             windows.arrangement = Some(arrangement);
         }
         Arrangement::ConsolidateAllToTabs if space.consolidate_in_pane_order => windows.consolidate_in_pane_order(active.as_ref()),

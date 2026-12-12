@@ -135,3 +135,77 @@ fn the_window_entries_keep_their_own_rules() {
     all_off(&floating, &[ArrangeCommands::FloatInWindow], "every document in a floating window", &floating);
     all_on(&floating, &[ArrangeCommands::Cascade, ArrangeCommands::FloatAllInWindows], "every document in a floating window", &floating);
 }
+
+fn n_up(windows: &mut DocumentWindows<u32>, command: ArrangeCommands, active: u32) {
+    let space = ArrangeSpace::new(AREA, Vec2::new(400.0, 300.0), 24.0, Some(active)).n_up_in_pane_order();
+    assert_eq!(arrange(windows, command, &space), Arranged::Windows);
+}
+
+fn document_groups(windows: &DocumentWindows<u32>) -> Vec<&[u32]> {
+    windows.docked.iter().map(|group| group.documents.as_slice()).collect()
+}
+
+#[trial]
+fn n_up_splits_the_last_non_active_tabs_and_uses_column_slots() {
+    let mut windows = DocumentWindows::default();
+    windows.docked = vec![DocumentGroup::new(0, vec![1, 2, 3, 4, 5, 6])];
+    let mut six = windows.clone();
+    n_up(&mut six, ArrangeCommands::SixUp, 1);
+    assert_eq!(document_groups(&six), [&[1][..], &[5], &[3], &[6], &[4], &[2]]);
+
+    n_up(&mut windows, ArrangeCommands::FourUp, 1);
+    assert_eq!(document_groups(&windows), [&[1, 2, 3][..], &[5], &[6], &[4]]);
+    assert_eq!(windows.docked[0].shown, Some(1));
+
+    n_up(&mut windows, ArrangeCommands::ThreeUpVertical, 1);
+    assert_eq!(document_groups(&windows), [&[1, 2, 3, 4][..], &[6], &[5]]);
+    assert_eq!(windows.docked[0].shown, Some(1));
+}
+
+#[trial]
+fn n_up_keeps_panes_when_counts_match_and_merges_into_the_active_pane() {
+    let mut windows = DocumentWindows::default();
+    windows.docked = (1..=6).map(|doc| DocumentGroup::new(u64::from(doc), vec![doc])).collect();
+    windows.arrangement = Some(Arrangement::TileAllVertically);
+    n_up(&mut windows, ArrangeCommands::ThreeUpVertical, 4);
+    assert_eq!(document_groups(&windows), [&[4, 3, 5, 6][..], &[1], &[2]]);
+    assert_eq!(windows.docked[0].id, 4);
+    let panes = windows.docked.clone();
+    n_up(&mut windows, ArrangeCommands::ThreeUpHorizontal, 2);
+    assert_eq!(windows.docked, panes);
+    assert_eq!(windows.arrangement, Some(Arrangement::ThreeUpHorizontal));
+}
+
+#[trial]
+fn n_up_splits_from_the_last_eligible_pane_and_keeps_the_active_tab() {
+    let mut windows = DocumentWindows::default();
+    windows.docked = vec![DocumentGroup::new(0, vec![3, 1, 5, 6]), DocumentGroup::new(1, vec![2, 4])];
+    windows.docked[1].shown = Some(4);
+    windows.arrangement = Some(Arrangement::TwoUpVertical);
+    n_up(&mut windows, ArrangeCommands::ThreeUpVertical, 3);
+    assert_eq!(document_groups(&windows), [&[3, 1, 5, 6][..], &[2], &[4]]);
+    assert_eq!(windows.docked[1].shown, Some(2));
+
+    n_up(&mut windows, ArrangeCommands::FourUp, 4);
+    assert_eq!(document_groups(&windows), [&[3, 1, 5][..], &[4], &[2], &[6]]);
+    assert_eq!(windows.docked[2].shown, Some(2));
+}
+
+#[trial]
+fn n_up_reads_floating_windows_after_docked_panes_and_preserves_custom_split_fallback() {
+    let mut floating = DocumentWindows::default();
+    floating.docked = vec![DocumentGroup::new(0, vec![2, 3, 4, 5, 6])];
+    floating.floating = vec![(DocumentGroup::new(1, vec![1]), AREA)];
+    n_up(&mut floating, ArrangeCommands::ThreeUpVertical, 1);
+    assert_eq!(document_groups(&floating), [&[2, 3, 4, 5][..], &[1], &[6]]);
+    assert_eq!(floating.docked[1].shown, Some(1));
+
+    let mut custom = DocumentWindows::default();
+    custom.docked = vec![DocumentGroup::new(0, vec![1, 3, 5]), DocumentGroup::new(1, vec![2, 4, 6])];
+    let mut legacy = custom.clone();
+    let command = ArrangeCommands::ThreeUpVertical;
+    let space = ArrangeSpace::new(AREA, Vec2::new(400.0, 300.0), 24.0, Some(3));
+    arrange(&mut legacy, command, &space);
+    n_up(&mut custom, command, 3);
+    assert_eq!(custom, legacy);
+}
