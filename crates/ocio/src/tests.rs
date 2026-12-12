@@ -357,3 +357,79 @@ displays:
     assert_eq!(cfg.convert(cfg.space("test").unwrap(), lin, [0.5; 3]), [0.25; 3]);
     assert_eq!(cfg.display_path(lin, "d", "v").apply([0.5; 3], false), [0.5; 3]);
 }
+
+#[test]
+fn log_affine_uses_standard_keys_before_aliases() {
+    let cfg = Config::<NoFiles>::parse(
+        r#"
+ocio_profile_version: 2
+colorspaces:
+  - {name: lin}
+  - name: log
+    to_reference: !<LogAffineTransform> {base: 2, lin_side_slope: [2,2,2], linSideSlope: 5}
+  - name: all
+    to_reference: !<LogAffineTransform> {base: 2, lin_side_slope: 2, lin_side_offset: 1, log_side_slope: 3, log_side_offset: 4}
+"#,
+        Path::new("."),
+    )
+    .unwrap();
+    let lin = cfg.space("lin").unwrap();
+    for (name, expected) in [("log", 0.0), ("all", 7.0)] {
+        let path = cfg.path(cfg.space(name).unwrap(), lin);
+        assert!(path.unsupported_list().is_empty());
+        assert_eq!(path.apply([0.5; 3], false), [expected; 3]);
+        assert_eq!(path.apply([expected; 3], true), [0.5; 3]);
+    }
+}
+
+#[test]
+fn cdl_style_survives_group_compilation_in_both_directions() {
+    for (version, style, clamp) in [("2", "", false), ("2.1", "style: asc", true), ("2", "style: noClamp", false), ("1", "", true)] {
+        let text = format!(
+            r#"
+ocio_profile_version: {version}
+colorspaces:
+  - {{name: lin}}
+  - name: test
+    to_reference: !<GroupTransform> {{children: [!<CDLTransform> {{{style}}}]}}
+"#
+        );
+        let cfg = Config::<NoFiles>::parse(&text, Path::new(".")).unwrap();
+        let path = cfg.path(cfg.space("test").unwrap(), cfg.space("lin").unwrap());
+        assert!(path.unsupported_list().is_empty());
+        for inverse in [false, true] {
+            let rgb = [-0.125, 0.5, 1.5];
+            assert!(close(path.apply(rgb, inverse), if clamp { [0.0, 0.5, 1.0] } else { rgb }, 1e-10));
+        }
+    }
+}
+
+#[test]
+fn lut_host_receives_decoded_yaml_paths() {
+    #[derive(Clone, Debug)]
+    struct Lut;
+    impl FileTransform for Lut {
+        fn load(src: &str, _: &Path, search: &[String]) -> Option<Arc<Self>> {
+            assert_eq!(src, "café.cube");
+            assert_eq!(search, ["café", "日", "🎞"]);
+            Some(Arc::new(Lut))
+        }
+        fn apply(&self, rgb: [f32; 3], _: u32, _: bool, _: &str) -> [f32; 3] {
+            rgb
+        }
+    }
+    let cfg = Config::<Lut>::parse(
+        r#"
+search_path: ["caf\xe9", "\u65E5", "\U0001F39E"]
+colorspaces:
+  - {name: lin}
+  - {name: test, to_reference: !<FileTransform> {src: "caf\u00e9.cube"}}
+"#,
+        Path::new("."),
+    )
+    .unwrap();
+    assert!(matches!(cfg.space("test").unwrap().to_ref, Some(Xf::File { xf: Some(_), .. })));
+    assert_eq!(unquote(r#""\\u00e9""#), r"\u00e9");
+    assert_eq!(unquote(r"'\u00e9'"), r"\u00e9");
+    assert_eq!(unquote(r#""\uD800""#), r"\uD800");
+}

@@ -23,9 +23,9 @@
 //!   CDL and matrix files supplied by the host; `interpolation`, `ccc_id`),
 //!   `ExponentTransform` (`value`), `ExponentWithLinearTransform` (`gamma`, `offset`, `style:
 //!   mirror`; the power curve with a linear toe that the Academy CLF specification calls
-//!   "moncurve"), `LogTransform` (`base`), `LogAffineTransform` (`base`, `logSideSlope`,
-//!   `logSideOffset`, `linSideSlope`, `linSideOffset`), `CDLTransform` (`slope`, `offset`,
-//!   `power`, `sat`), `RangeTransform` (any of `min_in_value`, `max_in_value`,
+//!   "moncurve"), `LogTransform` (`base`), `LogAffineTransform` (`base`, `log_side_slope`,
+//!   `log_side_offset`, `lin_side_slope`, `lin_side_offset`, also accepted in camel case), `CDLTransform` (`slope`, `offset`,
+//!   `power`, `sat`, `style`, unclamped by default in v2), `RangeTransform` (any of `min_in_value`, `max_in_value`,
 //!   `min_out_value`, `max_out_value`; clamping unless `style: noClamp`), `AllocationTransform`
 //!   (`allocation: uniform | lg2`, `vars`), `ColorSpaceTransform` (`src`, `dst`, `data_bypass`),
 //!   `LookTransform` (`src`, `dst`, `looks`), `DisplayViewTransform` (`src`, `display`, `view`,
@@ -182,6 +182,23 @@ fn unquote(s: &str) -> String {
             let mut out = String::new();
             while let Some(c) = chars.next() {
                 if c == '\\'
+                    && let Some(&esc @ ('x' | 'u' | 'U')) = chars.peek()
+                {
+                    let mut probe = chars.clone();
+                    probe.next();
+                    let digits = match esc {
+                        'x' => 2,
+                        'u' => 4,
+                        _ => 8,
+                    };
+                    let code = (0..digits).try_fold(0u32, |v, _| Some((v << 4) | probe.next()?.to_digit(16)?));
+                    if let Some(ch) = code.and_then(char::from_u32) {
+                        out.push(ch);
+                        chars = probe;
+                    } else {
+                        out.push(c);
+                    }
+                } else if c == '\\'
                     && let Some(&next @ ('"' | '\\')) = chars.peek()
                 {
                     out.push(next);
@@ -577,7 +594,10 @@ pub enum Xf<F: FileTransform = NoFiles> {
         lin_slope: [f64; 3],
         lin_offset: [f64; 3],
     },
-    Cdl(Cdl),
+    Cdl {
+        cdl: Cdl,
+        clamp: bool,
+    },
     Range(RangeXf),
     /// A transfer function of the built-in configuration (BuiltinTransform), forward = decode.
     Curve(Tf),
@@ -749,7 +769,7 @@ pub fn builtin<F: FileTransform>(style: &str) -> Option<Xf<F>> {
 }
 
 impl<F: FileTransform> Xf<F> {
-    fn from_yaml(y: &Yaml, dir: &Path, search: &[String]) -> Xf<F> {
+    fn from_yaml(y: &Yaml, dir: &Path, search: &[String], v2: bool) -> Xf<F> {
         let tag = y.tag().unwrap_or("");
         let body = match y {
             Yaml::Tagged(_, b) => b.as_ref(),
@@ -805,17 +825,26 @@ impl<F: FileTransform> Xf<F> {
             "LogTransform" => Xf::Log { base: body.get("base").and_then(Yaml::f).unwrap_or(2.0) },
             "LogAffineTransform" => Xf::LogAffine {
                 base: body.get("base").and_then(Yaml::f).unwrap_or(2.0),
-                log_slope: vec3_of(body.get("logSideSlope"), 1.0),
-                log_offset: vec3_of(body.get("logSideOffset"), 0.0),
-                lin_slope: vec3_of(body.get("linSideSlope"), 1.0),
-                lin_offset: vec3_of(body.get("linSideOffset"), 0.0),
+                log_slope: vec3_of(body.get("log_side_slope").or_else(|| body.get("logSideSlope")), 1.0),
+                log_offset: vec3_of(body.get("log_side_offset").or_else(|| body.get("logSideOffset")), 0.0),
+                lin_slope: vec3_of(body.get("lin_side_slope").or_else(|| body.get("linSideSlope")), 1.0),
+                lin_offset: vec3_of(body.get("lin_side_offset").or_else(|| body.get("linSideOffset")), 0.0),
             },
-            "CDLTransform" => Xf::Cdl(Cdl {
-                slope: vec3_of(body.get("slope"), 1.0),
-                offset: vec3_of(body.get("offset"), 0.0),
-                power: vec3_of(body.get("power"), 1.0),
-                sat: body.get("sat").and_then(Yaml::f).unwrap_or(1.0),
-            }),
+            "CDLTransform" => {
+                let clamp = match body.text("style").to_ascii_lowercase().as_str() {
+                    "" => !v2,
+                    "asc" | "cdl_asc" => true,
+                    "noclamp" | "no_clamp" | "cdl_no_clamp" => false,
+                    style => return Xf::Unsupported(format!("CDLTransform (unknown style {style})")),
+                };
+                let cdl = Cdl {
+                    slope: vec3_of(body.get("slope"), 1.0),
+                    offset: vec3_of(body.get("offset"), 0.0),
+                    power: vec3_of(body.get("power"), 1.0),
+                    sat: body.get("sat").and_then(Yaml::f).unwrap_or(1.0),
+                };
+                Xf::Cdl { cdl, clamp }
+            }
             "RangeTransform" => Xf::Range(RangeXf {
                 min_in: body.get("min_in_value").and_then(Yaml::f),
                 max_in: body.get("max_in_value").and_then(Yaml::f),
@@ -865,7 +894,7 @@ impl<F: FileTransform> Xf<F> {
                 data_bypass: body.flag("data_bypass", true),
             })),
             "GroupTransform" => {
-                Xf::Group(body.get("children").map(|c| c.seq().iter().map(|t| Xf::from_yaml(t, dir, search)).collect()).unwrap_or_default())
+                Xf::Group(body.get("children").map(|c| c.seq().iter().map(|t| Xf::from_yaml(t, dir, search, v2)).collect()).unwrap_or_default())
             }
             other => Xf::Unsupported(other.to_string()),
         };
@@ -901,11 +930,11 @@ impl<F: FileTransform> Xf<F> {
                     log_slope[k] * log_base(lin_slope[k] * c[k] + lin_offset[k], *base) + log_offset[k]
                 }
             }),
-            Xf::Cdl(cdl) => {
+            Xf::Cdl { cdl, clamp } => {
                 if inverse {
-                    cdl.invert(c, true)
+                    cdl.invert(c, *clamp)
                 } else {
-                    cdl.apply(c, true)
+                    cdl.apply(c, *clamp)
                 }
             }
             Xf::Range(r) => r.apply(c, inverse),
@@ -1039,9 +1068,10 @@ impl<F: FileTransform> Config<F> {
             Some(Yaml::Map(m)) => m.iter().filter_map(|(k, v)| v.str().map(|s| (k.clone(), s.to_string()))).collect(),
             _ => vec![],
         };
+        let v2 = y.text("ocio_profile_version").split('.').next().and_then(|s| s.trim().parse::<u32>().ok()).is_some_and(|v| v >= 2);
         // The first of `keys` an entry has, as a transform.
         let xf = |entry: &Yaml, keys: &[&str]| {
-            keys.iter().find_map(|k| entry.get(k)).filter(|v| !matches!(v, Yaml::Null)).map(|v| Xf::from_yaml(v, dir, &search_path))
+            keys.iter().find_map(|k| entry.get(k)).filter(|v| !matches!(v, Yaml::Null)).map(|v| Xf::from_yaml(v, dir, &search_path, v2))
         };
         let mut spaces = vec![];
         for (list, display) in [("colorspaces", false), ("display_colorspaces", true)] {
