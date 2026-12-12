@@ -2185,6 +2185,47 @@ fn a_swatches_popover_with_columns_is_as_tall_as_its_swatches() {
     assert!((heights[0] - heights[1]).abs() < 1.0, "a taller window leaves the popover's height alone: {heights:?}");
 }
 
+/// With the host's tools at the start, the panel shows them, the view buttons at the end of the same row, the host's
+/// band under that row and the swatches under the band, in either reading direction, and the band's controls work.
+#[trial]
+fn a_host_band_stands_between_the_toolbar_and_the_swatches() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let groups = vec![SwatchGroup { name: String::new(), entries: vec![SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]))] }];
+        let clicks = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&clicks);
+        let mut state = SwatchesState::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED)
+                .search(false)
+                .tools(|ui| {
+                    Button::new("Host Tool").show(ui);
+                })
+                .tools_at_start(true)
+                .band(|ui| {
+                    if Button::new("Host Band").show(ui).clicked() {
+                        counted.set(counted.get() + 1);
+                    }
+                })
+                .show(ui);
+        });
+        fixture.direction(direction).room(Vec2::new(320.0, 300.0)).settle();
+        let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows")).rect;
+        let (tool, grid, list, band, red) = (rect("Host Tool"), rect("Grid View"), rect("List View"), rect("Host Band"), rect("Red, #ff0000"));
+        assert!(tool.y_range().contains(grid.center().y), "{direction:?}: the view buttons share the tool's row: {tool:?}, {grid:?}");
+        assert!(band.top() >= tool.bottom().max(grid.bottom()), "{direction:?}: the band {band:?} is under the toolbar");
+        assert!(red.top() >= band.bottom(), "{direction:?}: the swatches {red:?} are under the band {band:?}");
+        let follows = |next: egui::Rect, first: egui::Rect| match direction {
+            Direction::Rtl => next.right() <= first.left(),
+            _ => next.left() >= first.right(),
+        };
+        let after = follows(grid, tool) && follows(list, grid);
+        assert!(after, "{direction:?}: the tool leads and the view buttons follow: {tool:?}, {grid:?}, {list:?}");
+        let target = fixture.by_label("Host Band").expect("the band's button");
+        fixture.click(&target).settle();
+        assert_eq!(clicks.get(), 1, "{direction:?}: a click on the band reaches the host once");
+    }
+}
+
 #[trial]
 fn opt_in_reports_only_rejected_swatch_and_group_renames() {
     use craft_ui::patterns::presets::{PresetEvent, PresetView};

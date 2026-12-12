@@ -845,7 +845,8 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     }
 
     /// Whether the collection's own dragged items may land before `insert` (a position of the display order, `over` is
-    /// the item the pointer is on, none over an empty collection). A refused spot shows no drop mark.
+    /// the item the pointer is on, none over an empty collection). For a stacking key, `over` is the root row when a
+    /// top-level gap is redirected to its first slot, otherwise `None`. A refused spot shows no drop mark.
     fn accepts(&self, _drag: &ListDrag<Self::Key>, _over: Option<&Self::Key>, _insert: usize) -> bool {
         true
     }
@@ -859,8 +860,8 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// Whether the dragged items may lie at the top level of a tree whose reorder rule lands `into_groups`. Where they may
     /// not, a drop over a root row lands inside it only if it allows a center drop; otherwise there is no spot
-    /// ([`reorder::tree_gap_below_top`]). A `siblings_only` rule and the stacking keys do not ask;
-    /// [`accepts_move`](Self::accepts_move) refuses a stacking move to the top level.
+    /// ([`reorder::tree_gap_below_top`]). A stacking key that would take them to the top level takes them into the root
+    /// row there ([`reorder::key_gap_below_top`]). A `siblings_only` rule does not ask for its drops.
     fn top_level_takes(&self, _drag: &ListDrag<Self::Key>) -> bool {
         true
     }
