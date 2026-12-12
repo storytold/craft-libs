@@ -7,7 +7,7 @@
 //! shape, a [`Click`](ShapeDragEvent::Click) opens [`CreateShapeDialog`] for the kinds it
 //! [supports](CreateShapeDialog::supports).
 
-mod dialog;
+pub(crate) mod dialog;
 mod tool;
 mod words;
 
@@ -251,6 +251,8 @@ pub enum ShapeDragEvent {
         at: Point,
         /// The tool's shape kind.
         kind: ShapeKind,
+        /// Whether release differs from the press within the click slop. False for keyboard activation.
+        moved: bool,
         /// Modifier keys held.
         mods: Mods,
     },

@@ -31,6 +31,10 @@ craft_ui::words! {
         triangle: "createShape.triangle" = "Create Triangle";
         polygon: "createShape.polygon" = "Create Polygon";
         star: "createShape.star" = "Create Star";
+        outer_radius: "createShape.outerRadius" = "Outer Radius";
+        inner_radius: "createShape.innerRadius" = "Inner Radius";
+        points: "createShape.points" = "Number of points";
+        bad_star: "createShape.badStar" = "Enter valid star radii and a point count from 3 to 20";
         width: "createShape.width" = "Width";
         height: "createShape.height" = "Height";
         radius: "createShape.radius" = "Radius";
