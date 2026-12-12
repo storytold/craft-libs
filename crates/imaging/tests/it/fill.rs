@@ -383,8 +383,9 @@ fn fill_lasso_adds_by_default_and_carries_its_current_edge_options() {
     assert_eq!(first["antiAlias"], true);
     assert!(first.get("feather").is_none(), "zero feather is omitted");
 
+    assert!(rig.fixture.by_label("Anti-alias").is_some(), "the lasso bar shows an anti-alias checkbox before editing");
     let radius = rig.fixture.by_label("Feather").expect("the feather field");
-    rig.fixture.click(&radius).key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, NONE).settle();
+    rig.fixture.click(&radius).key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Tab, NONE).settle();
     let anti_alias = rig.fixture.by_label("Anti-alias").expect("the anti-alias checkbox");
     rig.fixture.click(&anti_alias).settle();
     let second = draw(&mut rig);
