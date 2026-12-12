@@ -2,6 +2,7 @@
 
 pub(crate) mod axes;
 pub(crate) mod glyphs;
+pub(crate) mod menu_size;
 pub(crate) mod missing;
 pub(crate) mod panel;
 pub(crate) mod picker;
