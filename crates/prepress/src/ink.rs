@@ -181,7 +181,8 @@ impl InkSet {
         self.lookup_decoded(&normalize_name(name))
     }
 
-    fn lookup_decoded(&self, name: &str) -> Option<InkId> {
+    /// The ink named exactly `name`, as the set stores it (a spot's [`Spot::name`]).
+    pub(crate) fn lookup_decoded(&self, name: &str) -> Option<InkId> {
         if let Some(p) = Process::from_name(name) {
             return Some(InkId::process(p));
         }
