@@ -323,7 +323,7 @@ fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>)
         Some(alternate) if alternate.selected_by(held) => alternate.command.clone(),
         _ => item.command.clone(),
     };
-    let mut row = MenuItem::command(command.clone()).label(label.label).enabled(item.enabled).id_salt(item.command.key());
+    let mut row = MenuItem::command(command.clone()).label(label.label).enabled(item.enabled).id_salt(item.command.key()).keep_open(item.keep_open);
     if let Some(letter) = label.hidden {
         row = row.mnemonic(letter);
     }
