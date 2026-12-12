@@ -24,6 +24,11 @@ pub trait ByteSource {
     /// changed, compared only for equality. `None`, the default, when the source cannot tell; what
     /// was kept about it is then not used.
     ///
+    /// The value must tell one source from another too: sources whose bytes differ must give
+    /// different values. A store knows a source only by this value and by its length, start and
+    /// end, not by a path or a name. A source whose own versions can be the same as another's (a
+    /// revision number, a counter) adds what names it (a path, an id) to the value.
+    ///
     /// A file on disk (`std::fs::File`, `FileReader`) gives its length and modification time, on
     /// Unix also its device, inode number and status change time, and on Windows also its creation
     /// time. A write that leaves all of these as they were is not seen: on Windows, one that sets
