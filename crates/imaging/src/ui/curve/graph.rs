@@ -79,17 +79,18 @@ pub enum CurveEnd {
 /// the bound that cannot be met gives way. `None` without two points.
 pub(super) fn input_slider_level(points: &[[f32; 2]], end: CurveEnd, level: f32, levels: f32) -> Option<f32> {
     let level = if level.is_finite() { level } else { 0.0 };
+    // The bound by the neighbour rounds away from it, so the whole level it allows still keeps the gap.
     let (lo, hi) = match end {
         CurveEnd::Black => {
             let lo = 0.0;
-            (lo, (points.get(1)?[0] - INPUT_GAP).max(lo))
+            (lo, (points.get(1)?[0] - INPUT_GAP).floor().max(lo))
         }
         CurveEnd::White => {
             let hi = levels;
-            ((points.get(points.len().checked_sub(2)?)?[0] + INPUT_GAP).min(hi), hi)
+            ((points.get(points.len().checked_sub(2)?)?[0] + INPUT_GAP).ceil().min(hi), hi)
         }
     };
-    Some(level.clamp(lo, hi).round())
+    Some(level.round().clamp(lo, hi))
 }
 
 /// `curve` with the input of the end point whose slider moved at its slider's value in `values` (black, white), kept

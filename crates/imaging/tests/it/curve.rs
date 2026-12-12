@@ -576,6 +576,19 @@ fn an_end_point_keeps_four_levels_from_its_neighbour() {
     assert_eq!(rig.points(), vec![[251.0, 0.0], [255.0, 255.0]]);
 }
 
+/// A neighbour between whole levels still leaves at least 4 levels to the end a slider moves, which lands on a whole level.
+#[trial]
+fn an_end_point_keeps_four_levels_from_a_neighbour_between_levels() {
+    let mut rig = rig_in(&[[0.0, 30.0], [10.7, 100.0], [244.3, 150.0], [255.0, 220.0]], sliders_in(room()));
+    rig.drag_slider(BLACK_SLIDER, 200.0);
+    rig.drag_slider(WHITE_SLIDER, 20.0);
+    let points = rig.points();
+    let (black, white) = (points[0][0], points[3][0]);
+    assert!(points[1][0] - black >= 4.0, "the black end {black} keeps 4 levels from {}", points[1][0]);
+    assert!(white - points[2][0] >= 4.0, "the white end {white} keeps 4 levels from {}", points[2][0]);
+    assert!(black.fract() == 0.0 && white.fract() == 0.0, "the ends land on whole levels: {black}, {white}");
+}
+
 /// Moving one input slider leaves the other end where it is, even where that end sits closer than 4 levels to its
 /// neighbour: the bound holds only for the end that moves.
 #[trial]
