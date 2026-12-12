@@ -102,14 +102,15 @@ fn byte_mosaic(root: &Ifd) -> Option<&Ifd> {
 /// thumbnail plane is IFD0), but neither is part of the sensor strip.
 fn overlaps_preview(root: &Ifd, raw: &Ifd, start: u64, end: u64) -> bool {
     std::iter::once(root).chain(&root.sub_ifds).any(|i| {
-        if i.offset == raw.offset {
-            return false;
-        }
-        let (Some(offsets), Some(counts)) = (i.value(t::STRIP_OFFSETS), i.value(t::STRIP_BYTE_COUNTS)) else {
-            return false;
+        let overlaps = |offsets, counts| {
+            let (Some(offsets), Some(counts)) = (i.value(offsets), i.value(counts)) else {
+                return false;
+            };
+            (0..offsets.count().min(counts.count()))
+                .any(|k| matches!((offsets.get_u64(k),counts.get_u64(k)),(Some(off),Some(n)) if n>0 && off < end && start < off.saturating_add(n)))
         };
-        (0..offsets.count().min(counts.count()))
-            .any(|k| matches!((offsets.get_u64(k),counts.get_u64(k)),(Some(off),Some(n)) if off < end && start < off.saturating_add(n)))
+        overlaps(t::JPEG_INTERCHANGE_FORMAT, t::JPEG_INTERCHANGE_FORMAT_LENGTH)
+            || (i.offset != raw.offset && overlaps(t::STRIP_OFFSETS, t::STRIP_BYTE_COUNTS))
     })
 }
 
@@ -161,7 +162,7 @@ fn byte_image(bytes: &[u8], root: &Ifd, raw: &Ifd, w: usize, h: usize, mode: Mod
         camera: Camera::from_ifd0(root),
         cinema: Default::default(),
         lens_metadata: Default::default(),
-        level_sources: crate::LevelSources { black: crate::LevelSource::Metadata, white: crate::LevelSource::Metadata },
+        level_sources: crate::LevelSources { black: crate::LevelSource::Fallback, white: crate::LevelSource::Metadata },
         notices: crate::RawNotices { assumed_cfa: true, ..Default::default() },
     };
     img.validate_for(mode)?;

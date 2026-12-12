@@ -15,6 +15,10 @@ fn image(w: u32, h: u32, planes: u16, data: Vec<Vec<u8>>) -> IfdBuilder {
 }
 
 fn canon(stream: &[u8], end: bool, width: u32) -> Vec<u8> {
+    canon_with_thumbnails(stream, end, width, 0)
+}
+
+fn canon_with_thumbnails(stream: &[u8], end: bool, width: u32, count: usize) -> Vec<u8> {
     let mut root = image(4, 2, 3, vec![vec![42; 24]]);
     root.set(t::MAKE, Value::Ascii("Canon".into()));
     let mut exif = IfdBuilder::new();
@@ -28,7 +32,9 @@ fn canon(stream: &[u8], end: bool, width: u32) -> Vec<u8> {
     let writer = TiffWriter::new(ByteOrder::Little, false);
     exif.set(t::MAKER_NOTE, Value::Undefined(writer.write(&[note]).unwrap()[8..].to_vec()));
     root.set_child(t::EXIF_IFD, exif);
-    let mut bytes = writer.write(&[root]).unwrap();
+    let mut images = vec![root];
+    images.extend((0..count).map(|_| image(2, 1, 3, vec![vec![42; 6]])));
+    let mut bytes = writer.write(&images).unwrap();
     let offset = Tiff::parse(&bytes).unwrap().exif().unwrap().get(t::MAKER_NOTE).unwrap().offset as usize;
     bytes.extend([0; 37]);
     let start = bytes.len() as u32;
@@ -47,6 +53,16 @@ fn check_limits(bytes: &[u8], n: usize) {
     limits.max_samples = n - 1;
     assert!(matches!(decode_with(bytes, &limits), Err(RawError::Limit(_))));
     assert!(matches!(probe_info_with(bytes, &limits), Err(RawError::Limit(_))));
+}
+
+#[test]
+fn canon_legacy_with_rgb_ifd3() {
+    let pixels = vec![1234; 32 * 16];
+    let stream = ljpeg::encode(&pixels, 32, 8, 2, 12, 1, 0);
+    let b = canon_with_thumbnails(&stream, true, 24, 3);
+    assert_eq!(craft_raw::probe(&b), Some(RawFormat::Cr2));
+    assert_eq!(decode(&b).unwrap().data, RawData::U16(pixels));
+    assert_eq!(probe_info(&b).unwrap().width, 32);
 }
 
 #[test]
@@ -88,7 +104,15 @@ fn kodak(table: Vec<u16>, data: Vec<u8>, planar: bool) -> Vec<u8> {
 }
 
 fn kodak_with_tag(table: Vec<u16>, data: Vec<u8>, planar: bool, extra: Option<u16>) -> Vec<u8> {
+    kodak_with_preview(table, data, planar, extra, None)
+}
+
+fn kodak_with_preview(table: Vec<u16>, data: Vec<u8>, planar: bool, extra: Option<u16>, jpeg: Option<u32>) -> Vec<u8> {
     let mut root = image(4, 2, 1, vec![vec![55; 8]]);
+    if let Some(offset) = jpeg {
+        root.set(t::JPEG_INTERCHANGE_FORMAT, Value::Long(vec![offset]));
+        root.set(t::JPEG_INTERCHANGE_FORMAT_LENGTH, Value::Long(vec![8]));
+    }
     root.set(t::MAKE, Value::Ascii("KODAK".into()));
     root.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![1]));
     root.set(0x123, Value::Short(table));
@@ -113,6 +137,8 @@ fn kodak_uses_parent_curve_and_skips_rgb_planes() {
     let bytes = kodak(table.clone(), data.clone(), true);
     let raw = decode(&bytes).unwrap();
     assert_eq!(raw.data, RawData::U16(data.iter().map(|&v| table[v as usize]).collect()));
+    assert_eq!(raw.level_sources.black, craft_raw::LevelSource::Fallback);
+    assert_eq!(raw.level_sources.white, craft_raw::LevelSource::Metadata);
     assert_eq!((raw.white, raw.bits), (vec![7650.0], 13));
     assert_eq!(raw.active_area, Rect::new(2, 0, 28, 16));
     check_limits(&bytes, 512);
@@ -218,6 +244,19 @@ fn canon_probe_and_decode_agree_on_unsupported_restart_intervals() {
     let bytes = canon(&stream, true, 24);
     assert!(decode(&bytes).is_err());
     assert!(probe_info(&bytes).is_err());
+}
+
+#[test]
+fn kodak_jpeg_may_share_the_preview_but_not_sensor_bytes() {
+    let file = |offset| kodak_with_preview((0..256).collect(), vec![7; 512], true, None, Some(offset));
+    let tif = Tiff::parse(&file(0)).unwrap();
+    let root = &tif.ifds[0];
+    let off = root.sub_ifds[1].u32(t::STRIP_OFFSETS).unwrap();
+    assert!(decode(&file(root.u32(t::STRIP_OFFSETS).unwrap())).is_ok());
+    for start in [off - 4, off, off + 128] {
+        assert!(decode(&file(start)).is_err());
+        assert!(probe_info(&file(start)).is_err());
+    }
 }
 
 #[test]
