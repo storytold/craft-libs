@@ -81,6 +81,9 @@ pub(crate) fn probe(bytes: &[u8], limits: &Limits) -> Result<(u32, u32, Option<V
     // Match the output layout used by decode.
     decoder.set_transformations(png::Transformations::EXPAND);
     decoder.set_ignore_text_chunk(true);
+    // A probe reads only the header: skip the profile inflation the decoder would do when built,
+    // so measuring an image cannot be made to inflate a large iCCP chunk.
+    decoder.set_ignore_iccp_chunk(true);
     let idat;
     {
         let info = decoder.read_header_info().map_err(map_png_err)?;
@@ -103,7 +106,45 @@ pub(crate) fn probe(bytes: &[u8], limits: &Limits) -> Result<(u32, u32, Option<V
     let info = reader.info();
     let (w, h) = info.frame_control.map_or_else(|| info.size(), |f| (f.width, f.height));
     limits.check_size(w, h)?;
-    Ok((w, h, info.exif_metadata.as_ref().map(|c| c.to_vec())))
+    let exif = info.exif_metadata.as_ref().map(|c| c.to_vec()).or_else(|| exif_chunk(bytes));
+    Ok((w, h, exif))
+}
+
+/// The block of an `eXIf` chunk wherever it sits, checked against its stored CRC, without decoding
+/// pixels. Reading a PNG's header collects only the chunks before the image data, so a probe
+/// would otherwise miss an `eXIf` after it; the decoder sees that one once the pixels are read,
+/// and a caller comparing the probed size with [`decode`] must too. A chunk whose checksum does
+/// not match is ignored, and the scan stops at a critical chunk (IHDR, PLTE, IDAT, IEND) with a
+/// bad checksum, since the decoder would fail there before reaching any later `eXIf`. `None` when
+/// no usable chunk is found, so an unknown orientation keeps the stored size.
+pub(crate) fn exif_chunk(bytes: &[u8]) -> Option<Vec<u8>> {
+    const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.get(..8) != Some(SIGNATURE) {
+        return None;
+    }
+    let mut at = 8usize;
+    while let Some(head) = bytes.get(at..at.checked_add(8)?) {
+        let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let kind = &head[4..8];
+        let data = at + 8;
+        let end = data.checked_add(length)?;
+        let crc = bytes.get(end..end.checked_add(4)?)?;
+        let stored = u32::from_be_bytes([crc[0], crc[1], crc[2], crc[3]]);
+        let matches = stored == crc32fast::hash(&bytes[at + 4..end]);
+        // The first letter's bit 5 is clear for a critical chunk: its integrity is not optional.
+        let critical = kind[0] & 0x20 == 0;
+        if critical && !matches {
+            return None;
+        }
+        if kind == b"eXIf" && matches {
+            return Some(bytes.get(data..end)?.to_vec());
+        }
+        if kind == b"IEND" {
+            return None;
+        }
+        at = end + 4;
+    }
+    None
 }
 
 pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
@@ -806,6 +847,7 @@ pub(crate) fn has_additional_images(bytes: &[u8]) -> Result<bool, CodecError> {
     let limits = Limits::default();
     let mut decoder = png::Decoder::new_with_limits(Cursor::new(bytes), png::Limits { bytes: limits.alloc_usize() });
     decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
     let reader = decoder.read_info().map_err(map_png_err)?;
     let info = reader.info();
     Ok(info.animation_control.is_some_and(|a| u64::from(a.num_frames) + u64::from(info.frame_control.is_none()) > 1))

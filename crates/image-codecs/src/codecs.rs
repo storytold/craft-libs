@@ -19,6 +19,7 @@ pub(crate) mod fits;
 pub(crate) mod gif_frames;
 pub(crate) mod gif_palette;
 pub(crate) mod heif;
+pub(crate) mod ico;
 #[cfg(feature = "iff")]
 pub(crate) mod iff;
 #[cfg(feature = "jp2")]

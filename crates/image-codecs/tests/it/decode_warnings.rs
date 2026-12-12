@@ -183,6 +183,22 @@ fn apng_warns_and_keeps_the_first_frame() {
     }
 }
 
+#[test]
+fn an_icon_with_one_png_frame_reports_a_hidden_animation() {
+    // A one-entry icon whose frame is an APNG still holds frames a flat decode and save drops.
+    let one_entry = |png: &[u8]| {
+        let mut icon = vec![0u8, 0, 1, 0, 1, 0, W as u8, H as u8, 0, 0, 0, 0, 0, 0];
+        icon.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        icon.extend_from_slice(&22u32.to_le_bytes());
+        icon.extend_from_slice(png);
+        icon
+    };
+    assert!(has_unretained_source_data(&one_entry(&apng(2, false, false))).unwrap(), "an APNG in the icon has more frames");
+    let still = decode(&apng(1, false, false)).unwrap();
+    let png = encode(&still, Format::Png, &EncodeOptions::default()).unwrap();
+    assert!(!has_unretained_source_data(&one_entry(&png)).unwrap(), "a still PNG frame loses nothing");
+}
+
 #[cfg(feature = "webp")]
 fn chunk(id: &[u8; 4], data: &[u8]) -> Vec<u8> {
     let mut c = id.to_vec();

@@ -209,7 +209,8 @@ pub fn decode_as_with(format: Format, bytes: &[u8], opts: &DecodeOptions) -> Res
             img.meta.dpi = bmp::resolution(bytes);
             img
         }),
-        Format::Gif | Format::Tga | Format::Ico | Format::Qoi | Format::Hdr => via_image::decode(format, bytes, l),
+        Format::Gif | Format::Tga | Format::Qoi | Format::Hdr => via_image::decode(format, bytes, l),
+        Format::Ico | Format::Cur => codecs::ico::decode(format, bytes, l),
     }?;
     finish_format(format, bytes, img, opts)
 }
@@ -310,11 +311,13 @@ pub fn decode_png_rows<E: From<CodecError>>(
 
 /// The upright pixel size [`decode`] would return, read from the file's header without decoding
 /// pixels, for PNG, JPEG, TIFF (the page [`decode`] opens), WebP, OpenEXR (flat), AVIF (with
-/// `avif-decode`) and the GIF/BMP/TGA/ICO/QOI/HDR family. It runs the same header reads and size
+/// `avif-decode`) and the GIF/BMP/TGA/ICO/CUR/QOI/HDR family. It runs the same header reads and size
 /// checks as the decoder (default [`Limits`]) and swaps the size for an orientation of 5–8 (EXIF,
 /// the TIFF page's own tag, or AVIF's container `clap` and `irot`), so wherever [`decode`]
-/// succeeds the two agree. Other formats (and deep EXR) return [`CodecError::Unsupported`]:
-/// decode those to learn their size.
+/// succeeds the two agree — except for an icon or cursor, where the probe returns the size of the
+/// largest frame whose header parses: a frame whose pixels are truncated falls through in
+/// [`decode`], so the frame it returns can be smaller. Other formats (and deep EXR) return
+/// [`CodecError::Unsupported`]: decode those to learn their size.
 pub fn probe_size(bytes: &[u8]) -> Result<(u32, u32), CodecError> {
     let format = detect(bytes).ok_or(CodecError::UnknownFormat)?;
     if !caps(format).read {
@@ -334,7 +337,8 @@ pub fn probe_size(bytes: &[u8]) -> Result<(u32, u32), CodecError> {
         Format::Avif => codecs::avif_decode::probe(bytes, l).map(|(w, h)| (w, h, None))?,
         #[cfg(not(all(feature = "avif-decode", not(target_arch = "wasm32"))))]
         Format::Avif => via_image::probe(format, bytes, l)?,
-        Format::Gif | Format::Bmp | Format::Tga | Format::Ico | Format::Qoi | Format::Hdr => via_image::probe(format, bytes, l)?,
+        Format::Gif | Format::Bmp | Format::Tga | Format::Qoi | Format::Hdr => via_image::probe(format, bytes, l)?,
+        Format::Ico | Format::Cur => codecs::ico::probe(format, bytes, l)?,
         _ => return Err(CodecError::unsupported(format, "no header-only size probe")),
     };
     let o = exif.as_deref().map_or(1, exif_orientation);
@@ -505,12 +509,25 @@ pub fn has_unretained_source_data(bytes: &[u8]) -> Result<bool, CodecError> {
             }
             retained.and_then(|index| info.pages.get(index)).map_or(Ok(false), |page| tiff::has_unretained_samples(bytes, page.ifd_offset))
         }
-        Some(Format::Ico) => {
-            let count = bytes
-                .get(4..6)
-                .and_then(|b| <[u8; 2]>::try_from(b).ok())
-                .ok_or_else(|| CodecError::malformed(Format::Ico, "truncated image count"))?;
-            Ok(u16::from_le_bytes(count) > 1)
+        Some(Format::Ico) | Some(Format::Cur) => {
+            // `detect` only names these formats from a header of six bytes or more with a
+            // non-zero entry count, so the count is in bounds here.
+            let count = u16::from_le_bytes([bytes[4], bytes[5]]);
+            if count > 1 {
+                return Ok(true);
+            }
+            // A one-entry icon can still hold an APNG whose extra frames a flat save drops; ask
+            // the PNG codec, which also leaves non-PNG (DIB) frames as a single image.
+            let payload = bytes.get(6..22).and_then(|entry| {
+                let size = u32::from_le_bytes(entry[8..12].try_into().ok()?) as usize;
+                let offset = u32::from_le_bytes(entry[12..16].try_into().ok()?) as usize;
+                let end = offset.checked_add(size)?;
+                bytes.get(offset..end)
+            });
+            match payload {
+                Some(payload) if payload.starts_with(b"\x89PNG\r\n\x1a\n") => png::has_additional_images(payload),
+                _ => Ok(false),
+            }
         }
         Some(Format::Dds) => gated!("dds", Format::Dds, dds::has_additional_images(bytes)),
         Some(Format::Dpx) => gated!("dpx", Format::Dpx, dpx::has_additional_images(bytes)),
@@ -646,7 +663,8 @@ pub fn encode(image: &Image, format: Format, opts: &EncodeOptions) -> Result<Vec
             bmp::set_resolution(&mut bytes, image.meta.dpi);
             bytes
         }),
-        Format::Gif | Format::Tga | Format::Ico | Format::Qoi | Format::Hdr | Format::Avif => via_image::encode(format, image, plan, opts),
+        Format::Gif | Format::Tga | Format::Qoi | Format::Hdr | Format::Avif => via_image::encode(format, image, plan, opts),
+        Format::Ico | Format::Cur => codecs::ico::encode(format, image, plan, opts),
     }
 }
 
