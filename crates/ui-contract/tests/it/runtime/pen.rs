@@ -854,3 +854,31 @@ fn withdrawing_an_undelivered_pointer_move_removes_it_from_the_next_frame() {
         });
     });
 }
+
+#[trial]
+fn withdrawing_a_buffered_move_keeps_an_identical_physical_move() {
+    use craft_keymap::Mods;
+    use craft_ui::runtime::windows::WindowHost;
+
+    let source = PenSource::default();
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+    frames.idle(2, |_| {});
+    let at = Pos2::new(20.0, 10.0);
+    WindowHost::of(&frames.ctx).inject_move(ViewportId::ROOT, at, Mods::NONE, 0.0);
+    frames.frame(vec![pointer::press(Pos2::new(10.0, 10.0))], |ui| {
+        assert!(!WindowHost::of(ui.ctx()).injected_idle_at_pass_end());
+    });
+
+    WindowHost::of(&frames.ctx).withdraw_injected(ViewportId::ROOT);
+    source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+    frames.frame(vec![moved(at)], |ui| {
+        let host = WindowHost::of(ui.ctx());
+        assert!(host.take_injected_withdrawn());
+        assert!(!host.injected_pass());
+        with_pass_pointer(ui.ctx(), |pass| {
+            assert_eq!(pass.events.iter().filter(|event| matches!(event, PointerEvent::Moved { .. })).count(), 1);
+            assert_eq!(pass.frame.as_ref().unwrap().verified_kind, Some(PointerKind::Mouse));
+        });
+    });
+}

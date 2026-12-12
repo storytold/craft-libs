@@ -435,7 +435,11 @@ fn retarget(
     if unrun && let Some(flight) = lane.flight.take_if(|flight| flight.step.stale(tree)) {
         discard_held_pointer = flight.step.has_pointer();
         gone = flight.step.gone_node(tree).map(str::to_owned);
-        remove_event_run(events, &flight.step.events);
+        // A deferred pointer step is removed from H0's tagged buffer. An equal event
+        // in this hook's raw input can belong to the physical pointer.
+        if !discard_held_pointer || (flight.pass == pass_nr && flight.raw_in_pass) {
+            remove_event_run(events, &flight.step.events);
+        }
         injected.held.insert(viewport, flight.before);
         stale.push(flight.step.request);
     } else if let Some(flight) = lane.flight.as_mut().filter(|_| unrun) {
