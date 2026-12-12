@@ -16,7 +16,7 @@ use egui::{Context, FontData, Shape};
 use skrifa::MetadataProvider as _;
 use skrifa::raw::{FileRef, TableProvider as _};
 
-use super::faces::{baseline_fallback, set_weight};
+use super::faces::{baseline_fallback, font_is_drawable_at_weight, set_weight};
 use super::script::{EMOJI, MATH, SYMBOLS, script_of};
 use super::stack::is_cjk;
 use crate::runtime::egui::fonts as egui_fonts;
@@ -34,7 +34,8 @@ pub trait FontCandidates: Send + Sync {
     /// Files that may cover `script` (ISO 15924), most preferred first. For Han the `han`
     /// preference orders the regional faces (Japanese before Simplified for a `ja` locale).
     fn files(&self, script: &str, han: Option<Han>) -> Vec<PathBuf>;
-    /// The face index in `data` whose character map has `c`; `None` when none has it.
+    /// The face index in `data` that maps `c` to a drawable glyph (or any mapped glyph for
+    /// whitespace or invisible format characters); `None` when none covers it.
     fn covers(&self, data: &[u8], c: char) -> Option<u32>;
     /// A background lookup (fontconfig's CJK scan) is still running: the loader waits for the
     /// preferred script instead of falling through to another one.
@@ -104,6 +105,9 @@ pub const MAX_SCRIPT_READS: usize = 6;
 /// Skip absurdly large files: a corrupt or non-font path must not eat memory.
 const MAX_FONT_BYTES: u64 = 128 << 20;
 
+/// Weight applied to variable on-demand faces when registered (regular).
+const REGISTER_WEIGHT: u16 = 400;
+
 /// The loader that registers faces on demand, kept in the context's runtime store. A host installs one with
 /// [`OnDemandFonts::install`].
 ///
@@ -125,6 +129,8 @@ pub struct OnDemandFonts {
     reads: Vec<(String, usize)>,
     /// Faces registered so far: (font name, file, face index).
     registered: Vec<(String, PathBuf, u32)>,
+    /// Face counts learned when reading candidate files, so a path is skipped once all its faces are registered.
+    face_counts: Vec<(PathBuf, u32)>,
     /// The pass after an install registers nothing: egui applies `set_fonts` at the start of the
     /// next pass, so this pass's shapes were laid out with the old stack.
     skip_pass: bool,
@@ -137,7 +143,35 @@ pub struct OnDemandFonts {
 impl OnDemandFonts {
     /// A loader over `candidates`, with the Han preference of the effective locale.
     pub fn new(candidates: Arc<dyn FontCandidates>, han: Option<Han>) -> Self {
-        OnDemandFonts { candidates, han, reads: Vec::new(), registered: Vec::new(), skip_pass: false, adding: false, waiting: false }
+        OnDemandFonts {
+            candidates,
+            han,
+            reads: Vec::new(),
+            registered: Vec::new(),
+            face_counts: Vec::new(),
+            skip_pass: false,
+            adding: false,
+            waiting: false,
+        }
+    }
+
+    fn is_registered(&self, path: &Path, index: u32) -> bool {
+        self.registered.iter().any(|(_, p, i)| p == path && *i == index)
+    }
+
+    fn all_faces_registered(&self, path: &Path) -> bool {
+        let Some((_, total)) = self.face_counts.iter().find(|(p, _)| p == path) else {
+            return false;
+        };
+        let registered = self.registered.iter().filter(|(_, p, i)| p == path && *i < *total).count();
+        registered >= usize::try_from(*total).unwrap_or(usize::MAX)
+    }
+
+    fn record_face_count(&mut self, path: &Path, count: u32) {
+        match self.face_counts.iter_mut().find(|(p, _)| p == path) {
+            Some((_, total)) => *total = count,
+            None => self.face_counts.push((path.to_path_buf(), count)),
+        }
     }
 
     /// Installs the loader on `ctx`, replacing an earlier one: `set_fonts` drops the registered faces, so an earlier
@@ -236,17 +270,23 @@ impl OnDemandFonts {
             if self.reads_of(script) >= MAX_SCRIPT_READS {
                 break;
             }
-            if self.registered.iter().any(|(_, p, _)| *p == path) {
+            if self.all_faces_registered(&path) {
                 continue;
             }
             let Some(bytes) = read_font(&path) else { continue };
             self.count_read(script);
-            if !file_is_readable(&bytes) {
+            let Some(face_count) = file_face_count(&bytes) else {
                 continue;
-            }
+            };
+            self.record_face_count(&path, face_count);
             let Some(mut index) = self.candidates.covers(&bytes, c) else { continue };
-            if let Some(region) = region.filter(|_| cjk) {
-                index = regional_face(&bytes, c, region).unwrap_or(index);
+            if let Some(region) = region.filter(|_| cjk)
+                && let Some(regional) = regional_face(&bytes, c, region)
+            {
+                index = regional;
+            }
+            if self.is_registered(&path, index) {
+                continue;
             }
             if !face_is_readable(&bytes, index) {
                 continue;
@@ -325,7 +365,7 @@ pub fn on_demand_registered(ctx: &Context) -> Vec<(String, PathBuf, u32)> {
 /// regular weight (variable system faces often default to Thin).
 fn register(ctx: &Context, name: String, data: FontData) {
     let mut data = baseline_fallback(data);
-    set_weight(&mut data, 400);
+    set_weight(&mut data, REGISTER_WEIGHT);
     egui_fonts::add_face(ctx, name, data);
 }
 
@@ -349,12 +389,11 @@ fn read_font(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-/// Whether the text engine can parse the file: it is a font or a collection with a face.
-fn file_is_readable(bytes: &[u8]) -> bool {
-    match FileRef::new(bytes) {
-        Ok(FileRef::Font(_)) => true,
-        Ok(FileRef::Collection(collection)) => !collection.is_empty(),
-        Err(_) => false,
+/// Face count in `bytes`, or `None` when the text engine cannot parse it or the collection is empty.
+fn file_face_count(bytes: &[u8]) -> Option<u32> {
+    match FileRef::new(bytes).ok()? {
+        FileRef::Font(_) => Some(1),
+        FileRef::Collection(collection) => Some(collection.len()).filter(|&n| n > 0),
     }
 }
 
@@ -365,20 +404,23 @@ fn face_is_readable(bytes: &[u8], index: u32) -> bool {
     font.head().is_ok() && font.hhea().is_ok() && font.maxp().is_ok() && font.cmap().is_ok()
 }
 
-/// The index of the first face in `bytes` (a font or a collection) whose character map has `c`.
-/// `None` for fonts without it and for data that doesn't parse.
+/// The index of the first face in `bytes` (a font or a collection) that maps `c` to a drawable
+/// glyph at [`REGISTER_WEIGHT`] supported by the active renderer (or any mapped glyph for
+/// whitespace or invisible format characters). `None` for fonts without it and for data that
+/// doesn't parse.
 fn covering_face(bytes: &[u8], c: char) -> Option<u32> {
     match FileRef::new(bytes).ok()? {
-        FileRef::Font(font) => font.charmap().map(c).map(|_| 0),
-        FileRef::Collection(collection) => {
-            collection.iter().position(|font| font.is_ok_and(|font| font.charmap().map(c).is_some())).and_then(|i| u32::try_from(i).ok())
-        }
+        FileRef::Font(font) => font_is_drawable_at_weight(&font, c, REGISTER_WEIGHT).then_some(0),
+        FileRef::Collection(collection) => collection
+            .iter()
+            .position(|font| font.is_ok_and(|font| font_is_drawable_at_weight(&font, c, REGISTER_WEIGHT)))
+            .and_then(|i| u32::try_from(i).ok()),
     }
 }
 
-/// In a collection of regional faces (Noto Sans CJK JP, SC, TC, HK, KR), the first face that has
-/// `c` and is the `region`'s: its family name ends with the region's code. `None` for a single
-/// font or a collection without such a face, which leaves the first covering face.
+/// In a collection of regional faces (Noto Sans CJK JP, SC, TC, HK, KR), the first face that draws
+/// `c` at [`REGISTER_WEIGHT`] and is the `region`'s: its family name ends with the region's code.
+/// `None` for a single font or a collection without such a face, which leaves the first covering face.
 fn regional_face(bytes: &[u8], c: char, region: Han) -> Option<u32> {
     let FileRef::Collection(collection) = FileRef::new(bytes).ok()? else { return None };
     let suffix = match region {
@@ -391,7 +433,7 @@ fn regional_face(bytes: &[u8], c: char, region: Han) -> Option<u32> {
     };
     let index = collection.iter().position(|font| {
         font.is_ok_and(|font| {
-            font.charmap().map(c).is_some()
+            font_is_drawable_at_weight(&font, c, REGISTER_WEIGHT)
                 && font
                     .localized_strings(skrifa::string::StringId::FAMILY_NAME)
                     .english_or_first()
