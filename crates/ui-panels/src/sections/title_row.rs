@@ -272,7 +272,7 @@ struct CornerLook {
     on_fill: StyleColor,
     /// The surface's corner radius.
     radius: f32,
-    /// The surface's edge, which the fill keeps clear of.
+    /// The surface's edge: a square this near the end edge stands in the corner.
     edge: f32,
 }
 
@@ -512,31 +512,27 @@ impl<'a> TitleRow<'a> {
     }
 
     /// Paints the action square `at` of a corner row: its glyph on the row's surface and, for the close action under
-    /// the pointer or the press, the danger fill inside the surface's edge, rounded at the corner it stands in.
+    /// the pointer or the press, the close red over the whole square, out to the surface's edge and rounded at the
+    /// corner it stands in.
     fn paint_corner(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, at: usize, action: HeaderAction, icon: &'static str) {
         let look = &cx.style.corner;
         let part = cx.part(ACTION.at(at as u64));
         let lit = action == HeaderAction::Close && cx.resolved.enabled && (part.hovered || part.held);
         if lit {
             let rtl = cx.flow.is_rtl();
-            let edge = look.edge;
-            let mut rect = part.rect;
-            rect.min.y += edge;
             let mut radius = egui::CornerRadius::ZERO;
             // Only the square at the end edge meets the surface's corner.
-            let at_end = if rtl { rect.min.x <= cx.rect.min.x + edge } else { rect.max.x >= cx.rect.max.x - edge };
+            let at_end = if rtl { part.rect.min.x <= cx.rect.min.x + look.edge } else { part.rect.max.x >= cx.rect.max.x - look.edge };
             if at_end {
-                let round = crate::style::UiTokens::corner(look.radius - edge).ne;
+                let round = crate::style::UiTokens::corner(look.radius).ne;
                 if rtl {
-                    rect.min.x += edge;
                     radius.nw = round;
                 } else {
-                    rect.max.x -= edge;
                     radius.ne = round;
                 }
             }
             let fill = if part.held { look.pressed } else { look.fill };
-            ui.draw().fill(&PaintShape::Rect(rect, radius), fill);
+            ui.draw().fill(&PaintShape::Rect(part.rect, radius), fill);
         }
         let ink = match (lit, cx.resolved.enabled) {
             (true, _) => look.on_fill,
