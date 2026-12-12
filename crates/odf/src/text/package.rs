@@ -1123,6 +1123,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     w.groups_whole = whole_groups(&flow.blocks);
     // The file's master pages are written as read: what was kept may start them.
     w.kept_pages = kept.is_some_and(|k| k.pages_as_read(doc));
+    w.control_ids = kept.and_then(|k| k.defs.get("forms")).map(|f| super::kept::form_control_ids(f)).unwrap_or_default();
     w.accents.clone_from(&accents);
     w.conn_kinds = conn_kinds(&flow.blocks);
     w.sources = doc.sources.iter().map(|s| (s.tag.clone(), s.clone())).collect();
@@ -1239,8 +1240,9 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         // The file's forms as read, with the document's controls.
         super::kept::merge_forms(
             kept.and_then(|k| k.defs.get("forms")).map(|d| &**d),
-            super::forms::forms_xml(&w.forms, &hidden_controls(doc), &w.radio_forms),
+            super::forms::forms_xml(&w.forms, &hidden_controls(doc), &w.radio_forms, &w.control_ids),
             &w.radio_forms,
+            &w.kept_controls,
         )
     );
     let mut hw = Writer::with_prefix(if kept.is_some() { "wcM" } else { "M" });

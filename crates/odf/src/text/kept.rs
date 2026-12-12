@@ -46,8 +46,9 @@ pub(super) fn defs(xml: &[u8], content: bool) -> Vec<(String, Arc<str>)> {
                 }
                 return;
             }
-            // Those a part's container declares too: what is kept of it leaves the container behind.
-            if depth == 2 {
+            // Those a part's container declares too, and in `content.xml` the text element: what is
+            // kept of it leaves the container behind.
+            if depth == 2 || (content && depth == 3 && q == "office:text") {
                 for (k, v) in &a {
                     if let Some(p) = k.strip_prefix("xmlns:").filter(|p| !p.is_empty() && p.len() <= 64)
                         && out.len() < MAX_DEFS
@@ -744,6 +745,50 @@ fn with_unmodelled(ours: &str, theirs: &str) -> String {
     }
 }
 
+/// The ids (`xml:id` and `form:id`, each when it has one) of the form control `xml`.
+fn control_ids_of(xml: &str) -> Vec<String> {
+    // The start tag ends at the first `>` outside a quoted value, which may hold one.
+    let mut quote = None;
+    let end = xml.find(|c: char| match (quote, c) {
+        (None, '"' | '\'') => {
+            quote = Some(c);
+            false
+        }
+        (Some(q), _) if c == q => {
+            quote = None;
+            false
+        }
+        (None, '>') => true,
+        _ => false,
+    });
+    let Some(head) = end.and_then(|end| xml.get(..end)) else { return Vec::new() };
+    let mut ids: Vec<String> = ["xml:id", "form:id"].into_iter().filter_map(|a| raw_attr(head, a)).map(|id| attr_text(id).into_owned()).collect();
+    ids.dedup();
+    ids
+}
+
+/// The ids of the controls in the file's forms `orig` (an `office:forms`).
+pub(super) fn form_control_ids(orig: &str) -> BTreeSet<String> {
+    // Those of nested forms too: `merge_forms` keeps them.
+    form_nodes(orig).0.into_iter().flat_map(|c| control_ids_of(c.xml)).collect()
+}
+
+/// The form controls (`draw:control`) markup `xml` shows, by the id it names.
+pub(super) fn control_ids(xml: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if xml.contains("<draw:control") {
+        super::xml::events(xml.as_bytes(), |ev| {
+            if let Ev::Start(q, a) = ev
+                && q == "draw:control"
+                && let Some(id) = get(&a, "draw:control").filter(|id| !id.is_empty() && out.len() < 100_000)
+            {
+                out.insert(id.to_string());
+            }
+        });
+    }
+    out
+}
+
 /// A control directly owned by a form, including nested forms' controls.
 struct FormControl<'a> {
     element: String,
@@ -806,7 +851,14 @@ fn form_nodes(xml: &str) -> (Vec<FormControl<'_>>, Vec<(u32, usize)>, Option<usi
 /// Preserve the original form containers and their properties/listeners, replacing their
 /// controls. A radio's original container is part of its group identity (#7796); moving all
 /// controls into the first form would couple otherwise separate same-name radio groups.
-pub(super) fn merge_forms(orig: Option<&str>, ours: String, radio_forms: &std::collections::HashMap<String, u32>) -> String {
+/// The file's controls that paragraphs written as read show (`drawn`, by id) are its own, as
+/// read, where they were.
+pub(super) fn merge_forms(
+    orig: Option<&str>,
+    ours: String,
+    radio_forms: &std::collections::HashMap<String, u32>,
+    drawn: &BTreeSet<String>,
+) -> String {
     let Some(orig) = orig else { return ours };
     // Empty containers may acquire a newly inserted control. Give their closing positions
     // actual end tags before applying offset edits, rather than inserting before `<form:form/>`.
@@ -828,8 +880,12 @@ pub(super) fn merge_forms(orig: Option<&str>, ours: String, radio_forms: &std::c
     let (orig_controls, closes, end) = form_nodes(orig);
     let Some(end) = end else { return ours };
     let first_form = closes.iter().map(|(id, _)| *id).min().unwrap_or(0);
-    let mut used = vec![false; orig_controls.len()];
+    // Shown as read: kept, and no control of ours takes its place.
+    let kept: Vec<bool> = orig_controls.iter().map(|c| control_ids_of(c.xml).iter().any(|id| drawn.contains(id))).collect();
+    let mut used = kept.clone();
     let mut groups = BTreeMap::<u32, String>::new();
+    // Ours that take the place of the file's control they match (in its form: `eligible`).
+    let mut in_place: Vec<Option<String>> = vec![None; orig_controls.len()];
     for control in ours_controls {
         let scope = control.id.as_ref().and_then(|id| radio_forms.get(id)).copied();
         let eligible =
@@ -839,17 +895,24 @@ pub(super) fn merge_forms(orig: Option<&str>, ours: String, radio_forms: &std::c
             .enumerate()
             .find(|(k, other)| eligible(*k, other) && other.name == control.name)
             .or_else(|| orig_controls.iter().enumerate().find(|(k, other)| eligible(*k, other)));
-        let (form, xml) = if let Some((k, other)) = found {
+        if let Some((k, other)) = found {
             used[k] = true;
-            (scope.unwrap_or(other.form), with_unmodelled(control.xml, other.xml))
+            in_place[k] = Some(with_unmodelled(control.xml, other.xml));
         } else {
-            (scope.unwrap_or(first_form), control.xml.to_string())
-        };
-        groups.entry(form).or_default().push_str(&xml);
+            groups.entry(scope.unwrap_or(first_form)).or_default().push_str(control.xml);
+        }
     }
-    // Remove original control subtrees, then insert replacements at their own form's close.
-    // Edits use offsets into the same original XML, so form properties and nesting stay intact.
-    let mut edits: Vec<(usize, usize, String)> = orig_controls.iter().map(|c| (c.span.0, c.span.1, String::new())).collect();
+    // Replace each original control subtree with ours that matched it (removing it when none
+    // did, keeping it when shown as read), so the file's order stays; insert the rest at their
+    // own form's close. Edits use offsets into the same original XML, so form properties and
+    // nesting stay intact.
+    let mut edits: Vec<(usize, usize, String)> = orig_controls
+        .iter()
+        .zip(kept)
+        .zip(in_place)
+        .filter(|((_, kept), _)| !kept)
+        .map(|((c, _), xml)| (c.span.0, c.span.1, xml.unwrap_or_default()))
+        .collect();
     for (form, at) in closes {
         if let Some(controls) = groups.remove(&form) {
             edits.push((at, at, controls));
