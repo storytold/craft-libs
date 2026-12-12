@@ -160,7 +160,10 @@ impl<'a> Blip<'a> {
             if !work.charge(self.data.len().saturating_add(want), "metafile") {
                 return None;
             }
-            let out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(self.data, want).ok()?;
+            let mut out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(self.data, want).ok()?;
+            // The inflater's buffer grows by doubling and is cut, not shrunk: give its spare room
+            // back with the refund, so the picture holds no more than it is charged.
+            out.shrink_to_fit();
             work.left = work.left.saturating_add(want - out.len().min(want));
             out
         } else {
