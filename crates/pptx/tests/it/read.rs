@@ -2,6 +2,8 @@
 
 use super::common;
 
+use craft_drawingml::color::{Rgba, SchemeSlot};
+use craft_drawingml::style::Fill;
 use craft_opc::{PackageOut, RelsOut};
 use craft_pptx::{Defaults, Geom, LayoutType, Master, PhType, Plain, Presentation, ShapeKind, Size};
 
@@ -251,6 +253,67 @@ fn other_files_are_refused() {
     assert!(craft_pptx::sniff(&doc), "a package, but not a presentation");
     assert!(matches!(craft_pptx::import(&doc, &Plain), Err(craft_pptx::Error::NotPptx(_))));
     assert!(craft_pptx::import_theme(&doc).is_err());
+}
+
+const THEME_MANAGER: &str = "theme/start.xml";
+const THEME_PART: &str = "styles/linked-theme.xml";
+const SWATCH: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="#315D82"/></svg>"##;
+
+/// Original in-memory package with an ISO/IEC 29500-1 theme manager and an authored SVG swatch.
+fn theme_file(main: &str, manager_target: Option<&str>, theme: String) -> Vec<u8> {
+    let mut manager_rels = vec![("officeDocument", "presentation.xml")];
+    if let Some(target) = manager_target {
+        manager_rels.push(("theme", target));
+    }
+    package(
+        &[
+            (THEME_MANAGER, "application/vnd.openxmlformats-officedocument.themeManager+xml", format!(r#"<a:themeManager {NS}/>"#)),
+            (THEME_PART, "application/vnd.openxmlformats-officedocument.theme+xml", theme),
+            ("theme/presentation.xml", CT_PRES, format!(r#"<p:presentation {NS}/>"#)),
+            ("styles/media/swatch.svg", "image/svg+xml", SWATCH.into()),
+        ],
+        &[("", &[("officeDocument", main)]), (THEME_MANAGER, &manager_rels), (THEME_PART, &[("image", "media/swatch.svg")])],
+    )
+}
+
+fn linked_theme_xml() -> String {
+    common::part(&deck(), "ppt/theme/theme1.xml").replace(
+        "</a:themeElements>",
+        &format!(
+            r#"<a:fmtScheme {NS} name="Swatch"><a:fillStyleLst><a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></a:fillStyleLst></a:fmtScheme></a:themeElements>"#
+        ),
+    )
+}
+
+#[test]
+fn a_theme_manager_resolves_its_theme_and_that_themes_media() {
+    for root in [THEME_MANAGER, THEME_PART] {
+        let bytes = theme_file(root, Some("../styles/linked-theme.xml"), linked_theme_xml());
+        let (theme, media) = craft_pptx::import_theme(&bytes).unwrap();
+        assert_eq!(theme.name, "Harbour");
+        assert_eq!(theme.colors.get(SchemeSlot::Accent1), Rgba::rgb(0x12, 0x34, 0x56));
+        assert_eq!(theme.fonts.major.latin, "Lato");
+        let Some(Fill::Picture(fill)) = theme.format.fills.first() else {
+            panic!("expected the theme's picture fill");
+        };
+        let [item] = media.as_slice() else { panic!("expected one image from the theme part") };
+        assert_eq!(fill.media, item.id);
+        assert_eq!(item.data.as_slice(), SWATCH.as_bytes());
+        assert!(matches!(craft_pptx::import(&bytes, &Plain), Err(craft_pptx::Error::NotPptx(_))));
+    }
+}
+
+#[test]
+fn a_theme_manager_reports_a_missing_or_invalid_theme() {
+    for (target, theme, expected) in [
+        (None, linked_theme_xml(), "has no internal theme relationship"),
+        (Some("../styles/missing.xml"), linked_theme_xml(), "missing or unreadable styles/missing.xml"),
+        (Some("../styles/linked-theme.xml"), format!(r#"<a:themeOverride {NS}/>"#), "styles/linked-theme.xml is not a theme part"),
+    ] {
+        let bytes = theme_file(THEME_MANAGER, target, theme);
+        let error = craft_pptx::import_theme(&bytes).unwrap_err();
+        assert!(matches!(error, craft_pptx::Error::NotPptx(message) if message.contains(expected)));
+    }
 }
 
 /// A slide whose group tree is 40 levels deep, with a shape after it.
