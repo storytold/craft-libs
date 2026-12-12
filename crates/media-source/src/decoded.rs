@@ -59,7 +59,7 @@ pub fn compositor_frame_within(frame: DecodedFrame, pts: Tick, max_bytes: usize)
 }
 
 /// The H.273 code points as [`ColorInfo`], with the defaults [`compositor_frame_within`] names.
-fn color_info(tags: ColorTags, height: u32) -> ColorInfo {
+pub(crate) fn color_info(tags: ColorTags, height: u32) -> ColorInfo {
     let sd = height < 720;
     let matrix = Matrix::from_code(tags.matrix).unwrap_or(if sd { Matrix::Bt601 } else { Matrix::Bt709 });
     let transfer = Transfer::from_code(tags.transfer).unwrap_or(Transfer::Bt709);

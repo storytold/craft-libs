@@ -16,6 +16,9 @@
 //!   structure. That index is the seeking table.
 //! - Units are read back on demand by re-reading the file from the unit's first packet, so the
 //!   index costs a few dozen bytes per access unit.
+//! - [`open_video_es`] indexes an MPEG-1 or MPEG-2 video elementary stream file (`.m2v`, `.m1v`:
+//!   no system layer) the same way, coded frame by coded frame; [`open`] and [`sniff`] do not
+//!   take such a file.
 //! - [`mux`] writes one program as a transport stream to any `io::Write`, frame by frame.
 //!
 //! The module does no decoding. No dependencies beyond `std`, no `unsafe`, builds for
@@ -32,6 +35,8 @@ pub mod mux;
 mod pes;
 mod ps;
 mod ts;
+mod video_es;
+pub use video_es::{VideoEs, open_video_es, sniff_video_es};
 
 use std::fmt;
 use std::io;
@@ -42,7 +47,8 @@ pub use crate::source::{ByteSource, ReadSeekSource};
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum Error {
-    /// Neither a transport stream nor a program stream.
+    /// Neither a transport stream nor a program stream ([`open_video_es`]: no sequence header at
+    /// the start of the file).
     NotMpeg,
     /// Reading the source failed.
     Io(io::Error),
@@ -308,9 +314,10 @@ pub struct Unit {
     /// Bytes of elementary stream (for AV1, with its start codes and emulation prevention
     /// bytes).
     pub size: u32,
-    /// TS: byte offset of the packet holding the first byte; PS: byte offset of its PES packet.
+    /// TS: byte offset of the packet holding the first byte; PS: byte offset of its PES packet;
+    /// elementary stream file: byte offset of the scanned chunk holding it.
     pub(crate) pos: u64,
-    /// Offset of the first byte within that packet's elementary-stream payload.
+    /// Offset of the first byte within that packet's elementary-stream payload (or that chunk).
     pub(crate) offset: u32,
     /// MPEG-1/2 video: the picture's properties.
     pub picture: Option<PictureInfo>,
