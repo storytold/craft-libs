@@ -327,6 +327,13 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     if !path.try_exists().map_err(|e| e.to_string())? {
         return Err(FILE_GONE.english.into());
     }
+    // Explorer is a shell process that hands the request to the running shell and exits with a
+    // non-zero status on Windows (commonly 1) even when the folder opened and the file was selected.
+    // Waiting for its exit code therefore reports a failure for a reveal that worked. Spawn it and
+    // treat a successful spawn as success; other platforms still use the process' exit status.
+    #[cfg(windows)]
+    let run = |program: &str, args: &[OsString]| reveal_process(program, args).spawn().map(|_| true).map_err(|e| e.to_string());
+    #[cfg(not(windows))]
     let run = |program: &str, args: &[OsString]| reveal_process(program, args).output().map(|o| o.status.success()).map_err(|e| e.to_string());
     reveal_via(std::env::consts::OS, &path, run)
 }
