@@ -160,12 +160,14 @@ pub enum MarkerEdit {
         /// Where the new marker starts.
         at: Tick,
     },
-    /// A primary press without Cmd on a marker, on `Down`: the host seeks to its start.
+    /// A primary press without Cmd on a marker's flag, end or band, on `Down`. What it does is the host's: a seek to
+    /// its start, or nothing, so a drag of the marker leaves the playhead where it is.
     Pressed(MarkerId),
 }
 
-/// A dragged marker's place: the strip's value. A drag moves `start`; an Alt-drag, or a drag of a marker's end, sets
-/// `duration`.
+/// A dragged marker's place: the strip's value. A drag of a point marker's flag, or of a range marker's band, moves
+/// `start` and keeps `duration`; a drag of a range marker's flag moves `start` and keeps the end; a drag of its end, or
+/// an Alt-drag of a point marker's flag, sets `duration` and keeps `start`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MarkerSpan {
@@ -225,15 +227,39 @@ pub struct MarkerStripStyle {
     square_tip: bool,
 }
 
-/// A marker drag under way: which marker, whether it sets the duration, and the marker's start and duration when it
-/// was grabbed.
+/// Which of a marker's parts a press is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarkerPart {
+    /// The flag at its start.
+    Flag,
+    /// The end of a marker with a length.
+    End,
+    /// The band between a range marker's flag and its end.
+    Band,
+}
+
+/// What a marker drag changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum GrabMode {
+    /// The whole marker moves, its length kept: a point marker's flag, or a range marker's band.
+    #[default]
+    Move,
+    /// The start moves and the end stays: a range marker's flag.
+    Start,
+    /// The end moves and the start stays: a range marker's end, or Alt on a point marker's flag.
+    End,
+}
+
+/// A marker drag under way: which marker, what it changes, the marker's start and duration when it was grabbed, and
+/// how far after the start the press went down, so a band grabbed in its middle keeps that point under the pointer.
 #[derive(Clone, Copy, Debug, Default)]
 struct Grab {
     id: GestureId,
     marker: MarkerId,
-    length_drag: bool,
+    mode: GrabMode,
     start: Tick,
     length: Tick,
+    offset: Tick,
     /// The place the drag has reached, as drawn.
     now: (Tick, Tick),
 }
@@ -258,8 +284,10 @@ struct Report {
 /// at its time (the point at [`MARKER_POINT`] of the height), coloured by its label, a duration bar for range markers,
 /// the name beside it when there is room, or only in the flag's tooltip, as the app's [`MarkerNames`] says.
 ///
-/// After Effects' gestures (EffectCraft `markers_ui.rs:1`): a press reports [`MarkerEdit::Pressed`], drag moves (snapping to [`snap`](Self::snap)), Alt-drag
-/// sets the duration, Cmd-click (Ctrl-click on Windows and Linux) deletes, a double-click opens the dialog, a secondary
+/// The gestures: a press reports [`MarkerEdit::Pressed`]; drags snap to [`snap`](Self::snap). A point marker's flag
+/// moves it, and Alt on it pulls out a length. A range marker's flag moves its start and its end moves its end, each
+/// keeping the other; a drag of the band between them moves the whole marker. Cmd-click (Ctrl-click on Windows and
+/// Linux) on a flag deletes, a double-click opens the dialog, a secondary
 /// click is reported for the app's menu (Settings, Convert, Delete). The drag is the strip's value, a [`MarkerSpan`]:
 /// one gesture from press to release, Esc cancels. With [`bin`](Self::bin) a marker dragged out of the bin at the
 /// right end adds one where it is dropped. Tooltips show name and comment. Keyboard: the markers are one roving
@@ -333,9 +361,9 @@ impl<'a> MarkerStrip<'a> {
         }
     }
 
-    /// A primary press on the flag or the end of marker `id`, both the marker's: a press seeks to its start and a double
-    /// press opens it, on either; Enter on the focused flag opens it too.
-    fn flag_press(cx: &mut Cx<'_, Self>, id: MarkerId, press: PressState, end: bool, report: &mut Report) {
+    /// A primary press on `part`, the flag, the end or the band of marker `id`, all the marker's: a press reports
+    /// [`MarkerEdit::Pressed`] and a double press opens it, on any; Enter on the focused flag (`flag`) opens it too.
+    fn flag_press(cx: &mut Cx<'_, Self>, id: MarkerId, part: PartRef, press: PressState, flag: bool, report: &mut Report) {
         // `Down` comes once per press (its first pass), so a press seeks once; Cmd-click deletes instead. The second
         // press of a double click seeks again, then opens the dialog below.
         if let PressPhase::Down { start, .. } = press.phase
@@ -347,11 +375,10 @@ impl<'a> MarkerStrip<'a> {
         if press.double_pressed() {
             report.edits.push(MarkerEdit::Open(id));
         }
-        let part = if end { MARKER_END.at(id.0) } else { MARKER.at(id.0) };
         match cx.part_activated(part) {
-            // An assistive technology's click is a press: it seeks, on the end too, which the keys don't reach.
+            // An assistive technology's click is a press: it is reported, on the end too, which the keys don't reach.
             Some(craft_ui::runtime::commands::FireSource::Access) => report.edits.push(MarkerEdit::Pressed(id)),
-            Some(craft_ui::runtime::commands::FireSource::Key) if !end => report.edits.push(MarkerEdit::Open(id)),
+            Some(craft_ui::runtime::commands::FireSource::Key) if flag => report.edits.push(MarkerEdit::Open(id)),
             _ => {}
         }
     }
@@ -463,6 +490,8 @@ impl Component for MarkerStrip<'_> {
                     .part(MARKER.at(marker.id.0), hit)
                     .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
+                    // A drag of the flag moves it along the strip, as the end's does.
+                    .cursor(CursorIcon::ResizeHorizontal)
                     .focusable()
                     .deletes();
                 if !tip.is_empty() {
@@ -478,14 +507,19 @@ impl Component for MarkerStrip<'_> {
                     .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
                     .cursor(CursorIcon::ResizeHorizontal)
-                    .pointer_only("the marker's flag takes the keys; Alt on its drag sets the length too");
+                    .pointer_only("the marker's flag takes the keys; the Marker dialog sets the length too");
             }
-            // The band between a range marker's flag and its end takes only the right-click, so a primary press there
-            // still reaches what is under the strip (the ruler's scrub); the flags and ends lie above it.
+            // The band between a range marker's flag and its end is the marker's too: a drag of it moves the whole
+            // marker, and a press there reaches nothing under the strip (the ruler's scrub). The flags and ends, at
+            // handle priority, lie above it.
             if let Some(end) = Self::end_x(&axis, marker, rect.left()) {
                 let band = Rect::from_min_max(pos2(x.max(rect.left()), rect.top()), pos2(end.min(rect.right()), rect.top() + height));
                 if band.is_positive() {
-                    cx.part(MARKER_RANGE.at(marker.id.0), band).sense(Sense::CONTEXT_CLICK).pointer_only("the marker's flag takes the keys");
+                    cx.part(MARKER_RANGE.at(marker.id.0), band)
+                        .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
+                        .cursor(CursorIcon::Grab)
+                        .drag_cursor(CursorIcon::Grabbing)
+                        .pointer_only("the marker's flag takes the keys");
                 }
             }
         }
@@ -508,29 +542,44 @@ impl Component for MarkerStrip<'_> {
         let (reach, strip) = (cx.style.reach, cx.rect);
         let mut report = Report::default();
         for marker in self.sorted() {
-            let band = MARKER_RANGE.at(marker.id.0);
-            if let Some(result) = cx.part_if_declared(band) {
-                let press = result.press;
-                Self::menu_press(cx, marker.id, band, press, &mut report);
-            }
-            // The flag, and the end of a marker with a length: a drag of the end sets the length, as Alt on the flag.
-            for (part, end) in [(MARKER.at(marker.id.0), false), (MARKER_END.at(marker.id.0), true)] {
+            // The flag, the end of a marker with a length and the band between them, all the marker's: a drag of the
+            // flag moves a point marker and a range marker's start; of the end, the end; of the band, the whole marker.
+            let parts = [
+                (MARKER.at(marker.id.0), MarkerPart::Flag),
+                (MARKER_END.at(marker.id.0), MarkerPart::End),
+                (MARKER_RANGE.at(marker.id.0), MarkerPart::Band),
+            ];
+            for (part, which) in parts {
                 let Some(result) = cx.part_if_declared(part) else { continue };
                 let press = result.press;
                 Self::menu_press(cx, marker.id, part, press, &mut report);
-                Self::flag_press(cx, marker.id, press, end, &mut report);
-                if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
-                    continue;
-                }
+                Self::flag_press(cx, marker.id, part, press, which == MarkerPart::Flag, &mut report);
+                let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { continue };
                 match press.phase {
                     PressPhase::DragStart { .. } => {
                         let id = next_gesture_id(&cx.response.ctx);
+                        let ranged = marker.duration > Tick::ZERO;
+                        let mode = match which {
+                            MarkerPart::End => GrabMode::End,
+                            MarkerPart::Band => GrabMode::Move,
+                            // Alt on the flag drags the end, as its end would: it pulls a length out of a point
+                            // marker and, dragged again, changes that length.
+                            MarkerPart::Flag if press.mods.alt => GrabMode::End,
+                            MarkerPart::Flag if ranged => GrabMode::Start,
+                            MarkerPart::Flag => GrabMode::Move,
+                        };
+                        // Where in the marker the press went down: a band moves by the pointer's travel, not to it.
+                        let offset = match mode {
+                            GrabMode::Move => axis.tick_at(start.origin.x, strip.left()) - marker.start,
+                            GrabMode::Start | GrabMode::End => Tick::ZERO,
+                        };
                         let grab = Grab {
                             id,
                             marker: marker.id,
-                            length_drag: end || press.mods.alt,
+                            mode,
                             start: marker.start,
                             length: marker.duration,
+                            offset,
                             now: (marker.start, marker.duration),
                         };
                         *cx.press_slot::<Grab>() = Some(grab);
@@ -539,11 +588,22 @@ impl Component for MarkerStrip<'_> {
                     }
                     PressPhase::Drag { pos, .. } => {
                         if let Some(grab) = *cx.press_slot::<Grab>() {
-                            let at = self.settle(&axis, reach, axis.tick_at(pos.x, strip.left()), Some(grab.start));
-                            let span = if grab.length_drag {
-                                MarkerSpan::new(marker.id, grab.start, at.max(grab.start) - grab.start)
-                            } else {
-                                MarkerSpan::new(marker.id, at, grab.length)
+                            let pointer = axis.tick_at(pos.x, strip.left());
+                            let end = grab.start + grab.length;
+                            let span = match grab.mode {
+                                GrabMode::End => {
+                                    let at = self.settle(&axis, reach, pointer, Some(end));
+                                    MarkerSpan::new(marker.id, grab.start, at.max(grab.start) - grab.start)
+                                }
+                                // The start stops at the end: a range marker shrinks to a point, never past it.
+                                GrabMode::Start => {
+                                    let at = self.settle(&axis, reach, pointer, Some(grab.start)).min(end);
+                                    MarkerSpan::new(marker.id, at, end - at)
+                                }
+                                GrabMode::Move => {
+                                    let at = self.settle(&axis, reach, pointer - grab.offset, Some(grab.start));
+                                    MarkerSpan::new(marker.id, at, grab.length)
+                                }
                             };
                             if let Some(held) = cx.press_slot::<Grab>().as_mut() {
                                 held.now = (span.start, span.duration);
@@ -564,7 +624,9 @@ impl Component for MarkerStrip<'_> {
                             report.span = Some(EditEvent::cancel(grab.id, reason.into(), Some(Mixed::Same(before))));
                         }
                     }
-                    PressPhase::Release { click: true, .. } if !end && press.mods.cmd => report.edits.push(MarkerEdit::Delete(marker.id)),
+                    PressPhase::Release { click: true, .. } if which == MarkerPart::Flag && press.mods.cmd => {
+                        report.edits.push(MarkerEdit::Delete(marker.id))
+                    }
                     _ => {}
                 }
             }

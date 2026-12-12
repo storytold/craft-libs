@@ -8,8 +8,8 @@ use std::rc::Rc;
 use craft_theme::{Contrast, Mode, TypeRole};
 use craft_timeline::interchange::MarkerKind;
 use craft_timeline::ui::{
-    DragEvent, InOutDrag, MarkerDialog, MarkerDialogAction, MarkerDraft, MarkerEdit, MarkerFields, MarkerPlacement, MarkerStrip, MarkerWords,
-    RangeGrab, RulerLook, RulerWithMarkers, SplitMarks, TimeAxis, TimelineLook, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks,
+    DragEvent, InOutDrag, MarkerDialog, MarkerDialogAction, MarkerDraft, MarkerEdit, MarkerFields, MarkerPlacement, MarkerSpan, MarkerStrip,
+    MarkerWords, RangeGrab, RulerLook, RulerWithMarkers, SplitMarks, TimeAxis, TimelineLook, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks,
 };
 use craft_timeline::{FrameRate, Marker, MarkerId, SnapTargets, Tick, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -631,7 +631,7 @@ fn a_right_click_on_a_marker_end_opens_its_markers_menu() {
 }
 
 /// A right-click on a range marker's band, between its flag and its end, opens that marker's menu, also where a point
-/// marker shares its start; a primary press on the band is no marker press.
+/// marker shares its start; a primary press on the band presses that marker, not the point marker at its start.
 #[trial]
 fn a_right_click_on_a_range_band_opens_its_markers_menu() {
     let markers = vec![
@@ -660,7 +660,83 @@ fn a_right_click_on_a_range_band_opens_its_markers_menu() {
     edits.borrow_mut().clear();
     fixture.advance(1.0);
     fixture.click_at(at);
-    assert!(edits.borrow().iter().all(|edit| !matches!(edit, MarkerEdit::Pressed(_))), "a primary click on the band presses no marker");
+    let pressed: Vec<MarkerId> = edits.borrow().iter().filter_map(|edit| if let MarkerEdit::Pressed(id) = edit { Some(*id) } else { None }).collect();
+    assert_eq!(pressed, vec![MarkerId(4)], "a primary click on the band presses its own marker");
+}
+
+/// A drag of a range marker's flag moves its start and keeps its end.
+#[trial]
+fn dragging_a_range_marker_flag_moves_its_start_and_keeps_its_end() {
+    let markers = vec![Marker { id: MarkerId(2), start: secs(2.0), duration: secs(4.0), name: "Swell".into(), ..Marker::default() }];
+    let span = drag_marker_part(markers, "markers.marker.2", 1.0);
+    assert!(span.start > secs(2.0), "the start moved later: {:?}", span.start);
+    assert_eq!(span.start + span.duration, secs(6.0), "the end stays");
+}
+
+/// A range marker's flag dragged past its end stops there: the marker shrinks to a point, never turns inside out.
+#[trial]
+fn a_range_marker_flag_stops_at_its_end() {
+    let markers = vec![Marker { id: MarkerId(2), start: secs(2.0), duration: secs(1.0), name: "Swell".into(), ..Marker::default() }];
+    let span = drag_marker_part(markers, "markers.marker.2", 4.0);
+    assert_eq!(span.start, secs(3.0), "the start stopped at the end");
+    assert_eq!(span.duration, Tick::ZERO, "no length is left");
+}
+
+/// A drag of a range marker's band moves the whole marker by the pointer's travel and keeps its length.
+#[trial]
+fn dragging_a_range_marker_band_moves_the_whole_marker() {
+    let markers = vec![Marker { id: MarkerId(2), start: secs(2.0), duration: secs(4.0), name: "Swell".into(), ..Marker::default() }];
+    let span = drag_marker_part(markers, "markers.markerRange.2", 1.0);
+    assert!(span.start > secs(2.0) && span.start < secs(4.0), "the marker moved by the travel, not to the pointer: {:?}", span.start);
+    assert_eq!(span.duration, secs(4.0), "the length stays");
+}
+
+/// A point marker's flag still moves the whole marker.
+#[trial]
+fn dragging_a_point_marker_flag_moves_it() {
+    let markers = vec![Marker { id: MarkerId(2), start: secs(2.0), name: "Cue".into(), ..Marker::default() }];
+    let span = drag_marker_part(markers, "markers.marker.2", 1.0);
+    assert!(span.start > secs(2.0), "the marker moved later: {:?}", span.start);
+    assert_eq!(span.duration, Tick::ZERO, "it stays a point");
+}
+
+/// Alt on a range marker's flag drags its end, as it did when it pulled that length out: the start stays.
+#[trial]
+fn alt_dragging_a_range_marker_flag_changes_its_length_and_keeps_its_start() {
+    let markers = vec![Marker { id: MarkerId(2), start: secs(2.0), duration: secs(1.0), name: "Swell".into(), ..Marker::default() }];
+    let span = drag_marker_part_holding(markers, "markers.marker.2", 2.0, Modifiers::ALT);
+    assert_eq!(span.start, secs(2.0), "the start stays");
+    assert!(span.duration > secs(1.0), "the length grew: {:?}", span.duration);
+}
+
+/// Drags the strip's part keyed `key` by `seconds` to the right and returns the span the drag committed.
+fn drag_marker_part(markers: Vec<Marker>, key: &str, seconds: f64) -> MarkerSpan {
+    drag_marker_part_holding(markers, key, seconds, Modifiers::NONE)
+}
+
+/// As [`drag_marker_part`], with `mods` held through the drag.
+fn drag_marker_part_holding(markers: Vec<Marker>, key: &str, seconds: f64, mods: Modifiers) -> MarkerSpan {
+    let spans = Rc::new(RefCell::new(Vec::new()));
+    let seen = spans.clone();
+    let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+    let mut fixture = Fixture::new(move |ui| {
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), secs(60.0)).strip().show(ui, |ui, _| {
+            let out = MarkerStrip::new("Markers", &markers).automation_key("markers").show(ui);
+            seen.borrow_mut().extend(out.span);
+        });
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let part = fixture.tree().find_key(key);
+    assert_eq!(part.len(), 1, "{key} is keyed under the strip");
+    let at = fixture.tree().bounds_of(part[0]).expect("the part's bounds").center();
+    fixture.hold(mods);
+    fixture.drag_at(at, vec2((seconds * POINTS_PER_SECOND) as f32, 0.0));
+    fixture.hold(Modifiers::NONE);
+    let committed = spans.borrow().iter().rev().find_map(|event| match event {
+        craft_behavior::EditEvent::Commit { after, .. } => Some(*after),
+        _ => None,
+    });
+    committed.expect("the drag commits")
 }
 
 /// A range marker whose flag is scrolled out of view keeps its end and band in view, and a right-click on the end still
