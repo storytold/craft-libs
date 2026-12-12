@@ -151,7 +151,7 @@ fn sections(bytes: &[u8]) -> Result<Sections<'_>> {
     };
     let mut ranges = Vec::new();
     let (mut raw, mut cam) = (None, None);
-    let mut identity = Camera::default();
+    let (mut identity, mut previews) = (Camera::default(), Vec::new());
     for e in dir[12..].as_chunks::<12>().0 {
         let start = word(e, 0)?;
         let stop = start.checked_add(word(e, 4)?).ok_or_else(bad)?;
@@ -171,13 +171,7 @@ fn sections(bytes: &[u8]) -> Result<Sections<'_>> {
                             return Err(bad());
                         }
                     }
-                    2 if word(s, 12)? == 18 && (identity.model.is_none() || identity.make.is_none() || identity.unique_model.is_none()) => {
-                        if let Some(exif) = camera(&s[28..]) {
-                            identity.make = identity.make.or(exif.make);
-                            identity.model = identity.model.or(exif.model);
-                            identity.unique_model = identity.unique_model.or(exif.unique_model);
-                        }
-                    }
+                    2 if word(s, 12)? == 18 => previews.push((word(s, 16)?, word(s, 20)?, s)),
                     _ => {}
                 }
             }
@@ -191,6 +185,20 @@ fn sections(bytes: &[u8]) -> Result<Sections<'_>> {
             b"CAMF" if !s.starts_with(b"SECc") || short(s, 6)? != 2 || cam.is_some() => return Err(bad()),
             b"CAMF" => cam = Some(s),
             _ => {}
+        }
+    }
+    // The largest JPEG supplies identity. Ties fall back to the section
+    // bytes so that directory order cannot change the result. Smaller
+    // previews and nonblank properties only fill or override fields.
+    previews.sort_unstable_by(|a, b| (b.0.saturating_mul(b.1), b.0, b.1, b.2).cmp(&(a.0.saturating_mul(a.1), a.0, a.1, a.2)));
+    for (.., s) in previews {
+        if identity.model.is_some() && identity.make.is_some() && identity.unique_model.is_some() {
+            break;
+        }
+        if let Some(exif) = camera(&s[28..]) {
+            identity.make = identity.make.or(exif.make);
+            identity.model = identity.model.or(exif.model);
+            identity.unique_model = identity.unique_model.or(exif.unique_model);
         }
     }
     Ok(Sections { raw: raw.ok_or_else(bad)?, cam, camera: identity })

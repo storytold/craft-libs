@@ -385,3 +385,37 @@ fn fill_before_exif_is_allowed() {
     s.insert(30, 255);
     assert_eq!(camera(&s[28..]).unwrap().model.as_deref(), Some("Example"));
 }
+
+fn with_previews(sections: impl IntoIterator<Item = Vec<u8>>) -> Vec<u8> {
+    let mut b = planar(35);
+    let mut dir = b.split_off(b.len() - 28);
+    dir.truncate(24);
+    let mut count = 1;
+    for section in sections {
+        dir.extend((b.len() as u32).to_le_bytes());
+        dir.extend((section.len() as u32).to_le_bytes());
+        dir.extend(b"IMA2");
+        b.extend(section);
+        count += 1;
+    }
+    put(&mut dir, 8, count);
+    dir.extend((b.len() as u32).to_le_bytes());
+    b.extend(dir);
+    b
+}
+
+#[test]
+fn largest_preview_supplies_identity_in_any_order() {
+    let sized = |name: &str, w: u32, h: u32| {
+        let mut s = preview_section(272, name, false);
+        put(&mut s, 16, w);
+        put(&mut s, 20, h);
+        s
+    };
+    let model = |sections: Vec<Vec<u8>>| crate::probe_info(&with_previews(sections)).unwrap().camera.model;
+    let (small, large) = (sized("Small", 160, 120), sized("Large", 1600, 1200));
+    assert_eq!(model(vec![small.clone(), large.clone()]).as_deref(), Some("Large"));
+    assert_eq!(model(vec![large, small]).as_deref(), Some("Large"));
+    let (a, b) = (sized("Alpha", 640, 480), sized("Bravo", 640, 480));
+    assert_eq!(model(vec![a.clone(), b.clone()]), model(vec![b, a]));
+}
