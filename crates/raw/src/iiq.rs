@@ -290,9 +290,18 @@ fn pixels(dir: &Directory<'_>, width: usize, height: usize, format: usize, mode:
     if mode == Mode::Header {
         return Ok(Vec::new());
     }
-    let mut out = vec![0; count];
+    let mut out = zeroed(count)?;
     out.par_chunks_exact_mut(width).zip(payloads).try_for_each(|(row, payload)| unpack(payload, row, format))?;
     Ok(out)
+}
+
+// MAX_SAMPLES u16 words are 2 GiB, beyond isize::MAX on a 32-bit target,
+// where `vec!` would panic on capacity overflow instead of failing.
+fn zeroed(count: usize) -> Result<Vec<u16>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(count).map_err(|_| RawError::Limit("IIQ mosaic allocation"))?;
+    v.resize(count, 0);
+    Ok(v)
 }
 
 // Each row has left/right black offsets and each column has top/bottom
@@ -537,6 +546,14 @@ mod tests {
         bytes.extend(base);
         bytes.extend([1, 274, 3, 1, 0, 1, 0, 0, 0].into_iter().flat_map(u16::to_le_bytes));
         bytes
+    }
+
+    #[test]
+    fn mosaic_beyond_address_space_is_a_limit_error() {
+        // On 32-bit, 2^30 u16 samples exceed isize::MAX bytes. Exercise
+        // the same overflow here with a count that does so on 64-bit.
+        assert!(matches!(zeroed(isize::MAX as usize / 2 + 1), Err(RawError::Limit(_))));
+        assert_eq!(zeroed(3).unwrap(), [0; 3]);
     }
 
     #[test]
