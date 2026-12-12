@@ -225,6 +225,11 @@ impl PaintUi<'_> {
         let env = Env::of(self.ui);
         let mut child = child;
         let under = label::leaf_under(&env, &side, &child, (self.enabled, self.size));
+        // An inert child takes no space unless it is the item the scope shows, so it shows at `rect` without its label,
+        // as `label::flow_leaf` shows one in flow.
+        if !env.item_facts.as_ref().is_some_and(|facts| facts.item == id) && child.inert() {
+            return self.child_with(id, rect, child, None, under.inside.clone());
+        }
         let beside = side.layout == label::FieldLayout::Beside;
         // A label joins the group's column only where the column, the gap and the child's least fit `rect`; in a
         // narrower cell it keeps its own width, so it is never pushed above a child that fits beside it.

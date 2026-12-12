@@ -374,6 +374,16 @@ pub(crate) fn flow_leaf<C: Show>(
     child: C,
     trailing: Option<Trailing<'_>>,
 ) -> C::Output {
+    // An inert child takes no space unless it is the item the scope shows, so its label and row go with it, as in
+    // `show_leaf_in_flow`.
+    if !env.item_facts.as_ref().is_some_and(|facts| facts.item == id) && child.inert() {
+        return crate::contract::run::show_leaf(
+            &mut Some(crate::contract::Props::id(child, id)),
+            ui,
+            (crate::contract::run::ShowAt::Flow, env),
+            None,
+        );
+    }
     // In a grid the row is the grid's next cell, read under its column's group, as `run` shows any other cell: the
     // room before the row is the whole grid's, and a row placed there would stand under the one before it.
     let ctx = ui.ctx().clone();
