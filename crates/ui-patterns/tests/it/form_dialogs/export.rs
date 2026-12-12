@@ -4,12 +4,12 @@ use craft_behavior::PixelSize;
 use craft_ui::contract::{Bind, Role, SaveKey};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    ExportAsDialog, ExportAsResult, ExportFormat, ExportOptions, ExportOptionsKind, ExportSize, FormatOptions, FormatOptionsDialog, HostedExportAs,
-    HostedFormatOptions, JpegOptions, OutputPathRow, Resample, ScaleRow, ScaleSize, SizeEstimate,
+    ExportAsDialog, ExportAsResult, ExportFormat, ExportOptions, ExportOptionsKind, ExportPreview, ExportSize, FormatOptions, FormatOptionsDialog,
+    HostedExportAs, HostedFormatOptions, JpegOptions, OutputPathRow, PreviewState, Resample, ScaleRow, ScaleSize, SizeEstimate,
 };
 use craft_ui::runtime::requests::PathRequest;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -37,6 +37,142 @@ fn requested_file(name: &str) -> String {
     fixture.settle();
     let filed = asked.borrow().clone().expect("Export files a save request");
     filed.file_name.expect("the request names a file")
+}
+
+#[trial]
+fn export_as_edge_resize_grows_the_preview_well() {
+    let mut options = ExportOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1440.0, 1000.0)).settle();
+    let layer = craft_ui::testing::snapshot::layer_rects(fixture.ctx()).into_iter().max_by(|a, b| a.area().total_cmp(&b.area())).unwrap();
+    let before = fixture.by_label("Preview").expect("the preview well").rect;
+    fixture.drag_at(egui::pos2(layer.right() - 1.0, layer.center().y), egui::vec2(140.0, 0.0)).idle(4);
+    let after = fixture.by_label("Preview").expect("the resized preview well").rect;
+    assert!(after.width() > before.width() + 60.0, "the preview grows from {before:?} to {after:?}");
+    let export = fixture.by_label("Export…").expect("the export action");
+    assert!(fixture.visible(&export).is_some_and(|target| target.rect.area() > 0.0), "the export action stays visible");
+}
+
+#[trial]
+fn export_as_keeps_its_footer_reachable_with_larger_fonts_in_a_short_viewport() {
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    for scale in [14.0 / 12.0, 16.0 / 12.0] {
+        let open = Rc::new(Cell::new(false));
+        let shown = Rc::clone(&open);
+        let asked = Rc::new(RefCell::new(None::<PathRequest>));
+        let requests = Rc::clone(&asked);
+        let mut options = ExportOptions::default();
+        let mut fixture = Fixture::new(move |ui| {
+            if shown.get() {
+                let mut out = ExportAsDialog::new("Poster", document(), Bind::bound(&mut options)).show(ui);
+                if let Some(request) = out.requests.take_path() {
+                    *requests.borrow_mut() = Some(request);
+                }
+            }
+        });
+        fixture.room(Vec2::new(640.0, 480.0)).pixels_per_point(1.65).settle();
+        let mut fonts = fixture.ctx().fonts(|fonts| fonts.definitions().clone());
+        // PhotoCraft changes the loaded faces independently of display scaling.
+        for data in fonts.font_data.values_mut() {
+            Arc::make_mut(data).tweak.scale *= scale;
+        }
+        let (face, resized_scale) = fonts.font_data.iter().next().map(|(name, data)| (name.clone(), data.tweak.scale)).expect("the fixture fonts");
+        fixture.ctx().set_fonts(fonts);
+        open.set(true);
+        fixture.settle();
+        assert_eq!(fixture.ctx().fonts(|fonts| fonts.definitions().font_data[&face].tweak.scale), resized_scale);
+
+        let dialog = |fixture: &Fixture| fixture.by_role(Role::DIALOG).first().expect("Export As is open").rect;
+        let visible_export = |fixture: &Fixture| {
+            let export = fixture.by_label("Export…").expect("the export action");
+            assert!(fixture.ctx().viewport_rect().contains_rect(export.rect), "Export fits the short viewport at {scale}: {export:?}");
+            assert!(dialog(fixture).contains_rect(export.rect), "Export stays inside the dialog at {scale}: {export:?}");
+            export
+        };
+        let _ = visible_export(&fixture);
+        let initial = dialog(&fixture);
+        fixture.drag_at(egui::pos2(initial.center().x, initial.bottom() - 1.0), egui::vec2(0.0, -80.0)).idle(4);
+        assert!(dialog(&fixture).height() < initial.height() - 10.0, "the bottom edge resizes the dialog at {scale}");
+        let export = visible_export(&fixture);
+        fixture.click(&export).settle();
+        assert!(asked.borrow().is_some(), "Export opens the save request at {scale}");
+    }
+}
+
+#[trial]
+fn actual_pixels_requires_full_output_for_the_current_request() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1440.0, 1000.0)).pixels_per_point(2.0);
+    let source = PixelSize::new(6000, 4000);
+    host.borrow_mut().open(HostedExportAs::new("Poster", source, ExportOptions::default()));
+    fixture.settle();
+    let take_preview_request = || host.borrow_mut().get_mut::<HostedExportAs>().unwrap().wanted_preview();
+    let revision = take_preview_request().expect("the initial preview request").revision;
+    fixture.settle();
+    assert!(take_preview_request().is_none(), "an unchanged form has no new preview request");
+    let set_preview = |state| host.borrow_mut().get_mut::<HostedExportAs>().unwrap().set_preview(state);
+    let texture_id = egui::TextureId::User(1);
+    let texture = |size| PreviewState::Ready(egui::load::SizedTexture::new(texture_id, size));
+    set_preview(ExportPreview::new(revision, texture(egui::vec2(300.0, 200.0))));
+    fixture.settle();
+    assert!(fixture.by_label("Fit").is_some());
+    assert!(fixture.by_label("Actual Pixels").is_none(), "a proxy is not actual output pixels");
+
+    set_preview(ExportPreview::new(revision, texture(egui::vec2(300.0, 200.0))).output_pixels());
+    fixture.settle();
+    assert!(fixture.by_label("Actual Pixels").is_none(), "an inconsistent size stays a proxy");
+
+    let output_size = egui::vec2(source.width as f32, source.height as f32);
+    set_preview(ExportPreview::new(revision, texture(output_size)).output_pixels());
+    fixture.settle();
+    let painted = |fixture: &mut Fixture| {
+        let mesh = fixture
+            .frame_shapes()
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == texture_id => Some(mesh),
+                _ => None,
+            })
+            .expect("the preview texture was painted");
+        let uv = egui::Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.uv).collect::<Vec<_>>());
+        (mesh.calc_bounds(), uv)
+    };
+    let assert_whole_picture = |fixture: &mut Fixture| {
+        let (_, uv) = painted(fixture);
+        // The pane's border may trim a point of the fitted mesh.
+        assert!(uv.width() > 0.99 && uv.height() > 0.99, "the complete picture is fitted: {uv:?}");
+    };
+    assert_whole_picture(&mut fixture);
+    let preview = fixture.by_label("Preview").expect("the preview well");
+    fixture.frame(vec![pointer::moved(preview.center())]);
+    fixture.frame(vec![pointer::zoom_wheel(-40.0)]).settle();
+    assert_whole_picture(&mut fixture);
+    fixture.frame(vec![pointer::zoom_wheel(40.0)]).settle();
+    let (_, uv) = painted(&mut fixture);
+    assert!(uv.width() < 0.99, "wheel zoom in still crops the picture: {uv:?}");
+
+    let actual = fixture.by_label("Actual Pixels").expect("the real size control");
+    fixture.click(&actual).settle();
+    let (onscreen, uv) = painted(&mut fixture);
+    let visible_texels = uv.width() * output_size.x;
+    let device_pixels = onscreen.width() * fixture.ctx().pixels_per_point();
+    assert!((device_pixels - visible_texels).abs() < 1.0, "Actual Pixels should give each texel one device pixel");
+    let fit = fixture.by_label("Fit").expect("the return to fit");
+    fixture.click(&fit).settle();
+    assert_whole_picture(&mut fixture);
+
+    let width = fixture.by_label("Width").expect("export width");
+    fixture.click(&width).settle().key(Key::A, Modifiers::COMMAND).type_text("600").key(Key::Tab, Modifiers::NONE).settle();
+    let edited = take_preview_request().expect("the edit requests a fresh preview");
+    assert!(edited.revision > revision);
+    assert_eq!(edited.options.output_size(source).width, 600);
+    assert!(fixture.by_label("Actual Pixels").is_none(), "the previous answer no longer describes the output");
 }
 
 /// The suggested file name is the document's with what no file name holds turned into underscores; spaces and dots

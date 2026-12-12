@@ -6,7 +6,7 @@ use super::{
     ExportAsResult, ExportFormat, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportPreview, ExportProfile, ExportSize, ExportWords,
     Revisions, ScaleRow, ScaleSize, SizeEstimate, export_file_name, size_error_label,
 };
-use crate::buttons::IconButton;
+use crate::buttons::{Button, IconButton};
 use crate::contract::clicked;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
 use crate::patterns::form_dialogs::form::{read_bind, write_bind};
@@ -18,7 +18,7 @@ use crate::text::TextField;
 use craft_behavior::IconId;
 
 use crate::choice::Checkbox;
-use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Remember as _, SaveKey, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Remember as _, SaveKey, Scroll, Show as _, ShowContainer as _, Sizing};
 
 use crate::display::{Shade, Text};
 
@@ -48,6 +48,11 @@ use std::path::PathBuf;
 
 /// The least and greatest scale, in percent.
 const SCALE_RANGE: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
+/// The opening size of the resizable preview dialog.
+const OPEN_SIZE: egui::Vec2 = egui::vec2(840.0, 620.0);
+/// The smallest dialog size that leaves room for the preview and the independently scrolling settings.
+const LEAST_SIZE: egui::Vec2 = egui::vec2(520.0, 380.0);
+
 /// The key of the save request the dialog files at Export.
 const SAVE_KEY: &str = "export";
 
@@ -266,7 +271,10 @@ impl<'a> ExportAsDialog<'a> {
             .ok_enabled(!saving)
             .accept_stays_open(true)
             .enter_confirms(false)
-            .answers(answers);
+            .collection_body(true)
+            .outer_gesture(true)
+            .answers(answers)
+            .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE)));
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
@@ -289,17 +297,22 @@ impl<'a> ExportAsDialog<'a> {
             }
             let mut held = form.memory::<Held>().clone();
             held.adopt(preview.as_ref());
-            Row::new().show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
+            Row::new().fill().show(ui, |ui, _| {
+                Stack::new().sizing(Sizing::FillHeight).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
                     FieldGroup::new(words.title.clone()).show(ui, |ui, _| pass.settings(ui, values, &mut held));
                 });
-                Stack::new().show(ui, |ui, _| pass.preview(ui, values, &mut held));
+                Stack::new().fill().id_salt("preview").show(ui, |ui, _| pass.preview(ui, values, &mut held));
             });
             let exportable = folder_export || values.scale_all.len() <= 1;
             if !exportable {
                 Text::new(words.folder_needed.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
             }
-            *wanted.borrow_mut() = held.revisions.request(values);
+            // The layout can measure the row again. Publish the revision from the live form pass.
+            if !crate::runtime::measure::active(ui.ctx())
+                && let Some(request) = held.revisions.request(values)
+            {
+                *wanted.borrow_mut() = Some(request);
+            }
             *form.memory::<Held>() = held;
             *latest.borrow_mut() = Some(values.clone());
             exportable
@@ -946,8 +959,31 @@ impl Pass<'_> {
     fn preview(&self, ui: &mut Ui, options: &ExportOptions, held: &mut Held) {
         let words = self.words;
         let state = held.shown.as_ref().map_or(PreviewState::Pending(None), |shown| shown.state.clone());
-        let pane = PreviewPane::state(words.preview.clone(), state, &held.view).click_centres(true).aspect(1.0).show(ui);
+        let ready = matches!(&state, PreviewState::Ready(_));
+        let pane =
+            PreviewPane::state(words.preview.clone(), state, &held.view).fit_below_min_zoom().click_centres(true).sizing(Sizing::Fill).show(ui);
         held.view = pane.view.unwrap_or(pane.shown);
+        if ready {
+            let exact = held.shown.as_ref().is_some_and(|shown| {
+                if let PreviewState::Ready(texture) = &shown.state {
+                    let size = options.output_size(self.source);
+                    shown.output_pixels
+                        && shown.revision == held.revisions.revision
+                        && held.revisions.requested.as_ref() == Some(options)
+                        && texture.size == egui::vec2(size.width as f32, size.height as f32)
+                } else {
+                    false
+                }
+            });
+            Row::new().show(ui, |ui, _| {
+                if clicked(&Button::new(words.fit_preview.clone()).show(ui)) {
+                    held.view = PreviewView::fitting();
+                }
+                if exact && clicked(&Button::new(words.actual_pixels.clone()).show(ui)) {
+                    held.view = held.view.zoomed_to(ui.ctx().pixels_per_point().recip());
+                }
+            });
+        }
         let name = self.formats.iter().find(|format| format.id == options.format).map_or("", |format| format.name).to_uppercase();
         let estimate = match held.shown.as_ref().and_then(|shown| shown.estimate) {
             Some(SizeEstimate::Proxy(bytes)) => words.estimate.fill(&[("size", self.units.file_size(bytes).as_str())]),
