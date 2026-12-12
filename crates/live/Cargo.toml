@@ -1,0 +1,11 @@
+[package]
+name = "craft-live"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "What every app needs from a live session, and nothing about who provides it: sequenced submission, scope locks, lock-free text, presence, invites and conversations, with an in-process mock"
+
+[lints]
+workspace = true

@@ -3461,6 +3461,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-live"
+version = "0.1.0"
+
+[[package]]
 name = "craft-media"
 version = "0.1.0"
 dependencies = [
