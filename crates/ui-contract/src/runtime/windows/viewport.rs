@@ -83,7 +83,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let tool_window = spec.kind == WindowKind::Tool && !spec.taskbar;
     let owner = crate::runtime::egui::pass::current_viewport(ctx);
     let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
-    let waits = open.app_modal && !opened && palette_on_top(ctx, viewport);
+    let waits_for_opening_frame = os == Os::Windows && base_shell(ctx).window_positions();
+    let waits = open.app_modal && !opened && (waits_for_opening_frame || palette_on_top(ctx, viewport));
     let (standing, window_state) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let recreated = tool_window_recreated(os, record.tool_window, tool_window);
         // A window saved maximized opens maximized, over the saved normal size it opens at, which it comes back to when
@@ -104,10 +105,10 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         record.min_size = open.limits.0;
         record.moved_by_app = open.moved_by_app;
         record.cancel_to = cancel_to;
-        if waits && record.facts.is_none() {
-            record.awaits_palettes = Some(frame + PALETTES_LOWER_WITHIN);
+        if waits && record.facts.is_none() && record.awaits_palettes_since.is_none() {
+            record.awaits_palettes_since = Some(frame);
         }
-        record.awaiting_first_paint |= (spec.shown_after_first_paint || record.awaits_palettes.is_some()) && record.facts.is_none();
+        record.awaiting_first_paint |= (spec.shown_after_first_paint || record.awaits_palettes_since.is_some()) && record.facts.is_none();
         if record.title.as_deref() != Some(open.title) {
             record.title = Some(open.title.to_owned());
             // A routed window keeps its handle: the title the system shows changes after this pass.
@@ -238,18 +239,22 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     // A window opened hidden appears once its first pass ran; a window the app's state hides goes and comes back with
     // it. The builder's visibility only opens the window: egui sends no change of it once the window is open. A dialog's
     // window waits for the palettes it lowers too, so it never shows under one.
-    let on_top = PerViewport::<Record>::with(ctx, viewport, |record| record.awaits_palettes.is_some_and(|until| frame < until))
-        && palette_on_top(ctx, viewport);
+    let waiting_since = PerViewport::<Record>::with(ctx, viewport, |record| record.awaits_palettes_since);
+    let waiting_to_reveal = waiting_since.is_some_and(|since| {
+        // A palette can first mount later in the opening frame. On Windows the dialog has
+        // to wait for that frame's mounts before deciding that no palette stands above it.
+        (waits_for_opening_frame && frame == since) || (frame < since.saturating_add(PALETTES_LOWER_WITHIN) && palette_on_top(ctx, viewport))
+    });
     let (reveal, changed) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let changed = std::mem::replace(&mut record.hidden, hidden) != hidden;
-        if on_top {
+        if waiting_to_reveal {
             return (false, changed);
         }
-        record.awaits_palettes = None;
+        record.awaits_palettes_since = None;
         let first = std::mem::take(&mut record.awaiting_first_paint);
         (first || changed, changed)
     });
-    if on_top {
+    if waiting_to_reveal {
         ctx.request_repaint_of(ViewportId::ROOT);
     }
     if hidden && changed {
@@ -270,7 +275,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     PerViewport::<Record>::with(ctx, viewport, |record| {
         let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
         record.in_front_since = match record.in_front_since {
-            _ if hidden || on_top => None,
+            _ if hidden || waiting_to_reveal => None,
             Some(since) if !reveal && !leveled => Some(since),
             _ => Some(frame),
         };

@@ -4314,6 +4314,32 @@ fn dropped_window_input_drops_what_a_root_menu_above_a_palette_queued() {
     }
 }
 
+/// Input received by the lifted window while window input is dropped stays dropped when its owner reads again.
+#[trial]
+fn a_lifted_window_cannot_queue_dropped_input_until_the_owner_is_live() {
+    use craft_ui::runtime::frame::WindowInput;
+
+    let bed = MenuUnderPalette::open();
+    let window = bed.window();
+    let at = bed.row_in(window);
+    bed.windows.window_input(WindowInput::Dropped);
+    bed.windows.send(window, vec![moved(at), press(at), release(at)]);
+    let hover = vec![egui::HoveredFile { path: Some("image.png".into()), ..Default::default() }];
+    bed.frame_with_files(vec![], Some(window), hover, vec!["image.png".to_owned()]);
+
+    bed.windows.window_input(WindowInput::Live);
+    bed.events.borrow_mut().clear();
+    bed.frame(vec![]);
+    let files = bed.windows.ctx.input_for(ViewportId::ROOT, |input| (input.raw.hovered_files.len(), input.raw.dropped_files.len()));
+    let pointer = bed.events.borrow().iter().any(|event| matches!(event, Event::PointerButton { .. } | Event::PointerMoved(_)));
+    assert_eq!((pointer, files), (false, (0, 0)), "dropped pointer events and files never reach the owner after input resumes");
+    for _ in 0..3 {
+        bed.frame(vec![]);
+    }
+    assert_eq!(bed.row.borrow().activations, 0, "the discarded click does not run the row");
+    assert!(bed.files.borrow().is_empty(), "the discarded files do not reach the row");
+}
+
 /// A press in a menu's window above a palette closes the platform's menu that is open over the main window, as a press
 /// in the main window does, and goes no further.
 #[trial]
@@ -4460,6 +4486,41 @@ fn a_release_in_the_owner_ends_a_press_in_a_menu_above_a_palette() {
         !bed.events.borrow().iter().any(|event| matches!(event, Event::PointerButton { pressed: false, .. })),
         "closing the lift adds no second release"
     );
+}
+
+/// A release recovered from the system button state also ends the held press in the lifted menu.
+#[trial]
+fn a_release_recovered_by_the_owner_ends_a_press_in_a_menu_above_a_palette() {
+    use craft_ui::testing::windows::HeldButtons;
+
+    let system = Arc::new(FakeSystem::new());
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system.clone()));
+    let bed = MenuUnderPalette::in_windows(windows);
+    bed.open.set(true);
+    bed.frame(vec![]);
+    bed.frame(vec![]);
+    let window = bed.window();
+    let at = bed.row_in(window);
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    bed.windows.send(window, vec![moved(at), press(at)]);
+    bed.frame(vec![]);
+    bed.frame(vec![]);
+    assert!(bed.down.get(), "the owner holds the lifted press");
+
+    let releases = || bed.events.borrow().iter().filter(|event| matches!(event, Event::PointerButton { pressed: false, .. })).count();
+    bed.events.borrow_mut().clear();
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    bed.frame(vec![moved(Pos2::new(500.0, 400.0))]);
+    assert!(!bed.down.get(), "the owner recovered the lost release");
+    assert_eq!(releases(), 1, "the owner gets one release at the new position");
+    assert_eq!(bed.row.borrow().activations, 0, "the recovered release does not click the row");
+
+    bed.events.borrow_mut().clear();
+    bed.open.set(false);
+    for _ in 0..3 {
+        bed.frame(vec![]);
+    }
+    assert_eq!(releases(), 0, "closing the lift after the recovered release adds no second release");
 }
 
 /// A focused lifted window stands for its owner when another window asks which window has the keys.
@@ -4994,6 +5055,84 @@ fn a_menu_opened_from_a_menu_stays_above_it_when_the_outer_one_is_lifted_later()
     }
 }
 
+#[trial]
+fn an_open_submenu_is_raised_after_its_menu_is_restacked() {
+    let windows = on_x11();
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    let palette = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+    let frame = |second, nested| {
+        windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if second {
+                Palette::new("extra tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            }
+            Modal { common: Common::new(), props: menu_layer() }.id_salt("outer").show(ui, |ui, _| {
+                if nested {
+                    let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(Overlay::menu())));
+                    Modal { common: Common::new(), props }.id_salt("inner").show(ui, |_, _| {});
+                }
+            });
+        })
+    };
+    let lifted = |out: &Out| {
+        out.builders
+            .iter()
+            .filter(|(_, builder)| builder.title.as_deref().is_some_and(|title| title.starts_with("layer ")))
+            .map(|(window, _)| *window)
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..5 {
+        frame(false, false);
+    }
+    let outer = lifted(&frame(false, false));
+    let [outer] = outer[..] else { panic!("only the outer menu must be lifted: {outer:?}") };
+    for _ in 0..5 {
+        frame(false, true);
+    }
+    let inner = lifted(&frame(false, true));
+    let inner = inner.into_iter().find(|window| *window != outer).expect("the inner menu must be lifted too");
+    assert!(windows.in_front(inner, outer), "the submenu is initially above the outer menu");
+    let raises: Vec<Out> = (0..7).map(|_| frame(true, true)).collect();
+    let raised = |out: &Out, window| out.commands.contains(&(window, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)));
+    let outer_frame = raises.iter().rposition(|out| raised(out, outer)).expect("the second palette restacks the outer menu");
+    assert!(
+        raises[outer_frame + 1..].iter().any(|out| raised(out, inner)),
+        "the submenu is raised in a later frame so native output order cannot leave it below the outer menu"
+    );
+}
+
+#[trial]
+fn a_translucent_menu_does_not_open_an_opaque_lift_on_windows() {
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    let palette = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+    let frame = |menu| {
+        windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if menu {
+                let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(Overlay::menu().opacity(0.6))));
+                Modal { common: Common::new(), props }.id_salt("translucent menu").show(ui, |ui, _| {
+                    ui.label("Item");
+                });
+            }
+        })
+    };
+    for _ in 0..4 {
+        frame(false);
+    }
+    let open: Vec<Out> = (0..5).map(|_| frame(true)).collect();
+    assert!(
+        open.iter().all(|out| MenuUnderPalette::lifted(out).is_none()),
+        "the translucent popup stays in the window that can paint its background"
+    );
+    assert!(!open.iter().fold(true, |shown, out| MenuUnderPalette::palette_shown(out, shown)), "the overlapping palette yields to the inline menu");
+}
+
 /// A menu and the submenu opened from it in a later frame both show above a palette that they cover. The palette stays
 /// shown in every frame: as the submenu opens, as another one takes its place, and as both close.
 #[trial]
@@ -5120,6 +5259,93 @@ fn a_document_window_opened_under_a_raised_modal_of_the_root_gets_the_modal_rais
     assert!(raises(&opened) > 0, "it is raised again above the document window opened under the modal");
     let later: Vec<Out> = (0..6).map(|_| frame(true)).collect();
     assert_eq!(raises(&later), 0, "and not again while the same windows stay lowered");
+}
+
+#[trial]
+fn a_modal_raise_waits_for_a_new_root_frame() {
+    let (scheduled, resumed) = raise_after_another_palette(true);
+    assert_eq!(scheduled, 0, "an extra pass must not send the raise in the palette's own root frame");
+    assert!(resumed > 0, "the modal raises in front of the palette in a later root frame");
+}
+
+#[trial]
+fn a_dialog_opening_before_a_palette_in_the_same_frame_waits_for_it_on_windows() {
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(rect), ..ViewportInfo::default() });
+    let frame = || {
+        windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(rect), outer_rect: Some(rect), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::full_window("Dialog").show(ui, |_, _| {});
+            Palette::new("Tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        })
+    };
+    let opening = frame();
+    let (dialog, builder) = builder_titled(&opening, "Dialog");
+    assert_eq!(builder.visible, Some(false), "the dialog opens hidden even when the tool mounts after it");
+    assert!(!opening.commands.contains(&(dialog, ViewportCommand::Visible(true))), "the dialog cannot reveal in that opening frame");
+    let frames: Vec<_> = (0..4).map(|_| frame()).collect();
+    let shown = frames.iter().position(|out| out.commands.contains(&(dialog, ViewportCommand::Visible(true))));
+    assert!(shown.is_some(), "the dialog reveals in a later frame after the tool is lowered");
+    assert!(
+        frames.iter().take(shown.unwrap_or_default() + 1).any(|out| builder_titled(out, "Tool").1.window_level == Some(egui::WindowLevel::Normal)),
+        "the tool becomes an ordinary window by the time the dialog reveals"
+    );
+}
+
+#[trial]
+fn a_modal_raise_waits_for_the_app_to_return_to_the_foreground() {
+    let (while_away, resumed) = raise_after_another_palette(false);
+    assert_eq!(while_away, 0, "a scheduled raise must not put the modal above another app");
+    assert!(resumed > 0, "when the app regains focus the modal still raises above the palettes");
+}
+
+/// Open a second palette-level document under a settled modal and count the raises in the
+/// scheduling frame or while the app is away, then after normal painting resumes.
+fn raise_after_another_palette(extra_pass: bool) -> (usize, usize) {
+    let windows = Windows::new();
+    if !extra_pass {
+        windows.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+    }
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let focus_main = |on| {
+        windows.root_info(ViewportInfo { focused: Some(on), inner_rect: Some(rect), ..ViewportInfo::default() });
+    };
+    focus_main(true);
+    let frame = |second, discard| {
+        let discard = Cell::new(discard);
+        windows.child_info(ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), focused: Some(false), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |_, _| {});
+            if second {
+                Palette::new("second", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |_, _| {});
+            }
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            Modal { common: Common::new(), props }.id_salt("dialog").show(ui, |_, _| {});
+            if discard.replace(false) {
+                ui.ctx().request_discard("relayout within the same root frame");
+            }
+        })
+    };
+    let raises = |out: &Out| {
+        out.commands
+            .iter()
+            .filter(|(id, command)| *id == ViewportId::ROOT && *command == ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop))
+            .count()
+    };
+    assert!((0..6).map(|_| raises(&frame(false, false))).sum::<usize>() > 0, "the original palette lowered");
+    let scheduling = raises(&frame(true, extra_pass));
+    let early = if extra_pass {
+        scheduling
+    } else {
+        assert_eq!(scheduling, 0, "the second palette schedules a later raise");
+        focus_main(false);
+        let away = (0..3).map(|_| raises(&frame(true, false))).sum();
+        focus_main(true);
+        away
+    };
+    (early, (0..4).map(|_| raises(&frame(true, false))).sum())
 }
 
 /// A menu of the root window closes on a press in a palette window shown beside it.

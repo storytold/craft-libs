@@ -9,7 +9,7 @@ use super::shell::{base_shell, os_of};
 use super::viewport::{ViewportOpen, show_viewport, take_close_request};
 use super::{FOCUS_HANDOFF_WAIT, Record, WindowHost, WindowLevel, WindowSpec, app_away, is_document, opens_over, shared};
 use crate::runtime::egui::{areas, input as raw_input, pass, viewports};
-use crate::runtime::frame::PerViewport;
+use crate::runtime::frame::{PerViewport, WindowInput, window_input};
 use crate::runtime::memory::sub;
 use crate::runtime::{cursor, overlay};
 use craft_behavior::{Cursor, CursorPriority};
@@ -102,6 +102,21 @@ struct Waiting {
 }
 
 impl Lifts {
+    /// Discards the native input waiting for an owner while the host drives the app with injected input.
+    fn discard_input(&mut self, owner: ViewportId) {
+        self.events.retain(|(to, _)| *to != owner);
+        for lift in self.shown.iter_mut().filter(|lift| lift.owner == owner) {
+            lift.hovered_files.clear();
+            lift.dropped_files.clear();
+        }
+    }
+
+    fn release_buttons(&mut self, owner: ViewportId, buttons: &[PointerButton]) {
+        for lift in self.shown.iter_mut().filter(|lift| lift.owner == owner) {
+            lift.down.retain(|held| !buttons.contains(held));
+        }
+    }
+
     /// Whether the window of the layer `id` of `owner` could not open the last time the layer tried.
     fn refused(&self, owner: ViewportId, id: Id) -> bool {
         self.failed.iter().any(|(of, layer, _)| *of == owner && *layer == id)
@@ -275,12 +290,18 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     // While the app is away the palettes stand among the ordinary windows, behind the other app's, and a window above
     // them would stay over that app. A window on Windows has no transparency: a layer that fades shows over black in it.
     // The layer shows in its own window alone meanwhile, and above the palettes after.
-    if app_away(ctx) || (open.fading && os_of(ctx) == Os::Windows) {
+    let windows = os_of(ctx) == Os::Windows;
+    if app_away(ctx) || (open.fading && windows) {
         shared(ctx, |shared| {
             let resting = &mut shared.lifts.resting;
             resting.retain(|(of, layer, _)| (*of, *layer) != (owner, open.id));
             resting.push((owner, open.id, frame));
         });
+        return;
+    }
+    // A popup with its own translucency stays in its owner on Windows, where it can blend with
+    // that window's background. The overlapping palette still yields to the inline popup.
+    if windows && open.opacity < 1.0 {
         return;
     }
     let id = sub(open.id, "lifted");
@@ -392,6 +413,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     }
     if covered {
         viewports::restack(ctx, window);
+        PerViewport::<Record>::with(ctx, window, |record| record.in_front_since = Some(frame));
     }
     if opens && os_of(ctx) != Os::Windows && facts.focus_reported {
         // The window system may give the new window the focus.
@@ -475,12 +497,17 @@ pub(super) fn focus_on_its_way(ctx: &Context, now: f64) -> Option<f64> {
 pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
     let viewport = input.viewport_id;
     let frame = pass::root_frame_nr(ctx);
+    let dropping = window_input(ctx) == WindowInput::Dropped;
     let focused = |window: ViewportId, input: &raw_input::RawInput| input.viewports.get(&window).is_some_and(|info| info.focused == Some(true));
     let (lifted, owns) = shared(ctx, |shared| {
         let lifted = shared.lifts.shown.iter().find(|lift| lift.window == viewport).map(|lift| lift.owner);
         (lifted, shared.lifts.shown.iter().any(|lift| lift.owner == viewport))
     });
     if let Some(owner) = lifted {
+        if dropping {
+            shared(ctx, |shared| shared.lifts.discard_input(owner));
+            return;
+        }
         let keys = focused(viewport, input);
         let events = std::mem::take(&mut input.events);
         let hovered = std::mem::take(&mut input.hovered_files);
@@ -523,11 +550,13 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
         .and_then(|facts| facts.inner.map(|inner| (inner.min.to_vec2(), desktop_scale_of(ctx, &facts))));
     let (windows, queued, needs_input) = shared(ctx, |shared| {
         let lifts = &mut shared.lifts;
-        input.events.retain(|event| lifts.follow_pointer(viewport, viewport, event));
-        for event in &input.events {
-            if let Event::PointerButton { button, pressed: false, .. } = event {
-                for lift in lifts.shown.iter_mut().filter(|lift| lift.owner == viewport) {
-                    lift.down.retain(|held| held != button);
+        if dropping {
+            lifts.discard_input(viewport);
+        } else {
+            input.events.retain(|event| lifts.follow_pointer(viewport, viewport, event));
+            for event in &input.events {
+                if let Event::PointerButton { button, pressed: false, .. } = event {
+                    lifts.release_buttons(viewport, std::slice::from_ref(button));
                 }
             }
         }
@@ -571,7 +600,9 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
         // The next input ends a press or clears the pointer when its lifted window closed.
         raw_input::request_repaint_of(ctx, viewport);
     }
-    input.events.splice(0..0, queued.into_iter().map(|(_, event)| event));
+    if !dropping {
+        input.events.splice(0..0, queued.into_iter().map(|(_, event)| event));
+    }
     let has_focus = focused(viewport, input) || windows.iter().any(|window| focused(*window, input));
     if has_focus && !windows.is_empty() {
         // The focus that went to a lifted window, or came back from one since the last input, never left the owner.
@@ -587,6 +618,11 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
     }
 }
 
+/// A release recovered in the owner's later input stage also ends the lifted press.
+pub(super) fn owner_released_buttons(ctx: &Context, owner: ViewportId, buttons: &[PointerButton]) {
+    shared(ctx, |shared| shared.lifts.release_buttons(owner, buttons));
+}
+
 impl Lifts {
     /// Queues `event` of the lifted `window` for `owner`, with its place in `owner`'s points. Without the focus
     /// (`keys`) only what the pointer does goes.
@@ -594,13 +630,18 @@ impl Lifts {
         if !self.follow_pointer(owner, window, &event) {
             return;
         }
-        let Some(lift) = self.shown.iter_mut().find(|lift| lift.window == window) else { return };
+        let Some(index) = self.shown.iter().position(|lift| lift.window == window) else { return };
+        let lift = &self.shown[index];
         let Some(event) = raw_input::for_owner(event, lift.rect.min.to_vec2(), lift.ratio, keys) else { return };
+        // The pointer may cross lifts between a press and its release or a new press of the same button.
+        if let Event::PointerButton { button, .. } = &event {
+            self.release_buttons(owner, std::slice::from_ref(button));
+        }
+        let lift = &mut self.shown[index];
         match &event {
             Event::PointerMoved(pos) => lift.at = *pos,
             Event::PointerButton { pos, button, pressed, .. } => {
                 lift.at = *pos;
-                lift.down.retain(|held| held != button);
                 if *pressed {
                     lift.down.push(*button);
                 }
@@ -608,5 +649,65 @@ impl Lifts {
             _ => {}
         }
         self.events.push((owner, event));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lift, Lifts};
+    use egui::{Event, Id, PointerButton, Pos2, Rect, ViewportId};
+
+    fn lift(owner: ViewportId, id: &str) -> Lift {
+        Lift {
+            window: ViewportId::from_hash_of(id),
+            owner,
+            layer: Id::unique(id),
+            rect: Rect::from_min_size(Pos2::ZERO, egui::Vec2::splat(100.0)),
+            ratio: 1.0,
+            frame: 0,
+            since: 0,
+            below: Vec::new(),
+            down: Vec::new(),
+            at: Pos2::ZERO,
+            hovered_files: Vec::new(),
+            dropped_files: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_button_crossing_lifts_leaves_one_hold_in_its_owner() {
+        let root = ViewportId::ROOT;
+        let document = ViewportId::from_hash_of("document");
+        let first = lift(root, "first");
+        let second = lift(root, "second");
+        let other = lift(document, "other");
+        let (a, b, c) = (first.window, second.window, other.window);
+        let mut lifts = Lifts { shown: vec![first, second, other], ..Default::default() };
+        let primary = PointerButton::Primary;
+        let secondary = PointerButton::Secondary;
+        let button = |button, pressed| Event::PointerButton { pos: Pos2::ZERO, button, pressed, modifiers: egui::Modifiers::NONE };
+
+        lifts.send(a, root, button(primary, true), false);
+        lifts.send(a, root, button(secondary, true), false);
+        lifts.send(c, document, button(primary, true), false);
+        lifts.send(b, root, button(primary, false), false);
+        assert_eq!(lifts.shown[0].down, [secondary], "the release from the second lift clears only the first lift's primary hold");
+        assert!(lifts.shown[1].down.is_empty(), "the lift that reported the release holds nothing");
+        assert_eq!(lifts.shown[2].down, [primary], "a different owner still holds its primary button");
+
+        lifts.send(a, root, button(primary, true), false);
+        lifts.send(b, root, button(primary, true), false);
+        assert_eq!(lifts.shown[0].down, [secondary], "a new primary press in another lift takes over the hold");
+        assert_eq!(lifts.shown[1].down, [primary], "the latest press remains held");
+        assert_eq!(lifts.shown[2].down, [primary], "another owner's hold is still intact");
+        let primary_events: Vec<_> = lifts
+            .events
+            .iter()
+            .filter_map(|(owner, event)| match event {
+                Event::PointerButton { button, pressed, .. } if *owner == root && *button == primary => Some(*pressed),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(primary_events, [true, false, true, true], "bookkeeping leaves the reported event order intact");
     }
 }

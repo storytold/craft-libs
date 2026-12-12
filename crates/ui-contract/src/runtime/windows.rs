@@ -222,9 +222,8 @@ pub(crate) struct Record {
     resizable: Option<bool>,
     /// Whether the window was opened hidden and its first pass has not run yet.
     awaiting_first_paint: bool,
-    /// For a window that opened with an app-modal layer while a palette stood above the ordinary windows: it stays hidden
-    /// until the palettes are lowered, at the latest until this root frame.
-    awaits_palettes: Option<u64>,
+    /// The root frame in which the dialog started waiting for the palettes to lower.
+    awaits_palettes_since: Option<u64>,
     /// The last OS move or resize the window was handed.
     handoff: Option<HandOff>,
     /// The geometry last written to the placement store, so an unchanged window writes nothing.
@@ -283,8 +282,8 @@ enum Raise {
     /// No palette has stood lowered under the open modal yet, or no modal is open.
     #[default]
     Waiting,
-    /// A palette stood lowered in the last frame: the modal's window is raised in this one.
-    Due,
+    /// A palette stood lowered in this root frame. The modal can raise in a later root frame.
+    Due(u64),
     /// The modal's window was raised. It is raised again for a palette that comes to stand lowered after.
     Done,
 }
@@ -539,14 +538,14 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
     let touching = PerViewport::<Record>::with(ctx, viewport, |record| {
         if modal_elsewhere { record.touch.is_some() } else { follow_touch(&input.events, &mut record.touch) }
     });
-    let lost: Vec<egui::PointerButton> = match buttons {
+    let mut lost: Vec<egui::PointerButton> = match buttons {
         Some(held) if no_button_event => {
             let down = PerViewport::<Record>::with(ctx, viewport, |record| record.buttons_down.clone());
             down.into_iter().filter(|button| let_go_by_system(ctx, viewport, Some(held), *button, touching)).collect()
         }
         _ => Vec::new(),
     };
-    let (released, handed_off) = PerViewport::<Record>::with(ctx, viewport, |record| {
+    let (released_primary, handed_off) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let resized =
             record.resizable != Some(false) && matches!((record.last_inner_size, size), (Some(before), Some(now)) if size_changed(before, now));
         record.last_inner_size = size.or(record.last_inner_size);
@@ -584,8 +583,15 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         if !record.buttons_down.contains(&primary) {
             record.touch = None;
         }
-        (release || !lost.is_empty(), handed_off)
+        (release, handed_off)
     });
+    if released_primary {
+        lost.push(egui::PointerButton::Primary);
+    }
+    let released = !lost.is_empty();
+    if released {
+        lift::owner_released_buttons(ctx, viewport, &lost);
+    }
     if handed_off && tracked == Some(viewport) {
         shared(ctx, |shared| shared.tracked_move = None);
     }
@@ -1328,6 +1334,7 @@ fn follow_activity(ctx: &Context) {
         repaint::request_after(ctx, ViewportId::ROOT, due - now);
     }
     let away = unfocused && handoff.is_none();
+    let frame = pass::root_frame_nr(ctx);
     let (repaint, raise) = shared(ctx, |shared| {
         shared.stacking.retain(|viewport| windows.contains(viewport) && !focused.contains(viewport));
         shared.stacking.extend(&focused);
@@ -1338,19 +1345,19 @@ fn follow_activity(ctx: &Context) {
         if modal_changed {
             shared.modal_focus = app.modal.map(|_| now + MODAL_FOCUS_WAIT);
         }
-        let raise = app.modal.filter(|_| shared.raise == Raise::Due && !modal_changed);
-        let step = match shared.raise {
-            _ if modal_changed => Raise::Waiting,
-            Raise::Waiting if !lowered.is_empty() => Raise::Due,
-            Raise::Waiting => Raise::Waiting,
-            // A palette lowered in the frame of the raise, or after it, gets a raise in the next frame.
-            Raise::Due | Raise::Done if anew => Raise::Due,
-            Raise::Due | Raise::Done => Raise::Done,
+        let (step, raise) = match shared.raise {
+            _ if modal_changed || app.away || app.minimized => (Raise::Waiting, None),
+            Raise::Waiting if !lowered.is_empty() => (Raise::Due(frame), None),
+            Raise::Due(since) if since >= frame => (shared.raise, None),
+            // A palette lowered in the frame of the raise also gets a raise in a later frame.
+            Raise::Due(_) => (if anew { Raise::Due(frame) } else { Raise::Done }, app.modal),
+            Raise::Done if anew => (Raise::Due(frame), None),
+            step => (step, None),
         };
         shared.raise = step;
         shared.stood_lowered = lowered;
         let changed = std::mem::replace(&mut shared.app, app) != app;
-        (changed || step == Raise::Due, raise)
+        (changed || matches!(step, Raise::Due(_)), raise)
     });
     if let Some(modal) = raise {
         act(ctx, modal, WindowAction::Raise);
