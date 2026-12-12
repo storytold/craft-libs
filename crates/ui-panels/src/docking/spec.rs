@@ -178,8 +178,9 @@ const WIDTH_SLACK: f32 = 0.5;
 /// A document a panel shows (a composition in a Timeline): a tab of the panel's group after the group's panel tabs,
 /// whichever panel the group shows. Picking the tab shows the panel and reports
 /// [`DockEvent::DocumentPicked`](super::DockEvent::DocumentPicked); its close button and a middle click report
-/// [`DockEvent::DocumentClosed`](super::DockEvent::DocumentClosed). The host opens, shows and closes documents by editing
-/// the panel's spec; the dock never changes them. A document tab is not dragged and takes no tab drop.
+/// [`DockEvent::DocumentClosed`](super::DockEvent::DocumentClosed); dragging it among the panel's other documents reports
+/// [`DockEvent::DocumentMoved`](super::DockEvent::DocumentMoved). The host opens, shows, orders and closes documents by
+/// editing the panel's spec; the dock never changes them. A document tab is not torn off and takes no panel tab drop.
 #[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct PanelDocument {

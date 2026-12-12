@@ -107,6 +107,31 @@ fn a_panels_documents_are_tabs_after_the_panel_tabs_that_pick_and_close_through_
     assert_eq!(bed.workspace.borrow().layout(), &before, "the layout does not change");
 }
 
+/// Dragging a document's tab past its neighbour reports the move with its new place among the panel's documents; the
+/// dock leaves the order and the layout to the host, and no panel is moved.
+#[trial]
+fn a_document_tab_dragged_past_its_neighbour_reports_its_new_place() {
+    let mut bed = bed(600.0);
+    let (first, second) = (tab(&bed.fixture, "Comp 1"), tab(&bed.fixture, "Comp 2"));
+    let before = bed.workspace.borrow().layout().clone();
+    let by = Vec2::new(second.rect.right() - first.rect.center().x - 2.0, 0.0);
+    bed.fixture.drag(&first, by).settle();
+    let moved: Vec<(u64, usize)> = bed
+        .events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            DockEvent::DocumentMoved { panel: TIMELINE, document, index } => Some((*document, *index)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moved.len(), 1, "one move is reported: {:?}", bed.events.borrow());
+    assert_eq!(moved[0].0, 1, "it names the dragged document");
+    assert_eq!(moved[0].1, 1, "it lands after the other document: {moved:?}");
+    assert_eq!(bed.workspace.borrow().layout(), &before, "the panels stay where they were");
+    assert!(bed.actions.borrow().iter().all(|action| *action == Action::activate(TIMELINE)), "no panel moves: {:?}", bed.actions.borrow());
+}
+
 /// Each document tab is a gesture source of its own, named by its panel and document, where the tab shows.
 #[trial]
 fn a_panels_document_tabs_are_sources_named_by_the_panel_and_the_document() {
