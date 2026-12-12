@@ -229,6 +229,14 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
     if s.title_page {
         o.push_str("\\titlepg");
     }
+    if let Some(l) = s.line_numbers.as_ref().filter(|l| l.count_by > 0) {
+        o.push_str(&format!("\\linemod{}\\linex{}\\linestarts{}", l.count_by.min(100), tw(l.distance), l.start.clamp(1, 32_767)));
+        o.push_str(match l.restart {
+            craft_wordmodel::section::LineNumberRestart::Page => "\\lineppage",
+            craft_wordmodel::section::LineNumberRestart::Section => "\\linerestart",
+            craft_wordmodel::section::LineNumberRestart::Continuous => "\\linecont",
+        });
+    }
     o.push('\n');
     o
 }
@@ -697,6 +705,9 @@ impl Writer {
         }
         if p.page_break {
             out.push_str("\\pagebb");
+        }
+        if p.extra.as_ref().and_then(|x| x.suppress_line_numbers) == Some(true) {
+            out.push_str("\\noline");
         }
         match p.kind {
             Kind::Quote => out.push_str("\\li720\\ri720\\i"),

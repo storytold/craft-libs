@@ -2435,3 +2435,92 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
 }
+
+/// Line numbering (RTF 1.9.1 `\linemod`, `\linex`, `\linestarts`, `\lineppage`, `\linerestart`,
+/// `\linecont`) and the paragraph exclusion `\noline`, both ways. storytold/wordcraft#7392.
+#[test]
+fn line_numbering_and_paragraph_exclusions_round_trip() {
+    use craft_wordmodel::section::{LineNumberRestart, LineNumbering};
+    let rtf = br"{\rtf1\ansi\sectd\linemod3\linex360\linestarts41\linecont
+\pard Numbered\par
+\pard\noline Skipped\par
+\pard Numbered again\par}";
+    let excluded = |d: &Document| {
+        d.body.iter().filter_map(|b| if let Block::Para(p) = &**b { Some(p.props.suppress_line_numbers) } else { None }).collect::<Vec<_>>()
+    };
+    let want = LineNumbering { count_by: 3, start: 41, distance: 18.0, restart: LineNumberRestart::Continuous };
+    let d = import(rtf).unwrap();
+    assert_eq!(d.last_section.line_numbers, Some(want.clone()));
+    assert_eq!(excluded(&d), [None, Some(true), None], "\\pard ends the exclusion");
+    let out = export(&d);
+    assert!(out.contains("\\linemod3") && out.contains("\\linecont") && out.contains("\\linestarts41"), "{out}");
+    assert_eq!(out.matches("\\noline").count(), 1, "{out}");
+    let back = import(out.as_bytes()).unwrap();
+    assert_eq!(back.last_section.line_numbers, Some(want));
+    assert_eq!(excluded(&back), [None, Some(true), None]);
+}
+
+#[test]
+fn line_numbering_restart_words_and_off() {
+    use craft_wordmodel::section::LineNumberRestart;
+    let restart = |words: &str| {
+        let rtf = format!(r"{{\rtf1\ansi\sectd{words}\pard x\par}}");
+        import(rtf.as_bytes()).unwrap().last_section.line_numbers.map(|l| (l.count_by, l.start, l.restart))
+    };
+    assert_eq!(restart(r"\linemod1"), Some((1, 1, LineNumberRestart::Page)), "each page by default");
+    assert_eq!(restart(r"\linemod2\lineppage"), Some((2, 1, LineNumberRestart::Page)));
+    assert_eq!(restart(r"\linemod5\linerestart"), Some((5, 1, LineNumberRestart::Section)));
+    assert_eq!(restart(r"\linestarts9\linecont"), None, "no \\linemod: no line numbering");
+    assert_eq!(restart(r"\linemod0"), None);
+    // A later \sectd turns it off again.
+    assert_eq!(restart(r"\linemod3\sectd"), None);
+}
+
+/// A paragraph left out of line numbering by its style writes `\noline` (the RTF writer doesn't
+/// carry paragraph styles), and one turning its style's exclusion off writes none.
+#[test]
+fn an_exclusion_from_the_style_writes_noline() {
+    use craft_wordmodel::props::{CharProps, ParaProps};
+    use craft_wordmodel::section::LineNumbering;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let para = |direct: Option<bool>| {
+        let mut p = craft_wordmodel::Paragraph::with_text("A", CharProps::default());
+        p.props = ParaProps { style: Some("Verse".into()), suppress_line_numbers: direct, ..Default::default() };
+        p
+    };
+    let mut doc = doc_with(vec![para(None), para(Some(false))], Vec::new());
+    std::sync::Arc::make_mut(&mut doc.styles).upsert(Style {
+        id: "Verse".into(),
+        name: "Verse".into(),
+        kind: StyleKind::Paragraph,
+        para: ParaProps { suppress_line_numbers: Some(true), ..Default::default() },
+        ..Default::default()
+    });
+    doc.last_section.line_numbers = Some(LineNumbering { count_by: 1, ..LineNumbering::default() });
+    let rtf = export(&doc);
+    assert_eq!(rtf.matches("\\noline").count(), 1, "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let excluded: Vec<_> = doc_paras(&back).iter().map(|p| p.props.suppress_line_numbers).collect();
+    assert_eq!(excluded, [Some(true), None]);
+}
+
+/// A tracked change of the exclusion keeps the old one, so Reject can restore it.
+#[test]
+fn a_tracked_change_keeps_the_old_exclusion() {
+    use craft_wordmodel::props::{CharProps, ParaProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+    let mut p = craft_wordmodel::Paragraph::with_text("A", CharProps::default());
+    p.props.fmt_change = PropChange::boxed(0, ParaProps { suppress_line_numbers: Some(true), ..Default::default() });
+    let doc = doc_with(vec![p], vec![Revision::new(RevisionKind::Format, "Bob", "2025-01-02T08:05:00Z")]);
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\*\\oldpprops") && rtf.contains("\\noline"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = doc_paras(&back)[0];
+    assert_ne!(p.props.suppress_line_numbers, Some(true), "numbered now");
+    assert_eq!(p.props.fmt_change.as_deref().expect("change read back").old.suppress_line_numbers, Some(true));
+    // The same from RTF: the old properties' \noline is read and written back.
+    let rtf = br"{\rtf1\ansi{\*\revtbl {Unknown;}{Alice;}}
+\pard\prauth1\prdate-2014675576{\*\oldpprops \pard \noline}A\par}";
+    let again = import(export(&import(rtf).unwrap()).as_bytes()).unwrap();
+    assert_eq!(doc_paras(&again)[0].props.fmt_change.as_deref().expect("change").old.suppress_line_numbers, Some(true));
+}
