@@ -5,7 +5,7 @@ plain text and a language and return what layout needs before it shapes and plac
 
 | Module | Feature | Provides |
 | --- | --- | --- |
-| `segment` | `segment` (default) | Line-break opportunities with kinsoku; Thai, Lao, Khmer and Burmese words; grapheme-cluster emergency breaks |
+| `segment` | `segment` (default) | Line-break opportunities with kinsoku and Indic akshara breaks; Thai, Lao, Khmer and Burmese words; grapheme-cluster emergency breaks |
 | `bidi` | `bidi` (default) | Bidirectional text: embedding levels, line reordering, mirroring |
 | `linebreak` | always | Line breaking on a box/glue/penalty model |
 | `spell` | `spell` | Spelling with a bundled US English word list (SCOWL 50), suggestions and the user's words |
@@ -71,6 +71,10 @@ for b in line_breaks("日本語のテキスト。", &options) {
   - `None`: UAX #14's breaks plus a break between any two East Asian characters.
 - `Options::korean_words` sets Korean word by word: no break between two Hangul letters or Han
   ideographs. Off, Korean breaks between syllables as UAX #14 does.
+- Indic and related Brahmic scripts can break between adjacent orthographic syllables (extended
+  grapheme clusters), including Devanagari, Gujarati, Bengali, Gurmukhi, Tamil, Telugu, Odia,
+  Kannada, Malayalam and Sinhala. UAX #14 opportunities inside any grapheme cluster are omitted,
+  so combining sequences and conjuncts stay together.
 - Mandatory breaks (newlines and the end of the text) are always kept.
 
 `Options::for_language(language)` gives the options for a paragraph's BCP 47 language tag, or for

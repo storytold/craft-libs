@@ -343,10 +343,18 @@ pub fn line_run(points: Vec<Pos2>, closed: bool) -> (Vec<Pos2>, bool) {
 /// corner that turns by `t` is `1 / cos(t / 2)` line widths long, so the limit holds while `cos t` is at least
 /// `2 / MITER_LIMIT² - 1`. Repeated points are skipped, as egui skips them.
 fn exceeds_miter_limit(points: &[Pos2]) -> bool {
-    let n = points.len();
-    let edges: Vec<Vec2> = (0..n).map(|i| points[(i + 1) % n] - points[i]).filter(|edge| *edge != Vec2::ZERO).collect();
+    let closed_pairs = points.iter().zip(points.iter().cycle().skip(1));
+    let mut edges = closed_pairs.map(|(from, to)| *to - *from).filter(|edge| *edge != Vec2::ZERO).map(Vec2::normalized);
+    let Some(first) = edges.next() else { return false };
     let min_cos = 2.0 / (MITER_LIMIT * MITER_LIMIT) - 1.0;
-    edges.iter().zip(edges.iter().cycle().skip(1)).any(|(a, b)| a.normalized().dot(b.normalized()) < min_cos)
+    let mut previous = first;
+    for next in edges {
+        if previous.dot(next) < min_cos {
+            return true;
+        }
+        previous = next;
+    }
+    previous.dot(first) < min_cos
 }
 
 /// The start point and every point of one drawing segment.

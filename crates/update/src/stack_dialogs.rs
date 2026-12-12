@@ -462,6 +462,9 @@ pub struct UpdateCheckDialog {
     /// The app id and release tag `release_installs` was read for: it reads the installed files, so a pass reads
     /// them again only when either changes.
     installs_read_for: Option<(&'static str, String)>,
+    /// The release tag the updater's worker found and whether this copy can install it itself, once the worker has
+    /// read that; the pass uses it instead of reading the host again.
+    known_install: Option<(String, bool)>,
     installing: bool,
     message: Option<String>,
     /// What a programmatic answer gives; the state's default button's until set.
@@ -487,6 +490,7 @@ impl UpdateCheckDialog {
             detected: None,
             release_installs: true,
             installs_read_for: None,
+            known_install: None,
             installing: false,
             message: None,
             chosen: None,
@@ -534,6 +538,15 @@ impl UpdateCheckDialog {
     /// [`status`](UpdateCheckDialog::set_status).
     pub fn set_available(&mut self, release: Option<Release>) {
         self.available = release;
+    }
+
+    /// The updater's worker found release `tag` and read whether this copy can install it itself; `None` while it has no
+    /// answer. The dialog then does not read the host's CPU or the installed files on a pass.
+    pub(crate) fn set_known_install(&mut self, known: Option<(&str, bool)>) {
+        if self.known_install.as_ref().map(|(tag, installs)| (tag.as_str(), *installs)) != known {
+            self.known_install = known.map(|(tag, installs)| (tag.to_owned(), installs));
+            self.installs_read_for = None;
+        }
     }
 
     /// Yields to the updater's release prompt unless this dialog presents an explicit release.
@@ -592,17 +605,34 @@ impl UpdateCheckDialog {
             && matches!(choice, CheckChoice::Update | CheckChoice::Download | CheckChoice::CheckAgain))
     }
 
-    /// Shows one pass. The choices are the footer buttons' meanings, in the order of the dialog's `picked`.
-    fn present(&mut self, ui: &mut Ui) -> (DialogOutput, Vec<CheckChoice>) {
-        let env = Env::of(ui);
-        let words = self.words.clone().unwrap_or_else(|| env.words::<UpdateWords>());
-        let ok = env.words::<CommonWords>().ok.clone();
-        let subject = Subject::of(&env, self.app);
+    /// A definitive answer for the displayed release. A host that opts in to self-update still needs
+    /// the file check when the worker's combined install-and-file answer is negative.
+    fn known_eligibility(&self) -> Option<bool> {
+        if self.self_updating == Some(false) {
+            return Some(false);
+        }
+        let (tag, installs) = self.known_install.as_ref()?;
+        if self.shown_release()?.tag != *tag || (!*installs && self.self_updating == Some(true)) {
+            return None;
+        }
+        Some(*installs)
+    }
+
+    fn can_update(&mut self, app: Option<&'static App>) -> bool {
+        if let Some(installs) = self.known_eligibility() {
+            return installs;
+        }
+        // Without a release on show the choices do not depend on it, so the host is not read.
+        if self.shown_release().is_none() {
+            self.release_installs = true;
+            self.installs_read_for = None;
+            return false;
+        }
         let self_updating = match self.self_updating {
             Some(given) => given,
-            None => *self.detected.get_or_insert_with(|| subject.app.is_some_and(self_update::is_self_updating)),
+            None => *self.detected.get_or_insert_with(|| app.is_some_and(self_update::is_self_updating)),
         };
-        match (subject.app, self.shown_release()) {
+        match (app, self.shown_release()) {
             (Some(app), Some(release)) => {
                 let key = (app.id, release.tag.clone());
                 if self.installs_read_for.as_ref() != Some(&key) {
@@ -615,7 +645,16 @@ impl UpdateCheckDialog {
                 self.installs_read_for = None;
             }
         }
-        let self_updating = self_updating && self.release_installs;
+        self_updating && self.release_installs
+    }
+
+    /// Shows one pass. The choices are the footer buttons' meanings, in the order of the dialog's `picked`.
+    fn present(&mut self, ui: &mut Ui) -> (DialogOutput, Vec<CheckChoice>) {
+        let env = Env::of(ui);
+        let words = self.words.clone().unwrap_or_else(|| env.words::<UpdateWords>());
+        let ok = env.words::<CommonWords>().ok.clone();
+        let subject = Subject::of(&env, self.app);
+        let self_updating = self.can_update(subject.app);
         let offered = self.offered(self_updating);
         let choices: Vec<CheckChoice> = offered.iter().map(|(choice, _)| *choice).collect();
         let buttons: Vec<FooterButton> = offered
@@ -727,9 +766,10 @@ impl StackDialog for UpdateCheckDialog {
     }
 
     /// Answers as pressing the chosen button would. A dialog not yet drawn and not told by
-    /// [`with_self_updating`](UpdateCheckDialog::with_self_updating) answers as an install that cannot update itself.
+    /// [`with_self_updating`](UpdateCheckDialog::with_self_updating) uses the worker’s answer if it has one.
     fn confirm(&mut self, _: &Context) -> Option<CheckChoice> {
-        let offered = self.offered(self.self_updating.or(self.detected).unwrap_or(false) && self.release_installs);
+        let installable = self.known_eligibility().unwrap_or(self.self_updating.or(self.detected).unwrap_or(false) && self.release_installs);
+        let offered = self.offered(installable);
         let choice = self.chosen.unwrap_or(offered.first()?.0);
         (offered.iter().any(|(offered, _)| *offered == choice) && self.answerable(choice)).then_some(choice)
     }
