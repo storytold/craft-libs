@@ -183,15 +183,24 @@ pub(super) fn decode(bytes: &[u8], h: &Header, raw: &[u8], mode: Mode, limits: &
     }
     let (white, white_source) = crate::shared::white_from_data_sourced(&measured, bits);
     drop(measured);
+    let offsets = four(h, 0x4000).filter(|o| o.iter().all(|&v| v < white));
+    if !bayer
+        && mode == Mode::Full
+        && let Some([g, _, g2, _]) = offsets
+        && g != g2
+    {
+        grid.align_greens(&mut samples, g < g2, (g - g2).abs() as u16, white as u16);
+    }
     let data = if bayer || mode != Mode::Full { samples } else { grid.interpolate(&samples) };
     let wb = four(h, 0x2ff0).and_then(|[g, r, _, b]| (g > 0. && r > 0. && b > 0.).then(|| [r / g, 1., b / g]));
-    let (black, black_source) = match four(h, 0x4000) {
-        Some([g, r, g2, b]) if g.max(r).max(g2).max(b) < white => {
+    let (black, black_source) = match offsets {
+        Some([g, r, g2, b]) => {
             let levels = if bayer {
                 let phase = 2 * (active.y % 2) + active.x % 2;
                 BlackLevel { repeat_rows: 2, repeat_cols: 2, values: (0..4).map(|i| [r, g, g2, b][i ^ phase]).collect(), ..Default::default() }
             } else {
-                BlackLevel { values: vec![r, (g + g2) * 0.5, b], ..Default::default() }
+                // Both green phases now sit on the higher pedestal.
+                BlackLevel { values: vec![r, g.max(g2), b], ..Default::default() }
             };
             (levels, LevelSource::Metadata)
         }
@@ -249,6 +258,25 @@ impl Grid {
                 ((y / band_width) * rows + (rows - 1 - x / 2)) * band_width + y % band_width
             }
             Layout::Bayer => y * self.width + x,
+        }
+    }
+
+    /// Lift one green phase by `lift` codes, up to `white`, onto the other
+    /// phase's black pedestal. Interpolation mixes both phases. The first
+    /// 0x4000 green belongs to sites that share their rising diagonal with
+    /// red. Every sample recorded equal greens, so this pairing is unmeasured.
+    fn align_greens(&self, src: &mut [u16], first: bool, lift: u16, white: u16) {
+        let reversed = usize::from(matches!(self.layout, Layout::Columns { .. }));
+        let phase = if first { 0 } else { 2 };
+        for y in (1..self.height).step_by(2) {
+            for x in ((y ^ reversed) & 1..self.width).step_by(2) {
+                if (x + y + reversed) % 4 == phase
+                    && let Some(v) = src.get_mut(self.index(x, y))
+                    && *v <= white
+                {
+                    *v = v.saturating_add(lift).min(white);
+                }
+            }
         }
     }
 
@@ -431,6 +459,35 @@ mod tests {
         assert_eq!(raw.active_area, Rect::new(2, 1, 8, 6));
         assert_eq!(raw.black.values, [30., 20., 10., 30.]);
         assert!(matches!(raw.data,RawData::U16(d) if d==values));
+    }
+
+    #[test]
+    fn unequal_green_offsets_share_one_pedestal() {
+        // A flat field 1000 codes above black. The green sharing a rising
+        // diagonal with red has black 30, the other 130.
+        let mut rows = vec![];
+        for y in 0..12u16 {
+            for k in 0..8u16 {
+                let x = 2 * k + y % 2;
+                let v = match (y % 2, (x + y) % 4) {
+                    (1, 0) => 1030u16,
+                    (1, _) => 1130,
+                    (_, 0) => 1010,
+                    _ => 1020,
+                };
+                rows.extend(v.to_le_bytes());
+            }
+        }
+        let black = (0x4000, words(&[30, 10, 130, 20]));
+        let raw = crate::decode(&file_with(12, 8, [6, 16], [0x83, 0x82, 0x81, 0x80], &[black], rows)).unwrap();
+        assert_eq!(raw.black.values, [10., 130., 20.]);
+        for y in 3..9 {
+            for x in 3..13 {
+                let at = ((y * 16 + x) * 3) as usize;
+                let rgb = [raw.data.get(at), raw.data.get(at + 1), raw.data.get(at + 2)];
+                assert_eq!(rgb, [1010., 1130., 1020.], "site {x},{y}");
+            }
+        }
     }
 
     #[test]

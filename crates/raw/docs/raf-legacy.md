@@ -19,7 +19,11 @@ column readouts carry 12-bit codes in big-endian words. Some little-endian
 files have out-of-range words in the masked border, so testing the maximum
 code alone can give the wrong byte order. White comes from a saturation
 plateau or the nominal code range. We interpret 0x4000 as black offsets
-and 0x2ff0 as white balance gains in G, R, G, B order. The decoder retains
+and 0x2ff0 as white balance gains in G, R, G, B order. All samples record
+equal green offsets. For SuperCCD, if they differ, the decoder lifts the
+lower green phase to the higher pedestal before interpolation and reports
+that pedestal. It assigns the first green to sites that share their rising
+diagonal with red. No sample confirms this assignment. The decoder retains
 camera colour space. We did not identify a calibrated colour matrix.
 
 The decoder uses the primary block. The S3 Pro, S5 Pro and S200EXR
