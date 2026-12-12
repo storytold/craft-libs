@@ -14,7 +14,7 @@ use craft_ui::contract::{
 use craft_ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::{PaintShape, StrokeWidth};
-use craft_ui::runtime::env::{Label, UnitKind};
+use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::memory::sub;
 use craft_ui::runtime::pointer;
 use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx};
@@ -33,16 +33,67 @@ pub struct ChannelRule {
     pub step: f64,
     /// The decimals the number field shows.
     pub decimals: u8,
+    /// The most decimals the number field shows and a typed value keeps, trailing zeros dropped ("75", "74.6", "74.61"
+    /// for 2), at most 12, in place of `decimals`; `None` (the built-in rules) shows `decimals` and snaps typed values to
+    /// the step.
+    /// The keys, the wheel and a slider drag keep their whole steps, and Alt gives the number field no tenth of one; a
+    /// drag on the row's label keeps the value's decimals, and with Alt moves by a tenth. A rule with `round_trip_f32`
+    /// keeps every digit and ignores it.
+    pub typed_decimals: Option<u8>,
     /// Whether number edits keep exact finite f32 values; false for the built-in rules.
     pub round_trip_f32: bool,
     /// An explicit visual track range; numeric edits still use `range`.
     pub track_range: Option<RangeInclusive<f64>>,
 }
 
+/// How many decimals the ink channels show and take: the C, M, Y and K of a CMYK model and the K of Grayscale, in the
+/// Color panel, the Color Picker dialog and every [`ColorPicker`](super::ColorPicker). An app sets it once at its root
+/// (`RootEnv::values`). A row the app builds itself takes it from [`ChannelRule::in_scope`]. RGB, HSB, Lab, OKLCH and
+/// opacity rows do not read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum InkDecimals {
+    /// Whole percents ("75"): a typed value goes to the nearest one.
+    #[default]
+    Whole,
+    /// Up to two decimals, trailing zeros dropped ("75", "74.6", "74.61"), shown and typed. The keys, the wheel and
+    /// slider drags keep their whole steps, and Alt gives the number field no tenth of one.
+    Hundredths,
+}
+
+impl InkDecimals {
+    /// The [`ChannelRule::typed_decimals`] of `channel` of `model`: set for an ink percent only.
+    fn typed(self, model: &dyn ColorModel, channel: &Channel) -> Option<u8> {
+        let ink = matches!(model.id(), "cmyk" | "gray") && channel.unit == "%";
+        match self {
+            InkDecimals::Hundredths if ink => Some(2),
+            _ => None,
+        }
+    }
+}
+
 impl ChannelRule {
     /// The alpha row's rule: 0 to 100 %, whole percents.
-    pub const ALPHA: ChannelRule =
-        ChannelRule { range: RangeInclusive::new(0.0, 100.0), step: 1.0, decimals: 0, round_trip_f32: false, track_range: None };
+    pub const ALPHA: ChannelRule = ChannelRule {
+        range: RangeInclusive::new(0.0, 100.0),
+        step: 1.0,
+        decimals: 0,
+        typed_decimals: None,
+        round_trip_f32: false,
+        track_range: None,
+    };
+
+    /// The rule of `model`'s channel where `ui` shows it: [`ChannelRule::in_model`] with the scope's [`InkDecimals`].
+    pub fn in_scope(ui: &Ui, model: &dyn ColorModel, channel: &Channel) -> Self {
+        Self { typed_decimals: Env::of(ui).get::<InkDecimals>().typed(model, channel), ..Self::in_model(model, channel) }
+    }
+
+    /// The decimals a typed value keeps where the rule sets them: never over exact floats, and at most the 12 a number
+    /// field shows.
+    pub(super) fn kept_decimals(&self) -> Option<usize> {
+        self.typed_decimals.filter(|_| !self.round_trip_f32).map(|decimals| usize::from(decimals).min(12))
+    }
 
     /// The rule of `model`'s channel, including its opt-in numeric precision.
     pub fn in_model(model: &dyn ColorModel, channel: &Channel) -> Self {
@@ -59,6 +110,7 @@ impl ChannelRule {
             range: f64::from(channel.min)..=f64::from(channel.max),
             step: f64::from(channel.step),
             decimals: channel.decimals,
+            typed_decimals: None,
             round_trip_f32: false,
             track_range: None,
         }
@@ -174,7 +226,8 @@ impl Component for TrackRamp {
 }
 
 /// The slider and number field of a channel, over `value`, with `track` colours on the groove. The field shows the
-/// decimals the rule declares, a percent channel too ("67", not the percent look's "66.7").
+/// decimals the rule declares, a percent channel too ("67", not the percent look's "66.7"), or up to its
+/// `typed_decimals`. Typed numbers apply when the field commits, in both cases.
 pub(crate) fn channel_slider<'a>(
     name: Label,
     value: Bind<'a, f64>,
@@ -183,10 +236,11 @@ pub(crate) fn channel_slider<'a>(
     track: Option<(Vec<Srgba>, bool)>,
 ) -> SliderField<'a> {
     let range = rule.track_range.as_ref().unwrap_or(&rule.range).clone();
-    let field = SliderField::new(name, value, range)
-        .step(rule.step)
-        .field_decimals(FieldDecimals::Fixed(usize::from(rule.decimals)))
-        .round_trip_f32(rule.round_trip_f32);
+    let field = SliderField::new(name, value, range).step(rule.step).round_trip_f32(rule.round_trip_f32);
+    let field = match rule.kept_decimals() {
+        Some(decimals) => field.typed_decimals(decimals).commit_typed(true).whole_steps(),
+        None => field.field_decimals(FieldDecimals::Fixed(usize::from(rule.decimals))),
+    };
     // A hue's 360° is written back as 0°, the same colour: that is not a change of the host's under a drag.
     let field = if unit == ChannelUnit::Degrees && rule.range == (0.0..=360.0) && rule.track_range.is_none() { field.wraps() } else { field };
     let field = if rule.track_range.is_some() { field.numeric_range(rule.range.clone()) } else { field };
@@ -205,7 +259,7 @@ pub(crate) fn channel_slider<'a>(
 /// One channel on one line, as Photoshop's Color panel draws it: the label at the start (the channel's short label
 /// where one is given, "C"), which scrubs the value, the slider over the channel's colours with the pointer under its
 /// track, and the number field with its unit at the end, as wide as its widest value, showing the channel's declared
-/// decimals.
+/// decimals, or up to the rule's `typed_decimals`.
 #[derive(craft_ui::contract::Pattern)]
 pub struct ChannelRow<'a> {
     label: Label,
