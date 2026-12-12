@@ -61,10 +61,14 @@ fn header_end(bytes: &[u8], h: &Header) -> Result<usize> {
 // band size in bytes (GX680: 1376 and 5305856). A cleared pointer may leave
 // the original JPEG at 108 or zero padding before the directory. A nonempty
 // extension must supply both stride and length, even without a preview.
+// One that ends before the band length is truncated, not absent.
 fn band_width(bytes: &[u8], header_size: usize, rows: usize, cols: usize) -> Result<usize> {
-    let extension = bytes.get(108..120).filter(|_| header_size >= 120).unwrap_or_default();
+    let extension = bytes.get(108..header_size.min(120)).unwrap_or_default();
     if extension.starts_with(&[0xff, 0xd8]) || extension.iter().all(|&v| v == 0) {
         return Ok(cols);
+    }
+    if header_size < 120 {
+        return Err(corrupt());
     }
     let stride = be32(bytes, 112).ok_or_else(corrupt)?;
     if stride == 0 || !stride.is_multiple_of(2) || !(2 * cols).is_multiple_of(stride) || stride.checked_mul(rows) != be32(bytes, 116) {
@@ -532,6 +536,28 @@ mod tests {
     fn rejects(b: &[u8]) {
         assert!(crate::probe_info(b).is_err());
         assert!(crate::decode(b).is_err());
+    }
+
+    #[test]
+    fn an_extension_without_band_length_is_truncated() {
+        // Move the directory and raw block back to byte 116, after the
+        // stride but over the band length.
+        let mut b = columns(4);
+        b.drain(116..148);
+        for at in [84, 92, 100] {
+            let offset = be32(&b, at).unwrap() as u32 - 32;
+            b[at..at + 4].copy_from_slice(&offset.to_be_bytes());
+        }
+        rejects(&b);
+        // Without any extension the header ends at 108: one band.
+        let mut single = columns(12);
+        single.drain(108..148);
+        for at in [92, 100] {
+            let offset = be32(&single, at).unwrap() as u32 - 40;
+            single[at..at + 4].copy_from_slice(&offset.to_be_bytes());
+        }
+        single[84..88].copy_from_slice(&0u32.to_be_bytes());
+        assert_eq!(crate::decode(&single).unwrap().data, crate::decode(&columns(12)).unwrap().data);
     }
 
     #[test]
