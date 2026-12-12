@@ -47,7 +47,7 @@ fn header_end(bytes: &[u8], h: &Header) -> Result<usize> {
         return Err(corrupt());
     }
     let first = dir.start.min(raw.start);
-    if be32(bytes, 84) == Some(0) {
+    if be32(bytes, 84) == Some(0) || be32(bytes, 88) == Some(0) {
         return Ok(first);
     }
     let jpeg = block(84).ok_or_else(corrupt)?;
@@ -72,7 +72,11 @@ impl Grid {
             Some([0, 1, 2, 1]) if fits(2 * rows, cols) => {
                 // The original header ends at 108. Extended headers give the
                 // stride and band size in bytes (GX680: 1376 and 5305856).
-                let band_width = if header_size >= 120 {
+                // A cleared pointer may leave the original JPEG at 108 or
+                // zero padding before the directory. A nonempty extension
+                // must supply both stride and length, even without a preview.
+                let extended = header_size >= 120 && !bytes[108..].starts_with(&[0xff, 0xd8]) && bytes[108..120].iter().any(|&v| v != 0);
+                let band_width = if extended {
                     let stride = be32(bytes, 112).ok_or_else(corrupt)?;
                     if stride == 0 || !stride.is_multiple_of(2) || !(2 * cols).is_multiple_of(stride) || stride.checked_mul(rows) != be32(bytes, 116)
                     {
@@ -132,7 +136,19 @@ pub(super) fn decode(bytes: &[u8], h: &Header, raw: &[u8], mode: Mode, limits: &
         samples.resize(n, 0);
         crate::unpack::read_u16s(raw, order, &mut samples);
     }
-    let (white, white_source) = crate::shared::white_from_data_sourced(&samples, bits);
+    // Sample measured sites only, with the odd row step used by active_rows.
+    let mut measured = Vec::new();
+    if mode == Mode::Full {
+        let phase = usize::from(matches!(layout, Layout::Columns { .. }));
+        for y in (active.y..active.y + active.height).step_by((active.height / 512).max(1) | 1) {
+            let first = active.x + if bayer { 0 } else { (active.x ^ y ^ phase) & 1 };
+            for x in (first..active.x + active.width).step_by(if bayer { 1 } else { 2 }) {
+                measured.push(samples[grid.index(x, y)]);
+            }
+        }
+    }
+    let (white, white_source) = crate::shared::white_from_data_sourced(&measured, bits);
+    drop(measured);
     let data = if bayer || mode != Mode::Full { samples } else { grid.interpolate(&samples) };
     let wb = four(h, 0x2ff0).and_then(|[g, r, _, b]| (g > 0. && r > 0. && b > 0.).then(|| [r / g, 1., b / g]));
     let (black, black_source) = match four(h, 0x4000) {
@@ -215,6 +231,7 @@ impl Grid {
             let v = src[self.index(x, y)];
             (v != u16::MAX).then_some(v)
         };
+        let colour = |x: usize, y: usize| if y % 2 == 1 { 1 } else { (x.wrapping_add(y).wrapping_add(reversed)) & 2 };
         let mut out = vec![0u16; w * h * 3];
         out.par_chunks_exact_mut(w * 3).enumerate().for_each(|(y, row)| {
             for x in ((y ^ reversed) & 1..w).step_by(2) {
@@ -244,18 +261,27 @@ impl Grid {
                             weights += weight;
                         }
                     }
-                    // At a green corner one diagonal may lie entirely outside.
-                    // Step three along the inward diagonal's horizontal axis
-                    // instead of one to reach the missing colour (period four).
                     if weights == 0. {
-                        let u = if x == 0 { 3 } else { w - 4 };
-                        let v = if y == 0 { 1 } else { h - 2 };
-                        // Only a corner has this geometric fallback. Elsewhere
-                        // padding may have removed all samples of this colour.
-                        if (x == 0 || x == w - 1) && (y == 0 || y == h - 1) {
-                            return site(u, v).unwrap_or(value);
+                        // Padding and corners can remove an entire diagonal.
+                        // Search one colour period around the site, keeping
+                        // only the requested phase on the occupied lattice.
+                        let (dx, dy) = neighbors[0];
+                        let target = colour(x.wrapping_add_signed(dx), y.wrapping_add_signed(dy));
+                        let mut best = None;
+                        for v in y.saturating_sub(4)..=(y + 4).min(h - 1) {
+                            for u in x.saturating_sub(4)..=(x + 4).min(w - 1) {
+                                if (u ^ v ^ reversed) & 1 == 0
+                                    && colour(u, v) == target
+                                    && let Some(sample) = site(u, v)
+                                {
+                                    let distance = u.abs_diff(x).pow(2) + v.abs_diff(y).pow(2);
+                                    if best.is_none_or(|(d, _)| distance < d) {
+                                        best = Some((distance, sample));
+                                    }
+                                }
+                            }
                         }
-                        return value;
+                        return best.map_or(value, |(_, sample)| sample);
                     }
                     (sum / weights).round() as u16
                 };
@@ -465,11 +491,16 @@ mod tests {
     }
 
     #[test]
-    fn missing_preview_pointer_does_not_flatten_a_banded_readout() {
-        let good = columns(4);
-        let mut no_jpeg = good.clone();
-        no_jpeg[84..88].fill(0);
-        assert_eq!(crate::decode(&good).unwrap().data, crate::decode(&no_jpeg).unwrap().data);
+    fn absent_preview_does_not_change_column_layout() {
+        for good in [columns(4), columns(12)] {
+            let expected = crate::decode(&good).unwrap().data;
+            for offset in [0u32, 108, 148, u32::MAX] {
+                let mut no_jpeg = good.clone();
+                no_jpeg[84..88].copy_from_slice(&offset.to_be_bytes());
+                crate::probe_info(&no_jpeg).unwrap();
+                assert_eq!(expected, crate::decode(&no_jpeg).unwrap().data);
+            }
+        }
     }
 
     #[test]
@@ -503,6 +534,21 @@ mod tests {
     }
 
     #[test]
+    fn masked_rows_do_not_set_white() {
+        let samples = (0..12)
+            .flat_map(|y| {
+                (y % 2..16).step_by(2).flat_map(move |x| {
+                    let active = (2..14).contains(&x) && (2..10).contains(&y);
+                    (if active { 1000u16 } else { 12000 }).to_le_bytes()
+                })
+            })
+            .collect();
+        let raw = crate::decode(&file(12, 8, [6, 16], [0x83, 0x82, 0x81, 0x80], samples)).unwrap();
+        assert_eq!(raw.white, [16383.]);
+        assert_eq!(raw.level_sources.white, LevelSource::Fallback);
+    }
+
+    #[test]
     fn superccd_padding_does_not_enter_the_picture() {
         for layout in [Layout::Rows, Layout::Lines, Layout::Columns { band_width: 4 }] {
             let grid = Grid { layout, width: 16, height: 12, active: Rect::new(2, 2, 12, 8) };
@@ -511,7 +557,13 @@ mod tests {
             for y in 2..10 {
                 for x in 2..14 {
                     if (x + y) % 2 == phase {
-                        src[grid.index(x, y)] = 1000;
+                        src[grid.index(x, y)] = if y % 2 == 1 {
+                            1000
+                        } else if (x + y + phase) % 4 == 0 {
+                            700
+                        } else {
+                            1700
+                        };
                     }
                 }
             }
@@ -519,7 +571,7 @@ mod tests {
             for y in 2..10 {
                 for x in 2..14 {
                     let at = 3 * (16 * y + x);
-                    assert_eq!(rgb[at..at + 3], [1000; 3], "site {x},{y}");
+                    assert_eq!(rgb[at..at + 3], [700, 1000, 1700], "site {x},{y}");
                 }
             }
         }
