@@ -76,6 +76,9 @@ pub enum TransformMode {
     /// Free Transform: every gesture by its keys.
     #[default]
     Free,
+    /// Corners and edges only scale (⌘ adds no distort or skew) and the outside does nothing: no
+    /// rotating.
+    Scale,
     /// Corners and edges turn the box about the reference point.
     Rotate,
     /// A corner moves alone along one of its edges; an edge slides along itself. No rotating.
@@ -185,6 +188,17 @@ fn resolve_kind(mode: TransformMode, part: BoxPart, mods: Mods) -> BoxDrag {
     }
 }
 
+/// What a scale drag keeps still.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScaleOrigin {
+    /// The corner or edge opposite the handle; ⌥ scales about the reference point.
+    #[default]
+    Opposite,
+    /// The reference point; ⌥ scales about the opposite corner or edge.
+    Reference,
+}
+
 /// How drags change a box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -211,6 +225,8 @@ pub struct BoxRules {
     /// far past its ends: a paragraph frame whose edges rewrap it. Inside the box the band reaches at most a quarter of
     /// the way across, so a narrow box keeps its middle. 0, the default, leaves each side its band outside the box.
     pub edge_band: f32,
+    /// What a scale drag keeps still.
+    pub scale_origin: ScaleOrigin,
 }
 
 /// Which handles of a box are shown.
@@ -237,6 +253,7 @@ impl Default for BoxRules {
             min_side: 0.0,
             handles: BoxHandles::default(),
             edge_band: 0.0,
+            scale_origin: ScaleOrigin::Opposite,
         }
     }
 }
@@ -251,6 +268,13 @@ impl BoxRules {
     /// The rules with `scale` as the plain corner and edge drag rule.
     pub fn with_scale(mut self, scale: ScaleRule) -> BoxRules {
         self.scale = scale;
+        self
+    }
+
+    /// The rules with `origin` as what a scale drag keeps still.
+    #[must_use]
+    pub fn with_scale_origin(mut self, origin: ScaleOrigin) -> BoxRules {
+        self.scale_origin = origin;
         self
     }
 
@@ -297,7 +321,7 @@ impl BoxRules {
     /// The mode drags follow: a mode the content refuses scales as Free Transform does.
     pub fn effective_mode(&self) -> TransformMode {
         let refused = match self.mode {
-            TransformMode::Free => false,
+            TransformMode::Free | TransformMode::Scale => false,
             TransformMode::Rotate => !self.allow.rotate,
             TransformMode::Skew => !self.allow.skew,
             TransformMode::Distort | TransformMode::Perspective => !self.allow.distort,
@@ -306,13 +330,13 @@ impl BoxRules {
     }
 
     /// Whether a drag of `part` changes the box: in Distort only the corners, the inside and the
-    /// reference point; in Skew everything but the outside; the outside only where rotating is
+    /// reference point; in Scale and Skew everything but the outside; the outside only where rotating is
     /// allowed; and never a handle the box does not [show](Self::shows). A click outside a refused
-    /// zone still applies the box (the overlay's rule).
+    /// zone still applies the box (the transform box declares the outside for clicks).
     pub fn allows(&self, part: BoxPart) -> bool {
         let by_mode = match self.effective_mode() {
             TransformMode::Distort => !matches!(part, BoxPart::Outside | BoxPart::Edge(_)),
-            TransformMode::Skew => part != BoxPart::Outside,
+            TransformMode::Scale | TransformMode::Skew => part != BoxPart::Outside,
             _ => true,
         };
         by_mode && (self.allow.rotate || part != BoxPart::Outside) && self.shows(part)
@@ -327,10 +351,11 @@ impl BoxRules {
     /// [`drag_kind`](Self::drag_kind). [`drag`] acts on these modifiers.
     fn drag_modifiers(&self, part: BoxPart, mods: Mods) -> Mods {
         let mut mods = mods;
-        // ⌘-drags the content refuses scale like plain drags, ⌥ and ⇧ keeping their meaning.
+        // ⌘-drags the content or Scale mode refuses scale like plain drags, ⌥ and ⇧ keeping their meaning.
+        let scale_mode = self.effective_mode() == TransformMode::Scale;
         match part {
-            BoxPart::Corner(_) if !self.allow.distort => mods.cmd = false,
-            BoxPart::Edge(_) if !self.allow.skew => mods.cmd = false,
+            BoxPart::Corner(_) if scale_mode || !self.allow.distort => mods.cmd = false,
+            BoxPart::Edge(_) if scale_mode || !self.allow.skew => mods.cmd = false,
             _ => {}
         }
         match self.scale {
@@ -551,7 +576,8 @@ fn apply_drag(g: &Gesture, p: Point, mods: Mods, rules: &BoxRules) -> BoxState {
             BoxState { quad, pivot: carry_pivot(q0, quad, c) }
         }
         BoxPart::Corner(_) | BoxPart::Edge(_) => {
-            scale_drag(g, p, mods, rules.min_side, rules.scale == ScaleRule::LargerAxis).unwrap_or(BoxState { quad: q0, pivot: c })
+            let about_pivot = (rules.scale_origin == ScaleOrigin::Reference) != mods.alt;
+            scale_drag(g, p, mods, about_pivot, rules.min_side, rules.scale == ScaleRule::LargerAxis).unwrap_or(BoxState { quad: q0, pivot: c })
         }
     }
 }
@@ -560,8 +586,9 @@ fn apply_drag(g: &Gesture, p: Point, mods: Mods, rules: &BoxRules) -> BoxState {
 /// homography), so rotated and skewed boxes scale along their axes. A proportional corner follows
 /// the pointer's projection on the diagonal, or the larger relative axis change when selected. Past the anchor
 /// the factor turns negative and the box flips. Each scaled side keeps at least `min_side`
-/// ([`scale_floor`]). `None` for a collapsed box.
-fn scale_drag(g: &Gesture, p: Point, mods: Mods, min_side: f64, larger_axis: bool) -> Option<BoxState> {
+/// ([`scale_floor`]). `about_pivot` selects the reference point as anchor. A click without a drag leaves the box
+/// unchanged. `None` for a collapsed box.
+fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f64, larger_axis: bool) -> Option<BoxState> {
     let p = match g.part {
         BoxPart::Corner(i) => g.quad0[usize::from(i) % 4] + (p - g.start),
         _ => p,
@@ -581,14 +608,14 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, min_side: f64, larger_axis: boo
         BoxPart::Edge(2) => ((false, false), (false, true)),
         _ => ((true, false), (false, false)),
     };
-    // Each axis scales by `k` about an anchor: the opposite side, or with ⌥ the reference point.
+    // Each axis scales by `k` about the opposite side or the reference point.
     // The dragged side follows the pointer.
     let axis = |moving: (bool, bool), at: f64, pivot: f64| -> (f64, f64) {
         if !moving.0 && !moving.1 {
             return (0.5, 1.0);
         }
         let handle = if moving.0 { 0.0 } else { 1.0 };
-        let anchor = if mods.alt { pivot } else { 1.0 - handle };
+        let anchor = if about_pivot { pivot } else { 1.0 - handle };
         let d = handle - anchor;
         // A reference point on the dragged side leaves nothing to scale against.
         let k = if d.abs() > 1e-9 { (at - anchor) / d } else { 1.0 };
@@ -626,19 +653,19 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, min_side: f64, larger_axis: boo
         (ku, kv) = (k, k);
     } else if moves_u {
         // An edge sets its own axis' scale and the other axis follows by the same factor about
-        // the middle of the box (⌥: the reference point). Past the opposite edge only the dragged
+        // the middle of the box or the reference point. Past the opposite edge only the dragged
         // axis flips. The follower takes the factor too, so both floors bound it.
         ku = ku.max(lo_u.max(lo_v));
-        (av, kv) = (if mods.alt { pv } else { 0.5 }, ku.abs());
+        (av, kv) = (if about_pivot { pv } else { 0.5 }, ku.abs());
     } else {
         kv = kv.max(lo_u.max(lo_v));
-        (au, ku) = (if mods.alt { pu } else { 0.5 }, kv.abs());
+        (au, ku) = (if about_pivot { pu } else { 0.5 }, kv.abs());
     }
     let r = [au - au * ku, av - av * kv, au + (1.0 - au) * ku, av + (1.0 - av) * kv];
     let at = |a: f64, b: f64| h.apply(Point::new(a, b));
     let quad = [at(r[0], r[1]), at(r[2], r[1]), at(r[2], r[3]), at(r[0], r[3])];
-    // ⌥ scales about the reference point, so it stays put; otherwise it rides along.
-    let pivot = if mods.alt { g.pivot0 } else { carry_pivot(g.quad0, quad, g.pivot0) };
+    // The reference point stays put when it is the anchor; otherwise it rides along.
+    let pivot = if about_pivot { g.pivot0 } else { carry_pivot(g.quad0, quad, g.pivot0) };
     Some(BoxState { quad, pivot })
 }
 

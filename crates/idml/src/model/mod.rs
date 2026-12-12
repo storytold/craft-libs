@@ -28,7 +28,8 @@ pub use document::{
     hyperlink_el, hyperlink_page_destination_el, hyperlink_page_item_source_el, hyperlink_url_destination_el, root_color_group_el,
 };
 pub use effects::{
-    DirectionalFeatherValues, DropShadowValues, FeatherValues, GradientFeatherValues, ObjectStyleStack, OpacityStopValues, TransparencySetting,
+    BevelAndEmbossValues, DirectionalFeatherValues, DropShadowValues, FeatherValues, GradientFeatherValues, InnerGlowValues, InnerShadowValues,
+    ObjectStyleStack, OpacityStopValues, OuterGlowValues, SatinValues, TransparencySetting,
 };
 pub use geometry::{MAX_PATH_POINTS, PathGeometry, PathGeometryError, PathPoint, SubPath};
 pub use preferences::{

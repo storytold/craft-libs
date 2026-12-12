@@ -490,3 +490,28 @@ fn a_labelled_check_box_in_a_lazy_in_a_row_sits_on_the_rows_line() {
     let (button, check) = seen.get();
     assert!((button.center().y - check.center().y).abs() <= ROUNDING, "the box {check:?} sits on the button's line {button:?}");
 }
+
+/// A field labelled above, in a column inside a filling row (the Print page's settings), shows its whole control: the
+/// row counts the column at the height the label above it takes, not at one control's height, so it does not clip the
+/// control to what is left under the label.
+#[trial]
+fn a_field_labelled_above_in_a_column_in_a_row_shows_its_whole_control() {
+    use craft_ui::contract::Entry;
+    use craft_ui::pickers::Select;
+    let shown = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&shown);
+    let entries = vec![Entry::new("a".to_owned(), "Alpha".to_owned())];
+    let fixture = settled(move |ui| {
+        Row::new().fill().show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                Field::new("Orientation").layout(FieldLayout::Above).show(ui, |ui, _| {
+                    Select::new("Orientation", Bind::given("a".to_owned()), &entries).show(ui);
+                    seen.set(ui.min_rect().intersect(ui.clip_rect()));
+                });
+            });
+        });
+    });
+    let whole = control(&fixture, &["Orientation"]);
+    let shown = shown.get();
+    assert!(shown.height() + ROUNDING >= whole.height(), "the control shows {shown:?} of {whole:?}");
+}

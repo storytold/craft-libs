@@ -10,6 +10,8 @@ mod settings_merge;
 pub(crate) use settings_merge::has_unowned as settings_has_unowned;
 mod math;
 mod props;
+#[cfg(test)]
+mod save_cost;
 mod sdt;
 mod story;
 pub(crate) use story::written_toc_span;
@@ -129,6 +131,8 @@ pub(crate) struct Writer<'d> {
     /// Note part id → file note id, in first-reference order.
     footnotes: Vec<u32>,
     endnotes: Vec<u32>,
+    /// Notes (is footnote, part id) cited at least once by their automatic number.
+    numbered_notes: std::collections::HashSet<(bool, u32)>,
     /// Header/footer part id → (file name, is footer).
     hf: Vec<(u32, String, bool)>,
     /// The headers each slot has so far in body order, with sections' empty slots linked to the
@@ -146,8 +150,8 @@ pub(crate) struct Writer<'d> {
     current_note: Option<(bool, u32)>,
     /// Writing a TOC heading: its TOC field is held back so the entries become the field's result.
     toc_hold_end: bool,
-    /// The held TOC field (instruction, locked, props), opened in the first entry as Word does.
-    toc_field: Option<(String, bool, bool, craft_wordmodel::props::CharProps)>,
+    /// The held TOC field and its run props, opened in the first entry as Word does.
+    toc_field: Option<(String, bool, bool, String, craft_wordmodel::props::CharProps)>,
     /// Open the held TOC field at the start of the paragraph being written.
     toc_begin_here: bool,
     /// Close the open TOC field at the end of the paragraph being written.
@@ -176,6 +180,9 @@ pub struct WriteOptions {
     /// Allows a save to drop unusable mail-merge settings and their source links.
     /// Leave this off unless the caller has obtained consent for that loss.
     pub discard_unusable_mail_merge: bool,
+    /// Render ODT radio choices as locked text, losing group interactivity.
+    /// The caller must warn the user about this loss and offer ODT to retain editable groups.
+    pub flatten_radio_controls: bool,
 }
 
 /// Write a `.docx` package.
@@ -271,6 +278,12 @@ impl Writer<'_> {
         self.para_ids.get(&(p as *const _ as usize)).cloned()
     }
 
+    /// Whether the note being written is cited only with a custom mark, which its text holds as
+    /// plain text.
+    fn custom_marked_note(&self) -> bool {
+        self.current_note.is_some_and(|note| !self.numbered_notes.contains(&note))
+    }
+
     /// Whether `p` holds a reference to the note being written.
     fn holds_own_ref(&self, p: &craft_wordmodel::Paragraph) -> bool {
         let Some((foot, id)) = self.current_note else { return false };
@@ -282,7 +295,8 @@ impl Writer<'_> {
         })
     }
 
-    /// Note stories: the first paragraph starts with the note's own reference mark.
+    /// Note stories: the first paragraph starts with the note's own reference mark, unless the
+    /// note is cited only with a custom mark.
     fn note_blocks(&mut self, w: &mut W, blocks: &Blocks, rels: &mut PartRels, foot: bool, part: u32) {
         self.pending_mark = Some(if foot { "w:footnoteRef" } else { "w:endnoteRef" });
         self.current_note = Some((foot, part));

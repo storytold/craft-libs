@@ -1,0 +1,240 @@
+//! The work a rail does in a pass: its grid replays while the pointer is away, tips included, a grid that runs reads
+//! each tool's command once, a press held on one slot runs only that slot's button, and a tool switch or a changed
+//! remembered tool runs only the slots it changes.
+
+use super::{CUT, HELD, REDO, UNDO, tools};
+use craft_behavior::Mixed;
+use craft_ui::contract::tooltip::DELAY;
+use craft_ui::contract::{Props as _, Role, Show as _, Tracked};
+use craft_ui::display::Text;
+use craft_ui::rails::{LastUsed, ToolRail, ToolSlot, ToolTips};
+use craft_ui::testing::pointer::{moved, press};
+use craft_ui::testing::{Fixture, MemoRun, audit_replays, last_frame_memo_runs, last_pass_command_reads, last_pass_memo_runs, last_pass_runs, trial};
+use egui::Ui;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::rc::Rc;
+
+/// Undo's tip, while `on`.
+struct Tips {
+    on: bool,
+}
+
+impl ToolTips<u8> for Tips {
+    fn has(&self, tool: &u8) -> bool {
+        self.on && *tool == UNDO
+    }
+
+    fn show(&self, _: &u8, ui: &mut Ui) {
+        Text::new("Steps back one edit").show(ui);
+    }
+}
+
+/// A rail of two slots, Undo and Redo then Cut, with Undo's tip while `on` holds.
+fn rig(on: Rc<Cell<bool>>) -> Fixture {
+    let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO])), ToolSlot::new(1, tools(&[CUT]))]);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let tips = Tips { on: on.get() };
+        ToolRail::new("Tools", &slots, &UNDO, &last).tips(&tips).show_rail(ui, |_, _| {});
+    });
+    fixture.settle();
+    fixture
+}
+
+/// How the slot grid took part in the last pass: `(ran, replayed)`.
+fn grid_runs(fixture: &Fixture) -> (u32, u32) {
+    let runs = last_pass_memo_runs(fixture.ctx()).into_iter().filter(|(name, _, _)| name.contains("GridProps"));
+    runs.fold((0, 0), |(ran, replayed), (_, _, run)| match run {
+        MemoRun::Ran => (ran + 1, replayed),
+        MemoRun::Replayed => (ran, replayed + 1),
+        _ => (ran, replayed),
+    })
+}
+
+#[trial]
+fn a_rail_with_tips_replays_its_grid_while_the_pointer_is_away_and_still_shows_the_tip() {
+    let on = Rc::new(Cell::new(true));
+    let mut fixture = rig(Rc::clone(&on));
+    fixture.frame(vec![]);
+    assert_eq!(grid_runs(&fixture), (0, 1), "with the pointer away and nothing changed, the grid replays");
+
+    let undo = fixture.by_role(Role::BUTTON).into_iter().next().expect("the Undo slot's button shows");
+    fixture.frame(vec![moved(undo.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "Steps back one edit"), "resting on Undo's button shows its tip");
+
+    // The grid runs on while the hover it ended winds down, about a second.
+    fixture.frame(vec![egui::Event::PointerGone]);
+    fixture.advance(2.0);
+    fixture.settle();
+    fixture.frame(vec![]);
+    assert_eq!(grid_runs(&fixture), (0, 1), "once the pointer has left, the grid replays again");
+
+    // The audit runs the grid where it would replay and fails on any difference between the two.
+    audit_replays(fixture.ctx(), true);
+    fixture.idle(3);
+    audit_replays(fixture.ctx(), false);
+
+    on.set(false);
+    fixture.frame(vec![]);
+    assert_eq!(grid_runs(&fixture), (1, 0), "a change in which tools have a tip runs the grid");
+}
+
+#[trial]
+fn a_grid_that_runs_reads_each_tool_command_once() {
+    let mut fixture = rig(Rc::new(Cell::new(false)));
+    let undo = fixture.by_role(Role::BUTTON).into_iter().next().expect("the Undo slot's button shows");
+    fixture.frame(vec![moved(undo.center())]);
+    fixture.frame(vec![moved(undo.center() + egui::vec2(1.0, 0.0))]);
+    assert_eq!(grid_runs(&fixture).0, 1, "with the pointer over it, the grid runs");
+    let reads = last_pass_command_reads(fixture.ctx());
+    assert!(reads <= READS, "a pass of the grid reads {reads} command states, at most {READS}");
+}
+
+/// The flyout buttons that ran in each of 3 passes while a press holds the flyout of the first slot open, in a rail of
+/// that slot (Undo and Redo, with the tear-off bar) and `others` more slots of Cut and Redo. The audit checks each
+/// replay of the passes against a run.
+fn held_flyout_button_runs(others: u32) -> Vec<u32> {
+    let mut all = vec![ToolSlot::new(0, tools(&[UNDO, REDO]))];
+    all.extend((1..=others).map(|id| ToolSlot::new(id, tools(&[CUT, REDO]))));
+    let (slots, last) = (Tracked::new(all), Tracked::new(LastUsed::default()));
+    let mut fixture = Fixture::new(move |ui| {
+        ToolRail::new("Tools", &slots, &UNDO, &last).tear_off().show_rail(ui, |_, _| {});
+    });
+    fixture.room(egui::Vec2::new(300.0, 600.0)).settle();
+    let undo = fixture.by_role(Role::BUTTON).into_iter().next().expect("the Undo slot's button shows").center();
+    fixture.frame(vec![moved(undo), press(undo)]);
+    fixture.advance(HELD);
+    fixture.frame(vec![]);
+    assert!(fixture.by_label("Redo").is_some(), "the held press opened the Undo slot's flyout");
+    audit_replays(fixture.ctx(), true);
+    let runs = (0..3)
+        .map(|_| {
+            fixture.frame(vec![]);
+            let runs = last_pass_runs(fixture.ctx());
+            runs.iter().filter(|(name, _)| name.contains("FlyoutButton")).map(|(_, runs)| *runs).sum()
+        })
+        .collect();
+    audit_replays(fixture.ctx(), false);
+    assert!(fixture.by_label("Redo").is_some(), "the flyout stays open while the press is held");
+    runs
+}
+
+/// While a press holds one slot's flyout open the rail runs that slot's button in every pass; the other slots' buttons
+/// replay, so the work of a pass does not grow with the slots.
+#[trial]
+fn a_held_flyout_runs_only_its_own_slots_button() {
+    let alone = held_flyout_button_runs(0);
+    assert!(alone.iter().all(|runs| *runs > 0), "the held button runs in every pass: {alone:?}");
+    assert_eq!(held_flyout_button_runs(6), alone, "the 6 other slots' buttons replay while the press is held");
+}
+
+/// The command reads of a pass in which the grid runs: each of the 3 tools once, and those of the two buttons' faces.
+/// A grid whose buttons resolve each tool again reads 18.
+const READS: u32 = 9;
+
+/// A rail of 8 slots whose host keeps the current tool and the remembered tools, as an app does: Undo and Redo, then
+/// Cut, then six slots of one tool each (ids 10 to 15). Each tool is keyed `tools.t<id>`.
+struct Host {
+    fixture: Fixture,
+    current: Rc<Cell<u8>>,
+    last: Rc<RefCell<Tracked<LastUsed<u8>>>>,
+}
+
+fn host(current: u8) -> Host {
+    let keyed = |ids: &[u8]| -> Vec<_> {
+        tools(ids)
+            .into_iter()
+            .map(|tool| {
+                let key = format!("t{}", tool.id);
+                tool.key(key)
+            })
+            .collect()
+    };
+    let mut all = vec![ToolSlot::new(0, keyed(&[UNDO, REDO])), ToolSlot::new(1, keyed(&[CUT]))];
+    all.extend((10..16).zip(2..).map(|(tool, slot)| ToolSlot::new(slot, keyed(&[tool]))));
+    let slots = Tracked::new(all);
+    let (current, last) = (Rc::new(Cell::new(current)), Rc::new(RefCell::new(Tracked::new(LastUsed::default()))));
+    let (tool, remembered) = (Rc::clone(&current), Rc::clone(&last));
+    let mut fixture = Fixture::new(move |ui| {
+        let at = tool.get();
+        let out = ToolRail::new("Tools", &slots, &at, &remembered.borrow()).automation_key("tools").show_rail(ui, |_, _| {});
+        if let Some(next) = out.last_used {
+            remembered.borrow_mut().edit(|last| *last = next);
+        }
+        if let Some(pick) = out.select {
+            tool.set(pick);
+        }
+    });
+    fixture.room(egui::Vec2::new(300.0, 900.0)).settle();
+    Host { fixture, current, last }
+}
+
+impl Host {
+    /// The distinct slot views that ran in the next 4 frames, measuring runs included.
+    fn slot_runs(&mut self) -> usize {
+        let mut ran = HashSet::new();
+        for _ in 0..4 {
+            self.fixture.frame(vec![]);
+            let runs = last_frame_memo_runs(self.fixture.ctx()).into_iter();
+            ran.extend(runs.filter(|(name, _, run)| name.contains("SlotProps") && matches!(run, MemoRun::Ran)).map(|(_, id, _)| id));
+        }
+        ran.len()
+    }
+
+    /// Whether the button of the slot showing tool `id` reports pressed; `None` while no slot shows it.
+    fn pressed(&self, id: u8) -> Option<bool> {
+        let node = *self.fixture.tree().find_key(&format!("tools.t{id}")).first()?;
+        Some(self.fixture.tree().toggled_of(node) == Some(Mixed::Same(true)))
+    }
+}
+
+/// A tool switch from one slot to another runs those two slots' views, which move the selected state; the other six
+/// replay.
+#[trial]
+fn a_tool_switch_between_slots_runs_only_the_two_slots() {
+    let mut host = host(CUT);
+    assert_eq!(host.pressed(CUT), Some(true), "the current tool's button is pressed");
+    host.current.set(12);
+    let runs = host.slot_runs();
+    assert_eq!(host.pressed(12), Some(true), "the new tool's button is pressed");
+    assert_eq!(host.pressed(CUT), Some(false), "the old tool's button is no longer pressed");
+    assert!((1..=2).contains(&runs), "{runs} of 8 slot views ran for a switch that moves two slots");
+}
+
+/// A switch within a group runs only the group's slot, which then shows the new tool; a pick in its flyout does the
+/// same.
+#[trial]
+fn a_tool_switch_within_a_group_shows_the_new_tool_on_its_slot() {
+    let mut host = host(UNDO);
+    assert_eq!(host.pressed(UNDO), Some(true), "the slot shows Undo, pressed");
+    host.current.set(REDO);
+    let runs = host.slot_runs();
+    assert_eq!(host.pressed(REDO), Some(true), "the slot shows Redo, pressed");
+    assert_eq!(host.pressed(UNDO), None, "no slot shows Undo");
+
+    let button = host.fixture.by_label("Redo").expect("the slot's button shows Redo");
+    host.fixture.press(&button);
+    host.fixture.advance(HELD);
+    host.fixture.idle(3);
+    let row = host.fixture.by_label("Undo").expect("the held press opens the flyout, which lists Undo");
+    host.fixture.frame(vec![moved(row.center())]);
+    host.fixture.release_at(row.center()).idle(3);
+    assert_eq!(host.current.get(), UNDO, "releasing over Undo picks it");
+    assert_eq!(host.pressed(UNDO), Some(true), "the slot shows Undo again, pressed");
+    assert_eq!(runs, 1, "only the group's slot view ran for the switch to Redo");
+}
+
+/// A changed remembered tool reaches its slot, which shows it, and runs no other slot.
+#[trial]
+fn a_changed_remembered_tool_reaches_its_slot_alone() {
+    let mut host = host(CUT);
+    assert!(host.pressed(UNDO).is_some(), "the group's slot shows Undo, its first tool");
+    host.last.borrow_mut().edit(|last| last.set(0, REDO));
+    let runs = host.slot_runs();
+    assert_eq!(host.pressed(REDO), Some(false), "the slot shows the remembered Redo, not pressed");
+    assert_eq!(host.pressed(UNDO), None, "no slot shows Undo");
+    assert_eq!(runs, 1, "only the slot whose remembered tool changed runs");
+}

@@ -260,3 +260,47 @@ fn story_shared_by_many_shapes_is_written_once() {
     // Once in the first shape and once in its VML fallback; the other shapes don't repeat it.
     assert_eq!(xml.matches(text.as_str()).count(), 2);
 }
+
+#[test]
+fn left_to_right_vertical_text_is_kept_apart_from_right_to_left() {
+    // ECMA-376 Part 1 `ST_TextDirection` `tbLrV` (strict `lrV`) and §21.1.10.83 `mongolianVert`: vertical
+    // lines stacking from left to right, the mirror of `tbRl` and `vert`.
+    let cell = |dir: &str| {
+        format!(
+            r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/><w:textDirection w:val="{dir}"/></w:tcPr><w:p><w:r><w:t>{dir}</w:t></w:r></w:p></w:tc>"#
+        )
+    };
+    let body = [
+        format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{}{}{}</w:tr></w:tbl>"#,
+            cell("tbLrV"),
+            cell("lrV"),
+            cell("tbRl")
+        ),
+        wsp(r#"<wps:txbx><w:txbxContent><w:p><w:r><w:t>Left</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr vert="mongolianVert"/>"#),
+        wsp(r#"<wps:txbx><w:txbxContent><w:p><w:r><w:t>Right</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr vert="vert"/>"#),
+    ]
+    .concat();
+    let doc = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body>{body}</w:body></w:document>"#
+    );
+    let rels = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let read = |d: &Document| {
+        let t = d.body.iter().find_map(|b| b.as_table()).expect("a table");
+        let cells: Vec<_> = t.rows[0].cells.iter().map(|c| c.props.text_direction).collect();
+        let verts: Vec<TextVert> = boxes(d).iter().map(|id| d.parts[id].body.vert).collect();
+        (cells, verts)
+    };
+    let d = craft_docx::read(&zip(&[("_rels/.rels", rels), ("word/document.xml", doc.as_bytes())])).unwrap();
+    let (cells, verts) = read(&d);
+    assert_eq!(cells[0], cells[1], "the transitional and strict names are one direction");
+    assert_ne!(cells[0], cells[2], "left-to-right vertical cells are not read as right-to-left ones");
+    assert_ne!(verts[0], verts[1], "a mongolianVert box is not read as a vert one");
+    assert_eq!(verts[0].turn(), cells[0], "a box and a cell stacking left to right turn alike");
+
+    let out = craft_docx::write(&d).unwrap();
+    let xml = document_xml(&out);
+    assert_eq!(xml.matches(r#"<w:textDirection w:val="tbLrV"/>"#).count(), 2, "{xml}");
+    assert!(xml.contains(r#"vert="mongolianVert""#), "{xml}");
+    assert_eq!(read(&craft_docx::read(&out).unwrap()), (cells, verts), "saved and read again, they stay");
+}

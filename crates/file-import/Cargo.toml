@@ -12,11 +12,12 @@ craft-file-formats = { workspace = true }
 craft-raster-codecs = { workspace = true }
 craft-svg = { workspace = true }
 craft-dxf = { workspace = true }
-craft-pdf = { workspace = true, features = ["paths", "write"] }
+craft-embroidery = { workspace = true }
+craft-pdf = { workspace = true, features = ["paths", "write", "raster"] }
 craft-eps = { workspace = true, features = ["paths"] }
 kurbo = { workspace = true }
 thiserror = { workspace = true }
-vectorcraft-geom = { workspace = true }
+craft-geom = { workspace = true }
 
 [dev-dependencies]
 craft-image-codecs = { workspace = true }
