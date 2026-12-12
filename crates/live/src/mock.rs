@@ -180,7 +180,8 @@ impl Session for MockHub {
         {
             return Err(SessionError::Locked { scope: scope.clone(), holder: room.peer_id(&lock.session) });
         }
-        room.locks.insert(scope.clone(), LockRecord { session: session.clone(), expires_at_ms: now.saturating_add(ttl_ms) });
+        let expires_at_ms = now.checked_add(ttl_ms).ok_or_else(|| SessionError::Invalid("the lock deadline is not representable".to_owned()))?;
+        room.locks.insert(scope.clone(), LockRecord { session: session.clone(), expires_at_ms });
         Ok(Lock { scope: scope.clone(), session: session.clone(), expires_in_ms: ttl_ms })
     }
 
@@ -196,7 +197,8 @@ impl Session for MockHub {
             }
             None => return Err(SessionError::LockRequired(scope.clone())),
         }
-        room.locks.insert(scope.clone(), LockRecord { session: session.clone(), expires_at_ms: now.saturating_add(ttl_ms) });
+        let expires_at_ms = now.checked_add(ttl_ms).ok_or_else(|| SessionError::Invalid("the lock deadline is not representable".to_owned()))?;
+        room.locks.insert(scope.clone(), LockRecord { session: session.clone(), expires_at_ms });
         Ok(Lock { scope: scope.clone(), session: session.clone(), expires_in_ms: ttl_ms })
     }
 
@@ -368,8 +370,8 @@ impl Conversations for MockHub {
         let Some(record) = state.conversations.get(conversation) else {
             return Ok(Vec::new());
         };
-        let after = since.unwrap_or(0);
-        Ok(record.messages.iter().filter(|message| message.id > after).cloned().collect())
+        let after = since;
+        Ok(record.messages.iter().filter(|message| after.is_none_or(|cursor| message.id > cursor)).cloned().collect())
     }
 
     fn post(&self, conversation: &ConversationId, author: &str, body: &str) -> Result<Message, ConversationError> {

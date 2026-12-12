@@ -1,8 +1,8 @@
 //! The RFC-0020 session constraints, against the in-process mock.
 
 use craft_live::{
-    Body, DocumentId, ElementId, Frame, Join, JoinRequest, MockHub, Presence, ReplicaId, RgaEngine, Role, Scope, Sequence, Session, SessionError,
-    TextEngine, TextOp, differential,
+    Body, Conversations, DocumentId, ElementId, Frame, Join, JoinRequest, MockHub, Presence, ReplicaId, RgaEngine, Role, Scope, Sequence, Session,
+    SessionError, TextEngine, TextOp, TextState, differential,
 };
 
 fn doc() -> DocumentId {
@@ -153,4 +153,96 @@ fn text_operations_apply_out_of_order_and_converge() {
 
     differential(&RgaEngine, &RgaEngine, 3, 60, 0x5eed).expect("oracle");
     differential(&RgaEngine, &RgaEngine, 5, 30, 0xdecaf).expect("oracle");
+}
+
+#[test]
+fn an_unrepresentable_lock_deadline_is_refused_and_a_failed_refresh_keeps_the_old_lock() {
+    let hub = MockHub::new();
+    let document = doc();
+    let anna = join(&hub, &document, "Anna", Role::Edit);
+    let scope = Scope::new("body");
+
+    hub.advance_ms(u64::MAX - 1);
+    assert!(matches!(hub.acquire(&document, &anna.session, &scope, 2), Err(SessionError::Invalid(_))));
+    let held = hub.acquire(&document, &anna.session, &scope, 1).expect("a representable ttl");
+    assert_eq!(held.expires_in_ms, 1);
+    assert!(matches!(hub.refresh(&document, &anna.session, &scope, 2), Err(SessionError::Invalid(_))));
+    let kept = hub.refresh(&document, &anna.session, &scope, 1).expect("the old lock is still held");
+    assert_eq!(kept.expires_in_ms, 1);
+}
+
+#[test]
+fn a_conversation_read_without_a_cursor_returns_the_first_message() {
+    let hub = MockHub::new();
+    let document = doc();
+    let conversation = hub.conversation_for(&document).expect("conversation").expect("a conversation");
+    assert!(hub.read(&conversation, None).expect("read").is_empty());
+
+    let first = hub.post(&conversation, "Anna", "hello").expect("post");
+    assert_eq!(first.id, 0);
+    let all = hub.read(&conversation, None).expect("read");
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].body, "hello");
+
+    let second = hub.post(&conversation, "Boris", "again").expect("post");
+    assert_eq!(hub.read(&conversation, Some(first.id)).expect("read").iter().map(|m| m.id).collect::<Vec<_>>(), vec![second.id]);
+    assert!(hub.read(&conversation, Some(second.id)).expect("read").is_empty());
+}
+
+#[test]
+fn an_empty_replica_set_compares_nothing() {
+    assert!(differential(&RgaEngine, &RgaEngine, 0, 0, 1).is_ok());
+    assert!(differential(&RgaEngine, &RgaEngine, 0, 8, 0x5eed).is_ok());
+}
+
+#[test]
+fn a_long_parent_chain_renders_without_a_stack_frame_per_element() {
+    let mut ops = Vec::new();
+    let mut after = None;
+    for counter in 1..=300_000u64 {
+        let id = ElementId { replica: ReplicaId(1), counter };
+        ops.push(TextOp::Insert { id, after, text: 'a' });
+        after = Some(id);
+    }
+    let state = TextState::from_ops(ops);
+    assert_eq!(state.ops().count(), 300_000, "state is recoverable outside the crate");
+    assert_eq!(RgaEngine.text(&state), "a".repeat(300_000));
+}
+
+/// Renders in delivery order, ignoring the causal tree: correct only for
+/// replicas that all saw the same schedule.
+#[derive(Clone, Copy)]
+struct DeliveryOrder;
+
+impl TextEngine for DeliveryOrder {
+    fn empty(&self) -> TextState {
+        TextState::from_ops([])
+    }
+
+    fn apply(&self, state: &TextState, op: &TextOp) -> TextState {
+        TextState::from_ops(state.ops().chain(std::iter::once(*op)))
+    }
+
+    fn text(&self, state: &TextState) -> String {
+        let deleted: std::collections::HashSet<ElementId> = state
+            .ops()
+            .filter_map(|op| match op {
+                TextOp::Delete { id } => Some(id),
+                TextOp::Insert { .. } => None,
+            })
+            .collect();
+        state
+            .ops()
+            .filter_map(|op| match op {
+                TextOp::Insert { id, text, .. } if !deleted.contains(&id) => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn replicas_on_different_delivery_orders_are_caught() {
+    let failure = differential(&DeliveryOrder, &DeliveryOrder, 4, 20, 0x0dd5).expect_err("an order-dependent engine diverges");
+    assert!(failure.replica > 0, "the divergence is between replicas, not between engines");
 }

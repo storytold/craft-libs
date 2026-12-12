@@ -17,9 +17,27 @@ fn stored(op: TextOp) -> Stored {
 }
 
 /// The opaque state of one text. An app never looks inside, which is what lets
-/// the engine be replaced without the app noticing.
+/// the engine be replaced without the app noticing. An engine gets the state in
+/// the canonical form — the operation log — and may keep any representation it
+/// likes beside it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TextState(Vec<Stored>);
+
+impl TextState {
+    /// Build a state from the operations an engine already holds, so a backend
+    /// outside this crate can own its storage and still cross the boundary.
+    pub fn from_ops(ops: impl IntoIterator<Item = TextOp>) -> Self {
+        TextState(ops.into_iter().map(stored).collect())
+    }
+
+    /// The operations this state was built from, in stored order.
+    pub fn ops(&self) -> impl Iterator<Item = TextOp> + '_ {
+        self.0.iter().map(|stored| match *stored {
+            Stored::Insert { id, after, text } => TextOp::Insert { id, after, text },
+            Stored::Delete { id } => TextOp::Delete { id },
+        })
+    }
+}
 
 impl fmt::Debug for TextState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -112,23 +130,23 @@ impl TextEngine for RgaEngine {
             ids.sort_unstable();
         }
         let mut out = String::new();
-        walk(None, &children, &inserts, &deleted, &mut HashSet::new(), &mut out);
+        walk(&children, &inserts, &deleted, &mut out);
         out
     }
 }
 
+/// Depth-first in sibling order, on an explicit stack: a long parent chain is
+/// as valid as a short one and must not cost one call frame per element.
 fn walk(
-    parent: Option<ElementId>,
     children: &BTreeMap<Option<ElementId>, Vec<ElementId>>,
     inserts: &BTreeMap<ElementId, (Option<ElementId>, char)>,
     deleted: &HashSet<ElementId>,
-    seen: &mut HashSet<ElementId>,
     out: &mut String,
 ) {
-    let Some(ids) = children.get(&parent).cloned() else {
-        return;
-    };
-    for id in ids {
+    let mut seen: HashSet<ElementId> = HashSet::new();
+    let mut stack: Vec<ElementId> = children.get(&None).cloned().unwrap_or_default();
+    stack.reverse();
+    while let Some(id) = stack.pop() {
         if !seen.insert(id) {
             continue;
         }
@@ -137,7 +155,11 @@ fn walk(
         {
             out.push(*text);
         }
-        walk(Some(id), children, inserts, deleted, seen, out);
+        if let Some(kids) = children.get(&Some(id)) {
+            for kid in kids.iter().rev() {
+                stack.push(*kid);
+            }
+        }
     }
 }
 
@@ -159,7 +181,9 @@ impl fmt::Display for OracleFailure {
 impl std::error::Error for OracleFailure {}
 
 /// Drive two engines with one randomly interleaved trace and require the same
-/// text on every replica and at every step. A library engine plugged in beside
+/// text on every replica and at every step. Each replica receives the round's
+/// operations in its own order, so an engine whose result depends on delivery
+/// order cannot pass on one shared schedule. A library engine plugged in beside
 /// [`RgaEngine`] has to survive the same trace.
 pub fn differential<A: TextEngine, B: TextEngine>(left: &A, right: &B, replicas: usize, rounds: usize, seed: u64) -> Result<(), OracleFailure> {
     let mut rng = Rng(seed | 1);
@@ -183,11 +207,12 @@ pub fn differential<A: TextEngine, B: TextEngine>(left: &A, right: &B, replicas:
             };
             batch.push(op);
         }
-        for at in (1..batch.len()).rev() {
-            batch.swap(at, (rng.next() as usize) % (at + 1));
-        }
-        for op in &batch {
-            for (left_state, right_state) in left_states.iter_mut().zip(right_states.iter_mut()) {
+        for (left_state, right_state) in left_states.iter_mut().zip(right_states.iter_mut()) {
+            let mut order = batch.clone();
+            for at in (1..order.len()).rev() {
+                order.swap(at, (rng.next() as usize) % (at + 1));
+            }
+            for op in &order {
                 *left_state = left.apply(left_state, op);
                 *right_state = right.apply(right_state, op);
             }
@@ -199,11 +224,14 @@ pub fn differential<A: TextEngine, B: TextEngine>(left: &A, right: &B, replicas:
             }
         }
     }
-    let expected = left.text(&left_states[0]);
-    for (replica, state) in left_states.iter().enumerate().skip(1) {
+    let Some((first, rest)) = left_states.split_first() else {
+        return Ok(());
+    };
+    let expected = left.text(first);
+    for (replica, state) in rest.iter().enumerate() {
         let got = left.text(state);
         if got != expected {
-            return Err(OracleFailure { replica, step: rounds, left: expected, right: got });
+            return Err(OracleFailure { replica: replica + 1, step: rounds, left: expected, right: got });
         }
     }
     Ok(())
