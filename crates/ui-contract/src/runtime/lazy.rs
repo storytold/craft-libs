@@ -38,9 +38,9 @@ pub(crate) type Output = Arc<dyn Any + Send + Sync>;
 /// What a child's runs are keyed by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Key {
-    /// Nothing: a `Lazy` child or a collection row, which runs whenever it is in view.
+    /// No reusable key: a `Lazy` child or collection row, or a memoized run that discovered an unkeyed read.
     None,
-    /// A memoized view's props key (`contract::MemoView`), taken again after each run.
+    /// A memoized view's key (`contract::MemoView`), taken before its run.
     Memo(u128),
 }
 
@@ -613,7 +613,8 @@ pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (mea
         if sizing {
             entry.measuring_pass = pass_nr;
             entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
-            if matches!(measured.key, Key::Memo(_)) {
+            // Unkeyed geometry reads must survive a discarded draft too, so the next run can key them.
+            if matches!(measured.key, Key::Memo(_)) || !handed.app_values.is_empty() {
                 entry.keep_measure(measured, handed, pass_nr);
             }
         }

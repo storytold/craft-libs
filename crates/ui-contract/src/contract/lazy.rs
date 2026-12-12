@@ -92,6 +92,7 @@ impl Lazy {
         let view = env.view().lazy_view();
         let id = self.id(ui, &env);
         let memo = matches!(key, Key::Memo(_));
+        let keyed_reads = if memo { lazy::app_value_reads(&ctx, id) } else { Default::default() };
         let sizing = ui.is_sizing_pass();
         // The child is not part of its body's transcript: in a real run it counts there by its extent, whether it
         // runs or not, so what scrolls into reach does not change the body's content.
@@ -243,9 +244,15 @@ impl Lazy {
             crate::layout::close_flow_start(&ctx, &env);
             alloc::advance_past(ui, rect);
         }
+        // A newly discovered geometry dependency was absent from the pre-run key. Keep the reads,
+        // but require another run with them in its key before reusing either output or measurement.
+        let unkeyed_read =
+            handed.app_values.iter().chain(record.iter().flat_map(|record| &record.facts.app_values)).any(|ty| !keyed_reads.contains(ty));
+        let stored_key = if unkeyed_read { Key::None } else { key };
         if view.is_some() || memo {
             let registered = real.then(|| record.as_ref().map_or_else(|| focus::transcript(&ctx, mark), |record| record.focus.clone()));
-            let measured = lazy::Measured { size: rect.size(), key, room: available, flow: place.flow, fills, content_fills, content_facts };
+            let measured =
+                lazy::Measured { size: rect.size(), key: stored_key, room: available, flow: place.flow, fills, content_fills, content_facts };
             lazy::shown(&ctx, owner, id, sizing, (measured, handed), registered);
         }
         if let Some(view) = view
@@ -256,7 +263,7 @@ impl Lazy {
         if let Some(record) = record {
             // The key from before the run: a run that wrote through its props moved the key, so the view runs once more,
             // from the written value, before it replays.
-            lazy::ran(&ctx, id, record, place, rect, lazy::Ran { key, edits, seen, view, output: run.output.take() });
+            lazy::ran(&ctx, id, record, place, rect, lazy::Ran { key: stored_key, edits, seen, view, output: run.output.take() });
         }
         #[cfg(feature = "testing")]
         if memo {

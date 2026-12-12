@@ -72,7 +72,7 @@ impl ValueEntries {
 impl AppValues {
     /// Geometry that a memoized view keys on only when a run reads it.
     pub(crate) fn read_types() -> [TypeId; 2] {
-        [TypeId::of::<super::ShellEntry>(), TypeId::of::<crate::contract::overlay::PopupRegion>()]
+        [TypeId::of::<super::ShellEntry>(), TypeId::of::<super::PopupRegion>()]
     }
 
     /// Sets the value of type `T`.

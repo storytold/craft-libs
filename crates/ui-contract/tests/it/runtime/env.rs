@@ -148,6 +148,105 @@ fn resize_geometry_runs_only_memo_views_that_read_it() {
 }
 
 #[trial]
+fn newly_read_geometry_cannot_replay_an_unkeyed_run() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::contract::overlay::PopupRegion;
+    use craft_ui::runtime::env::{BodyMode, ShellCx, ShellEntry, ShellRegions, WindowKey};
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
+    use egui::{Pos2, Rect, Ui, Vec2};
+
+    fn reader(shell: &mut bool, ui: &mut Ui) -> Option<f32> {
+        let _ = ui.allocate_space(Vec2::new(12.0, 10.0));
+        if *shell {
+            Env::of(ui).get::<ShellEntry>().0.map(|shell| shell.regions().body.width())
+        } else {
+            Env::of(ui).get::<PopupRegion>().0.map(|rect| rect.width())
+        }
+    }
+
+    fn outer(shell: &mut bool, ui: &mut Ui) -> Option<f32> {
+        MemoView::new("inner", *shell, reader).show(ui).flatten()
+    }
+
+    for shell in [false, true] {
+        for nested in [false, true] {
+            for initial in [Some(32.0), None] {
+                let mut frames = Frames::new();
+                let changed = if initial.is_some() { None } else { Some(56.0) };
+                for (step, width) in [initial, changed, changed, changed, Some(80.0)].into_iter().enumerate() {
+                    frames.frame(vec![], |ui| {
+                        with_env(
+                            ui,
+                            |scope| {
+                                if let Some(width) = width {
+                                    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 100.0));
+                                    if shell {
+                                        scope.values.set(ShellEntry(Some(ShellCx::new(
+                                            WindowKey::main(),
+                                            BodyMode::Normal,
+                                            ShellRegions::new(rect),
+                                        ))));
+                                    } else {
+                                        scope.values.set(PopupRegion::new(Some(rect)));
+                                    }
+                                }
+                            },
+                            |ui| {
+                                MemoView::new("unrelated", (), |_, ui| {
+                                    let _ = ui.allocate_space(Vec2::new(12.0, 10.0));
+                                })
+                                .show(ui);
+                                let observed = MemoView::new("reader", shell, if nested { outer } else { reader }).show(ui).flatten();
+                                assert_eq!(observed, width, "step {step}, shell {shell}, nested {nested}");
+                            },
+                        );
+                    });
+                    if step == 1 {
+                        let runs = last_frame_memo_runs(&frames.ctx);
+                        assert!(
+                            runs.iter().any(|(name, _, run)| *name == "()" && *run == MemoRun::Replayed),
+                            "unread geometry replays immediately: {runs:?}"
+                        );
+                    }
+                    if step == 3 {
+                        let runs = last_frame_memo_runs(&frames.ctx);
+                        assert!(runs.iter().any(|(_, _, run)| *run == MemoRun::Replayed), "settled geometry replays: {runs:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[trial]
+fn geometry_tracking_preserves_the_pre_run_props_key() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::contract::overlay::PopupRegion;
+    use egui::{Pos2, Rect, Ui, Vec2};
+
+    fn reader(props: &mut u8, ui: &mut Ui) -> f32 {
+        let before = *props;
+        *props += 1;
+        let _ = ui.allocate_space(Vec2::new(12.0, 10.0));
+        Env::of(ui).get::<PopupRegion>().0.expect("the fixture set a region").width() + f32::from(before)
+    }
+
+    let mut frames = Frames::new();
+    for props in [0, 0, 1, 1] {
+        frames.frame(vec![], |ui| {
+            let shown = with_env(
+                ui,
+                |scope| {
+                    scope.values.set(PopupRegion::new(Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(32.0, 100.0)))));
+                },
+                |ui| MemoView::new("reader", props, reader).show(ui),
+            );
+            assert_eq!(shown, Some(32.0 + f32::from(props)));
+        });
+    }
+}
+
+#[trial]
 fn kept_measure_follows_changed_popup_bounds() {
     use craft_ui::contract::overlay::PopupRegion;
     use craft_ui::contract::{Common, Component, Cx, MeasureCx, MemoView, Props as _, Role, Show as _};

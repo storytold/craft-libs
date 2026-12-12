@@ -52,9 +52,9 @@ use std::sync::Arc;
 ///   fill it, a least measure, the axes a scroll leaves unbounded, a beside label's cell, whether its leaves fit the
 ///   room, whether it starts that body's flow and the gap a `Stack` body leaves before it), compared for every view and
 ///   for each kind of run on its own;
-/// - what the scope around it hands down beyond those (enabled, read-only, size, ink, the command chain, motion, every
-///   app value, and the rest of `Scoped::scope_key`), in the key. Resize geometry enters the key when a real or
-///   sizing run read the corresponding value;
+/// - what the scope around it hands down beyond those (enabled, read-only, size, ink, the command chain, motion,
+///   eagerly keyed app values, and the rest of `Scoped::memo_scope_key`), in the key. Resize geometry enters the key when a real or
+///   sizing run read the corresponding value. A run that discovers a geometry read runs again before it can replay;
 /// - the framework inputs it reads outside its props (`runtime::inputs`: the modifiers, the pointer, the keys held, the
 ///   window facts, the keyboard layout, the keymap, a drag, the focus, the open layers, the requests to collections,
 ///   the scroll view of a nested `Lazy`): a change of one runs only the views that read it;
@@ -234,9 +234,9 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
     }
 
     /// The key of `props` shown through `show` in the scope `env`: the props type, the `fn`'s address, the props' inputs
-    /// and what the scope hands down beyond its style inputs (`Scoped::scope_key`). Two `fn`s the compiler merged into
-    /// one address differ in their props type or show the same. The flag says whether the key follows every input it
-    /// holds (`MemoKey::follows`).
+    /// and what the scope hands down beyond its style inputs (`Scoped::memo_scope_key`), plus geometry its kept runs
+    /// read. Two `fn`s the compiler merged into one address differ in their props type or show the same. The flag says
+    /// whether the key follows every input it holds (`MemoKey::follows`).
     fn key(ctx: &egui::Context, env: &Env, id: egui::Id, props: &P, show: fn(&mut P, &mut Ui) -> R) -> (u128, bool) {
         let mut key = MemoKey::of_view(ctx);
         key.feed_hash(&P::identity());
