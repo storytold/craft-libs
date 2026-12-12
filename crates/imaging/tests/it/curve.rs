@@ -3,7 +3,7 @@
 
 use craft_behavior::EditEvent;
 use craft_imaging::ui::ChannelColor;
-use craft_imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveEditor, CurveGraph};
+use craft_imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveEditor, CurveGraph, CurveRules};
 use craft_theme::{Contrast, Mode};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::Direction;
@@ -451,4 +451,29 @@ fn hue_tracks_share_the_same_closed_spectrum() {
     assert_eq!(coarse.first(), coarse.last());
     assert_eq!(fine.first(), fine.last());
     assert!(coarse.iter().zip(fine.iter().step_by(3)).all(|(a, b)| a == b));
+}
+
+/// The deprecated associated `can_delete` and `delete` keep the tone-curve rules they had: the end points stay and two
+/// points remain, whatever domain the new methods are given.
+#[trial]
+#[allow(deprecated)]
+fn the_deprecated_delete_keeps_the_tone_curve_rules() {
+    let three = vec![[0.0, 0.0], [128.0, 100.0], [255.0, 255.0]];
+    assert!(!CurveRules::can_delete(&three, 0), "the first end point stays");
+    assert!(CurveRules::can_delete(&three, 1));
+    assert!(!CurveRules::can_delete(&three, 2), "the last end point stays");
+    assert!(!CurveRules::can_delete(&three, 3), "past the end");
+    assert!(!CurveRules::can_delete(&three[..2], 1), "a curve keeps two points");
+    let mut points = three.clone();
+    assert!(!CurveRules::delete(&mut points, 0));
+    assert!(CurveRules::delete(&mut points, 1));
+    assert_eq!(points, vec![[0.0, 0.0], [255.0, 255.0]]);
+    assert!(!CurveRules::delete(&mut points, 1), "two points remain");
+    // The methods follow the rules' domain: a free curve lets its end points go.
+    let free = CurveRules::new(255.0, 16).domain(CurveDomain::Free);
+    assert!(free.can_delete_point(&three, 0));
+    let tone = CurveRules::new(255.0, 16);
+    for i in 0..4 {
+        assert_eq!(tone.can_delete_point(&three, i), CurveRules::can_delete(&three, i), "point {i}");
+    }
 }

@@ -19,6 +19,7 @@ use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolHost, To
 use craft_ui::contract::{Bind, FacesCx as _, Props as _, Show as _, ShowContainer as _};
 use craft_ui::fonts::{FaceBytes, FaceState};
 use craft_ui::primitives::Draw;
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, Scope};
 use craft_ui::runtime::focus::FocusRequest;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
@@ -727,6 +728,31 @@ fn a_form_editor_commits_when_a_press_focuses_another_editor() {
         editor.fixture.click_at(pos2(20.0, 50.0)).settle();
         assert_eq!(*editor.ends.borrow(), [EditorEnd::Commit], "the form session ends on a press in the other editor ({mode:?})");
         assert_eq!(editor.text(), "abcd", "the committed text is kept");
+    }
+}
+
+/// A field's session that a key ends in the frame a chord fires an app command ends as the key says: the chord's commit
+/// of the focused draft does not turn an Escape's cancel or a Tab's move into a commit end. The chord alone commits.
+#[trial]
+fn a_key_that_ends_a_field_session_outranks_a_chord_fired_in_the_same_frame() {
+    let save =
+        CommandDef::new(CommandRef::new("trial.save"), "Save", Scope::app()).with_default(Binding::parse("Cmd+S").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![save], 1).expect("the trial's catalog is valid");
+    let save_chord = || [Event::ModifiersChanged(Modifiers::COMMAND), key_press(Key::S, Modifiers::COMMAND), key_release(Key::S, Modifiers::COMMAND)];
+    let cases: [(&str, Vec<Event>, EditorEnd); 3] = [
+        ("the chord alone", Vec::new(), EditorEnd::Commit),
+        ("Escape, then the chord", vec![key_press(Key::Escape, Modifiers::NONE), key_release(Key::Escape, Modifiers::NONE)], EditorEnd::Cancel),
+        ("Tab, then the chord", vec![key_press(Key::Tab, Modifiers::NONE), key_release(Key::Tab, Modifiers::NONE)], EditorEnd::Next),
+    ];
+    for (case, keys, end) in cases {
+        let mut editor = session_on(Host { text: "abc".to_owned(), esc_cancels: true, ..Host::default() }, None, false, EditorMode::FieldLine, false);
+        editor.fixture.commands(CommandInput::new().catalog(catalog.clone()));
+        editor.focus();
+        editor.fixture.frame(vec![Event::Text("d".to_owned())]).settle();
+        let mut events = keys;
+        events.extend(save_chord());
+        editor.fixture.frame(events).frame(vec![Event::ModifiersChanged(Modifiers::NONE)]).settle();
+        assert_eq!(*editor.ends.borrow(), [end], "{case}: the session ends once, as {end:?}");
     }
 }
 

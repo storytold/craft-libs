@@ -545,7 +545,7 @@ impl<'a> ValueLine<'a> {
     }
 
     /// Paints the line and its keys.
-    pub fn paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, axis: &TimeAxis, look: &ValueLineLook, cx: &Cx<'_, C>) {
+    pub fn paint<C: ContentPainter>(&self, ui: &PaintUi<'_>, axis: &TimeAxis, look: &ValueLineLook, cx: &Cx<'_, C>) {
         if !self.shown(look) {
             return;
         }

@@ -20,7 +20,9 @@ pub struct NumberStepper<'a>(Box<dyn Fn(f64, i32, f64) -> f64 + 'a>);
 
 impl<'a> NumberStepper<'a> {
     /// The stepper that runs `next(from, direction, scale)`: `scale` is 1 for a plain arrow, wheel notch or AccessKit
-    /// step, `LARGE_STEPS` with Shift or a Page key, and a tenth with Alt where the field has one.
+    /// step, `LARGE_STEPS` with Shift or a Page key, and a tenth with Alt where the field has one. A wheel share of
+    /// several notches runs it once per notch, up to 1000 times, and stops at the first run that leaves the value
+    /// where it was or gives a value that is not a number.
     pub fn new(next: impl Fn(f64, i32, f64) -> f64 + 'a) -> Self {
         NumberStepper(Box::new(next))
     }
@@ -28,6 +30,34 @@ impl<'a> NumberStepper<'a> {
     pub(crate) fn next(&self, from: f64, direction: i32, scale: f64) -> f64 {
         (self.0)(from, direction, scale)
     }
+}
+
+/// The most notches one wheel share steps a stepper by; a share that carries more steps this many.
+pub(crate) const MOST_WHEEL_NOTCHES: f64 = 1000.0;
+
+/// Walk at most [`MOST_WHEEL_NOTCHES`] notches. Each call returns the raw proposal and its checked stored value;
+/// only the checked value feeds the next notch. Keep the last raw proposal so the edit pipeline checks it once,
+/// even when a later notch cannot move. Preserve blank and named corrections for the next notch.
+/// Allow the first callback to recover an initial NaN, but stop after a NaN proposal or checked landing.
+/// `last` lets the final notch leave checking to that pipeline.
+pub(crate) fn walk_notches<V: NumberValue>(from: V, count: f64, mut notch: impl FnMut(V, bool) -> Option<(V, V)>) -> Option<V> {
+    let mut at = from;
+    let mut proposal = None;
+    let mut left = count.min(MOST_WHEEL_NOTCHES);
+    while left >= 1.0 {
+        match notch(at.clone(), left < 2.0) {
+            Some((raw, checked)) if raw != at && !raw.number().is_some_and(f64::is_nan) => {
+                proposal = Some(raw);
+                if checked == at || checked.number().is_some_and(f64::is_nan) {
+                    break;
+                }
+                at = checked;
+            }
+            _ => break,
+        }
+        left -= 1.0;
+    }
+    proposal
 }
 
 /// The most an f32 rounding may put a value off a multiple of the step, in steps, for the value to count as on it. A
@@ -53,6 +83,12 @@ impl Rule {
     /// `value` kept in the range.
     pub(super) fn settle(&self, value: f64) -> f64 {
         value.clamp(self.low, self.high)
+    }
+
+    /// The visible/interaction origin may be bounded while the binding and edit history retain the stored value.
+    pub(super) fn displayed(&self, value: f64, clamp: bool) -> f64 {
+        // Non-finite origins show no number; do not expose a finite range endpoint in their place.
+        if clamp && value.is_finite() && self.low <= self.high { self.settle(value) } else { value }
     }
 
     /// Where a blank field steps from: 0, kept in the range.
@@ -177,6 +213,10 @@ pub(super) struct Ruled<V> {
     pub(super) decimals: Option<usize>,
     /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
     pub(super) whole_only: bool,
+    /// A typed decimal separator never reaches the text (`NumberField::refuse_typed_decimal`).
+    pub(super) refuse_typed_decimal: bool,
+    pub(super) clamp_display: bool,
+    pub(super) numeric_only: bool,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
     /// A typed number outside the range is not applied as typed; it waits for the commit.
@@ -203,6 +243,9 @@ impl<V> Clone for Ruled<V> {
             truncate: self.truncate,
             decimals: self.decimals,
             whole_only: self.whole_only,
+            refuse_typed_decimal: self.refuse_typed_decimal,
+            clamp_display: self.clamp_display,
+            numeric_only: self.numeric_only,
             mixed: self.mixed,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
@@ -245,9 +288,24 @@ impl<V: NumberValue> Ruled<V> {
         self.rule.settle(self.decimals.map_or(snapped, |decimals| round_to(snapped, decimals)))
     }
 
+    /// The stored number in the field's units, before display clamping.
+    fn in_shown_units(&self, v: &V) -> Option<f64> {
+        v.number().filter(|number| number.is_finite()).map(|number| number * self.scale)
+    }
+
     /// The number the value holds, as the field shows it; a non-finite number is shown as no number.
     fn shown(&self, v: &V) -> Option<f64> {
-        v.number().filter(|number| number.is_finite()).map(|number| number * self.scale)
+        self.in_shown_units(v).map(|number| self.rule.displayed(number, self.clamp_display))
+    }
+
+    /// Keep only existing affix text. A whitespace-trimmed unit must contain a nonnumeric character, or its
+    /// digits could be new input instead ("12" must not lose a "2" suffix whose separator was deleted).
+    fn draft_affix<'a>(&self, text: &str, affix: &'a str, prefix: bool) -> Option<&'a str> {
+        [affix, affix.trim()].into_iter().find(|part| {
+            !part.is_empty()
+                && (*part == affix || part.chars().any(|c| !self.filter(c)))
+                && if prefix { text.starts_with(*part) } else { text.ends_with(*part) }
+        })
     }
 
     /// `text` with the unit written around it; empty text stays empty.
@@ -323,7 +381,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
         {
             return Ok((V::of_number(number), ParseNote::default()));
         }
-        let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.shown(start))?;
+        let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.in_shown_units(start))?;
         match read {
             Some(number) => {
                 if self.positive_only && number <= 0.0 {
@@ -359,11 +417,34 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn filter(&self, c: char) -> bool {
-        self.inner.filter(c) || (!self.names.is_empty() && c.is_alphabetic())
+        self.inner.filter(c) || (!self.numeric_only && !self.names.is_empty() && c.is_alphabetic())
     }
 
+    fn filter_draft(&self, text: &str) -> String {
+        // Retain recognizable affixes already in the draft, including a unit whose separator was deleted.
+        // Keeping the matched substrings prevents unit digits joining the number without recreating deleted text.
+        let (prefix, body, suffix) = if self.numeric_only
+            && let Some((before, after)) = &self.affixes
+        {
+            let prefix = self.draft_affix(text, before, true).unwrap_or("");
+            let body = text.strip_prefix(prefix).unwrap_or(text);
+            let suffix = self.draft_affix(body, after, false).unwrap_or("");
+            let body = body.strip_suffix(suffix).unwrap_or(body);
+            (prefix, body, suffix)
+        } else {
+            ("", text, "")
+        };
+        let mut filtered = String::with_capacity(text.len());
+        filtered.push_str(prefix);
+        filtered.extend(body.chars().filter(|c| self.filter(*c)));
+        filtered.push_str(suffix);
+        filtered
+    }
+
+    /// A field that refuses a typed decimal separator takes none of ".", "," and U+066B (the Arabic one), whatever the
+    /// locale writes; a pasted fraction keeps its separator.
     fn key_rule(&self, c: char) -> bool {
-        self.inner.key_rule(c)
+        !(self.refuse_typed_decimal && matches!(c, '.' | ',' | '\u{66b}')) && self.inner.key_rule(c)
     }
 
     fn normalise(&self, text: &str, v: &V) -> String {

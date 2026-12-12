@@ -735,6 +735,176 @@ fn one_line_recent_rows_put_the_folder_beside_the_accent_name() {
     assert_eq!(ink_in(&mut one, "/tmp/work", short), Some(selected), "a selected row's folder is in the selected detail ink");
 }
 
+/// The time the column tables count ages from.
+const NOW: i64 = 1_800_000_000;
+
+/// A start screen's list view of two recent files in `RecentRows::Columns`, in `sort` order: Zebra.psd, opened an hour
+/// ago, with no format of its own; and Apple.tif, opened three days ago, a "TIFF" of 77 KB. Every action goes to the log.
+fn column_table(sort: RecentSort) -> (Fixture, Log) {
+    let log: Log = Rc::default();
+    let seen = Rc::clone(&log);
+    let files = vec![
+        RecentFile::new("/tmp/work/Zebra.psd", "Zebra.psd").opened(NOW - 3_600).size(5 * 1024 * 1024),
+        RecentFile::new("/tmp/work/Apple.tif", "Apple.tif").opened(NOW - 3 * 86_400).kind("TIFF").size(77 * 1024),
+    ];
+    let (mut view, mut sort) = (RecentView::List, sort);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).recent_rows(RecentRows::Columns).now(NOW).show(ui);
+        seen.borrow_mut().extend(out.actions);
+    });
+    fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+    log.borrow_mut().clear();
+    (fixture, log)
+}
+
+/// The column headers, left to right, with their names.
+fn column_headers(fixture: &Fixture) -> Vec<(String, Target)> {
+    let mut headers: Vec<(String, Target)> = fixture
+        .by_role(Role::COLUMN_HEADER)
+        .into_iter()
+        .filter_map(|header| fixture.tree().name_of(header.node).map(|name| (name.to_owned(), header)))
+        .collect();
+    headers.sort_by(|a, b| a.1.rect.left().total_cmp(&b.1.rect.left()));
+    headers
+}
+
+/// The painted run `text`.
+fn run(fixture: &Fixture, text: &str) -> egui::Rect {
+    fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect).unwrap_or_else(|| panic!("{text} is drawn"))
+}
+
+/// `RecentRows::Columns` heads the list with Name, Type, Recent and Size, and puts each file's format, age and size
+/// under their headers on its name's line: the name without its extension, the app's format or else the extension in
+/// capitals, how long ago it opened, and its size. Last Opened puts the newest first and marks the Recent header
+/// descending; Name marks the Name header instead. A click still opens a file and its revealed remove part removes it.
+#[trial]
+fn column_rows_show_type_recent_and_size_under_their_headers() {
+    let (mut fixture, log) = column_table(RecentSort::Opened);
+    let headers = column_headers(&fixture);
+    let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["Name", "Type", "Recent", "Size"], "the header names the columns in reading order");
+    let header = |name: &str| headers.iter().find(|(held, _)| held == name).map(|(_, header)| header.rect).expect("the header shows");
+
+    let (zebra, apple) = (run(&fixture, "Zebra"), run(&fixture, "Apple"));
+    assert!(zebra.bottom() <= apple.top(), "the file opened last comes first: {zebra:?} {apple:?}");
+    assert!(!fixture.texts().iter().any(|run| run.text == "Zebra.psd"), "the name shows without its extension");
+    let under = |column: &str, row: egui::Rect| {
+        let span = header(column);
+        fixture
+            .texts()
+            .iter()
+            .filter(|run| run.rect.center().x > span.left() && run.rect.center().x < span.right())
+            .filter(|run| run.rect.center().y > row.top() && run.rect.center().y < row.bottom())
+            .map(|run| run.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(under("Type", apple).contains(&"TIFF".to_owned()), "the app's format names the type: {:?}", under("Type", apple));
+    assert!(under("Type", zebra).contains(&"PSD".to_owned()), "without one the extension does: {:?}", under("Type", zebra));
+    for column in ["Recent", "Size"] {
+        for row in [zebra, apple] {
+            assert!(!under(column, row).is_empty(), "{column} has a value on the row at {row:?}");
+        }
+    }
+    assert_ne!(under("Recent", zebra), under("Recent", apple), "the ages differ with the times the files opened");
+    assert_ne!(under("Size", zebra), under("Size", apple), "the sizes differ with the files'");
+
+    let sort_of = |fixture: &Fixture, name: &str| {
+        column_headers(fixture).into_iter().find(|(held, _)| held == name).and_then(|(_, header)| fixture.tree().sort_of(header.node))
+    };
+    assert_eq!(sort_of(&fixture, "Recent"), Some(true), "Last Opened marks the Recent header newest first");
+    assert_eq!(sort_of(&fixture, "Name"), None, "only the sorted column is marked");
+
+    fixture.click_at(apple.center()).idle(2);
+    assert!(log.borrow().contains(&StartAction::OpenRecent(PathBuf::from("/tmp/work/Apple.tif"))), "a click opens the file: {:?}", log.borrow());
+    log.borrow_mut().clear();
+    fixture.frame(vec![moved(zebra.center())]).idle(2);
+    let remove = target(&fixture, "Remove Zebra.psd from Recent");
+    fixture.click(&remove).idle(2);
+    assert!(log.borrow().contains(&StartAction::RemoveRecent(PathBuf::from("/tmp/work/Zebra.psd"))), "the remove part removes: {:?}", log.borrow());
+
+    let (by_name, _) = column_table(RecentSort::Name);
+    assert!(run(&by_name, "Apple").bottom() <= run(&by_name, "Zebra").top(), "Name sorts by name");
+    assert_eq!(sort_of(&by_name, "Name"), Some(false), "Name marks the Name header");
+    assert_eq!(sort_of(&by_name, "Recent"), None, "and not the Recent header");
+}
+
+/// The column table's header has no menu of its own, and a right-click on it opens no file's menu even after a row has
+/// had one.
+#[trial]
+fn a_right_click_on_a_column_header_opens_no_menu() {
+    let (mut fixture, _) = column_table(RecentSort::Opened);
+    let right_click = |fixture: &mut Fixture, at: egui::Pos2| {
+        fixture.frame(vec![moved(at)]).frame(vec![secondary(at, true)]).frame(vec![secondary(at, false)]).idle(2);
+    };
+    let row = run(&fixture, "Apple").center();
+    right_click(&mut fixture, row);
+    assert!(fixture.by_label("Clear Recent Files").is_some(), "a row has the recent menu");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    let header = column_headers(&fixture).into_iter().find(|(name, _)| name == "Type").expect("the header shows").1.rect;
+    right_click(&mut fixture, header.center());
+    assert!(fixture.by_label("Clear Recent Files").is_none(), "no recent menu on the header");
+    assert!(fixture.by_label("Reset Columns").is_none(), "and no header menu");
+}
+
+/// The column table orders Name by the names it shows, takes the extension as the type where the app's is blank, takes
+/// no type from a dot that starts no extension, and keeps the Name column wide in a narrow room.
+#[trial]
+fn column_rows_order_and_split_names_as_shown() {
+    let files: Vec<RecentFile> = ["Report 2.psd", "Report.psd", "Dr. Smith notes"]
+        .into_iter()
+        .map(|name| RecentFile::new(format!("/tmp/work/{name}"), name).kind(" "))
+        .collect();
+    let (mut view, mut sort) = (RecentView::List, RecentSort::Name);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).recent_rows(RecentRows::Columns).show(ui);
+    });
+    fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+    assert!(run(&fixture, "Report").bottom() <= run(&fixture, "Report 2").top(), "ascending by the name shown");
+    assert_eq!(fixture.texts().iter().filter(|run| run.text == "PSD").count(), 4, "a blank format gives way to the extension");
+    let _ = run(&fixture, "Dr. Smith notes");
+
+    let name_width =
+        |fixture: &Fixture| column_headers(fixture).into_iter().find(|(name, _)| name == "Name").expect("the header shows").1.rect.width();
+    fixture.room(egui::Vec2::new(360.0, 700.0)).settle();
+    let headers = column_headers(&fixture);
+    let recent = headers.iter().find(|(name, _)| name == "Recent").expect("the header shows").1.rect.width();
+    assert!(name_width(&fixture) > recent, "Name is not squeezed below the other columns: {} {recent}", name_width(&fixture));
+}
+
+/// `StartScreen::recent_type_badges` shows a recent card's name without its extension and the extension in capitals on
+/// a badge that names the file type to assistive technology. Without it the card shows the whole name and no badge.
+#[trial]
+fn recent_cards_can_badge_the_extension() {
+    for badges in [false, true] {
+        let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd")];
+        let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
+        let mut fixture = Fixture::new(move |ui| {
+            let screen = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files);
+            let _ = if badges { screen.recent_type_badges() } else { screen }.show(ui);
+        });
+        fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+        let drawn = |text: &str| fixture.texts().iter().any(|run| run.text == text);
+        assert_eq!(drawn("Poster"), badges, "the name without its extension shows with badges ({badges})");
+        assert_eq!(drawn("Poster.psd"), !badges, "the whole name shows without badges ({badges})");
+        assert_eq!(drawn("PSD"), badges, "the badge shows the extension in capitals ({badges})");
+        let named = fixture.tree().keys().into_iter().any(|key| fixture.tree().name_of(key).is_some_and(|name| name.contains("File type: PSD")));
+        assert_eq!(named, badges, "the badge's file type is part of the card's accessible name ({badges})");
+    }
+}
+
+/// Badged cards drop the extension from the name, so Name orders them by what they show.
+#[trial]
+fn badged_cards_order_by_the_name_shown() {
+    let files: Vec<RecentFile> = ["Report 2.psd", "Report.psd"].into_iter().map(|name| RecentFile::new(format!("/tmp/work/{name}"), name)).collect();
+    let (mut view, mut sort) = (RecentView::Grid, RecentSort::Name);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).recent_type_badges().show(ui);
+    });
+    fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+    let (report, second) = (run(&fixture, "Report"), run(&fixture, "Report 2"));
+    assert!(report.right() <= second.left(), "ascending by the name shown: {report:?} {second:?}");
+}
+
 /// The textured meshes a frame paints inside `within`: each one's texture and texture coordinates.
 fn textures_in(shapes: &[egui::Shape], within: egui::Rect, out: &mut Vec<(egui::TextureId, Vec<[u32; 2]>)>) {
     for shape in shapes {

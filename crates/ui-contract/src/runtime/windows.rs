@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 pub use crate::runtime::egui::injected::{InjectedPointer, Released};
 pub use crate::runtime::egui::screenshot::{ScreenshotError, ScreenshotFacts, ScreenshotSlot};
 
+mod band;
 mod hit;
 mod host;
 mod native;
@@ -31,11 +32,13 @@ mod shell;
 mod spec;
 mod viewport;
 
+pub use band::{OnMoveBand, band_keeps_arrow, band_stands, follow_band};
+pub(crate) use band::{answered_by_platform, band_stands_in};
 pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
 pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
 pub use host::{KeyEquivalent, WindowFacts, WindowHost};
-pub(crate) use host::{clear_source_pointer, note_moved_pointer, note_source_pointer, system_pointer};
+pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
 #[cfg(windows)]
 #[doc(hidden)]
 pub use native::route_root;
@@ -124,8 +127,10 @@ pub(crate) struct Shared {
     had_documents: bool,
     /// Whether a windowless root still has to be asked to close for its last document window: a modal layer holds it.
     end_pending: bool,
-    /// Whether a palette window stood lowered under an app-modal layer in this frame.
-    lowered: bool,
+    /// The palette windows that stood lowered under an app-modal layer in this frame.
+    lowered: Vec<ViewportId>,
+    /// The palette windows that stood lowered in the last frame: a window not among them was lowered since.
+    stood_lowered: Vec<ViewportId>,
     /// Where the raise of the modal's window above the palettes it lowered stands.
     raise: Raise,
     /// The pass time at which the modal's window takes the keyboard from a window it blocks, until then.
@@ -191,6 +196,8 @@ pub(crate) struct Record {
     /// The touch contact egui turns into the pointer and its primary press, while it is down. The system's mouse
     /// button state does not show that press.
     touch: Option<egui::TouchId>,
+    /// The contact before this input's events, when the modal path followed them before the key stage.
+    touch_before: Option<Option<egui::TouchId>>,
     /// Whether the user can resize the window; unknown for a window not opened by `show_viewport`.
     resizable: Option<bool>,
     /// Whether the window was opened hidden and its first pass has not run yet.
@@ -250,7 +257,8 @@ enum Raise {
     Waiting,
     /// A palette stood lowered in the last frame: the modal's window is raised in this one.
     Due,
-    /// The modal's window was raised.
+    /// The modal's window was raised. A palette lowered after the raise, as a window opened under the modal, makes it
+    /// due again.
     Done,
 }
 
@@ -372,6 +380,40 @@ pub(crate) fn set_input(ctx: &Context) {
     }
 }
 
+/// Whether the system reports `button` up in `viewport` while egui may still hold it, so H4 adds its release: the
+/// system reports the buttons it holds, a test or script does not hold the button, and the button is not the primary
+/// press of a touch contact (`touching`), which the system does not report.
+fn let_go_by_system(ctx: &Context, viewport: ViewportId, held: Option<HeldButtons>, button: egui::PointerButton, touching: bool) -> bool {
+    held.is_some_and(|held| !held.contains(held_of(button)))
+        && !injected::held_button(ctx, viewport, button)
+        && !(touching && button == egui::PointerButton::Primary)
+}
+
+/// The buttons in `buttons` that the system reports up in `viewport`, whose releases H4 adds after the key stage when
+/// the input has no button event of its own. The key stage reads them as let go before such an input's events.
+pub(crate) fn let_go_before_input(ctx: &Context, viewport: ViewportId, buttons: &[egui::PointerButton]) -> Vec<egui::PointerButton> {
+    let held = shared(ctx, |shared| shared.system_buttons);
+    let touching = PerViewport::<Record>::with(ctx, viewport, |record| record.touch_before.unwrap_or(record.touch).is_some());
+    buttons.iter().copied().filter(|button| let_go_by_system(ctx, viewport, held, *button, touching)).collect()
+}
+
+/// The place among `events` of the event that ends the pointer contact, unless the system reports the primary button
+/// held or a test or script holds it. An unknown system snapshot does not keep the contact held. The key stage stops
+/// counting the contact's press at that event, even if egui still holds it, so an Alt pressed and released before it
+/// in the same input still modifies the drag.
+pub(crate) fn let_go_at_touch_end(ctx: &Context, viewport: ViewportId, events: &[raw_input::Arrived]) -> Option<usize> {
+    let mut contact = PerViewport::<Record>::with(ctx, viewport, |record| record.touch_before.take().unwrap_or(record.touch));
+    let held = shared(ctx, |shared| shared.system_buttons);
+    if held.is_some_and(|held| held.contains(HeldButtons::PRIMARY)) || injected::held_button(ctx, viewport, egui::PointerButton::Primary) {
+        return None;
+    }
+    events.iter().position(|arrived| {
+        let touching = contact.is_some();
+        let still_touching = follow_touch([&arrived.event], &mut contact);
+        touching && !still_touching
+    })
+}
+
 /// The system's bit of an egui pointer button.
 fn held_of(button: egui::PointerButton) -> HeldButtons {
     match button {
@@ -408,7 +450,10 @@ fn follow_touch<'a>(events: impl IntoIterator<Item = &'a egui::Event>, contact: 
 /// started before the modal opened would otherwise keep the primary press from being released (H4). A contact that
 /// starts under the modal is kept only when the canvas the modal leaves open admits its press ([`input_hook`]).
 pub(crate) fn follow_contact_under_modal(ctx: &Context, viewport: ViewportId, events: &[crate::runtime::egui::input::Arrived]) {
-    PerViewport::<Record>::with(ctx, viewport, |record| follow_touch(events.iter().map(|arrived| &arrived.event), &mut record.touch));
+    PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.touch_before = Some(record.touch);
+        follow_touch(events.iter().map(|arrived| &arrived.event), &mut record.touch);
+    });
 }
 
 /// The least change of an inner size, in points, that counts as a resize: far under one physical pixel at any scale
@@ -464,10 +509,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
     let lost: Vec<egui::PointerButton> = match buttons {
         Some(held) if no_button_event => {
             let down = PerViewport::<Record>::with(ctx, viewport, |record| record.buttons_down.clone());
-            down.into_iter()
-                .filter(|button| !held.contains(held_of(*button)) && !injected::held_button(ctx, viewport, *button))
-                .filter(|button| !(touching && *button == egui::PointerButton::Primary))
-                .collect()
+            down.into_iter().filter(|button| let_go_by_system(ctx, viewport, Some(held), *button, touching)).collect()
         }
         _ => Vec::new(),
     };
@@ -475,7 +517,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         let resized =
             record.resizable != Some(false) && matches!((record.last_inner_size, size), (Some(before), Some(now)) if size_changed(before, now));
         record.last_inner_size = size.or(record.last_inner_size);
-        let handed_off = record.handoff.is_some_and(|handoff| handoff.released.is_none() && handoff.pass < pass) && !primary_held;
+        let handed_off = record.handoff.is_some_and(|handoff| handoff.released.is_none() && handoff.pass < pass) && (!primary_held || os_released);
         if handed_off {
             record.handoff = record.handoff.map(|handoff| HandOff { released: Some(pass), ..handoff });
         }
@@ -765,10 +807,12 @@ pub(crate) struct PopupRoom {
 
 /// The room of the layers opened in the running viewport when it is a palette window (a dock window or a popup
 /// window, both at [`WindowLevel::Palette`]) that opens OS windows ([`opens_over`]) where the platform places them:
-/// every such layer shows in a popup window of its own. `None` in every other window, whose layers stay in it.
+/// every such layer shows in a popup window of its own. `None` in every other window, whose layers stay in it. A
+/// document window at the palette level (a floating document kept above the main window) is as large as a document
+/// view, so its layers stay in it, as at the normal level.
 pub(crate) fn popup_room(ctx: &Context) -> Option<PopupRoom> {
     let viewport = pass::current_viewport(ctx);
-    if !base_shell(ctx).window_positions() || !opens_over(ctx, viewport) {
+    if !base_shell(ctx).window_positions() || !opens_over(ctx, viewport) || is_document(ctx, viewport) {
         return None;
     }
     let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts.filter(|_| record.level == Some(WindowLevel::Palette)))??;
@@ -814,18 +858,22 @@ pub(crate) fn pressed_elsewhere(ctx: &Context, family: &[ViewportId], appeared: 
         })
 }
 
-/// Whether a press after the root layer `id` opens lands outside the root window and its popup windows.
+/// Whether a press after the layer `id` of `window` opens lands outside that window and its popup windows.
 /// `any_button` includes secondary and middle presses.
-pub(crate) fn pressed_outside_root(ctx: &Context, id: Id, any_button: bool) -> bool {
+pub(crate) fn pressed_outside_window(ctx: &Context, id: Id, window: ViewportId, any_button: bool) -> bool {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
     let Some(opened) = overlay::appeared_at(ctx, id) else { return false };
     let frame = pass::root_frame_nr(ctx);
     let presses = shared(ctx, |shared| shared.presses.clone());
+    // A press carries the root's pass, the layer the pass of its own window: in the root the two order within a
+    // frame, in another window only the root frames do. There a press counts from the frame after the layer
+    // appeared, so the press that opened it (or any earlier one) never closes it.
+    let after = |at: (u64, u64)| if window == ViewportId::ROOT { at > opened } else { at.0 > opened.0 };
     presses.into_iter().any(|(viewport, button, at)| {
-        at > opened
+        after(at)
             && (at.0 == frame || at.0 + 1 == frame)
             && (any_button || button == egui::PointerButton::Primary)
-            && !in_family(ctx, viewport, ViewportId::ROOT)
+            && !in_family(ctx, viewport, window)
     })
 }
 
@@ -1171,7 +1219,8 @@ fn flush_store(_ctx: &Context) {}
 /// of them reports that it has no focus: the batch that took focus from one window gave it to no other. A window
 /// with no facts yet is unknown, and the app is not away while one is.
 ///
-/// Once a palette has stood lowered under an app-modal layer, the modal's window is raised above it, once per modal.
+/// Once a palette has stood lowered under an app-modal layer, the modal's window is raised above it, once per modal
+/// and again for a palette lowered after the raise.
 /// A window that has the keyboard when a modal comes to block it drops the keys the modal needs, so the modal's window
 /// takes the keyboard from it ([`focus_modal`]).
 fn follow_activity(ctx: &Context) {
@@ -1209,6 +1258,9 @@ fn follow_activity(ctx: &Context) {
         .collect();
     let live: Vec<ViewportId> = viewports::reported(ctx).into_iter().map(|(viewport, _)| viewport).collect();
     let handoff = shared(ctx, |shared| {
+        if shared.tracked_move.is_some_and(|tracked| !windows.contains(&tracked)) {
+            shared.tracked_move = None;
+        }
         if !focused.is_empty() {
             shared.focus_handoff = None;
         }
@@ -1234,17 +1286,20 @@ fn follow_activity(ctx: &Context) {
         shared.stacking.extend(&focused);
         let app = AppState { away, modal, minimized };
         let lowered = std::mem::take(&mut shared.lowered);
+        let newly_lowered = lowered.iter().any(|viewport| !shared.stood_lowered.contains(viewport));
         let modal_changed = app.modal != shared.app.modal;
         if modal_changed {
             shared.modal_focus = app.modal.map(|_| now + MODAL_FOCUS_WAIT);
         }
         let (step, raise) = match shared.raise {
             _ if modal_changed => (Raise::Waiting, None),
-            Raise::Waiting if lowered => (Raise::Due, None),
+            Raise::Waiting if !lowered.is_empty() => (Raise::Due, None),
+            Raise::Done if newly_lowered => (Raise::Due, None),
             Raise::Due => (Raise::Done, app.modal),
             step => (step, None),
         };
         shared.raise = step;
+        shared.stood_lowered = lowered;
         let changed = std::mem::replace(&mut shared.app, app) != app;
         (changed || step == Raise::Due, raise)
     });

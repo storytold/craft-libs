@@ -12,7 +12,9 @@ use craft_timeline::ui::{
     ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool, TrackSwitch,
 };
 use craft_timeline::ui::{HeaderLayout, SwitchFaces, stack};
-use craft_timeline::{ActionId, ActionKind, ClipEdge, ClipEdit, ClipId, ClipInfo, MasterVolume, SourcePatch, TimeRange, TimelineModel, TrackAction};
+use craft_timeline::{
+    ActionId, ActionKind, ClipEdge, ClipEdit, ClipId, ClipInfo, EditPointInfo, MasterVolume, SourcePatch, TimeRange, TimelineModel, TrackAction,
+};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, TrackId, TrackInfo, TrackKind, TrackPane, TrimKind};
 use craft_ui::buttons::{Button, IconButton, SwitchTones, ToggleButton};
 use craft_ui::contract::{DragPreview, OsFiles, Props as _, Role, Show as _};
@@ -60,6 +62,8 @@ struct Sequence {
     view: TimeView,
     playhead: Tick,
     selection: Vec<ClipId>,
+    /// The selected edit points.
+    picked: Vec<EditPointInfo>,
     /// The clips that are switched off.
     disabled: Vec<ClipId>,
     edits: Vec<TimelineEdit>,
@@ -71,6 +75,10 @@ struct Sequence {
     locked: Vec<TrackId>,
     /// Every track's height; the kind's default with `None`.
     height: Option<f32>,
+    /// The height of each of these tracks, over `height`.
+    heights: Vec<(TrackId, f32)>,
+    /// The host sets the heights the panel reports, as it reports them.
+    sizes_tracks: bool,
     /// The track that receives a source track.
     source_patch: Option<TrackId>,
     /// The host buttons in each track's header.
@@ -102,6 +110,10 @@ struct Sequence {
     transitions: Vec<craft_timeline::ui::TransitionInfo>,
     /// The clips whose start is a through edit.
     through_edits: Vec<ClipId>,
+    /// Mark In and Mark Out.
+    in_out: (Option<Tick>, Option<Tick>),
+    /// Whether snapping is on.
+    snap: bool,
 }
 
 impl TimelineModel for Sequence {
@@ -119,6 +131,14 @@ impl TimelineModel for Sequence {
 
     fn markers(&self) -> &[craft_timeline::Marker] {
         &self.markers
+    }
+
+    fn edit_point_selection(&self) -> Vec<EditPointInfo> {
+        self.picked.clone()
+    }
+
+    fn in_out(&self) -> (Option<Tick>, Option<Tick>) {
+        self.in_out
     }
 
     fn transitions(&self, track: TrackId, _: TimeRange) -> Vec<craft_timeline::ui::TransitionInfo> {
@@ -140,7 +160,7 @@ impl TimelineModel for Sequence {
                 id: *id,
                 kind: *kind,
                 name,
-                height: self.height,
+                height: self.heights.iter().find(|(track, _)| track == id).map(|(_, height)| *height).or(self.height),
                 depth: 0,
                 label: None,
                 locked: Some(self.locked.contains(id)),
@@ -197,7 +217,7 @@ impl TimelineModel for Sequence {
 const PATCHED_SOURCE: &str = "S1";
 
 /// One pass of the panel over `sequence`, as a host shows it: the bin's item first when the panes take drops, then the
-/// panel; the host applies the selection the panel reports and keeps every edit.
+/// panel; the host applies the selection and the playhead the panel reports and keeps every edit.
 fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     let mut sequence = sequence.borrow_mut();
     if sequence.drops {
@@ -208,10 +228,11 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     }
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
     let switch_parts = sequence.switch_parts.clone();
-    let (lead, span_drops) = (sequence.lead, sequence.span_drops);
+    let (lead, span_drops, snap) = (sequence.lead, sequence.span_drops, sequence.snap);
     // Keyed as a host keys it, so each track row carries its track key.
     let mut timeline = Timeline::new("Timeline", &mut *sequence)
         .automation_key("timeline")
+        .snap(snap)
         .tool(tool)
         .no_modifier_trims(no_modifier_trims)
         .switch_parts(switch_parts);
@@ -248,6 +269,18 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
                 }
                 None => sequence.selection.push(*clip),
             },
+            // The ruler leaves the playhead out of a scrub's snap targets by the time it scrubbed to, so the model's
+            // playhead follows the scrub as a host's does.
+            TimelineEdit::Playhead(event) => {
+                if let Some(at) = event.landed() {
+                    sequence.playhead = *at;
+                }
+            }
+            TimelineEdit::TrackHeight { track, height, from } if sequence.sizes_tracks => {
+                let height = height.value().copied().unwrap_or(*from);
+                sequence.heights.retain(|(id, _)| id != track);
+                sequence.heights.push((*track, height));
+            }
             _ => {}
         }
     }
@@ -279,8 +312,11 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         edits: Vec::new(),
         clips: vec![(ClipId(1), V1, span(CLIP_START_SECONDS, 6.0)), (ClipId(2), A1, span(CLIP_START_SECONDS, 6.0))],
         media: Vec::new(),
+        picked: Vec::new(),
         locked: Vec::new(),
         height: None,
+        heights: Vec::new(),
+        sizes_tracks: false,
         source_patch: None,
         actions: Vec::new(),
         scroll: None,
@@ -299,6 +335,8 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         markers: Vec::new(),
         transitions: Vec::new(),
         through_edits: Vec::new(),
+        in_out: (None, None),
+        snap: false,
     }));
     let shown = sequence.clone();
     let mut fixture = Fixture::new(move |ui| show(&shown, ui));
@@ -377,14 +415,8 @@ fn a_listed_through_edit_is_marked_on_its_cut() {
 #[trial]
 fn the_tracks_node_starts_below_the_ruler() {
     let panel = panel();
-    let tree = panel.fixture.tree();
     let tracks = keyed_target(&panel.fixture, "timeline.tracks");
-    let ruler = panel
-        .fixture
-        .by_role(Role::SLIDER)
-        .into_iter()
-        .find(|target| tree.name_of(target.node) == Some("Overview"))
-        .expect("the ruler is a slider named Overview");
+    let ruler = panel.ruler();
     assert!(tracks.rect.top() >= ruler.rect.bottom(), "the tracks ({:?}) start at or below the ruler ({:?})", tracks.rect, ruler.rect);
     let v1 = panel.in_row("Clip", panel.row("V1"));
     assert!(tracks.rect.contains(v1.rect.center()), "the tracks ({:?}) cover a clip's lane ({:?})", tracks.rect, v1.rect);
@@ -553,6 +585,16 @@ impl Panel {
             .unwrap_or_else(|| panic!("no row named {name}"))
     }
 
+    /// The ruler: the slider named Overview.
+    fn ruler(&self) -> Target {
+        let tree = self.fixture.tree();
+        self.fixture
+            .by_role(Role::SLIDER)
+            .into_iter()
+            .find(|target| tree.name_of(target.node) == Some("Overview"))
+            .expect("the ruler is a slider named Overview")
+    }
+
     /// The node whose name contains `name` and which lies inside `row`.
     fn in_row(&self, name: &str, row: Rect) -> Target {
         let tree = self.fixture.tree();
@@ -654,7 +696,7 @@ fn the_last_audio_rows_bottom_edge_grabs_from_either_side_of_its_line() {
 const RESIZE_TRAVEL: f32 = 10.0;
 
 /// The rounding slack of a measured point.
-const SLACK: f32 = 0.5;
+pub(crate) const SLACK: f32 = 0.5;
 
 /// The ruler and the lanes share one time origin: the ruler starts where the lanes do and spans the time area, so a clip
 /// sits under its time on the ruler. The headers hold only the switches some track has: no track here has a sync lock.
@@ -662,12 +704,7 @@ const SLACK: f32 = 0.5;
 fn the_ruler_starts_where_the_lanes_do_and_the_headers_hold_only_switches_some_track_has() {
     let panel = panel();
     let tree = panel.fixture.tree();
-    let ruler = panel
-        .fixture
-        .by_role(Role::SLIDER)
-        .into_iter()
-        .find(|target| tree.name_of(target.node) == Some("Overview"))
-        .expect("the ruler is a slider named Overview");
+    let ruler = panel.ruler();
     assert!(ruler.rect.width() > PANEL_ROOM.x / 2.0, "the ruler spans the time area: {:?}", ruler.rect);
     let clip = panel.in_row("Clip", panel.row("V1"));
     let at = CLIP_START_SECONDS as f32 * PANEL_POINTS_PER_SECOND as f32;
@@ -680,6 +717,106 @@ fn the_ruler_starts_where_the_lanes_do_and_the_headers_hold_only_switches_some_t
     let named = |words: &str| tree.keys().into_iter().any(|key| tree.name_of(key).is_some_and(|name| name.contains(words)));
     assert!(named("Toggle track targeting"), "every track has a target switch");
     assert!(!named("Toggle Sync Lock"), "no track has a sync lock, so no header has its column");
+}
+
+/// A zoom at which a frame is about ten points wide, at the panel's 29.97 fps and at 30 fps, so a span's edges are told
+/// apart a frame either way.
+pub(crate) const FRAME_POINTS_PER_SECOND: f64 = 300.0;
+/// The frames the In/Out trials mark In and Out on: inside the time area at that zoom, before the clips start.
+pub(crate) const MARK_IN_FRAME: i64 = 15;
+pub(crate) const MARK_OUT_FRAME: i64 = 24;
+/// Frames enough for the view's zoom to ease to a new zoom.
+const ZOOM_EASE_FRAMES: usize = 60;
+
+/// The filled rects among `shapes` whose left edge is at `x` and that are wider than `least`: the shades of a span
+/// that starts there, without the ticks and lines that stand on its edge.
+pub(crate) fn fills_from(shapes: &[egui::Shape], x: f32, least: f32) -> Vec<Rect> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 && (rect.rect.left() - x).abs() < SLACK && rect.rect.width() > least => Some(rect.rect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The ruler's band and every lane's wash cover the frames In through Out, the Out frame in: they share both edges, at
+/// the bounds of those frames on the axis, and In on Out covers its one frame.
+#[trial]
+fn the_lanes_wash_and_the_rulers_band_cover_the_frames_in_through_out() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.view = TimeView::new(Tick::ZERO, FRAME_POINTS_PER_SECOND));
+    panel.fixture.idle(ZOOM_EASE_FRAMES);
+    for (first, last) in [(MARK_IN_FRAME, MARK_OUT_FRAME), (MARK_IN_FRAME, MARK_IN_FRAME)] {
+        panel.set(|sequence| sequence.in_out = (Some(RATE.tick_of(first)), Some(RATE.tick_of(last))));
+        let (rows, axis) = {
+            let sequence = panel.sequence.borrow();
+            (sequence.rows.clone(), sequence.axis.expect("the panel ran its body"))
+        };
+        let left = rows.first().expect("the panel shows rows").lane_left;
+        let (from, to) = (axis.x_of(RATE.tick_of(first), left), axis.x_of(RATE.tick_of(last + 1), left));
+        let fills = fills_from(&panel.fixture.frame_shapes(), from, (to - from) / 2.0);
+        let ruler = panel.ruler().rect.expand(SLACK);
+        let band = *fills.iter().find(|fill| ruler.contains_rect(**fill)).unwrap_or_else(|| panic!("the ruler shades frames {first}..={last}"));
+        assert!(
+            (band.left() - from).abs() < SLACK && (band.right() - to).abs() < SLACK,
+            "the band {band:?} covers frames {first}..={last}, {from} to {to}"
+        );
+        for row in &rows {
+            let lane = row.rect.expand(SLACK);
+            let wash =
+                fills.iter().find(|fill| lane.contains_rect(**fill)).unwrap_or_else(|| panic!("{:?} washes frames {first}..={last}", row.track));
+            assert!(
+                (wash.left() - band.left()).abs() < SLACK && (wash.right() - band.right()).abs() < SLACK,
+                "{:?}'s wash {wash:?} and the band {band:?} share both edges",
+                row.track
+            );
+        }
+    }
+}
+
+/// How far past the marked span's end, in frames, the snap trial's scrub lets go: off every frame, and at the panel's
+/// zoom, where a frame is under a point, inside the ruler's snap reach of the span's end and of the Out frame.
+const PAST_THE_END_FRAMES: f32 = 1.5;
+/// How far right of where it lets go the snap trial's scrub starts.
+const SCRUB_TRAVEL: f32 = 40.0;
+
+/// Where a scrub of the panel's ruler that lets go just past the marked span's end lands, the playhead starting at
+/// zero, with snapping `snap` and `held` held; `None` when it committed nothing.
+fn scrub_past_the_end(panel: &mut Panel, snap: bool, held: Modifiers) -> Option<Tick> {
+    panel.set(|sequence| {
+        sequence.snap = snap;
+        sequence.playhead = Tick::ZERO;
+    });
+    panel.clear();
+    let (left, axis) = {
+        let sequence = panel.sequence.borrow();
+        (sequence.rows.first().expect("the panel shows rows").lane_left, sequence.axis.expect("the panel ran its body"))
+    };
+    let end = axis.x_of(RATE.tick_of(MARK_OUT_FRAME + 1), left);
+    let frame = axis.x_of(RATE.tick_of(MARK_OUT_FRAME + 2), left) - end;
+    let to = Pos2::new(end + frame * PAST_THE_END_FRAMES, panel.ruler().rect.center().y);
+    let from = to + Vec2::new(SCRUB_TRAVEL, 0.0);
+    panel.fixture.hold(held);
+    panel.fixture.drag_at(from, to - from);
+    panel.fixture.hold(Modifiers::NONE);
+    panel.edits().into_iter().rev().find_map(|edit| match edit {
+        TimelineEdit::Playhead(EditEvent::Commit { after, .. }) => Some(after),
+        _ => None,
+    })
+}
+
+/// A scrub let go near Out lands where the ruler's band ends, one frame after the Out mark, whether snapping is on or
+/// Shift snaps with it off: the panel's targets and the ruler's own Shift snap read Out as the band does.
+#[trial]
+fn a_scrub_near_out_lands_where_the_band_ends_with_snapping_on_or_with_shift() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.in_out = (Some(RATE.tick_of(MARK_IN_FRAME)), Some(RATE.tick_of(MARK_OUT_FRAME))));
+    let snapping = scrub_past_the_end(&mut panel, true, Modifiers::NONE);
+    let shift = scrub_past_the_end(&mut panel, false, Modifiers::SHIFT);
+    let end = RATE.tick_of(MARK_OUT_FRAME + 1);
+    assert_eq!(snapping, Some(end), "with snapping on, the scrub lands where the band ends, the bound after the Out frame");
+    assert_eq!(shift, snapping, "with snapping off, Shift lands the scrub where snapping does");
 }
 
 /// Inside a clip, this near one of its edges: within every edge and roll zone the tokens give.
@@ -713,6 +850,12 @@ const WHEEL_STEP: f32 = 40.0;
 const TALL_ROOM: Vec2 = Vec2::new(900.0, 1000.0);
 /// Audio tracks enough to overflow the audio pane of [`TALL_ROOM`] by more than two rows, even at the least height.
 const TALL_SCROLLED_TRACKS: u64 = 4 * SCROLLED_TRACKS;
+/// A point this far in from a pane's end edge is inside a docked scroll bar and past a thin one.
+const WIDE_BAR_REACH: f32 = 9.0;
+/// How far in from a pane's end edge, and from an end of its thumb, a grip of that bar is.
+const BAR_MIDDLE: f32 = 6.0;
+/// How far from its start the last grip of a thumb no longer than its grips let it be is.
+const SHORT_THUMB_GRIP: f32 = 6.0 * BAR_MIDDLE;
 /// Track heights the panel clamps to its least and its most.
 const SHORTEST: f32 = 1.0;
 const TALLEST: f32 = 10_000.0;
@@ -928,6 +1071,37 @@ fn edge_clicks_pick_edit_points_and_gap_clicks_pick_the_gap() {
         "the click between the clips picks V1's gap there: {gaps:?}"
     );
     assert!(panel.selection().is_empty(), "the gap click clears the clip selection");
+
+    // With no clip selected, the click still clears: an edit point may be.
+    panel.set(|sequence| {
+        sequence.picked = vec![EditPointInfo::new(ClipId(1), ClipEdge::Out, TrimKind::Trim)];
+        sequence.edits.clear();
+    });
+    panel.fixture.click_at(between);
+    assert!(panel.edits().iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Clear, .. })), "it clears the edit point");
+}
+
+/// A double click on an edge opens its edit point, not the clip; one on the clip's body opens the clip.
+#[trial]
+fn a_double_click_on_an_edge_opens_its_edit_point() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0))]);
+    let opened = |panel: &mut Panel, at: Pos2| -> Vec<String> {
+        panel.clear();
+        panel.fixture.click_at(at);
+        panel.fixture.click_at(at);
+        let edits = panel.edits().into_iter();
+        edits
+            .filter_map(|edit| match edit {
+                TimelineEdit::OpenEditPoint(point) => Some(format!("{:?} of {:?}", point.edge, point.clip)),
+                TimelineEdit::OpenClip(clip) => Some(format!("{clip:?}")),
+                _ => None,
+            })
+            .collect()
+    };
+    let (edge, body) = (panel.at(V1, 6.0) - Vec2::new(EDGE_INSET, 0.0), panel.at(V1, 4.0));
+    assert_eq!(opened(&mut panel, edge), vec!["Out of ClipId(1)"]);
+    assert_eq!(opened(&mut panel, body), vec!["ClipId(1)"]);
 }
 
 /// The target of a secondary click at `at`.
@@ -1118,6 +1292,233 @@ fn a_middle_drag_pans_the_time_and_the_pane_it_began_in_whatever_the_tool() {
     }
 }
 
+/// Under `TimelineLook::Video` a pane's scroll bar is as wide as the zoom bar: a drag too far in from the pane's end edge
+/// for the standard look's thin bar takes it and scrolls the pane, over the clip that runs under it.
+#[trial]
+fn the_video_look_gives_the_panes_a_wide_scroll_bar() {
+    for (look, scrolls) in [(craft_timeline::ui::TimelineLook::Standard, false), (craft_timeline::ui::TimelineLook::Video, true)] {
+        let mut panel = panel_with(many(2, TALL_SCROLLED_TRACKS), None);
+        panel.fixture.root_value(look).settle();
+        panel.set(|sequence| sequence.clips = vec![(ClipId(8), A1, span(0.0, 600.0))]);
+        let a1 = panel.shown_row(A1).rect;
+        let on = Pos2::new(a1.right() - WIDE_BAR_REACH, a1.top() + a1.height() / 2.0);
+        panel.fixture.drag_at(on, Vec2::new(0.0, PAN_TRAVEL));
+        panel.fixture.settle();
+        let up = panel.sequence.borrow().rows.iter().find(|row| row.track == A1).map_or(f32::INFINITY, |row| a1.top() - row.rect.top());
+        assert_eq!(up > SLACK, scrolls, "{look:?}: the drag moved the rows up by {up}");
+        assert_eq!(panel.clip_events().is_empty(), scrolls, "{look:?}: the bar, not the clip, takes the press only where it shows");
+    }
+}
+
+/// Under `TimelineLook::Video` dragging an end of a pane's scroll bar toward its middle makes that pane's tracks taller,
+/// and away from it shorter; Escape puts them back, and the other pane's tracks stay as they are.
+#[trial]
+fn an_end_of_a_panes_scroll_bar_zooms_its_tracks() {
+    let mut panel = panel_with(many(2, TALL_SCROLLED_TRACKS), None);
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).settle();
+    let a1 = panel.shown_row(A1).rect;
+    // The pane is scrolled to its start, so the thumb's first end is at the pane's top.
+    let end = Pos2::new(a1.right() - BAR_MIDDLE, a1.top() + BAR_MIDDLE);
+    let drag = |panel: &mut Panel, by: f32| {
+        panel.clear();
+        panel.fixture.drag_hold_at(end, Vec2::new(0.0, by));
+        panel.heights()
+    };
+    let taller = drag(&mut panel, DRAG_TRAVEL);
+    let is_audio =
+        |panel: &Panel, track: TrackId| panel.sequence.borrow().tracks.iter().any(|(id, kind, _)| *id == track && *kind == TrackKind::Audio);
+    assert!(
+        !taller.is_empty() && taller.iter().all(|(track, height)| is_audio(&panel, *track) && *height > a1.height()),
+        "{taller:?} from {}",
+        a1.height()
+    );
+
+    // The host shows the height it was told, and the tracks go on from the press rather than from there.
+    let shown = taller.last().map(|(_, height)| *height);
+    panel.set(|sequence| sequence.height = shown);
+    // The thumb's other end held the pane's bottom where it was, so the tracks grew up out of it.
+    let rows = panel.sequence.borrow().rows.clone();
+    let audio_rows: Vec<_> = rows.iter().filter(|row| is_audio(&panel, row.track)).collect();
+    assert!(!audio_rows.is_empty() && audio_rows.iter().all(|row| (row.rect.height() - shown.unwrap_or(0.0)).abs() < SLACK), "{audio_rows:?}");
+    assert!(!audio_rows.iter().any(|row| row.track == A1), "the first track went up out of view");
+    panel.clear();
+    panel.escape();
+    let back: Vec<f32> = panel
+        .edits()
+        .into_iter()
+        .filter_map(|edit| match edit {
+            TimelineEdit::TrackHeight { height: craft_timeline::ui::DragEvent::Cancel, from, .. } => Some(from),
+            _ => None,
+        })
+        .collect();
+    assert!(!back.is_empty() && back.iter().all(|from| (from - a1.height()).abs() < SLACK), "Escape goes back to {}: {back:?}", a1.height());
+    panel.fixture.release_at(end);
+}
+
+/// The edge of a pane away from the pointer stays on the row it was on while an end of the scroll bar zooms the tracks,
+/// also past a track that is as tall as a track gets and grows no more.
+#[trial]
+fn a_scroll_bar_zoom_keeps_the_far_edge_on_its_row_past_a_track_that_is_full() {
+    for at_start in [false, true] {
+        let mut panel = panel_with(many(2, SCROLLED_TRACKS), None);
+        panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).room(TALL_ROOM).settle();
+        panel.set(|sequence| {
+            // The first track and the last are at their most; the panel clamps them.
+            sequence.heights = vec![(A1, TALLEST), (audio(SCROLLED_TRACKS), TALLEST)];
+            sequence.scroll = Some([0.0, 0.0]);
+        });
+        let full = panel.shown_row(A1).rect.height();
+        let pane =
+            panel.sequence.borrow().rows.iter().filter(|row| row.kind == TrackKind::Audio).fold(Rect::NOTHING, |all, row| all.union(row.visible));
+        let least = panel.sequence.borrow().rows.iter().find(|row| row.track == audio(2)).map(|row| row.rect.height());
+        let least = least.unwrap_or_else(|| panic!("premise: the pane {pane:?} shows more than its first track, {full} tall"));
+        let extent = 2.0 * full + (SCROLLED_TRACKS - 2) as f32 * least;
+        // The edge that is to stay is a little past the full track's: into A2 from the top, or into the last but one.
+        let into = least / 2.0;
+        let scroll = if at_start { extent - full - into - pane.height() } else { full + into };
+        panel.set(|sequence| sequence.scroll = Some([0.0, scroll]));
+        let still = if at_start { audio(SCROLLED_TRACKS - 1) } else { audio(2) };
+        // How far down its height the row is at the pane's edge.
+        let share = |panel: &Panel| {
+            let row = panel.shown_row(still).rect;
+            let edge = if at_start { pane.bottom() } else { pane.top() };
+            (edge - row.top()) / row.height()
+        };
+        assert!((share(&panel) - 0.5).abs() < 0.05, "premise: the edge is in the middle of {still:?}: {}", share(&panel));
+
+        let end = if at_start { scroll } else { scroll + pane.height() } * pane.height() / extent;
+        let grip = Pos2::new(pane.right() - BAR_MIDDLE, pane.top() + end + if at_start { BAR_MIDDLE } else { -BAR_MIDDLE });
+        panel.clear();
+        panel.fixture.drag_hold_at(grip, Vec2::new(0.0, if at_start { DRAG_TRAVEL } else { -DRAG_TRAVEL }));
+        let mut heights = panel.heights();
+        heights.reverse();
+        assert!(
+            heights.iter().find(|(track, _)| *track == still).is_some_and(|(_, height)| *height > least),
+            "premise: {still:?} grows: {heights:?}"
+        );
+        panel.set(|sequence| sequence.heights = heights);
+        assert!((share(&panel) - 0.5).abs() < 0.05, "from the start {at_start}: the edge stays in the middle of {still:?}: {}", share(&panel));
+        panel.fixture.release_at(grip);
+    }
+}
+
+/// When a zoom by a pane's scroll bar ends, the pane stays on the row it held while the host puts the last heights in
+/// place: Escape shows the rows where they were, and a release leaves them as the drag showed them.
+#[trial]
+fn a_pane_stays_on_its_row_when_a_scroll_bar_zoom_ends() {
+    let cases = [(false, true), (true, true), (false, false), (true, false)];
+    for (kind, (at_start, cancels)) in [TrackKind::Video, TrackKind::Audio].into_iter().flat_map(|kind| cases.map(|case| (kind, case))) {
+        let video = kind == TrackKind::Video;
+        let (videos, audios) = if video { (TALL_SCROLLED_TRACKS, 2) } else { (2, TALL_SCROLLED_TRACKS) };
+        let mut panel = panel_with(many(videos, audios), None);
+        panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).room(TALL_ROOM).settle();
+        panel.set(|sequence| (sequence.sizes_tracks, sequence.scroll) = (true, Some([0.0, 0.0])));
+        let rows = |panel: &Panel| -> Vec<_> {
+            panel.sequence.borrow().rows.iter().filter(|row| row.kind == kind && row.visible.height() > 0.0).cloned().collect()
+        };
+        let pane = rows(&panel).into_iter().fold(Rect::NOTHING, |all, row| all.union(row.visible));
+        let tall = rows(&panel)[0].rect.height();
+        // Scrolled to its start, the video pane shows the empty room over its first track.
+        if video {
+            panel.set(|sequence| sequence.scroll = Some([TALLEST, 0.0]));
+        }
+        let extent = tall * TALL_SCROLLED_TRACKS as f32 + rows(&panel)[0].rect.top() - pane.top();
+        // The view stands in the middle of the rows, its edges inside a row; the video pane's scroll is from its end.
+        let scroll = (extent - pane.height()) / 2.0;
+        panel.set(|sequence| sequence.scroll = Some(if video { [scroll, 0.0] } else { [0.0, scroll] }));
+        let before = rows(&panel);
+        let end = if at_start { scroll } else { scroll + pane.height() } * pane.height() / extent;
+        let grip = Pos2::new(pane.right() - BAR_MIDDLE, pane.top() + end + if at_start { BAR_MIDDLE } else { -BAR_MIDDLE });
+        let by = Vec2::new(0.0, if at_start { DRAG_TRAVEL } else { -DRAG_TRAVEL });
+        panel.fixture.drag_hold_at(grip, by);
+        panel.fixture.settle();
+        let zoomed = rows(&panel);
+        assert!(zoomed[0].rect.height() > tall + SLACK, "premise: the tracks grew: {zoomed:?}");
+        if cancels {
+            panel.escape();
+        }
+        panel.fixture.release_at(grip + by);
+        panel.fixture.settle();
+        let kept = if cancels { before } else { zoomed };
+        let ends: Vec<_> = rows(&panel).iter().map(|row| (row.track, row.rect.top())).collect();
+        let same = |row: &TimelineRow| ends.iter().any(|(track, top)| *track == row.track && (top - row.rect.top()).abs() < SLACK);
+        assert!(kept.iter().all(same), "{kind:?}, start {at_start}, Escape {cancels}: the rows stay at {kept:?}, not {ends:?}");
+    }
+}
+
+/// A pane scrolled to its end keeps its top row while the bar's end at its bottom zooms the tracks, rather than follow the
+/// end.
+#[trial]
+fn a_pane_at_its_end_keeps_its_top_row_while_a_scroll_bar_zooms_it() {
+    let mut panel = panel_with(many(TALL_SCROLLED_TRACKS, 2), None);
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).room(TALL_ROOM).settle();
+    panel.set(|sequence| (sequence.sizes_tracks, sequence.scroll) = (true, Some([0.0, 0.0])));
+    let pane = panel.sequence.borrow().rows.iter().filter(|row| row.kind == TrackKind::Video).fold(Rect::NOTHING, |all, row| all.union(row.visible));
+    let top = |panel: &Panel| -> (TrackId, f32, f32) {
+        let sequence = panel.sequence.borrow();
+        let row = sequence.rows.iter().find(|row| row.visible.contains(pane.center_top() + Vec2::new(0.0, SLACK))).expect("a row at the top");
+        (row.track, (pane.top() - row.rect.top()) / row.rect.height(), row.rect.height())
+    };
+    let before = top(&panel);
+    let grip = pane.right_bottom() - Vec2::splat(BAR_MIDDLE);
+    let by = Vec2::new(0.0, -DRAG_TRAVEL);
+    panel.fixture.drag_hold_at(grip, by);
+    panel.fixture.settle();
+    let after = top(&panel);
+    assert!(after.2 > before.2 + SLACK, "premise: the tracks grew: {before:?} {after:?}");
+    assert!(after.0 == before.0 && (after.1 - before.1).abs() * after.2 < 2.0 * SLACK, "the top row stays: {before:?}, not {after:?}");
+    panel.fixture.release_at(grip + by);
+}
+
+/// A look without the panes' zoom bars, taken up while one is dragged, puts the tracks back, and a later drag on the
+/// other pane's bar begins anew with that pane's tracks.
+#[trial]
+fn a_scroll_bar_zoom_ends_with_the_look_that_gives_it() {
+    let mut panel = panel_with(many(TALL_SCROLLED_TRACKS, TALL_SCROLLED_TRACKS), None);
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).settle();
+    let a1 = panel.shown_row(A1).rect;
+    let audio_end = Pos2::new(a1.right() - BAR_MIDDLE, a1.top() + BAR_MIDDLE);
+    panel.fixture.drag_hold_at(audio_end, Vec2::new(0.0, DRAG_TRAVEL));
+    let dragged: Vec<TrackId> = panel.heights().into_iter().map(|(track, _)| track).collect();
+    assert!(!dragged.is_empty(), "premise: the drag zooms the audio tracks");
+    panel.clear();
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Standard).settle();
+    let back =
+        panel.edits().iter().filter(|edit| matches!(edit, TimelineEdit::TrackHeight { height: craft_timeline::ui::DragEvent::Cancel, .. })).count();
+    assert!(back > 0, "the tracks go back to their heights");
+    panel.fixture.release_at(audio_end);
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).settle();
+    panel.clear();
+    // Both panes stand at their start, so the thumb's first end is at the pane's top.
+    let video_end = panel
+        .sequence
+        .borrow()
+        .rows
+        .iter()
+        .filter(|row| row.kind == TrackKind::Video)
+        .fold(Rect::NOTHING, |all, row| all.union(row.visible))
+        .right_top()
+        + Vec2::new(-BAR_MIDDLE, BAR_MIDDLE);
+    panel.fixture.drag_hold_at(video_end, Vec2::new(0.0, DRAG_TRAVEL));
+    let video = panel.heights();
+    assert!(!video.is_empty() && video.iter().all(|(track, _)| !dragged.contains(track)), "the video tracks alone zoom: {video:?}");
+    panel.fixture.release_at(video_end);
+}
+
+/// A grip drawn at the end of a thumb as short as a bar's grips let it be takes the press, where a thumb without grips
+/// would be shorter.
+#[trial]
+fn a_grip_of_a_short_scroll_bar_thumb_takes_the_press() {
+    let mut panel = panel_with(many(2, 4 * TALL_SCROLLED_TRACKS), None);
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).root_value(craft_ui::style::ZoomEnds::Grips).settle();
+    let a1 = panel.shown_row(A1).rect;
+    panel.clear();
+    let grip = Pos2::new(a1.right() - BAR_MIDDLE, a1.top() + SHORT_THUMB_GRIP);
+    panel.fixture.drag_hold_at(grip, Vec2::new(0.0, -DRAG_TRAVEL));
+    assert!(!panel.heights().is_empty(), "the thumb's last grip zooms the tracks");
+    panel.fixture.release_at(grip);
+}
+
 /// A marquee's fixed corner stays on the content it began on while its pane scrolls under it, so the clip of the row
 /// it began in stays picked.
 #[trial]
@@ -1202,6 +1603,61 @@ fn a_resting_move_reports_no_new_update_until_it_moves() {
     assert!(panel.updates() > 0, "the move reports again once the pointer moves on");
     panel.fixture.release_at(body + by * 2.0);
     assert_eq!(panel.commits(), 1, "the release commits the move");
+}
+
+/// Each move of a track's clips is a gesture of its own, that the release ends: also when the host's preview carries
+/// the clip off its row as it moves, and when the same row was dragged from before.
+#[trial]
+fn a_second_move_from_a_row_ends_at_its_release_as_the_first_did() {
+    let mut panel = panel();
+    for drag in 1..=2 {
+        let body = panel.at(V1, 4.0);
+        let by = panel.at(V2, 4.0) - body + Vec2::new(MOVE_TRAVEL, 0.0);
+        panel.fixture.drag_hold_at(body, by);
+        // The host previews the move: the clip is on the row under the pointer.
+        panel.set(|sequence| sequence.clips[0].1 = V2);
+        panel.fixture.frame(vec![moved(body + by * 1.1)]);
+        panel.fixture.release_at(body + by * 1.1);
+        let begun: Vec<_> = panel.clip_events().iter().filter(|event| matches!(event, EditEvent::Begin { .. })).map(EditEvent::id).collect();
+        let ended: Vec<_> = panel
+            .clip_events()
+            .iter()
+            .filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }))
+            .map(EditEvent::id)
+            .collect();
+        assert_eq!(begun.len(), drag, "drag {drag} is a gesture of its own");
+        assert_eq!(panel.commits(), drag, "the release commits drag {drag}");
+        assert_eq!(begun, ended, "every gesture ends once");
+        panel.set(|sequence| sequence.clips[0].1 = V1);
+    }
+}
+
+/// A move whose button goes up in the pass its drag starts in is committed, however often the row is flicked so.
+#[trial]
+fn a_move_let_go_as_it_starts_is_committed() {
+    let mut panel = panel();
+    for flick in 1..=2 {
+        let body = panel.at(V1, 4.0);
+        panel.fixture.frame(vec![moved(body)]);
+        panel.fixture.drag_hold_at(body, Vec2::ZERO);
+        panel.fixture.release_at(body + Vec2::new(MOVE_TRAVEL, 0.0));
+        panel.fixture.settle();
+        assert_eq!(panel.commits(), flick, "flick {flick} is committed");
+    }
+}
+
+/// A trim goes on to its release though its preview carries the clip out of the time in view, where the host lists it no
+/// more.
+#[trial]
+fn a_trim_whose_clip_leaves_the_view_still_ends_at_its_release() {
+    let mut panel = panel();
+    let edge = panel.at(V1, 6.0) - Vec2::new(2.0, 0.0);
+    let by = Vec2::new(MOVE_TRAVEL, 0.0);
+    panel.fixture.drag_hold_at(edge, by);
+    assert!(panel.updates() > 0, "premise: the trim runs");
+    panel.set(|sequence| sequence.clips.retain(|(id, ..)| *id != ClipId(1)));
+    panel.fixture.release_at(edge + by);
+    assert_eq!(panel.commits(), 1, "the release commits the trim");
 }
 
 /// An edit the model does not allow (a linked partner on a locked track) reports no update and shows not-allowed.

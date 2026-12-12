@@ -2203,6 +2203,41 @@ fn a_middle_drag_started_on_the_canvas_keeps_panning_it_outside() {
     middle(&mut fixture, outside, false);
 }
 
+/// Platforms can report the last movement and the button going up in the same frame.
+#[trial]
+fn middle_pan_reaches_the_release_position_on_background_and_content() {
+    for over_content in [false, true] {
+        let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+        let shown = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut given = shown.get();
+            given.rect = ui.available_rect_before_wrap();
+            let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |ui, body| {
+                if over_content {
+                    ui.interact(body.rect, egui::Id::unique("app content"), egui::Sense::click_and_drag());
+                }
+            });
+            shown.set(canvas.output.view.unwrap_or(given));
+        });
+        fixture.settle();
+        let initial = view.get();
+        let at = initial.rect.center();
+        middle(&mut fixture, at, true);
+        fixture.frame(vec![pointer::moved(at + Vec2::new(24.0, -12.0))]);
+        assert_eq!(view.get().center, Point::new(1976.0, 2012.0), "the held drag pans (content: {over_content})");
+        let end = at + Vec2::new(114.0, 33.0);
+        fixture.frame(vec![
+            pointer::moved(end),
+            egui::Event::PointerButton { pos: end, button: egui::PointerButton::Middle, pressed: false, modifiers: Modifiers::NONE },
+            pointer::moved(end + Vec2::new(30.0, 20.0)),
+        ]);
+        let expected = Point::new(1886.0, 1967.0);
+        assert_eq!(view.get().center, expected, "the drag ends at the release point (content: {over_content})");
+        fixture.idle(2);
+        assert_eq!(view.get().center, expected, "the release displacement is applied once");
+    }
+}
+
 #[trial]
 fn middle_content_pan_belongs_to_the_innermost_canvas_and_respects_slop() {
     let initial = CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0);

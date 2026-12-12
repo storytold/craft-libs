@@ -614,6 +614,81 @@ fn a_narrow_groups_drag_band_leaves_room_for_the_hosts_header_items() {
     }
 }
 
+// Underline tabs: as a group narrows, the drag band narrows to its least before any tab is cut, for one tab, one after a
+// host item, and several, and a cut name reaches up to the panel menu button. Plain tabs are still cut beside the whole
+// band.
+#[trial]
+fn underline_tabs_keep_their_titles_until_the_drag_band_is_at_its_least() {
+    use craft_behavior::IconId;
+    use craft_theme::Size;
+    use craft_ui::buttons::IconButton;
+    use craft_ui::contract::Props as _;
+    use craft_ui::menu::PanelRow;
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::tabs::PanelTabLook;
+    // Each tab's width, `None` for a tab in the overflow menu, the band's, and the room between the last tab and the panel
+    // menu button.
+    let header = |width: f32, look: PanelTabLook, (density, direction): (Size, Direction), names: &'static [&'static str], host: bool| {
+        let panels: Vec<PanelTitle> = names.iter().enumerate().map(|(at, name)| PanelTitle::new(PanelKey::new(at as u64 + 1), *name)).collect();
+        let group_rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 200.0));
+        let grip = Rc::new(Cell::new(0.0_f32));
+        let seen = Rc::clone(&grip);
+        let mut fixture = Fixture::new(move |ui| {
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key);
+            let group = group.menu(Vec::<PanelRow>::new).tab_look(look).extra(move |ui, _| {
+                if host {
+                    IconButton::new(IconId::new("settings")).label("Host item").show(ui);
+                }
+            });
+            let out = group.show_at(ui, group_rect, |_, _| ());
+            seen.set(out.output.grip.map_or(0.0, |(rect, _)| rect.width()));
+        });
+        fixture.density(density).direction(direction).settle();
+        let tabs = names.iter().map(|name| fixture.by_label(name).map(|node| node.rect).filter(|tab| tab.width() < width - 0.5)).collect::<Vec<_>>();
+        let menu = fixture.by_label("Panel Menu").map(|node| node.rect);
+        let room = tabs.iter().rev().flatten().next().zip(menu).map(|(tab, menu)| (menu.left() - tab.right()).max(tab.left() - menu.right()));
+        (tabs.iter().map(|tab| tab.map(|tab| tab.width())).collect::<Vec<_>>(), grip.get(), (room, menu.map(|menu| menu.width())))
+    };
+    let cut = |tabs: &[Option<f32>], whole: &[Option<f32>]| {
+        tabs.iter().zip(whole).any(|(tab, whole)| tab.zip(*whole).is_none_or(|(tab, whole)| tab < whole - 0.5))
+    };
+    let (ltr, rtl) = ((Size::Compact, Direction::Ltr), (Size::Comfortable, Direction::Rtl));
+    let (lone, several) = (&["Audio Meters"][..], &["Project", "Media Browser", "Effects"][..]);
+    for (look, names, host, at) in [
+        (PanelTabLook::Underline, lone, false, ltr),
+        (PanelTabLook::Underline, lone, true, rtl),
+        (PanelTabLook::Underline, several, false, rtl),
+        (PanelTabLook::Plain, several, false, ltr),
+    ] {
+        let case = format!("{look:?}, {names:?}, host item {host}, {at:?}");
+        let (whole, full, _) = header(500.0, look, at, names, host);
+        assert!(whole.iter().all(Option::is_some), "a wide group shows every tab ({case})");
+        let (_, least, _) = header(40.0, look, at, names, host);
+        assert!(least < full - 0.5, "the band narrows in a 40 pt group ({case})");
+        // Per width: a tab is cut, the band is narrower than its whole width, the band is at its least.
+        let steps: Vec<_> = (0..40)
+            .map(|step| 80.0 + 8.0 * step as f32)
+            .map(|width| {
+                let (tabs, grip, (room, menu)) = header(width, look, at, names, host);
+                if look == PanelTabLook::Underline && names.len() == 1 && cut(&tabs, &whole) {
+                    let (Some(room), Some(menu)) = (room, menu) else { panic!("the tab and the menu button show in {width} pt ({case})") };
+                    assert!(room >= 0.0 && room < menu, "a cut name reaches up to the {menu} pt menu button, {room} pt away, in {width} pt ({case})");
+                }
+                (width, cut(&tabs, &whole), grip < full - 0.5, grip <= least + 0.5)
+            })
+            .collect();
+        assert!(steps.iter().any(|(_, cut, narrowed, _)| !cut && !narrowed), "a wide group keeps the whole band ({case})");
+        if look == PanelTabLook::Plain {
+            assert!(steps.iter().any(|(_, cut, narrowed, _)| *cut && !narrowed), "plain tabs are cut beside the whole band ({case})");
+            continue;
+        }
+        for (width, cut, _, least) in &steps {
+            assert!(!cut || *least, "no tab is cut in {width} pt while the band can narrow ({case})");
+        }
+        assert!(steps.iter().any(|(_, cut, narrowed, _)| !cut && *narrowed), "the band gives its room to whole titles ({case})");
+    }
+}
+
 // Closable panel tabs stay panel tabs: in a group too narrow for their whole names every tab keeps its place in the
 // strip, the shown one its whole name, and each shows a close button. A middle click closes an inactive tab without
 // showing it first.
@@ -671,4 +746,66 @@ fn an_access_click_on_a_settled_tabs_close_button_closes_it() {
     let Some(close) = fixture.by_label("Close Swatches") else { panic!("the Swatches tab shows a close button") };
     fixture.access(AccessActionKind::Click, &close).settle();
     assert_eq!(closed.get(), Some(key), "the access click closes the tab");
+}
+
+// A panel that hides its lone tab shows the host's header items and its body without it; with another panel in the group
+// its tab shows, as the two are told apart by it.
+#[trial]
+fn a_lone_panel_can_show_no_tab() {
+    let shown = |hide: bool, others: &'static [&'static str]| {
+        let mut panels = vec![PanelTitle::new(PanelKey::new(1), "Timeline").hide_lone_tab(hide)];
+        panels.extend(others.iter().enumerate().map(|(i, name)| PanelTitle::new(PanelKey::of(&(i + 2)), *name)));
+        let mut fixture = Fixture::new(move |ui| {
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).extra(|ui, _| {
+                Button::new("Sequence 01").show(ui);
+            });
+            group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 200.0)), |ui, _| {
+                Button::new("Body button").show(ui);
+            });
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Sequence 01").is_some() && fixture.by_label("Body button").is_some(), "the rest of the group shows");
+        let tree = fixture.tree();
+        let tab = fixture.by_role(craft_ui::contract::Role::TAB).into_iter().find(|tab| tree.name_of(tab.node) == Some("Timeline"));
+        (tab.is_some(), tab.is_some_and(|tab| fixture.tree().selected_of(tab.node) == Some(true)))
+    };
+    assert!(shown(false, &[]).1, "a lone panel shows its tab");
+    assert!(!shown(true, &[]).0, "the hidden Timeline tab is absent, not merely unselected");
+    assert!(shown(true, &["Project"]).1, "beside another panel it shows its tab");
+}
+
+/// A column's clip limits both drops and pointer lookup, and lifting it leaves the next column unrestricted.
+#[trial]
+fn scrolled_group_targets_stay_inside_the_column_view() {
+    use craft_behavior::DockSide;
+    use craft_ui::docking::{DockSpot, DockTargets};
+    use std::cell::RefCell;
+    let dock = egui::Id::unique("clipped column targets");
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&answers);
+    let tabs = tabs_of(&[1], &["Clipped"]);
+    let other = tabs_of(&[2], &["Unclipped"]);
+    let probes = [Pos2::new(50.0, 90.0), Pos2::new(50.0, 160.0), Pos2::new(50.0, 250.0), Pos2::new(300.0, 250.0)];
+    let mut fixture = Fixture::new(move |ui| {
+        *seen.borrow_mut() = probes
+            .iter()
+            .map(|at| (DockTargets::<usize>::resolve(ui.ctx(), dock, *at).is_some(), DockTargets::<usize>::panel_at(ui.ctx(), dock, *at)))
+            .collect();
+        DockTargets::<usize>::register_clip(ui.ctx(), dock, Some(Rect::from_min_max(Pos2::new(10.0, 120.0), Pos2::new(210.0, 200.0))));
+        let rect = Rect::from_min_size(Pos2::new(10.0, 60.0), Vec2::new(200.0, 240.0));
+        DockTargets::<usize>::register(ui.ctx(), dock, DockSpot::Edge(DockSide::Start), rect);
+        DockGroup::new(1usize, Titles::from_content(tabs.clone()), PanelKey::of(&1usize)).members(&[1usize]).dock(dock).show_at(ui, rect, |_, _| ());
+        // A second group lies wholly below the viewport.
+        DockGroup::new(3usize, Titles::from_content(tabs_of(&[3], &["Hidden"])), PanelKey::of(&3usize)).members(&[3usize]).dock(dock).show_at(
+            ui,
+            Rect::from_min_size(Pos2::new(10.0, 220.0), Vec2::new(200.0, 80.0)),
+            |_, _| (),
+        );
+        DockTargets::<usize>::register_clip(ui.ctx(), dock, None);
+        let rect = Rect::from_min_size(Pos2::new(240.0, 60.0), Vec2::new(200.0, 240.0));
+        DockTargets::<usize>::register(ui.ctx(), dock, DockSpot::Edge(DockSide::End), rect);
+        DockGroup::new(2usize, Titles::from_content(other.clone()), PanelKey::of(&2usize)).members(&[2usize]).dock(dock).show_at(ui, rect, |_, _| ());
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    assert_eq!(*answers.borrow(), vec![(false, None), (true, Some(1)), (false, None), (true, Some(2))]);
 }

@@ -74,12 +74,13 @@ pub(crate) fn report(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn
     validity.filter(|(_, shown)| !shown).map(|(text, _)| text)
 }
 
-/// Registers a component bound to a command as where that command is shown, for `commands::shown`. A measuring run
-/// or a layer that shows nothing records nothing (`parted`), and a component the clip cuts is not shown whole.
+/// Records a component bound to a command and its clip, for `commands::shown`. A measuring run
+/// or a layer that shows nothing records nothing (`parted`). The command's registration evaluates
+/// whether the component is wholly inside its clip, including on replay.
 fn register_shown(core: &CxCore<'_>) {
-    let Some(command) = core.command.as_deref().filter(|_| core.parted && core.visible.contains_rect(core.rect)) else { return };
+    let Some(command) = core.command.as_deref().filter(|_| core.parted) else { return };
     let label = if *core.resolved.label == *command.label { Label::from(command.label.clone()) } else { Label::from(core.resolved.label.to_owned()) };
-    crate::runtime::commands::note_shown(&core.ctx, core.response.layer_id, core.rect, label, &command.command);
+    crate::runtime::commands::note_shown(&core.ctx, core.response.layer_id, core.rect, label, &command.command, core.clip);
 }
 
 /// The message of a validity that warns or refuses as text, registered with the innermost label scope, and whether

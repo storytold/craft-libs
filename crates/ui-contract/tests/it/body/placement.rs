@@ -585,3 +585,49 @@ fn a_memoized_layer_that_grows_replays_as_it_runs() {
     let runs = last_frame_memo_runs(&frames.ctx);
     assert!(runs.iter().any(|(name, _, run)| name.contains("HeldLayer") && *run == MemoRun::Replayed), "the grown layer's view replays: {runs:?}");
 }
+
+#[derive(MemoProps)]
+struct Underneath {}
+
+fn underneath(_: &mut Underneath, ui: &mut Ui) {
+    allocate(ui, Vec2::new(400.0, 400.0));
+}
+
+/// Dragging a floating layer far enough that its area moves completely off the initial press origin keeps a settled
+/// memoized view on the background layer underneath replaying instead of treating the exposed origin as a background press.
+#[trial]
+fn dragging_a_floating_layer_past_its_press_origin_replays_a_settled_background_view() {
+    let (caller, mut frames) = (Caller::new(), Frames::new());
+    audit_replays(&frames.ctx, true);
+    let overlay = Overlay::floating().modeless().movable(true);
+    let mut floating = caller.show(&overlay);
+    let mut show = |ui: &mut Ui| {
+        MemoView::new("underneath", Underneath {}, underneath).show(ui);
+        floating(ui);
+    };
+    frames.idle(4, &mut show);
+
+    let from = header_of(START);
+    frames.frame(vec![pointer::moved(from), pointer::press(from)], &mut show);
+    for dy in [40.0, 120.0, 200.0] {
+        let at = from + Vec2::new(0.0, dy);
+        frames.frame(vec![pointer::moved(at)], &mut show);
+        let runs = last_frame_memo_runs(&frames.ctx);
+        assert!(
+            !runs.iter().any(|(name, _, run)| name.contains("Underneath") && *run == MemoRun::Ran),
+            "background MemoView must not wake when the floating layer moves past the press origin (dy={dy}): {runs:?}"
+        );
+        assert!(
+            runs.iter().any(|(name, _, run)| name.contains("Underneath") && *run == MemoRun::Replayed),
+            "background MemoView replays at dy={dy}: {runs:?}"
+        );
+    }
+    assert!(caller.rect.get().min.y > from.y + 100.0, "the floating layer moved well past the initial press origin: {:?}", caller.rect.get());
+    let end = from + Vec2::new(0.0, 200.0);
+    frames.frame(vec![pointer::release(end)], &mut show);
+    let runs = last_frame_memo_runs(&frames.ctx);
+    assert!(
+        !runs.iter().any(|(name, _, run)| name.contains("Underneath") && *run == MemoRun::Ran),
+        "releasing the floating drag leaves the background MemoView replayed: {runs:?}"
+    );
+}

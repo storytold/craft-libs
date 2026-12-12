@@ -37,6 +37,12 @@ use labels::{
     TC_709, TC_HLG, TC_PQ, element_key, essence_container, op1a, partition_key, set_key,
 };
 
+// Bytes the OP1a writer has shifted to the front of its sound buffers on this thread.
+#[cfg(test)]
+thread_local! {
+    static SOUND_BYTES_MOVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// A SMPTE ST 330 basic UMID (32 bytes): package identifiers.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Umid(pub [u8; 32]);
@@ -876,6 +882,8 @@ impl<W: Write + Seek> MxfWriter<W> {
                     buf.clear();
                     *rd = 0;
                 } else if *rd >= 4096 && *rd * 2 >= buf.len() {
+                    #[cfg(test)]
+                    SOUND_BYTES_MOVED.with(|m| m.set(m.get() + (buf.len() - *rd) as u64));
                     buf.drain(..*rd);
                     *rd = 0;
                 }
