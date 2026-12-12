@@ -257,6 +257,19 @@ fn custom_styles(blocks: &mut [FBlock], styles: &Styles, odt: Vec<String>) -> (V
     (odt, defs)
 }
 
+/// An explicit `style:tab-stops` (ODF 1.3 §17.7) replaces the whole list, even when empty.
+/// The model merges by position instead. Cancel only stops missing from the replacement, in
+/// margin coordinates. The nearest list is complete; a Clear in it isn't itself a stop.
+fn replace_tabs(styles: &craft_wordmodel::styles::StyleSheet, parent: &str, tabs: &mut Vec<craft_wordmodel::props::TabStop>) {
+    use craft_wordmodel::props::{TAB_POS_EPS, TabAlign, TabStop};
+    let Some(base) = styles.chain(parent).into_iter().rev().find_map(|s| s.para.tabs.as_deref()) else { return };
+    for stop in base {
+        if stop.align != TabAlign::Clear && !tabs.iter().any(|t| (t.pos - stop.pos).abs() < TAB_POS_EPS) {
+            tabs.push(TabStop { pos: stop.pos, align: TabAlign::Clear, leader: Default::default() });
+        }
+    }
+}
+
 /// Add the custom styles `named` (ODF names `odt`, parents first) to the document: each with its
 /// name, the style it is based on and its own formatting. A style WordCraft has under the same id
 /// takes the file's definition.
@@ -290,11 +303,12 @@ fn add_custom_styles(doc: &mut Document, named: &[super::styles::NamedStyle], od
             // margin.
             tabs: look.tabs.clone().map(|mut tabs| {
                 if tabs_from_indent {
-                    let indent = sp.left.unwrap_or(0.0);
+                    let indent = sp.left.or_else(|| doc.styles.para_style_props(&based_on).0.indent_left).unwrap_or(0.0);
                     for t in &mut tabs {
                         t.pos = (t.pos + indent).clamp(-1584.0, 1584.0);
                     }
                 }
+                replace_tabs(&doc.styles, &based_on, &mut tabs);
                 tabs
             }),
             contextual_spacing: look.contextual,
@@ -1149,6 +1163,17 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
     }
     doc.last_section = last;
     page_parts::add(&mut doc, parts);
+    // All stories and their styles are now present. Add cancellations after the flow reader's
+    // limit on real stops, so a full replacement list cannot crowd out its clears.
+    if named.iter().any(|s| s.look.tabs.is_some()) {
+        for blocks in std::iter::once(&mut doc.body).chain(doc.parts.values_mut().map(|part| &mut part.blocks)) {
+            each_body_para(blocks, 0, &mut |p| {
+                if let (Some(id), Some(tabs)) = (p.props.style.as_deref(), &mut p.props.tabs) {
+                    replace_tabs(&doc.styles, id, tabs);
+                }
+            });
+        }
+    }
     one_size_for_all_scripts(&mut doc);
     if let Some(t) = track {
         doc.settings.track_changes = t;
