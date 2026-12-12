@@ -179,9 +179,10 @@ fn close_lists(out: &mut String, stack: &mut Vec<ListPart>, depth: usize) {
     }
 }
 
-/// The `xml:id` of the list markup `xml` (kept as read) begins with, if it does.
+/// The `xml:id` of the list markup `xml` (kept as read) begins with, if it does (the drawings that
+/// stand before it, as read, are not its).
 fn list_xml_id(xml: &str) -> Option<String> {
-    let head = xml.strip_prefix("<text:list")?.split('>').next()?;
+    let head = xml.get(super::kept::leading_drawings(xml)..)?.strip_prefix("<text:list")?.split('>').next()?;
     let at = head.find("xml:id=\"")? + "xml:id=\"".len();
     let len = head.get(at..)?.find('"')?;
     head.get(at..at + len).map(str::to_string)
@@ -815,6 +816,49 @@ impl Writer {
         self.chain.clear();
     }
 
+    /// The first item `q` of a list without the page-anchored drawings it starts with, which are
+    /// written to `out` (before the list): as read from its markup kept as read, else from the
+    /// model (it was edited). `None` when it starts with none.
+    fn frames_before_list(&mut self, q: &Para, out: &mut String) -> Option<Para> {
+        let page_anchored = |i: &Inline| {
+            let float = match i {
+                Inline::Image(m) => m.float.as_deref(),
+                Inline::Shape { float, .. } | Inline::Group { float, .. } => float.as_deref(),
+                Inline::Chart(c) => c.float.as_deref(),
+                _ => None,
+            };
+            float.is_some_and(|f| f.page > 0)
+        };
+        if self.group_whole(q)
+            && let Some(xml) = q.kept.as_deref()
+        {
+            let lead = super::kept::leading_drawings(xml);
+            // Its drawings, if any, stood inside its paragraph: they stay there.
+            if lead == 0 {
+                return None;
+            }
+            if let (Some(before), Some(rest)) = (xml.get(..lead), xml.get(lead..))
+                && self.kept_markup(before, out)
+            {
+                // Its model's inlines hold them too, for the item written from the model.
+                let n = super::kept::drawing_count(before);
+                let inlines = q.inlines.get(n..).unwrap_or(&[]).to_vec();
+                return Some(Para { kept: Some(std::sync::Arc::from(rest)), inlines, ..q.clone() });
+            }
+        }
+        let n = q.inlines.iter().take_while(|i| page_anchored(i)).count();
+        if n == 0 {
+            return None;
+        }
+        self.close_ins(out);
+        // The page start waiting for a paragraph is the item's, not a text box's in front of it.
+        let start = self.master.take();
+        self.plain_inlines(q.inlines.get(..n).unwrap_or(&[]), out);
+        self.master = start;
+        // Its markup kept as read, if any, still holds the drawings just written.
+        Some(Para { kept: None, inlines: q.inlines.get(n..).unwrap_or(&[]).to_vec(), ..q.clone() })
+    }
+
     /// Paragraph `p` (`chain`: the paragraphs a tracked deletion joins it to) with the sections
     /// kept as read that open before it and close after it, at the top only.
     fn wrapped_para(&mut self, p: &Para, chain: Option<&Vec<Para>>, out: &mut String, depth: usize) {
@@ -861,9 +905,11 @@ impl Writer {
         // with it to name.
         // (Its first numbered paragraph's: a list header has no number.)
         let list = run.iter().find_map(|b| if let FBlock::Para(q) = b { q.list } else { None });
+        let lead = super::kept::leading_drawings(&markup);
         if list.is_some()
             && list_xml_id(&ix.0).is_none()
-            && let Some(at) = markup.find("<text:list").map(|i| i + "<text:list".len())
+            // The list itself, past the drawings that may stand before it (and hold lists of their own).
+            && let Some(at) = markup.get(lead..).and_then(|m| m.find("<text:list")).map(|i| lead + i + "<text:list".len())
         {
             self.kept_lists += 1;
             markup.insert_str(at, &format!(" xml:id=\"{}lstk{}\"", self.prefix, self.kept_lists));
@@ -878,7 +924,7 @@ impl Writer {
         self.master = None;
         // A list kept so: a list continuing it, written from the model, names it.
         if let Some(l) = list
-            && let Some(id) = markup.find("<text:list").and_then(|i| markup.get(i..)).and_then(list_xml_id)
+            && let Some(id) = markup.get(lead..).and_then(|m| m.find("<text:list").and_then(|i| m.get(i..))).and_then(list_xml_id)
         {
             if l.list != 0 {
                 self.list_xml.entry(l.list).or_insert_with(|| id.clone());
@@ -996,6 +1042,13 @@ impl Writer {
                     };
                     let (opens, closes) = (wrap_of(start).map(|w| (w.0.clone(), 0)), wrap_of(end.saturating_sub(1)).map(|w| (Vec::new(), w.1)));
                     let _ = self.open_wrap(opens.as_ref(), out);
+                    // Drawings its first item holds in front stand before the list, as read: a list item
+                    // holds paragraphs, not frames (they are page-anchored, so where they are written
+                    // matters to the page they appear on). The item is then written without them.
+                    let first_item = match blocks.get(start) {
+                        Some(FBlock::Para(q)) if chain(start).is_none() => self.frames_before_list(q, out),
+                        _ => None,
+                    };
                     self.list_styles.push(kinds);
                     let lname = format!("{}L{}", self.prefix, self.list_styles.len());
                     let id_of_list = id;
@@ -1044,7 +1097,7 @@ impl Writer {
                         } else if stack.last() == Some(&ListPart::None) {
                             list_part(out, &mut stack, ListPart::Header);
                         }
-                        self.para_in(q, chain(start + qi), out);
+                        self.para_in(first_item.as_ref().filter(|_| qi == 0).unwrap_or(q), chain(start + qi), out);
                     }
                     close_lists(out, &mut stack, 0);
                     self.close_wrap(closes.as_ref(), 0, out);
