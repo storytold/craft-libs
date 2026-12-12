@@ -115,6 +115,21 @@ pub trait LayerTree: PlainData {
         true
     }
 
+    /// Whether the dragged `rows` may lie at the top level, beside its layers. Where they may not, a drop over any part
+    /// of a top-level row goes into that row, and one below the last row in it stays in it (VectorCraft: objects lie
+    /// only in layers). The mark is on the whole row, except over the lower edge of an open row, where it is the line
+    /// above its first child. A top-level leaf that cannot hold children shows no mark and takes no drop. A row that
+    /// takes nothing refuses the drop in [`accepts_drop`](Self::accepts_drop). By default every row may lie at the top
+    /// level. While a filter lists rows without the groups that hold them, a drop beside a top-level
+    /// layer is refused instead of going into it.
+    ///
+    /// A stacking key that would move such rows to the top level moves nothing, and no drop lands below the effects or
+    /// Smart Filter rows of a top-level layer, a place beside that layer.
+    fn top_level_takes(&self, rows: &[LayerRowKey<Self::Id>]) -> bool {
+        let _ = rows;
+        true
+    }
+
     /// Whether the mask `part` of layer `from`, dragged by its thumbnail, may drop onto the row of layer `to`, another
     /// layer. A row that refuses shows no marker and takes nothing. By default a layer takes a mask of a kind it does
     /// not have (Photoshop asks before it replaces one); PhotoCraft takes only layer masks.

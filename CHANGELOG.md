@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: pictures before a choice row's options
+
+- `Param::option_pictures(aspect, paint)` draws a picture before the label of every option of a choice row, in the open
+  list and on the closed field, through `Select::picture`. `paint` gets the option's id. The pictures take the place
+  of the row's option icons. The options keep their labels as their accessible names, and the row stores the same ids.
+
 ### craft-ui-contract, craft-ui-panels: a dialog on a short screen keeps its buttons in reach
 
 - A ruled header with `HeaderRoom::Full`, as every dialog's title row has, keeps `HeaderRoom::Half`'s room when the
