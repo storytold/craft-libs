@@ -20,8 +20,8 @@ x509-cert = { version = "0.3", default-features = false }
 der = { version = "0.8", default-features = false, features = ["alloc", "oid"] }
 spki = { version = "0.8", default-features = false, features = ["alloc"] }
 const-oid = { version = "0.10", default-features = false, features = ["db"] }
-# Match craft-pkcs7's RSA pin; parse PKCS #1 separately to avoid incompatible RC encoding APIs.
-rsa = { version = "=0.10.0-rc.18", default-features = false }
+# Match craft-pkcs7's RSA pin; PKCS #1 is parsed here, so only signature verification needs `rsa`.
+rsa = { version = "0.10", default-features = false, features = ["pkcs1v15"] }
 pkcs1 = { version = "0.8", default-features = false, features = ["alloc"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc"] }
