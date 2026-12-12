@@ -266,8 +266,30 @@ fn fill_overlay_tints_the_sampling_area_or_the_excluded_area() {
     };
     // Sampling Area: the sampled cells the fill area does not cover; nothing outside the plane.
     assert_eq!(tinted(false), [true, false, false, true, false, false]);
-    // Excluded Area: the cells inside the plane that are not sampled and not filled.
-    assert_eq!(tinted(true), [false, false, true, false, false, false]);
+    // Excluded Area: both the fill cell and the unsampled cell, with the same plane boundary.
+    assert_eq!(tinted(true), [false, true, true, false, false, false]);
+}
+
+#[trial]
+fn fill_overlay_controls_are_disabled_until_the_overlay_is_shown() {
+    let mut settings = FillSettings::default();
+    assert_eq!(settings.color, [133, 208, 68]);
+    settings.color = [12, 34, 56];
+    let mut rig = Rig::new(settings, FillLimits::new(10, 100));
+    let section = rig.fixture.by_label("Sampling Area Overlay").expect("the overlay section");
+    rig.fixture.click(&section).settle();
+
+    for visible in [true, false, true] {
+        let toggle = rig.fixture.by_label("Show Sampling Area").expect("the visibility checkbox");
+        assert!(!rig.fixture.tree().is_disabled_key(toggle.node));
+        assert_eq!(rig.with(|workspace| workspace.settings().show_overlay), visible);
+        for name in ["Opacity", "Color", "Indicates"] {
+            let target = rig.fixture.by_label(name).expect(name);
+            assert_eq!(rig.fixture.tree().is_disabled_key(target.node), !visible, "{name}, visibility {visible}");
+        }
+        assert_eq!(rig.with(|workspace| workspace.settings().color), [12, 34, 56], "a supplied colour survives visibility changes");
+        rig.fixture.click(&toggle).settle();
+    }
 }
 
 const REMEMBERED: SaveKey = SaveKey::new("trial.fill");
