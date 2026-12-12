@@ -357,6 +357,7 @@ impl AccessUnitInfo {
 /// pictures alike: only that extension says whether the picture is a field. An MPEG-1 picture
 /// has no such extension, and its head must reach the first slice's start code. `None` when a
 /// head has no picture header or stops short of this; read more of each picture and call again.
+/// `None` too when an extension of the first picture does not parse: the picture may be a field.
 pub fn presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>) -> Option<Vec<i64>> {
     let mut pictures: Vec<StoredPicture> = Vec::new();
     // Field pictures, and how many of them complete the one stored just before.
@@ -452,10 +453,25 @@ impl StoredPicture {
     }
 }
 
-/// Whether `head` goes past the headers of its first picture: a start code other than an
-/// extension or user data follows the picture header.
+/// Whether `head` goes past the headers of its first picture, a start code other than an
+/// extension or user data following the picture header, and every extension among them parses.
+/// A rejected extension may be the picture coding extension, so the picture is not taken for MPEG-1.
 fn first_picture_headers_end(head: &[u8]) -> bool {
-    start_codes(head).iter().skip_while(|c| c.1 != PICTURE_START).skip(1).any(|c| c.1 != EXTENSION && c.1 != headers::USER_DATA)
+    let codes = start_codes(head);
+    let after_picture = codes.iter().position(|c| c.1 == PICTURE_START).map_or(codes.len(), |k| k + 1);
+    for (k, &(pos, code)) in codes.iter().enumerate().skip(after_picture) {
+        match code {
+            EXTENSION => {
+                let end = codes.get(k + 1).map_or(head.len(), |c| c.0);
+                if Extension::parse(&head[(pos + 4).min(end)..end]).is_err() {
+                    return false;
+                }
+            }
+            headers::USER_DATA => {}
+            _ => return true,
+        }
+    }
+    false
 }
 
 pub fn scan_access_unit(data: &[u8]) -> AccessUnitInfo {
