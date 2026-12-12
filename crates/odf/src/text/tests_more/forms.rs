@@ -147,6 +147,38 @@ fn content_controls_are_saved_as_form_controls() {
 }
 
 #[test]
+fn kept_forms_use_the_office_namespace_inherited_from_the_document() {
+    let ns = format!(r#"xmlns:o="{}""#, crate::office::URI);
+    let forms = FORMS
+        .replace("office:forms", "o:forms")
+        .replace(r#"<form:form form:name="Form">"#, r#"<form:form form:name="Form" o:target-frame="kept">"#)
+        .replace("</form:properties></form:text>", r#"</form:properties><o:event-listeners wcx:example="inert"/></form:text>"#);
+    for (root_ns, text_ns) in [(&*ns, ""), ("", &*ns)] {
+        let xml = format!(
+            r#"<office:document-content {NS_T} {NS_F} xmlns:wcx="urn:example:forms" {root_ns}><office:body><office:text {text_ns}>{forms}<text:p><draw:control draw:control="control1"/></text:p></office:text></office:body></office:document-content>"#
+        );
+        let original = package(&xml, None);
+        let expected = controls(&parse(&original).unwrap());
+        assert_eq!(expected.len(), 1);
+        let expected_ns = format!("<o:forms {ns}");
+        let mut saved = original;
+        for _ in 0..2 {
+            saved = export(&import(&saved).unwrap()).unwrap();
+            let content = entry(&saved, "content.xml");
+            for tag in [
+                expected_ns.as_str(),
+                r#"o:target-frame="kept""#,
+                r#"<o:event-listeners wcx:example="inert"/>"#,
+                r#"form:current-value="Ada Lovelace""#,
+            ] {
+                assert!(content.contains(tag), "{tag} in {content}");
+            }
+            assert_eq!(controls(&parse(&saved).unwrap()), expected);
+        }
+    }
+}
+
+#[test]
 fn hostile_forms_are_bounded() {
     let many: String = (0..20_000).map(|i| format!(r#"<form:text xml:id="c{i}" form:id="c{i}" form:current-value="v"/>"#)).collect();
     let items: String = (0..5000).map(|i| format!(r#"<form:option form:label="o{i}"/>"#)).collect();

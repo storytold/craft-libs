@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::xml::{Ev, events_at, get};
+use super::xml::{Ev, events_at, events_at_scoped, get};
 
 /// Most definitions kept from one part (hostile input).
 const MAX_DEFS: usize = 100_000;
@@ -26,9 +26,10 @@ pub(super) fn defs(xml: &[u8], content: bool) -> Vec<(String, Arc<str>)> {
     let mut out = Vec::new();
     let mut path: Vec<String> = Vec::new();
     let mut open: Option<(String, usize, usize)> = None;
+    let mut form_decls = String::new();
     let mut before_1_3 = false;
     let mut prefixes = std::collections::BTreeSet::new();
-    events_at(xml, |ev, at| match ev {
+    events_at_scoped(xml, None, |ev, at, bindings| match ev {
         Ev::Start(q, a) => {
             path.push(q.clone());
             let depth = path.len();
@@ -94,6 +95,9 @@ pub(super) fn defs(xml: &[u8], content: bool) -> Vec<(String, Arc<str>)> {
                 }
                 _ => None,
             };
+            if key.as_deref() == Some("forms") {
+                form_decls = inherited_office_declarations(bindings, &a);
+            }
             if let Some(key) = key {
                 open = Some((key, at.0, depth));
             }
@@ -114,6 +118,9 @@ pub(super) fn defs(xml: &[u8], content: bool) -> Vec<(String, Arc<str>)> {
                     {
                         s.insert_str("<text:changed-region".len(), &format!(" xml:id=\"{}\"", super::writer::x(id)));
                     }
+                    if key == "forms" && !form_decls.is_empty() {
+                        s.insert_str(1 + lexical_name(&s).len(), &std::mem::take(&mut form_decls));
+                    }
                     out.push((key, Arc::from(s)));
                 }
             }
@@ -122,6 +129,20 @@ pub(super) fn defs(xml: &[u8], content: bool) -> Vec<(String, Arc<str>)> {
         Ev::Text(_) => {}
     });
     out
+}
+
+/// Office declarations the retained form fragment needs after leaving its original scope.
+fn inherited_office_declarations(bindings: &BTreeMap<String, String>, attrs: &super::xml::Attrs) -> String {
+    let mut declarations = String::new();
+    for (prefix, uri) in bindings {
+        if prefix != "office" && uri == crate::office::URI && !attrs.iter().any(|(name, _)| crate::office::declaration(name) == Some(prefix.as_str()))
+        {
+            use std::fmt::Write as _;
+            let name = if prefix.is_empty() { "xmlns".to_string() } else { format!("xmlns:{prefix}") };
+            let _ = write!(declarations, " {name}=\"{uri}\"");
+        }
+    }
+    declarations
 }
 
 /// Markup kept from a file older than ODF 1.3, written as ODF 1.3: a gradient's, transparency
@@ -671,13 +692,17 @@ fn is_control(q: &str) -> bool {
     q.starts_with("form:") && !matches!(q, "form:properties" | "form:form" | "form:connection-resource")
 }
 
+fn lexical_name(start: &str) -> &str {
+    start.strip_prefix('<').and_then(|s| s.split(|c: char| c.is_whitespace() || matches!(c, '/' | '>')).next()).unwrap_or("")
+}
+
 /// The children `depth` deep in `xml` (the root is 1): each one's element, `form:name` and
 /// markup.
-fn children_at(xml: &str, at_depth: usize) -> Vec<(String, Option<String>, &str)> {
+fn children_at<'a>(xml: &'a str, at_depth: usize, inherited: &BTreeMap<String, String>) -> Vec<(String, Option<String>, &'a str)> {
     let mut out = Vec::new();
     let mut depth = 0usize;
     let mut open: Option<(String, Option<String>, usize)> = None;
-    events_at(xml.as_bytes(), |ev, at| match ev {
+    events_at_scoped(xml.as_bytes(), Some(inherited), |ev, at, _| match ev {
         Ev::Start(q, a) => {
             depth += 1;
             if depth == at_depth && open.is_none() {
@@ -701,11 +726,11 @@ fn children_at(xml: &str, at_depth: usize) -> Vec<(String, Option<String>, &str)
 /// Control `ours` (as WordCraft writes it) with what the file's control `theirs` had that
 /// WordCraft doesn't model and so can't have changed: its other attributes (not its ids) and its
 /// properties and event listeners.
-fn with_unmodelled(ours: &str, theirs: &str) -> String {
-    let attrs_of = |xml: &str| {
+fn with_unmodelled(ours: &str, theirs: &str, inherited: &BTreeMap<String, String>) -> String {
+    let attrs_of = |xml: &str, inherited: Option<&BTreeMap<String, String>>| {
         let mut out: Vec<(String, String)> = Vec::new();
         let mut first = true;
-        super::xml::events(xml.as_bytes(), |ev| {
+        events_at_scoped(xml.as_bytes(), inherited, |ev, _, _| {
             if let Ev::Start(_, a) = ev
                 && std::mem::take(&mut first)
             {
@@ -714,13 +739,13 @@ fn with_unmodelled(ours: &str, theirs: &str) -> String {
         });
         out
     };
-    let have: BTreeSet<String> = attrs_of(ours).into_iter().map(|(k, _)| k).collect();
-    let extra: String = attrs_of(theirs)
+    let have: BTreeSet<String> = attrs_of(ours, None).into_iter().map(|(k, _)| k).collect();
+    let extra: String = attrs_of(theirs, Some(inherited))
         .into_iter()
         .filter(|(k, _)| !have.contains(k) && !matches!(k.as_str(), "form:id" | "xml:id" | "form:name") && !k.starts_with("xmlns"))
         .map(|(k, v)| format!(" {k}=\"{}\"", super::writer::x(&v)))
         .collect();
-    let kids: String = children_at(theirs, 2)
+    let kids: String = children_at(theirs, 2, inherited)
         .into_iter()
         .filter(|(q, ..)| matches!(q.as_str(), "form:properties" | "office:event-listeners"))
         .filter(|(q, ..)| !ours.contains(&format!("<{q}")))
@@ -811,12 +836,17 @@ pub(super) fn merge_forms(orig: Option<&str>, ours: String, radio_forms: &std::c
     // Empty containers may acquire a newly inserted control. Give their closing positions
     // actual end tags before applying offset edits, rather than inserting before `<form:form/>`.
     let mut empty = Vec::new();
-    events_at(orig.as_bytes(), |ev, at| {
+    let mut inherited = BTreeMap::new();
+    events_at_scoped(orig.as_bytes(), None, |ev, at, bindings| {
+        if matches!(&ev, Ev::Start(q, _) if q == "office:forms") && at.0 == 0 {
+            inherited.clone_from(bindings);
+        }
         if let Ev::Start(q, _) = ev
             && matches!(q.as_str(), "office:forms" | "form:form")
             && let Some(raw) = orig.get(at.0..at.1).and_then(|s| s.strip_suffix("/>"))
         {
-            empty.push((at.0, at.1, format!("{raw}></{q}>")));
+            let name = lexical_name(raw);
+            empty.push((at.0, at.1, format!("{raw}></{name}>")));
         }
     });
     let mut expanded = orig.to_string();
@@ -841,7 +871,7 @@ pub(super) fn merge_forms(orig: Option<&str>, ours: String, radio_forms: &std::c
             .or_else(|| orig_controls.iter().enumerate().find(|(k, other)| eligible(*k, other)));
         let (form, xml) = if let Some((k, other)) = found {
             used[k] = true;
-            (scope.unwrap_or(other.form), with_unmodelled(control.xml, other.xml))
+            (scope.unwrap_or(other.form), with_unmodelled(control.xml, other.xml, &inherited))
         } else {
             (scope.unwrap_or(first_form), control.xml.to_string())
         };

@@ -114,11 +114,18 @@ thread_local! {
     pub(crate) static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[derive(Clone, Copy)]
+struct PictureHolder {
+    depth: usize,
+    href_at: usize,
+    ole: bool,
+}
+
 struct InlinePart {
     depth: usize,
     start: usize,
     inner: usize,
-    picture: bool,
+    holder: Option<PictureHolder>,
 }
 
 /// Move inline pictures and formulas into package entries. A single event scan keeps
@@ -128,29 +135,49 @@ fn take_out(xml: &str, files: &mut Vec<(String, Vec<u8>)>, folders: &mut Vec<(St
     let mut out = String::with_capacity(xml.len());
     let mut pos = 0;
     let mut open: Option<InlinePart> = None;
+    let mut holders = Vec::<PictureHolder>::new();
     while let Ok(Some(event)) = reader.read() {
         let span = reader.span();
+        let depth = reader.depth();
         match event {
             Event::Start { name, attrs } if open.is_none() => {
-                let picture = reader.element(&name) == Some("binary-data");
-                let object = name == "draw:object" && !attrs.iter().any(|(k, _)| k == "xlink:href");
-                if (picture || object) && !xml.get(span.clone()).is_some_and(|s| s.ends_with("/>")) {
-                    open = Some(InlinePart { depth: reader.depth(), start: span.start, inner: span.end, picture });
+                if xml.get(span.clone()).is_some_and(|s| s.ends_with("/>")) {
+                    continue;
+                }
+                let linked = attrs.iter().any(|(k, _)| k == "xlink:href");
+                if matches!(name.as_str(), "draw:image" | "draw:object-ole") && !linked {
+                    holders.push(PictureHolder { depth, href_at: span.start + 1 + name.len(), ole: name == "draw:object-ole" });
+                }
+                let holder =
+                    holders.last().copied().filter(|h| h.depth + 1 == depth && h.href_at >= pos && reader.element(&name) == Some("binary-data"));
+                if holder.is_some() || (name == "draw:object" && !linked) {
+                    open = Some(InlinePart { depth, start: span.start, inner: span.end, holder });
                 }
             }
-            Event::End { .. } if open.as_ref().is_some_and(|p| p.depth == reader.depth()) => {
-                let Some(part) = open.take() else { continue };
-                let Some(before) = xml.get(pos..part.start) else { continue };
-                let Some(body) = xml.get(part.inner..span.start) else { continue };
-                if files.len() >= MAX_INLINE {
-                    out.push_str(before);
-                } else if part.picture {
-                    take_picture(before, body, &mut out, files, max_entry);
-                } else {
-                    out.push_str(before);
-                    take_object(body, reader.bindings(), &mut out, files, folders);
+            Event::End { .. } => {
+                if holders.last().is_some_and(|h| h.depth == depth) {
+                    holders.pop();
                 }
-                pos = span.end;
+                if open.as_ref().is_some_and(|p| p.depth == depth)
+                    && let Some(part) = open.take()
+                    && (part.holder.is_none() || files.len() < MAX_INLINE)
+                    && let Some(body) = xml.get(part.inner..span.start)
+                {
+                    if let Some(holder) = part.holder {
+                        let Some(before) = xml.get(pos..holder.href_at) else { continue };
+                        let Some(after) = xml.get(holder.href_at..part.start) else { continue };
+                        if take_picture(before, after, body, holder.ole, out, files, max_entry).is_none() {
+                            continue;
+                        }
+                    } else {
+                        let Some(before) = xml.get(pos..part.start) else { continue };
+                        out.push_str(before);
+                        if files.len() < MAX_INLINE {
+                            take_object(body, reader.bindings(), &mut out, files, folders);
+                        }
+                    }
+                    pos = span.end;
+                }
             }
             _ => {}
         }
@@ -161,28 +188,24 @@ fn take_out(xml: &str, files: &mut Vec<(String, Vec<u8>)>, folders: &mut Vec<(St
     out
 }
 
-fn take_picture(before: &str, body: &str, out: &mut String, files: &mut Vec<(String, Vec<u8>)>, max_entry: u64) {
+fn take_picture(
+    before: &str,
+    after: &str,
+    body: &str,
+    ole: bool,
+    out: &mut String,
+    files: &mut Vec<(String, Vec<u8>)>,
+    max_entry: u64,
+) -> Option<()> {
     let b64: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-    let data = STANDARD.decode(b64.as_bytes()).ok().filter(|d| !d.is_empty() && d.len() as u64 <= max_entry);
-    let holder = before.rfind('<').and_then(|i| {
-        let tag = before.get(i..)?;
-        ["<draw:image", "<draw:object-ole"]
-            .into_iter()
-            .find(|el| tag.starts_with(el) && tag.get(el.len()..).is_some_and(|r| r.starts_with([' ', '>', '\n', '\t', '\r'])))
-            .map(|el| (i, el))
-    });
-    let (Some(data), Some((at, el))) = (data, holder) else {
-        out.push_str(before);
-        return;
-    };
+    let data = STANDARD.decode(b64.as_bytes()).ok().filter(|d| !d.is_empty() && d.len() as u64 <= max_entry)?;
     let n = files.len() + 1;
-    let (name, prefix) =
-        if el == "<draw:image" { (format!("Pictures/flat{n}.{}", picture_ext(&data)), "") } else { (format!("Object flat{n}"), "./") };
-    let (head, tag) = before.split_at(at);
-    out.push_str(head);
-    let _ = write!(out, "{el} xlink:href=\"{prefix}{name}\"");
-    out.push_str(tag.get(el.len()..).unwrap_or(""));
+    let (name, prefix) = if ole { (format!("Object flat{n}"), "./") } else { (format!("Pictures/flat{n}.{}", picture_ext(&data)), "") };
+    out.push_str(before);
+    let _ = write!(out, " xlink:href=\"{prefix}{name}\"");
+    out.push_str(after);
     files.push((name, data));
+    Some(())
 }
 
 fn take_object(
@@ -227,8 +250,9 @@ pub struct FlatDocument {
     pub folders: Vec<(String, String)>,
 }
 
-/// Takes a flat document apart. At most 10,000 pictures and objects are taken out (the rest
-/// are dropped), and a picture larger than [`Limits::max_entry`] is left out.
+/// Takes a flat document apart. At most 10,000 pictures and objects are taken out. A picture
+/// that cannot become a package entry retains its inline markup. Embedded objects over the
+/// count limit are dropped.
 pub fn split(bytes: &[u8], limits: &Limits) -> Result<FlatDocument, Error> {
     let xml = std::str::from_utf8(bytes).map_err(|_| Error::Flat("not UTF-8 text"))?;
     let (mimetype, [content, styles, meta, settings]) = package_parts(xml, None).ok_or(Error::Flat("no office:document"))?;

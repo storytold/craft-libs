@@ -372,6 +372,36 @@ fn flat_split_resolves_office_names_and_keeps_foreign_markup_as_written() {
 }
 
 #[test]
+fn flat_inline_pictures_keep_their_holder_and_unextracted_markup() {
+    use base64::Engine as _;
+    let payload = format!(r#"<inline:binary-data xmlns:inline="{}">{PNG_B64}</inline:binary-data>"#, crate::office::URI);
+    let comment = "<!-- image bytes follow -->";
+    let valid = format!(r#"<draw:image draw:name="One > two">{comment}{payload}</draw:image>"#);
+    let invalid = r#"<draw:image><office:binary-data>!bad base64!</office:binary-data></draw:image>"#;
+    let outside = format!("<draw:frame>{payload}</draw:frame>");
+    let linked = format!(r#"<draw:image xlink:href="Pictures/kept.png">{payload}</draw:image>"#);
+    let xml = flat_doc(mime::TEXT).replacen("<office:text>", &format!("<office:text>{invalid}{outside}{linked}{valid}"), 1);
+    let png = base64::engine::general_purpose::STANDARD.decode(PNG_B64).unwrap();
+
+    let split = flat::split(xml.as_bytes(), &Limits::DEFAULT).unwrap();
+    let (name, data) = split.files.first().unwrap();
+    assert_eq!(name, "Pictures/flat1.png");
+    assert_eq!(data, &png);
+    assert!(split.content.contains(&format!(r#"<draw:image xlink:href="{name}" draw:name="One > two">{comment}</draw:image>"#)));
+    for unchanged in [outside.as_str(), linked.as_str(), invalid] {
+        assert!(split.content.contains(unchanged), "{unchanged} was lost");
+    }
+    let packed = flat::to_package(xml.as_bytes(), mime::TEXT, &Limits::DEFAULT).unwrap();
+    let mut packed = Package::open(&packed, &Limits::DEFAULT).unwrap();
+    assert_eq!(packed.read(name).unwrap().as_deref(), Some(png.as_slice()));
+
+    let small = Limits { max_entry: png.len() as u64 - 1, ..Limits::DEFAULT };
+    let split = flat::split(xml.as_bytes(), &small).unwrap();
+    assert!(split.content.contains(&valid), "over-limit bytes are still in the original holder");
+    assert!(!split.files.iter().any(|(name, _)| name.starts_with("Pictures/")));
+}
+
+#[test]
 fn hostile_flat_documents_do_not_panic() {
     assert_eq!(flat::split(b"\xff\xfe", &Limits::DEFAULT), Err(Error::Flat("not UTF-8 text")));
     assert_eq!(flat::split(b"<html/>", &Limits::DEFAULT), Err(Error::Flat("no office:document")));

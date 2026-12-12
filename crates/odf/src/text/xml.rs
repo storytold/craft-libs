@@ -53,8 +53,14 @@ pub(super) fn events(xml: &[u8], mut f: impl FnMut(Ev)) {
 /// [`events`], each with the byte range of `xml` its markup takes (an empty element's start
 /// and end both take the whole element).
 pub(super) fn events_at(xml: &[u8], mut f: impl FnMut(Ev, (usize, usize))) {
-    // Resolve Office names while retaining the source span and namespace declarations.
-    let mut events = crate::office::OfficeEvents::new(xml, LIMITS, None);
+    events_at_scoped(xml, None, |ev, at, _| f(ev, at));
+}
+
+type Bindings = std::collections::BTreeMap<String, String>;
+
+/// Resolve Office names while retaining the source span and namespace declarations.
+pub(super) fn events_at_scoped(xml: &[u8], inherited: Option<&Bindings>, mut f: impl FnMut(Ev, (usize, usize), &Bindings)) {
+    let mut events = crate::office::OfficeEvents::new(xml, LIMITS, inherited);
     // Malformed XML ends the stream.
     while let Ok(Some(ev)) = events.read() {
         let span = events.span();
@@ -65,10 +71,10 @@ pub(super) fn events_at(xml: &[u8], mut f: impl FnMut(Ev, (usize, usize))) {
                 for (key, _) in &mut attrs {
                     *key = events.interpreted(std::mem::take(key), true);
                 }
-                f(Ev::Start(events.interpreted(name, false), attrs), at)
+                f(Ev::Start(events.interpreted(name, false), attrs), at, events.bindings())
             }
-            craft_xml::Event::End { name } => f(Ev::End(events.interpreted(name, false)), at),
-            craft_xml::Event::Text(t) | craft_xml::Event::CData(t) => f(Ev::Text(t), at),
+            craft_xml::Event::End { name } => f(Ev::End(events.interpreted(name, false)), at, events.bindings()),
+            craft_xml::Event::Text(t) | craft_xml::Event::CData(t) => f(Ev::Text(t), at, events.bindings()),
             _ => {}
         }
     }
