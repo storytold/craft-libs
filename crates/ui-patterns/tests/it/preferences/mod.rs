@@ -1,6 +1,7 @@
 //! The data and rules of the preferences family: the search over the row model and the settings document, the
 //! window's answers and the hex codec.
 
+pub(crate) mod alt_keys;
 pub(crate) mod classic;
 pub(crate) mod help;
 pub(crate) mod live;
