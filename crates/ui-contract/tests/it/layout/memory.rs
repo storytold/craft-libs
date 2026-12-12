@@ -128,6 +128,29 @@ fn a_discard_asked_by_a_block_shows_in_will_rerun_in_the_same_pass() {
     assert_eq!(run(300.0), (2, vec![(true, false), (false, false)]), "a change after a settled frame asks in its first pass");
 }
 
+/// A hosted body is absent from the parent's measuring run, so its real-only leaf measurements must not invalidate
+/// the parent's kept transcript on every other frame.
+#[trial]
+fn hosted_measurements_do_not_invalidate_the_enclosing_transcript() {
+    use craft_behavior::Proposal;
+    use craft_ui::primitives::HostStyle;
+    use egui::Id;
+
+    let mut frames = Frames::new();
+    let show = |ui: &mut Ui| {
+        let at = Rect::from_min_size(ui.cursor().min, Vec2::new(300.0, 200.0));
+        let _ = Slab::new(ContainerProps::new().sizing(Sizing::Fill)).id_salt("host container").show_at(ui, at, |ui, _| {
+            HostStyle::of(ui).show(ui, Id::unique("host body"), |ui| {
+                let size = Block::new(Vec2::new(80.0, 20.0)).id_salt("host leaf").measure_in(ui, Proposal::Ideal);
+                ui.allocate_space(size);
+            });
+        });
+    };
+    frames.idle(6, show);
+    let passes: Vec<_> = (0..6).map(|_| frames.frame(vec![], show)).collect();
+    assert!(passes.iter().all(|passes| *passes == 1), "a settled hosted body takes one pass: {passes:?}");
+}
+
 /// Non-overflowing horizontal scroll bars and overlay scroll bars do not discard and re-run their measuring sweep.
 #[trial]
 fn fitting_horizontal_or_overlay_scroll_runs_no_duplicate_measure_sweep() {

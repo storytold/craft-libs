@@ -22,6 +22,9 @@ pub use scalar::{ScalarKeyPolicy, ScalarKeyTrigger};
 #[doc(hidden)]
 pub use scalar::{ScalarRow, register_scalar};
 
+/// The access node for an item row, indexed by the hash of its key.
+pub(crate) const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
+
 #[doc(hidden)]
 pub use claims::capture;
 #[doc(hidden)]
@@ -375,6 +378,7 @@ struct Source {
     place: usize,
     /// Shift was held at the press; never for a text.
     shift: bool,
+    mods: Mods,
 }
 
 #[derive(Clone, Default)]
@@ -393,10 +397,6 @@ struct Routed {
     whole_reset: bool,
 }
 
-/// The part an item row's own access node stands for in a collection: AccessKit requests on the row's node reach the
-/// collection under this part, the index being the row's item hash.
-pub(crate) const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
-
 #[derive(Clone, Copy)]
 struct Node {
     owner: Id,
@@ -410,6 +410,9 @@ struct Node {
     /// The part of the owner that opens the popup whose state the node reports, when that part has no node of its own:
     /// Expand and Collapse on the node go to the part instead of activating the owner.
     toggle: Option<PartRef>,
+    /// The collection item whose node `redirect_node` gave its collection: a click on the node is also that item's
+    /// own activation, as a pointer click on it is.
+    item: Option<Id>,
 }
 
 #[derive(Default)]
@@ -422,6 +425,13 @@ struct AltTrack {
     away: bool,
     /// The right Alt key is down: text typed with it (AltGr) teaches the layout nothing.
     right: bool,
+    /// The pointer buttons held for the Alt rules: the ones egui holds as the pass begins, less the `stale` ones and the
+    /// ones the system reports up, then pressed and released by the pass's events, except the events held for the next
+    /// frame. An Alt pressed with one held modifies a drag.
+    buttons: Vec<egui::PointerButton>,
+    /// The buttons held when the window lost the focus or the primary hold of an ended touch contact, which egui may
+    /// still hold. They do not count for the Alt rules until a press or release arrives or egui lets them go.
+    stale: Vec<egui::PointerButton>,
 }
 
 #[derive(Default)]
@@ -518,6 +528,9 @@ pub(crate) struct Stage {
     /// The keys that were down when a modal layer opened or closed: their repeats reach neither layer until a fresh
     /// press or the release.
     held_over: Vec<Key>,
+    /// The Space held down began as the canvas's, over the document canvas with a control focused elsewhere: its repeats
+    /// are the canvas's too, whether or not its press fired a command that holds the key.
+    canvas_space_down: bool,
     /// The modifiers of the last Escape of the pass that became a `Cancel`.
     escape_mods: Option<Mods>,
     /// The Escapes that windows opened from this one handed on (`intents::hand_on_cancel`), by their modifiers: the next

@@ -8,7 +8,7 @@ pub(crate) mod banner;
 #[path = "picker/empty_text_tests.rs"]
 pub(crate) mod empty_text_tests;
 pub(crate) mod rank;
-mod rows;
+pub(crate) mod rows;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
@@ -31,6 +31,7 @@ use craft_ui::primitives::{IconSpec, TextKey, TextOptions, TextRun};
 use craft_ui::runtime::edit::PreviewWatch;
 use craft_ui::runtime::env::{EnvView, Label, Word};
 use craft_ui::runtime::memory::StageAccess;
+use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::style::{ComponentStyle, Metrics, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_ui::text::{Adornment, FieldStyle, place, reserve};
 use egui::{Rect, Response, Vec2};
@@ -66,6 +67,13 @@ craft_ui::words! {
         classes: "fontPicker.classes" = "Filter by class";
         all_classes: "fontPicker.allClasses" = "All Classes";
         clear_all: "fontPicker.clearAll" = "Clear All";
+        /// The active filters, in toolbar order, under the filter controls.
+        filtering: template "fontPicker.filtering" = "Filtering {filters}";
+        filtering_variable: "fontPicker.filteringVariable" = "Variable fonts";
+        filtering_favorites: "fontPicker.filteringFavorites" = "Favorites";
+        filtering_similar: "fontPicker.filteringSimilar" = "Similar fonts";
+        /// A chosen Appearance property in the active filters, as `{property}: {value}`.
+        filtering_property: template "fontPicker.filteringProperty" = "{property}: {value}";
         sample: "fontPicker.sample" = "Sample";
         /// The name of the preview banner, with `{family}` for the family it shows.
         preview_of: template "fontPicker.previewOf" = "Font preview: {family}";
@@ -96,6 +104,7 @@ craft_ui::words! {
         format_variable: "fontPicker.formatVariable" = "Variable";
         served: "fontPicker.served" = "Not installed";
         all_scripts: "fontPicker.allScripts" = "All Scripts";
+        no_indic_preset: "fontPicker.noIndicPreset" = "No Indic preset";
         script_filter: "fontPicker.scriptFilter" = "Script";
         script_latin: "fontPicker.scriptLatin" = "Latin";
         script_east_asian: "fontPicker.scriptEastAsian" = "East Asian";
@@ -110,6 +119,13 @@ craft_ui::words! {
         script_telugu: "fontPicker.scriptTelugu" = "Telugu";
         script_kannada: "fontPicker.scriptKannada" = "Kannada";
         script_malayalam: "fontPicker.scriptMalayalam" = "Malayalam";
+        indic_fonts: "fontPicker.indicFonts" = "Indic fonts";
+        indic_noto_sans_devanagari: "fontPicker.indicNotoSansDevanagari" = "Noto Sans - Devanagari";
+        indic_noto_serif_devanagari: "fontPicker.indicNotoSerifDevanagari" = "Noto Serif - Devanagari";
+        indic_noto_sans_gujarati: "fontPicker.indicNotoSansGujarati" = "Noto Sans - Gujarati";
+        indic_noto_serif_gujarati: "fontPicker.indicNotoSerifGujarati" = "Noto Serif - Gujarati";
+        indic_noto_sans_south_indian: "fontPicker.indicNotoSansSouthIndian" = "Noto Sans - South Indian";
+        indic_noto_serif_south_indian: "fontPicker.indicNotoSerifSouthIndian" = "Noto Serif - South Indian";
         any_kind: "fontPicker.anyKind" = "Any Kind";
         font_technology: "fontPicker.fontTechnology" = "Font Technology";
         preview_size: "fontPicker.previewSize" = "Font Preview Size";
@@ -305,6 +321,58 @@ impl FontScript {
     ];
 }
 
+/// A quick filter for Noto Sans or Noto Serif families covering an Indic script group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum IndicFontPreset {
+    /// Noto Sans families covering Devanagari.
+    NotoSansDevanagari,
+    /// Noto Serif families covering Devanagari.
+    NotoSerifDevanagari,
+    /// Noto Sans families covering Gujarati.
+    NotoSansGujarati,
+    /// Noto Serif families covering Gujarati.
+    NotoSerifGujarati,
+    /// Noto Sans families covering a South Indian script.
+    NotoSansSouthIndian,
+    /// Noto Serif families covering a South Indian script.
+    NotoSerifSouthIndian,
+}
+
+impl IndicFontPreset {
+    /// Every preset, in display order.
+    pub const ALL: [IndicFontPreset; 6] = [
+        IndicFontPreset::NotoSansDevanagari,
+        IndicFontPreset::NotoSerifDevanagari,
+        IndicFontPreset::NotoSansGujarati,
+        IndicFontPreset::NotoSerifGujarati,
+        IndicFontPreset::NotoSansSouthIndian,
+        IndicFontPreset::NotoSerifSouthIndian,
+    ];
+
+    fn family_prefix(self) -> &'static str {
+        match self {
+            IndicFontPreset::NotoSansDevanagari | IndicFontPreset::NotoSansGujarati | IndicFontPreset::NotoSansSouthIndian => "Noto Sans",
+            IndicFontPreset::NotoSerifDevanagari | IndicFontPreset::NotoSerifGujarati | IndicFontPreset::NotoSerifSouthIndian => "Noto Serif",
+        }
+    }
+
+    pub(super) fn scripts(self) -> &'static [FontScript] {
+        const DEVANAGARI: &[FontScript] = &[FontScript::Devanagari];
+        const GUJARATI: &[FontScript] = &[FontScript::Gujarati];
+        const SOUTH_INDIAN: &[FontScript] = &[FontScript::Tamil, FontScript::Telugu, FontScript::Kannada, FontScript::Malayalam];
+        match self {
+            IndicFontPreset::NotoSansDevanagari | IndicFontPreset::NotoSerifDevanagari => DEVANAGARI,
+            IndicFontPreset::NotoSansGujarati | IndicFontPreset::NotoSerifGujarati => GUJARATI,
+            IndicFontPreset::NotoSansSouthIndian | IndicFontPreset::NotoSerifSouthIndian => SOUTH_INDIAN,
+        }
+    }
+
+    pub(super) fn family_matches(self, family: &str) -> bool {
+        family.get(..self.family_prefix().len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(self.family_prefix()))
+    }
+}
+
 /// A grade of a font property, from least to most: for weight light, regular and heavy; for width narrow, normal and
 /// wide; for height and contrast low, medium and high.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -454,6 +522,8 @@ pub struct FontFilters {
     pub similar: Option<String>,
     /// Only families whose regular face covers the script.
     pub script: Option<FontScript>,
+    /// The chosen Noto Indic family and script preset.
+    pub indic_preset: Option<IndicFontPreset>,
     /// Keys of the host family sets that are on; each keeps only its families.
     pub sets: Vec<String>,
     /// The Appearance filter.
@@ -468,6 +538,7 @@ impl FontFilters {
             || self.variable
             || self.similar.is_some()
             || self.script.is_some()
+            || self.indic_preset.is_some()
             || !self.sets.is_empty()
             || self.properties.any()
     }
@@ -1047,6 +1118,10 @@ pub struct FontPicker<'a> {
     #[style_key]
     #[prop]
     compact: bool,
+    /// The width the field asks for, in characters ([`width_chars`](Self::width_chars)); `None` keeps the bar or form
+    /// width.
+    #[style_key]
+    width_chars: Option<u16>,
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -1098,10 +1173,22 @@ impl<'a> FontPicker<'a> {
             current_host: None,
             host_picked: None,
             compact: false,
+            width_chars: None,
         }
         .label(label)
         .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
         .enabled(catalog.is_ready())
+    }
+
+    /// The width the closed field asks for, in characters: `chars` times the width of a `0` in the body face, plus the
+    /// field's padding (`FieldStyle::chars_width`), so it follows the text size and the face. Its adornments sit within
+    /// that width. It is the width the field asks for, not a fixed one: a row that lacks room still narrows it, never
+    /// below the theme's shortest field length (`size.length.short`), and a request below that length holds the field at
+    /// it. Without it, bars keep their compact width and forms keep their usual width. `0` clears the request.
+    #[must_use]
+    pub fn width_chars(mut self, chars: u16) -> Self {
+        self.width_chars = (chars > 0).then_some(chars);
+        self
     }
 
     /// The adornments at the end of the field: the missing mark when `missing`, then the chevron. The mark is a glyph
@@ -1391,7 +1478,13 @@ impl Component for FontPicker<'_> {
         let field = FieldStyle::at(cx);
         let in_bar = cx.env::<InBar>().0;
         let ribbon = cx.env::<ControlPlace>() == ControlPlace::Ribbon;
-        let field = if key.compact || ribbon || in_bar { field.held_at(cx.tokens.size.length.field.sm) } else { field };
+        let field = if let Some(chars) = key.width_chars {
+            field.held_at(FieldStyle::chars_width(cx, chars))
+        } else if key.compact || ribbon || in_bar {
+            field.held_at(cx.tokens.size.length.field.sm)
+        } else {
+            field
+        };
         // The solid warning ink, pushed to the non-text minimum on the field: light themes' solids are paler than 3:1.
         let well = craft_theme::Rgba::from(cx.surface(SurfaceKind::Well).fill);
         let warn = cx.color(craft_theme::ensure_contrast(cx.tokens.color.status.warn.solid, well, craft_theme::non_text_contrast_min(cx.contrast())));
@@ -1423,15 +1516,31 @@ impl Component for FontPicker<'_> {
         let host = self.host_name();
         let current = host.as_deref().or(cx.value().map(String::as_str)).unwrap_or("");
         let compact = self.compact || cx.env.get::<ControlPlace>() == ControlPlace::Ribbon || cx.env.get::<InBar>().0;
-        let widest = if compact {
+        // At its least (a row or a value column too narrow for the whole name), the field is as a text field and a combo
+        // box at theirs: only its adornments count, and it shows the start of the name in the room it is given, so a
+        // row keeps its label beside it and a property row keeps it in its value column.
+        let least = cx.proposal == craft_behavior::Proposal::Min;
+        let widest = if compact || self.width_chars.is_some() {
             let height = cx.field_text(&TextRun::new(if current.is_empty() { " " } else { current })).y;
             Vec2::new(cx.tokens.size.length.short, height)
         } else {
-            [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max)
+            let widest = [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
+            if least { Vec2::new(0.0, widest.y) } else { widest }
         };
         let name = cx.words::<FontPickerWords>().list.clone();
         let has_note = self.missing_face(current).is_some();
-        Vec2::new(widest.x + reserve(&cx.style.field, &[], &Self::trailing(name, has_note, cx.env.get())), widest.y)
+        let reserved = reserve(&cx.style.field, &[], &Self::trailing(name, has_note, cx.env.get()));
+        let text_width = if self.width_chars.is_some() {
+            // The held width includes the adornments and padding that the layout adds.
+            // Keep at least one glyph of text, even if the request is very narrow.
+            let width = cx.style.field.metrics().ideal_width;
+            let padding = cx.style.field.metrics().padding;
+            let glyph = cx.field_text(&TextRun::new("0")).x;
+            widest.x.min((width - padding.start - padding.end - reserved).max(glyph))
+        } else {
+            widest.x
+        };
+        Vec2::new(text_width + reserved, widest.y)
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -1457,9 +1566,33 @@ impl Component for FontPicker<'_> {
         options.holds_drafts = cx.recall::<ListOpen>().0;
         options.holds_as_typed = true;
         if !self.catalog.is_ready() {
-            // The first scan runs on a background thread; the field asks again until it ends.
+            // Keep any enclosing MemoView unsettled so the one-shot ready wakeup reruns it instead of replaying "Loading".
+            craft_ui::runtime::frame::note_unsettled(cx.ui.ctx());
+            let viewport = cx.ui.ctx().viewport_id();
+            // The first scan runs on a background thread; register one wakeup per viewport instead of polling every frame.
+            // `Catalog::notify_when_ready` retains its waiter across failed scans, so one registration per viewport suffices.
+            let wake_id = craft_ui::runtime::memory::global("craft_font_picker_scan_wake", (self.catalog.id(), viewport));
+            let should_register = craft_ui::runtime::memory::with_session::<bool, _>(cx.ui.ctx(), wake_id, |registered| {
+                let first = !*registered;
+                *registered = true;
+                first
+            });
+            if should_register {
+                let notify_ctx = cx.ui.ctx().clone();
+                self.catalog.notify_when_ready(move || notify_ctx.request_repaint_of(viewport));
+            }
+            let retry_id = craft_ui::runtime::memory::global("craft_font_picker_scan_retry", (self.catalog.id(), viewport));
+            let retry_flag =
+                craft_ui::runtime::memory::with_session::<Arc<std::sync::atomic::AtomicBool>, _>(cx.ui.ctx(), retry_id, |flag| Arc::clone(flag));
+            if !retry_flag.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                let retry_ctx = cx.ui.ctx().clone();
+                let flag = Arc::clone(&retry_flag);
+                self.catalog.notify_scan_failure(move || {
+                    flag.store(false, std::sync::atomic::Ordering::Release);
+                    retry_ctx.request_repaint_after_for(std::time::Duration::from_secs_f64(SCAN_POLL_SECONDS), viewport);
+                });
+            }
             self.catalog.scan_in_background();
-            craft_ui::runtime::frame::request_repaint_after(cx.ui.ctx(), SCAN_POLL_SECONDS);
             let loading = Loading(cx.words::<FontPickerWords>().loading.clone());
             cx.text(text_key(), placed.text, &loading, &family, &options);
             return;
@@ -1626,6 +1759,13 @@ impl Component for FontPicker<'_> {
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         if self.catalog.is_ready() {
             rows::popup(self, ui, cx);
+            // The Library list takes Escape before the text adapter can restore the selected family.
+            if self.kind == FontPickerKind::Library
+                && ui.closing(cx.popup(POPUP)) == Some(CloseReason::Escape)
+                && cx.text(&text_key()).is_some_and(|text| text.draft.is_some() && !text.composing)
+            {
+                cx.set_draft(None);
+            }
         }
     }
 

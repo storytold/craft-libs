@@ -269,7 +269,7 @@ impl CrateTree {
                 Item::Use(u) => collect_use(u, &mut names, &mut globs),
                 Item::Mod(m) => {
                     names.insert(m.ident.to_string(), Name::Module);
-                    children.push((m.ident.to_string(), m.content.is_some()));
+                    children.push((m.ident.to_string(), m.content.is_some(), path_attr(&m.attrs)));
                 }
                 other => {
                     if let Some(ident) = defined_name(other) {
@@ -278,7 +278,7 @@ impl CrateTree {
                 }
             }
         }
-        for (name, is_inline) in children {
+        for (name, is_inline, path_attr) in children {
             let mut child_path = module.path.clone();
             child_path.push(name.clone());
             if is_inline {
@@ -286,7 +286,15 @@ impl CrateTree {
                 inner.push(name.clone());
                 self.add(files, child_path, file, inner, &child_dir.join(&name))?;
             } else {
-                let (child_file, grand_dir) = module_file(child_dir, &name, file)?;
+                let (child_file, grand_dir) = match path_attr {
+                    // `#[path = "p"] mod x;` names its file relative to the directory of the file that declares it.
+                    Some(path) => {
+                        let child_file = file.parent().unwrap_or(Path::new("")).join(path);
+                        let grand_dir = child_file.parent().unwrap_or(Path::new("")).to_owned();
+                        (child_file, grand_dir)
+                    }
+                    None => module_file(child_dir, &name, file)?,
+                };
                 parse_into(files, &child_file)?;
                 self.add(files, child_path, &child_file, Vec::new(), &grand_dir)?;
             }
@@ -320,6 +328,17 @@ fn parse_into(files: &mut BTreeMap<PathBuf, Parsed>, file: &Path) -> Result<(), 
     let parsed = syn::parse_file(&src).map_err(|e| io_error(file, format!("does not parse: {e}")))?;
     files.insert(file.to_owned(), Parsed { src, file: parsed });
     Ok(())
+}
+
+/// The file a `#[path = "..."]` attribute names.
+fn path_attr(attrs: &[syn::Attribute]) -> Option<String> {
+    attrs.iter().find_map(|attr| match &attr.meta {
+        syn::Meta::NameValue(nv) if nv.path.is_ident("path") => match &nv.value {
+            syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(s.value()),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 /// `dir/name.rs` or `dir/name/mod.rs`, and the directory its own `mod x;` files live in.

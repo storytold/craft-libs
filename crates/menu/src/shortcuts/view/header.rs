@@ -80,10 +80,17 @@ fn area_tabs(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
 
 fn area_select(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let label = env.text.words().show.clone();
-    let entries: Vec<Entry<AreaId>> = state.areas.iter().map(|area| Entry::new(area.id.clone(), area.label.clone())).collect();
+    let entries: Vec<Entry<AreaId>> =
+        state.areas.iter().map(|area| Entry::new(area.id.clone(), area.label.clone()).key(area.id.key_tail())).collect();
     let mut area = state.area.clone();
+    // `<dialog>.context` names the select and `<dialog>.context.<area>` its rows.
+    let key = env.part_key("context");
     Field::new(label.clone()).id_salt("shortcuts.area").sizing(Sizing::Content).show(ui, |ui, _| {
-        Select::new(label.clone(), Bind::bound(&mut area), &entries).id_salt("area").show(ui);
+        let select = Select::new(label.clone(), Bind::bound(&mut area), &entries).id_salt("area");
+        match &key {
+            Some(key) => select.automation_key(key.clone()).show(ui),
+            None => select.show(ui),
+        };
     });
     if area != state.area {
         state.set_area(area);
@@ -107,9 +114,15 @@ fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     let label = words.search.clone();
     let mut query = state.query.clone();
+    let key = env.part_key("search");
     let mut edited = false;
     Field::new(label.clone()).id_salt("shortcuts.search").sizing(Sizing::Content).show(ui, |ui, _| {
-        edited = !TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search").show(ui).events.is_empty();
+        let field = TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search");
+        let out = match key.clone() {
+            Some(key) => field.automation_key(key).show(ui),
+            None => field.show(ui),
+        };
+        edited = !out.events.is_empty();
     });
     // Typing over a recorded chord makes the query typed, even when the text comes out the same.
     if edited || query != state.query {

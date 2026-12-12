@@ -36,7 +36,7 @@ pub struct Frames {
     platform_tree: Option<AccessTree>,
     ime: Option<fixture::ImeSeen>,
     copied: Vec<String>,
-    opened: Vec<(String, bool)>,
+    opened: Vec<crate::runtime::open::OpenRequest>,
     texts: Vec<fixture::PaintedText>,
     bounds: Vec<egui::Rect>,
     overshoot: Vec<f32>,
@@ -377,8 +377,8 @@ impl Frames {
         &self.copied
     }
 
-    /// Every URL the frames so far asked to open, in order, each with whether it asked for a new tab.
-    pub fn opened(&self) -> &[(String, bool)] {
+    /// Every open request the frames so far made, in order.
+    pub fn opened(&self) -> &[crate::runtime::open::OpenRequest] {
         &self.opened
     }
 
@@ -412,6 +412,11 @@ impl Frames {
     /// `None` when it asked for none.
     pub fn repaint_delay(&self) -> Option<Duration> {
         (self.repaint_delay != Duration::MAX).then_some(self.repaint_delay)
+    }
+
+    /// Whether the last frame asked for the next one: an immediate repaint, or a running animation's next frame.
+    pub fn next_frame_asked(&self) -> bool {
+        self.repaint_delay <= crate::runtime::egui::repaint::NEXT_FRAME
     }
 
     /// Whether anything asked for a pass since the last frame ended.

@@ -366,10 +366,15 @@ impl Autoscroll {
     /// view already past a limit is not pulled back). Returns the move in document units, or `None` when the view did
     /// not move.
     pub fn scroll(view: &mut CanvasView, step: Vec2, size: Size) -> Option<DocVec> {
+        Self::scroll_in(view, step, DocRect::new(0.0, 0.0, size.width, size.height))
+    }
+
+    /// [`scroll`](Self::scroll) for a document that covers `document`, which may start anywhere.
+    pub fn scroll_in(view: &mut CanvasView, step: Vec2, document: DocRect) -> Option<DocVec> {
         if !step.is_finite() || step == Vec2::ZERO || !view.zoom.is_finite() || view.zoom <= 0.0 {
             return None;
         }
-        let image = document_bounds(view, size)?;
+        let image = document_bounds(view, document)?;
         let canvas = view.rect;
         // Screen axes are compared before unrotating: a document axis that fits before rotation may be clipped
         // afterwards, and a vertical screen drag stays vertical at any angle.
@@ -396,11 +401,11 @@ impl Autoscroll {
 }
 
 /// The document's bounds on screen as `view` draws it (the bounding box of the turned quad).
-fn document_bounds(view: &CanvasView, size: Size) -> Option<Rect> {
-    if !(size.width > 0.0 && size.height > 0.0) {
+fn document_bounds(view: &CanvasView, document: DocRect) -> Option<Rect> {
+    if !(document.width() > 0.0 && document.height() > 0.0) {
         return None;
     }
-    let quad = view.quad(DocRect::new(0.0, 0.0, size.width, size.height));
+    let quad = view.quad(document);
     let bounds = quad.iter().skip(1).fold(Rect::from_min_max(quad[0], quad[0]), |r, &p| r.union(Rect::from_min_max(p, p)));
     (bounds.is_finite() && view.rect.is_finite()).then_some(bounds)
 }

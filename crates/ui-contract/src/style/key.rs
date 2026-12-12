@@ -26,6 +26,38 @@ pub enum Ink {
     Muted,
 }
 
+/// How strongly a control's text reads, on whatever surface ink it has: one idea for a list row's label and a
+/// button's (a bypassed effect slot that stays on and enabled reads muted).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TextInk {
+    /// `text.normal`.
+    #[default]
+    Normal,
+    /// `text.muted`: a secondary item that is still on.
+    Muted,
+    /// `text.faint`: a hidden item.
+    Dimmed,
+    /// `text.disabled`, exempt from the text contrast minimum: an item that is out of effect but still takes a
+    /// press, read clearly apart from `Dimmed`'s faint (an undone history step under `RedoStepInk::Disabled`).
+    Disabled,
+    /// `accent.text` for a row's label, with its icon and text cells in `text.normal`: a row that reads as a link,
+    /// such as a start page's recent file. Elsewhere it reads as `Normal`.
+    Accent,
+}
+
+impl TextInk {
+    /// The colour of this ink among the theme's `text` colours.
+    pub fn color(self, text: &craft_theme::TextColors) -> craft_theme::Rgba {
+        match self {
+            TextInk::Normal | TextInk::Accent => text.normal,
+            TextInk::Muted => text.muted,
+            TextInk::Dimmed => text.faint,
+            TextInk::Disabled => text.disabled,
+        }
+    }
+}
+
 /// The key of everything a style depends on besides its own key: tokens, direction, scale, the OS, the window's
 /// active state, the style-affecting app values and the language of the built-in words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]

@@ -2,18 +2,18 @@
 
 use craft_behavior::{ColumnKey, DropOperation, EditEvent, Mixed, SelectionChange};
 use craft_keymap::Mods;
-use craft_ui::contract::{CollectionEvent, OpenChange, request_rename};
-use craft_ui::list::{RowEvent, ThumbTarget};
+use craft_ui::contract::{CollectionEvent, ContextMenuRequest, OpenChange, request_rename};
+use craft_ui::list::{ListRow, RowEvent, ThumbTarget, TrailingPart};
 use craft_ui::runtime::env::Label;
 use egui::Ui;
 use std::sync::Arc;
 
 use super::super::Session;
 use super::super::context::PanelContext;
-use super::super::drag::{LayersDrag, drop_event, holds_layers, host_drop_place, part_drop_event};
+use super::super::drag::{LayersDrag, drop_event, host_drop_place, part_drop_event};
 use super::super::events::{ActivateOn, LayerColumn, LayerSelect, LayerToggle, LayersEvent, MenuTarget};
 use super::super::menu::{OpenMenu, shared_label};
-use super::super::row::{EYE, FX_PART, LOCK_PART, NAME, OPTIONS_PART};
+use super::super::row::{EYE, FX_BADGE, FX_PART, LOCK_PART, NAME, OPTIONS_PART};
 use super::rows::{ToggleSweeps, thumb_click_replaces_select, thumb_part};
 use crate::ui::sweep::{SweepOut, sweep_events};
 use crate::ui::tree::{LayerRowKey, LayerTree};
@@ -30,7 +30,6 @@ pub(super) fn map_events<T: LayerTree>(
     events: &mut Vec<LayersEvent<T::Id>>,
 ) {
     let tree = cx.tree;
-    let holds = |id: &T::Id| holds_layers(tree, id);
     let clicks: Vec<(LayerRowKey<T::Id>, ThumbTarget, Mods, u32)> = list
         .iter()
         .filter_map(|event| match event {
@@ -105,9 +104,9 @@ pub(super) fn map_events<T: LayerTree>(
                     || matches!(request.key, LayerRowKey::Effects(..) | LayerRowKey::Filters(..));
                 let selected = cx.selection.layers.contains(&layer);
                 if eye {
-                    let rows = if selected { cx.selection.layers.clone() } else { vec![layer] };
+                    let rows = if selected { cx.selection.layers.clone() } else { vec![layer.clone()] };
                     let current = shared_label(tree, &rows);
-                    session.menu = Some(OpenMenu::Eye { rows, current });
+                    session.menu = Some(OpenMenu::Eye { layer, rows, current });
                 } else if plain {
                     if !selected {
                         events.push(LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![layer.clone()]), None).on_row(&request.key)));
@@ -115,10 +114,7 @@ pub(super) fn map_events<T: LayerTree>(
                         session.anchor = Some(LayerRowKey::Layer(layer));
                     }
                     let on_selection = selected && cx.selection.layers.len() > 1;
-                    // A right-click on a thumbnail opens the menu for what it shows (a mask).
-                    let part =
-                        request.part.and_then(ThumbTarget::of_part).map(|which| thumb_part(&request.key, &tree.info(request.key.layer()), which));
-                    session.menu = Some(OpenMenu::Row(MenuTarget { row: Some(request.key.clone()), part, on_selection }));
+                    session.menu = Some(OpenMenu::Row(row_menu_target(tree, &request, on_selection)));
                 }
             }
             CollectionEvent::EdgePressed { above: LayerRowKey::Layer(upper), .. } => {
@@ -126,14 +122,14 @@ pub(super) fn map_events<T: LayerTree>(
                 events.push(LayersEvent::ClipLine { upper, release });
             }
             CollectionEvent::EmptyContextMenu { .. } => {
-                session.menu = Some(OpenMenu::Row(MenuTarget { row: None, part: None, on_selection: false }));
+                session.menu = Some(OpenMenu::Row(MenuTarget::new(None)));
             }
-            CollectionEvent::Reorder(edit) => events.extend(drop_event(edit, order, parent_of, &holds, filtered)),
+            CollectionEvent::Reorder(edit) => events.extend(drop_event(edit, order, parent_of, filtered)),
             CollectionEvent::Dropped { at, op, payload, .. } => match payload.get::<LayersDrag<T::Id>>() {
                 Some(drag) => events.extend(part_drop_event(cx.list, drag, &at, op, Arc::from(cx.words.list.as_str()))),
                 // Only the host's payload type is taken besides the panel's own drag.
                 None => {
-                    if let Some((target, position)) = host_drop_place(order, parent_of, &holds, &at) {
+                    if let Some((target, position)) = host_drop_place(order, parent_of, &at) {
                         events.push(LayersEvent::host_drop(payload, target, position, op == DropOperation::Copy));
                     }
                 }
@@ -197,6 +193,20 @@ pub(super) fn map_events<T: LayerTree>(
             LayersEvent::Select(select)
         });
     }
+}
+
+/// The row menu's target for a right-click `request` on a row: the thumbnail it landed on opens the menu for what it
+/// shows (a mask), and the `fx` badge and a group's disclosure triangle are told apart from the row. A layer row's
+/// kind glyph stands in for its thumbnail (No Thumbnails, a row without a picture) and opens the thumbnail's menu
+/// (photocraft#23461).
+fn row_menu_target<T: LayerTree>(tree: &T, request: &ContextMenuRequest<LayerRowKey<T::Id>>, on_selection: bool) -> MenuTarget<T::Id> {
+    let layer_row = matches!(request.key, LayerRowKey::Layer(_));
+    let which = request.part.and_then(ThumbTarget::of_part);
+    let which = which.or_else(|| (layer_row && request.part == Some(ListRow::icon_part())).then_some(ThumbTarget::First));
+    let part = which.map(|which| thumb_part(&request.key, &tree.info(request.key.layer()), which));
+    let on_effects_badge = layer_row && request.part == Some(TrailingPart::new(FX_BADGE).part());
+    let on_disclosure = layer_row && request.part == Some(ListRow::disclosure_part());
+    MenuTarget { row: Some(request.key.clone()), part, on_effects_badge, on_disclosure, on_selection }
 }
 
 fn layers_of<Id: Clone + PartialEq>(keys: &[LayerRowKey<Id>]) -> Vec<Id> {

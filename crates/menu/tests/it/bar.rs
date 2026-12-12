@@ -89,3 +89,95 @@ fn a_disabled_submenu_is_greyed_and_does_not_open() {
     fixture.click(&export).settle();
     assert!(fixture.by_label("PDF").is_some(), "the enabled one opens");
 }
+
+/// A model item marked `mixed` reaches the row as the mixed toggle state: the bar's row builder maps
+/// `ItemKind::Mixed` to a checked row showing the mixed dash, so a screen reader hears "mixed" where a
+/// plain checked item is heard as "checked".
+#[trial]
+fn a_mixed_item_in_the_bar_reports_the_mixed_state() {
+    use craft_behavior::Mixed;
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new(
+        "Edit",
+        vec![
+            Item::new("edit.snap", "Snap").mixed().into(),
+            Item::new("edit.rulers", "Rulers").check(true).into(),
+            Item::new("edit.grid", "Show Grid").into(),
+        ],
+    )]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).show(ui);
+    });
+    // The in-window bar's rows; the same row builder runs for a context menu.
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let Some(edit) = fixture.by_label("Edit") else { panic!("the bar shows Edit") };
+    fixture.click(&edit).settle();
+    let tree = fixture.tree();
+    let mixed = fixture.by_label("Snap").expect("Edit shows the mixed item").node;
+    let checked = fixture.by_label("Rulers").expect("Edit shows the checked item").node;
+    let plain = fixture.by_label("Show Grid").expect("Edit shows the plain item").node;
+    assert_eq!(tree.toggled_of(mixed), Some(Mixed::Mixed), "the mixed item reports the mixed state");
+    assert_eq!(tree.toggled_of(checked), Some(Mixed::Same(true)), "a checked item reports checked");
+    assert_eq!(tree.toggled_of(plain), None, "a plain item reports no toggle state");
+}
+
+#[trial]
+fn hovering_another_title_switches_the_open_menu() {
+    let bar = Tracked::new(MenuBar::new(vec![
+        Menu::new("File", vec![Item::new("file.open", "Open file").into()]),
+        Menu::new("Edit", vec![Item::new("edit.copy", "Copy item").into()]),
+    ]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let edit = fixture.by_label("Edit").expect("Edit title");
+    fixture.frame(vec![egui::Event::PointerMoved(edit.center())]).settle();
+    assert!(fixture.by_label("Copy item").is_none());
+    let file = fixture.by_label("File").expect("File title");
+    fixture.click(&file).settle();
+    assert!(fixture.by_label("Open file").is_some());
+    fixture.frame(vec![egui::Event::PointerMoved(edit.center())]).settle();
+    assert!(fixture.by_label("Open file").is_none());
+    assert!(fixture.by_label("Copy item").is_some());
+}
+
+/// `alt_keys` reaches the bar's view when it changes: on, a lone Alt focuses the bar and Alt+F opens File; turned off,
+/// neither does, and F10 followed by F still opens File.
+#[trial]
+fn alt_keys_off_leaves_alt_to_the_app_and_keeps_f10() {
+    use craft_ui::contract::Show as _;
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let bar = Tracked::new(MenuBar::new(vec![
+        Menu::new("File", vec![Item::new("file.open", "Open file").into()]),
+        Menu::new("Edit", vec![Item::new("edit.copy", "Copy item").into()]),
+    ]));
+    let (alt_keys, button) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(None)));
+    let (shown, seen) = (Rc::clone(&alt_keys), Rc::clone(&button));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).alt_keys(shown.get()).show(ui);
+        seen.set(Some(craft_ui::buttons::Button::new("Layer").show(ui).response.id));
+    });
+    fixture.os(Os::Windows).settle();
+    let layer = button.get().expect("the button ran");
+    for on in [true, false] {
+        alt_keys.set(on);
+        craft_ui::runtime::focus::request(fixture.ctx(), craft_ui::runtime::focus::FocusTarget::Id(layer));
+        fixture.settle();
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "alt_keys {on}: the button has the keyboard");
+        fixture.hold(Modifiers::ALT).settle();
+        fixture.hold(Modifiers::NONE).settle();
+        let on_bar = fixture.focused_stop().is_some_and(|(id, _)| id != layer);
+        assert_eq!(on_bar, on, "alt_keys {on}: a lone Alt focuses the bar only where Alt reaches it");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        fixture.key(Key::F, Modifiers::ALT).settle();
+        assert_eq!(fixture.by_label("Open file").is_some(), on, "alt_keys {on}: Alt+F opens File only where Alt reaches the bar");
+        fixture.key(Key::Escape, Modifiers::NONE);
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+    }
+    fixture.key(Key::F10, Modifiers::NONE).settle();
+    fixture.key(Key::F, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Open file").is_some(), "with alt_keys off, F10 then F opens File");
+}

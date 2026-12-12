@@ -23,7 +23,7 @@ use egui::Ui;
 
 use super::Session;
 use super::context::PanelContext;
-use super::drag::{LayersDrag, accepts_drop, accepts_part_drop, clip_cursor, holds_layers, host_drop_place, layer_drop};
+use super::drag::{LayersDrag, accepts_drop, accepts_part_drop, clip_cursor, host_drop_place, layer_drop};
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
 use crate::ui::tree::{LayerRowKey, LayerTree};
@@ -67,10 +67,9 @@ pub(super) fn show_body<T: LayerTree>(
     }
     columns.push(ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)));
     let parent_of = |id: &T::Id| tree.parent(id);
-    let holds = |id: &T::Id| holds_layers(tree, id);
     let ctx = ui.ctx().clone();
     let list_id = cx.list;
-    let host_place = |at: &DropAt<LayerRowKey<T::Id>>| host_drop_place(order, &parent_of, &holds, at);
+    let host_place = |at: &DropAt<LayerRowKey<T::Id>>| host_drop_place(order, &parent_of, at);
 
     let mut list = List::new(cx.words.list.clone())
         .id(cx.list)
@@ -78,13 +77,15 @@ pub(super) fn show_body<T: LayerTree>(
         .reorder(ReorderRule::new().into_groups().copy_with(CopyKeys::Alt))
         .allow_empty(true)
         .deletable(cx.deletable)
+        .focus_on_press(cx.focus_rows_on_press)
         .rename(true)
         .rename_column(NAME)
+        .rename_on_name_only(true)
         .columns(columns)
         .selection(Bind::bound(&mut selection))
         .can_rename(|key| matches!(key, LayerRowKey::Layer(id) if tree.info(id).renamable))
-        .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, _over, insert| {
-            accepts_drop(tree, drag, order, insert, craft_ui::runtime::drag::drop_modifiers(&ctx))
+        .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, over, insert| {
+            accepts_drop(tree, drag, rows, order, (over, insert), craft_ui::runtime::drag::drop_modifiers(&ctx))
         })
         .drag_payload({
             let document = cx.document;
@@ -138,7 +139,7 @@ pub(super) fn show_body<T: LayerTree>(
 
     let mut events: Vec<LayersEvent<T::Id>> = reveal.opens.iter().cloned().map(LayersEvent::Open).collect();
     let drop_preview = match &out.pending_drop {
-        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => match layer_drop(mv, order, &parent_of, &holds, filtered) {
+        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => match layer_drop(mv, order, &parent_of, filtered) {
             Some(LayerDrop::Layers(layers)) => Some(layers),
             _ => None,
         },

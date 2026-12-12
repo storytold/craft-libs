@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use craft_asr::transcribe::{Options, Transcriber, models, word_error_rate};
+use craft_asr::transcribe::{Options, Transcriber, WordErrorCounts, models, word_error_counts};
 use craft_testkit::skip::skip;
 
 /// Set to `1` where the weights and speech samples are provided, so their absence fails the test.
@@ -80,21 +80,65 @@ fn tiny_model_transcribes_public_domain_speech() {
     }
     let w = craft_asr::transcribe::whisper::Whisper::load(&dir, "whisper-tiny").unwrap();
     let opts = Options { language: Some("en".into()), diarize: false, ..Default::default() };
-    let (mut errs, mut words) = (0.0, 0usize);
+    let mut total = WordErrorCounts::default();
     for (p, reference) in samples.iter().take(8) {
         let audio = read_f32(p);
         let t = w.transcribe(&audio, &opts, &mut |_, _| true).unwrap();
         let hyp = t.text();
-        let n = reference.split_whitespace().count();
-        errs += word_error_rate(reference, &hyp) * n as f64;
-        words += n;
+        let counts = word_error_counts(reference, &hyp);
+        total.edits += counts.edits;
+        total.reference_words += counts.reference_words;
         // word times: in order, inside the audio
         let end = craft_asr::transcribe::sample_tick(audio.len() as i64);
         t.check().unwrap();
         assert!(t.words.iter().all(|x| x.end <= end), "{}", p.display());
     }
+    let words = total.reference_words;
     assert!(words > 0, "the speech samples' reference texts have no words, so the WER would read 0%");
-    let wer = errs / words as f64;
+    let wer = total.rate();
     eprintln!("whisper-tiny WER {:.1}% over {words} words", wer * 100.0);
     assert!(wer < 0.25, "WER {wer}");
+}
+
+/// One engine: the streaming recognizer's [`craft_asr::WhisperEngine`] and whole-file
+/// transcription load the same directory and the same network, and hear the same words in a
+/// clip that fits one 30-second window. The streaming decode is text-only and the whole-file one
+/// places timestamps, so a clip may differ by a word or a split compound ("Soundcheck" against
+/// "Sound check" is two edits); across the samples they agree.
+#[test]
+fn streaming_and_whole_file_transcription_agree() {
+    let Some(dir) = model_dir("whisper-tiny") else {
+        skip("whisper-tiny weights not found (see the test's module docs)", REQUIRED_VAR);
+        return;
+    };
+    let samples: Vec<_> = samples().into_iter().filter(|(p, _)| read_f32(p).len() <= 30 * craft_asr::TARGET_RATE as usize).collect();
+    if samples.is_empty() {
+        skip("no speech samples of 30 seconds or less in target/fixtures/speech", REQUIRED_VAR);
+        return;
+    }
+    let mut streaming = craft_asr::WhisperEngine::load(&dir).unwrap();
+    let whole_file = craft_asr::transcribe::whisper::Whisper::load(&dir, "whisper-tiny").unwrap();
+    let opts = Options { language: Some("en".into()), diarize: false, ..Default::default() };
+    let (mut apart, mut words, mut edits) = (WordErrorCounts::default(), 0, 0);
+    for (p, reference) in &samples {
+        let audio = read_f32(p);
+        let live = streaming.transcribe(&audio, Some("en")).unwrap();
+        let file = whole_file.transcribe(&audio, &opts, &mut |_, _| true).unwrap().text();
+        eprintln!("{}\n  streaming:  {live}\n  whole file: {file}", p.display());
+        let between = word_error_counts(&file, &live);
+        assert!(between.edits <= 2, "{}: the two uses heard different words:\n  {live}\n  {file}", p.display());
+        apart.edits += between.edits;
+        apart.reference_words += between.reference_words;
+        let counts = word_error_counts(reference, &live);
+        words += counts.reference_words;
+        edits += counts.edits;
+    }
+    eprintln!(
+        "streaming vs whole file: {} edits over {} words; streaming WER {:.1}%",
+        apart.edits,
+        apart.reference_words,
+        edits as f64 * 100.0 / words.max(1) as f64
+    );
+    assert!(apart.rate() < 0.05, "streaming and whole-file transcripts differ by {:.1}%", apart.rate() * 100.0);
+    assert!((edits as f64) < 0.25 * words as f64, "streaming WER {edits}/{words}");
 }

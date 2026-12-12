@@ -1,6 +1,7 @@
 //! The Keyboard Shortcuts dialog, driven pass by pass through `craft_ui::testing::Fixture`.
 mod fixture;
 pub(crate) mod hold;
+pub(crate) mod hosted;
 pub(crate) mod import_offer;
 pub(crate) mod keyboard;
 pub(crate) mod lists;
@@ -11,9 +12,6 @@ pub(crate) mod rows;
 pub(crate) mod sets;
 pub(crate) mod tabs;
 pub(crate) mod undo_toggle;
-
-use std::cell::Cell;
-use std::rc::Rc;
 
 use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Platform, Policy, Scope, Scopes, Trigger};
 use craft_menu::shortcuts::HoldSetting;
@@ -175,14 +173,20 @@ fn automation_replacement_preserves_the_shortcut_when_the_app_rejects_it() {
 
 #[trial]
 fn confirming_an_automation_replacement_checks_the_current_app_rule() {
-    let accepted = Rc::new(Cell::new(true));
+    // The hosted dialog owns its options, so the app's rule is Send: the flag is shared through an Arc.
+    let accepted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let rule = accepted.clone();
     let mut rig = Rig::tuned(Platform::Mac, |options| {
-        options.accept = Some(Box::new(move |_, _| if rule.get() { Ok(()) } else { Err("That shortcut is unavailable".into()) }));
+        options.accept =
+            Some(Box::new(
+                move |_, _| {
+                    if rule.load(std::sync::atomic::Ordering::Relaxed) { Ok(()) } else { Err("That shortcut is unavailable".into()) }
+                },
+            ));
     });
     rig.set_json_field("command", json!("file.save")).unwrap();
     rig.set_json_field("replace", json!({"old": "Cmd+S", "new": "Cmd+E"})).unwrap();
-    accepted.set(false);
+    accepted.store(false, std::sync::atomic::Ordering::Relaxed);
     rig.answer("Take It");
     assert_eq!(rig.bindings("file.save"), ["Cmd+S"]);
     assert_eq!(rig.bindings("file.export"), ["Cmd+E"]);
@@ -247,6 +251,31 @@ fn automation_does_not_replace_a_binding_while_the_recorder_owns_it() {
     rig.press(Modifiers::COMMAND, Key::L);
     assert_eq!(rig.bindings("file.save"), ["Cmd+L"]);
     assert!(!rig.shared.borrow().state.is_recording());
+}
+
+/// The app's rule after an edit of one command (`Options::after_edit`) runs with the command the user edited, and its
+/// change is part of that edit: one Undo takes both back.
+#[trial]
+fn the_apps_after_edit_rule_joins_the_edit_of_its_command() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| {
+        // Save As follows Save: a key Save loses goes from Save As too.
+        options.after_edit = Some(Box::new(|km: &mut Keymap, command: &CommandRef, _: &Keymap| {
+            if command.id == "file.save" {
+                let _ = km.clear(&CommandRef::new("file.saveAs"));
+            }
+        }));
+    });
+    rig.set_json_field("command", json!("file.export")).unwrap();
+    rig.set_json_field("remove", json!("Cmd+E")).unwrap();
+    assert_eq!(rig.bindings("file.saveAs"), ["Cmd+Shift+S"], "an edit of another command leaves Save As");
+
+    rig.set_json_field("command", json!("file.save")).unwrap();
+    rig.set_json_field("remove", json!("Cmd+S")).unwrap();
+    assert!(rig.bindings("file.save").is_empty(), "the edit itself");
+    assert!(rig.bindings("file.saveAs").is_empty(), "the rule after it, for the command edited");
+    rig.click("Undo");
+    assert_eq!(rig.bindings("file.save"), ["Cmd+S"], "one Undo gives the edit back");
+    assert_eq!(rig.bindings("file.saveAs"), ["Cmd+Shift+S"], "and the rule's change with it");
 }
 
 #[trial]
@@ -363,6 +392,23 @@ fn a_read_only_dialog_opens_at_a_moderate_height() {
     let rig = Rig::tuned(Platform::Windows, |options| options.editable = false);
     let close = rig.fixture.by_label("Close").expect("the close button");
     assert!(close.rect.bottom() < 560.0, "the dialog's footer sits within a moderate height, not the 700-point window: {:?}", close.rect);
+}
+
+/// The editable dialog leaves part of the window in view above and below it, also when its table is taller than the
+/// window.
+#[trial]
+fn an_editable_dialog_leaves_room_above_and_below_it_in_a_small_window() {
+    let mut rig = Rig::new(sets::long_keymap(300), fixture::options(), None);
+    rig.fixture.window(egui::vec2(1024.0, 700.0)).settle();
+    let window = rig.fixture.ctx().content_rect();
+    let dialog = rig.fixture.by_role(Role::DIALOG).first().expect("the dialog").rect;
+    let inset = craft_ui::runtime::env::Env::of_root(rig.fixture.ctx()).tokens.space.inset.screen;
+    assert!(dialog.top() - window.top() > inset, "the window shows above the dialog: {dialog:?} in {window:?}");
+    assert!(window.bottom() - dialog.bottom() > inset, "the window shows below the dialog: {dialog:?} in {window:?}");
+    for label in ["OK", "Cancel"] {
+        let button = rig.fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+        assert!(dialog.contains_rect(button), "{label} stays inside the dialog: {button:?} in {dialog:?}");
+    }
 }
 
 /// The editable dialog's bounds, opened with `size` in the rig's 1000 by 700 point window.

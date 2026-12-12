@@ -148,13 +148,16 @@ pub struct ContextMenuRequest<K> {
     pub column: Option<ColumnKey>,
     /// The part of the item under the pointer (a thumbnail); `None` on the item's own area and from the keyboard.
     pub part: Option<PartRef>,
+    /// Where the pointer was when its click asked for the menu, on the screen; `None` from the keyboard and from
+    /// assistive technology. A menu its caller hangs itself opens here, as a context menu opens at the pointer.
+    pub pointer: Option<Pos2>,
 }
 
 impl<K> ContextMenuRequest<K> {
     /// A request for the menu of `key` that opens at `at`, from the item itself: no column and no part. A component
     /// that hosts its own parts builds its requests here, since the struct is `non_exhaustive`.
     pub fn new(key: K, at: Pos2) -> Self {
-        ContextMenuRequest { key, at, column: None, part: None }
+        ContextMenuRequest { key, at, column: None, part: None, pointer: None }
     }
 }
 
@@ -176,6 +179,8 @@ pub enum ColumnEvent {
         key: ColumnKey,
         /// Its new width.
         width: f32,
+        /// False for each drag step, true where the gesture ends (release, each key step, double-click fit, cancel's restore).
+        settled: bool,
     },
     /// The user moved the column.
     #[non_exhaustive]
@@ -203,6 +208,19 @@ pub enum ColumnEvent {
     },
 }
 
+/// A step of a drag of an end of a collection's scroll bar thumb, which zooms its rows: how many times as tall as at the
+/// press they are to be. The end away from the pointer stays where it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum BarZoom {
+    /// The drag runs.
+    Update(f32),
+    /// The drag ended here.
+    Commit(f32),
+    /// The drag was cancelled: the rows go back to their heights at the press.
+    Cancel,
+}
+
 /// What a collection reports, in drawing order.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -216,9 +234,9 @@ pub enum CollectionEvent<K, E> {
         /// The modifiers of the pick; `Mods::NONE` for a key.
         mods: craft_keymap::Mods,
     },
-    /// A click on an item that left the selection as it was: the click selects the item alone and it already was (a
-    /// click without Shift or Cmd/Ctrl on the sole selected item). A host that applies what a click picks (a preset, a
-    /// swatch) applies it again.
+    /// A click or Space press on an item that left the selection as it was: the pick selects the item alone and it
+    /// already was (a click without Shift or Cmd/Ctrl, or Space, on the sole selected item). A host that applies what
+    /// a pick selects (a preset, a swatch) applies it again.
     Picked {
         /// The item.
         key: K,
@@ -288,6 +306,8 @@ pub enum CollectionEvent<K, E> {
     Open(OpenChange<K>),
     /// An item moved to another place.
     Reorder(EditEvent<ReorderMove<K>>),
+    /// A pointer began dragging this item.
+    DragStarted(K),
     /// The selected items of a free layout moved by an offset.
     Move(EditEvent<Vec2>),
     /// A drop a drop kind took (`Collection::drops`): a payload from a drag that did not start in the collection.
@@ -309,6 +329,8 @@ pub enum CollectionEvent<K, E> {
         /// The pointer the zoom is about.
         about: Pos2,
     },
+    /// A drag of an end of the scroll bar's thumb (`CollectionProps::bar_zooms`).
+    BarZoom(BarZoom),
     /// A rename started, committed or was cancelled.
     Rename(EditEvent<Rename<K>>),
     /// A toggle column's cell flipped.

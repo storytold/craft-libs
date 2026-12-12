@@ -27,6 +27,7 @@ LINT_SOURCE = """
 if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-workspace-concurrency.py
   python3 scripts/test-workspace-tests.py
+  cargo run --locked -q -p craft-design-lint -- time-bounds
 fi
 if [ "$RUNNER_OS" != Windows ]; then
   cargo fmt --check
@@ -116,6 +117,8 @@ COMMON = [
     "clippy --workspace --all-targets --locked -- -D warnings",
     "clippy --workspace --all-targets --all-features --locked -- -D warnings",
 ]
+# The Linux leg also checks the wall-clock bounds in test code against design/time-bounds.toml.
+LINUX = ["run --locked -q -p craft-design-lint -- time-bounds"] + COMMON
 CONFIG = "--config .config/cargo-dev.toml --config .config/cargo-ci.toml"
 ALL = f"--workspace --all-features --locked --profile ci {CONFIG}"
 DEFAULT = f"-p craft-image-codecs -p craft-raster3d --locked --profile ci {CONFIG}"
@@ -170,8 +173,8 @@ class WorkspaceTests(unittest.TestCase):
     def test_every_leg_lints_with_both_feature_sets(self):
         # Windows skips only rustfmt: one call with every source root of the workspace is longer
         # than a Windows command line may be (os error 206), and Linux and macOS check the same
-        # formatting.
-        for os_name, expected in (("Linux", COMMON), ("macOS", COMMON), ("Windows", COMMON[1:])):
+        # formatting. Only Linux checks the time bounds; the result is the same on every system.
+        for os_name, expected in (("Linux", LINUX), ("macOS", COMMON), ("Windows", COMMON[1:])):
             with self.subTest(os=os_name):
                 result = lint(os_name)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -298,11 +301,11 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(result.stdout.strip(), expected)
 
     def test_each_stage_failure_remains_fatal(self):
-        for index, command in enumerate(COMMON):
+        for index, command in enumerate(LINUX):
             with self.subTest(block="lint-command", command=command):
                 result = lint("Linux", command)
                 self.assertEqual(result.returncode, 17, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), COMMON[:index + 1])
+                self.assertEqual(result.stdout.splitlines(), LINUX[:index + 1])
         for index, command in enumerate(run_commands()):
             with self.subTest(step="run", command=command):
                 result, _ = step("run", fail=command)
@@ -354,20 +357,21 @@ class WorkspaceTests(unittest.TestCase):
             self.assertNotIn("retries", profile)
         self.assertEqual(config["profile"]["ci"]["slow-timeout"], {"period": "60s"})
 
-    def test_unix_resource_groups_are_serial_and_leave_windows_alone(self):
+    def test_default_resource_groups_serialize_unix_and_keep_windows_fallbacks(self):
         config = tomllib.loads((ROOT / ".config/nextest.toml").read_text())
-        # The priority overrides (slowest tests first) set no group or platform; only the group
-        # overrides are the resource audit's.
-        overrides = [o for o in config["profile"]["ci"]["overrides"] if "priority" not in o]
-        for o in config["profile"]["ci"]["overrides"]:
-            if "priority" in o:
-                self.assertEqual(set(o), {"filter", "priority"})
+        for override in config["profile"]["ci"]["overrides"]:
+            self.assertEqual(set(override), {"filter", "priority"})
+        # Coverage selects the default profile. The first matching video group takes precedence.
+        overrides = config["profile"]["default"]["overrides"]
         self.assertEqual(overrides, [
             {"platform": "cfg(unix)",
              "filter": "package(craft-ui) | package(craft-keymap) | package(craft-update)",
              "test-group": "gpu"},
             {"platform": "cfg(unix)", "filter": "package(craft-video) & kind(test)",
              "test-group": "video-integration"},
+            {"filter": "package(craft-video) & binary(it) & test(/^h264_decode::/)",
+             "test-group": "video-fixtures"},
+            {"filter": "package(craft-print)", "test-group": "print"},
         ])
         for override in overrides:
             self.assertEqual(config["test-groups"][override["test-group"]]["max-threads"], 1)

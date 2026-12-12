@@ -502,3 +502,42 @@ fn a_check_dialog_drawn_before_the_updater_runs_takes_its_icon() {
     fixture.idle(3);
     assert!(!fixture.texts().iter().any(|t| t.text == "P"), "after it runs: the updater's icon");
 }
+
+/// The prompt's version line and the size of the app's mark for an app with an icon under the root value `look`.
+fn prompt_head(look: craft_update::stack_dialogs::UpdateHeadLook) -> (Vec<String>, f32) {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([240, 122, 30, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap_or_else(|error| panic!("the icon encodes: {error}"));
+    let icon: &'static [u8] = Box::leak(png.into_boxed_slice());
+    let mut dialogs = DialogHost::new();
+    dialogs.open(UpdatePromptDialog::new(newer(), "0.1.0", true));
+    let dialogs: Dialogs = Rc::new(RefCell::new(dialogs));
+    let shown = dialogs.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.host(Arc::new(photocraft().icon_png(icon).build()));
+    fixture.root_value(look);
+    fixture.settle();
+    let lines = fixture.texts().iter().filter(|t| t.text.starts_with("v0.1.0")).map(|t| t.text.clone()).collect();
+    let mark = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds().width()),
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    (lines, mark)
+}
+
+/// By default the prompt's head shows the app's mark as an inline icon and its version line as "v0.1.0 - 9.0.0"; under
+/// `UpdateHeadLook::Thumbnail` (FilmCraft's) the mark is a larger thumbnail and the line reads "v0.1.0 to 9.0.0".
+#[trial]
+fn the_update_head_keeps_its_icon_and_dash_unless_the_app_asks_for_the_thumbnail_look() {
+    use craft_update::stack_dialogs::UpdateHeadLook;
+    let (icon_lines, icon) = prompt_head(UpdateHeadLook::Icon);
+    let (thumb_lines, thumb) = prompt_head(UpdateHeadLook::Thumbnail);
+    assert!(icon_lines.iter().any(|line| line.contains(" - ")), "the default line has the dash: {icon_lines:?}");
+    assert!(thumb_lines.iter().any(|line| line.contains(" to ")), "the thumbnail look's line reads to: {thumb_lines:?}");
+    assert!(icon > 0.0 && thumb > icon + 1.0, "the thumbnail is larger than the icon: {thumb} against {icon}");
+}

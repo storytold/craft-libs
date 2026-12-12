@@ -65,6 +65,17 @@ pub(super) fn copied_files(uri_list: Option<&[u8]>, gnome: Option<&[u8]>, max: u
 /// relative path, a query (`?…`), a bad escape, an escaped NUL or a path that is not UTF-8 once
 /// decoded.
 fn file_uri_path(uri: &str) -> Option<PathBuf> {
+    let decoded = String::from_utf8(file_uri_bytes(uri)?).ok()?;
+    let decoded = match decoded.strip_prefix('/') {
+        Some(drive) if cfg!(windows) && drive.as_bytes().get(1) == Some(&b':') => drive.to_owned(),
+        _ => decoded,
+    };
+    Some(PathBuf::from(decoded))
+}
+
+/// The local absolute path bytes of a file URI, using the same syntax rules as ordinary paste.
+/// Callers choose whether these bytes must also be UTF-8.
+pub(super) fn file_uri_bytes(uri: &str) -> Option<Vec<u8>> {
     let uri = uri.trim_matches(|c: char| c.is_ascii_whitespace());
     let uri = uri.split_once('#').map_or(uri, |(before, _)| before);
     if uri.contains('?') {
@@ -97,12 +108,7 @@ fn file_uri_path(uri: &str) -> Option<PathBuf> {
     if bytes.contains(&0) {
         return None;
     }
-    let decoded = String::from_utf8(bytes).ok()?;
-    let decoded = match decoded.strip_prefix('/') {
-        Some(drive) if cfg!(windows) && drive.as_bytes().get(1) == Some(&b':') => drive.to_owned(),
-        _ => decoded,
-    };
-    Some(PathBuf::from(decoded))
+    Some(bytes)
 }
 
 /// `files` as a `text/uri-list` (CRLF line ends, RFC 2483). With `windows`, paths are drive paths

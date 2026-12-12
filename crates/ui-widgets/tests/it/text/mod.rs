@@ -11,6 +11,7 @@ pub(crate) mod hex_short_input;
 pub(crate) mod idle_fields;
 pub(crate) mod ime_delete;
 mod kit;
+pub(crate) mod line_breaks;
 pub(crate) mod linked;
 pub(crate) mod mixed_blank;
 pub(crate) mod number;

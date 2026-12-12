@@ -11,7 +11,7 @@ use egui::Ui;
 
 use super::state::{DialogState, Env, Target};
 use super::words::Say;
-use super::{DialogTab, HoldSetting, Layout, Options, ShortcutsDialog};
+use super::{DialogTab, HoldSetting, KeyboardPlace, Layout, Options, ShortcutsDialog};
 
 #[allow(clippy::panic, reason = "the story's own fixed chords are valid")]
 fn binding(text: &str) -> Binding {
@@ -80,7 +80,7 @@ fn scene(ui: &mut Ui, options: &Options, setup: Setup, prepare: impl FnOnce(&mut
     let say = Say::of(ui);
     {
         let sets = setup.sets.then(|| (&mut profiles, &builtins[..]));
-        let mut env = Env { keymap: &mut keymap, sets, options, tabs: None, text: &say, holds: holds.as_mut(), under_sets: None };
+        let mut env = Env { keymap: &mut keymap, sets, options, tabs: None, text: &say, holds: holds.as_mut(), key: None, under_sets: None };
         state.begin(&mut env);
         prepare(&mut env, &mut state);
     }
@@ -152,6 +152,19 @@ fn import_review(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(ShortcutsDialog<'static>, covers = [], drive = Drive::Never)]
 fn keyboard_pane(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     scene(ui, &Options::default().with(|o| o.keyboard = true), Setup::default(), |_, _| {})
+}
+
+#[story(ShortcutsDialog<'static>, covers = [], drive = Drive::Never)]
+fn keyboard_pane_above(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    scene(
+        ui,
+        &Options::default().with(|o| {
+            o.keyboard = true;
+            o.keyboard_place = KeyboardPlace::Above;
+        }),
+        Setup::default(),
+        |_, _| {},
+    )
 }
 
 #[story(ShortcutsDialog<'static>, covers = [], drive = Drive::Never)]

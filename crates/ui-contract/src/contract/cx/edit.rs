@@ -359,6 +359,7 @@ impl<C: Component> Edit for Cx<'_, C> {
         response.text_lost_focus = self.core.texts.as_ref().is_some_and(|(_, text)| text.text_lost_focus());
         response.tab = self.core.texts.as_ref().and_then(|(_, text)| text.tab());
         response.caret = self.core.texts.as_ref().and_then(|(_, text)| text.caret());
+        response.line_break = self.core.texts.as_ref().and_then(|(_, text)| text.line_break());
         response.unparsed = self.core.text_invalid;
         response.value_text = self.core.value_text.borrow().clone();
         response.hover = self.core.hover();
@@ -453,6 +454,16 @@ impl<C: Component> Cx<'_, C> {
         if phase == WheelPhase::End && self.in_wheel_run() {
             self.commit();
         }
+    }
+
+    /// [`propose`](Edit::propose) for a change of what the value stands for rather than of the value: an editor whose
+    /// host's text changed under an unchanged selection (an equal-length composition replacing its text). The running
+    /// gesture reports an `Update` whatever the last one carried, so the host sees every change.
+    pub fn propose_changed(&mut self, v: ValueOf<C>) {
+        if !self.gesture_slot().dead {
+            self.gesture_slot().reported = None;
+        }
+        self.vals().take_proposal(v);
     }
 
     /// [`propose`](Edit::propose)s `v` and sets `note` on the running gesture, for readers outside the pass

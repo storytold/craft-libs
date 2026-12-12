@@ -1,8 +1,8 @@
 //! Stories of the bars.
 
 use super::{
-    Bar, BarBackgroundPress, BarHome, BarItem, BarItems, BarKind, BarTool, ItemDisplay, StatusItem, StatusMessage, StatusProgress, StatusReadout,
-    StatusValues,
+    Bar, BarBackgroundPress, BarGroup, BarHome, BarItem, BarItems, BarKind, BarTool, ItemDisplay, StatusItem, StatusMessage, StatusProgress,
+    StatusReadout, StatusValues,
 };
 use crate::buttons::{Button, Link};
 use crate::choice::{Checkbox, Segmented};
@@ -135,6 +135,40 @@ fn bar_wrapping(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     .into()
 }
 
+/// A bar of three groups whose middle drops to its own centred line: a wide stage keeps the readouts and the view
+/// choices on one line, a narrow one moves the choices under the readouts.
+fn middle_drops(ui: &mut Ui, width: f32) -> StoryOutput {
+    let entries = [Entry::new(0u8, "Fit"), Entry::new(1, "200%")];
+    crate::testing::memory::scoped(ui, |ui| {
+        ui.set_max_width(width);
+        Bar::new("Monitor controls", BarKind::Options).show_middle_drops(ui, |ui, group| match group {
+            BarGroup::Start => {
+                Text::new("00:00:01:12").show(ui);
+            }
+            BarGroup::Middle => {
+                Select::new("Zoom", Bind::given(0u8), &entries).show(ui);
+                Button::new("Settings").show(ui);
+            }
+            _ => {
+                Text::new("00:00:30:00").shade(Shade::Muted).show(ui);
+            }
+        })
+    })
+    .into()
+}
+
+/// The three groups on one line in a wide stage.
+#[story(Bar<'static>, covers = [], drive = Drive::Never)]
+fn bar_middle_drops_wide(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    middle_drops(ui, STATUS_WIDTH)
+}
+
+/// The middle group on its own centred line in a narrow stage.
+#[story(Bar<'static>, covers = [], drive = Drive::Never)]
+fn bar_middle_drops_narrow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    middle_drops(ui, TOOLS_NARROW)
+}
+
 /// A bar whose members sit in ranked rows in a narrow stage: the row of the lowest rank leaves first, the unranked row
 /// stays.
 #[story(Bar<'static>, covers = [], drive = Drive::Never)]
@@ -227,6 +261,22 @@ fn bar_status(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     status_bar(ui, data, StatusMessage::new("Saved to Documents"), STATUS_WIDTH)
 }
 
+/// A tool bar with a group at each end that stays put while the items between them scroll.
+#[story(Bar<'static>, covers = [], drive = Drive::Never)]
+fn bar_leading_and_trailing(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Bar::new("Tools", BarKind::Tool)
+        .leading(|ui, _| {
+            Button::new("Home").show(ui);
+        })
+        .trailing(|ui, _| {
+            Button::new("Share").show(ui);
+        })
+        .show(ui, |ui, _| {
+            BarItems::new(items()).show(ui);
+        })
+        .into()
+}
+
 #[story(StatusMessage, covers = [Default], drive = Drive::Never)]
 fn status_message_error(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     status_bar(ui, data, StatusMessage::new("Couldn't save: the disk is full").tone(Tone::Bad), STATUS_WIDTH)
@@ -237,6 +287,18 @@ fn status_message_error(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn status_message_link(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let message = StatusMessage::new("Rendering on the CPU").tone(Tone::Warn).command(EditCommands::Undo).tooltip("Open the rendering settings");
     status_bar(ui, data, message, STATUS_WIDTH)
+}
+
+/// FilmCraft's message (`StatusMessageLook::Caption`, set at the app's root): the caption type in the muted ink.
+#[story(StatusMessage, covers = [], drive = Drive::Never, title = "Caption")]
+fn status_message_caption(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::bars::StatusMessageLook::Caption);
+        },
+        |ui| status_bar(ui, data, StatusMessage::new("Click to select, or drag to marquee select"), STATUS_WIDTH),
+    )
 }
 
 /// The message gives way in a narrow bar; the trailing group keeps its width.
@@ -271,6 +333,45 @@ fn status_progress_refused(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             })
             .show(ui, |_, _| {})
             .output
+    })
+    .into()
+}
+
+/// An export that estimates the time it still needs: the time left follows the percentage.
+#[story(StatusProgress, covers = [], drive = Drive::Never)]
+fn status_progress_with_time_left(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    crate::testing::memory::scoped(ui, |ui| {
+        ui.set_max_width(STATUS_WIDTH.min(ui.available_width()));
+        Bar::new("Status", BarKind::Status)
+            .trailing(|ui, _| {
+                StatusProgress::new("Exporting", Some(0.46)).remaining(Some(std::time::Duration::from_secs(5395))).cancel("Cancel").show(ui);
+            })
+            .show(ui, |_, _| {})
+            .output
+    })
+    .into()
+}
+
+/// The same export under `StatusProgressLayout::Caption`: the name, percentage and time left read as one caption
+/// before the bar, FilmCraft's job status.
+#[story(StatusProgress, covers = [], drive = Drive::Never)]
+fn status_progress_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    crate::testing::memory::scoped(ui, |ui| {
+        ui.set_max_width(STATUS_WIDTH.min(ui.available_width()));
+        crate::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(super::StatusProgressLayout::Caption);
+            },
+            |ui| {
+                Bar::new("Status", BarKind::Status)
+                    .trailing(|ui, _| {
+                        StatusProgress::new("Exporting…", Some(0.4)).remaining(Some(std::time::Duration::from_secs(95))).cancel("Cancel").show(ui);
+                    })
+                    .show(ui, |_, _| {})
+                    .output
+            },
+        )
     })
     .into()
 }

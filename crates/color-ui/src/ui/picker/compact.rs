@@ -2,7 +2,11 @@
 //! screen-pick button). The Full layout is in `full.rs`.
 
 use craft_theme::ColorModel;
+use craft_theme::variant::Tone;
+use craft_ui::buttons::Button;
+use craft_ui::choice::Swatch;
 use craft_ui::contract::{Bind, Entry, Gap, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::Row;
@@ -32,6 +36,13 @@ pub(super) struct Body<'a> {
     pub dynamic_tracks: bool,
     pub eyedropper: bool,
     pub eyedropper_busy: bool,
+    pub keeps_incomplete_hex: bool,
+    pub incomplete_hex_note: Option<Label>,
+    /// The first show leaves the hex field unfocused (`ColorPicker::hex_unfocused`).
+    pub hex_unfocused: bool,
+    pub key: Option<String>,
+    pub panel_error: Option<Label>,
+    pub retry_panel: bool,
 }
 
 impl<'a> Body<'a> {
@@ -40,7 +51,33 @@ impl<'a> Body<'a> {
         match self.layout {
             ColorPickerLayout::Compact => self.compact(ui, pass, got),
             ColorPickerLayout::Full => self.full(ui, pass, got),
+            ColorPickerLayout::SystemPanel => self.system_panel(ui, pass, got),
         }
+        if self.retry_panel {
+            let words = Env::of(ui).words::<ColorPickerWords>();
+            self.choose_button(ui, &words, got);
+        }
+        if let Some(error) = &self.panel_error {
+            Text::new(error.clone()).tone(Tone::Bad).show(ui);
+        }
+    }
+
+    fn system_panel(&self, ui: &mut Ui, pass: &Pass<'a>, got: &mut Collected) {
+        let words = Env::of(ui).words::<ColorPickerWords>();
+        Row::new().show(ui, |ui, _| {
+            let _ = Swatch::new(words.new_color.clone(), pass.shown.color).show(ui);
+            Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label_in(ui)).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
+            self.choose_button(ui, &words, got);
+        });
+        self.hex_note(ui, got);
+    }
+
+    fn choose_button(&self, ui: &mut Ui, words: &ColorPickerWords, got: &mut Collected) {
+        let mut button = Button::new(words.choose_color.clone());
+        if let Some(key) = &self.key {
+            button = button.automation_key(format!("{key}.native"));
+        }
+        got.choose = button.show(ui).clicks > 0;
     }
 
     /// The area at plot proportions and the strip, which set the width, over rows across it: the channel rows of one
@@ -86,9 +123,10 @@ impl<'a> Body<'a> {
         }
         // The hex field at the row's start; the rest of the row puts the screen-pick button at its end.
         Row::new().fill_width().show(ui, |ui, _| {
-            Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label()).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
+            Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label_in(ui)).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
             Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| self.sample_button(ui, &words, got));
         });
+        self.hex_note(ui, got);
     }
 
     /// The area in `shape` and the strip beside it, as tall as the area, for the mode of the pass.
@@ -106,6 +144,9 @@ impl<'a> Body<'a> {
                 .hide_marker_while_pressed(self.layout == ColorPickerLayout::Full)
                 .mark_at_pointer(self.layout == ColorPickerLayout::Full);
             let mut strip = ColorStrip::new(channel_name(model, mode.strip(), visible), mode, Bind::given(values));
+            if let Some(key) = &self.key {
+                area = area.automation_key(format!("{key}.area"));
+            }
             if let Some(levels) = levels {
                 area = area.quantize(levels);
                 strip = strip.quantize(levels);
@@ -143,6 +184,8 @@ impl<'a> Body<'a> {
         let field =
             TextField::hex(words.hex.as_str().to_owned(), Bind::given(pass.shows(pass.shown.color.to_rgba()))).empty(pass.shown.color.to_rgba());
         let field = if full { field.short_input(true).lower_case(true).held_into(&mut held) } else { field.submits() };
+        let field = if self.keeps_incomplete_hex { field.keeps_rejected() } else { field };
+        let field = if let Some(key) = &self.key { field.automation_key(format!("{key}.hex")) } else { field };
         let edit = match sizing {
             Some(sizing) => field.sizing(sizing),
             None => field,
@@ -154,6 +197,7 @@ impl<'a> Body<'a> {
         if pass.initial_focus && !pass.lab_lightness_first {
             focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
         }
+        got.hex_unparsed |= edit.unparsed;
         // A draft applies through the host's constraint only: snapped as typed, the colour the field applied would come
         // back moved and the field would drop the draft. The commit goes through Only Web Colors' snap as well, so a
         // typed 123456 commits as 003366.
@@ -161,6 +205,14 @@ impl<'a> Body<'a> {
         // The commit takes the typed digits through the rules once, so a host constraint that is not idempotent does
         // not apply twice to the draft it already moved, and exact RGB commits the typed 8-bit value.
         got.adopt_typed(edit, pass.shown, &|v, mine| *mine = mine.with_hex(*v, &typing), &|v, mine| *mine = mine.with_typed_hex(*v, &pass.rules));
+    }
+
+    /// The host's note under the hex row while the field's text is no colour (`ColorPicker::incomplete_hex_note`).
+    fn hex_note(&self, ui: &mut Ui, got: &Collected) {
+        let Some(note) = self.incomplete_hex_note.clone().filter(|_| got.hex_unparsed) else { return };
+        let note = Text::new(note).tone(Tone::Bad);
+        let note = if let Some(key) = &self.key { note.automation_key(format!("{key}.hexNote")) } else { note };
+        note.show(ui);
     }
 
     /// The screen-pick button; its press is the output's `screen_pick`.
