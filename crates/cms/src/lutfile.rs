@@ -467,6 +467,24 @@ pub fn parse_cube(text: &str) -> Result<LutFile, LutError> {
 /// root of the row count and the range is inferred from the largest value (#9121). A shaper that
 /// isn't the even ramp is applied before the table, as Photoshop does (#8982): see `apply_shaper`.
 pub fn parse_3dl(text: &str) -> Result<LutFile, LutError> {
+    parse_3dl_with_scale(text, ThreeDlScale::Standard)
+}
+
+/// How to interpret node codes in a `.3dl` without a valid `Mesh` output depth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ThreeDlScale {
+    /// The inference used by [`parse_3dl`], including floating-point tables and a
+    /// minimum depth of 12 bits for headerless integer tables.
+    Standard,
+    /// Treat the nodes as integers at the smallest of 8, 10, 12 or 16 bits that
+    /// covers the peak. Above 16 bits, normalize by the peak.
+    Integer,
+}
+
+/// Read a `.3dl` with an explicit scale policy for undeclared node depths.
+/// A valid `Mesh` declaration and the input shaper follow [`parse_3dl`] in both modes.
+pub fn parse_3dl_with_scale(text: &str, scale_policy: ThreeDlScale) -> Result<LutFile, LutError> {
     let mut mesh: Option<(u32, u32)> = None;
     let mut rows: Vec<[f64; 3]> = Vec::new();
     // How many numbers the first numeric line carried: a shaper of exactly `n` values (n ≤ 3)
@@ -547,7 +565,11 @@ pub fn parse_3dl(text: &str) -> Result<LutFile, LutError> {
                 return err(format!("{} rows is not a cube", rows.len()));
             }
             let max = rows.iter().flatten().fold(0.0f64, |a, &b| a.max(b));
-            (n, &rows[..], inferred_3dl_scale(max, header))
+            let scale = match scale_policy {
+                ThreeDlScale::Standard => inferred_3dl_scale(max, header),
+                ThreeDlScale::Integer => [255.0, 1023.0, 4095.0, 65535.0].into_iter().find(|&s| max <= s).unwrap_or(max),
+            };
+            (n, &rows[..], scale)
         }
     };
     let mut data = vec![0.0f32; n * n * n * 3];
@@ -1233,6 +1255,21 @@ mod tests {
             }
         }
         text
+    }
+
+    #[test]
+    fn integer_scale_uses_the_node_peak_only_without_a_mesh_declaration() {
+        for (peak, bits) in [(1.0, 8), (255.0, 8), (256.0, 10), (1023.0, 10), (1024.0, 12), (4096.0, 16)] {
+            let text = mesh_3dl(1, 16, 3, peak, false);
+            let bare = text.lines().skip(2).collect::<Vec<_>>().join("\n");
+            let declared = mesh_3dl(1, bits, 3, peak, false);
+            let inferred = parse_3dl_with_scale(&bare, ThreeDlScale::Integer).unwrap();
+            assert_eq!(inferred.data, parse_3dl(&declared).unwrap().data);
+            assert_eq!(parse_3dl_with_scale(&text, ThreeDlScale::Integer).unwrap().data, parse_3dl(&text).unwrap().data);
+            if peak == 1023.0 {
+                assert!(inferred.data[0] > 3.9 * parse_3dl(&bare).unwrap().data[0]);
+            }
+        }
     }
 
     #[test]
