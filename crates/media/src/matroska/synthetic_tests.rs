@@ -620,6 +620,42 @@ fn a_saved_sample_at_another_tracks_block_is_not_used() {
     });
 }
 
+/// Tables saved in the form before this one, from a scan that read an integer element over 8 bytes
+/// by its first 8 (here a second Timestamp in the cluster): whole, and they fit the file, but with
+/// other sample times than a scan gives now. The file is scanned again and its tables saved anew.
+#[test]
+fn tables_saved_in_an_earlier_form_are_not_used() {
+    use crate::matroska::index_store;
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut v = Vec::new();
+    el_uint(&mut v, TRACK_NUMBER, 1);
+    el_uint(&mut v, TRACK_TYPE, 1);
+    el_str(&mut v, CODEC_ID, "V_MPEG4/ISO/AVC");
+    let mut content = el_to(TIMESTAMP, &over_long(5000));
+    el(&mut content, SIMPLE_BLOCK, &block(1, 0, 0x80, &[0x65, 1]));
+    let bytes = with_tracks(&[v], 1000, &content);
+    let plain = OpenOptions::default();
+    let mut file = open_with(&bytes[..], &plain).unwrap();
+    let reference = scanned(&file);
+    assert_eq!(file.tracks[0].samples[0].pts, 1000);
+    file.clusters[0].timestamp = 5000;
+    file.tracks[0].samples[0].pts = 5000;
+    let tracks: Vec<_> = file.tracks.iter().map(|t| (t.number, t.samples.as_slice(), t.keyframes())).collect();
+    let mut earlier = index_store::encode(&file.clusters, &tracks, &[], &file.warnings, bytes.len() as u64);
+    earlier[..8].copy_from_slice(b"CMKVIX03");
+    earlier.truncate(earlier.len() - 8);
+    index_store::seal(&mut earlier);
+    let key = store_key(&Versioned(&bytes)).unwrap();
+    let store = std::sync::Arc::new(CountingStore::new(key.clone()));
+    store.kept.lock().unwrap().insert(key, earlier);
+    let registered = Registered::new(store.clone());
+    assert_eq!(scanned(&open_with(Versioned(&bytes), &plain).unwrap()), reference);
+    assert_eq!(store.counts(), (1, 1));
+    assert_eq!(scanned(&open_with(Versioned(&bytes), &plain).unwrap()), reference);
+    assert_eq!(store.counts(), (2, 1));
+    drop(registered);
+}
+
 /// Two Tags after the clusters, the SeekHead pointing at the second only: a scan reads them in the
 /// file's order, and so does an open from the store (not the SeekHead's target first).
 fn the_store_keeps_the_order_of_elements_after_the_clusters() {

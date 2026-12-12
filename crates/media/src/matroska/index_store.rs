@@ -82,8 +82,11 @@ pub(crate) fn index_store() -> Option<Arc<dyn IndexStore>> {
 
 /// How much of the start and of the end of a file its key is made of.
 const KEY_WINDOW: u64 = 64 * 1024;
-/// The first bytes of a saved index (format version 3: with the scan's warnings and a checksum).
-const MAGIC: &[u8; 8] = b"CMKVIX03";
+/// The first bytes of a saved index, with the version of its form in the last two. A change to what
+/// is saved raises it, and so does one to what a scan gives for the same bytes: tables saved under
+/// another version are not used. Version 4 is from a scan that reads an integer element over 8
+/// bytes as absent. Version 3 is from one that read its first 8, so it can hold other sample times.
+const MAGIC: &[u8; 8] = b"CMKVIX04";
 /// The seed of a saved index's checksum (FNV-1a of everything before it).
 const CHECK_SEED: u64 = 0xcbf2_9ce4_8422_2325;
 /// The encoded size of a sample without its `addition`.
