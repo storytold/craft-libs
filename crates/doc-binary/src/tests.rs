@@ -745,6 +745,29 @@ fn character_formatting_applied() {
     assert!(p.runs.first().is_some_and(|r| r.props.bold.is_none()));
 }
 
+/// sprmCIss is 0x2A48 with a one-byte operand: 1 superscript, 2 subscript, 0 baseline.
+#[test]
+fn vert_align_from_iss() {
+    let spec = RichSpec {
+        text: "super sub reset\r",
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+        fonts: vec!["Times New Roman"],
+        chpx_runs: vec![
+            (0, Vec::new()),
+            (6, grpprl(&[(0x2A48, &[0x01])])),  // superscript
+            (10, grpprl(&[(0x2A48, &[0x02])])), // subscript
+            (13, grpprl(&[(0x2A48, &[0x00])])), // back to baseline
+        ],
+        papx_entries: vec![(0, 0, Vec::new())],
+    };
+    let doc = read(&rich_doc(&spec)).expect("opens");
+    let p = para0(&doc);
+    let va = |i: usize| p.runs.get(i).and_then(|r| r.props.vert_align);
+    assert_eq!(va(1).as_ref().map(|v| matches!(v, craft_wordmodel::props::VertAlign::Superscript)), Some(true), "run 1 superscript: {:?}", p.runs);
+    assert_eq!(va(2).as_ref().map(|v| matches!(v, craft_wordmodel::props::VertAlign::Subscript)), Some(true), "run 2 subscript: {:?}", p.runs);
+    assert_eq!(va(3).as_ref().map(|v| matches!(v, craft_wordmodel::props::VertAlign::Baseline)), Some(true), "run 3 baseline: {:?}", p.runs);
+}
+
 #[test]
 fn font_and_size_from_style_and_direct() {
     let spec = RichSpec {
