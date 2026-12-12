@@ -17,6 +17,7 @@ use crate::docking::{
     DockEvent, DockGroup, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot, DockTargets, DockTo, DockWords, DragUnit, FloatSpace,
     FloatingGroup, FlyoutResize, GroupAt, GroupDrag, GroupGrip, HidePanels, IconicColumn, IconicMode, IconicSizes, PanelDrag, PanelKey, PanelSpec,
     PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, Titles, WindowColumn, actions, dock_states, fit_widths, frame, move_actions,
+    stacked_height,
 };
 use crate::layout_components::Stack;
 use crate::menu::{GroupItem, MenuWords, PanelMenu, PanelRow};
@@ -448,22 +449,28 @@ impl<P: Clone> Shift for ShownGroup<P> {
 
 /// A docked group whose host view shows apart from the tree (`DockPanels::group_view_apart`): its panels, the shown
 /// one, the rect the tree reserved for the view (under the grip strip of a rail) and the place it reserved for the
-/// view's focus stops (`focus::reserve_slot`), so they keep their place in Tab and F6 order.
+/// view's focus stops (`focus::reserve_slot`), so they keep their place in Tab and F6 order. A group of a column whose
+/// groups scroll carries the view the column shows them in, which cuts the host view.
 #[derive(Clone, Debug, PartialEq)]
 struct ApartGroup<P> {
     panels: Vec<P>,
     active: usize,
     rect: Rect,
     slot: Id,
+    clip: Option<Rect>,
 }
 
 impl<P: Clone> Shift for ApartGroup<P> {
     fn shifted(&self, by: &egui::RecordShift) -> Self {
-        ApartGroup { rect: self.rect.shifted(by), ..self.clone() }
+        ApartGroup { rect: self.rect.shifted(by), clip: self.clip.map(|clip| clip.shifted(by)), ..self.clone() }
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
-        ApartGroup { rect: self.rect.snapped(&to.rect, within), ..self.clone() }
+        let clip = match (self.clip, to.clip) {
+            (Some(clip), Some(to)) => Some(clip.snapped(&to, within)),
+            (clip, _) => clip,
+        };
+        ApartGroup { rect: self.rect.snapped(&to.rect, within), clip, ..self.clone() }
     }
 }
 
@@ -849,6 +856,8 @@ fn tree_view<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(view: &mut Tr
 /// A column as a memoized view: it replays while its key holds and no input reaches it.
 #[derive(MemoProps)]
 struct ColumnView<'v, 's, P> {
+    /// The column placement, independent of the order of its tabs.
+    id: Id,
     /// [`Pass::column_key`].
     key: u128,
     #[memo_props(hash = "a dock's panels are plain values it keys by their hash")]
@@ -872,7 +881,7 @@ fn column_view<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(view: &mut 
     if !crate::runtime::in_audit_run(ui.ctx()) {
         view.pass.report.column_ran = true;
     }
-    view.pass.column(ui, &view.name, view.column, view.at.clone());
+    view.pass.column(ui, &view.name, view.column, view.at.clone(), view.id);
     // The column takes no room in flow; the run covers its cell, so the pointer over it runs it again.
     ui.expand_to_include_rect(cell);
     view.pass.drawn_since(mark)
@@ -901,6 +910,8 @@ struct Passed<P> {
 /// a floating window, where nothing goes beside it.
 #[derive(Clone, Copy)]
 struct Look {
+    /// A column group keeps its identity across the addition or removal of the scrolling parent.
+    id: Option<Id>,
     minimized: bool,
     section: Option<bool>,
     in_window: bool,
@@ -1039,6 +1050,9 @@ struct Pass<'s, P> {
     apart_depth: usize,
     /// A revealed dock's host views stay in its layer, including views normally drawn apart.
     revealing_dock: bool,
+    /// The view the groups shown now scroll in, while a column whose groups are taller than it shows them: it cuts the
+    /// host views of those groups shown apart from the tree.
+    scroll_clip: Option<Rect>,
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
@@ -1387,6 +1401,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         dock: id,
         apart_depth: crate::runtime::open_depth(ctx),
         revealing_dock: false,
+        scroll_clip: None,
     };
 
     let key = GeometryKey { view: scene.view, sizes, config };
@@ -1727,7 +1742,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     body,
                     members,
                     *active,
-                    Look { minimized: false, section: None, in_window: false, flyout: false },
+                    Look { id: None, minimized: false, section: None, in_window: false, flyout: false },
                     GroupAt::Show(rect),
                 );
             }
@@ -1745,7 +1760,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     for (entry, height) in entries.iter().zip(&heights) {
                         let section = Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), *height));
                         top += height;
-                        let look = Look { minimized: !entry.open, section: Some(entry.open), in_window: false, flyout: false };
+                        let look = Look { id: None, minimized: !entry.open, section: Some(entry.open), in_window: false, flyout: false };
                         self.group(ui, inner, std::slice::from_ref(&entry.panel), 0, look, GroupAt::Show(section));
                     }
                 });
@@ -1945,6 +1960,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .panel_menu_glyphs(scene.config.panel_menu_glyphs)
                 .tab_look(scene.config.tab_look)
                 .command_states(states.clone());
+            if let Some(id) = look.id {
+                group = group.id(id);
+            }
             if look.in_window {
                 group = group.in_window();
             }
@@ -2009,7 +2027,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let slot = self.dock.with(("apart", PanelKey::of(anchor)));
         let apart_depth = self.apart_depth;
         if apart && reports {
-            self.report.apart.push(ApartGroup { panels: members.to_vec(), active, rect: view, slot });
+            self.report.apart.push(ApartGroup { panels: members.to_vec(), active, rect: view, slot, clip: self.scroll_clip });
         }
         let output = ui
             .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
@@ -2201,12 +2219,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// the tree's: egui parents a node by the `Ui` it is made in.)
     fn group_apart(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, group: &ApartGroup<P>) {
         let scene = self.scene;
-        let ApartGroup { panels, active, rect, slot } = group;
+        let ApartGroup { panels, active, rect, slot, clip } = group;
         let Some(shown) = panels.get(*active) else { return };
-        let (panels, active, rect) = (panels.as_slice(), *active, *rect);
+        let (panels, active, rect, clip) = (panels.as_slice(), *active, *rect, *clip);
         let ctx = ui.ctx().clone();
         crate::runtime::focus::fill_slot(&ctx, *slot, || {
             ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                // A group of a scrolled column shows only where the column's view shows it.
+                if let Some(clip) = clip {
+                    ui.set_clip_rect(ui.clip_rect().intersect(clip));
+                }
                 in_room(ui, rect, |ui| {
                     scene.hosted(shown, HostPart::View, ui, |ui| self.panels.borrow_mut().group_view(panels, active, ui, GroupAt::Show(rect), body))
                 })
@@ -2217,7 +2239,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// A group of a column, docked or in a floating window (`in_window`), in its column or in an iconic column's
     /// flyout (`flyout`).
     fn group_of(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, group: &Group<P>, at: GroupAt, in_window: bool, flyout: bool) -> Option<f32> {
-        let look = Look { minimized: group.minimized, section: None, in_window, flyout };
+        let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout };
         self.group(ui, body, &group.panels, group.active, look, at)
     }
 
@@ -2252,13 +2274,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// version, else run in this pass. `place` names the column among the area's: its dock edge and index, or its
     /// window, so the ids inside stay while its tabs move.
     fn shown_column(&mut self, ui: &mut Ui, name: &Label, column: &Column<P>, at: ColumnAt<P>, place: impl Hash + Debug) {
+        let id = self.dock.with(("column", place));
         let (Some(key), Some(first)) = (self.column_key(column, &at), column.panels().next().cloned()) else {
-            self.column(ui, name, column, at);
+            self.column(ui, name, column, at, id);
             return;
         };
-        let id = self.dock.with(("column", place));
         let cell = at.cell;
-        let view = ColumnView { key, first, pass: &mut *self, column, at, name: name.clone() };
+        let view = ColumnView { id, key, first, pass: &mut *self, column, at, name: name.clone() };
         // The view's room is the column's cell, so the pointer over the cell, and nowhere else, runs it.
         let drawn = ui.scope_builder(UiBuilder::new().max_rect(cell), |ui| MemoView::new(id, view, column_view::<P>).show(ui)).inner;
         if let Some(drawn) = drawn {
@@ -2790,7 +2812,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
 
     /// One column, docked or floating: its icons and their flyouts while it is collapsed, else its stacked groups,
     /// each group shown by `group_of`. What the user did on it becomes actions.
-    fn column(&mut self, ui: &mut Ui, name: &Label, column: &Column<P>, at: ColumnAt<P>) {
+    fn column(&mut self, ui: &mut Ui, name: &Label, column: &Column<P>, at: ColumnAt<P>, placement_id: Id) {
         let scene = self.scene;
         let spec = |panel: &P| scene.spec(panel).clone();
         let dock = self.dock;
@@ -2812,6 +2834,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let pass = RefCell::new(&mut *self);
             let draw = |ui: &mut Ui, rect: Rect, open: Option<P>| {
                 let shown = IconicColumn::new(name.clone(), dock, column, Bind::given(open), &spec)
+                    .id(placement_id.with("iconic column"))
                     .edge(edge)
                     .opens(opens)
                     .bar(bar)
@@ -2851,7 +2874,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         return Some(draw(ui, cell, open));
                     }
                     // Icons taller than the column scroll, so every panel's icon stays reachable in a short window.
-                    (Panel::new(name.clone()).id(dock.with(("icon scroll", column.panels().next()))).pad(Pad::None), height)
+                    (Panel::new(name.clone()).id(placement_id.with("icon scroll")).pad(Pad::None), height)
                 }
             };
             let (shown, height) = shown;
@@ -2907,21 +2930,52 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // The column's dividers carry the host's keys, which the column asks for each divider it reports.
             let host = self.panels;
             let source_key = |kind: &SourceKind<P>| host.borrow().source_key(kind);
-            let shown = DockColumn::new(name.clone(), dock, column, &spec)
-                .source_key(&source_key)
-                .edge(edge)
-                .bar(bar)
-                .arrow(self.arrow_of(column))
-                .within(within)
-                .auto_collapse(scene.auto_collapse)
-                .tab_look(scene.config.tab_look);
-            let shown = match card {
-                Some(place) => shown.card(place),
-                None => shown,
+            let arrow = self.arrow_of(column);
+            let column_id = placement_id.with("expanded column");
+            let show = |ui: &mut Ui, rect: Rect, scrolling: bool, pass: &mut Self| {
+                let shown = DockColumn::new(name.clone(), dock, column, &spec)
+                    .id(column_id)
+                    .saved_height_floors(scrolling)
+                    .source_key(&source_key)
+                    .edge(edge)
+                    .bar(bar)
+                    .arrow(arrow)
+                    .within(within)
+                    .auto_collapse(scene.auto_collapse)
+                    .tab_look(scene.config.tab_look);
+                let shown = match card {
+                    Some(place) => shown.card(place),
+                    None => shown,
+                };
+                shown.show_groups_at(ui, rect, |group, rect, ui, body| {
+                    // Measuring and replay may invoke this callback again, so the position comes from the layout.
+                    let index = column.groups.iter().position(|candidate| std::ptr::eq(candidate, group));
+                    let look =
+                        Look { id: Some(column_id.with(("group", index))), minimized: group.minimized, section: None, in_window, flyout: false };
+                    pass.group(ui, body, &group.panels, group.active, look, GroupAt::Show(rect));
+                })
             };
-            let output = shown.show_groups_at(ui, cell, |group, rect, ui, body| {
-                self.group_of(ui, body, group, GroupAt::Show(rect), in_window, false);
-            });
+            let bar_height = if bar == ColumnBar::Own { scene.sizes.bar } else { 0.0 };
+            let height = stacked_height(column, &spec, &scene.sizes) + bar_height + card.map_or(0.0, |_| 2.0 * scene.sizes.card);
+            let output = if height <= cell.height() {
+                show(ui, cell, false, self)
+            } else {
+                // Groups whose least heights are taller than the column scroll, so each group keeps its minimum and
+                // every group stays reachable in a short window.
+                let shown = Panel::new(name.clone()).id(placement_id.with("group scroll")).pad(Pad::None).show_at(ui, cell, |ui, _| {
+                    // design: allow[contract/allocate](the column lays its groups out in a rect of their own: the panel body claims their least heights and scrolls them)
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
+                    // The groups take drops and the pointer only where the view shows them.
+                    let outer = self.scroll_clip.replace(ui.clip_rect());
+                    DockTargets::<P>::register_clip(ui.ctx(), dock, self.scroll_clip);
+                    let output = show(ui, rect, true, self);
+                    DockTargets::<P>::register_clip(ui.ctx(), dock, outer);
+                    self.scroll_clip = outer;
+                    output
+                });
+                let Some(output) = shown.inner else { return };
+                output
+            };
             if crate::runtime::measure::effect(ui.ctx(), "dock::divider_report") {
                 let dividers = output.dividers.into_iter().map(|(divider, rect, node)| DockSource::new(SourceKind::Divider(divider), rect, node));
                 self.report.sources.extend(dividers);

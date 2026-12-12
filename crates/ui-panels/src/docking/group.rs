@@ -1021,6 +1021,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     return None;
                 }
                 let row = TabRow {
+                    id: cx.id,
                     anchor: self.anchor.clone(),
                     panels: self.panels.clone(),
                     marks,
@@ -1123,6 +1124,8 @@ pub(crate) fn strip_surface(look: PanelTabLook) -> SurfaceKind {
 /// outbox for what the user did.
 #[derive(MemoProps)]
 struct TabRow<'a, P> {
+    /// The group identity, independent of the scroll owner of the memoized tab row.
+    id: Id,
     /// The group's anchor panel, which names its drop spots.
     #[memo_props(hash = "a dock's panels are plain values it keys by their hash")]
     anchor: P,
@@ -1259,6 +1262,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
     let documents: Vec<PanelKey> = tabs.iter().filter(|tab| tab.document).map(|tab| tab.key).collect();
     // A press on a panel tab leaves key focus where it is, as in Photoshop: the document's keys keep working.
     let mut strip = panel_strip(name, row.look)
+        .id(row.id.with("tab strip"))
         .keeps_focus()
         .shown(shown_tab(panels, active))
         .tear_off()
