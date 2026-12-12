@@ -23,9 +23,9 @@ use winprint::ticket::{
 };
 
 use crate::sheets::{self, Fit, SAME};
-use crate::submission::{Failure, JobId, NativeStatus, Outcome, Receipt};
+use crate::submission::{JobId, NativeStatus, Outcome, Receipt};
 use crate::ticket::{self, Paper};
-use crate::windows_route::{self, GdiStage, Route};
+use crate::windows_route::{self, CopyRefusal, GdiStage, Route};
 use crate::{Cancel, Error, Job, Printer, PrinterPaper, Scaling, WindowsPaperChoice, WindowsPaperForm, dev_mode, rgb};
 
 fn spool_error(e: impl std::fmt::Display) -> Error {
@@ -662,7 +662,7 @@ pub(crate) fn submit_observing(
                 match ticket::one_job_sides(xml, !collation_only && offered.duplex != Some(false)) {
                     Some(two_sided) => repeat = Some(sheets::Repeat { copies, two_sided, collate: job.collate }),
                     None if (job.collate || count == 1) && !keep_one_job => jobs = copies,
-                    None => return Err(copy_order_refusal(keep_one_job)),
+                    None => return Err(windows_route::copy_order_refusal(CopyRefusal::Layout, keep_one_job)),
                 }
             } else if checked.is_err() {
                 ticket::verify_job_options(xml, job, count, offered)?;
@@ -681,12 +681,12 @@ pub(crate) fn submit_observing(
         let edits = sheets::plan(&read.sheets, paper, fit)?;
         let mut updated = None;
         if let Some(r) = repeat {
-            updated = read.repeated(&edits, r)?;
-            if updated.is_none() {
-                if (!r.collate && count > 1) || keep_one_job {
-                    return Err(copy_order_refusal(keep_one_job));
+            match read.repeated(&edits, r)? {
+                Ok(repeated) => updated = Some(repeated),
+                Err(cause) if (!r.collate && count > 1) || keep_one_job => {
+                    return Err(windows_route::copy_order_refusal(CopyRefusal::Repeat(cause), keep_one_job));
                 }
-                (repeat, jobs) = (None, r.copies);
+                Err(_) => (repeat, jobs) = (None, r.copies),
             }
         }
         if updated.is_none() && !edits.is_empty() {
@@ -805,15 +805,6 @@ pub(crate) fn submit_observing(
         message.push_str(" in grayscale; the driver kept color mode, so monochrome toner and charging are not guaranteed");
     }
     Ok(Receipt { message, ..accepted.unwrap_or_else(|| Receipt::message(String::new())) })
-}
-
-fn copy_order_refusal(keep_one_job: bool) -> Failure {
-    if keep_one_job {
-        return Failure::not_submitted(
-            "the printer's driver does not reliably order copies and the copies could not be arranged in one job; nothing was sent",
-        );
-    }
-    Failure::not_submitted("the printer's driver can't print these copies and the job could not be arranged in uncollated order; nothing was sent")
 }
 
 fn queue_receipt(status: JobStatus) -> Receipt {
