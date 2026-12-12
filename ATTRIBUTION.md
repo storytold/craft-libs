@@ -1,5 +1,34 @@
 # Attribution
 
+## Original HAM8 command and color fixtures
+
+`crates/image-codecs/tests/fixtures/iff-ham8/` contains original synthetic ILBM
+command/color grids, raw expected RGB/RGBA pixels, and their Python generator,
+by the PhotoCraft HAM8 contribution (OpenAI Codex-assisted), licensed
+MIT OR Apache-2.0. `generate.py` records all inputs and hand-tabulated expected
+colors; `manifest.json` records output hashes. Published ILBM and Commodore AA
+specifications are cited in the fixture README. No external artwork or decoder
+implementation source was used.
+
+## Original HAM6 command and color fixtures
+
+`crates/image-codecs/tests/fixtures/iff-ham6/` contains original synthetic ILBM
+command/color grids, raw expected RGB/RGBA pixels, and their Python generator, by
+the PhotoCraft HAM6 contribution (OpenAI Codex-assisted), licensed MIT OR Apache-2.0.
+The files are generated from the explicit original inputs and hand-tabulated colors
+in `generate.py`, using the public EA ILBM specification (January 1986, October
+1988 updates). No external artwork or source code was copied. The directory README
+and manifest record the source, recipe, complete inputs, dimensions and SHA-256 hashes.
+
+## Original Extra Half-Brite swatches
+
+`crates/image-codecs/tests/fixtures/iff-ehb/` contains original ILBM color swatches,
+raw expected RGB/RGBA pixels, and their Python generator, by the PhotoCraft EHB
+contribution (OpenAI Codex-assisted), licensed MIT OR Apache-2.0. The generator uses
+only the palette and patterns recorded there, from the public EA ILBM specification;
+no third-party artwork or source code was copied. The directory README and manifest
+record the specification, generation recipe, hashes and independent decoder check.
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of
