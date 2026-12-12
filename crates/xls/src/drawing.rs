@@ -12,7 +12,7 @@ use craft_officeart::props::{entries, prop};
 use craft_officeart::record::{MAX_DEPTH, Rec, Records};
 use craft_officeart::{dib, rt};
 
-use crate::model::ClientAnchor;
+use crate::model::{ClientAnchor, Picture};
 
 /// Bytes all of a workbook's pictures may produce together, inflated or copied.
 const MAX_PICTURE_BYTES: usize = 256 << 20;
@@ -190,6 +190,19 @@ fn shape(sp: &[u8], budget: &mut usize, cut: &mut bool) -> Option<PictureShape> 
     Some(PictureShape { pib: pib.filter(|p| *p > 0)?, anchor: anchor? })
 }
 
+/// Adds the pictures `shapes` show to a sheet's `pictures`, keeping at most `cap`, and whether
+/// a shape's picture was left out: unreadable, or past the cap.
+pub(crate) fn add_pictures(store: &BlipStore, shapes: Vec<PictureShape>, pictures: &mut Vec<Picture>, cap: usize) -> bool {
+    let mut skipped = false;
+    for shape in shapes {
+        match store.get(shape.pib) {
+            Some((data, mime)) if pictures.len() < cap => pictures.push(Picture { anchor: shape.anchor, data, mime }),
+            _ => skipped = true,
+        }
+    }
+    skipped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +281,23 @@ mod tests {
         assert_eq!(shown(3), Some(3), "the picture shown is read; the two before it weren't");
         assert_eq!(shown(3), Some(3), "shown again, it isn't charged again");
         assert_eq!(shown(1), None, "a second picture is past the allowance");
+    }
+
+    /// A sheet at its picture cap reads no more pictures, so one it would throw away doesn't use
+    /// up the allowance a later sheet's picture needs.
+    #[test]
+    fn a_sheet_at_its_picture_cap_reads_no_more_pictures() {
+        let png = |n: u8| [&[0x89, b'P', b'N', b'G'][..], &[n; 100]].concat();
+        let entry = |p: &[u8]| rec(0x0062, 0xF007, &fbse_of(&rec(0x6E00, 0xF01E, &[&[0u8; 17][..], p].concat())));
+        let dgg = rec(0x000F, 0xF000, &rec(0x002F, 0xF001, &[entry(&png(1)), entry(&png(2)), entry(&png(3))].concat()));
+        // Room for two pictures' copies (104 bytes each), not three.
+        let store = BlipStore::within(dgg, 250);
+        let at = |pib| PictureShape { pib, anchor: ClientAnchor::default() };
+        let (mut first, mut second) = (Vec::new(), Vec::new());
+        assert!(add_pictures(&store, vec![at(1), at(2)], &mut first, 1), "the second shape is past the cap");
+        assert_eq!(first.len(), 1);
+        assert!(!add_pictures(&store, vec![at(3)], &mut second, 1), "the later sheet's picture fits the allowance");
+        assert_eq!(second.iter().map(|p| p.data[4]).collect::<Vec<_>>(), [3]);
     }
 
     #[test]

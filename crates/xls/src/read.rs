@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::formula::{Links, Mode, SupBook, Unsupported, Xti, cell_error, decode};
 use crate::model::{
-    CalcMode, Cell, CellRef, Column, ConditionRule, ConditionalFormat, DefinedName, Formula, Note, Picture, Range, Row, Sheet, Value, View,
+    CalcMode, Cell, CellRef, Column, ConditionRule, ConditionalFormat, DefinedName, Formula, Note, Range, Row, Sheet, Value, View,
     Visibility, Workbook,
 };
 use crate::records::{Cursor, Record, Records};
@@ -701,15 +701,9 @@ fn finish_sheet(mut st: SheetState<'_>, budget: &mut Budget, report: &mut Report
     resolve_pending(&mut st, budget, &arrays, &shared, &pending);
     blank_array_followers(&mut st, &pending);
     // A drawing the workbook's record allowance cut short may have lost pictures.
-    let (shapes, mut skipped_pictures) = drawing::picture_shapes(&std::mem::take(&mut st.drawing), &mut budget.drawing_records);
-    for shape in shapes {
-        let blip = st.g.blips.get(shape.pib);
-        match blip {
-            Some((data, mime)) if st.sheet.pictures.len() < MAX_PICTURES => st.sheet.pictures.push(Picture { anchor: shape.anchor, data, mime }),
-            _ => skipped_pictures = true,
-        }
-    }
-    if skipped_pictures {
+    let (shapes, cut) = drawing::picture_shapes(&std::mem::take(&mut st.drawing), &mut budget.drawing_records);
+    let skipped = drawing::add_pictures(&st.g.blips, shapes, &mut st.sheet.pictures, MAX_PICTURES);
+    if cut || skipped {
         report.warn(Warning::PicturesSkipped);
     }
     // A Note names its text's object, whose TxO came earlier in the substream.
