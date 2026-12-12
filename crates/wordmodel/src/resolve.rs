@@ -208,6 +208,9 @@ pub struct ResolvedPara {
     #[serde(default)]
     pub padding: [f32; 4],
     pub bidi: bool,
+    /// Effective flow after style resolution. None inherits the enclosing cell or section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_direction: Option<crate::props::ParagraphTextDirection>,
     pub drop_cap: u8,
     /// The drop cap hangs in the margin (see `ParaProps::drop_cap_margin`).
     #[serde(default)]
@@ -301,6 +304,7 @@ impl ResolvedPara {
                     .map(|s| s.filter(|l| !l.is_drawn() && l.space.is_finite() && l.space > 0.0).map_or(0.0, |l| l.space.min(1584.0)))
             }),
             bidi: p.bidi.unwrap_or(false),
+            text_direction: p.text_direction,
             drop_cap: p.drop_cap.unwrap_or(0).min(10),
             drop_cap_margin: p.drop_cap_margin.unwrap_or(false),
             drop_cap_distance: p.drop_cap_distance.filter(|d| d.is_finite()).unwrap_or(0.0).clamp(0.0, MAX_DROP_CAP_DISTANCE),

@@ -2435,3 +2435,14 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
 }
+
+#[test]
+fn cell_direction_survives_rtf() {
+    use craft_wordmodel::props::TextDirection::*;
+    let input = br"{\rtf1\ansi\trowd\cltxbtlr\cellx1000\cltxtbrl\cellx2000\cellx3000\intbl up\cell down\cell plain\cell\row}";
+    let d = import(input).unwrap();
+    for doc in [&d, &import(export(&d).as_bytes()).unwrap()] {
+        let cells = &doc.body[0].as_table().unwrap().rows[0].cells;
+        assert_eq!(cells.iter().map(|c| c.props.text_direction).collect::<Vec<_>>(), [Up, Down, Horizontal]);
+    }
+}

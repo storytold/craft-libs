@@ -146,9 +146,7 @@ fn sectpr_body(w: &mut W, s: &SectionProps) {
         if s.title_page {
             w.empty("w:titlePg", &[]);
         }
-        if s.text_direction.is_turned() || s.text_direction_set {
-            w.val("w:textDirection", s.text_direction.ooxml());
-        }
+        crate::write::props::direction(w, s.text_direction, s.text_direction_set, s.text_direction_variant);
         if s.rtl {
             w.empty("w:bidi", &[]);
         }

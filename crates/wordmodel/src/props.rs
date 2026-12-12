@@ -214,6 +214,14 @@ mod tests {
         assert_eq!(TextDirection::from_ooxml("é?"), TextDirection::Horizontal);
     }
 
+    #[test]
+    fn direction_readers_agree_on_line_progression() {
+        for value in ["lrTb", "tbRl", "btLr", "lrTbV", "tbRlV", "tbLrV", "btLrV", "tb", "tbV", "lr", "lrV", "rl", "rlV", "tbLr"] {
+            let direction = ParagraphTextDirection::from_ooxml(value).unwrap();
+            assert_eq!(TextDirection::from_ooxml(value), direction.turn(), "{value}");
+        }
+    }
+
     /// #865: a colour reads as `format.color` takes it (`RRGGBB`, `#RRGGBB`, `auto`), while what
     /// documents and settings already hold reads and writes exactly as before.
     #[test]

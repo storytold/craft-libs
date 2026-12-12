@@ -827,6 +827,12 @@ impl Writer {
                 } else if c.rowspan > 1 {
                     out.push_str("\\clvmgf");
                 }
+                use craft_wordmodel::props::TextDirection;
+                match c.direction {
+                    TextDirection::Down => out.push_str(r"\cltxtbrl"),
+                    TextDirection::Up => out.push_str(r"\cltxbtlr"),
+                    TextDirection::Horizontal | TextDirection::DownLeftToRight => {}
+                }
                 match c.valign {
                     Some(VAlign::Top) => out.push_str("\\clvertalt"),
                     Some(VAlign::Center) => out.push_str("\\clvertalc"),

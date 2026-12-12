@@ -71,3 +71,40 @@ proptest::proptest! {
         let _ = craft_html::doc::export(&d);
     }
 }
+
+#[test]
+fn paragraph_direction_is_written_as_css() {
+    use craft_wordmodel::{Document, Path, StoryRef, props::ParagraphTextDirection::*};
+    let mut doc = Document::from_text("up\ndown\nleft");
+    for (i, dir) in [BtLrV, TbRl, TbLrV].into_iter().enumerate() {
+        doc.para_mut(StoryRef::Body, &Path::top(i)).unwrap().props.text_direction = Some(dir);
+    }
+    let html = craft_html::doc::export_fragment(&doc);
+    for mode in ["sideways-lr", "sideways-rl", "vertical-lr"] {
+        assert!(html.contains(&format!("writing-mode:{mode}")), "{html}");
+    }
+}
+
+#[test]
+fn single_paragraph_cell_keeps_its_direction_override() {
+    use craft_flow::{Cell, FTable, Flow, Para};
+    use craft_wordmodel::props::{ParaProps, ParagraphTextDirection, TextDirection};
+    let props = ParaProps { text_direction: Some(ParagraphTextDirection::LrTb), ..Default::default() };
+    let para = Para { extra: Some(Box::new(props)), ..Default::default() };
+    let cell = Cell { direction: TextDirection::Up, blocks: vec![FBlock::Para(para)], ..Default::default() };
+    let table = FTable { rows: vec![vec![cell]], ..Default::default() };
+    let html = craft_html::doc::export_flow(&Flow { blocks: vec![FBlock::Table(table)], ..Default::default() }, "en");
+    assert!(html.contains("writing-mode:sideways-lr"), "{html}");
+    assert!(html.contains(r#"<p style="writing-mode:horizontal-tb">"#), "{html}");
+}
+
+#[test]
+fn nested_table_resets_vertical_writing_mode() {
+    use craft_flow::{Cell, FTable, Flow};
+    use craft_wordmodel::props::TextDirection;
+    let table = |cell| FBlock::Table(FTable { rows: vec![vec![cell]], ..Default::default() });
+    let outer = Cell { direction: TextDirection::Up, blocks: vec![table(Cell::default())], ..Default::default() };
+    let html = craft_html::doc::export_flow(&Flow { blocks: vec![table(outer)], ..Default::default() }, "en");
+    let (_, nested) = html.split_once("writing-mode:sideways-lr").unwrap();
+    assert!(nested.split_once("<td").unwrap().0.contains("writing-mode:horizontal-tb"), "{html}");
+}

@@ -84,20 +84,20 @@ fn paragraph_text_direction_round_trips_through_two_saves_and_json() {
     use craft_wordmodel::props::ParaProps;
     use craft_wordmodel::props::ParagraphTextDirection;
 
-    let values = ["lrTb", "lrTbV", "tb", "tbRl", "tbRlV", "tbLr", "tbLrV", "btLr", "tbV", "rl", "rlV", "lr", "lrV"];
+    let values = ["lrTb", "lrTbV", "tb", "tbRl", "tbRlV", "tbLr", "tbLrV", "btLr", "btLrV", "tbV", "rl", "rlV", "lr", "lrV"];
     let mut body: String =
         values.iter().map(|value| format!(r#"<w:p><w:pPr><w:textDirection w:val="{value}"/></w:pPr><w:r><w:t>{value}</w:t></w:r></w:p>"#)).collect();
     body.push_str(r#"<w:p><w:r><w:t>Inherited</w:t></w:r></w:p>"#);
     let d = craft_docx::read(&docx(&body)).unwrap();
     let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
     for (para, value) in paras.iter().zip(values) {
-        assert_eq!(para.props.text_direction, ParagraphTextDirection::from_ooxml(value), "{value}");
+        assert_eq!(para.props.text_direction.map(ParagraphTextDirection::ooxml), Some(value), "{value}");
+        let json = serde_json::to_value(&para.props).unwrap();
+        assert_eq!(json["textDirection"], value);
+        let decoded: ParaProps = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded.text_direction, para.props.text_direction, "{value}");
     }
     assert_eq!(paras[values.len()].props.text_direction, None);
-    let json = serde_json::to_value(&paras[0].props).unwrap();
-    assert_eq!(json["textDirection"], "lrTb");
-    let decoded: ParaProps = serde_json::from_value(json).unwrap();
-    assert_eq!(decoded.text_direction, Some(ParagraphTextDirection::LrTb));
 
     let first = craft_docx::write(&d).unwrap();
     let xml = document_xml(&first);
@@ -118,6 +118,9 @@ fn paragraph_style_text_direction_is_preserved_and_direct_value_overrides_it() {
     let styles = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Vertical"><w:name w:val="Vertical"/><w:pPr><w:textDirection w:val="tbRl"/></w:pPr></w:style></w:styles>"#;
     let body = r#"<w:p><w:pPr><w:pStyle w:val="Vertical"/></w:pPr><w:r><w:t>Style</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Vertical"/><w:textDirection w:val="lrTb"/></w:pPr><w:r><w:t>Override</w:t></w:r></w:p>"#;
     let d = craft_docx::read(&docx_with_styles(body, styles)).unwrap();
+    let flow = |index: usize| d.styles.resolve_para(&d.body[index].as_para().unwrap().props).text_direction.map(|dir| dir.turn());
+    assert_eq!(flow(0), Some(TextDirection::Down));
+    assert_eq!(flow(1), Some(TextDirection::Horizontal));
     let xml = document_xml(&craft_docx::write(&d).unwrap());
     assert_eq!(xml.matches(r#"<w:pStyle w:val="Vertical"/>"#).count(), 2, "both paragraphs keep their style: {xml}");
     assert!(xml.contains(r#"<w:pStyle w:val="Vertical"/><w:textDirection w:val="lrTb"/>"#), "direct horizontal is explicit: {xml}");
@@ -126,4 +129,34 @@ fn paragraph_style_text_direction_is_preserved_and_direct_value_overrides_it() {
     let mut styles_xml = String::new();
     z.by_name("word/styles.xml").unwrap().read_to_string(&mut styles_xml).unwrap();
     assert!(styles_xml.contains(r#"<w:textDirection w:val="tbRl"/>"#), "style value survives: {styles_xml}");
+}
+
+#[test]
+fn cell_and_section_direction_survive_two_saves() {
+    use TextDirection::*;
+    for (value, turn) in
+        [("lrTb", Horizontal), ("tbRl", Down), ("btLr", Up), ("btLrV", Up), ("lrTbV", Horizontal), ("tbRlV", Down), ("tbLrV", DownLeftToRight)]
+    {
+        let dir = format!(r#"<w:textDirection w:val="{value}"/>"#);
+        let mut bytes = docx(&format!(
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr>{dir}</w:tcPr><w:p/></w:tc></w:tr></w:tbl><w:p/><w:sectPr>{dir}</w:sectPr>"#
+        ));
+        for _ in 0..2 {
+            let d = craft_docx::read(&bytes).unwrap();
+            assert_eq!(d.body[0].as_table().unwrap().rows[0].cells[0].props.text_direction, turn);
+            assert_eq!(d.sections()[0].1.text_direction, turn);
+            bytes = craft_docx::write(&d).unwrap();
+            let xml = document_xml(&bytes);
+            assert_eq!(xml.matches(&dir).count(), 2, "{value}: {xml}");
+        }
+    }
+}
+
+#[test]
+fn edited_rotation_wins_over_imported_glyph_variant() {
+    let mut d = craft_docx::read(&docx(r#"<w:p/><w:sectPr><w:textDirection w:val="tbRlV"/></w:sectPr>"#)).unwrap();
+    d.section_mut(0).text_direction = TextDirection::Up;
+    let xml = document_xml(&craft_docx::write(&d).unwrap());
+    assert!(xml.contains(r#"<w:textDirection w:val="btLr"/>"#), "{xml}");
+    assert!(!xml.contains("tbRlV"));
 }

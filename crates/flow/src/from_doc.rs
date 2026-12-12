@@ -204,12 +204,13 @@ pub fn tabs_from_indent(doc: &Document) -> bool {
     doc.settings.odf.is_some_and(|o| o.tabs_from_indent)
 }
 
-/// The paragraph formatting only [`Para::extra`] holds that `p` sets itself; `None` when none.
+/// Extra properties, including resolved shading and text direction for writers without the style chain.
 fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<Box<craft_wordmodel::props::ParaProps>> {
+    let resolved = doc.styles.resolve_para(p);
     let tabs = p.tabs.clone().filter(|t| !t.is_empty()).map(|mut tabs| {
         // Measured from the paragraph's indent where the document measures them so (ODT).
         if tabs_from_indent(doc) {
-            let indent = doc.styles.resolve_para(p).indent_left;
+            let indent = resolved.indent_left;
             for t in &mut tabs {
                 t.pos = (t.pos - indent).clamp(-1584.0, 1584.0);
             }
@@ -219,10 +220,11 @@ fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<B
     let style = p.style.clone().filter(|id| is_custom_style(doc, id));
     // Its own, else its custom style's: the kind doesn't say (it stops at Heading 6, and is the
     // heading style's where the style is based on one).
-    let outline_level = p.outline_level.or_else(|| style.as_ref().and_then(|_| doc.styles.resolve_para(p).outline_level));
+    let outline_level = p.outline_level.or_else(|| style.as_ref().and(resolved.outline_level));
     let x = craft_wordmodel::props::ParaProps {
         tabs,
-        shading: doc.styles.resolve_para(p).shading,
+        shading: resolved.shading,
+        text_direction: resolved.text_direction,
         style,
         contextual_spacing: p.contextual_spacing,
         bidi: p.bidi.filter(|b| *b),

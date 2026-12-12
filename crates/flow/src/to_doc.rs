@@ -162,6 +162,7 @@ fn para_props(p: &Para, list_num: Option<u32>) -> ParaProps {
         out.list_item = p.item.map(|l| l.min(8));
     }
     out.align = p.align;
+    out.text_direction = p.extra.as_ref().and_then(|x| x.text_direction);
     if p.rtl {
         out.bidi = Some(true);
     }

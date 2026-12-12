@@ -67,7 +67,7 @@ impl Kashida {
 
 /// Paragraph-level text flow (`w:pPr/w:textDirection`, ECMA-376 §17.3.1.41).
 ///
-/// Kept separate from [`super::TextDirection`], whose three values model the table-cell direction
+/// Kept separate from [`super::TextDirection`], whose values model the table-cell direction
 /// control. These values preserve the exact OOXML direction through JSON and DOCX saves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,9 +85,22 @@ pub enum ParagraphTextDirection {
     RlV,
     Lr,
     LrV,
+    /// Bottom-to-top flow with vertical glyphs, distinct from `btLr`.
+    BtLrV,
 }
 
 impl ParagraphTextDirection {
+    /// Line progression for layout, separate from glyph orientation and bidi.
+    pub fn turn(self) -> super::TextDirection {
+        use super::TextDirection::*;
+        match self {
+            Self::LrTb | Self::LrTbV | Self::Tb | Self::TbV => Horizontal,
+            Self::TbRl | Self::TbRlV | Self::Rl | Self::RlV => Down,
+            Self::BtLr | Self::BtLrV | Self::Lr => Up,
+            Self::TbLr | Self::TbLrV | Self::LrV => DownLeftToRight,
+        }
+    }
+
     pub fn from_ooxml(value: &str) -> Option<Self> {
         match value {
             "lrTb" => Some(Self::LrTb),
@@ -98,6 +111,7 @@ impl ParagraphTextDirection {
             "tbLr" => Some(Self::TbLr),
             "tbLrV" => Some(Self::TbLrV),
             "btLr" => Some(Self::BtLr),
+            "btLrV" => Some(Self::BtLrV),
             "tbV" => Some(Self::TbV),
             "rl" => Some(Self::Rl),
             "rlV" => Some(Self::RlV),
@@ -117,6 +131,7 @@ impl ParagraphTextDirection {
             Self::TbLr => "tbLr",
             Self::TbLrV => "tbLrV",
             Self::BtLr => "btLr",
+            Self::BtLrV => "btLrV",
             Self::TbV => "tbV",
             Self::Rl => "rl",
             Self::RlV => "rlV",

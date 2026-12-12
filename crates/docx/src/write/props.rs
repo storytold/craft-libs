@@ -754,9 +754,7 @@ fn tcpr_inner(w: &mut W, c: &CellProps) {
     } else if let Some(m) = &c.partial_margins {
         margin_sides(w, "w:tcMar", m);
     }
-    if c.text_direction.is_turned() || c.text_direction_set {
-        w.val("w:textDirection", c.text_direction.ooxml());
-    }
+    crate::write::props::direction(w, c.text_direction, c.text_direction_set, c.text_direction_variant);
     match c.valign {
         None => {}
         Some(VAlign::Top) => w.val("w:vAlign", "top"),
@@ -798,5 +796,19 @@ fn table_float(w: &mut W, f: &TableFloat) {
     w.empty("w:tblpPr", &a);
     if !f.overlap {
         w.val("w:tblOverlap", "never");
+    }
+}
+
+/// A subsequent change of rotation takes precedence over the imported variant.
+pub(super) fn direction(
+    w: &mut W,
+    turn: craft_wordmodel::props::TextDirection,
+    explicit: bool,
+    variant: Option<craft_wordmodel::props::ParagraphTextDirection>,
+) {
+    if let Some(value) = variant.filter(|v| v.turn() == turn) {
+        w.val("w:textDirection", value.ooxml());
+    } else if turn.is_turned() || explicit {
+        w.val("w:textDirection", turn.ooxml());
     }
 }

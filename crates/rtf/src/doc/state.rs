@@ -297,6 +297,7 @@ pub(super) struct CellDef {
     /// width and `\brdrcf` colour).
     pub(super) borders: craft_wordmodel::props::Borders,
     pub(super) valign: Option<VAlign>,
+    pub(super) direction: craft_wordmodel::props::TextDirection,
 }
 
 /// Page size and margins in twips (`\paperw`, `\margl`… and their `…sxn` section forms).
