@@ -1652,7 +1652,11 @@ impl Styles {
                 let align = chain.iter().find_map(|(_, s)| s.align);
                 let keep_next = chain.iter().find_map(|(_, s)| s.keep_next).unwrap_or(false);
                 let contextual = chain.iter().find_map(|(_, s)| s.contextual);
-                (kind, ParaLook { kind, align, keep_next, fmt, spacing, contextual, ..Default::default() })
+                // The nearest writing mode, as for a paragraph's own ([`Self::para`]): the kind's
+                // style holds it, so a heading in it needs none of its own.
+                let mode = chain.iter().find(|(_, s)| s.direction.is_some());
+                let (rtl, direction) = (mode.and_then(|(_, s)| s.rtl), mode.and_then(|(_, s)| s.direction));
+                (kind, ParaLook { kind, align, keep_next, fmt, spacing, contextual, rtl, direction, ..Default::default() })
             })
             .collect()
     }

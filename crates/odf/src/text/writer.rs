@@ -17,7 +17,7 @@ pub(super) use indexes::{IndexKind, index_instr};
 use notes::annotation_name;
 pub(super) use props::{
     align_attr, border_attrs, generated_style, generating_style, is_script, lang_attrs, odf_border, odf_name, props_text, script_attrs,
-    spacing_props, tab_stops,
+    spacing_props, tab_stops, writing_mode_attrs,
 };
 use props::{parent_style, text_props};
 use tracked::{Item, join_deleted_marks};
@@ -434,25 +434,7 @@ impl Writer {
         if let Some(c) = p.extra.as_ref().and_then(|x| x.contextual_spacing) {
             props.push_str(&format!(" style:contextual-spacing=\"{c}\""));
         }
-        // A vertical writing mode determines line progression independently of bidi.
-        use craft_wordmodel::props::TextDirection;
-        let bidi = p.extra.as_ref().and_then(|x| x.bidi);
-        let mode = p.extra.as_ref().and_then(|x| x.text_direction).map(|d| d.turn());
-        // ODF has one writing mode for both axes. Preserve the independent
-        // bidi override in a foreign attribute when the mode is vertical.
-        if let Some(bidi) = bidi
-            && !matches!(mode, None | Some(TextDirection::Horizontal))
-        {
-            props.push_str(&format!(r#" xmlns:wc="urn:storytold:wordcraft:odf:1.0" wc:bidi="{bidi}""#));
-        }
-        props.push_str(match mode {
-            Some(TextDirection::Down) => r#" style:writing-mode="tb-rl""#,
-            Some(TextDirection::DownLeftToRight) => r#" style:writing-mode="tb-lr""#,
-            Some(TextDirection::Up) => r#" loext:writing-mode="bt-lr""#,
-            _ if bidi == Some(true) => r#" style:writing-mode="rl-tb""#,
-            Some(TextDirection::Horizontal) => r#" style:writing-mode="lr-tb""#,
-            None => "",
-        });
+        props.push_str(&writing_mode_attrs(p.extra.as_ref().and_then(|x| x.bidi), p.extra.as_ref().and_then(|x| x.text_direction)));
         // How its lines break across pages (§20.247, §20.251, §20.250).
         if p.extra.as_ref().and_then(|x| x.keep_lines) == Some(true) {
             props.push_str(" fo:keep-together=\"always\"");

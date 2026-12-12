@@ -360,6 +360,11 @@ fn apply_look(doc: &mut Document, kind: model::Kind, look: &super::styles::ParaL
     if look.contextual.is_some() {
         p.contextual_spacing = look.contextual;
     }
+    // Its writing mode, as a custom style's: a heading the style turns runs turned.
+    if look.direction.is_some() {
+        p.bidi = look.rtl.filter(|r| *r);
+        p.text_direction = look.direction;
+    }
 }
 
 /// Number the headings as the outline style `levels` does (ODF 1.3 §16.34): one list whose
