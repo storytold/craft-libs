@@ -1811,23 +1811,13 @@ fn mbaff_slice_cut_between_the_macroblocks_of_a_pair() {
             stream.extend(&slice_a[..len]);
             stream.extend(&slice_b);
             for threads in [1, 3] {
-                // (a panic inside a picture job is caught and reported as an internal error, by
-                // `decode` itself or later by `take_error`)
-                let no_panic = |e: &dyn std::fmt::Display| {
-                    assert!(!e.to_string().contains("internal error"), "cabac={cabac} len={len} threads={threads}: {e}");
-                };
+                // errors are expected; a panic inside a picture job is caught and counted (its
+                // internal error can hide behind the cut slice's error), and flush waits for
+                // every job
                 let mut dec = Decoder::with_threads(threads);
-                let mut out = match dec.decode(&stream, 0) {
-                    Ok(out) => out,
-                    Err(e) => {
-                        no_panic(&e);
-                        Vec::new()
-                    }
-                };
-                out.extend(dec.flush());
-                if let Some(e) = dec.take_error() {
-                    no_panic(&e);
-                }
+                let _ = dec.decode(&stream, 0);
+                dec.flush();
+                assert_eq!(dec.caught_panics(), 0, "cabac={cabac} len={len} threads={threads}");
             }
         }
     }
