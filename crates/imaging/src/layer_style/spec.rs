@@ -59,7 +59,8 @@ pub enum FieldKind {
     /// An angle dial and field, −180..=180°. With the effect's `useGlobalLight` on, it edits the
     /// shared light angle.
     Angle,
-    /// A pattern from the host's pattern list; the first entry when the value is empty.
+    /// A pattern from the host's pattern list; the first entry when the value is empty. When the
+    /// spec's defaults have a `phase` point, a Snap to Origin button beside it sets `phase` to (0, 0).
     Pattern,
     /// A contour thumbnail with the preset picker and the Contour Editor; `anti_alias` is the
     /// key of the effect's Anti-aliased check shown beside it, when the effect has one.
@@ -149,7 +150,9 @@ impl EffectSpec {
     ///   black to white, false, linear, 90, 100, custom, and `offset` (0, 0), a point with no
     ///   field that the drag on the image moves.
     /// - Pattern Overlay: blend; opacity; pattern Pattern; angle; scale Scale 1..1000 %; link Link
-    ///   with Layer. Defaults: Normal, 100, "", 0, 100, true.
+    ///   with Layer. Defaults: Normal, 100, "", 0, 100, true, and `phase` (0, 0), the pattern's
+    ///   origin in pixels with no field: from the layer's top-left corner with Link with Layer on,
+    ///   else from the document's. The page's Snap to Origin sets it to (0, 0).
     /// - Bevel & Emboss: style Style (outer Outer Bevel, inner Inner Bevel, emboss Emboss, pillow
     ///   Pillow Emboss, stroke Stroke Emboss); technique Technique (smooth Smooth, chiselHard Chisel Hard, chiselSoft
     ///   Chisel Soft); depth Depth 1..1000 %; direction Direction (up Up, down Down); size 0..250
@@ -367,6 +370,7 @@ impl EffectSpec {
                     ("angle", num(0.0)),
                     ("scale", num(100.0)),
                     ("link", StyleValue::Bool(true)),
+                    ("phase", StyleValue::Point([0.0, 0.0])),
                 ],
             ),
             EffectKind::BevelEmboss => (

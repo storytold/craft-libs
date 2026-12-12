@@ -42,6 +42,8 @@ craft_ui::words! {
         new_style: "layerStyle.newStyle" = "New Style…";
         make_default: "layerStyle.makeDefault" = "Make Default";
         reset_to_default: "layerStyle.resetToDefault" = "Reset to Default";
+        /// The Pattern Overlay page's button beside the pattern that sets its origin offset to (0, 0).
+        snap_to_origin: "layerStyle.snapToOrigin" = "Snap to Origin";
         /// The colour picker's title for an effect colour.
         color_picker_title: "layerStyle.colorPickerTitle" = "Color Picker (Layer Style Color)";
         /// One line over a page whose host values have the wrong type; `{field}` names the first.

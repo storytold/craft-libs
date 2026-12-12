@@ -260,6 +260,34 @@ fn page_shows_defaults_under_the_values_and_writes_only_edits() {
     assert_eq!(written.number("opacity"), None, "only the edited key is written");
 }
 
+/// Snap to Origin beside Pattern Overlay's pattern moves a moved pattern's origin back to (0, 0) in one edit, and
+/// leaves the other values as they are.
+#[trial]
+fn pattern_overlay_snap_to_origin_sets_the_phase_to_zero() {
+    let mut params = EffectSpec::photoshop(EffectKind::PatternOverlay).defaults;
+    params.set("phase", StyleValue::Point([12.0, -7.0]));
+    params.set("scale", StyleValue::Number(250.0));
+    let (mut fixture, host) = page_rig(EffectKind::PatternOverlay, Some(params));
+    let snap = one(&fixture, Role::BUTTON, "Snap to Origin");
+    fixture.click(&snap);
+    fixture.idle(2);
+    let host = host.borrow();
+    let [edit] = host.edits.as_slice() else { panic!("one edit: {}", host.edits.len()) };
+    let written = edit.value().and_then(|style| style.effect(EffectId(1))).map(|e| e.params.clone()).unwrap_or_default();
+    assert_eq!(written.get("phase"), Some(&StyleValue::Point([0.0, 0.0])));
+    assert_eq!(written.number("scale"), Some(250.0), "the other values stay");
+}
+
+/// Only Pattern Overlay's page offers Snap to Origin.
+#[trial]
+fn only_the_pattern_overlay_page_offers_snap_to_origin() {
+    for kind in EffectKind::ALL {
+        let (fixture, _host) = page_rig(kind, None);
+        let shown = !named(&fixture, Role::BUTTON, "Snap to Origin").is_empty();
+        assert_eq!(shown, kind == EffectKind::PatternOverlay, "{kind:?}");
+    }
+}
+
 /// A Drop Shadow with its own `size`, so an action that rewrote an effect's values shows up in the tests below.
 fn shadow(id: u32, size: f64) -> EffectInstance {
     let mut params = StyleParams::default();
