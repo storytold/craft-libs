@@ -37,6 +37,15 @@ use craft_theme::{Rgba, Srgba};
 use egui::Ui;
 use std::ops::RangeInclusive;
 
+// Keep file-action words separate so existing exhaustive SaveForWebWords literals remain valid.
+craft_ui::words! {
+    /// The optional color table file actions.
+    struct TableFileWords {
+        save_table: "saveForWeb.saveTable" = "Save Color Table…";
+        load_table: "saveForWeb.loadTable" = "Load Color Table…";
+    }
+}
+
 /// The range of a percent slider.
 const PERCENT: RangeInclusive<f64> = 0.0..=100.0;
 /// The range of Quality.
@@ -502,7 +511,8 @@ fn color_table_section(ui: &mut Ui, kit: &Kit<'_>, live: &mut Live, asked: &mut 
                     asked.table.push(ColorTableEvent { edit: ColorTableEdit::Delete, colors: selected.clone() });
                 }
                 if kit.table_files {
-                    for (label, edit) in [(&words.save_table, ColorTableEdit::Save), (&words.load_table, ColorTableEdit::Load)] {
+                    let file_words = Env::of(ui).words::<TableFileWords>();
+                    for (label, edit) in [(&file_words.save_table, ColorTableEdit::Save), (&file_words.load_table, ColorTableEdit::Load)] {
                         if MenuItem::new(label.clone()).show(ui).ran {
                             asked.table.push(ColorTableEvent { edit, colors: Vec::new() });
                         }

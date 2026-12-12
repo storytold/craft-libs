@@ -217,8 +217,6 @@ craft_ui::words! {
         order_hue: "saveForWeb.orderHue" = "Order: Hue";
         order_luminance: "saveForWeb.orderLuminance" = "Order: Luminance";
         order_popularity: "saveForWeb.orderPopularity" = "Order: Popularity";
-        save_table: "saveForWeb.saveTable" = "Save Color Table…";
-        load_table: "saveForWeb.loadTable" = "Load Color Table…";
         table_failed: "saveForWeb.tableFailed" = "The color table is not available because the preview could not be encoded.";
         restore_table: "saveForWeb.restoreTable" = "Restore Generated Table";
         optimize_open: "saveForWeb.optimizeOpen" = "Optimize to File Size…";

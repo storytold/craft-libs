@@ -179,7 +179,7 @@ pub enum WebAntiAlias {
 /// The Download select's speeds in Kbps, one list for every app; 56.6 is the opening speed.
 pub const WEB_SPEEDS: [f64; 8] = [28.8, 56.6, 128.0, 256.0, 512.0, 1024.0, 2048.0, 8192.0];
 
-/// One table edit on the selected colours: the host applies it to its table model.
+/// A color table action: the host applies edits or handles file requests.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ColorTableEdit {
@@ -228,7 +228,8 @@ pub enum TableOrder {
 pub struct ColorTableEvent {
     /// The edit.
     pub edit: ColorTableEdit,
-    /// The selected colours, by colour, so the host skips those the shown table no longer has.
+    /// The selected colors, so the host skips those the shown table no longer has.
+    /// Empty for [`ColorTableEdit::Save`] and [`ColorTableEdit::Load`], which apply to the whole table.
     pub colors: Vec<[u8; 3]>,
 }
 
