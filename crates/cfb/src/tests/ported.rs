@@ -504,6 +504,21 @@ fn scan_falls_back_to_a_byte_search() {
     assert!(!has_entry_named(&b[..300], "", &limits));
 }
 
+/// A reserved value in the middle of the directory chain looks like a terminator: the entries
+/// read so far are listed, but `has_entry_named` still searches the bytes for a name past it.
+#[test]
+fn scan_falls_back_when_a_link_in_the_directory_chain_is_free() {
+    let limits = Limits::default();
+    let mut b = unlinked(&["a", "b", "c", "d", "EncryptedPackage"]);
+    let first = u32::from_le_bytes(b[48..52].try_into().unwrap()) as usize;
+    let link = 512 + first * 4; // the FAT is sector 0
+    assert_ne!(u32::from_le_bytes(b[link..link + 4].try_into().unwrap()), ENDOFCHAIN, "a chain of two sectors");
+    put_u32(&mut b, link, FREESECT);
+    assert_eq!(directory_names(&b, &limits).unwrap(), ["Root Entry", "a", "b", "c"]);
+    assert!(has_entry_named(&b, "EncryptedPackage", &limits));
+    assert!(!has_entry_named(&b, "Workbook", &limits));
+}
+
 // ---- exhaustive damage ---------------------------------------------------------------------
 
 /// Everything the crate offers on bytes that may be anything. Streams that read back from a file
