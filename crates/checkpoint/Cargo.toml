@@ -1,0 +1,15 @@
+[package]
+name = "craft-checkpoint"
+description = "Named float32 tensors out of PyTorch zip checkpoints, without running their pickle: a bounded, data-only pickle reader and storage loader for untrusted files."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-zip = { workspace = true }
+thiserror = { workspace = true }

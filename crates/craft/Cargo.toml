@@ -244,6 +244,7 @@ craft-pbr = { workspace = true, optional = true }
 craft-embroidery = { workspace = true, optional = true }
 craft-raster3d = { workspace = true, optional = true }
 craft-media-catalog = { workspace = true, optional = true }
+craft-checkpoint = { workspace = true, optional = true }
 craft-tablet = { workspace = true, optional = true }
 craft-crop-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
@@ -405,6 +406,8 @@ cdr = ["dep:craft-cdr"]
 cdr-synth = ["cdr", "craft-cdr/synth"]
 
 cfb = ["dep:craft-cfb"]
+
+checkpoint = ["dep:craft-checkpoint"]
 
 cloud = ["dep:craft-cloud"]
 

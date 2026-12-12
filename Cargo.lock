@@ -1736,6 +1736,7 @@ dependencies = [
  "craft-captions",
  "craft-cdr",
  "craft-cfb",
+ "craft-checkpoint",
  "craft-cloud",
  "craft-cloud-local",
  "craft-cloud-ui",
@@ -2220,6 +2221,14 @@ version = "0.1.0"
 dependencies = [
  "craft-media-testkit",
  "craft-testkit",
+]
+
+[[package]]
+name = "craft-checkpoint"
+version = "0.1.0"
+dependencies = [
+ "craft-zip",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
