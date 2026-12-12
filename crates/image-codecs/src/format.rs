@@ -292,6 +292,7 @@ pub(crate) fn missing_feature(format: Format) -> Option<&'static str> {
         Format::Sgi => ("sgi", cfg!(feature = "sgi")),
         Format::SunRaster => ("sunraster", cfg!(feature = "sunraster")),
         Format::Tga => ("tga", cfg!(feature = "tga")),
+        Format::Tiff => ("tiff", cfg!(feature = "tiff")),
         Format::WebP => ("webp", cfg!(feature = "webp")),
         Format::Xpm => ("xpm", cfg!(feature = "xpm")),
         _ => return None,

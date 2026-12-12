@@ -591,10 +591,14 @@ mod tests {
             Self { path }
         }
 
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         fn new_short(label: &str) -> Self {
-            // macOS limits Unix socket sun_path to 104 bytes; /tmp stays well under that limit.
+            // A Unix socket's sun_path holds 104 bytes on macOS and 108 on Windows. /tmp stays well under that limit.
+            #[cfg(unix)]
             let base = fs::canonicalize(Path::new("/tmp")).unwrap_or_else(|_| PathBuf::from("/tmp"));
+            // Not canonicalised: that adds the `\\?\` prefix to the path the test binds.
+            #[cfg(windows)]
+            let base = std::env::temp_dir();
             let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = base.join(format!("cn-{label}-{}-{id}", std::process::id()));
             fs::create_dir_all(&path).expect("create short temp test dir");
@@ -867,7 +871,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn allows_windows_single_instance_socket_live_and_stale_and_rejects_elsewhere() {
-        let tmp = TempDir::new("wsock");
+        let tmp = TempDir::new_short("w");
         let home = tmp.path().join("h");
         let profile = tmp.path().join("p");
         let single_instance = profile.join("single-instance");

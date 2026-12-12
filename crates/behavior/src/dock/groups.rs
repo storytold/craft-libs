@@ -34,6 +34,9 @@ pub struct Group<P> {
     /// height of the column or stack, or in a dock column takes the renderer's default height.
     #[serde(default)]
     pub height: Option<f32>,
+    /// Preferred flyout height in points, kept separate from the group's docked `height`; `None` fits its content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flyout_height: Option<f32>,
     /// Width in points of the group's flyout, set when the user resizes it; `None` takes the column's expanded width.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flyout_width: Option<f32>,
@@ -46,7 +49,7 @@ pub struct Group<P> {
 impl<P> Group<P> {
     /// A group of `panels` with tab `active` selected, expanded and with no preferred height or flyout geometry.
     pub fn new(panels: Vec<P>, active: usize) -> Self {
-        Self { panels, active, minimized: false, height: None, flyout_width: None, flyout_offset: None }
+        Self { panels, active, minimized: false, height: None, flyout_height: None, flyout_width: None, flyout_offset: None }
     }
 
     /// The selected panel, or `None` when `active` is out of range.
@@ -82,7 +85,14 @@ pub struct Column<P> {
 impl GroupLocation {
     /// A group location with the given state and column.
     pub const fn new(minimized: bool, height: Option<f32>, column: Option<ColumnLocation>) -> Self {
-        Self { minimized, height, flyout_width: None, flyout_offset: None, column }
+        Self { minimized, height, flyout_height: None, flyout_width: None, flyout_offset: None, column }
+    }
+
+    /// The location with the group's flyout `height` points tall.
+    #[must_use]
+    pub const fn with_flyout_height(mut self, height: Option<f32>) -> Self {
+        self.flyout_height = height;
+        self
     }
 
     /// The location with the group's flyout `width` points wide.
@@ -247,6 +257,9 @@ pub struct GroupLocation {
     pub minimized: bool,
     /// The group's preferred height in points.
     pub height: Option<f32>,
+    /// The height in points of the group's flyout, if the user resized it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flyout_height: Option<f32>,
     /// The width in points of the group's flyout, if the user had resized it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flyout_width: Option<f32>,

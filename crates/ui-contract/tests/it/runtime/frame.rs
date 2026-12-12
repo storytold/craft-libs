@@ -90,6 +90,43 @@ fn a_settled_pass_looks_up_as_many_services_for_forty_leaves_as_for_ten() {
     assert_eq!(ten_unbound, forty_unbound, "unbound pass-state reads grow with the runs: {ten_unbound} for ten leaves, {forty_unbound} for forty");
 }
 
+/// Two leaves under one memoized view.
+#[derive(MemoProps)]
+struct Pair {}
+
+fn pair(_: &mut Pair, ui: &mut Ui) {
+    for at in 0..2 {
+        let seen = RefCell::new(Seen::default());
+        Probe::new(&seen).label(format!("Leaf {at}")).show(ui);
+    }
+}
+
+/// The cost of a settled frame does not grow with what it replays: memoized views shown outside every component reach
+/// the pass state through a binding, as a component's run does, so a settled frame of sixteen replayed views makes as
+/// many unbound pass-state reads as one of four, and neither records a memory slot again.
+#[trial]
+fn a_settled_frame_of_sixteen_memo_views_costs_as_many_unbound_reads_as_four() {
+    use craft_ui::testing::memory::records_written;
+    use craft_ui::testing::unbound_pass_state_reads;
+    let settled = |views: usize| {
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut egui::Ui| {
+            for at in 0..views {
+                MemoView::new(("pair", at), Pair {}, pair).show(ui);
+            }
+        };
+        frames.idle(30, &mut show);
+        let (unbound, records) = (unbound_pass_state_reads(), records_written(&frames.ctx));
+        frames.frame(vec![], &mut show);
+        let replayed = last_frame_memo_runs(&frames.ctx).iter().filter(|(_, _, run)| *run == MemoRun::Replayed).count();
+        (unbound_pass_state_reads() - unbound, records_written(&frames.ctx) - records, replayed)
+    };
+    let ((four, four_records, four_replayed), (sixteen, sixteen_records, sixteen_replayed)) = (settled(4), settled(16));
+    assert!(four_replayed >= 4 && sixteen_replayed >= 16, "the views replay: {four_replayed} of four, {sixteen_replayed} of sixteen");
+    assert_eq!(four, sixteen, "unbound pass-state reads grow with the replays: {four} for four views, {sixteen} for sixteen");
+    assert_eq!((four_records, sixteen_records), (0, 0), "a settled frame records memory slots again");
+}
+
 /// The place env: a run takes the env its parent installed for its `Ui` from its caller, or walks the `Ui` stack for it
 /// once where app code shows it, and every step and layout helper of the run reads it from there. A pass of forty
 /// leaves in a panel walks no more often per run than one of ten: at most once.
@@ -139,7 +176,7 @@ fn gate(refuses: bool) -> CommandInput {
 
 /// A modal layer with an empty body.
 #[derive(craft_ui::contract::Component)]
-#[component(container, unregistered)]
+#[component(container, overlay, unregistered)]
 struct Modal {
     #[common]
     common: Common,
@@ -259,6 +296,82 @@ fn a_command_state_change_with_no_input_repaints_the_settled_region() {
     assert!(!scene.disabled(&mut frames), "a settled frame keeps Apply enabled");
 }
 
+/// A control bound to a command the modal rule blocks, in the window behind a modal layer: under the default dim
+/// backdrop it shows disabled; under `ModalBackdrop::Clear` (the window behind stays as it is, FilmCraft's) it keeps
+/// its enabled look, as production's tools and buttons stay lit behind its dialogs. The access tree hides what sits
+/// behind the layer, so the probe's own resolved state is read.
+#[trial]
+fn a_control_behind_a_modal_keeps_its_look_under_a_clear_backdrop() {
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::style::ModalBackdrop;
+    let enabled = |backdrop: ModalBackdrop| {
+        let seen = RefCell::new(Seen::default());
+        let open = Cell::new(false);
+        let show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(backdrop);
+                },
+                |ui| {
+                    in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 80.0)), |ui| {
+                        Probe::new(&seen).command(Shown::Apply).show(ui);
+                    });
+                    if open.get() {
+                        let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                        Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+                    }
+                },
+            );
+        };
+        let mut frames = Frames::new();
+        frames.idle(30, show);
+        let before = seen.borrow().enabled;
+        open.set(true);
+        frames.idle(30, show);
+        let under = seen.borrow().enabled;
+        (before, under)
+    };
+    assert_eq!(enabled(ModalBackdrop::Dim), (true, false), "under the dim backdrop the blocked control shows disabled behind the modal");
+    assert_eq!(enabled(ModalBackdrop::Clear), (true, true), "under the clear backdrop the blocked control keeps its enabled look behind the modal");
+}
+
+/// The fills of the rects a modal layer's cover paints under `backdrop`, set around the modal as a dialog sets it: a
+/// shaded backdrop paints black at its own alpha whatever the theme's scrim, a clear one nothing.
+#[trial]
+fn a_shaded_backdrop_dims_the_window_in_black_at_its_alpha() {
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::style::ModalBackdrop;
+    let covers = |backdrop: ModalBackdrop| {
+        let show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(backdrop);
+                },
+                |ui| {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::dialog()));
+                    Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+                },
+            );
+        };
+        let mut frames = Frames::new();
+        frames.idle(30, show);
+        let mut fills = Vec::new();
+        let mut stack = frames.frame_shapes(show);
+        while let Some(shape) = stack.pop() {
+            match shape {
+                egui::Shape::Vec(nested) => stack.extend(nested),
+                egui::Shape::Rect(rect) if rect.rect.width() > 300.0 && rect.fill.r() == 0 && rect.fill.a() > 0 => fills.push(rect.fill),
+                _ => {}
+            }
+        }
+        fills
+    };
+    assert!(covers(ModalBackdrop::Shade(100)).contains(&egui::Color32::from_black_alpha(100)), "the shade dims the window in black at 100");
+    assert!(covers(ModalBackdrop::Clear).is_empty(), "a clear backdrop paints no cover");
+}
+
 /// fx.F23's count relation: a frame given a new gate closure that answers as the last one did resolves every reader to
 /// what it was shown, so no settled view runs, in a frame's first pass or in a discard pass the frame reruns. A gate
 /// that answers otherwise runs the region.
@@ -340,4 +453,16 @@ fn a_routed_access_request_runs_its_settled_view_once() {
     frames.idle(30, show);
     let (routed, passes) = count(&mut frames, inside_id);
     assert_eq!(routed, 1, "a Focus routed into the settled view runs it once ({passes} passes in the frame)");
+}
+
+/// A frame that runs before `install` still gives the trial the AccessKit tree it produced, in both of the frames'
+/// trees: without the runtime the platform gets the bounds as laid out.
+#[trial]
+fn a_frame_before_install_keeps_its_tree() {
+    let mut frames = Frames::uninstalled();
+    let button = Cell::new(None);
+    frames.frame(Vec::new(), |ui| button.set(Some(ui.button("Go").id)));
+    let id = button.get().unwrap_or_else(|| panic!("the frame showed the button"));
+    assert!(frames.platform_tree().has(id), "the platform gets the button's node");
+    assert!(frames.tree().has(id), "the frames' tree has the button's node");
 }

@@ -73,7 +73,7 @@ impl Shot {
 /// Whether the layout reflowed from `base` to `grown`: two texts lie beside each other in `base` and one above the
 /// other in `grown`, as a label that moves above its control. The texts are `(text, rect)` in paint order; a text
 /// shown several times pairs its nth occurrence in one with its nth in the other, and a text one of them lacks pairs
-/// with nothing. A reflow can shorten the layout, so the growth check leaves the height out.
+/// with nothing. A reflow can shorten the layout along one axis, so the growth check asks growth along one only.
 pub fn reflowed(base: &[(&str, Rect)], grown: &[(&str, Rect)]) -> bool {
     let stacked = |a: Rect, b: Rect| a.max.y <= b.min.y || b.max.y <= a.min.y;
     let occurrence = |runs: &[(&str, Rect)], at: usize| runs[..at].iter().filter(|(text, _)| *text == runs[at].0).count();
@@ -127,9 +127,11 @@ fn text_size_from(story: &Story, base: Shot) -> Result<(), String> {
     for (name, grown) in &variants {
         let size = after(grown);
         let slack = if *name == "scale 2" { SCALE_LAYOUT_SLACK } else { 0.0 };
-        // A label that moves from beside to above its control reflows the field, and that can shorten it.
+        // A reflow trades one axis for the other: a label that moves above its control can shorten the field, and
+        // segments that wrap onto more lines can narrow their widest line. Either way the story grows along one axis.
         let moved = reflowed(&base.whole_texts(), &grown.whole_texts());
-        if !(grows_with(before.x - slack, size.x) && (moved || grows_with(before.y - slack, size.y))) {
+        let (wider, taller) = (grows_with(before.x - slack, size.x), grows_with(before.y - slack, size.y));
+        if !(if moved { wider || taller } else { wider && taller }) {
             return Err(format!("{}: under {name} the size went from {before:?} to {size:?}", story.name));
         }
         for run in base.runs.iter().filter(|run| !run.elided && !run.text.trim().is_empty() && base.keeps(run.rect, run.clip)) {

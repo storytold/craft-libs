@@ -1,6 +1,12 @@
 //! EffectCraft's `crates/render/src/three_d/adv/raster.rs`. Changes: the imports (the scene
 //! types come from this crate, `basis_view` and `vec3` from `super::geom`), `pub` in place of
 //! `pub(crate)`, comments removed, and two expressions broken over lines as rustfmt asks.
+//!
+//! The code keeps EffectCraft's behavior where the crate differs from it, so the differential
+//! tests compare against the code EffectCraft runs. Two such points: the visibility pass reads a
+//! depth of 0 as an empty pixel, so a fragment on the far plane is drawn only by the fallback under
+//! a discarded fragment, and a blended caster without a base texture is drawn whatever its alpha
+//! times the opacity. The README's Origin section lists both as changes.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;

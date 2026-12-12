@@ -41,14 +41,23 @@ pub(crate) fn convert_line_width(width: f32) -> f32 {
     }
 }
 
+/// PdfCraft patch: longest dash array kept. Every saved graphics state copies the dash array, and
+/// real dash patterns have a handful of entries.
+pub(crate) const MAX_DASH_ENTRIES: usize = 256;
+
 /// PdfCraft patch (61): the dash array to keep for a `d` operator or an ExtGState `/D`. ISO
 /// 32000-2 §8.4.3.6 requires numbers that "shall be nonnegative and not all zero". A pattern that
 /// breaks that (all zero, a negative or a non-finite entry) is kept as `[]`, a solid line, rather
 /// than cut into dashes the zero-entry workaround below would make a hundredth of a point long.
+/// A pattern longer than [`MAX_DASH_ENTRIES`] is kept as `[]` too.
 pub(crate) fn convert_dash_array(
     dashes: impl Iterator<Item = f32>,
 ) -> smallvec::SmallVec<[f32; 4]> {
-    let dashes: smallvec::SmallVec<[f32; 4]> = dashes.collect();
+    let dashes: smallvec::SmallVec<[f32; 4]> = dashes.take(MAX_DASH_ENTRIES + 1).collect();
+    if dashes.len() > MAX_DASH_ENTRIES {
+        warn!("dash array is too long; stroking solid");
+        return smallvec::SmallVec::new();
+    }
     if dashes.iter().any(|d| !d.is_finite() || *d < 0.0) || dashes.iter().all(|d| *d == 0.0) {
         return smallvec::SmallVec::new();
     }
@@ -57,4 +66,19 @@ pub(crate) fn convert_dash_array(
         .into_iter()
         .map(|d| if d == 0.0 { 0.01 } else { d })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_DASH_ENTRIES, convert_dash_array};
+
+    #[test]
+    fn a_dash_array_past_the_limit_strokes_solid() {
+        let longest = convert_dash_array(core::iter::repeat_n(2.0, MAX_DASH_ENTRIES));
+        assert_eq!(longest.len(), MAX_DASH_ENTRIES);
+        assert!(convert_dash_array(core::iter::repeat_n(2.0, MAX_DASH_ENTRIES + 1)).is_empty());
+        // The limit stops reading the pattern: an endless one strokes solid too.
+        assert!(convert_dash_array(core::iter::repeat(2.0)).is_empty());
+        assert_eq!(convert_dash_array([3.0, 0.0].into_iter()).as_slice(), [3.0, 0.01]);
+    }
 }

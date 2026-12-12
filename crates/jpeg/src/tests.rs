@@ -14,6 +14,50 @@ fn decode_default(bytes: &[u8]) -> Result<Decoded, Error> {
     decode(bytes, &Limits::default(), None)
 }
 
+/// `to_u8` is `clamp` then `round` (half away from zero), with NaN as 0: at every integer and
+/// half step around `0..=255`, the floats next to them, and values far outside.
+#[test]
+fn to_u8_rounds_half_away_from_zero() {
+    let mut values = vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0, f32::MIN_POSITIVE, -1e30, 1e30, 8_388_607.5, 8_388_608.0];
+    for k in -2..=258 {
+        for v in [k as f32, k as f32 + 0.5] {
+            values.extend([v, v.next_down(), v.next_up()]);
+        }
+    }
+    for v in values {
+        let expected = if v.is_nan() { 0 } else { v.clamp(0.0, 255.0).round() as u8 };
+        assert_eq!(super::idct::to_u8(v), expected, "{v}");
+    }
+}
+
+/// The interpolation across a component with half the columns gives the bits the general one
+/// gives, at every width (odd ones end on a single column); other maps take the general one.
+#[test]
+fn half_width_interpolation_equals_the_general_one() {
+    let mut seed = 7u32;
+    for w in 1..=67usize {
+        let cw = w.div_ceil(2);
+        let xs = super::idct::upsample_map(w, cw, 1, 2);
+        let row: Vec<f32> = (0..cw + 3)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (seed >> 8) as f32 / 65_536.0
+            })
+            .collect();
+        let (mut general, mut half) = (vec![0.0; w], vec![0.0; w]);
+        super::idct::across(&xs, &row, &mut general);
+        let mut across = super::idct::Across::new(Some(&xs), w);
+        across.load(&xs, 0, || row.as_slice());
+        half.copy_from_slice(across.get(0));
+        assert!(general.iter().zip(&half).all(|(a, b)| a.to_bits() == b.to_bits()), "width {w}");
+        assert!(super::idct::half_map(&xs).is_some(), "width {w}");
+    }
+    for (factor, fmax) in [(1usize, 3usize), (1, 4), (3, 4)] {
+        let xs = super::idct::upsample_map(40, (40 * factor).div_ceil(fmax), factor, fmax);
+        assert!(super::idct::half_map(&xs).is_none(), "{factor}/{fmax}");
+    }
+}
+
 // --- A test-only arithmetic encoder (T.81 D.1, F.1.4 and G.1.3), mirroring the decoder ---
 
 struct Enc {

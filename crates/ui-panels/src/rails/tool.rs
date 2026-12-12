@@ -10,12 +10,13 @@ use crate::contract::{
 };
 use crate::contract::{BodyCx, BodyLayout, MemoProps, MemoView, Outbox, PlainData, ThemeScope, Tracked};
 use crate::display::{Elide, Shade, TargetMark, Text};
+use crate::docking::divider::EdgeReach;
 use crate::docking::{DockGrid, DockSizes};
 use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
-use crate::runtime::access::Name;
+use crate::runtime::access::{Name, part_key};
 use crate::runtime::commands::{ResolvedCommand, resolver_in};
-use crate::runtime::env::{AppValues, EnvValue, Label};
+use crate::runtime::env::{AppValues, Env, EnvValue, Label};
 use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
 use crate::tabs::TornOff;
 use craft_behavior::overlay::Side;
@@ -34,8 +35,8 @@ pub(crate) mod stories;
 #[cfg(feature = "suite")]
 pub(crate) mod trials;
 
-use data::row_groups;
 pub use data::{LastUsed, RailTool, SlotId, ToolSlot, ToolTips, remembered, shown_tool, visible_slots};
+use data::{row_groups, shown_of};
 use drag::RailDrop;
 pub(crate) use drag::SlotDrop;
 pub use drag::{DropAt, ToolDrag, ToolDropped, drop_in_slot};
@@ -92,9 +93,16 @@ pub struct ToolRailOutput<T> {
     pub select: Option<T>,
     /// The shown tool of a slot that was double clicked; the host decides what that means.
     pub double_clicked: Option<T>,
-    /// The Edit Toolbar button's response while the rail shows it: a click on it opens the drawer, and the drawer
-    /// takes it as its opener ([`ToolbarDrawer::opened_by`](crate::rails::ToolbarDrawer::opened_by)).
+    /// The Edit Toolbar button's response while the rail shows it: the drawer takes it as its opener
+    /// ([`ToolbarDrawer::opened_by`](crate::rails::ToolbarDrawer::opened_by)). While the rail shows the Extra Tools
+    /// slot in its place this is `None`.
     pub edit_toolbar: Option<Response>,
+    /// A click, Enter or Space ran the Edit Toolbar button: the host opens the drawer. The release that ends a hold on
+    /// the button, which opens its flyout, is no click, though the response reports one.
+    pub edit_toolbar_clicked: bool,
+    /// The Edit Toolbar row of the Extra Tools slot's flyout ran: the host opens the drawer, as for a click on the
+    /// Edit Toolbar button.
+    pub edit_toolbar_row: bool,
     /// The slot whose flyout is open, in a pass where that slot's button ran: a slot whose view replays reports
     /// nothing.
     pub flyout: Option<SlotId>,
@@ -123,6 +131,12 @@ enum RailEvent<T> {
     TornOff(TornOff<SlotId>),
     /// The Edit Toolbar button's response in the run.
     EditToolbar(Response),
+    /// A measuring response, used only when no real response is available.
+    MeasuredEditToolbar(Response),
+    /// The Edit Toolbar row of the Extra Tools flyout ran.
+    EditToolbarRow,
+    /// A click, Enter or Space ran the Edit Toolbar button.
+    EditToolbarClicked,
 }
 
 type FooterFn<'a> = Box<dyn FnMut(&mut Ui, RailFooter) + 'a>;
@@ -144,10 +158,19 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui, RailFooter) + 'a>;
 /// output: on a button by where over it the drop falls ([`drop_in_slot`]), elsewhere on the rail as a slot of its own
 /// beside the nearest button, and on a rail with no buttons as the last slot.
 ///
+/// With [`extras`](ToolRail::extras) holding tools, the Edit Toolbar button's cell is the Extra Tools slot instead
+/// (outside editing): it shows the edit icon until the current tool is one of the extras, then that tool, selected. A
+/// click or a right click selects the slot's shown tool (the current extra tool, else the one used last, else the
+/// first); the right click and a hold also open its flyout, which lists the Edit Toolbar row and then every extra tool.
+///
 /// With `captions` the caption of the first slot of a row group that has one ([`ToolSlot::captioned`]) stands above
 /// the group in the caption type, cut at the rail's width; without it a caption takes no room. The grid's width
 /// ([`DockGrid::rail`]) does not change for captions, which only add height. With `tear_off` a group
 /// torn off its flyout comes out in `torn_off`.
+///
+/// With an automation key (`Props::automation_key`), a slot's button is `<key>.<tool key>` of the tool it shows and
+/// each flyout row `<key>.select.<tool key>` ([`RailTool::key`]); a tool without a key, or a group's tool the button
+/// does not show, has no key on the rail.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container, probe(ToolRail<'static, u8>))]
 pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
@@ -167,12 +190,20 @@ pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
     /// The icon of the Edit Toolbar button; an ellipsis unless set (a settings gear is production's).
     #[prop(into)]
     edit_icon: Option<IconId>,
+    /// The Edit Toolbar button is drawn selected: the host made the button's own tool current (a click on it with no
+    /// extra tools selects a tool that does nothing).
+    #[prop(flag)]
+    edit_toolbar_current: bool,
     /// The toolbar is being edited: the buttons are dragged and take drops, and show no flyouts.
     #[prop(flag)]
     editing: bool,
     /// The tools the user's toolbar settings hide.
     #[prop(into)]
     hidden: Option<&'a Tracked<Vec<T>>>,
+    /// The Extra Tools: a slot the toolbar does not show, reached by the Edit Toolbar button's cell while it holds
+    /// tools. Its id keys its last-used tool.
+    #[prop(into)]
+    extras: Option<&'a Tracked<ToolSlot<T>>>,
     /// Whether each flyout shows a tear-off bar along its end edge: tearing a group off by it reports `torn_off`.
     #[prop(flag)]
     tear_off: bool,
@@ -228,8 +259,10 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             opens: Side::End,
             edit_toolbar: None,
             edit_icon: None,
+            edit_toolbar_current: false,
             editing: false,
             hidden: None,
+            extras: None,
             tear_off: false,
             captions: false,
             mark: None,
@@ -285,6 +318,10 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
     fn prepare(&mut self, ui: &Ui, width: f32, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> Draw<'a, T> {
         self.columns = usize::from(self.grid(ui, self.cells()).steps_within(width));
         self.props = std::mem::take(&mut self.props).roving(Roving::new(NavShape::wrapped_grid(self.columns)));
+        // Where the divider of the rail's dock column lies over the rail's end padding, the bar stands beside it.
+        if let Some(scroll) = &mut self.props.scroll {
+            *scroll = scroll.clear(Env::of(ui).get::<EdgeReach>().0);
+        }
         let footer: FooterFn<'a> = Box::new(footer);
         // A footer that scrolls stands in the body, under the slots; one that stays in view is the rail's footer region.
         let scrolled = if self.footer_scrolls {
@@ -299,9 +336,11 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             current: self.current,
             last_used: self.last_used,
             hidden: self.hidden,
+            extras: self.extras,
             editing: self.editing,
             edit_label: self.edit_toolbar.clone(),
             edit_icon: self.edit_icon.clone(),
+            edit_current: self.edit_toolbar_current,
             opens: self.opens,
             columns: self.columns,
             captions: self.captions,
@@ -309,6 +348,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             tips: self.tips,
             mark: self.mark,
             reveal: self.reveal,
+            key: self.automation_key_ref().map(Arc::from),
             footer: scrolled,
         }
     }
@@ -327,9 +367,11 @@ struct GridProps<'a, T: PlainData> {
     current: &'a T,
     last_used: &'a Tracked<LastUsed<T>>,
     hidden: Option<&'a Tracked<Vec<T>>>,
+    extras: Option<&'a Tracked<ToolSlot<T>>>,
     editing: bool,
     edit_label: Option<Label>,
     edit_icon: Option<IconId>,
+    edit_current: bool,
     opens: Side,
     columns: usize,
     captions: bool,
@@ -337,6 +379,8 @@ struct GridProps<'a, T: PlainData> {
     tips: Option<&'a HostTips<'a, T>>,
     mark: Option<&'a T>,
     reveal: Option<&'a T>,
+    /// The rail's automation key, which its slots and flyout rows are keyed under: a new key reruns the grid.
+    key: Option<Arc<str>>,
     sent: Outbox<'a, RailEvent<T>>,
 }
 
@@ -346,7 +390,7 @@ struct GridProps<'a, T: PlainData> {
 struct HostTips<'a, T> {
     #[memo_props(
         covered_by = "has",
-        reason = "away from the pointer the grid reads only which tools have a tip; a tip's body shows only while the pointer rests on its button, and the view runs in every pass the pointer is over it"
+        reason = "away from the pointer the grid reads only which tools have a tip; a tip's body shows while the pointer rests on its button, when the view runs in every pass, or while its button holds keyboard focus, when the host's revision covers a changed body"
     )]
     tips: &'a dyn ToolTips<T>,
     /// Whether each tool of the slots, in order, has a tip.
@@ -356,8 +400,11 @@ struct HostTips<'a, T> {
 
 impl<'a, T> HostTips<'a, T> {
     /// The tips of `tips` for the tools of `slots`.
-    fn new(tips: &'a dyn ToolTips<T>, slots: &[ToolSlot<T>]) -> Self {
-        let has = slots.iter().flat_map(|slot| &slot.tools).map(|tool| tips.has(&tool.id)).collect();
+    fn new<'s>(tips: &'a dyn ToolTips<T>, slots: impl IntoIterator<Item = &'s ToolSlot<T>>) -> Self
+    where
+        T: 's,
+    {
+        let has = slots.into_iter().flat_map(|slot| &slot.tools).map(|tool| tips.has(&tool.id)).collect();
         HostTips { tips, has, revision: tips.revision() }
     }
 }
@@ -368,9 +415,11 @@ struct Draw<'a, T: PlainData> {
     current: &'a T,
     last_used: &'a Tracked<LastUsed<T>>,
     hidden: Option<&'a Tracked<Vec<T>>>,
+    extras: Option<&'a Tracked<ToolSlot<T>>>,
     editing: bool,
     edit_label: Option<Label>,
     edit_icon: Option<IconId>,
+    edit_current: bool,
     opens: Side,
     columns: usize,
     captions: bool,
@@ -378,6 +427,7 @@ struct Draw<'a, T: PlainData> {
     tips: Option<&'a dyn ToolTips<T>>,
     mark: Option<&'a T>,
     reveal: Option<&'a T>,
+    key: Option<Arc<str>>,
     /// The host's footer when it scrolls with the slots ([`ToolRail::footer_scrolls`]).
     footer: Option<FooterFn<'a>>,
 }
@@ -401,15 +451,18 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
     /// Shows the grid as a memoized view; what the buttons report goes into `events` (nothing on a replay). Returns the
     /// Edit Toolbar button's id while the rail shows it, and the host's index and rect of each slot button.
     fn run(&self, ui: &mut Ui, events: &mut Vec<RailEvent<T>>) -> (Option<Id>, Vec<(usize, Rect)>) {
-        let tips = self.tips.map(|tips| HostTips::new(tips, self.slots));
+        // The Extra Tools slot's tools count too: the grid shows their buttons.
+        let tips = self.tips.map(|tips| HostTips::new(tips, self.slots.iter().chain(self.extras.map(|extras| &**extras))));
         let props = GridProps {
             slots: self.slots,
             current: self.current,
             last_used: self.last_used,
             hidden: self.hidden,
+            extras: self.extras,
             editing: self.editing,
             edit_label: self.edit_label.clone(),
             edit_icon: self.edit_icon.clone(),
+            edit_current: self.edit_current,
             opens: self.opens,
             columns: self.columns,
             captions: self.captions,
@@ -417,6 +470,7 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
             tips: tips.as_ref(),
             mark: self.mark,
             reveal: self.reveal,
+            key: self.key.clone(),
             sent: Outbox::new(events),
         };
         MemoView::new("slots", props, grid::<T>).show(ui).unwrap_or_default()
@@ -427,7 +481,9 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
 /// is the Edit Toolbar button's id, which the rail's output turns into its response, and the host's index and rect of
 /// each slot button, around which the rail takes drops.
 fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut Ui) -> (Option<Id>, Vec<(usize, Rect)>) {
-    let GridProps { slots, current, last_used, hidden, editing, columns, opens, captions, tear_off, tips, mark, reveal, .. } = *props;
+    let GridProps {
+        slots, current, last_used, hidden, extras, editing, edit_current, columns, opens, captions, tear_off, tips, mark, reveal, ..
+    } = *props;
     let tips = tips.map(|tips| tips.tips);
     let visible = visible_slots(slots, hidden_in(hidden));
     let cells = visible.len() + usize::from(props.edit_label.is_some());
@@ -439,9 +495,14 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
         visible.get(first..end.min(visible.len()))?.iter().find_map(|(index, _)| slots[*index].caption.clone())
     };
     let (mut edit_toolbar, mut shown_at) = (None, Vec::with_capacity(visible.len()));
+    let rail_key = props.key.clone();
+    let row_keys = rail_key.as_deref().map(|rail| part_key(rail, "select"));
     let sent = &mut props.sent;
     // The grid of buttons sits at the centre of the rail's width.
     Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+        // The centred row may run its body more than once in a pass (a measuring run first); the last run's buttons
+        // are the ones shown.
+        (edit_toolbar, shown_at) = (None, Vec::with_capacity(visible.len()));
         Stack::new().gap(Gap::Inline).show(ui, |ui, _| {
             for group in row_groups(slots, &at, cells, columns) {
                 let caption = captions.then(|| caption_of(&group)).flatten();
@@ -461,8 +522,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                         let props = SlotProps {
                                             slots,
                                             index: *index,
-                                            current,
-                                            last_used,
+                                            current: slot.tools.iter().any(|tool| tool.id == *current).then_some(current),
+                                            last_used: last_used.get(slot.id),
                                             hidden,
                                             editing,
                                             opens,
@@ -471,6 +532,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                             tips: tips.as_ref(),
                                             marked: row_of(mark),
                                             reveal: row_of(reveal),
+                                            key: rail_key.clone(),
+                                            row_keys: row_keys.clone(),
                                             sent: Outbox::new(&mut events),
                                         };
                                         // Each slot is a view of its own: a press held on one button, or its open
@@ -478,7 +541,9 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                         // of the rail's view stays a focus stop and an accessibility node.
                                         let view = MemoView::new(("slot", slot.id), props, slot_button::<T>).shown_out_of_view();
                                         let shown = view.show(ui).flatten();
-                                        if let Some(rect) = shown {
+                                        if let Some(rect) = shown
+                                            && !crate::runtime::measure::active(ui.ctx())
+                                        {
                                             shown_at.push((*index, rect));
                                         }
                                         for event in events {
@@ -488,9 +553,51 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                     None => {
                                         let label = props.edit_label.clone().unwrap_or(Label::Empty);
                                         let icon = props.edit_icon.clone().unwrap_or_else(|| IconId::new("more"));
-                                        let more = IconButton::new(icon).id_salt("edit-toolbar").label(label).show(ui);
-                                        edit_toolbar = Some(more.response.id);
-                                        sent.send(RailEvent::EditToolbar(more.response));
+                                        match extras.filter(|extras| !editing && !extras.tools.is_empty()) {
+                                            Some(extras) => {
+                                                let marked = mark.and_then(|mark| extras.tools.iter().position(|tool| tool.id == *mark));
+                                                let extra = ExtraSlot { slot: extras, current, last_used, opens, label, icon, tips, marked };
+                                                for event in extra.show(ui) {
+                                                    sent.send(event);
+                                                }
+                                            }
+                                            // While the toolbar is edited the cell stays the plain Edit Toolbar button.
+                                            None if editing => {
+                                                let more = IconButton::new(icon).id_salt("edit-toolbar").label(label).show(ui);
+                                                edit_toolbar = Some(more.response.id);
+                                                if !crate::runtime::measure::active(ui.ctx()) {
+                                                    sent.send(RailEvent::EditToolbar(more.response));
+                                                } else {
+                                                    sent.send(RailEvent::MeasuredEditToolbar(more.response));
+                                                }
+                                            }
+                                            // Without extra tools the cell is a slot of its own (photocraft#17831): a click reports
+                                            // `edit_toolbar_clicked`, and a hold, a drag away or a right click opens a flyout of
+                                            // the one Edit Toolbar row. It is drawn selected while the host's tool for it is current
+                                            // (`edit_toolbar_current`, photocraft#17833).
+                                            None => {
+                                                let more = FlyoutButton::<T>::new(&[], current)
+                                                    .id_salt("edit-toolbar")
+                                                    .label(label.clone())
+                                                    .opens(opens)
+                                                    .lead_row(label)
+                                                    .idle_icon(icon);
+                                                // Only the host's current tool sets a state; otherwise the cell reports none.
+                                                let more = if edit_current { more.selected(true) } else { more }.show(ui);
+                                                edit_toolbar = Some(more.response.id);
+                                                if more.lead_ran {
+                                                    sent.send(RailEvent::EditToolbarRow);
+                                                }
+                                                if more.activated {
+                                                    sent.send(RailEvent::EditToolbarClicked);
+                                                }
+                                                if !crate::runtime::measure::active(ui.ctx()) {
+                                                    sent.send(RailEvent::EditToolbar(more.response));
+                                                } else {
+                                                    sent.send(RailEvent::MeasuredEditToolbar(more.response));
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -503,14 +610,86 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
     (edit_toolbar, shown_at)
 }
 
+/// The Extra Tools slot in the Edit Toolbar button's cell.
+struct ExtraSlot<'a, T> {
+    slot: &'a ToolSlot<T>,
+    current: &'a T,
+    last_used: &'a LastUsed<T>,
+    opens: Side,
+    /// The Edit Toolbar row's name, which also names the slot while it shows the edit icon.
+    label: Label,
+    icon: IconId,
+    /// The host's tool tips, as an ordinary slot's button shows them.
+    tips: Option<&'a dyn ToolTips<T>>,
+    /// The row of the tool that wears the target mark, as for an ordinary slot.
+    marked: Option<usize>,
+}
+
+impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
+    /// Shows the slot's button; returns what it reported.
+    fn show(self, ui: &mut Ui) -> Vec<RailEvent<T>> {
+        let ExtraSlot { slot, current, last_used, opens, label, icon, tips, marked } = self;
+        let resolve = resolver_in(ui);
+        let states: Vec<Option<Arc<ResolvedCommand>>> = slot.tools.iter().map(|tool| resolve(tool.command.clone())).collect();
+        let backdrop = crate::runtime::env::Env::of(ui).get::<crate::style::ModalBackdrop>();
+        let enabled = |tool: &RailTool<T>| {
+            let at = slot.tools.iter().position(|own| std::ptr::eq(own, tool));
+            at.and_then(|at| states.get(at)).and_then(Option::as_ref).is_some_and(|resolved| resolved.shows_enabled(backdrop))
+        };
+        let tools: Vec<&RailTool<T>> = slot.tools.iter().collect();
+        let Some(shown) = shown_tool(current, slot.id, &tools, last_used, enabled) else { return Vec::new() };
+        let selected = slot.tools.iter().any(|tool| tool.id == *current);
+        let mut button = FlyoutButton::new(&slot.tools, &shown.id)
+            .id_salt("extra-tools")
+            .label(label.clone())
+            .selected(selected)
+            .resolved(&states)
+            .opens(opens)
+            .lead_row(label)
+            .idle_icon(icon)
+            .context_selects();
+        if let Some(tips) = tips {
+            button = button.tips(tips);
+        }
+        if let Some(at) = marked {
+            button = button.marked_row(at);
+        }
+        let out = match tips.filter(|tips| tips.has(&shown.id)) {
+            Some(tips) => button.show_with_tip(ui, |ui| tips.show(&shown.id, ui)),
+            None => button.show(ui),
+        };
+        // The slot wears the mark; while its flyout is open the tool's row does.
+        if marked.is_some() && !out.opened {
+            TargetMark::new(out.response.rect).id_salt(("mark", slot.id)).show_mark(ui);
+        }
+        let mut events = Vec::new();
+        if let Some(tool) = out.select {
+            events.push(RailEvent::Select(tool));
+        }
+        if out.double_clicked {
+            events.push(RailEvent::DoubleClicked(shown.id.clone()));
+        }
+        if out.lead_ran {
+            events.push(RailEvent::EditToolbarRow);
+        }
+        if out.opened {
+            events.push(RailEvent::Flyout(slot.id));
+        }
+        events
+    }
+}
+
 /// What one slot's memoized view reads: the slot (by its index among the host's slots), the tool state its button
-/// shows, the rows of its tools that wear the mark or are revealed, and an outbox for what the button reports.
+/// shows, the rows of its tools that wear the mark or are revealed, and an outbox for what the button reports. The
+/// tool state is the slot's own, so a tool switch reruns only the slots it moves.
 #[derive(MemoProps)]
 struct SlotProps<'a, T: PlainData> {
     slots: &'a Tracked<Vec<ToolSlot<T>>>,
     index: usize,
-    current: &'a T,
-    last_used: &'a Tracked<LastUsed<T>>,
+    /// The host's current tool while the slot holds it.
+    current: Option<&'a T>,
+    /// The tool the slot remembers.
+    last_used: Option<&'a T>,
     hidden: Option<&'a Tracked<Vec<T>>>,
     editing: bool,
     opens: Side,
@@ -519,6 +698,10 @@ struct SlotProps<'a, T: PlainData> {
     tips: Option<&'a HostTips<'a, T>>,
     marked: Option<usize>,
     reveal: Option<usize>,
+    /// The rail's automation key, which the slot is keyed under by the tool it shows.
+    key: Option<Arc<str>>,
+    /// The key the slot's flyout rows are keyed under.
+    row_keys: Option<Arc<str>>,
     sent: Outbox<'a, RailEvent<T>>,
 }
 
@@ -533,7 +716,9 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
     // The slot's tool commands, resolved once for the run: the button shows these and reads none again.
     let resolve = resolver_in(ui);
     let states: Vec<Option<Arc<ResolvedCommand>>> = tools.iter().map(|tool| resolve(tool.command.clone())).collect();
-    let on = |at: usize| states.get(at).and_then(Option::as_ref).is_some_and(|resolved| resolved.enabled);
+    // The look: behind a modal under a clear backdrop the tools stay as they are (`ResolvedCommand::shows_enabled`).
+    let backdrop = crate::runtime::env::Env::of(ui).get::<crate::style::ModalBackdrop>();
+    let on = |at: usize| states.get(at).and_then(Option::as_ref).is_some_and(|resolved| resolved.shows_enabled(backdrop));
     let enabled = |tool: &RailTool<T>| tools.iter().position(|own| std::ptr::eq(*own, tool)).is_some_and(on);
     // The slot's own tools, unless the host hides some of them.
     let owned: Cow<'_, [RailTool<T>]> = if tools.len() == slot.tools.len() {
@@ -541,8 +726,8 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
     } else {
         Cow::Owned(tools.iter().map(|tool| (*tool).clone()).collect())
     };
-    let shown = shown_tool(current, slot.id, &tools, last_used, enabled)?;
-    let selected = tools.iter().any(|tool| tool.id == *current);
+    let shown = shown_of(current, last_used, &tools, enabled)?;
+    let selected = current.is_some_and(|current| tools.iter().any(|tool| tool.id == *current));
     let mut button = FlyoutButton::new(&owned, &shown.id)
         .id_salt(("slot", slot.id))
         .selected(selected)
@@ -563,6 +748,15 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
     }
     if let Some(at) = reveal {
         button = button.reveal_row(at);
+    }
+    // The slot is keyed by the tool it shows; the group's other tools are reached through their flyout rows.
+    if let Some(rail) = props.key.as_deref()
+        && let Some(tool) = shown.key.as_deref()
+    {
+        button = button.automation_key(part_key(rail, tool));
+    }
+    if let Some(rows) = &props.row_keys {
+        button = button.row_keys(rows.clone());
     }
     let out = match tips.filter(|tips| tips.has(&shown.id)) {
         Some(tips) => button.show_with_tip(ui, |ui| tips.show(&shown.id, ui)),
@@ -610,10 +804,17 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
     /// Shows the rail laid out `width` wide.
     fn show_within(mut self, ui: &mut Ui, width: f32, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> ToolRailOutput<T> {
         let mut draw = self.prepare(ui, width, footer);
+        let editing = draw.editing;
         // The last-used tools after this pass: derived while the slots, the remembered and hidden tools and the current tool are as they were.
-        let key = (draw.slots.revision(), draw.last_used.revision(), draw.hidden.map(Tracked::revision), draw.current);
+        let key =
+            (draw.slots.revision(), draw.last_used.revision(), draw.hidden.map(Tracked::revision), draw.extras.map(Tracked::revision), draw.current);
         let last = crate::runtime::derived::derived(ui.ctx(), ui.scope_id().with("remembered"), &key, || {
-            remembered(draw.slots, draw.current, draw.last_used)
+            let next = remembered(draw.slots, draw.current, draw.last_used);
+            // The Extra Tools slot remembers its current tool like any slot.
+            match draw.extras {
+                Some(extras) => remembered(std::slice::from_ref(&**extras), draw.current, next.as_ref().unwrap_or(draw.last_used)).or(next),
+                None => next,
+            }
         });
         let last = last.as_ref().clone();
         let (mut events, mut edit_toolbar, laid) = (Vec::new(), None, Rc::clone(&self.shown));
@@ -622,7 +823,9 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             edit_toolbar = edit;
             *laid.borrow_mut() = slots;
         });
-        let (mut select, mut double_clicked, mut flyout, mut dropped, mut torn_off, mut ran) = (None, None, None, None, None, None);
+        let (mut select, mut double_clicked, mut flyout, mut dropped, mut torn_off, mut ran, mut measured) =
+            (None, None, None, None, None, None, None);
+        let (mut edit_toolbar_row, mut edit_toolbar_clicked) = (false, false);
         for event in events {
             match event {
                 RailEvent::Select(tool) => select = Some(tool),
@@ -631,13 +834,22 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
                 RailEvent::Dropped(drop) => dropped = Some(drop),
                 RailEvent::TornOff(torn) => torn_off = Some(torn),
                 RailEvent::EditToolbar(response) => ran = Some(response),
+                RailEvent::MeasuredEditToolbar(response) => measured = Some(response),
+                RailEvent::EditToolbarRow => edit_toolbar_row = true,
+                RailEvent::EditToolbarClicked => edit_toolbar_clicked = true,
             }
         }
+        // A replayed grid sends nothing: its button is shown again, and its response is read back.
+        let edit_toolbar = ran.or_else(|| edit_toolbar.and_then(|id| crate::contract::response_of(ui, id))).or(measured);
+        // While the toolbar is edited the cell is a plain button, whose response's click is its own; otherwise the
+        // flyout slot reports its clicks.
+        let edit_toolbar_clicked = edit_toolbar_clicked || (editing && edit_toolbar.as_ref().is_some_and(crate::contract::clicked));
         ToolRailOutput {
             select,
             double_clicked,
-            // A replayed grid sends nothing: its button is shown again, and its response is read back.
-            edit_toolbar: ran.or_else(|| edit_toolbar.and_then(|id| crate::contract::response_of(ui, id))),
+            edit_toolbar,
+            edit_toolbar_clicked,
+            edit_toolbar_row,
             flyout,
             dropped: dropped.or(shown.output.dropped),
             torn_off,
@@ -694,6 +906,8 @@ impl<T: Value + MemoProps + PlainData + 'static> Component for ToolRail<'_, T> {
             select: None,
             double_clicked: None,
             edit_toolbar: None,
+            edit_toolbar_clicked: false,
+            edit_toolbar_row: false,
             flyout: None,
             dropped,
             torn_off: None,

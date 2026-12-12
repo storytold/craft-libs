@@ -111,3 +111,53 @@ fn snap_to_step_keeps_stops_and_range_ends() {
     assert_eq!(snap_to_step(4.9, 2.0, 0.0, 1.0..=10.0), 4.0, "the grid starts at the origin, not the range");
     assert_eq!(snap_to_step(12.0, 0.0, 0.0, 0.0..=10.0), 10.0, "a step of 0 only clamps");
 }
+
+/// A wheel share of `notches` lines up with `mods`, as the service hands a value control a mouse wheel's.
+fn notched(notches: f32, mods: craft_keymap::Mods) -> crate::wheel::Wheel {
+    let mut wheel =
+        crate::wheel::Wheel::new(emath::Vec2::new(0.0, notches * 40.0), mods, crate::wheel::WheelUnit::Line, crate::wheel::WheelPhase::Move);
+    wheel.lines = emath::Vec2::new(0.0, notches);
+    wheel
+}
+
+/// photocraft#19749: in an options bar only whole notches step, Alt and Ctrl/Cmd step like a plain notch on a whole-step
+/// field (Opacity) and not at all on a fractional one (Feather), and Shift, with Ctrl/Cmd too, steps ten; elsewhere
+/// the wheel keeps its rule.
+#[test]
+fn the_bar_wheel_rule_counts_whole_notches_and_reads_alt_and_ctrl_by_the_field_s_step() {
+    use craft_keymap::Mods;
+    let opacity = ValueSteps::new(50.0, 0.0, 100.0, 1.0, 10.0);
+    let feather = ValueSteps::new(0.5, 0.0, 1000.0, 0.1, 1.0);
+    // A fractional step above one is still fractional.
+    let spacing = ValueSteps::new(3.0, 0.0, 1000.0, 1.5, 15.0);
+    let alt = Mods { alt: true, ..Mods::NONE };
+    let cmd = Mods { cmd: true, ..Mods::NONE };
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let shift = Mods { shift: true, ..Mods::NONE };
+    let cmd_shift = Mods { cmd: true, shift: true, ..Mods::NONE };
+    let bar = |steps: &ValueSteps, notches: f32, mods: Mods| wheel_step_by(steps, ValueAxes::Both, &notched(notches, mods), false, WheelRule::Bar);
+    let set = |result: StepResult| match result {
+        StepResult::Set(value) => Some(value),
+        _ => None,
+    };
+    let plain = set(bar(&opacity, 1.0, Mods::NONE)).expect("a plain notch steps");
+    for mods in [alt, cmd, ctrl] {
+        assert_eq!(set(bar(&opacity, 1.0, mods)), Some(plain), "{mods:?} on a whole-step field steps like a plain notch");
+        assert_eq!(set(bar(&feather, 1.0, mods)), None, "{mods:?} on a fractional-step field steps nothing");
+        assert_eq!(set(bar(&spacing, 1.0, mods)), None, "{mods:?} on a step of 1.5 steps nothing");
+    }
+    let ten = set(bar(&opacity, 1.0, shift)).expect("Shift steps");
+    assert!(ten > plain, "Shift steps further than a plain notch");
+    assert_eq!(set(bar(&opacity, 1.0, cmd_shift)), Some(ten), "Ctrl/Cmd with Shift steps as Shift does");
+    let shift_alt = Mods { shift: true, alt: true, ..Mods::NONE };
+    assert_eq!(set(bar(&opacity, 1.0, shift_alt)), Some(plain), "Shift with Alt keeps the notch on a whole-step field");
+    assert_eq!(set(bar(&feather, 1.0, shift_alt)), Some(0.6), "Shift with Alt keeps the notch on a fractional-step field too");
+    assert!(set(bar(&feather, 1.0, shift)).is_some_and(|v| v > 0.5), "Shift still steps a fractional-step field");
+    assert_eq!(set(bar(&opacity, 0.34, Mods::NONE)), None, "part of a notch steps nothing");
+    let two = set(bar(&opacity, 2.0, Mods::NONE)).expect("two notches step");
+    assert!(two > plain, "two notches step further than one");
+    // Outside an options bar the wheel keeps its rule: Alt steps fine and a part notch still counts one.
+    let scaled = |notches: f32, mods: Mods| set(wheel_step(&opacity, ValueAxes::Both, &notched(notches, mods), false));
+    assert!(scaled(1.0, alt).is_some_and(|v| v > 50.0 && v < plain), "Alt steps fine outside a bar");
+    assert_eq!(scaled(0.34, Mods::NONE), Some(plain), "a part notch counts one outside a bar");
+}

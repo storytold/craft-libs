@@ -12,6 +12,7 @@ use craft_settings::Remembered;
 use egui::{Context, Id, IdSet, ViewportId};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use smallvec::{SmallVec, smallvec};
 use std::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -254,6 +255,9 @@ fn detach_owner(reg: &mut Registry, record: &OwnerRecord) {
     }
 }
 
+/// The registry's key of a slot: `(slot id, tier, type)`.
+type SlotKey = (Id, u8, TypeId);
+
 /// One entry the runtime keeps for a component, and the owner that is tested for its eviction.
 #[derive(Clone, Copy)]
 struct SlotRecord {
@@ -426,14 +430,14 @@ pub(crate) fn evict(ctx: &Context) {
     let now = frame::clock(ctx);
     let live = pass::live_viewports(ctx);
     let running = frame::running(ctx);
-    pass_state::with::<Registry, _>(ctx, |reg| {
+    let dead = pass_state::with::<Registry, _>(ctx, |reg| {
         let due = |record: &OwnerRecord| {
             let r = owner_stamp(reg, record);
             owner_due(r.pass, r.at, pass::pass_nr_beside(ctx, running, r.viewport), now, live.contains(&r.viewport))
         };
         let dead: IdSet = reg.owners.iter().filter(|(_, r)| due(r)).map(|(id, _)| *id).collect();
         if dead.is_empty() {
-            return;
+            return dead;
         }
         for id in &dead {
             if let Some(record) = reg.owners.remove(id) {
@@ -444,7 +448,11 @@ pub(crate) fn evict(ctx: &Context) {
         let moved = take_shown(ctx, reg, |owner| dead.contains(&owner));
         QUEUED.fetch_add(moved.len(), Ordering::Release);
         reg.graveyard.extend(moved);
+        dead
     });
+    if !dead.is_empty() {
+        crate::runtime::access::text::forget_owners(ctx, dead);
+    }
 }
 
 /// Ends the shown life of `owner` at once, as eviction does once its grace ran out: its shown and press entries go
@@ -460,6 +468,9 @@ pub(crate) fn end_shown(ctx: &Context, owner: Id) -> bool {
             take_shown(ctx, reg, |of| of == owner)
         })
     });
+    if moved.is_some() {
+        crate::runtime::access::text::forget_owners(ctx, [owner]);
+    }
     moved.is_some()
 }
 
@@ -626,6 +637,12 @@ pub(crate) fn slot_records(ctx: &Context) -> usize {
     pass_state::with::<Registry, _>(ctx, |reg| reg.slots.len())
 }
 
+/// How many slot records the registry holds under `id`.
+#[cfg(feature = "testing")]
+pub(crate) fn slot_records_at(ctx: &Context, id: Id) -> usize {
+    pass_state::with::<Registry, _>(ctx, |reg| reg.slots.keys().filter(|(slot_id, _, _)| *slot_id == id).count())
+}
+
 /// How many slot records write-back has written in `ctx` so far.
 #[cfg(feature = "testing")]
 pub(crate) fn records_written(ctx: &Context) -> usize {
@@ -664,13 +681,13 @@ pub struct MemoryStage {
     owner: Id,
     entries: Vec<Entry>,
     /// Base ids whose `appeared()` was asked this pass; they are marked seen at write-back.
-    touched: RefCell<Vec<Id>>,
+    touched: RefCell<SmallVec<[Id; 2]>>,
     /// Bases this stage claimed (the component's own, its body's, its items').
     claimed: RefCell<Vec<Id>>,
     /// A sizing pass or `measure_in`: reads clone from context data, nothing moves, nothing is written back.
     peek_only: bool,
     /// The stage belongs to another component than its base, so what it writes back is recorded under that owner
-    /// even when the registry holds a record already.
+    /// even when the registry holds a record of it under another one.
     retags: bool,
     /// A face's stage: a `Remember` write is a debug assertion, because a face has no state of its own.
     pub(crate) face: bool,
@@ -716,7 +733,7 @@ impl MemoryStage {
             ctx: ctx.clone(),
             owner,
             entries: Vec::new(),
-            touched: RefCell::new(vec![base]),
+            touched: RefCell::new(smallvec![base]),
             claimed: RefCell::new(Vec::new()),
             peek_only,
             retags: owner != base,
@@ -898,7 +915,8 @@ impl MemoryStage {
 
     /// Step 17, after `finish` returned: every slot goes back to context data, and the registry gains a record
     /// for each slot and `Seen` mark it lacks. A slot the stage found in context data is recorded already; a stage
-    /// owned by another component than its base records everything it wrote under that owner.
+    /// owned by another component than its base records each slot it wrote under that owner, unless the registry
+    /// already records it there.
     #[doc(hidden)]
     pub fn write_back(self) {
         if self.peek_only {
@@ -909,11 +927,12 @@ impl MemoryStage {
         let touched = self.touched.into_inner();
         let ctx = self.ctx.clone();
         persist_changed(&self.entries);
-        let mut ended: Vec<(Id, u8, TypeId)> = Vec::new();
-        let mut record: Vec<((Id, u8, TypeId), Remover)> = Vec::new();
+        // A stage writes back a few slots: the lists stay inline.
+        let mut ended: SmallVec<[SlotKey; 2]> = SmallVec::new();
+        let mut records: SmallVec<[(SlotKey, Remover); 4]> = SmallVec::new();
         // One data lock for every slot; the values they replace and the ended presses drop outside it.
-        let mut replaced: Vec<Removed> = Vec::new();
-        let mut dropped: Vec<Box<dyn Any + Send + Sync>> = Vec::new();
+        let mut replaced: SmallVec<[Removed; 2]> = SmallVec::new();
+        let mut dropped: SmallVec<[Box<dyn Any + Send + Sync>; 2]> = SmallVec::new();
         store::locked(&ctx, |data| {
             for entry in self.entries {
                 let (tier, ty, id) = entry.key;
@@ -924,27 +943,23 @@ impl MemoryStage {
                     continue;
                 }
                 if retags || !entry.recorded {
-                    record.push(((id, tier, ty), entry.remove));
+                    records.push(((id, tier, ty), entry.remove));
                 }
                 replaced.extend((entry.write_back)(entry.value, data, id));
             }
             for base in touched {
                 if store::mark_seen(data, base, |old| Seen::shown(old, frame)) || retags {
-                    record.push(((base, SHOWN, TypeId::of::<Seen>()), take_raw::<Seen>));
+                    records.push(((base, SHOWN, TypeId::of::<Seen>()), take_raw::<Seen>));
                 }
             }
         });
-        if !ended.is_empty() || !record.is_empty() {
+        if !ended.is_empty() || !records.is_empty() {
             pass_state::with::<Registry, _>(&ctx, |reg| {
                 for key in &ended {
                     reg.slots.remove(key);
                 }
-                #[cfg(feature = "testing")]
-                {
-                    reg.written += record.len();
-                }
-                for (key, remove) in record {
-                    reg.slots.insert(key, SlotRecord { owner, remove });
+                for (key, remove) in records {
+                    record(reg, key, owner, remove);
                 }
             });
         }
@@ -968,11 +983,15 @@ pub trait StageAccess: sealed::Sealed {
     /// The id this context keys its memory by: the component id for `Cx`, `sub(id, "body")` for a body, the
     /// item id for an item, the popup id for a popup body.
     fn base(&self) -> Id;
+    /// The id `Remember::key` derives child ids from: `base` unless the context reads another body's memory.
+    fn key_base(&self) -> Id {
+        self.base()
+    }
 }
 
 impl<X: StageAccess> Remember for X {
     fn key(&self, part: impl Hash + Debug) -> Id {
-        self.base().with(part)
+        self.key_base().with(part)
     }
 
     fn memory<T: Slot>(&mut self) -> &mut T {
@@ -1098,6 +1117,13 @@ impl<T: Clone + Send + Sync + 'static> Facts<T> {
         T: PartialEq + std::fmt::Debug + crate::runtime::Shift,
     {
         crate::runtime::replay::journal(ctx, || fact.clone(), |ctx, fact| Self::register(ctx, fact.clone()));
+        Self::register_unjournaled(ctx, fact);
+    }
+
+    /// Registers a fact whose caller already journals its registration.
+    /// The caller must preserve any condition that decides whether the
+    /// fact is registered when its journal entry replays.
+    pub(crate) fn register_unjournaled(ctx: &Context, fact: T) {
         Self::with_record(ctx, |record| record.this.push(fact));
     }
 
@@ -1143,10 +1169,74 @@ pub(crate) fn claim_id(ctx: &Context, id: Id, what: &'static str) {
 /// pass, because no stage claims a base.
 #[doc(hidden)]
 pub fn with_session<T: Slot, R>(ctx: &Context, id: Id, f: impl FnOnce(&mut T) -> R) -> R {
-    let mut stage = MemoryStage::new(ctx, id, id, false);
-    let out = f(stage.session::<T>(id));
-    stage.write_back();
+    one_slot::<SESSION, T, R>(ctx, id, id, f)
+}
+
+/// A memory stage over the one slot of type `T` in the lifetime `TIER` under `id`, owned by `owner`: what a stage opened
+/// on `id` does when `f` reaches only that slot, without the stage's entry list. The slot moves out of context data, `f`
+/// edits it outside every lock, and it moves back with `id`'s `Seen` mark under one lock. The registry gains the records
+/// write-back would add.
+fn one_slot<const TIER: u8, T: Slot, R>(ctx: &Context, owner: Id, id: Id, f: impl FnOnce(&mut T) -> R) -> R {
+    let (mut value, recorded) = match store::take_boxed::<Wrapped<TIER, T>>(ctx, id).map(|boxed| boxed.downcast::<Wrapped<TIER, T>>()) {
+        Some(Ok(boxed)) => (boxed, true),
+        // A box of another type under the key cannot be stored; it drops here, outside the lock.
+        _ => (Box::new(Wrapped::<TIER, T>::default()), false),
+    };
+    let out = f(&mut value.0);
+    let frame = pass::frame_nr(ctx, pass::current_viewport(ctx));
+    let retags = owner != id;
+    let (replaced, first_seen) =
+        store::locked(ctx, |data| (store::put_boxed(data, id, value), store::mark_seen(data, id, |old| Seen::shown(old, frame))));
+    let record_slot = retags || !recorded;
+    let record_seen = retags || first_seen;
+    if record_slot || record_seen {
+        let records = [
+            record_slot.then_some(((id, TIER, TypeId::of::<T>()), remove_slot::<TIER, T> as Remover)),
+            record_seen.then_some(((id, SHOWN, TypeId::of::<Seen>()), take_raw::<Seen> as Remover)),
+        ];
+        pass_state::with::<Registry, _>(ctx, |reg| {
+            for (key, remove) in records.into_iter().flatten() {
+                record(reg, key, owner, remove);
+            }
+        });
+    }
+    drop(replaced);
     out
+}
+
+/// Writes `value` as the shown slot of type `T` of the component `component`, from outside that component's pipeline:
+/// the one way a service hands a component a request its own pass reads. The service knows `component` from a
+/// registry the component filled as it showed (a dock's groups); the component reads the slot once with
+/// [`Remember::take`], in this pass when it has not run yet, else in the next, which this asks for. The slot goes with
+/// the component's other shown slots, so a request for a component that never shows again is evicted with it.
+pub fn hand_to<T: Slot>(ctx: &Context, component: Id, value: T) {
+    let mut stage = MemoryStage::new(ctx, component, component, false);
+    // The component did not show here, so the stage stamps no `Seen` for it.
+    stage.touched.get_mut().clear();
+    *stage.shown::<T>(component) = value;
+    stage.write_back();
+    crate::runtime::egui::repaint::request(ctx);
+}
+
+/// Records the slot `key` under `owner`, unless the registry records it there already: a retagging stage writes back
+/// the same slots under the same owner on every pass.
+fn record(reg: &mut Registry, key: SlotKey, owner: Id, remove: Remover) {
+    if reg.slots.get(&key).is_some_and(|held| held.owner == owner) {
+        return;
+    }
+    #[cfg(feature = "testing")]
+    {
+        reg.written += 1;
+    }
+    reg.slots.insert(key, SlotRecord { owner, remove });
+}
+
+/// Runs `f` on the shown slot of `id`, owned by the component shown under `owner`: the slot is read, changed and
+/// written back in one call, and it is evicted with `owner`'s other shown entries. A caller that runs before
+/// `owner`'s `show` in a pass (a measuring probe) keeps state for that component without its context.
+#[doc(hidden)]
+pub fn with_shown<T: Slot, R>(ctx: &Context, owner: Id, id: Id, f: impl FnOnce(&mut T) -> R) -> R {
+    one_slot::<SHOWN, T, R>(ctx, owner, id, f)
 }
 
 /// An id no other `source` shares: the id of something with a stable key and no component of its own.

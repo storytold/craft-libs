@@ -316,6 +316,48 @@ fn the_lists_layout_picks_a_categorys_first_filter() {
     assert_eq!(*picks.borrow(), ["cutout"]);
 }
 
+// The folders layout wraps a filter's name onto a second line under its thumbnail instead of cutting it, and cuts a
+// name too long for two lines, at interface scales 1 and 2.
+#[trial]
+fn the_folders_layout_wraps_a_long_filter_name_onto_two_lines() {
+    const SHORT: &str = "Chalk";
+    const LONG: &str = "Colored Pencil";
+    const TOO_LONG: &str = "Colored Pencil with Rough Paper Grain and Smudged Edges";
+    struct Names;
+    impl FilterCatalog for Names {
+        fn categories(&self) -> Vec<FilterCategory> {
+            vec![FilterCategory::new("artistic", "Artistic", vec!["short".into(), "long".into(), "too_long".into()])]
+        }
+
+        fn filter(&self, key: &str) -> Option<GalleryFilter> {
+            let name = match key {
+                "short" => SHORT,
+                "long" => LONG,
+                "too_long" => TOO_LONG,
+                _ => return None,
+            };
+            Some(GalleryFilter::new(key, name, "artistic", Vec::new()))
+        }
+    }
+
+    for pixels_per_point in [1.0, 2.0] {
+        let mut fixture = Fixture::new(|ui| {
+            let index = FilterIndex::of(&Names);
+            let thumbs = Thumbnails::<GalleryThumb>::in_context(ui.ctx(), "trial-folder-thumbs", ThumbnailOptions::default());
+            FilterTree::new(&index, "short", &thumbs, &FakeThumbSource::<GalleryThumb>::new()).show(ui);
+        });
+        fixture.host(host());
+        fixture.room(Vec2::new(220.0, 400.0)).pixels_per_point(pixels_per_point).settle();
+        let run = |name: &str| fixture.texts().iter().find(|run| run.text == name).cloned().unwrap_or_else(|| panic!("{name} is painted"));
+        let (short, long, too_long) = (run(SHORT), run(LONG), run(TOO_LONG));
+        assert!(!short.elided && !long.elided, "at {pixels_per_point}x the names that fit two lines are shown whole");
+        assert!(long.rect.height() > short.rect.height(), "at {pixels_per_point}x the long name takes a second line: {long:?} {short:?}");
+        assert!(too_long.elided, "at {pixels_per_point}x a name longer than two lines is cut");
+        assert!(too_long.rect.height() <= long.rect.height(), "at {pixels_per_point}x a cut name keeps to two lines: {too_long:?} {long:?}");
+        assert!(fixture.by_label(LONG).is_some(), "the tile's accessible name is the whole name");
+    }
+}
+
 // The automation vocabulary: each field's change, the selection clamp, `false` as nothing, and the refusals.
 #[trial]
 fn session_field_change_maps_each_automation_field_and_refuses_the_rest() {

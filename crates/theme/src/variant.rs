@@ -93,6 +93,8 @@ pub enum RadiusStep {
     Button,
     /// `radius.pill`.
     Pill,
+    /// Maximal corners, independent of the theme's control and pill radii.
+    Full,
 }
 
 /// The colours and shape of a variant. It holds no padding or width, so a variant cannot change layout.

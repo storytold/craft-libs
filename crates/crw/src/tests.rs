@@ -235,8 +235,33 @@ fn second_tables_code_every_symbol() {
     }
 }
 
+thread_local! {
+    /// How many heap records [`super::walk`] has visited on this thread, and how many it may visit.
+    static RECORDS_VISITED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, usize::MAX)) };
+}
+
+/// Called by [`super::walk`] for each record it visits. Panics on the first visit past the limit
+/// that [`within_record_budget`] set, so a walk that ignores its budget fails at once instead of
+/// running for N^MAX_DEPTH visits.
+pub(super) fn count_record_visit() {
+    RECORDS_VISITED.with(|c| {
+        let (visited, limit) = c.get();
+        assert!(visited < limit, "the walk visited more than {limit} records");
+        c.set((visited + 1, limit));
+    });
+}
+
+/// Runs `read` with the record walk limited to MAX_RECORDS visits, and returns how many records
+/// it visited.
+fn within_record_budget(read: impl FnOnce()) -> usize {
+    RECORDS_VISITED.with(|c| c.set((0, MAX_RECORDS)));
+    read();
+    RECORDS_VISITED.with(|c| c.replace((0, usize::MAX)).0)
+}
+
 /// A block whose every record is a sub-heap pointing back at the block itself: depth alone
-/// would allow N^MAX_DEPTH visits (here 64^17), the record budget ends the walk promptly.
+/// would allow N^MAX_DEPTH visits (here 64^17), the record budget ends the walk within
+/// MAX_RECORDS visits.
 #[test]
 fn self_referencing_sub_heaps_terminate() {
     const N: usize = 64;
@@ -258,10 +283,10 @@ fn self_referencing_sub_heaps_terminate() {
             f.extend_from_slice(&put32(0, o));
         }
         f.extend_from_slice(&put32(0, o)); // trailing offset-table pointer
-        let started = std::time::Instant::now();
-        assert!(matches!(header(&f, &Limits::default()), Err(Error::Corrupt(_))));
-        assert!(matches!(full(&f), Err(Error::Corrupt(_))));
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "walk did not stay within budget");
+        let visited = within_record_budget(|| assert!(matches!(header(&f, &Limits::default()), Err(Error::Corrupt(_)))));
+        assert!(visited > 0, "header walked the heap");
+        let visited = within_record_budget(|| assert!(matches!(full(&f), Err(Error::Corrupt(_)))));
+        assert!(visited > 0, "decode walked the heap");
         let mut rec = BTreeMap::new();
         let mut budget = MAX_RECORDS;
         walk(&f, 26, len as usize, o, 0, &mut budget, &mut rec);

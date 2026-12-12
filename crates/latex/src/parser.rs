@@ -11,6 +11,41 @@ std::thread_local! {
     static LABEL_SCAN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+// Each byte read while looking for an optional argument's `[`, its `]` and the text after it.
+#[cfg(test)]
+std::thread_local! {
+    static OPT_ARG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` bytes read while reading optional arguments (tests check that they stay linear).
+fn opt_arg_reads(n: usize) {
+    #[cfg(test)]
+    OPT_ARG_READS.with(|reads| reads.set(reads.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
+// Each token visited while looking for the `}` that closes a `{…}` argument.
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static ARG_TOKEN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` tokens visited while looking for an argument's closing `}`.
+fn arg_token_reads(n: usize) {
+    #[cfg(test)]
+    ARG_TOKEN_READS.with(|reads| reads.set(reads.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
+/// `s` without its leading whitespace. Counts the whitespace and the byte after it as read.
+fn skip_blank(s: &str) -> &str {
+    let rest = s.trim_start();
+    opt_arg_reads(s.len().saturating_sub(rest.len()).saturating_add(1));
+    rest
+}
+
 // =============================================================================================
 // Import
 
@@ -266,7 +301,7 @@ impl<'a> Parser<'a> {
         if let Some(p) = self.pending.take() {
             // Text left after the previous argument's `]` comes first: in `\makebox[3cm][l]` the
             // second argument is in the first one's token and waits there.
-            let Some(body) = p.trim_start().strip_prefix('[') else {
+            let Some(body) = skip_blank(p).strip_prefix('[') else {
                 self.pending = Some(p);
                 return None;
             };
@@ -282,7 +317,7 @@ impl<'a> Parser<'a> {
             };
             // LaTeX skips spaces before an optional argument, and in `\\begin{figure} [h]` the
             // space and the `[` share one text token.
-            let Some(body) = s.trim_start().strip_prefix('[') else {
+            let Some(body) = skip_blank(s).strip_prefix('[') else {
                 self.pos = save;
                 return None;
             };
@@ -322,14 +357,16 @@ impl<'a> Parser<'a> {
     /// text after it then comes next (tokens are shared, so it waits in `pending`).
     fn close_opt(&mut self, s: &'a str, out: &mut String) -> bool {
         let Some(end) = s.find(']') else {
+            opt_arg_reads(s.len());
             out.push_str(s);
             return false;
         };
+        opt_arg_reads(end + 1);
         out.push_str(s.get(..end).unwrap_or(""));
         let rest = s.get(end + 1..).unwrap_or("");
         // Checked from the start only: a no-break space stays in its token, so the end can be a
         // long run of whitespace that every argument in a row would read again.
-        if !rest.trim_start().is_empty() {
+        if !skip_blank(rest).is_empty() {
             self.pending = Some(rest);
         }
         true
@@ -349,6 +386,7 @@ impl<'a> Parser<'a> {
                         Tok::Close => {
                             depth -= 1;
                             if depth == 0 {
+                                arg_token_reads(i + 1 - self.pos);
                                 self.pos = i + 1;
                                 return self.t.get(start..i).unwrap_or_default();
                             }
@@ -357,6 +395,7 @@ impl<'a> Parser<'a> {
                     }
                     i += 1;
                 }
+                arg_token_reads(i - self.pos);
                 self.pos = self.t.len();
                 self.t.get(start..).unwrap_or_default()
             }
@@ -1047,5 +1086,46 @@ mod tests {
             assert!(small > 0 && large > small && large <= small * 16, "label shape {shape}: {small} scan visits at n, {large} at 8n");
         }
         Ok(())
+    }
+
+    /// Empty optional arguments in a row after a definition are skipped in linear time: the text after
+    /// each `]` is read where it lies in the token, not copied, and a run of no-break spaces at the
+    /// token's end is not read again for each argument. The bytes read are counted, not timed.
+    #[test]
+    fn latex_optional_arguments_in_a_row_are_read_in_linear_time() {
+        let counted = |src: &str| {
+            OPT_ARG_READS.with(|reads| reads.set(0));
+            assert!(import(src.as_bytes()).body.len() <= 2);
+            OPT_ARG_READS.with(std::cell::Cell::get)
+        };
+        let cases: [fn(usize) -> String; 3] = [
+            |n| "\\newcommand{\\foo}".to_string() + &"[]".repeat(n) + "x",
+            |n| "\\usepackage".to_string() + &"[] ".repeat(n) + "x",
+            |n| "\\newcommand{\\foo}".to_string() + &"[]".repeat(n) + &"\u{a0}".repeat(n) + "\n\nx",
+        ];
+        for (shape, make) in cases.into_iter().enumerate() {
+            assert_eq!(import(make(3).as_bytes()).plain_text(Default::default()), "x", "shape {shape}");
+            let (small, large) = (counted(&make(1_000)), counted(&make(8_000)));
+            // Each source byte is read a few times at most; a rescan of the rest of the token for
+            // each argument reads millions of bytes at 8,000 arguments.
+            let size = make(8_000).len();
+            assert!(small > 0 && large <= size * 3, "shape {shape}: {large} bytes read for a source of {size}");
+            assert!(large <= small * 16, "shape {shape}: {small} bytes read at 1,000 arguments, {large} at 8,000");
+        }
+    }
+
+    /// A run of `\begin{` never closed is read in linear time: the search for each one's `}` reads
+    /// a bounded number of bytes, counted here rather than timed.
+    #[test]
+    fn unclosed_begin_braces_in_a_row_are_read_in_linear_time() {
+        use crate::lex::ENV_NAME_READS;
+        let counted = |n: usize| {
+            ENV_NAME_READS.with(|reads| reads.set(0));
+            let _ = import("\\begin{".repeat(n).as_bytes());
+            ENV_NAME_READS.with(std::cell::Cell::get)
+        };
+        let (small, large) = (counted(1_000), counted(8_000));
+        assert!(small > 0 && large <= 8_000 * 65, "{large} bytes read for 8,000 unclosed braces");
+        assert!(large <= small * 16, "{small} bytes read for 1,000 unclosed braces, {large} for 8,000");
     }
 }

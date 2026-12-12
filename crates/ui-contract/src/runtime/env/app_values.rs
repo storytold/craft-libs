@@ -114,7 +114,7 @@ impl AppValues {
     }
 
     /// Whether no value is set.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.entries.map.is_empty()
     }
 

@@ -1,0 +1,1986 @@
+//! Native Wayland `wl_data_device` clipboard over the application's own `wl_display`.
+//!
+//! Regular desktop applications on compositors without `ext-data-control` / `wlr-data-control`
+//! (GNOME Mutter, KDE KWin, Niri, Flatpak sandboxes) share their clipboard through the core
+//! `wl_data_device_manager` protocol on the same `wl_display` connection that owns the focused
+//! surface. This module binds a private `EventQueue` on that foreign `wl_display`, tracks seat
+//! focus and input serials, reads external `wl_data_offer` streams within a caller-supplied byte
+//! limit, and serves multi-MIME `wl_data_source` selections asynchronously over non-blocking pipes.
+
+use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::os::fd::{AsFd, OwnedFd};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::io::Errno;
+use rustix::pipe::{PipeFlags, pipe_with};
+use wayland_backend::client::{ObjectId, WaylandError};
+use wayland_backend::sys::client::Backend;
+use wayland_client::protocol::wl_callback::{self, WlCallback};
+use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
+use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
+use wayland_client::protocol::wl_data_offer::{self, WlDataOffer};
+use wayland_client::protocol::wl_data_source::{self, WlDataSource};
+use wayland_client::protocol::wl_display::WlDisplay;
+use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
+use wayland_client::protocol::wl_pointer::{self, WlPointer};
+use wayland_client::protocol::wl_registry::{self, WlRegistry};
+use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
+use wayland_client::protocol::wl_touch::{self, WlTouch};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child};
+
+/// Maximum MIME types recorded for a single offer to bound memory on hostile peers.
+const MAX_OFFER_MIMES: usize = 512;
+/// Maximum retained `wl_data_source` instances if a compositor delays or omits `cancelled`.
+const MAX_SOURCES: usize = 8;
+/// Maximum concurrent outgoing pipe writes serving `wl_data_source.send`.
+const MAX_OUTGOING_WRITES: usize = 16;
+/// Maximum `wl_seat` protocol version bound (v5 adds `wl_seat.release`).
+const MAX_SEAT_VERSION: u32 = 5;
+/// Maximum `wl_data_device_manager` version bound (v3 adds DnD actions; clipboard uses v1+).
+const MAX_DDM_VERSION: u32 = 3;
+/// Seat version where `wl_seat.release` exists.
+const SEAT_RELEASE_SINCE: u32 = 5;
+/// Seat version where `wl_keyboard.release`, `wl_pointer.release`, and `wl_touch.release` exist.
+const INPUT_RELEASE_SINCE: u32 = 3;
+/// `wl_data_device_manager` version where `wl_data_device.release` exists.
+const DATA_DEVICE_RELEASE_SINCE: u32 = 2;
+/// Startup roundtrip deadline while attaching a Wayland display or binding globals.
+const STARTUP_WAIT: Duration = Duration::from_secs(2);
+/// Chunk size for non-blocking pipe reads.
+const READ_CHUNK: usize = 64 * 1024;
+/// Maximum poll interval while idle.
+const IDLE_POLL: Timespec = Timespec { tv_sec: 0, tv_nsec: 100_000_000 };
+/// Poll interval while transfers or syncs are active.
+const ACTIVE_POLL: Timespec = Timespec { tv_sec: 0, tv_nsec: 20_000_000 };
+/// Total deadline for one external clipboard read.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// Idle stall deadline when a peer stops sending on an offer pipe.
+const READ_STALL_TIMEOUT: Duration = Duration::from_secs(2);
+/// Deadline for serving one outgoing `wl_data_source.send` pipe.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bounded wait for the `wl_display.sync` echo after `set_selection`.
+const WRITE_SYNC_WAIT: Duration = Duration::from_millis(250);
+/// Caller wait bound for synchronous metadata commands (`formats`, `write`, `owns`).
+const COMMAND_WAIT: Duration = Duration::from_secs(3);
+
+/// Why reading a MIME payload from the Wayland clipboard failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadError {
+    /// The payload exceeded the caller's byte limit.
+    TooLarge,
+    /// Protocol, pipe, or worker failure.
+    Failed(String),
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge => f.write_str("the clipboard payload exceeded the size limit"),
+            Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for ReadError {}
+
+/// Why publishing a selection on the Wayland clipboard failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteError {
+    /// No focused seat/serial or clipboard manager is available to set selection.
+    Unavailable,
+    /// Protocol or worker failure.
+    Failed(String),
+}
+
+impl std::fmt::Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable => f.write_str("no focused Wayland seat is available for clipboard write"),
+            Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for WriteError {}
+
+/// A Wayland `wl_data_device` clipboard client running on the app's own `wl_display`.
+///
+/// Dropping this handle stops the background event-queue thread, explicitly destroys
+/// `wl_data_source` and tracked `wl_data_offer` proxies, sends `.release()` for `wl_data_device`
+/// (v2+), `wl_keyboard`/`wl_pointer`/`wl_touch` (v3+), and `wl_seat` (v5+) when supported by the
+/// bound version, and flushes pending requests before dropping the client proxies and guest
+/// `Backend` / `Connection`. `wl_registry` and `wl_data_device_manager` have no server-side
+/// destructor request, so compositor-side objects without a supported destructor remain until the
+/// underlying `wl_display` disconnects. Dropping the guest backend does not close the
+/// application's `wl_display`, and the retained `Arc<D>` display handle is held on the worker
+/// thread until after the `EventQueue` and `Connection` are dropped.
+pub struct WaylandClipboard {
+    display_ptr: usize,
+    tx: Sender<Command>,
+    wake_write: OwnedFd,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl WaylandClipboard {
+    /// Starts a `wl_data_device` clipboard thread over `display`.
+    ///
+    /// Returns `Ok(None)` when `display` is not a Wayland display handle, or `Err` when
+    /// `thread_name` contains a NUL byte, the initial roundtrip fails, `wl_data_device_manager`
+    /// is absent, or the worker thread cannot spawn.
+    pub fn start<D>(thread_name: &str, display: Arc<D>) -> Result<Option<Self>, String>
+    where
+        D: HasDisplayHandle + Send + Sync + 'static,
+    {
+        if thread_name.contains('\0') {
+            return Err("the Wayland clipboard thread name contains a NUL byte".to_owned());
+        }
+        let Ok(display_handle) = display.display_handle() else {
+            return Ok(None);
+        };
+        let RawDisplayHandle::Wayland(raw) = display_handle.as_raw() else {
+            return Ok(None);
+        };
+        let display_ptr = raw.display.as_ptr() as usize;
+        // SAFETY: `raw.display` is an open `wl_display` borrowed from `display`. `WaylandClipboard`
+        // keeps `Arc<D>` alive inside the worker thread until every Wayland proxy and `Connection`
+        // created from this foreign display have been dropped, and `Drop` joins the worker thread.
+        let backend = unsafe { Backend::from_foreign_display(raw.display.as_ptr().cast()) };
+        let connection = Connection::from_backend(backend);
+        let mut queue = connection.new_event_queue::<State>();
+        let qh = queue.handle();
+        let wl_display = connection.display();
+        let registry = wl_display.get_registry(&qh, ());
+        let mut state = State::new(qh.clone());
+        let initial_stop = AtomicBool::new(false);
+        sync_bounded(&mut queue, &mut state, &wl_display, STARTUP_WAIT, &initial_stop, None)
+            .map_err(|e| format!("Wayland clipboard roundtrip failed: {e}"))?;
+        if !state.has_global(WlDataDeviceManager::interface().name) {
+            drop(registry);
+            drop(queue);
+            drop(connection);
+            return Err("the Wayland compositor does not advertise wl_data_device_manager".to_owned());
+        }
+        drop(wl_display);
+        state.bind_initial_globals(&registry);
+        let mut startup = StartupGuard::new(state, registry, queue, connection, display);
+        {
+            let parts = startup.parts_mut();
+            let display_proxy = parts.connection.display();
+            if let Err(e) = sync_bounded(&mut parts.queue, &mut parts.state, &display_proxy, STARTUP_WAIT, &initial_stop, None) {
+                return Err(format!("Wayland clipboard startup sync failed: {e}"));
+            }
+            if !parts.state.seats.is_empty()
+                && let Err(e) = sync_bounded(&mut parts.queue, &mut parts.state, &display_proxy, STARTUP_WAIT, &initial_stop, None)
+            {
+                return Err(format!("Wayland clipboard seat sync failed: {e}"));
+            }
+        }
+        let (wake_read, wake_write) =
+            pipe_with(PipeFlags::NONBLOCK | PipeFlags::CLOEXEC).map_err(|e| format!("could not create Wayland clipboard wake pipe: {e}"))?;
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name(thread_name.to_owned())
+            .spawn(move || {
+                let parts = startup.parts_mut();
+                run_worker(&mut parts.queue, &mut parts.state, &parts.connection.display(), &rx, wake_read.as_fd(), &worker_stop);
+                cleanup_parts(startup.disarm());
+            })
+            .map_err(|e| format!("could not start the Wayland clipboard thread: {e}"))?;
+        Ok(Some(Self { display_ptr, tx, wake_write, stop, thread: Some(thread) }))
+    }
+
+    /// Raw `*mut wl_display` pointer address for matching against another `HasDisplayHandle`.
+    pub fn display_ptr(&self) -> usize {
+        self.display_ptr
+    }
+
+    /// Whether the background Wayland clipboard worker thread is still running.
+    pub fn is_running(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    /// MIME types offered by the current clipboard selection.
+    pub fn formats(&self) -> Result<Vec<String>, String> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.send_and_wake(Command::Formats(reply_tx)).map_err(|()| "Wayland clipboard worker stopped".to_owned())?;
+        recv_bounded(&reply_rx, COMMAND_WAIT).map_err(|e| e.to_string())
+    }
+
+    /// Reads the bytes of `mime` from the current clipboard selection, up to `limit` bytes.
+    pub fn read(&self, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ReadError> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.send_and_wake(Command::Read { mime: mime.to_owned(), limit, reply: reply_tx })
+            .map_err(|()| ReadError::Failed("Wayland clipboard worker stopped".to_owned()))?;
+        match recv_bounded(&reply_rx, COMMAND_WAIT + READ_TIMEOUT) {
+            Ok(result) => result,
+            Err(reason) => Err(ReadError::Failed(reason)),
+        }
+    }
+
+    /// Publishes `offer` as a single multi-MIME clipboard selection; an empty slice clears it.
+    pub fn write(&self, offer: Vec<(String, Vec<u8>)>) -> Result<(), WriteError> {
+        let deadline = Instant::now() + COMMAND_WAIT;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.send_and_wake(Command::Write { offer, deadline, reply: reply_tx }).map_err(|()| WriteError::Unavailable)?;
+        match recv_bounded(&reply_rx, deadline.saturating_duration_since(Instant::now())) {
+            Ok(result) => result,
+            Err(reason) => Err(WriteError::Failed(reason)),
+        }
+    }
+
+    /// Checks whether the current selection carries `owner_mime` with `owner_token`.
+    pub fn owns(&self, owner_mime: &str, owner_token: &[u8]) -> Result<Option<bool>, String> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.send_and_wake(Command::Owns { owner_mime: owner_mime.to_owned(), owner_token: owner_token.to_vec(), reply: reply_tx })
+            .map_err(|()| "Wayland clipboard worker stopped".to_owned())?;
+        recv_bounded(&reply_rx, COMMAND_WAIT)
+    }
+
+    fn send_and_wake(&self, cmd: Command) -> Result<(), ()> {
+        self.tx.send(cmd).map_err(|_| ())?;
+        self.wake();
+        Ok(())
+    }
+
+    fn wake(&self) {
+        let _ = rustix::io::write(&self.wake_write, &[1u8]);
+    }
+}
+
+impl Drop for WaylandClipboard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = self.tx.send(Command::Stop);
+        self.wake();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl std::fmt::Debug for WaylandClipboard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WaylandClipboard").field("display_ptr", &self.display_ptr).field("running", &self.is_running()).finish()
+    }
+}
+
+fn recv_bounded<T>(rx: &Receiver<T>, timeout: Duration) -> Result<T, String> {
+    match rx.recv_timeout(timeout) {
+        Ok(value) => Ok(value),
+        Err(RecvTimeoutError::Timeout) => Err("timed out waiting for the Wayland clipboard worker".to_owned()),
+        Err(RecvTimeoutError::Disconnected) => Err("the Wayland clipboard worker stopped".to_owned()),
+    }
+}
+
+struct StartupParts<D> {
+    state: State,
+    registry: WlRegistry,
+    queue: EventQueue<State>,
+    connection: Connection,
+    // Keep the borrowed display alive until after `connection` and `queue` drop (fields drop in order).
+    _display: Arc<D>,
+}
+
+struct StartupGuard<D> {
+    parts: Option<StartupParts<D>>,
+}
+
+impl<D> StartupGuard<D> {
+    fn new(state: State, registry: WlRegistry, queue: EventQueue<State>, connection: Connection, display: Arc<D>) -> Self {
+        Self { parts: Some(StartupParts { state, registry, queue, connection, _display: display }) }
+    }
+
+    fn parts_mut(&mut self) -> &mut StartupParts<D> {
+        self.parts.as_mut().expect("startup guard still armed")
+    }
+
+    fn disarm(mut self) -> StartupParts<D> {
+        self.parts.take().expect("startup guard still armed")
+    }
+}
+
+impl<D> Drop for StartupGuard<D> {
+    fn drop(&mut self) {
+        if let Some(parts) = self.parts.take() {
+            cleanup_parts(parts);
+        }
+    }
+}
+
+fn cleanup_parts<D>(mut parts: StartupParts<D>) {
+    parts.state.destroy_all();
+    flush_until_sent(&parts.queue, &parts.connection.display());
+    let StartupParts { state, registry, queue, connection, _display } = parts;
+    drop(state);
+    drop(registry);
+    drop(queue);
+    drop(connection);
+    drop(_display);
+}
+
+enum Command {
+    Formats(Sender<Vec<String>>),
+    Read { mime: String, limit: u64, reply: Sender<Result<Option<Vec<u8>>, ReadError>> },
+    Write { offer: Vec<(String, Vec<u8>)>, deadline: Instant, reply: Sender<Result<(), WriteError>> },
+    Owns { owner_mime: String, owner_token: Vec<u8>, reply: Sender<Option<bool>> },
+    Stop,
+}
+
+struct SyncToken(u64);
+
+struct OutgoingWrite {
+    fd: OwnedFd,
+    data: Arc<[u8]>,
+    offset: usize,
+    deadline: Instant,
+}
+
+struct SourceEntry {
+    source: WlDataSource,
+    payload: Vec<(String, Arc<[u8]>)>,
+}
+
+struct CurrentOffer {
+    offer: WlDataOffer,
+    mimes: Vec<String>,
+    expired: bool,
+}
+
+struct SeatEntry {
+    seat: WlSeat,
+    version: u32,
+    device: WlDataDevice,
+    keyboard: Option<WlKeyboard>,
+    pointer: Option<WlPointer>,
+    touch: Option<WlTouch>,
+    has_keyboard_focus: bool,
+    latest_serial: Option<u32>,
+    published_source: Option<u64>,
+    selection: Option<CurrentOffer>,
+    dnd_offer: Option<WlDataOffer>,
+}
+
+impl SeatEntry {
+    fn destroy(mut self) {
+        if let Some(offer) = self.selection.take() {
+            offer.offer.destroy();
+        }
+        if let Some(offer) = self.dnd_offer.take() {
+            offer.destroy();
+        }
+        if let Some(kb) = self.keyboard.take()
+            && kb.version() >= INPUT_RELEASE_SINCE
+        {
+            kb.release();
+        }
+        if let Some(ptr) = self.pointer.take()
+            && ptr.version() >= INPUT_RELEASE_SINCE
+        {
+            ptr.release();
+        }
+        if let Some(touch) = self.touch.take()
+            && touch.version() >= INPUT_RELEASE_SINCE
+        {
+            touch.release();
+        }
+        if self.device.version() >= DATA_DEVICE_RELEASE_SINCE {
+            self.device.release();
+        }
+        if self.version >= SEAT_RELEASE_SINCE {
+            self.seat.release();
+        }
+    }
+}
+
+struct State {
+    qh: QueueHandle<Self>,
+    globals: Vec<(u32, String, u32)>,
+    manager: Option<WlDataDeviceManager>,
+    seats: HashMap<u32, SeatEntry>,
+    latest_seat: Option<u32>,
+    pending_offers: HashMap<ObjectId, Vec<String>>,
+    sources: HashMap<u64, SourceEntry>,
+    next_source_id: u64,
+    outgoing: Vec<OutgoingWrite>,
+    next_sync_id: u64,
+    last_sync_done: u64,
+    dead: bool,
+}
+
+impl State {
+    fn new(qh: QueueHandle<Self>) -> Self {
+        Self {
+            qh,
+            globals: Vec::new(),
+            manager: None,
+            seats: HashMap::new(),
+            latest_seat: None,
+            pending_offers: HashMap::new(),
+            sources: HashMap::new(),
+            next_source_id: 1,
+            outgoing: Vec::new(),
+            next_sync_id: 1,
+            last_sync_done: 0,
+            dead: false,
+        }
+    }
+
+    fn has_global(&self, interface: &str) -> bool {
+        self.globals.iter().any(|(_, iface, _)| iface == interface)
+    }
+
+    fn bind_initial_globals(&mut self, registry: &WlRegistry) {
+        let globals = std::mem::take(&mut self.globals);
+        if let Some(&(name, _, version)) = globals.iter().find(|(_, iface, _)| iface == WlDataDeviceManager::interface().name) {
+            self.manager = Some(registry.bind::<WlDataDeviceManager, _, _>(name, version.min(MAX_DDM_VERSION), &self.qh, ()));
+        }
+        for &(name, ref iface, version) in &globals {
+            if iface == WlSeat::interface().name {
+                self.add_seat(registry, name, version);
+            }
+        }
+    }
+
+    fn add_seat(&mut self, registry: &WlRegistry, name: u32, version: u32) {
+        let Some(manager) = &self.manager else { return };
+        if self.seats.contains_key(&name) {
+            return;
+        }
+        let version = version.min(MAX_SEAT_VERSION);
+        let seat = registry.bind::<WlSeat, _, _>(name, version, &self.qh, name);
+        let device = manager.get_data_device(&seat, &self.qh, name);
+        self.seats.insert(
+            name,
+            SeatEntry {
+                seat,
+                version,
+                device,
+                keyboard: None,
+                pointer: None,
+                touch: None,
+                has_keyboard_focus: false,
+                latest_serial: None,
+                published_source: None,
+                selection: None,
+                dnd_offer: None,
+            },
+        );
+    }
+
+    fn remove_seat(&mut self, name: u32) {
+        if let Some(entry) = self.seats.remove(&name) {
+            let source_id = entry.published_source;
+            entry.destroy();
+            if let Some(id) = source_id
+                && !self.seats.values().any(|seat| seat.published_source == Some(id))
+                && let Some(old) = self.sources.remove(&id)
+            {
+                old.source.destroy();
+            }
+        }
+        if self.latest_seat == Some(name) {
+            self.latest_seat = self.seats.keys().copied().next();
+        }
+    }
+
+    fn active_seat_key(&self) -> Option<u32> {
+        let preferred = self.latest_seat.filter(|id| self.seats.contains_key(id));
+        preferred
+            .filter(|id| self.seats.get(id).is_some_and(|s| s.has_keyboard_focus))
+            .or_else(|| self.seats.iter().find_map(|(&id, s)| s.has_keyboard_focus.then_some(id)))
+            .or(preferred)
+            .or_else(|| self.seats.keys().copied().next())
+    }
+
+    fn write_seat_key(&self) -> Option<u32> {
+        let is_focused = |s: &SeatEntry| s.has_keyboard_focus && s.latest_serial.is_some();
+        self.latest_seat
+            .filter(|id| self.seats.get(id).is_some_and(is_focused))
+            .or_else(|| self.seats.iter().find_map(|(&id, s)| is_focused(s).then_some(id)))
+    }
+
+    fn seat_published_source(&self, seat_id: u32) -> Option<&SourceEntry> {
+        let source_id = self.seats.get(&seat_id)?.published_source?;
+        self.sources.get(&source_id)
+    }
+
+    fn current_formats(&self) -> Vec<String> {
+        let Some(seat_id) = self.active_seat_key() else {
+            return Vec::new();
+        };
+        let Some(seat) = self.seats.get(&seat_id) else {
+            return Vec::new();
+        };
+        if let Some(entry) = seat.published_source.and_then(|id| self.sources.get(&id)) {
+            return entry.payload.iter().map(|(mime, _)| mime.clone()).collect();
+        }
+        seat.selection.as_ref().filter(|sel| !sel.expired).map(|sel| sel.mimes.clone()).unwrap_or_default()
+    }
+
+    fn read_own_source(&self, seat_id: u32, mime: &str, limit: u64) -> Option<Result<Vec<u8>, ReadError>> {
+        let entry = self.seat_published_source(seat_id)?;
+        let (_, bytes) = entry.payload.iter().find(|(m, _)| m == mime)?;
+        if bytes.len() as u64 > limit {
+            return Some(Err(ReadError::TooLarge));
+        }
+        Some(Ok(bytes.to_vec()))
+    }
+
+    fn current_offer_for(&self, mime: &str) -> Option<WlDataOffer> {
+        let seat_id = self.active_seat_key()?;
+        let sel = self.seats.get(&seat_id)?.selection.as_ref().filter(|sel| !sel.expired)?;
+        sel.mimes.iter().any(|m| m == mime).then(|| sel.offer.clone())
+    }
+
+    fn prune_sources(&mut self) {
+        while self.sources.len() >= MAX_SOURCES {
+            let is_published = |id: u64| self.seats.values().any(|seat| seat.published_source == Some(id));
+            let candidate = self.sources.keys().copied().filter(|id| !is_published(*id)).min().or_else(|| self.sources.keys().copied().min());
+            let Some(evict) = candidate else { break };
+            if let Some(old) = self.sources.remove(&evict) {
+                old.source.destroy();
+            }
+            for seat in self.seats.values_mut() {
+                if seat.published_source == Some(evict) {
+                    seat.published_source = None;
+                }
+            }
+        }
+    }
+
+    fn queue_outgoing(&mut self, fd: OwnedFd, data: Arc<[u8]>) {
+        if data.is_empty() || self.outgoing.len() >= MAX_OUTGOING_WRITES {
+            return;
+        }
+        if let Ok(flags) = fcntl_getfl(&fd)
+            && fcntl_setfl(&fd, flags | OFlags::NONBLOCK).is_ok()
+        {
+            self.outgoing.push(OutgoingWrite { fd, data, offset: 0, deadline: Instant::now() + WRITE_TIMEOUT });
+        }
+    }
+
+    fn step_outgoing(&mut self) {
+        let now = Instant::now();
+        self.outgoing.retain_mut(|item| {
+            if now >= item.deadline || item.offset >= item.data.len() {
+                return false;
+            }
+            loop {
+                match rustix::io::write(&item.fd, &item.data[item.offset..]) {
+                    Ok(0) => return false,
+                    Ok(n) => {
+                        item.offset += n;
+                        if item.offset >= item.data.len() {
+                            return false;
+                        }
+                    }
+                    Err(Errno::AGAIN) => return true,
+                    Err(Errno::INTR) => continue,
+                    Err(_) => return false,
+                }
+            }
+        });
+    }
+
+    fn destroy_all(&mut self) {
+        self.outgoing.clear();
+        for (_, offer) in self.pending_offers.drain() {
+            let _ = offer;
+        }
+        for (_, entry) in self.sources.drain() {
+            entry.source.destroy();
+        }
+        for (_, seat) in self.seats.drain() {
+            seat.destroy();
+        }
+        self.manager.take();
+    }
+}
+
+fn run_worker(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    display: &WlDisplay,
+    rx: &Receiver<Command>,
+    wake_fd: std::os::fd::BorrowedFd<'_>,
+    stop: &AtomicBool,
+) {
+    while !stop.load(Ordering::SeqCst) && !state.dead {
+        if !handle_commands(queue, state, display, rx, wake_fd, stop) {
+            break;
+        }
+        if !step_worker_once(queue, state, wake_fd) {
+            break;
+        }
+    }
+}
+
+fn handle_commands(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    display: &WlDisplay,
+    rx: &Receiver<Command>,
+    wake_fd: std::os::fd::BorrowedFd<'_>,
+    stop: &AtomicBool,
+) -> bool {
+    drain_wake_pipe(wake_fd);
+    while let Ok(cmd) = rx.try_recv() {
+        match cmd {
+            Command::Stop => return false,
+            Command::Formats(reply) => {
+                drain_events(queue, state);
+                let _ = reply.send(state.current_formats());
+            }
+            Command::Owns { owner_mime, owner_token, reply } => {
+                drain_events(queue, state);
+                let owned = check_owns(queue, state, display, &owner_mime, &owner_token, stop);
+                let _ = reply.send(owned);
+            }
+            Command::Read { mime, limit, reply } => {
+                drain_events(queue, state);
+                let res = read_offer(queue, state, display, &mime, limit, stop);
+                let _ = reply.send(res);
+            }
+            Command::Write { offer, deadline, reply } => {
+                if Instant::now() >= deadline {
+                    let _ = reply.send(Err(WriteError::Failed("timed out waiting for the Wayland clipboard worker".to_owned())));
+                } else {
+                    drain_events(queue, state);
+                    let res = write_offer(queue, state, display, offer, deadline, stop);
+                    let _ = reply.send(res);
+                }
+            }
+        }
+    }
+    true
+}
+
+fn check_owns(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    display: &WlDisplay,
+    owner_mime: &str,
+    owner_token: &[u8],
+    stop: &AtomicBool,
+) -> Option<bool> {
+    let seat_id = state.active_seat_key()?;
+    if let Some(entry) = state.seat_published_source(seat_id) {
+        return Some(entry.payload.iter().find(|(m, _)| m == owner_mime).is_some_and(|(_, bytes)| bytes.as_ref() == owner_token));
+    }
+    let sel = state.seats.get(&seat_id)?.selection.as_ref().filter(|sel| !sel.expired)?;
+    if !sel.mimes.iter().any(|m| m == owner_mime) {
+        return Some(false);
+    }
+    match read_offer(queue, state, display, owner_mime, owner_token.len() as u64, stop) {
+        Ok(Some(bytes)) => Some(bytes == owner_token),
+        Err(ReadError::TooLarge) => Some(false),
+        _ => None,
+    }
+}
+
+fn write_offer(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    display: &WlDisplay,
+    offer: Vec<(String, Vec<u8>)>,
+    deadline: Instant,
+    stop: &AtomicBool,
+) -> Result<(), WriteError> {
+    if Instant::now() >= deadline {
+        return Err(WriteError::Failed("timed out waiting for the Wayland clipboard worker".to_owned()));
+    }
+    let Some(manager) = state.manager.clone() else {
+        return Err(WriteError::Unavailable);
+    };
+    let Some(seat_id) = state.write_seat_key() else {
+        return Err(WriteError::Unavailable);
+    };
+    let Some((device, serial)) = state.seats.get(&seat_id).and_then(|s| s.latest_serial.map(|ser| (s.device.clone(), ser))) else {
+        return Err(WriteError::Unavailable);
+    };
+    if offer.is_empty() {
+        if let Some(seat) = state.seats.get_mut(&seat_id) {
+            seat.published_source = None;
+        }
+        device.set_selection(None, serial);
+        let _ = queue.flush();
+        sync_bounded(queue, state, display, WRITE_SYNC_WAIT, stop, None).map_err(WriteError::Failed)?;
+        return Ok(());
+    }
+    state.prune_sources();
+    let source_id = state.next_source_id;
+    state.next_source_id += 1;
+    let source = manager.create_data_source(&state.qh, source_id);
+    let mut payload = Vec::with_capacity(offer.len());
+    for (mime, bytes) in offer {
+        if !payload.iter().any(|(existing, _): &(String, Arc<[u8]>)| existing == &mime) {
+            source.offer(mime.clone());
+            payload.push((mime, Arc::from(bytes)));
+        }
+    }
+    state.sources.insert(source_id, SourceEntry { source: source.clone(), payload });
+    if let Some(seat) = state.seats.get_mut(&seat_id) {
+        seat.published_source = Some(source_id);
+    }
+    device.set_selection(Some(&source), serial);
+    let _ = queue.flush();
+    sync_bounded(queue, state, display, WRITE_SYNC_WAIT, stop, None).map_err(WriteError::Failed)?;
+    Ok(())
+}
+
+fn read_offer(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    display: &WlDisplay,
+    mime: &str,
+    limit: u64,
+    stop: &AtomicBool,
+) -> Result<Option<Vec<u8>>, ReadError> {
+    let Some(seat_id) = state.active_seat_key() else {
+        return Ok(None);
+    };
+    if state.seat_published_source(seat_id).is_some() {
+        return match state.read_own_source(seat_id, mime, limit) {
+            Some(res) => res.map(Some),
+            None => Ok(None),
+        };
+    }
+    let Some(offer) = state.current_offer_for(mime) else {
+        return Ok(None);
+    };
+    let (read_fd, write_fd) = pipe_with(PipeFlags::CLOEXEC).map_err(|e| ReadError::Failed(e.to_string()))?;
+    let read_flags = fcntl_getfl(&read_fd).map_err(|e| ReadError::Failed(e.to_string()))?;
+    fcntl_setfl(&read_fd, read_flags | OFlags::NONBLOCK).map_err(|e| ReadError::Failed(e.to_string()))?;
+    offer.receive(mime.to_owned(), write_fd.as_fd());
+    drop(write_fd);
+    let _ = queue.flush();
+
+    let total_deadline = Instant::now() + READ_TIMEOUT;
+    let mut stall_deadline = Instant::now() + READ_STALL_TIMEOUT;
+    let mut out = Vec::new();
+    let mut buf = [0u8; READ_CHUNK];
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err(ReadError::Failed("Wayland clipboard worker stopped".to_owned()));
+        }
+        let now = Instant::now();
+        if now >= total_deadline || now >= stall_deadline {
+            return Err(ReadError::Failed("timed out reading Wayland clipboard offer".to_owned()));
+        }
+        match read_pipe_available(read_fd.as_fd(), &mut out, &mut buf, limit)? {
+            PipeRead::Done => return Ok(Some(out)),
+            PipeRead::Progress => stall_deadline = Instant::now() + READ_STALL_TIMEOUT,
+            PipeRead::WouldBlock => {}
+        }
+        if !pump_wayland_and_outgoing(queue, state, display, Some(read_fd.as_fd())) {
+            return Err(ReadError::Failed("Wayland display connection closed".to_owned()));
+        }
+    }
+}
+
+enum PipeRead {
+    Done,
+    Progress,
+    WouldBlock,
+}
+
+fn read_pipe_available(fd: std::os::fd::BorrowedFd<'_>, out: &mut Vec<u8>, buf: &mut [u8; READ_CHUNK], limit: u64) -> Result<PipeRead, ReadError> {
+    let mut progressed = false;
+    loop {
+        let remaining = limit.saturating_sub(out.len() as u64);
+        let max_read = remaining.saturating_add(1).min(buf.len() as u64) as usize;
+        match rustix::io::read(fd, &mut buf[..max_read]) {
+            Ok(0) => return Ok(PipeRead::Done),
+            Ok(n) => {
+                progressed = true;
+                out.extend_from_slice(&buf[..n]);
+                if out.len() as u64 > limit {
+                    return Err(ReadError::TooLarge);
+                }
+            }
+            Err(Errno::AGAIN) => return Ok(if progressed { PipeRead::Progress } else { PipeRead::WouldBlock }),
+            Err(Errno::INTR) => continue,
+            Err(e) => return Err(ReadError::Failed(format!("pipe read failed: {e}"))),
+        }
+    }
+}
+
+fn sync_bounded(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    display: &WlDisplay,
+    wait: Duration,
+    stop: &AtomicBool,
+    wake_fd: Option<std::os::fd::BorrowedFd<'_>>,
+) -> Result<(), String> {
+    let token = state.next_sync_id;
+    state.next_sync_id += 1;
+    display.sync(&state.qh, SyncToken(token));
+    let deadline = Instant::now() + wait;
+    while state.last_sync_done < token {
+        if stop.load(Ordering::SeqCst) {
+            return Err("Wayland clipboard worker stopped".to_owned());
+        }
+        if state.dead {
+            return Err("Wayland display connection closed".to_owned());
+        }
+        if Instant::now() >= deadline {
+            return Err("timed out waiting for Wayland clipboard sync".to_owned());
+        }
+        if !pump_wayland_and_outgoing(queue, state, display, wake_fd) {
+            return Err("Wayland display connection closed".to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn pump_wayland_and_outgoing(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    display: &WlDisplay,
+    extra_read_fd: Option<std::os::fd::BorrowedFd<'_>>,
+) -> bool {
+    if queue.dispatch_pending(state).is_err() {
+        state.dead = true;
+        return false;
+    }
+    state.step_outgoing();
+    let flushed = match queue.flush() {
+        Ok(()) => true,
+        Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => false,
+        Err(_) => {
+            state.dead = true;
+            return false;
+        }
+    };
+    let Some(guard) = queue.prepare_read() else { return true };
+    let wayland_fd = guard.connection_fd();
+    let wanted = if flushed { PollFlags::IN } else { PollFlags::IN | PollFlags::OUT };
+    let mut fds = Vec::with_capacity(2 + state.outgoing.len());
+    fds.push(PollFd::new(&wayland_fd, wanted));
+    if let Some(ref read_fd) = extra_read_fd {
+        fds.push(PollFd::new(read_fd, PollFlags::IN));
+    }
+    for item in &state.outgoing {
+        fds.push(PollFd::new(&item.fd, PollFlags::OUT));
+    }
+    match poll(&mut fds, Some(&ACTIVE_POLL)) {
+        Ok(_) | Err(Errno::INTR) => {}
+        Err(_) => return false,
+    }
+    if fds[0].revents().intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP) {
+        match guard.read() {
+            Ok(_) => {}
+            Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(_) => {
+                state.dead = true;
+                return false;
+            }
+        }
+    }
+    let _ = display;
+    true
+}
+
+fn step_worker_once(queue: &mut EventQueue<State>, state: &mut State, wake_fd: std::os::fd::BorrowedFd<'_>) -> bool {
+    if queue.dispatch_pending(state).is_err() {
+        state.dead = true;
+        return false;
+    }
+    state.step_outgoing();
+    let flushed = match queue.flush() {
+        Ok(()) => true,
+        Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => false,
+        Err(_) => {
+            state.dead = true;
+            return false;
+        }
+    };
+    let Some(guard) = queue.prepare_read() else { return true };
+    let wayland_fd = guard.connection_fd();
+    let wanted = if flushed { PollFlags::IN } else { PollFlags::IN | PollFlags::OUT };
+    let timeout = if state.outgoing.is_empty() { &IDLE_POLL } else { &ACTIVE_POLL };
+    let mut fds = Vec::with_capacity(2 + state.outgoing.len());
+    fds.push(PollFd::new(&wayland_fd, wanted));
+    fds.push(PollFd::new(&wake_fd, PollFlags::IN));
+    for item in &state.outgoing {
+        fds.push(PollFd::new(&item.fd, PollFlags::OUT));
+    }
+    match poll(&mut fds, Some(timeout)) {
+        Ok(_) | Err(Errno::INTR) => {}
+        Err(_) => return false,
+    }
+    if fds[0].revents().intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP) {
+        match guard.read() {
+            Ok(_) => {}
+            Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(_) => {
+                state.dead = true;
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn drain_events(queue: &mut EventQueue<State>, state: &mut State) {
+    for _ in 0..16 {
+        let Ok(dispatched) = queue.dispatch_pending(state) else {
+            state.dead = true;
+            return;
+        };
+        let Some(guard) = queue.prepare_read() else { continue };
+        let wayland_fd = guard.connection_fd();
+        let mut fds = [PollFd::new(&wayland_fd, PollFlags::IN)];
+        let ready = matches!(poll(&mut fds, Some(&Timespec::default())), Ok(n) if n > 0 && fds[0].revents().contains(PollFlags::IN));
+        if !ready {
+            if dispatched == 0 {
+                return;
+            }
+            continue;
+        }
+        match guard.read() {
+            Ok(0) if dispatched == 0 => return,
+            Ok(_) => {}
+            Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => return,
+            Err(_) => {
+                state.dead = true;
+                return;
+            }
+        }
+    }
+}
+
+fn drain_wake_pipe(wake_fd: std::os::fd::BorrowedFd<'_>) {
+    let mut buf = [0u8; 64];
+    loop {
+        match rustix::io::read(wake_fd, &mut buf) {
+            Ok(0) | Err(Errno::AGAIN) => break,
+            Ok(_) | Err(Errno::INTR) => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+fn flush_until_sent(queue: &EventQueue<State>, display: &WlDisplay) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        match queue.flush() {
+            Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
+            Ok(()) | Err(_) => return,
+        }
+        let Some(backend) = display.backend().upgrade() else { return };
+        let fd = backend.poll_fd();
+        let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
+        if matches!(poll(&mut fds, Some(&ACTIVE_POLL)), Err(e) if e != Errno::INTR) {
+            return;
+        }
+    }
+}
+
+impl Dispatch<WlRegistry, ()> for State {
+    fn event(state: &mut Self, registry: &WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_registry::Event::Global { name, interface, version } => {
+                if state.manager.is_some() && interface == WlSeat::interface().name {
+                    state.add_seat(registry, name, version);
+                } else {
+                    state.globals.push((name, interface, version));
+                }
+            }
+            wl_registry::Event::GlobalRemove { name } => {
+                state.globals.retain(|&(g, _, _)| g != name);
+                state.remove_seat(name);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlDataDeviceManager, ()> for State {
+    fn event(_: &mut Self, _: &WlDataDeviceManager, _: <WlDataDeviceManager as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<WlSeat, u32> for State {
+    fn event(state: &mut Self, seat: &WlSeat, event: wl_seat::Event, &seat_name: &u32, _: &Connection, qh: &QueueHandle<Self>) {
+        let Some(entry) = state.seats.get_mut(&seat_name) else { return };
+        if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event {
+            if caps.contains(Capability::Keyboard) && entry.keyboard.is_none() {
+                entry.keyboard = Some(seat.get_keyboard(qh, seat_name));
+            } else if !caps.contains(Capability::Keyboard)
+                && let Some(kb) = entry.keyboard.take()
+            {
+                entry.has_keyboard_focus = false;
+                if let Some(sel) = &mut entry.selection {
+                    sel.expired = true;
+                }
+                if kb.version() >= INPUT_RELEASE_SINCE {
+                    kb.release();
+                }
+            }
+            if caps.contains(Capability::Pointer) && entry.pointer.is_none() {
+                entry.pointer = Some(seat.get_pointer(qh, seat_name));
+            } else if !caps.contains(Capability::Pointer)
+                && let Some(ptr) = entry.pointer.take()
+                && ptr.version() >= INPUT_RELEASE_SINCE
+            {
+                ptr.release();
+            }
+            if caps.contains(Capability::Touch) && entry.touch.is_none() {
+                entry.touch = Some(seat.get_touch(qh, seat_name));
+            } else if !caps.contains(Capability::Touch)
+                && let Some(touch) = entry.touch.take()
+                && touch.version() >= INPUT_RELEASE_SINCE
+            {
+                touch.release();
+            }
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, u32> for State {
+    fn event(state: &mut Self, _: &WlKeyboard, event: wl_keyboard::Event, &seat_name: &u32, _: &Connection, _: &QueueHandle<Self>) {
+        let Some(entry) = state.seats.get_mut(&seat_name) else { return };
+        match event {
+            wl_keyboard::Event::Enter { serial, .. } => {
+                entry.has_keyboard_focus = true;
+                entry.latest_serial = Some(serial);
+                if let Some(sel) = &mut entry.selection {
+                    sel.expired = false;
+                }
+                state.latest_seat = Some(seat_name);
+            }
+            wl_keyboard::Event::Leave { .. } => {
+                entry.has_keyboard_focus = false;
+                if let Some(sel) = &mut entry.selection {
+                    sel.expired = true;
+                }
+            }
+            wl_keyboard::Event::Key { serial, .. } | wl_keyboard::Event::Modifiers { serial, .. } => {
+                entry.latest_serial = Some(serial);
+                state.latest_seat = Some(seat_name);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlPointer, u32> for State {
+    fn event(state: &mut Self, _: &WlPointer, event: wl_pointer::Event, &seat_name: &u32, _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_pointer::Event::Button { serial, .. } = event
+            && let Some(entry) = state.seats.get_mut(&seat_name)
+        {
+            entry.latest_serial = Some(serial);
+            state.latest_seat = Some(seat_name);
+        }
+    }
+}
+
+impl Dispatch<WlTouch, u32> for State {
+    fn event(state: &mut Self, _: &WlTouch, event: wl_touch::Event, &seat_name: &u32, _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_touch::Event::Down { serial, .. } = event
+            && let Some(entry) = state.seats.get_mut(&seat_name)
+        {
+            entry.latest_serial = Some(serial);
+            state.latest_seat = Some(seat_name);
+        }
+    }
+}
+
+impl Dispatch<WlDataDevice, u32> for State {
+    event_created_child!(State, WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+    ]);
+
+    fn event(state: &mut Self, _: &WlDataDevice, event: wl_data_device::Event, &seat_name: &u32, _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_data_device::Event::DataOffer { id } => {
+                state.pending_offers.insert(id.id(), Vec::new());
+            }
+            wl_data_device::Event::Selection { id } => {
+                let Some(entry) = state.seats.get_mut(&seat_name) else {
+                    if let Some(offer) = id {
+                        state.pending_offers.remove(&offer.id());
+                        offer.destroy();
+                    }
+                    return;
+                };
+                if let Some(old) = entry.selection.take() {
+                    old.offer.destroy();
+                }
+                if let Some(offer) = id {
+                    let mimes = state.pending_offers.remove(&offer.id()).unwrap_or_default();
+                    entry.selection = Some(CurrentOffer { offer, mimes, expired: false });
+                }
+            }
+            wl_data_device::Event::Enter { id: Some(offer), .. } => {
+                state.pending_offers.remove(&offer.id());
+                if let Some(entry) = state.seats.get_mut(&seat_name) {
+                    if let Some(old) = entry.dnd_offer.take() {
+                        old.destroy();
+                    }
+                    entry.dnd_offer = Some(offer);
+                } else {
+                    offer.destroy();
+                }
+            }
+            wl_data_device::Event::Leave | wl_data_device::Event::Drop => {
+                if let Some(entry) = state.seats.get_mut(&seat_name)
+                    && let Some(old) = entry.dnd_offer.take()
+                {
+                    old.destroy();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlDataOffer, ()> for State {
+    fn event(state: &mut Self, offer: &WlDataOffer, event: wl_data_offer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_data_offer::Event::Offer { mime_type } = event
+            && let Some(mimes) = state.pending_offers.get_mut(&offer.id())
+            && mimes.len() < MAX_OFFER_MIMES
+            && !mimes.iter().any(|existing| existing == &mime_type)
+        {
+            mimes.push(mime_type);
+        }
+    }
+}
+
+impl Dispatch<WlDataSource, u64> for State {
+    fn event(state: &mut Self, source: &WlDataSource, event: wl_data_source::Event, &source_id: &u64, _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_data_source::Event::Send { mime_type, fd } => {
+                if let Some(data) =
+                    state.sources.get(&source_id).and_then(|entry| entry.payload.iter().find(|(m, _)| m == &mime_type)).map(|(_, d)| Arc::clone(d))
+                {
+                    state.queue_outgoing(fd, data);
+                }
+            }
+            wl_data_source::Event::Cancelled => {
+                if let Some(entry) = state.sources.remove(&source_id) {
+                    entry.source.destroy();
+                } else {
+                    source.destroy();
+                }
+                for seat in state.seats.values_mut() {
+                    if seat.published_source == Some(source_id) {
+                        seat.published_source = None;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlCallback, ()> for State {
+    fn event(_: &mut Self, _: &WlCallback, _: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<WlCallback, SyncToken> for State {
+    fn event(state: &mut Self, _: &WlCallback, event: wl_callback::Event, token: &SyncToken, _: &Connection, _: &QueueHandle<Self>) {
+        if matches!(event, wl_callback::Event::Done { .. }) {
+            state.last_sync_done = state.last_sync_done.max(token.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use raw_window_handle::{DisplayHandle, HandleError};
+    use std::os::unix::net::UnixStream;
+    use std::sync::{Mutex, PoisonError};
+    use wayland_client::protocol::wl_compositor::WlCompositor;
+    use wayland_client::protocol::wl_surface::WlSurface;
+    use wayland_server::{Client, DataInit, Display as ServerDisplay, GlobalDispatch, New, Resource};
+
+    mod server {
+        use super::*;
+        use wayland_server::protocol::wl_compositor::{self, WlCompositor as ServerCompositor};
+        use wayland_server::protocol::wl_data_device::{self, WlDataDevice as ServerDataDevice};
+        use wayland_server::protocol::wl_data_device_manager::{self, WlDataDeviceManager as ServerDdm};
+        use wayland_server::protocol::wl_data_offer::{self, WlDataOffer as ServerDataOffer};
+        use wayland_server::protocol::wl_data_source::{self, WlDataSource as ServerDataSource};
+        use wayland_server::protocol::wl_keyboard::{self, WlKeyboard as ServerKeyboard};
+        use wayland_server::protocol::wl_seat::{self, Capability as ServerCap, WlSeat as ServerSeat};
+        use wayland_server::protocol::wl_surface::{self, WlSurface as ServerSurface};
+
+        type OfferItems = Vec<(String, Vec<u8>)>;
+
+        #[derive(Clone, Default)]
+        pub(super) struct Shared {
+            pub(super) received_from_client: Arc<Mutex<OfferItems>>,
+            pub(super) client_set_selection_count: Arc<Mutex<usize>>,
+            pub(super) external_offer: Arc<Mutex<OfferItems>>,
+            pub(super) destroyed: Arc<Mutex<Vec<&'static str>>>,
+            pub(super) push_external: Arc<Mutex<Option<OfferItems>>>,
+            pub(super) send_leave: Arc<AtomicBool>,
+            pub(super) send_enter: Arc<AtomicBool>,
+            pub(super) switch_to_seat2: Arc<Mutex<Option<OfferItems>>>,
+            pub(super) stop_on_get_data_device: Arc<AtomicBool>,
+        }
+
+        pub(super) struct ServerState {
+            pub(super) shared: Shared,
+            pub(super) surface: Option<ServerSurface>,
+            pub(super) keyboards: Vec<ServerKeyboard>,
+            pub(super) data_devices: Vec<ServerDataDevice>,
+            pub(super) client_source: Option<(ServerDataSource, Vec<String>)>,
+            pub(super) serial: u32,
+            pub(super) stop_now: bool,
+        }
+
+        impl GlobalDispatch<ServerCompositor, ()> for ServerState {
+            fn bind(
+                _: &mut Self,
+                _: &wayland_server::DisplayHandle,
+                _: &Client,
+                resource: New<ServerCompositor>,
+                _: &(),
+                data_init: &mut DataInit<'_, Self>,
+            ) {
+                data_init.init(resource, ());
+            }
+        }
+
+        impl wayland_server::Dispatch<ServerCompositor, ()> for ServerState {
+            fn request(
+                state: &mut Self,
+                _: &Client,
+                _: &ServerCompositor,
+                request: wl_compositor::Request,
+                _: &(),
+                _: &wayland_server::DisplayHandle,
+                data_init: &mut DataInit<'_, Self>,
+            ) {
+                if let wl_compositor::Request::CreateSurface { id } = request {
+                    state.surface = Some(data_init.init(id, ()));
+                }
+            }
+        }
+
+        impl wayland_server::Dispatch<ServerSurface, ()> for ServerState {
+            fn request(
+                _: &mut Self,
+                _: &Client,
+                _: &ServerSurface,
+                _: wl_surface::Request,
+                _: &(),
+                _: &wayland_server::DisplayHandle,
+                _: &mut DataInit<'_, Self>,
+            ) {
+            }
+        }
+
+        impl GlobalDispatch<ServerSeat, ()> for ServerState {
+            fn bind(
+                _: &mut Self,
+                _: &wayland_server::DisplayHandle,
+                _: &Client,
+                resource: New<ServerSeat>,
+                _: &(),
+                data_init: &mut DataInit<'_, Self>,
+            ) {
+                let seat = data_init.init(resource, ());
+                seat.capabilities(ServerCap::Keyboard);
+            }
+        }
+
+        impl wayland_server::Dispatch<ServerSeat, ()> for ServerState {
+            fn request(
+                state: &mut Self,
+                _: &Client,
+                _: &ServerSeat,
+                request: wl_seat::Request,
+                _: &(),
+                _: &wayland_server::DisplayHandle,
+                data_init: &mut DataInit<'_, Self>,
+            ) {
+                match request {
+                    wl_seat::Request::GetKeyboard { id } => {
+                        let kb = data_init.init(id, ());
+                        if state.keyboards.is_empty()
+                            && let Some(surface) = &state.surface
+                        {
+                            state.serial += 1;
+                            kb.enter(state.serial, surface, Vec::new());
+                        }
+                        state.keyboards.push(kb);
+                    }
+                    wl_seat::Request::Release => {
+                        state.shared.destroyed.lock().unwrap_or_else(PoisonError::into_inner).push("wl_seat");
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        impl wayland_server::Dispatch<ServerKeyboard, ()> for ServerState {
+            fn request(
+                state: &mut Self,
+                _: &Client,
+                _: &ServerKeyboard,
+                request: wl_keyboard::Request,
+                _: &(),
+                _: &wayland_server::DisplayHandle,
+                _: &mut DataInit<'_, Self>,
+            ) {
+                if matches!(request, wl_keyboard::Request::Release) {
+                    state.shared.destroyed.lock().unwrap_or_else(PoisonError::into_inner).push("wl_keyboard");
+                }
+            }
+        }
+
+        impl GlobalDispatch<ServerDdm, ()> for ServerState {
+            fn bind(
+                _: &mut Self,
+                _: &wayland_server::DisplayHandle,
+                _: &Client,
+                resource: New<ServerDdm>,
+                _: &(),
+                data_init: &mut DataInit<'_, Self>,
+            ) {
+                data_init.init(resource, ());
+            }
+        }
+
+        #[derive(Default)]
+        pub(super) struct SourceData {
+            mimes: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl wayland_server::Dispatch<ServerDdm, ()> for ServerState {
+            fn request(
+                state: &mut Self,
+                client: &Client,
+                _: &ServerDdm,
+                request: wl_data_device_manager::Request,
+                _: &(),
+                dh: &wayland_server::DisplayHandle,
+                data_init: &mut DataInit<'_, Self>,
+            ) {
+                match request {
+                    wl_data_device_manager::Request::CreateDataSource { id } => {
+                        data_init.init(id, SourceData::default());
+                    }
+                    wl_data_device_manager::Request::GetDataDevice { id, .. } => {
+                        let device = data_init.init(id, ());
+                        if state.shared.stop_on_get_data_device.load(Ordering::SeqCst) {
+                            state.stop_now = true;
+                            return;
+                        }
+                        let items = state.shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                        if state.data_devices.is_empty()
+                            && !items.is_empty()
+                            && let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(dh, 1, items.clone())
+                        {
+                            device.data_offer(&offer);
+                            for (mime, _) in &items {
+                                offer.offer(mime.clone());
+                            }
+                            device.selection(Some(&offer));
+                        }
+                        state.data_devices.push(device);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        impl wayland_server::Dispatch<ServerDataSource, SourceData> for ServerState {
+            fn request(
+                state: &mut Self,
+                _: &Client,
+                _: &ServerDataSource,
+                request: wl_data_source::Request,
+                data: &SourceData,
+                _: &wayland_server::DisplayHandle,
+                _: &mut DataInit<'_, Self>,
+            ) {
+                match request {
+                    wl_data_source::Request::Offer { mime_type } => {
+                        data.mimes.lock().unwrap_or_else(PoisonError::into_inner).push(mime_type);
+                    }
+                    wl_data_source::Request::Destroy => {
+                        state.shared.destroyed.lock().unwrap_or_else(PoisonError::into_inner).push("wl_data_source");
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        impl wayland_server::Dispatch<ServerDataDevice, ()> for ServerState {
+            fn request(
+                state: &mut Self,
+                client: &Client,
+                device: &ServerDataDevice,
+                request: wl_data_device::Request,
+                _: &(),
+                dh: &wayland_server::DisplayHandle,
+                _: &mut DataInit<'_, Self>,
+            ) {
+                match request {
+                    wl_data_device::Request::SetSelection { source, .. } => {
+                        *state.shared.client_set_selection_count.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+                        if let Some((old_source, _)) = state.client_source.take() {
+                            old_source.cancelled();
+                        }
+                        if let Some(source) = source {
+                            let mimes = source
+                                .data::<SourceData>()
+                                .map(|d| d.mimes.lock().unwrap_or_else(PoisonError::into_inner).clone())
+                                .unwrap_or_default();
+                            // Ask the client to send each offered MIME over a pipe to verify multi-MIME serving.
+                            let mut captured = Vec::new();
+                            for mime in &mimes {
+                                if let Ok((r, w)) = pipe_with(PipeFlags::CLOEXEC) {
+                                    source.send(mime.clone(), w.as_fd());
+                                    drop(w);
+                                    captured.push((mime.clone(), r));
+                                }
+                            }
+                            let sink = Arc::clone(&state.shared.received_from_client);
+                            std::thread::spawn(move || {
+                                use std::io::Read;
+                                let mut results = Vec::new();
+                                for (mime, fd) in captured {
+                                    let mut file = std::fs::File::from(fd);
+                                    let mut bytes = Vec::new();
+                                    let _ = file.read_to_end(&mut bytes);
+                                    results.push((mime, bytes));
+                                }
+                                *sink.lock().unwrap_or_else(PoisonError::into_inner) = results;
+                            });
+                            if let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(dh, 1, Vec::new()) {
+                                device.data_offer(&offer);
+                                for mime in &mimes {
+                                    offer.offer(mime.clone());
+                                }
+                                device.selection(Some(&offer));
+                            }
+                            state.client_source = Some((source, mimes));
+                        } else {
+                            device.selection(None);
+                        }
+                    }
+                    wl_data_device::Request::Release => {
+                        state.shared.destroyed.lock().unwrap_or_else(PoisonError::into_inner).push("wl_data_device");
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        impl wayland_server::Dispatch<ServerDataOffer, Vec<(String, Vec<u8>)>> for ServerState {
+            fn request(
+                state: &mut Self,
+                _: &Client,
+                _: &ServerDataOffer,
+                request: wl_data_offer::Request,
+                items: &Vec<(String, Vec<u8>)>,
+                _: &wayland_server::DisplayHandle,
+                _: &mut DataInit<'_, Self>,
+            ) {
+                match request {
+                    wl_data_offer::Request::Receive { mime_type, fd } => {
+                        if let Some((_, bytes)) = items.iter().find(|(m, _)| m == &mime_type) {
+                            let bytes = bytes.clone();
+                            std::thread::spawn(move || {
+                                use std::io::Write;
+                                let mut file = std::fs::File::from(fd);
+                                let _ = file.write_all(&bytes);
+                            });
+                        }
+                    }
+                    wl_data_offer::Request::Destroy => {
+                        state.shared.destroyed.lock().unwrap_or_else(PoisonError::into_inner).push("wl_data_offer");
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        pub(super) fn start(stream: UnixStream, with_ddm: bool, shared: Shared, stop: Arc<AtomicBool>) -> JoinHandle<()> {
+            start_with_config(stream, 5, with_ddm.then_some(3), 1, shared, stop)
+        }
+
+        pub(super) fn start_with_versions(
+            stream: UnixStream,
+            seat_version: u32,
+            ddm_version: Option<u32>,
+            shared: Shared,
+            stop: Arc<AtomicBool>,
+        ) -> JoinHandle<()> {
+            start_with_config(stream, seat_version, ddm_version, 1, shared, stop)
+        }
+
+        pub(super) fn start_with_config(
+            stream: UnixStream,
+            seat_version: u32,
+            ddm_version: Option<u32>,
+            seat_count: usize,
+            shared: Shared,
+            stop: Arc<AtomicBool>,
+        ) -> JoinHandle<()> {
+            std::thread::spawn(move || {
+                let mut display = ServerDisplay::<ServerState>::new().unwrap();
+                let mut dh = display.handle();
+                dh.create_global::<ServerState, ServerCompositor, ()>(1, ());
+                for _ in 0..seat_count {
+                    dh.create_global::<ServerState, ServerSeat, ()>(seat_version, ());
+                }
+                if let Some(ddm_version) = ddm_version {
+                    dh.create_global::<ServerState, ServerDdm, ()>(ddm_version, ());
+                }
+                let mut state = ServerState {
+                    shared,
+                    surface: None,
+                    keyboards: Vec::new(),
+                    data_devices: Vec::new(),
+                    client_source: None,
+                    serial: 0,
+                    stop_now: false,
+                };
+                let client = dh.insert_client(stream, Arc::new(())).unwrap();
+                while !stop.load(Ordering::SeqCst) && !state.stop_now {
+                    if state.shared.send_leave.swap(false, Ordering::SeqCst)
+                        && let (Some(kb), Some(surface)) = (state.keyboards.first(), &state.surface)
+                    {
+                        state.serial += 1;
+                        kb.leave(state.serial, surface);
+                    }
+                    if state.shared.send_enter.swap(false, Ordering::SeqCst)
+                        && let (Some(kb), Some(surface)) = (state.keyboards.first(), &state.surface)
+                    {
+                        state.serial += 1;
+                        kb.enter(state.serial, surface, Vec::new());
+                    }
+                    if let Some(items) = state.shared.switch_to_seat2.lock().unwrap_or_else(PoisonError::into_inner).take()
+                        && let (Some(kb0), Some(kb1), Some(dev1), Some(surface)) =
+                            (state.keyboards.first(), state.keyboards.get(1), state.data_devices.get(1), &state.surface)
+                    {
+                        state.serial += 1;
+                        kb0.leave(state.serial, surface);
+                        state.serial += 1;
+                        kb1.enter(state.serial, surface, Vec::new());
+                        if let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(&dh, 1, items.clone()) {
+                            dev1.data_offer(&offer);
+                            for (mime, _) in &items {
+                                offer.offer(mime.clone());
+                            }
+                            dev1.selection(Some(&offer));
+                        }
+                    }
+                    if let Some(items) = state.shared.push_external.lock().unwrap_or_else(PoisonError::into_inner).take()
+                        && let Some(device) = state.data_devices.first().cloned()
+                    {
+                        if let Some((old_source, _)) = state.client_source.take() {
+                            old_source.cancelled();
+                        }
+                        if let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(&dh, 1, items.clone()) {
+                            device.data_offer(&offer);
+                            for (mime, _) in &items {
+                                offer.offer(mime.clone());
+                            }
+                            device.selection(Some(&offer));
+                        }
+                    }
+                    let _ = display.dispatch_clients(&mut state);
+                    let _ = display.flush_clients();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            })
+        }
+    }
+
+    struct ClientGlobals {
+        compositor: Option<WlCompositor>,
+    }
+
+    impl wayland_client::Dispatch<WlRegistry, ()> for ClientGlobals {
+        fn event(state: &mut Self, registry: &WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+            if let wl_registry::Event::Global { name, interface, version } = event
+                && interface == WlCompositor::interface().name
+            {
+                state.compositor = Some(registry.bind::<WlCompositor, _, _>(name, version.min(1), qh, ()));
+            }
+        }
+    }
+
+    impl wayland_client::Dispatch<WlCompositor, ()> for ClientGlobals {
+        fn event(_: &mut Self, _: &WlCompositor, _: <WlCompositor as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    }
+
+    impl wayland_client::Dispatch<WlSurface, ()> for ClientGlobals {
+        fn event(_: &mut Self, _: &WlSurface, _: <WlSurface as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    }
+
+    struct TestWindow {
+        connection: Connection,
+        _surface: WlSurface,
+        queue: Mutex<(EventQueue<ClientGlobals>, ClientGlobals)>,
+    }
+
+    impl TestWindow {
+        fn connect(stream: UnixStream) -> Self {
+            let connection = Connection::from_socket(stream).unwrap();
+            let mut queue = connection.new_event_queue::<ClientGlobals>();
+            let qh = queue.handle();
+            let _registry = connection.display().get_registry(&qh, ());
+            let mut globals = ClientGlobals { compositor: None };
+            queue.roundtrip(&mut globals).unwrap();
+            let surface = globals.compositor.as_ref().unwrap().create_surface(&qh, ());
+            queue.roundtrip(&mut globals).unwrap();
+            Self { connection, _surface: surface, queue: Mutex::new((queue, globals)) }
+        }
+
+        fn roundtrip(&self) {
+            let mut guard = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            let (queue, globals) = &mut *guard;
+            queue.roundtrip(globals).unwrap();
+        }
+    }
+
+    impl HasDisplayHandle for TestWindow {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            let display = std::ptr::NonNull::new(self.connection.backend().display_ptr().cast()).ok_or(HandleError::Unavailable)?;
+            let raw = RawDisplayHandle::Wayland(raw_window_handle::WaylandDisplayHandle::new(display));
+            // SAFETY: `self.connection` owns the `wl_display` and lives as long as `&self`.
+            Ok(unsafe { DisplayHandle::borrow_raw(raw) })
+        }
+    }
+
+    #[test]
+    fn reads_external_offer_writes_multi_mime_checks_ownership_and_stops_cleanly() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) =
+            vec![("text/plain;charset=utf-8".to_owned(), b"from compositor".to_vec()), ("text/html".to_owned(), b"<b>from compositor</b>".to_vec())];
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let clip = WaylandClipboard::start("test-wl-clip", Arc::clone(&window)).unwrap().unwrap();
+        assert_eq!(clip.formats().unwrap(), ["text/plain;charset=utf-8", "text/html"]);
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"from compositor".to_vec()));
+        assert_eq!(clip.read("text/html", 1024).unwrap(), Some(b"<b>from compositor</b>".to_vec()));
+        assert_eq!(clip.read("text/rtf", 1024).unwrap(), None);
+        assert_eq!(clip.read("text/plain;charset=utf-8", 4), Err(ReadError::TooLarge));
+        assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(false));
+
+        // Write a multi-MIME offer including a >64 KiB payload to exercise non-blocking pipe writes.
+        let large_html = format!("<p>{}</p>", "x".repeat(90 * 1024));
+        clip.write(vec![
+            ("text/plain;charset=utf-8".to_owned(), b"hello wayland".to_vec()),
+            ("text/html".to_owned(), large_html.as_bytes().to_vec()),
+            ("application/x-craft-clipboard-owner".to_owned(), b"tok1".to_vec()),
+        ])
+        .unwrap();
+        assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(true));
+        assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"other").unwrap(), Some(false));
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"hello wayland".to_vec()));
+
+        // Wait briefly for the server's pipe-reader thread to finish draining all offered MIMEs.
+        for _ in 0..100 {
+            if shared.received_from_client.lock().unwrap_or_else(PoisonError::into_inner).len() == 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let captured = shared.received_from_client.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(captured.len(), 3, "{captured:?}");
+        assert!(captured.iter().any(|(m, d)| m == "text/html" && d == large_html.as_bytes()));
+
+        // External selection replaces ours and flips ownership back to false.
+        *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(vec![("text/plain;charset=utf-8".to_owned(), b"external again".to_vec())]);
+        for _ in 0..100 {
+            if clip.formats().unwrap() == ["text/plain;charset=utf-8"]
+                && clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap() == Some(false)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"external again".to_vec()));
+        assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(false));
+
+        // Clear selection sends set_selection(None).
+        clip.write(Vec::new()).unwrap();
+        assert!(clip.formats().unwrap().is_empty());
+
+        drop(clip);
+        assert_eq!(Arc::strong_count(&window), 1);
+        window.roundtrip();
+        let destroyed = shared.destroyed.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(destroyed.contains(&"wl_data_device"), "{destroyed:?}");
+        assert!(destroyed.contains(&"wl_seat"), "{destroyed:?}");
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn non_wayland_display_returns_none_and_missing_ddm_returns_error() {
+        struct NotWayland;
+        impl HasDisplayHandle for NotWayland {
+            fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+                Ok(DisplayHandle::web())
+            }
+        }
+        assert!(WaylandClipboard::start("test-non-wl", Arc::new(NotWayland)).unwrap().is_none());
+
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, false, server::Shared::default(), Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+        let err = WaylandClipboard::start("test-no-ddm", window).unwrap_err();
+        assert!(err.contains("wl_data_device_manager"), "{err}");
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn write_without_focus_serial_returns_unavailable() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, server::Shared::default(), Arc::clone(&stop));
+        // Connect without creating a wl_surface, so the compositor never sends wl_keyboard.enter/serial.
+        let connection = Connection::from_socket(client_end).unwrap();
+        struct RawOnly(Connection);
+        impl HasDisplayHandle for RawOnly {
+            fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+                let display = std::ptr::NonNull::new(self.0.backend().display_ptr().cast()).ok_or(HandleError::Unavailable)?;
+                let raw = RawDisplayHandle::Wayland(raw_window_handle::WaylandDisplayHandle::new(display));
+                // SAFETY: `self.0` owns the `wl_display` and lives as long as `&self`.
+                Ok(unsafe { DisplayHandle::borrow_raw(raw) })
+            }
+        }
+        let clip = WaylandClipboard::start("test-no-serial", Arc::new(RawOnly(connection))).unwrap().unwrap();
+        assert_eq!(clip.write(vec![("text/plain".to_owned(), b"x".to_vec())]), Err(WriteError::Unavailable));
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn reads_incoming_offer_larger_than_pipe_capacity() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        let big_payload = vec![b'z'; 256 * 1024];
+        *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) = vec![("text/plain;charset=utf-8".to_owned(), big_payload.clone())];
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared, Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let clip = WaylandClipboard::start("test-big-read", window).unwrap().unwrap();
+        assert_eq!(clip.read("text/plain;charset=utf-8", 512 * 1024).unwrap(), Some(big_payload));
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn version_1_ddm_and_version_2_seat_do_not_send_release() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start_with_versions(server_end, 2, Some(1), shared.clone(), Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let clip = WaylandClipboard::start("test-v1-v2", Arc::clone(&window)).unwrap().unwrap();
+        clip.write(vec![("text/plain;charset=utf-8".to_owned(), b"v1".to_vec())]).unwrap();
+        drop(clip);
+        window.roundtrip();
+
+        let destroyed = shared.destroyed.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(!destroyed.contains(&"wl_data_device"), "{destroyed:?}");
+        assert!(!destroyed.contains(&"wl_keyboard"), "{destroyed:?}");
+        assert!(!destroyed.contains(&"wl_seat"), "{destroyed:?}");
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn write_after_keyboard_leave_returns_unavailable() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let clip = WaylandClipboard::start("test-kb-leave", window).unwrap().unwrap();
+        clip.write(vec![("text/plain;charset=utf-8".to_owned(), b"focused".to_vec())]).unwrap();
+
+        shared.send_leave.store(true, Ordering::SeqCst);
+        let mut saw_unavailable = false;
+        for _ in 0..100 {
+            match clip.write(vec![("text/plain;charset=utf-8".to_owned(), b"unfocused".to_vec())]) {
+                Err(WriteError::Unavailable) => {
+                    saw_unavailable = true;
+                    break;
+                }
+                Ok(()) => std::thread::sleep(Duration::from_millis(10)),
+                Err(other) => panic!("unexpected error: {other}"),
+            }
+        }
+        assert!(saw_unavailable, "expected Unavailable once wl_keyboard.leave is processed");
+        let after_leave = *shared.client_set_selection_count.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(clip.write(vec![("text/plain;charset=utf-8".to_owned(), b"still unfocused".to_vec())]), Err(WriteError::Unavailable));
+        assert_eq!(clip.write(Vec::new()), Err(WriteError::Unavailable));
+        assert_eq!(*shared.client_set_selection_count.lock().unwrap_or_else(PoisonError::into_inner), after_leave);
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn keyboard_leave_invalidates_offer_and_enter_restores_without_new_selection() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) =
+            vec![("text/plain;charset=utf-8".to_owned(), b"still valid".to_vec())];
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let clip = WaylandClipboard::start("test-leave-offer", window).unwrap().unwrap();
+        assert_eq!(clip.formats().unwrap(), ["text/plain;charset=utf-8"]);
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"still valid".to_vec()));
+
+        shared.send_leave.store(true, Ordering::SeqCst);
+        let mut saw_empty = false;
+        for _ in 0..100 {
+            if clip.formats().unwrap().is_empty() {
+                saw_empty = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(saw_empty, "expected formats to become empty after wl_keyboard.leave");
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), None);
+
+        shared.send_enter.store(true, Ordering::SeqCst);
+        let mut restored = false;
+        for _ in 0..100 {
+            if clip.formats().unwrap() == ["text/plain;charset=utf-8"] {
+                restored = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(restored, "expected offer to be preserved across wl_keyboard.enter without a new selection");
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"still valid".to_vec()));
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn per_seat_published_source_does_not_leak_across_seats() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start_with_config(server_end, 5, Some(3), 2, shared.clone(), Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let clip = WaylandClipboard::start("test-seat-source", window).unwrap().unwrap();
+        clip.write(vec![
+            ("text/plain;charset=utf-8".to_owned(), b"seat1-own".to_vec()),
+            ("text/html".to_owned(), b"<b>seat1</b>".to_vec()),
+            ("application/x-craft-clipboard-owner".to_owned(), b"tok1".to_vec()),
+        ])
+        .unwrap();
+        assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(true));
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"seat1-own".to_vec()));
+
+        *shared.switch_to_seat2.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(vec![("text/plain;charset=utf-8".to_owned(), b"seat2-external".to_vec())]);
+        let mut switched = false;
+        for _ in 0..100 {
+            if clip.formats().unwrap() == ["text/plain;charset=utf-8"] {
+                switched = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(switched, "expected active seat switch to expose seat 2's external offer");
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"seat2-external".to_vec()));
+        assert_eq!(clip.read("text/html", 1024).unwrap(), None);
+        assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(false));
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn startup_sync_failure_returns_error_instead_of_stopped_client() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        shared.stop_on_get_data_device.store(true, Ordering::SeqCst);
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared, Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let err = WaylandClipboard::start("test-startup-fail", window).unwrap_err();
+        assert!(err.contains("startup sync") || err.contains("Wayland clipboard seat sync failed"), "{err}");
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn startup_guard_releases_bound_globals_when_dropped_before_disarm() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let RawDisplayHandle::Wayland(raw) = window.display_handle().unwrap().as_raw() else {
+            panic!("expected Wayland display handle");
+        };
+        let backend = unsafe { Backend::from_foreign_display(raw.display.as_ptr().cast()) };
+        let connection = Connection::from_backend(backend);
+        let mut queue = connection.new_event_queue::<State>();
+        let qh = queue.handle();
+        let wl_display = connection.display();
+        let registry = wl_display.get_registry(&qh, ());
+        let mut state = State::new(qh);
+        let initial_stop = AtomicBool::new(false);
+        sync_bounded(&mut queue, &mut state, &wl_display, STARTUP_WAIT, &initial_stop, None).unwrap();
+        drop(wl_display);
+        state.bind_initial_globals(&registry);
+        let mut guard = StartupGuard::new(state, registry, queue, connection, Arc::clone(&window));
+        {
+            let parts = guard.parts_mut();
+            let display_proxy = parts.connection.display();
+            sync_bounded(&mut parts.queue, &mut parts.state, &display_proxy, STARTUP_WAIT, &initial_stop, None).unwrap();
+        }
+        // Dropping the guard (e.g. if pipe or thread creation fails) must release bound globals.
+        drop(guard);
+
+        assert_eq!(Arc::strong_count(&window), 1);
+        window.roundtrip();
+        let destroyed = shared.destroyed.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(destroyed.contains(&"wl_data_device"), "{destroyed:?}");
+        assert!(destroyed.contains(&"wl_seat"), "{destroyed:?}");
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+}

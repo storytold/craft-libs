@@ -376,6 +376,85 @@ fn rail_footer_stays_clear_of_icons_on_either_dock_side() {
     }
 }
 
+/// Named panels whose bodies name them too.
+#[derive(PlainData)]
+struct NamedBodies;
+
+impl PanelSpecs<u32> for NamedBodies {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        PanelSpec::new(format!("Panel {panel}"))
+    }
+}
+
+impl DockPanels<u32> for NamedBodies {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        Text::new(format!("Body {panel}")).show(ui);
+    }
+}
+
+/// An iconic column without host controls scrolls its icons when they are taller than the window, so the last
+/// group's icons can be reached and still open their flyouts.
+#[trial]
+fn icons_taller_than_the_column_scroll_into_reach() {
+    let groups = (0..9).map(|at| Group::new((10 + at * 3..13 + at * 3).collect(), 0)).collect();
+    let side = Column::new(groups).with_iconic(true);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(NamedBodies));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = Arc::clone(&held.borrow());
+        let out = DockArea::new("Icon dock", Bind::given(Arc::clone(&workspace)), &specs, &mut NamedBodies, DockConfig::default()).show(ui);
+        for action in out.actions {
+            drop(Arc::make_mut(&mut workspace).apply(action, false, |_| Permissions::ALL));
+        }
+        *held.borrow_mut() = workspace;
+    });
+    fixture.room(Vec2::new(900.0, 300.0)).settle();
+    let first = fixture.by_label("Panel 10").expect("the first icon shows").rect;
+    let hidden = fixture.by_label("Panel 36").map(|node| node.rect);
+    assert!(hidden.is_none_or(|rect| rect.top() >= 300.0), "the last icon starts below the window: {hidden:?}");
+    fixture.frame(vec![pointer::moved(first.center())]);
+    for _ in 0..12 {
+        fixture.frame(vec![pointer::wheel(-200.0)]);
+    }
+    fixture.settle();
+    let last = fixture.by_label("Panel 36").expect("the last icon shows after scrolling").rect;
+    assert!(last.top() >= 0.0 && last.bottom() <= 300.0, "scrolling brings the last icon inside the window: {last:?}");
+    let last = fixture.by_label("Panel 36").expect("the last icon can be clicked");
+    fixture.click(&last).settle();
+    assert!(fixture.by_label("Body 36").is_some(), "the scrolled icon opens its panel's flyout");
+}
+
+#[trial]
+fn clicking_a_tab_in_an_open_flyout_switches_the_bound_panel_and_its_body() {
+    let side = Column::new(vec![Group::new(vec![10, 11], 0)]).with_iconic(true);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let specs = Tracked::new(Sides);
+    let opened = Rc::new(Cell::new(Some(10)));
+    let held = Rc::clone(&opened);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panel = held.get();
+        let out = DockArea::new("Flyout dock", Bind::given(Arc::clone(&workspace)), &specs, &mut Sides, DockConfig::default())
+            .flyout(Bind::bound(&mut panel))
+            .show(ui);
+        held.set(panel);
+        for action in out.actions {
+            drop(Arc::make_mut(&mut workspace).apply(action, false, |_: &u32| Permissions::ALL));
+        }
+    });
+    fixture.room(Vec2::new(900.0, 500.0)).settle();
+    let tab = fixture
+        .by_role(Role::TAB)
+        .into_iter()
+        .find(|tab| craft_ui::testing::access::name(fixture.tree(), tab.node) == Some("Beta"))
+        .expect("the neighboring tab is visible")
+        .rect;
+    fixture.click_at(tab.center()).settle();
+    assert_eq!(opened.get(), Some(11));
+    assert!(fixture.by_label("Beta body").is_some());
+}
+
 /// With the rail mode, a click on an icon expands its column with that panel in front, and the icons stay beside
 /// it, between the panel and the window edge; a click on another icon switches the panel, and a click on the icon of
 /// the panel in front collapses the column again.
@@ -457,7 +536,7 @@ fn an_icon_dragged_out_of_a_collapsed_column_floats_expanded_unless_it_is_the_wh
             fixture.frame(vec![pointer::moved(alpha.center() + (outside - alpha.center()) * (step as f32 / 4.0))]);
         }
         fixture.hold(Modifiers::COMMAND);
-        fixture.frame(vec![pointer::moved(outside)]).frame(vec![pointer::release(outside)]);
+        fixture.frame(vec![pointer::moved(outside)]).frame_held(vec![pointer::release(outside)]);
         fixture.hold(Modifiers::NONE);
         fixture.settle();
         let layout = workspace.borrow().layout().clone();

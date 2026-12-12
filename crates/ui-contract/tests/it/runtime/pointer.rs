@@ -119,7 +119,7 @@ fn a_press_state_reader_runs_on_a_press_or_release_and_replays_on_a_move() {
 fn active_part_survives_a_drag_outside_its_shape() {
     let area = rect(100.0, 100.0, 80.0, 80.0);
     let root = ProbeRoot::new("active-part", area, Sense::empty()).part(ProbePart::new(BACKGROUND, area, Sense::DRAG));
-    let (mut show_frame, _) = scene(vec![root]);
+    let (mut show_frame, log) = scene(vec![root]);
     let mut frames = Frames::new();
     frames.idle(2, &mut show_frame);
     let point = area.center();
@@ -128,9 +128,66 @@ fn active_part_survives_a_drag_outside_its_shape() {
     frames.frame(vec![pointer::press(point)], &mut show_frame);
     frames.frame(vec![pointer::moved(point + Vec2::new(150.0, 0.0))], &mut show_frame);
     assert_eq!(craft_ui::runtime::pointer::active_part(&frames.ctx, ProbeRoot::id("active-part")), Some(BACKGROUND.into()));
-    frames.frame(vec![pointer::release(point + Vec2::new(150.0, 0.0))], &mut show_frame);
+    let further = point + Vec2::new(180.0, 0.0);
+    frames.frame(vec![pointer::moved(further)], &mut show_frame);
+    assert!(
+        matches!(log.borrow().last().root.phase(BACKGROUND), PressPhase::Drag { pos, .. } if pos == further),
+        "the captured part receives movement beyond its rect"
+    );
+    frames.frame(vec![pointer::release(further)], &mut show_frame);
+    assert!(
+        matches!(log.borrow().last().root.phase(BACKGROUND), PressPhase::Release { pos, .. } if pos == further),
+        "the captured part receives release beyond its rect"
+    );
     frames.idle(1, &mut show_frame);
     assert_eq!(craft_ui::runtime::pointer::active_part(&frames.ctx, ProbeRoot::id("active-part")), None);
+}
+
+/// The press phases and activations a root reports after a press on it, a pass in which it is not shown, and a release
+/// that comes while it is shown again (`back`) or while it is still away, followed by a pass that shows it.
+fn removed_press(back: bool) -> (Vec<PressPhase>, usize, bool) {
+    let area = rect(100.0, 100.0, 80.0, 80.0);
+    let (mut show_root, log) = scene(vec![ProbeRoot::new("removed", area, Sense::CLICK | Sense::DRAG)]);
+    let hidden = Rc::new(std::cell::Cell::new(false));
+    let away = hidden.clone();
+    let mut show_frame = move |ui: &mut Ui| {
+        if !away.get() {
+            show_root(ui);
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    let at = area.center();
+    frames.frame(vec![pointer::moved(at), pointer::press(at)], &mut show_frame);
+    log.borrow_mut().clear();
+    hidden.set(true);
+    frames.idle(1, &mut show_frame);
+    let captured = pointer::press_captured(&frames.ctx);
+    hidden.set(!back);
+    frames.idle(1, &mut show_frame);
+    frames.frame(vec![pointer::release(at)], &mut show_frame);
+    hidden.set(false);
+    frames.idle(2, &mut show_frame);
+    let log = log.borrow();
+    (log.root_phases(0, None), log.root_activations(0), captured)
+}
+
+/// q136: a press whose root was not shown for a pass holds the pointer no more, and its root reads one `Cancel` with
+/// `PressCancel::Removed` when it is shown again before the release; a root that comes back only after the release
+/// reads nothing of the press. Neither release clicks.
+#[trial]
+fn a_press_whose_root_was_not_shown_ends_with_one_removed_cancel() {
+    let (phases, activations, captured) = removed_press(true);
+    assert!(!captured, "the removed press holds the pointer no more");
+    assert!(
+        matches!(phases.as_slice(), [PressPhase::Cancel { reason: craft_behavior::PressCancel::Removed, .. }]),
+        "the root shown again reads one removed cancel and no release: {phases:?}"
+    );
+    assert_eq!(activations, 0, "the release after the cancel does not click");
+    let (phases, activations, captured) = removed_press(false);
+    assert!(!captured);
+    assert!(phases.is_empty(), "the root back after the release reads nothing of the press: {phases:?}");
+    assert_eq!(activations, 0);
 }
 
 /// A root with many parts reads them without searching its last-pass parts for each one: only a part that a hit of
@@ -526,6 +583,37 @@ fn an_injected_step_held_behind_a_press_arrives_in_an_injected_pass() {
     assert_eq!(carrying, [true], "one pass carries the text, and it is the client's: {log:?}");
 }
 
+/// A step an app injects while a frame's first pass runs (eframe runs `App::logic`, where an app drains its control
+/// channel, inside the pass) waits for the next frame's first pass, though that frame reruns. Guards the step entering
+/// the rerun: that pass is the frame's last, so nothing the step changes could show in the frame, as for an automation
+/// click that acted a pass late.
+#[trial]
+fn a_step_injected_during_a_rerun_frame_enters_the_next_frames_first_pass() {
+    use craft_ui::runtime::windows::WindowHost;
+    let log: Rc<RefCell<Vec<(usize, bool)>>> = Rc::default();
+    let sink = log.clone();
+    let mut show = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        sink.borrow_mut().push((ctx.current_pass_index(), WindowHost::of(&ctx).injected_pass()));
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    log.borrow_mut().clear();
+    let mut first = true;
+    let passes = frames.frame(Vec::new(), |ui| {
+        if std::mem::take(&mut first) {
+            WindowHost::of(ui.ctx()).inject_text(egui::ViewportId::ROOT, "x");
+            craft_ui::runtime::frame::discard_pass(ui.ctx(), "test");
+        }
+        show(ui);
+    });
+    assert_eq!(passes, 2, "the frame reruns");
+    frames.idle(2, &mut show);
+    let log = log.borrow();
+    let carrying: Vec<usize> = log.iter().filter(|(_, injected)| *injected).map(|(pass, _)| *pass).collect();
+    assert_eq!(carrying, [0], "one pass carries the step, a frame's first: {log:?}");
+}
+
 fn downs(phases: &[PressPhase]) -> usize {
     phases.iter().filter(|phase| matches!(phase, PressPhase::Down { .. })).count()
 }
@@ -693,6 +781,63 @@ fn one_pointer_resolution_per_pass_whatever_the_number_of_roots() {
     assert_eq!(one, eight, "resolutions per pass with one root and with eight stacked roots");
     assert!(one.iter().all(|count| *count <= 1), "at most one resolution per pass: {one:?}");
     assert!(one.contains(&1), "the pointer in the window is resolved: {one:?}");
+}
+
+/// A settled pass adds no root record to the shape record: each root shown in the pass before reuses its record. A
+/// root that stops showing takes no press at its old place, a root that moves takes none at its old place, and each
+/// takes presses where it shows.
+#[trial]
+fn settled_passes_reuse_root_records_and_a_hidden_or_moved_root_takes_no_press_at_its_old_place() {
+    let base = ProbeRoot::new("base", rect(100.0, 100.0, 300.0, 200.0), Sense::CLICK);
+    let top = ProbeRoot::new("top", rect(150.0, 150.0, 80.0, 40.0), Sense::CLICK);
+    let moved = ProbeRoot::new("top", rect(300.0, 230.0, 80.0, 40.0), Sense::CLICK);
+    // 0: the top root at its first place; 1: hidden; 2: moved.
+    let state = Rc::new(std::cell::Cell::new(0));
+    let log = Rc::new(RefCell::new(Log::default()));
+    let mut show_frame = {
+        let (state, log) = (state.clone(), log.clone());
+        move |ui: &mut Ui| {
+            let roots = match state.get() {
+                0 => vec![base.clone(), top.clone()],
+                1 => vec![base.clone()],
+                _ => vec![base.clone(), moved.clone()],
+            };
+            let reports = show(ui, &roots);
+            log.borrow_mut().frames.push(reports);
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(1, &mut show_frame);
+    assert!(pointer::records_created(&frames.ctx) >= 2, "the first pass records both roots");
+    frames.idle(2, &mut show_frame);
+    let mut created = Vec::new();
+    for _ in 0..3 {
+        frames.idle(1, &mut show_frame);
+        created.push(pointer::records_created(&frames.ctx));
+    }
+    assert_eq!(created, [0, 0, 0], "settled passes add no root record");
+
+    let (first, second) = (Pos2::new(190.0, 170.0), Pos2::new(340.0, 250.0));
+    let presses = |frames: &mut Frames, mut show_frame: &mut dyn FnMut(&mut Ui), at: Pos2| {
+        log.borrow_mut().clear();
+        enter_and_click(frames, at, &mut show_frame);
+        let log = log.borrow();
+        let top = if log.frames.last().is_some_and(|reports| reports.len() > 1) { downs(&log.root_phases(1, None)) } else { 0 };
+        (downs(&log.root_phases(0, None)), top)
+    };
+    assert_eq!(presses(&mut frames, &mut show_frame, first), (0, 1), "[base, top] presses: the top root takes a press at its place");
+
+    state.set(1);
+    frames.idle(1, &mut show_frame);
+    assert_eq!(presses(&mut frames, &mut show_frame, first), (1, 0), "[base, top] presses with the top root hidden");
+
+    state.set(0);
+    frames.idle(3, &mut show_frame);
+    state.set(2);
+    frames.idle(1, &mut show_frame);
+    assert_eq!(presses(&mut frames, &mut show_frame, second), (0, 1), "[base, top] presses at the moved root's place");
+    frames.idle(2, &mut show_frame);
+    assert_eq!(presses(&mut frames, &mut show_frame, first), (1, 0), "[base, top] presses at the moved root's old place");
 }
 
 const LINK: PartKey = PartKey::new("link");
@@ -1045,4 +1190,220 @@ fn a_move_that_changes_the_nearest_part_needs_a_pass() {
     let needs = |from: Pos2, to: Pos2| move_needs_pass(&frames.ctx, ViewportId::ROOT, Some(from), to);
     assert!(!needs(Pos2::new(60.0, 50.0), Pos2::new(65.0, 50.0)), "both points nearer the left part's centre");
     assert!(needs(Pos2::new(60.0, 50.0), Pos2::new(80.0, 50.0)), "the right part's centre is nearer at the end");
+}
+
+#[trial]
+fn a_passed_drag_keeps_the_qualified_targets_original_primary_modifiers() {
+    let page = rect(100.0, 100.0, 400.0, 300.0);
+    let link_rect = rect(150.0, 150.0, 60.0, 20.0);
+    let surface = ProbePart::new(SURFACE, page, Sense::DRAG).level(HitLevel::Background, 0).primary_modifiers(craft_keymap::Mods::ALT);
+    let link = ProbePart::new(LINK, link_rect, Sense::CLICK | Sense::PASSES_DRAG).level(HitLevel::Edge, 0);
+    let (mut show, log) = scene(vec![ProbeRoot::new("qualified page", page, Sense::empty()).part(surface).part(link)]);
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let at = link_rect.center();
+    let down = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::ALT };
+    frames.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::ALT), pointer::moved(at), down], &mut show);
+    frames.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE), pointer::moved(at + Vec2::new(40.0, 30.0))], &mut show);
+    frames.frame(vec![pointer::release(at + Vec2::new(40.0, 30.0))], &mut show);
+    frames.idle(2, &mut show);
+    let phases = log.borrow().root_phases(0, Some(SURFACE));
+    assert_eq!(drags(&phases), 1, "the initial Alt still qualifies the target when a drag passes after Alt is up: {phases:?}");
+    assert!(matches!(phases.last(), Some(PressPhase::Release { .. })));
+}
+
+#[trial]
+fn a_primary_modifier_qualified_part_leaves_secondary_clicks_to_the_context_part() {
+    let page = rect(100.0, 100.0, 400.0, 300.0);
+    let area = rect(150.0, 150.0, 60.0, 40.0);
+    for mods in [egui::Modifiers::NONE, egui::Modifiers::ALT] {
+        let surface = ProbePart::new(SURFACE, page, Sense::CONTEXT_CLICK).level(HitLevel::Background, 0);
+        let top = ProbePart::new(CORNER, area, Sense::CLICK | Sense::DRAG).level(HitLevel::Handle, 0).primary_modifiers(craft_keymap::Mods::ALT);
+        let (mut show, log) = scene(vec![ProbeRoot::new("qualified context", page, Sense::empty()).part(surface).part(top)]);
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show);
+        let at = area.center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: mods };
+        frames.frame(vec![egui::Event::ModifiersChanged(mods), pointer::moved(at), button(true), button(false)], &mut show);
+        frames.idle(2, &mut show);
+        let log = log.borrow();
+        assert!(
+            log.root_phases(0, Some(SURFACE))
+                .iter()
+                .any(|phase| matches!(phase, PressPhase::Release { start, click: true, .. } if start.button == PointerButton::Secondary))
+        );
+        assert!(log.root_phases(0, Some(CORNER)).is_empty(), "a primary qualifier never takes another button");
+    }
+}
+
+#[trial]
+fn a_qualified_press_focus_uses_its_down_modifiers_but_later_predictions_use_held_modifiers() {
+    use craft_behavior::focus::PressFocus;
+    let area = rect(100.0, 100.0, 250.0, 180.0);
+    let bottom = ProbePart::new(SURFACE, area, Sense::CLICK | Sense::KEEP_FOCUS).level(HitLevel::Background, 0);
+    let top = ProbePart::new(CORNER, area, Sense::CLICK | Sense::TAKE_FOCUS).level(HitLevel::Handle, 0).primary_modifiers(craft_keymap::Mods::ALT);
+    let (mut body, _) = scene(vec![ProbeRoot::new("qualified focus", area, Sense::empty()).part(bottom).part(top)]);
+    let at = area.center();
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&observed);
+    let mut show = move |ui: &mut Ui| {
+        body(ui);
+        if craft_ui::runtime::pointer::frame(ui.ctx()).press.is_some_and(|press| press.button == PointerButton::Primary) {
+            seen.borrow_mut().push(craft_ui::testing::sensing::press_focus(ui.ctx(), at));
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    frames.frame(vec![pointer::moved(at)], &mut show);
+    assert_eq!(craft_ui::testing::sensing::press_focus(&frames.ctx, at), Some(PressFocus::Keep));
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::ALT };
+    frames.frame(
+        vec![egui::Event::ModifiersChanged(egui::Modifiers::ALT), button(true), button(false), egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+        &mut show,
+    );
+    frames.idle(3, &mut show);
+    assert!(!observed.borrow().is_empty(), "the actual down was observed");
+    assert!(observed.borrow().iter().all(|focus| *focus == Some(PressFocus::Take)));
+    assert_eq!(
+        craft_ui::testing::sensing::press_focus(&frames.ctx, at),
+        Some(PressFocus::Keep),
+        "the old Alt press cannot affect a later plain hover query"
+    );
+}
+
+type DeliveredPress = (u64, PointerButton, Option<craft_keymap::Mods>);
+
+fn delivered_presses(ui: &Ui) -> Vec<DeliveredPress> {
+    let frame = ui.ctx().cumulative_frame_nr();
+    craft_ui::runtime::pointer::with_pass_pointer(ui.ctx(), |pass| {
+        let mods = pass.frame.as_ref().and_then(|frame| frame.press_mods);
+        pass.events
+            .iter()
+            .filter_map(|event| match event {
+                craft_behavior::PointerEvent::Pressed { button, .. } => Some((frame, *button, mods)),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+#[trial]
+fn mixed_button_arrivals_deliver_the_primary_before_the_secondary_with_its_modifiers() {
+    let area = rect(100.0, 100.0, 250.0, 180.0);
+    let bottom = ProbePart::new(SURFACE, area, Sense::CLICK | Sense::DRAG).level(HitLevel::Background, 0);
+    let top = ProbePart::new(CORNER, area, Sense::CLICK | Sense::DRAG).level(HitLevel::Handle, 0).primary_modifiers(craft_keymap::Mods::ALT);
+    let (mut body, log) = scene(vec![ProbeRoot::new("mixed button qualifiers", area, Sense::empty()).part(bottom).part(top)]);
+    let deliveries = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&deliveries);
+    let mut show = move |ui: &mut Ui| {
+        body(ui);
+        seen.borrow_mut().extend(delivered_presses(ui));
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let at = area.center();
+    frames.frame(vec![pointer::moved(at)], &mut show);
+    log.borrow_mut().clear();
+    let button = |button, pressed, modifiers| egui::Event::PointerButton { pos: at, button, pressed, modifiers };
+    frames.frame(
+        vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::ALT),
+            button(egui::PointerButton::Primary, true, egui::Modifiers::ALT),
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            button(egui::PointerButton::Secondary, true, egui::Modifiers::NONE),
+        ],
+        &mut show,
+    );
+    assert_eq!(deliveries.borrow().len(), 1, "H0 delivers only the primary press from the arrival batch in this frame");
+    frames.idle(1, &mut show);
+    let delivered = deliveries.borrow().clone();
+    assert_eq!(delivered.len(), 2, "the next frame receives the held-back secondary press");
+    assert_ne!(delivered[0].0, delivered[1].0, "primary and secondary presses are delivered in separate frames");
+    assert_eq!((delivered[0].1, delivered[0].2), (PointerButton::Primary, Some(craft_keymap::Mods::ALT)), "the primary snapshot is Alt");
+    assert_eq!((delivered[1].1, delivered[1].2), (PointerButton::Secondary, Some(craft_keymap::Mods::NONE)), "the secondary snapshot is plain");
+    let phases = log.borrow().root_phases(0, Some(CORNER));
+    assert!(
+        phases.iter().any(|phase| matches!(phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary)),
+        "the Alt-qualified part owns the primary down: {phases:?}"
+    );
+    assert!(
+        !log.borrow()
+            .root_phases(0, Some(SURFACE))
+            .iter()
+            .any(|phase| matches!(phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary)),
+        "the later plain secondary press must not redirect the primary down"
+    );
+    frames.frame(
+        vec![
+            button(egui::PointerButton::Primary, false, egui::Modifiers::NONE),
+            button(egui::PointerButton::Secondary, false, egui::Modifiers::NONE),
+        ],
+        &mut show,
+    );
+    frames.idle(3, &mut show);
+}
+
+#[trial]
+fn mixed_button_arrivals_keep_primary_focus_and_later_held_modifiers_separate() {
+    use craft_behavior::focus::PressFocus;
+    let area = rect(100.0, 100.0, 250.0, 180.0);
+    let bottom = ProbePart::new(SURFACE, area, Sense::CLICK | Sense::KEEP_FOCUS).level(HitLevel::Background, 0);
+    let top = ProbePart::new(CORNER, area, Sense::CLICK | Sense::TAKE_FOCUS).level(HitLevel::Handle, 0).primary_modifiers(craft_keymap::Mods::ALT);
+    let (mut body, _) = scene(vec![ProbeRoot::new("mixed button focus", area, Sense::empty()).part(bottom).part(top)]);
+    let deliveries = Rc::new(RefCell::new(Vec::new()));
+    let delivered = Rc::clone(&deliveries);
+    let at = area.center();
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&observed);
+    let mut show = move |ui: &mut Ui| {
+        body(ui);
+        delivered.borrow_mut().extend(delivered_presses(ui));
+        if ui.input(|input| input.pointer.primary_pressed()) {
+            seen.borrow_mut().push(craft_ui::testing::sensing::press_focus(ui.ctx(), at));
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    frames.frame(vec![pointer::moved(at)], &mut show);
+    let button = |button, pressed, modifiers| egui::Event::PointerButton { pos: at, button, pressed, modifiers };
+    frames.frame(
+        vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::ALT),
+            button(egui::PointerButton::Primary, true, egui::Modifiers::ALT),
+            button(egui::PointerButton::Secondary, true, egui::Modifiers::ALT),
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        ],
+        &mut show,
+    );
+    assert_eq!(deliveries.borrow().len(), 1, "the last-arriving secondary press is held for another frame");
+    frames.idle(1, &mut show);
+    let delivered = deliveries.borrow().clone();
+    assert_eq!(delivered.len(), 2, "both button presses are eventually delivered");
+    assert_ne!(delivered[0].0, delivered[1].0, "focus never sees both primary and secondary presses in one pass");
+    assert_eq!(delivered[0].1, PointerButton::Primary, "the first pass classifies the primary press");
+    assert_eq!(delivered[1].1, PointerButton::Secondary, "the later pass does not reclassify the primary press");
+    assert_eq!(
+        (delivered[0].2, delivered[1].2),
+        (Some(craft_keymap::Mods::ALT), Some(craft_keymap::Mods::ALT)),
+        "each delivered press keeps its own down modifiers"
+    );
+    assert!(!observed.borrow().is_empty(), "the pass contains an actual primary down");
+    assert!(
+        observed.borrow().iter().all(|focus| *focus == Some(PressFocus::Take)),
+        "the primary down keeps its qualified focus classification: {:?}",
+        observed.borrow()
+    );
+    frames.frame(
+        vec![
+            button(egui::PointerButton::Primary, false, egui::Modifiers::NONE),
+            button(egui::PointerButton::Secondary, false, egui::Modifiers::NONE),
+        ],
+        &mut show,
+    );
+    frames.idle(3, &mut show);
+    assert_eq!(
+        craft_ui::testing::sensing::press_focus(&frames.ctx, at),
+        Some(PressFocus::Keep),
+        "a later event-free prediction uses held modifiers instead of the retained Alt snapshot"
+    );
 }
