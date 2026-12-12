@@ -196,10 +196,14 @@ pub(super) fn map_events<T: LayerTree>(
 }
 
 /// The row menu's target for a right-click `request` on a row: the thumbnail it landed on opens the menu for what it
-/// shows (a mask), and the `fx` badge and a group's disclosure triangle are told apart from the row.
+/// shows (a mask), and the `fx` badge and a group's disclosure triangle are told apart from the row. A layer row's
+/// kind glyph stands in for its thumbnail (No Thumbnails, a row without a picture) and opens the thumbnail's menu
+/// (photocraft#23461).
 fn row_menu_target<T: LayerTree>(tree: &T, request: &ContextMenuRequest<LayerRowKey<T::Id>>, on_selection: bool) -> MenuTarget<T::Id> {
-    let part = request.part.and_then(ThumbTarget::of_part).map(|which| thumb_part(&request.key, &tree.info(request.key.layer()), which));
     let layer_row = matches!(request.key, LayerRowKey::Layer(_));
+    let which = request.part.and_then(ThumbTarget::of_part);
+    let which = which.or_else(|| (layer_row && request.part == Some(ListRow::icon_part())).then_some(ThumbTarget::First));
+    let part = which.map(|which| thumb_part(&request.key, &tree.info(request.key.layer()), which));
     let on_effects_badge = layer_row && request.part == Some(TrailingPart::new(FX_BADGE).part());
     let on_disclosure = layer_row && request.part == Some(ListRow::disclosure_part());
     MenuTarget { row: Some(request.key.clone()), part, on_effects_badge, on_disclosure, on_selection }

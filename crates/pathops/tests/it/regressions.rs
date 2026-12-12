@@ -13,6 +13,34 @@ fn curved(anchors: &[[f64; 6]]) -> PathData {
     PathData::single(SubPath::new(anchors.iter().map(a).collect(), true))
 }
 
+#[test]
+fn checked_boolean_rejects_winding_beyond_the_validation_limit() {
+    let square = poly(&[(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)]);
+    let inner = poly(&[(0.5, 0.5), (1.5, 0.5), (1.5, 1.5), (0.5, 1.5)]);
+    let verified = try_boolean_checked(&square, NZ, &inner, NZ, BoolOp::Intersect, DEFAULT_PRECISION).unwrap();
+    assert!(close(area(&verified, NZ), area(&inner, NZ), 1e-6));
+    let empty = try_boolean_checked(&square, NZ, &PathData::default(), NZ, BoolOp::Intersect, DEFAULT_PRECISION).unwrap();
+    assert!(empty.subpaths.is_empty());
+    // Nine identical contours have winding nine, beyond the validator's eight-level budget.
+    let repeated = PathData::new(vec![square.subpaths[0].clone(); 9]);
+    let usual = try_boolean(&repeated, NZ, &inner, NZ, BoolOp::Intersect, DEFAULT_PRECISION).unwrap();
+    assert!(close(area(&usual, NZ), 1.0, 1e-6));
+    let strict = try_boolean_checked(&repeated, NZ, &inner, NZ, BoolOp::Intersect, DEFAULT_PRECISION);
+    assert_eq!(strict.unwrap_err(), PathOpsError::Degenerate);
+}
+
+#[test]
+fn checked_boolean_refuses_a_lost_sliver_beside_a_retained_region() {
+    let mut left = poly(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+    left.subpaths.extend(poly(&[(30.0, 0.0), (40.0, 0.0), (40.0, 10.0), (30.0, 10.0)]).subpaths);
+    let mut right = poly(&[(9.99609375, 0.0), (20.0, 0.0), (20.0, 10.0), (9.99609375, 10.0)]);
+    right.subpaths.extend(poly(&[(35.0, 0.0), (45.0, 0.0), (45.0, 10.0), (35.0, 10.0)]).subpaths);
+    let usual = try_boolean(&left, NZ, &right, NZ, BoolOp::Intersect, DEFAULT_PRECISION).unwrap();
+    assert!(!usual.subpaths.is_empty());
+    let strict = try_boolean_checked(&left, NZ, &right, NZ, BoolOp::Intersect, DEFAULT_PRECISION);
+    assert_eq!(strict.unwrap_err(), PathOpsError::Degenerate);
+}
+
 fn poly(pts: &[(f64, f64)]) -> PathData {
     PathData::single(SubPath::polyline(&pts.iter().map(|&p| p.into()).collect::<Vec<_>>(), true))
 }

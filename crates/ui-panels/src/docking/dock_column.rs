@@ -5,7 +5,7 @@
 //! caller's group view. The column registers its edge bands and seams as drop spots of the dock and reports what the
 //! user did; the dock decides what a drop changes.
 
-use super::divider::{self, Divider, Drag};
+use super::divider::{self, Divider, Drag, EdgeReach};
 use super::group::strip_surface;
 use super::{CardInset, DividerKind, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, PanelKey, PanelSpec, Splitter};
 use crate::contract::{
@@ -13,7 +13,7 @@ use crate::contract::{
     ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::menu::GroupItem;
-use crate::runtime::env::Label;
+use crate::runtime::env::{AppValues, Label};
 use crate::runtime::focus::KeyUse;
 use crate::style::{ComponentStyle, Corners, FocusLook, StyleCx, SurfaceEdge, SurfaceKind, SurfaceStyle, UiTokens};
 use crate::tabs::PanelTabLook;
@@ -169,6 +169,7 @@ pub struct DockColumnStyle {
     #[style(focus)]
     focus: FocusLook,
     sizes: DockSizes,
+    rail_end_pad: f32,
     /// The card of a column shown as one ([`card`](DockColumn::card)).
     card: SurfaceStyle,
     /// The bar across a card's top beside block tabs ([`card_bar_style`]).
@@ -318,6 +319,13 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
         let inset = self.card.map_or(0.0, |place| sizes.inset(place));
         let (least, most) = (least + inset, most + inset);
         Divider::column_edge(rect, self.edge, (least, most.min((self.within.width() - sizes.least_pane).max(rect.width()))), sizes.reach)
+    }
+
+    /// Returns the divider's reach into the end padding of a start-docked rail, limited to half that padding.
+    fn edge_reach(&self, style: &DockColumnStyle) -> Option<f32> {
+        let sizes = &style.sizes;
+        (self.bar == ColumnBar::Own && self.edge == DockEdge::Start && sizes.stepped(self.column, self.spec).is_some())
+            .then_some(sizes.reach.min(style.rail_end_pad) / 2.0)
     }
 
     /// Takes the width the coordinate `coord` of the inner edge asks for, kept within the divider's travel.
@@ -506,6 +514,7 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             sizes: DockSizes::style(cx),
+            rail_end_pad: cx.tokens.space.pad.control,
             card: card_style(cx),
             card_bar: card_bar_style(cx),
         }
@@ -530,9 +539,22 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             divider::declare(cx, rect, DIVIDER, key, &divider);
         }
         if self.bar == ColumnBar::Own {
-            divider::declare(cx, rect, EDGE, 0, &self.edge_divider(rect, &sizes));
+            let mut edge = self.edge_divider(rect, &sizes);
+            if let Some(reach) = self.edge_reach(cx.style) {
+                // The rail's bar takes the pointer up to the divider, so the divider's hit area grows to the target size
+                // on the far side of the edge only.
+                edge.bar.max.x += (sizes.reach - edge.bar.width()).max(0.0) / 2.0;
+                edge.bar.min.x = edge.bar.min.x.max(edge.at - reach);
+                let _ = divider::declare(cx, rect, EDGE, 0, &edge).exact_hit();
+            } else {
+                divider::declare(cx, rect, EDGE, 0, &edge);
+            }
         }
         self.laid = Some(plan);
+    }
+
+    fn content_env(&self, cx: &Cx<'_, Self>, values: &mut AppValues) {
+        values.set(EdgeReach(self.edge_reach(cx.style).unwrap_or(0.0)));
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {

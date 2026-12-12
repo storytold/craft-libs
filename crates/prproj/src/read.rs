@@ -107,6 +107,10 @@ pub struct ProjectEntry {
     /// Media only: its master clip's markers, when no kept timeline item took them first.
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// Its colour label in the project panel, as the index 0 to 15 into Premiere's sixteen label
+    /// colours (0 Violet, 1 Iris, 2 Caribbean, 3 Lavender ...); none when the item stores no label.
+    #[serde(default)]
+    pub color_label: Option<u8>,
 }
 /// A subclip's media ticks; `hard` is Restrict Trims To Subclip Boundaries (`BoundariesAreHard`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -183,6 +187,10 @@ pub struct Item {
     pub disabled: bool,
     /// Its name: the subclip's `Name`, else the item's element name.
     pub label: String,
+    /// The clip's own colour label index (0 to 15, as [`ProjectEntry::color_label`]): a clip keeps
+    /// the label its media had when it was placed, whatever the media has now. None when not stored.
+    #[serde(default)]
+    pub color_label: Option<u8>,
     /// Timeline start, in ticks.
     pub start: Tick,
     /// Timeline end, in ticks (exclusive).
@@ -483,8 +491,9 @@ fn source_target<'a, 'i>(
     Ok(Some(node))
 }
 
-/// The stored absolute path, or the project-relative `RelativePath` when the absolute path was
-/// saved on another system (a macOS project opened on Windows, or the reverse).
+/// The stored absolute path (`FilePath`, else `ActualMediaFilePath`), or the project-relative
+/// `RelativePath` when the absolute path was saved on another system (a macOS project opened on
+/// Windows, or the reverse).
 fn media_path(n: Node<'_, '_>, base_dir: Option<&str>) -> Option<String> {
     if synthetic_code(n).is_some() {
         return None;
@@ -498,10 +507,12 @@ fn media_path(n: Node<'_, '_>, base_dir: Option<&str>) -> Option<String> {
     Some(craft_timeline::path::resolve_path(&stored, base_dir))
 }
 
-/// A `Media` object's saved path: `ActualMediaFilePath`, else `FilePath`. An empty
-/// `ActualMediaFilePath` counts as absent.
+/// A `Media` object's saved path: `FilePath`, else `ActualMediaFilePath`. An empty `FilePath`
+/// counts as absent. Premiere opens the `FilePath` copy when that file exists; when it is missing,
+/// Premiere's choice follows its own media cache, not the stored order, so the order here is a
+/// static `FilePath` first.
 fn stored_media_path<'a>(n: Node<'a, '_>) -> Option<Cow<'a, str>> {
-    child_text(n, "ActualMediaFilePath").filter(|p| !p.is_empty()).or_else(|| child_text(n, "FilePath"))
+    child_text(n, "FilePath").filter(|p| !p.is_empty()).or_else(|| child_text(n, "ActualMediaFilePath"))
 }
 
 /// The four-character code generated media stores as its decimal "file path", if it has one.
@@ -1147,6 +1158,12 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
         if let Some(clip) = clip {
             spend(self.work, clip)?;
         }
+        let color_label = clip
+            .and_then(|c| child(c, "Clip"))
+            .and_then(|c| child(c, "Node"))
+            .and_then(|n| child(n, "Properties"))
+            .and_then(|p| child_text(p, "asl.clip.label.name"))
+            .and_then(|stored| items::label_index(&stored));
         let mut source_in = signed_ticks(clip.and_then(|s| value(s, "InPoint")).as_deref(), Tick::ZERO)?;
         let mut source_out = match clip.and_then(|s| value(s, "OutPoint")) {
             Some(raw) => Some(signed_ticks(Some(&raw), Tick::ZERO)?),
@@ -1212,6 +1229,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             media_markers: source.media_markers,
             nested_sequence: source.nested_sequence,
             label,
+            color_label,
             start,
             end,
             source_in,
@@ -1513,6 +1531,8 @@ mod fidelity_tests;
 mod hardening_tests;
 #[cfg(test)]
 mod limits_tests;
+#[cfg(test)]
+mod panel_path_tests;
 #[cfg(test)]
 mod picture_tests;
 #[cfg(test)]

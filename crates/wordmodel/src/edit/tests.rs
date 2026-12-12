@@ -1072,3 +1072,31 @@ fn an_adopted_notes_text_box_gets_a_story_of_its_own() {
     assert_eq!(part.kind, PartKind::TextBox);
     assert!(matches!(part.blocks.first().map(|b| &**b), Some(Block::Para(p)) if p.text == "their box"));
 }
+
+#[test]
+fn adopted_table_revisions_keep_their_authors() {
+    use crate::props::{PropChange, TableProps};
+    use crate::{Revision, RevisionKind};
+
+    let mut ours = Document::from_text("before");
+    ours.revisions.push(Revision::new(RevisionKind::Insert, "Existing", ""));
+    let mut theirs = Document::new();
+    theirs.revisions = vec![
+        Revision::new(RevisionKind::Insert, "Row author", ""),
+        Revision::new(RevisionKind::Delete, "Cell author", ""),
+        Revision::new(RevisionKind::Format, "Formatting author", ""),
+    ];
+    let mut table = crate::Table::new(1, 1, 200.0);
+    let row = &mut table.rows[0];
+    row.props.ins = Some(0);
+    row.cells[0].props.del = Some(1);
+    row.props.exceptions = Some(Box::new(TableProps { fmt_change: PropChange::boxed(2, TableProps::default()), ..Default::default() }));
+    theirs.body = vec![Arc::new(Block::Table(table))];
+
+    let fragment = ours.adopt(theirs);
+    let row = &fragment.blocks[0].as_table().unwrap().rows[0];
+    let author = |index: u32| ours.revisions[index as usize].author.as_str();
+    assert_eq!(author(row.props.ins.unwrap()), "Row author");
+    assert_eq!(author(row.cells[0].props.del.unwrap()), "Cell author");
+    assert_eq!(author(row.props.exceptions.as_ref().unwrap().fmt_change.as_ref().unwrap().rev), "Formatting author");
+}
