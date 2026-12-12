@@ -119,12 +119,15 @@ impl Glyph<'_> {
 #[derive(Clone, Debug)]
 pub struct GlyphIdentifier {
     id: GlyphId,
+    /// Craft patch (named CID face): the width the outline is fitted to, which two codes of one
+    /// glyph can disagree on.
+    fitted_width: Option<f32>,
     font: OutlineFont,
 }
 
 impl CacheKey for GlyphIdentifier {
     fn cache_key(&self) -> u128 {
-        hash128(&(self.id, self.font.cache_key()))
+        hash128(&(self.id, self.fitted_width.map(f32::to_bits), self.font.cache_key()))
     }
 }
 
@@ -150,6 +153,7 @@ impl OutlineGlyph {
     pub fn identifier(&self) -> GlyphIdentifier {
         GlyphIdentifier {
             id: self.id,
+            fitted_width: self.font.fitted_width(self.char_code),
             font: self.font.clone(),
         }
     }
