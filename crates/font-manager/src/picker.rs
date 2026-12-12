@@ -104,6 +104,7 @@ craft_ui::words! {
         format_variable: "fontPicker.formatVariable" = "Variable";
         served: "fontPicker.served" = "Not installed";
         all_scripts: "fontPicker.allScripts" = "All Scripts";
+        no_indic_preset: "fontPicker.noIndicPreset" = "No Indic preset";
         script_filter: "fontPicker.scriptFilter" = "Script";
         script_latin: "fontPicker.scriptLatin" = "Latin";
         script_east_asian: "fontPicker.scriptEastAsian" = "East Asian";
@@ -118,6 +119,13 @@ craft_ui::words! {
         script_telugu: "fontPicker.scriptTelugu" = "Telugu";
         script_kannada: "fontPicker.scriptKannada" = "Kannada";
         script_malayalam: "fontPicker.scriptMalayalam" = "Malayalam";
+        indic_fonts: "fontPicker.indicFonts" = "Indic fonts";
+        indic_noto_sans_devanagari: "fontPicker.indicNotoSansDevanagari" = "Noto Sans - Devanagari";
+        indic_noto_serif_devanagari: "fontPicker.indicNotoSerifDevanagari" = "Noto Serif - Devanagari";
+        indic_noto_sans_gujarati: "fontPicker.indicNotoSansGujarati" = "Noto Sans - Gujarati";
+        indic_noto_serif_gujarati: "fontPicker.indicNotoSerifGujarati" = "Noto Serif - Gujarati";
+        indic_noto_sans_south_indian: "fontPicker.indicNotoSansSouthIndian" = "Noto Sans - South Indian";
+        indic_noto_serif_south_indian: "fontPicker.indicNotoSerifSouthIndian" = "Noto Serif - South Indian";
         any_kind: "fontPicker.anyKind" = "Any Kind";
         font_technology: "fontPicker.fontTechnology" = "Font Technology";
         preview_size: "fontPicker.previewSize" = "Font Preview Size";
@@ -313,6 +321,58 @@ impl FontScript {
     ];
 }
 
+/// A quick filter for Noto Sans or Noto Serif families covering an Indic script group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum IndicFontPreset {
+    /// Noto Sans families covering Devanagari.
+    NotoSansDevanagari,
+    /// Noto Serif families covering Devanagari.
+    NotoSerifDevanagari,
+    /// Noto Sans families covering Gujarati.
+    NotoSansGujarati,
+    /// Noto Serif families covering Gujarati.
+    NotoSerifGujarati,
+    /// Noto Sans families covering a South Indian script.
+    NotoSansSouthIndian,
+    /// Noto Serif families covering a South Indian script.
+    NotoSerifSouthIndian,
+}
+
+impl IndicFontPreset {
+    /// Every preset, in display order.
+    pub const ALL: [IndicFontPreset; 6] = [
+        IndicFontPreset::NotoSansDevanagari,
+        IndicFontPreset::NotoSerifDevanagari,
+        IndicFontPreset::NotoSansGujarati,
+        IndicFontPreset::NotoSerifGujarati,
+        IndicFontPreset::NotoSansSouthIndian,
+        IndicFontPreset::NotoSerifSouthIndian,
+    ];
+
+    fn family_prefix(self) -> &'static str {
+        match self {
+            IndicFontPreset::NotoSansDevanagari | IndicFontPreset::NotoSansGujarati | IndicFontPreset::NotoSansSouthIndian => "Noto Sans",
+            IndicFontPreset::NotoSerifDevanagari | IndicFontPreset::NotoSerifGujarati | IndicFontPreset::NotoSerifSouthIndian => "Noto Serif",
+        }
+    }
+
+    pub(super) fn scripts(self) -> &'static [FontScript] {
+        const DEVANAGARI: &[FontScript] = &[FontScript::Devanagari];
+        const GUJARATI: &[FontScript] = &[FontScript::Gujarati];
+        const SOUTH_INDIAN: &[FontScript] = &[FontScript::Tamil, FontScript::Telugu, FontScript::Kannada, FontScript::Malayalam];
+        match self {
+            IndicFontPreset::NotoSansDevanagari | IndicFontPreset::NotoSerifDevanagari => DEVANAGARI,
+            IndicFontPreset::NotoSansGujarati | IndicFontPreset::NotoSerifGujarati => GUJARATI,
+            IndicFontPreset::NotoSansSouthIndian | IndicFontPreset::NotoSerifSouthIndian => SOUTH_INDIAN,
+        }
+    }
+
+    pub(super) fn family_matches(self, family: &str) -> bool {
+        family.get(..self.family_prefix().len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(self.family_prefix()))
+    }
+}
+
 /// A grade of a font property, from least to most: for weight light, regular and heavy; for width narrow, normal and
 /// wide; for height and contrast low, medium and high.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -462,6 +522,8 @@ pub struct FontFilters {
     pub similar: Option<String>,
     /// Only families whose regular face covers the script.
     pub script: Option<FontScript>,
+    /// The chosen Noto Indic family and script preset.
+    pub indic_preset: Option<IndicFontPreset>,
     /// Keys of the host family sets that are on; each keeps only its families.
     pub sets: Vec<String>,
     /// The Appearance filter.
@@ -476,6 +538,7 @@ impl FontFilters {
             || self.variable
             || self.similar.is_some()
             || self.script.is_some()
+            || self.indic_preset.is_some()
             || !self.sets.is_empty()
             || self.properties.any()
     }

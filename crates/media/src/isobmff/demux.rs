@@ -167,18 +167,36 @@ pub struct Track {
 }
 
 impl Track {
-    /// The first sample entry's codec configuration.
+    /// The first sample entry's codec configuration. A decoder of the track takes
+    /// [`Track::decoded_entry`], which can be another.
     pub fn codec(&self) -> Option<&CodecConfig> {
         self.entries.first().map(|e| &e.codec)
     }
 
     /// What a decoder needs for this track, in the container-neutral form the codec crates take:
-    /// [`Track::codec_params_for`] the first sample's description (the first entry for a track
-    /// without samples, or when that index names no entry). A track whose samples use more than
-    /// one description ([`Track::has_mixed_descriptions`]) needs `codec_params_for` per sample.
+    /// [`Track::codec_params_for`] the [`decoded_entry`](Track::decoded_entry). A track whose
+    /// samples use more than one description ([`Track::has_mixed_descriptions`]) needs
+    /// `codec_params_for` per sample.
     pub fn codec_params(&self) -> crate::CodecParams {
+        self.codec_params_for(self.decoded_index())
+    }
+
+    /// The sample description [`Track::codec_params`] describes, so the one a decoder of the
+    /// track takes: the first sample's ([`Sample::description_index`]), or the first entry for a
+    /// track without samples or when that index names no entry. A stream's size, colour or Dolby
+    /// Vision configuration is described from this entry: the first entry can belong to samples
+    /// that are never decoded. A track whose samples use more than one description
+    /// ([`Track::has_mixed_descriptions`]) needs the entry per sample: this one describes only the
+    /// samples that name it, and another sample's is the entry its `description_index` names in
+    /// [`Track::entries`].
+    pub fn decoded_entry(&self) -> Option<&SampleEntry> {
+        self.entries.get(self.decoded_index() as usize - 1)
+    }
+
+    /// [`Track::decoded_entry`]'s 1-based index, 1 when there is none.
+    fn decoded_index(&self) -> u32 {
         let first = self.samples.first().map(|s| s.description_index);
-        self.codec_params_for(first.filter(|&i| i >= 1 && i as usize <= self.entries.len()).unwrap_or(1))
+        first.filter(|&i| i >= 1 && i as usize <= self.entries.len()).unwrap_or(1)
     }
 
     /// What a decoder needs for the samples whose [`Sample::description_index`] is
@@ -218,6 +236,7 @@ impl Track {
         self.samples.windows(2).any(|w| w[0].description_index != w[1].description_index)
     }
     /// Video parameters of the track's first sample description, or `None` for other track kinds.
+    /// A decoder of the track takes [`Track::decoded_entry`], which can be another.
     pub fn video(&self) -> Option<&crate::isobmff::codec::VideoParams> {
         self.entries.first().and_then(|e| e.video.as_ref())
     }
@@ -239,7 +258,8 @@ impl Track {
             _ => None,
         }
     }
-    /// The first sample entry's audio parameters, or `None` for non-audio tracks.
+    /// The first sample entry's audio parameters, or `None` for non-audio tracks. A decoder of
+    /// the track takes [`Track::decoded_entry`], which can be another.
     pub fn audio(&self) -> Option<&crate::isobmff::codec::AudioParams> {
         self.entries.first().and_then(|e| e.audio.as_ref())
     }

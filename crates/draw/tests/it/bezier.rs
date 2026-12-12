@@ -794,24 +794,88 @@ fn a_wide_handle_end_of_another_path_just_off_the_overlay_draws() {
     }
 }
 
-// The feathered edge of a wide handle end paints half a pixel past its stroke, so another path's handle end whose
-// stroke stops a quarter point short of the overlay still draws.
+// The edited path's own handles use the same draw reach (`handle_reach` and lines crossing the overlay) while keeping
+// press hits strictly within `reach`.
 #[trial]
-fn the_feathered_edge_of_another_paths_handle_end_just_off_the_overlay_draws() {
+fn a_wide_or_crossing_handle_of_the_edited_path_off_the_overlay_draws_without_taking_hits() {
     let sizes = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
-    let vertices = |listed: bool| {
-        let mut other = path_b();
-        other.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(-17.25, 200.0));
-        let mut h = harness(vec![path_a(), other]);
-        let selection = if listed { sel(1, &[(0, 1)]).also(2, vec![kr(0)]) } else { sel(1, &[(0, 1)]) };
-        h.update(|st| st.selection = selection);
+    let wide_vertices = |selected: bool, revision: Option<u64>| {
+        let mut edited = path_b();
+        edited.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(-10.0, 200.0));
+        edited.subpaths[1].knots[0] = Knot::corner(p(-60.0, 240.0));
+        let mut h = harness(vec![edited]);
+        let selection = if selected { sel(2, &[(0, 0)]) } else { sel(2, &[(1, 0)]) };
+        h.update(|st| (st.selection, st.revision) = (selection, revision));
+        h.fixture.frame_shapes();
         let mut root = craft_ui::runtime::env::RootEnv::default();
         root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
         h.fixture.root(root);
         let shapes = h.fixture.frame_shapes();
+        let count = shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>();
+        if selected && revision.is_none() {
+            let inside_painted_end = h.screen(p(1.0, 190.0));
+            h.fixture.frame(vec![pointer::moved(inside_painted_end), pointer::press(inside_painted_end)]);
+            assert!(h.state.borrow().pressed_empty, "a press inside the wide handle's painted circle but past `reach` misses the handle");
+            assert!(h.state.borrow().changes.is_empty(), "the press starts no handle edit");
+        }
+        count
+    };
+    for revision in [None, Some(1)] {
+        assert!(
+            wide_vertices(true, revision) > wide_vertices(false, revision),
+            "{revision:?}: the edited path's wide handle end 10 points off the overlay draws"
+        );
+    }
+
+    let line_vertices = |anchor: Point, out: Point, selected: bool| {
+        let mut edited = path_b();
+        edited.subpaths[0].knots[0] = Knot::smooth(anchor, out);
+        edited.subpaths[1].knots[0] = Knot::corner(p(-60.0, 240.0));
+        let mut h = harness(vec![edited]);
+        h.update(|st| st.selection = if selected { sel(2, &[(0, 0)]) } else { sel(2, &[(1, 0)]) });
+        let shapes = h.fixture.frame_shapes();
         shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
     };
-    assert!(vertices(true) > vertices(false), "the handle end 17.25 points off the overlay paints its feathered edge into it");
+    assert!(
+        line_vertices(p(-20_000.0, 200.0), p(20_000.0, 200.0), true) > line_vertices(p(-20_000.0, 200.0), p(20_000.0, 200.0), false),
+        "an edited path's handle line crossing the overlay with both ends off it draws"
+    );
+    assert_eq!(
+        line_vertices(p(-20_000.0, 200.0), p(-19_970.0, 170.0), true),
+        line_vertices(p(-20_000.0, 200.0), p(-19_970.0, 170.0), false),
+        "an edited path's handle wholly off the overlay adds nothing"
+    );
+}
+
+// Observe the other-path handle marks that survive culling, not the total mesh vertices: a selected anchor
+// can add vertices even when its handle was culled. Keep the selected geometry the same in both sides of each case.
+#[trial]
+fn the_feathered_edge_of_another_paths_handle_end_just_off_the_overlay_draws() {
+    use craft_draw::ui::pen::bezier::laid::take_other_marks;
+    let sizes = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
+    let marks = |out_x: f64, feather_px: f32, layer_scale: f32, revision: Option<u64>| {
+        let mut other = path_b();
+        other.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(out_x, 200.0));
+        let mut h = harness(vec![path_a(), other]);
+        h.update(|st| (st.selection, st.revision) = (sel(1, &[(0, 1)]).also(2, vec![kr(0)]), revision));
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+        h.fixture.root(root);
+        h.fixture.frame_shapes();
+        h.fixture.ctx().tessellation_options_mut(|options| options.feathering_size_in_pixels = feather_px);
+        if (layer_scale - 1.0).abs() > f32::EPSILON {
+            h.fixture.ctx().set_transform_layer(egui::LayerId::background(), egui::emath::TSTransform::from_scaling(layer_scale));
+        }
+        take_other_marks();
+        h.fixture.frame_shapes();
+        take_other_marks().expect("the overlay painted")
+    };
+    for revision in [None, Some(1)] {
+        assert_eq!(marks(-20.0, 1.0, 1.0, revision), 0, "{revision:?}: the ordinary feather cannot reach");
+        assert_eq!(marks(-20.0, 8.0, 1.0, revision), 1, "{revision:?}: a wider feather reaches the overlay");
+        assert_eq!(marks(-19.5, 1.0, 1.0, revision), 0, "{revision:?}: the ordinary scale cannot reach");
+        assert_eq!(marks(-19.5, 1.0, 0.25, revision), 1, "{revision:?}: shrinking the layer increases feather reach in its points");
+    }
 }
 
 // One anchor selected over all paths shows its handles; one in each path is two, so none.

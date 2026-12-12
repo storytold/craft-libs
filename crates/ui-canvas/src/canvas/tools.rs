@@ -15,7 +15,7 @@ use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
 use craft_behavior::canvas::zoom;
 use craft_behavior::geometry::crop::normalized_angle;
-use craft_behavior::kurbo::{Rect, Size, Vec2};
+use craft_behavior::kurbo::{Point, Rect, Size, Vec2};
 use craft_behavior::{CancelReason, CanvasView, Cursor, PaintedCursor, ZoomScheme};
 use craft_behavior::{PointerButton, PointerKind};
 use craft_keymap::{Key, Mods};
@@ -145,6 +145,9 @@ pub(crate) fn with_whole_rect(inner: &CanvasView, whole: egui::Rect) -> CanvasVi
 pub struct ViewTarget {
     /// The document's size, in document units.
     pub document: Size,
+    /// The document's top-left corner, in document units. Default: zero. A document whose content starts elsewhere
+    /// (artwork above or left of its first artboard) gives its bounds to [`over`](Self::over).
+    pub origin: Point,
     /// The artboard Fit Artboard on Screen shows (the active layer's board, else the last one), in document units.
     pub artboard: Option<Rect>,
     /// The document's resolution in pixels per inch, for Print Size.
@@ -183,6 +186,7 @@ impl ViewTarget {
     pub fn new(document: Size) -> Self {
         Self {
             document,
+            origin: Point::ZERO,
             artboard: None,
             ppi: None,
             screen_ppi: SCREEN_PPI,
@@ -194,6 +198,18 @@ impl ViewTarget {
             fit_margin_override: None,
             extent: None,
         }
+    }
+
+    /// A document that covers `bounds`, which may start anywhere, with no artboard and no resolution: fitting, filling,
+    /// the scroll limits, the page keys and the wheel's anchor work on `bounds`.
+    pub fn over(bounds: Rect) -> Self {
+        let bounds = bounds.abs();
+        Self { origin: bounds.origin(), ..Self::new(bounds.size()) }
+    }
+
+    /// The document's bounds, in document units: its size from its origin, preserving signed dimensions.
+    pub fn bounds(&self) -> Rect {
+        Rect::new(self.origin.x, self.origin.y, self.origin.x + self.document.width, self.origin.y + self.document.height)
     }
 
     /// The view's edges that chrome drawn over the canvas covers (a document window's scroll bars): fitting and the
@@ -395,12 +411,16 @@ impl ViewCommands {
                         });
                     }
                 } else {
-                    in_uncovered(view, target.covered, |view| zoom::fit_up_to(view, size, pixels_per_point, ceiling, margin, scheme));
+                    in_uncovered(view, target.covered, |view| {
+                        zoom::fit_rect_up_to(view, target.bounds(), size, pixels_per_point, ceiling, Vec2::new(margin, margin), scheme);
+                    });
                 }
             }
             // A document with no edges has nothing for Fill Screen to cover: its size is a placeholder of zero.
             ViewCommands::FillScreen if target.is_unbounded() => {}
-            ViewCommands::FillScreen => in_uncovered(view, target.covered, |view| zoom::fill(view, size, pixels_per_point, scheme)),
+            ViewCommands::FillScreen => {
+                in_uncovered(view, target.covered, |view| zoom::fill_rect(view, target.bounds(), pixels_per_point, scheme));
+            }
             ViewCommands::ActualPixels => zoom_about_centre(view, scheme.hundred),
             ViewCommands::TwoHundredPercent => zoom_about_centre(view, 2.0 * scheme.hundred),
             // A document with no edges has no print size and no artboard.
@@ -711,8 +731,9 @@ impl CanvasTool for HandTool {
 }
 
 /// The Zoom tool: a click steps the ladder about the clicked point (Alt: out; Zoom Clicked Point to Center centres
-/// it), a press held still zooms continuously ([`HoldZoom`], Animated Zoom only), a drag scrubs or draws a zoom
-/// rectangle ([`ZoomDrag`], Scrubby Zoom, once the pointer is [`ZoomDrag::START`] points away; Shift at the release
+/// it), from the zoom a running ease heads for, so each click during an ease is one more step. A press held still zooms
+/// continuously ([`HoldZoom`], Animated Zoom only), a drag scrubs or draws a zoom rectangle ([`ZoomDrag`], Scrubby Zoom,
+/// once the pointer is [`ZoomDrag::START`] points away; Shift at the release
 /// snaps a scrub to the nearest rung), which Space moves while held. Space held since the press (Cmd+Space lends the
 /// tool) sizes the rectangle until it is let go. The cursor is the magnifier, with a minus while the tool zooms out. At a
 /// zoom limit the view stays put. The tool reads the document's size from the canvas's
@@ -728,13 +749,17 @@ pub struct ZoomTool {
     /// The navigation choices the tool reads.
     pub options: NavigationOptions,
     hold: Option<HoldZoom>,
+    /// The pass time at which the hold started zooming.
+    hold_began: Option<f64>,
     drag: Option<ZoomDrag>,
     /// The view, time and screen point of the press in progress.
     press: Option<(CanvasView, f64, Pos2)>,
+    /// A zoom eased at any point during this press: its click steps from the current target.
+    eased: bool,
     /// The pointer at the last drag sample.
     last: Pos2,
-    /// The press is a drag: the host called `drag` (the pointer moved past the arena's slop) and, for a scrub, the
-    /// pointer reached [`ZoomDrag::START`].
+    /// The press is a drag: a scrub's pointer reached [`ZoomDrag::START`]; a rectangle got a host `drag` call (the
+    /// pointer moved past the arena's slop). A scrub takes every move, so it gets `drag` calls short of the slop too.
     dragged: bool,
     /// Space moves the rectangle while held: it was up at the press, or let go since.
     space_moves: bool,
@@ -760,8 +785,10 @@ impl ZoomTool {
             lent: false,
             options,
             hold: None,
+            hold_began: None,
             drag: None,
             press: None,
+            eased: false,
             last: Pos2::ZERO,
             dragged: false,
             space_moves: false,
@@ -782,8 +809,9 @@ impl ZoomTool {
     }
 
     /// One pass of a press in progress, with the pointer at `at`: the hold zooms once past its delay (and then the
-    /// drag has nothing to do), else the drag scrubs or moves the rectangle's corner.
-    fn advance(&mut self, at: Pos2, mods: Mods, time: f64, cx: &mut ToolContext<'_>) {
+    /// drag has nothing to do), else the drag scrubs or moves the rectangle's corner. The hold runs on the pass clock
+    /// in `each_pass` only ([`HoldPass::Pass`]); a `drag` call ([`HoldPass::Move`]) leaves it as the pass left it.
+    fn advance(&mut self, at: Pos2, mods: Mods, time: f64, pass: HoldPass, cx: &mut ToolContext<'_>) {
         let out = self.zooms_out(mods);
         let (Some(drag), Some(space)) = (self.drag.as_mut(), cx.space()) else { return };
         let Some(size) = space.document() else { return };
@@ -792,15 +820,28 @@ impl ZoomTool {
         let mut view = space.view;
         let before = view;
         let mut waiting = false;
-        let held = match self.hold.as_mut() {
-            Some(hold) => {
+        let mut began = false;
+        let held = match (self.hold.as_mut(), pass) {
+            (Some(hold), HoldPass::Pass) => {
+                let was = hold.zooming();
                 let held = hold.advance(&mut view, time, out, size, ppp, &scheme);
+                began = !was && held;
                 // The press asks for passes while it waits out the delay and while it zooms.
                 waiting = held || hold.waiting(time);
                 held
             }
-            None => false,
+            // A move of a hold that zooms: the pass's `each_pass` already zoomed it to the pass time.
+            (Some(hold), HoldPass::Move) if hold.zooming() => true,
+            // A move of a hold that has not started: the next pass's `each_pass` starts it or the drag drops it.
+            (Some(_), HoldPass::Move) => {
+                waiting = true;
+                false
+            }
+            (None, _) => false,
         };
+        if began {
+            self.hold_began = Some(time);
+        }
         if !held {
             drag.drag(&mut view, at, size, ppp, &scheme);
         }
@@ -850,10 +891,32 @@ impl ZoomTool {
     }
 }
 
+/// Which call advances a Zoom tool press: the hold zooms on the pass clock, so only `each_pass` moves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoldPass {
+    /// `each_pass`, at the pass time, before the pass's moves reach `drag`.
+    Pass,
+    /// A `drag` call, at a move's own time: a scrub takes several in one pass.
+    Move,
+}
+
 /// The result of a valid click, kept separate from an invalid or unavailable click.
 enum ZoomClick {
     Changed(CanvasView),
     AtLimit,
+}
+
+/// The view a click during a zoom ease steps from: `shown` (the view part way through the ease) at the zoom of
+/// `target` (the view the ease heads for), with the document point shown at `screen` kept there. `None` when the
+/// target's zoom is not a finite positive number or `screen` is not finite: the click has no view to step from.
+fn step_base(shown: &CanvasView, target: &CanvasView, screen: Pos2, pixels_per_point: f32) -> Option<CanvasView> {
+    let goal = zoom::device(target, pixels_per_point);
+    if !(goal.is_finite() && goal > 0.0 && screen.is_finite()) {
+        return None;
+    }
+    let mut base = *shown;
+    zoom::anchor(&mut base, screen, shown.to_doc(screen), goal, pixels_per_point);
+    Some(base)
 }
 
 /// A click steps once using the current scheme. A real directional bound is an eligible click;
@@ -946,12 +1009,21 @@ impl CanvasTool for ZoomTool {
         self.end_alt_step(cx);
     }
 
+    /// A scrub takes every move: its start is the first move [`ZoomDrag::START`] points out, and a slow pass that
+    /// brings many moves would otherwise hand it only the last one, so the scrub would start far out and lose the
+    /// offset up to there. The tool decides its click itself ([`ZoomDrag::starts`]). A zoom rectangle keeps the host's
+    /// click distance.
+    fn takes_every_move(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.rect().is_none())
+    }
+
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         self.end_alt_step(cx);
         // The hold advances without pointer movement, so a press held perfectly still keeps zooming.
         if self.press.is_some() {
+            self.eased |= cx.space().is_some_and(|space| space.easing());
             let (at, mods, time) = (self.last, cx.mods, cx.time);
-            self.advance(at, mods, time, cx);
+            self.advance(at, mods, time, HoldPass::Pass, cx);
         }
     }
 
@@ -960,12 +1032,15 @@ impl CanvasTool for ZoomTool {
             return ToolAction::Claimed;
         };
         let view = space.view;
-        self.alt_step = None;
+        // A no-op click can leave this ease running; keep only the step this canvas still owns.
+        self.alt_step = self.alt_step.filter(|step| space.ease_token() == Some(step.token) && space.canvas() == step.canvas);
         self.press = Some((view, pointer.time, pointer.pos));
+        self.eased = space.easing();
         self.last = pointer.pos;
         self.dragged = false;
         self.space_moves = !cx.held(Key::Space);
         self.hold = self.options.animated_zoom.then(|| HoldZoom::press(pointer.pos, view.to_doc(pointer.pos), pointer.time));
+        self.hold_began = None;
         self.drag = Some(ZoomDrag::begin(&view, pointer.pos, self.options.scrubby_zoom, space.pixels_per_point));
         if self.hold.is_some() {
             cx.request_repaint();
@@ -983,40 +1058,58 @@ impl CanvasTool for ZoomTool {
         // A scrub starts only once the pointer is far enough from the press; short of that the press is still a click
         // or a hold.
         self.dragged |= self.drag.as_ref().is_some_and(|drag| drag.starts(pointer.pos));
-        // A hold that has not started zooming is a drag now.
-        if self.dragged && self.hold.as_ref().is_some_and(|hold| !hold.zooming()) {
-            self.hold = None;
+        // A hold that has not started zooming is a drag now. So is one that started in this pass: `each_pass` runs
+        // before the pass's moves arrive, and a slow pass can bring moves made before the delay ran out. Its zoom is
+        // undone, back to the press's view.
+        let began_now = self.hold_began == Some(cx.time);
+        if self.dragged && self.hold.as_ref().is_some_and(|hold| !hold.zooming() || began_now) {
+            if self.hold.take().is_some_and(|hold| hold.zooming())
+                && let Some((view, _, _)) = self.press
+            {
+                cx.set_view(view);
+            }
+            self.hold_began = None;
         }
-        self.advance(pointer.pos, pointer.mods, pointer.time, cx);
+        self.advance(pointer.pos, pointer.mods, pointer.time, HoldPass::Move, cx);
         self.show_readout(cx);
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let (Some((start, _, anchor)), Some(drag), Some(space)) = (self.press.take(), self.drag.take(), cx.space()) else { return };
         let hold = self.hold.take();
-        let Some(size) = space.document() else { return };
+        let Some(document) = space.document_bounds() else { return };
+        let size = document.size();
         let ppp = space.pixels_per_point;
         let scheme = space.zoom_scheme();
         let out = self.zooms_out(pointer.mods);
-        // A hold that zoomed has already changed the view; the release is no click.
-        if hold.is_some_and(|hold| hold.zooming()) {
+        // A release can first reach the scrub's start after smaller moves: the host has already called `drag` for
+        // those moves, so it need not call it again at the release position. Apply the same-pass rule here too.
+        let scrubs = drag.rect().is_none() && drag.starts(pointer.pos);
+        let held = hold.is_some_and(|hold| hold.zooming());
+        let interrupted = held && scrubs && self.hold_began == Some(cx.time);
+        // A hold from an earlier pass, or a release short of the start, keeps its zoom and is no click.
+        if held && !interrupted {
             return;
         }
-        // A release that reaches a scrub's start with no drag pass in between (the last move came with it) is a scrub.
-        let scrubs = drag.rect().is_none() && drag.starts(pointer.pos);
         if !self.dragged && !scrubs {
-            // A click steps from the view the press found.
-            let step = click_step(&start, anchor, out, size, &self.options, ppp, &scheme);
+            // A click steps from the view the press found. If a zoom eased during the press, it steps from the
+            // current target's zoom about the point shown under the pointer, even if the ease already ended.
+            let eased = self.eased || space.easing();
+            let seen = if eased { space.view } else { start };
+            let from = if eased { step_base(&seen, &space.target(), anchor, ppp) } else { Some(start) };
+            let step = from.and_then(|from| click_step(&from, anchor, out, size, &self.options, ppp, &scheme));
             let report = step.is_some();
             match step {
                 Some(ZoomClick::Changed(next)) if self.options.animated_zoom => {
-                    let anchored = (!self.options.zoom_clicked_point_to_center).then(|| (start.to_doc(anchor), anchor));
+                    let anchored = (!self.options.zoom_clicked_point_to_center).then(|| (seen.to_doc(anchor), anchor));
                     let token = cx.ease_view(next, anchored);
                     // Alt chose this step's zoom-out: letting go of it ends the ease.
                     let alt_out = out && !self.out && pointer.mods.alt && !self.lent;
                     self.alt_step = alt_out.then_some(AltStep { token, easing: false, canvas: space.canvas() });
                 }
                 Some(ZoomClick::Changed(next)) => cx.set_view(next),
+                // An ease that runs on toward its zoom keeps running.
+                Some(ZoomClick::AtLimit) | None if eased => {}
                 Some(ZoomClick::AtLimit) | None => cx.set_view(start),
             }
             if report && !self.lent {
@@ -1024,7 +1117,8 @@ impl CanvasTool for ZoomTool {
             }
             return;
         }
-        let mut view = space.view;
+        // The first scrub sample zooms nothing, so undo the interrupted hold before passing it the release.
+        let mut view = if interrupted { start } else { space.view };
         let mut drag = drag;
         // Shift held at the release fills the view with the rectangle.
         drag.fill(pointer.mods.shift);
@@ -1033,7 +1127,7 @@ impl CanvasTool for ZoomTool {
         if pointer.mods.shift {
             drag.snap(&mut view, size, ppp, &scheme);
         }
-        drag.release(&mut view, out, size, ppp, cx.slop, &scheme);
+        drag.release_in(&mut view, out, document, ppp, cx.slop, &scheme);
         cx.set_view(view);
     }
 

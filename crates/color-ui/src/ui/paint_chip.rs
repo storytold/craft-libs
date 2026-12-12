@@ -25,6 +25,7 @@ use craft_ui::layout_components::Row;
 use craft_ui::patterns::presets::{DefaultOpen, PresetBrowser, PresetEvent, PresetRowMenu, PresetState};
 use craft_ui::primitives::textures::CachedTexture;
 use craft_ui::primitives::{ContentPainterCx, FacePaint, MixedMark, PaintShape, StrokeWidth};
+use craft_ui::rails::RailDensity;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::style::{
@@ -44,7 +45,8 @@ pub use paint_list::{PaintLink, PaintLinkKind, PaintList, PaintListEvent, PaintL
 
 /// A regular chip is this many control heights wide.
 const CHIP_WIDTH_IN_HEIGHTS: f32 = 1.5;
-/// A one-column rail's cell holds this many swatch chips to a row, a tight gap apart.
+/// A row of swatch chips holds this many, a tight gap apart: a one-column rail's cell, or the wider row of a rail with
+/// more columns.
 const SWATCHES_PER_RAIL_BUTTON: f32 = 3.0;
 /// The most tiles a pattern chip draws; a tile so small that more would fit is drawn as one stretched image.
 const MAX_TILES: f32 = 4096.0;
@@ -217,8 +219,12 @@ pub enum PaintChipSize {
     /// A square well of `size.icon.md` in a slot a control high and `space.gap.item` wider than the well: a chip among
     /// a bar's buttons, as a contextual task bar's Fill and Stroke.
     Compact,
-    /// A square that opens no popover, sized so that three of them a `space.gap.tight` apart fill a one-column tool
-    /// rail's cell (`size.rail.button` less `space.gap.tight`): a tool rail's Color, Gradient and None, three to a row.
+    /// A square that opens no popover, the most whole points at which three of them a `space.gap.tight` apart fit the
+    /// width its row offers: a tool rail's Color, Gradient and None, three to a row. It is never smaller than the side
+    /// at which three fit a one-column tool rail's cell ([`RailDensity::button`], at the density of the rail the chip
+    /// is in) and never larger than that cell, so a two-column rail's wider row draws larger chips than a one-column
+    /// rail's cell. The side follows the room the row offers each chip; a tool rail shows them in a wrapping
+    /// [`Row`](craft_ui::layout_components::Row), which offers each the whole row.
     Swatch,
 }
 
@@ -232,8 +238,13 @@ pub struct PaintChipStyle {
     focus: FocusLook,
     /// The well's size.
     well: egui::Vec2,
-    /// The chip's size before the room of its mark: the well's, or for a compact chip the slot round it.
+    /// The chip's size before the room of its mark: the well's, or for a compact chip the slot round it. A swatch
+    /// chip's is its least size, which a wider row grows ([`PaintChipStyle::swatch_side`]).
     slot: egui::Vec2,
+    /// The gap between swatch chips in a row: `space.gap.tight`.
+    swatch_gap: f32,
+    /// The largest side a swatch chip takes in a wide row: a rail button at the rail's density.
+    swatch_most: f32,
     /// The chip's corners.
     radius: egui::CornerRadius,
     /// The ring on the chip's outline.
@@ -264,6 +275,17 @@ impl PaintChipStyle {
             ring,
             swatch: self.swatch.clone(),
         }
+    }
+
+    /// A swatch chip's side in a row `room` wide: a third of the row less the two gaps between the chips, in whole
+    /// points so that three fit a row that has room for them at the least side, at least the least side and at most a
+    /// rail button. A row narrower than three chips at the least side keeps the least side and wraps. Without a room,
+    /// the least side.
+    fn swatch_side(&self, room: Option<f32>) -> f32 {
+        let least = self.slot.x;
+        let Some(room) = room else { return least };
+        let share = ((room - (SWATCHES_PER_RAIL_BUTTON - 1.0) * self.swatch_gap) / SWATCHES_PER_RAIL_BUTTON).floor();
+        share.clamp(least, self.swatch_most.floor().max(least))
     }
 }
 
@@ -451,7 +473,8 @@ pub struct PaintChip<'a> {
     ring: bool,
     /// The mark after the well that tells the chip opens more than it shows: [`PopupMark::Menu`] draws the shared
     /// dropdown arrow, inside the chip's hit area. None by default; a chip has no tool group mark, so
-    /// [`PopupMark::ToolGroup`] draws none.
+    /// [`PopupMark::ToolGroup`] draws none. A display-only chip and a [`PaintChipSize::Swatch`] chip open nothing and
+    /// draw no mark.
     #[prop]
     popup_mark: PopupMark,
     /// The mark the well shows while the paint is mixed: the dash (the default), or a question mark.
@@ -565,9 +588,10 @@ impl<'a> PaintChip<'a> {
         if self.shows_menu_mark() { style.arrow_room } else { 0.0 }
     }
 
-    /// Whether the chip draws the menu mark: a [`display_only`](Self::display_only) chip opens nothing, so it draws none.
+    /// Whether the chip draws the menu mark: a [`display_only`](Self::display_only) chip and a
+    /// [`PaintChipSize::Swatch`] chip open nothing, so they draw none, and three swatch chips keep to their row.
     fn shows_menu_mark(&self) -> bool {
-        self.popup_mark == PopupMark::Menu && !self.display_only
+        self.popup_mark == PopupMark::Menu && !self.display_only && self.chip_size != PaintChipSize::Swatch
     }
 
     /// Whether a click opens the popover: on unless [`popover`](Self::popover) is off, the chip is a swatch or it is
@@ -636,6 +660,7 @@ impl Component for PaintChip<'_> {
         let colors = &cx.tokens.color;
         let metrics = craft_ui::choice::SwatchMetrics::of(cx);
         let arrow = cx.tokens.size.icon.glyph_sm;
+        let rail_button = cx.env::<RailDensity>().button(cx.tokens);
         let (well, slot) = match key.chip_size {
             PaintChipSize::Regular => {
                 let well = vec2(metrics.side * CHIP_WIDTH_IN_HEIGHTS, metrics.side);
@@ -646,10 +671,11 @@ impl Component for PaintChip<'_> {
                 (well, vec2(well.x + cx.tokens.space.gap.item, metrics.side))
             }
             PaintChipSize::Swatch => {
-                // The cell is `rail.button` less one tight gap, and the row between the chips takes two more. At least
-                // one point, as a theme's tight gap can reach a third of a small rail button.
-                let gap = cx.tokens.space.gap.tight;
-                let side = ((cx.tokens.size.rail.button - (SWATCHES_PER_RAIL_BUTTON * gap)) / SWATCHES_PER_RAIL_BUTTON).max(1.0);
+                // The least side: the cell is a rail button at the density the rail publishes, and the gaps between the
+                // chips take the rest of it. Whole points, as a row rounds a fraction up and the last chip would wrap.
+                // At least one point, as a theme's tight gap can reach a third of a small rail button.
+                let (cell, gap) = (rail_button, cx.tokens.space.gap.tight);
+                let side = ((cell - (SWATCHES_PER_RAIL_BUTTON - 1.0) * gap) / SWATCHES_PER_RAIL_BUTTON).floor().max(1.0);
                 let well = egui::Vec2::splat(side);
                 (well, well)
             }
@@ -659,6 +685,8 @@ impl Component for PaintChip<'_> {
             focus: cx.focus_look(),
             well,
             slot,
+            swatch_gap: cx.tokens.space.gap.tight,
+            swatch_most: rail_button,
             radius: metrics.radius,
             edge: cx.color(colors.line.control_edge),
             none_fill: cx.color(colors.surface.sunken),
@@ -675,7 +703,8 @@ impl Component for PaintChip<'_> {
     }
 
     fn measure(&mut self, cx: &craft_ui::contract::MeasureCx<'_, Self>) -> egui::Vec2 {
-        cx.style.slot + vec2(self.mark_room(cx.style), 0.0)
+        let slot = if self.chip_size == PaintChipSize::Swatch { egui::Vec2::splat(cx.style.swatch_side(cx.room)) } else { cx.style.slot };
+        slot + vec2(self.mark_room(cx.style), 0.0)
     }
 
     fn parts(&mut self, rect: egui::Rect, cx: &mut PartsCx<'_, Self>) {
@@ -873,7 +902,12 @@ impl Component for PaintChip<'_> {
             ui.face(WELL, Swatch::new(cx.resolved.label.to_owned(), Mixed::<Srgba>::Mixed).mixed_mark(self.mixed_mark));
             return;
         };
-        paint_well(ui, cx, well, &paint, &cx.style.well_look(self.ring));
+        let mut look = cx.style.well_look(self.ring);
+        if self.chip_size == PaintChipSize::Swatch {
+            // A swatch chip grows with its row: the None diagonal's inset follows the well it is drawn in.
+            look.height = well.height();
+        }
+        paint_well(ui, cx, well, &paint, &look);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> PaintChipOutput {

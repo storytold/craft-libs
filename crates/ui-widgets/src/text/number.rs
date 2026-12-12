@@ -307,8 +307,15 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// 2.5 commits 3.
     #[prop(flag)]
     step_keeps_decimals: bool,
-    /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
-    /// decimals of its own shows none when this is 0 ("10%").
+    /// An Up or Down key pressed over a typed draft steps from the typed number, also on a field with presets or a
+    /// popup slider: the draft applies first, as on a plain field, while typed numbers still apply as they are typed
+    /// (unlike `commit_typed`). A blank draft steps from blank; a draft that is no number is dropped and the step
+    /// starts from the applied value. After each key step the whole text is selected, so typing replaces it. Page keys,
+    /// the wheel, AccessKit steps and the step halves are unchanged.
+    #[prop(flag)]
+    step_from_typed: bool,
+    /// The decimals a committed value is rounded to, and a scrubbed one where the field would scrub finer; the display
+    /// keeps the codec's, except that a percent field with no decimals of its own shows none when this is 0 ("10%").
     #[prop]
     commit_decimals: Option<usize>,
     /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
@@ -465,6 +472,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             round_trip_f32: false,
             truncate_typed: false,
             step_keeps_decimals: false,
+            step_from_typed: false,
             automatic: false,
             mixed_word: false,
             derived: false,
@@ -953,23 +961,73 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// One step of `notches` (up positive) scaled by `scale`, from the applied value or from blank, by the stepper when
-    /// the field has one and by the rule otherwise. A wheel run commits first and the step starts from the value it
-    /// showed.
-    fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64) {
+    /// the field has one and by the rule otherwise; with `from_blank`, from blank whatever the applied value. A wheel run
+    /// commits first and the step starts from the value it showed. Whether it set a value.
+    fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64, from_blank: bool) -> bool {
         self.stepped = true;
         if cx.in_wheel_run() {
             cx.commit();
         }
         let rule = self.rule();
-        let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
+        let applied = if from_blank { None } else { self.shown_number(cx.value()) };
+        let from = applied.unwrap_or_else(|| rule.blank());
         let next = match &self.stepper {
             Some(stepper) => rule.settle(stepper.next(from, notches, scale)),
             None if self.round_trip_f32 => rule.settle(from + f64::from(notches) * rule.step * scale),
             None if self.step_keeps_decimals => rule.offset(from, notches, scale),
             None => rule.stepped(from, notches, scale),
         };
-        if let Some(next) = self.write_number(self.to_stored(next)) {
+        let next = self.write_number(self.to_stored(next));
+        if let Some(next) = next {
             cx.set(V::of_number(next));
+        }
+        next.is_some()
+    }
+
+    /// The step moves of the pass: arrows, Page keys and AccessKit Increment and Decrement (the Forward and Back no Left
+    /// or Right key gave). A draft that is no number refuses them, except the Up and Down of a field that steps from
+    /// typed text: those step from blank over an empty draft, even of a value that holds no blank, and from the applied
+    /// value over other text, and drop the draft; each of them selects the whole text.
+    fn step_moves(&mut self, cx: &mut Cx<'_, Self>, fine_shows: bool) {
+        // Whether a step of this pass dropped the draft: the text outcome still reports it until the next pass, so the
+        // later moves of the pass step on from the value that step set.
+        let mut dropped = false;
+        while let Some((mv, mods, keyed)) = cx.intents().take_keyed_move() {
+            // Up and Down only ever come from a key: AccessKit Increment and Decrement arrive as Forward and Back.
+            let from_typed = self.step_from_typed && matches!(mv, NavMove::Up | NavMove::Down);
+            let (invalid, empty) = cx
+                .text(&text_part::<V>())
+                .filter(|_| !dropped)
+                .map_or((false, false), |outcome| (outcome.invalid, outcome.draft.as_deref().is_some_and(|draft| draft.trim().is_empty())));
+            if invalid && !from_typed {
+                continue;
+            }
+            let (notches, scale) = match mv {
+                NavMove::Up => (1, key_scale(mods, fine_shows)),
+                NavMove::Down => (-1, key_scale(mods, fine_shows)),
+                NavMove::PageUp => (1, LARGE_STEPS),
+                NavMove::PageDown => (-1, LARGE_STEPS),
+                // Left and Right move the text's caret (the inline look's from the end of its selected value), so only
+                // AccessKit Increment and Decrement step here.
+                NavMove::Forward if !keyed => (1, 1.0),
+                NavMove::Back if !keyed => (-1, 1.0),
+                _ => continue,
+            };
+            if from_typed && invalid {
+                // The typing run's edit keeps what it applied (a number typed before the text that is no number), so
+                // dropping the draft below ends the run without putting back the value from before it.
+                cx.commit();
+            }
+            let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty);
+            if from_typed {
+                // A draft that is no value goes: the step starts from blank or the applied value, and its text
+                // replaces the draft.
+                if invalid && stepped {
+                    cx.set_draft(None);
+                    dropped = true;
+                }
+                cx.select_all_text();
+            }
         }
     }
 
@@ -1162,6 +1220,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // The look's alignment, face and role were set by `settle`.
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
         self.options.commit_before_step = self.commit_typed;
+        self.options.commit_before_arrow_step = self.step_from_typed;
         self.options.step_parts = STEP_HALVES;
         self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
@@ -1227,8 +1286,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
         // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
         // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
-        // moves by a share of it.
+        // moves by a share of it. A field that commits fewer decimals (`commit_decimals`, `whole_only`) scrubs to those,
+        // so a host that keeps only them writes back the scrub's own value and the drag runs on: a half-point move on
+        // a whole-number field gives 12, not an 11.5 that the host's 12 would read as an outside change.
         let decimals = self.decimals().max(decimals_for_step(rule.step));
+        let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
         let scale = self.scale;
         let shown_rule = rule.clone();
         let clamp_display = self.clamp_display;
@@ -1304,27 +1366,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let (now, elapsed) = frame::running(&ctx).map_or((start.time, 0.0), |facts| (facts.now, facts.elapsed));
             let scale = key_scale(MoveMods::new(press.mods.shift, false, Granularity::Unit).fine(press.mods.alt), fine_shows);
             for _ in 0..if first { 1 } else { hold.due(now, elapsed) } {
-                self.step_by(cx, notches, scale);
+                self.step_by(cx, notches, scale, false);
             }
             frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
         }
-        while let Some((mv, mods, keyed)) = cx.intents().take_keyed_move() {
-            if cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid) {
-                continue;
-            }
-            let (notches, scale) = match mv {
-                NavMove::Up => (1, key_scale(mods, fine_shows)),
-                NavMove::Down => (-1, key_scale(mods, fine_shows)),
-                NavMove::PageUp => (1, LARGE_STEPS),
-                NavMove::PageDown => (-1, LARGE_STEPS),
-                // Left and Right move the text's caret (the inline look's from the end of its selected value), so only
-                // AccessKit Increment and Decrement step here.
-                NavMove::Forward if !keyed => (1, 1.0),
-                NavMove::Back if !keyed => (-1, 1.0),
-                _ => continue,
-            };
-            self.step_by(cx, notches, scale);
-        }
+        self.step_moves(cx, fine_shows);
         if let Some(wheel) = cx.take_wheel() {
             let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
             let origin = if self.round_trip_f32 { from } else { 0.0 };

@@ -622,6 +622,8 @@ pub struct TrackEvent {
     pub action: Option<(ActionId, Rect, bool)>,
     /// An edge click picked this edit point; `true` when Shift adds it.
     pub edit_point: Option<(EditPointInfo, bool)>,
+    /// The edit point whose edge was double-clicked.
+    pub open_edit_point: Option<EditPointInfo>,
     /// A click on the lane's backdrop picked the gap at this time.
     pub gap: Option<Tick>,
     /// A Track Select press at this time; `true` for the backward tool.
@@ -744,6 +746,20 @@ impl<'a> TrackStack<'a> {
     #[must_use]
     pub fn against_divider(mut self) -> Self {
         self.items = self.items.content_align(ContentAlign::End).scroll_anchor(ScrollAnchor::End).lead_room(true);
+        self
+    }
+
+    /// The stack's scroll bar is docked, as the view's zoom bar is ([`TimelineLook::Video`]).
+    #[must_use]
+    pub fn docked_bar(mut self) -> Self {
+        self.items = self.items.docked_bar(true);
+        self
+    }
+
+    /// Dragging an end of the docked bar's thumb makes the tracks taller or shorter, as the zoom bar's ends zoom time.
+    #[must_use]
+    pub fn bar_zooms(mut self) -> Self {
+        self.items = self.items.bar_zooms(true);
         self
     }
 
@@ -1214,6 +1230,7 @@ impl Component for TrackRow<'_> {
             self.event.open = events.open;
             self.event.context = events.context;
             self.event.edit_point = events.edit_point;
+            self.event.open_edit_point = events.open_edit_point;
             self.event.gap = events.gap;
             self.event.track_select = events.track_select;
             self.event.zoom = events.zoom;

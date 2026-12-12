@@ -246,7 +246,8 @@ pub struct ColorPanelState {
     /// The FillStroke layout shows the Recent Colors slot.
     pub recent_colors: bool,
     /// The R, G and B rows count percents, 0 to 100, in place of 0 to 255; Web Color's rows keep 0 to 255. A double
-    /// click on a units cell ([`ColorPanel::rgb_units_cell`]) switches it.
+    /// click on a units cell ([`ColorPanel::rgb_units_cell`]), or Enter, Space or an assistive-technology click on it,
+    /// switches it.
     pub rgb_percent: bool,
 }
 
@@ -512,6 +513,7 @@ pub struct ColorPanel<'a> {
     shown: Option<ColorPanelShown>,
     recent: Option<&'a [Srgba]>,
     recent_models: &'a [Option<ModelValues>],
+    recent_labels: &'a [Option<Label>],
     recent_setup: Option<RecentSetup>,
     gamut: Option<Gamut<'a>>,
 }
@@ -537,6 +539,7 @@ struct Inputs<'a> {
     shown: &'a ColorPanelShown,
     recent: Option<&'a [Srgba]>,
     recent_models: &'a [Option<ModelValues>],
+    recent_labels: &'a [Option<Label>],
     recent_setup: Option<&'a RecentSetup>,
 }
 
@@ -557,6 +560,7 @@ impl<'a> ColorPanel<'a> {
             shown: None,
             recent: None,
             recent_models: &[],
+            recent_labels: &[],
             recent_setup: None,
             gamut: None,
         }
@@ -584,9 +588,10 @@ impl<'a> ColorPanel<'a> {
         self
     }
 
-    /// A units cell right of each R, G and B field (not Web Color's): a double click on it switches
-    /// [`ColorPanelState::rgb_percent`]. The cell has no keyboard stop, so a host that turns it on offers the same
-    /// switch as a command that writes `rgb_percent`. Off by default.
+    /// A units cell right of each R, G and B field (not Web Color's, nor a row that keeps exact float values): a double
+    /// click on it switches [`ColorPanelState::rgb_percent`]. The cell is a button after its field in the focus order,
+    /// named after its row with the units as its value, and Enter, Space or an assistive-technology click switch the
+    /// units too. A host may also offer the switch as a command that writes `rgb_percent`. Off by default.
     pub fn rgb_units_cell(mut self, on: bool) -> Self {
         self.rgb_units = on;
         self
@@ -644,6 +649,14 @@ impl<'a> ColorPanel<'a> {
         self
     }
 
+    /// The name of each Recent Colors chip, in the order of [`recent`](Self::recent): its tooltip and its name in the
+    /// accessibility tree ("C=0 M=100 Y=0 K=0" for a CMYK color). A chip with `None`, or past the end of `labels`, is
+    /// named by the hex of its sRGB.
+    pub fn recent_labels(mut self, labels: &'a [Option<Label>]) -> Self {
+        self.recent_labels = labels;
+        self
+    }
+
     /// The payload a Recent Colors chip drags.
     pub fn recent_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(usize) -> Option<P> + Send + Sync + 'static) -> Self {
         self.recent_setup = Some(recent_setup(map));
@@ -672,6 +685,7 @@ impl<'a> ColorPanel<'a> {
             shown: rows,
             recent,
             recent_models,
+            recent_labels,
             recent_setup,
             gamut,
         } = self;
@@ -716,6 +730,7 @@ impl<'a> ColorPanel<'a> {
                     shown: rows.as_ref().unwrap_or(&default_rows),
                     recent,
                     recent_models,
+                    recent_labels,
                     recent_setup: recent_setup.as_ref(),
                 },
                 now: before,
