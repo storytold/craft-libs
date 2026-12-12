@@ -1919,6 +1919,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                                     .caption(spec.caption.clone())
                                     .swatch(spec.swatch)
                                     .documents(spec.documents.clone())
+                                    .hide_lone_tab(spec.hide_lone_tab)
                             })
                             .collect(),
                     )

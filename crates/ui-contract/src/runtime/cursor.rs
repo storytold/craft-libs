@@ -32,6 +32,22 @@ pub enum WindowsToolCursorScale {
     OneOrTwo,
 }
 
+/// How large painted tool cursors are on every platform. Set this in `RootEnv::values`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ToolCursorSize {
+    /// The art at its own size, at the window's exact scale or the one [`WindowsToolCursorScale`] chooses.
+    #[default]
+    Standard,
+    /// Five sixths of the art's size or less at every display scale, about as tall as the system's own arrow, with
+    /// hairlines, halos and straight edges on whole pixels of the cursor image (points on macOS, which sizes the image in
+    /// points). The size steps by whole pixels and rounds down, so no
+    /// scale draws a cursor larger than `Standard` with [`WindowsToolCursorScale::Continuous`] does at that scale;
+    /// [`WindowsToolCursorScale`] does not apply. The crosshair keeps its size and takes the whole pixels only. Brush tips,
+    /// the badge beside the system's arrow, the precise painting pointers and strokes the app draws do not change.
+    Compact,
+}
+
 /// What a text field asks for under the pointer in a native Windows window. Set this in `RootEnv::values`. Windows'
 /// own I-beam is a legacy inverting cursor, which a GPU-drawn window can show white over a light field; the painted
 /// I-beam is drawn in the theme's colors. Other platforms and the web keep the system text cursor either way.

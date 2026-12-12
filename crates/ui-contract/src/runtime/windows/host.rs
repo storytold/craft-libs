@@ -650,6 +650,16 @@ pub(crate) fn note_moved_pointer(ctx: &Context, viewport: ViewportId, desktop: O
     PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = desktop);
 }
 
+/// Ends a tracked OS move of `viewport`'s window ([`Shared::tracked_move`](super::Shared::tracked_move)) when the
+/// window's move gesture ends.
+pub(crate) fn end_tracked_move(ctx: &Context, viewport: ViewportId) {
+    shared(ctx, |shared| {
+        if shared.tracked_move == Some(viewport) {
+            shared.tracked_move = None;
+        }
+    });
+}
+
 /// Forgets the drag's pointer once the session ends.
 pub(crate) fn clear_source_pointer(ctx: &Context) {
     shared(ctx, |shared| shared.source_pointer = None);

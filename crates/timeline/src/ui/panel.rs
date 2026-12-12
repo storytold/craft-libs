@@ -201,6 +201,8 @@ pub enum TimelineEdit {
         /// Add it to the picked ones.
         add: bool,
     },
+    /// A double click on an edit point: the app opens it for trimming.
+    OpenEditPoint(EditPointInfo),
     /// A gap was picked.
     #[non_exhaustive]
     Gap {
@@ -927,6 +929,7 @@ impl Mapping<'_> {
                     if let Some((point, add)) = row.edit_point.clone() {
                         edits.push(TimelineEdit::EditPoint { point, add });
                     }
+                    edits.extend(row.open_edit_point.clone().map(TimelineEdit::OpenEditPoint));
                     if let Some(at) = row.gap {
                         edits.push(TimelineEdit::Gap { track: *track, at });
                     }
