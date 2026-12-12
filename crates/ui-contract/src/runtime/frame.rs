@@ -840,8 +840,11 @@ pub(crate) fn holds_tap_release(ctx: &Context, viewport: ViewportId, at: egui::P
 /// the re-tap is decided against the record the pass that saw `at` completed, as any later tap is.
 pub(crate) fn retap_under_modal(ctx: &Context, viewport: ViewportId, at: egui::Pos2) {
     let modifiers = ctx.input(|input| input.modifiers);
-    let button =
-        |pressed| Arrived { event: egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers }, at: None };
+    let button = |pressed| Arrived {
+        event: egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers },
+        at: None,
+        reported: None,
+    };
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_behind([button(true), button(false)]));
     pointer::forget_last_press(ctx, viewport);
     raw_input::request_repaint_of(ctx, viewport);
