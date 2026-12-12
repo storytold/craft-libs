@@ -10,13 +10,13 @@ use crate::runtime::frame::PerViewport;
 use crate::runtime::ime;
 use crate::runtime::overlay;
 use crate::runtime::pass_state;
-use craft_behavior::{Cursor, CursorIcon, CursorPriority};
+use craft_behavior::{Cursor, CursorIcon, CursorPriority, Monitor};
 use craft_host::target::{Backend, Caps, EdgeInsets, Os, ShellInfo, WindowChrome, WindowKind, WindowState};
 use craft_window::desktop::Desktop;
 use craft_window::native::NativeWindow;
 use craft_window::policy::{Captions, Decision, Frame, LayoutWatch};
 use craft_window::restore::Store;
-use craft_window::system::{HeldButtons, WindowSystem};
+use craft_window::system::{HeldButtons, WindowStates, WindowSystem};
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
 use std::sync::{Arc, Mutex};
 
@@ -43,7 +43,7 @@ pub(crate) use host::{clear_source_pointer, note_moved_pointer, note_source_poin
 #[doc(hidden)]
 pub use native::route_root;
 pub use native::{WindowAction, act, double_click_action};
-use placement::record_placement;
+use placement::{follow_monitors, record_placement};
 pub(crate) use shell::base_shell;
 #[doc(hidden)]
 pub use shell::os_of;
@@ -109,6 +109,10 @@ pub(crate) struct Shared {
     /// The placement store's write in flight, if any ([`flush_store`]).
     #[cfg(not(target_arch = "wasm32"))]
     saving: Option<std::thread::JoinHandle<std::io::Result<u64>>>,
+    /// The monitors the root window's placement was last validated against, once any were listed.
+    monitors_seen: Option<Vec<Monitor>>,
+    /// The platform's last reading of the root window's state, kept until the window's rect changes or a few frames pass.
+    window_states: Option<StateRead>,
     /// The root window's frame and its caption layout watch, from `InstallSpec::frame`.
     root_frame: Option<Frame>,
     layouts: Option<LayoutWatch>,
@@ -156,6 +160,15 @@ pub(crate) struct Shared {
     /// with the palette that gives the focus back and the pass time until which it may, takes the focus in its own pass
     /// unless that pass sees it minimized.
     focus_return_pending: Vec<(ViewportId, ViewportId, f64)>,
+}
+
+/// The platform's last reading of the root window's state ([`WindowSystem::window_states`]): the window rect it was read
+/// at, the root frames since, and what it said.
+#[derive(Clone, Copy)]
+struct StateRead {
+    rect: Option<Rect>,
+    age: u32,
+    states: Option<WindowStates>,
 }
 
 /// One viewport's window record.
@@ -923,8 +936,8 @@ fn reshow_cursor(ctx: &Context, viewport: ViewportId) {
     }
 }
 
-/// The end hook: sets the window's `movable` flag, keeps the root window's placement, writes a changed placement store
-/// once a second, and drops the close requests the viewport mounts did not take in this frame.
+/// The end hook: sets the window's `movable` flag, keeps the root window's placement on a connected monitor, writes a
+/// changed placement store once a second, and drops the close requests the viewport mounts did not take in this frame.
 pub(crate) fn end(ctx: &Context) {
     publish_regions(ctx, pass::current_viewport(ctx));
     sync_movable(ctx);
@@ -938,7 +951,9 @@ pub(crate) fn end(ctx: &Context) {
     follow_layout(ctx, viewports::current(ctx).focused);
     // The root window's placement is the app's `main` entry; a windowless root has no window to place.
     if !root::windowless(ctx) && shared(ctx, |shared| shared.store.is_some()) {
-        record_placement(ctx, ViewportId::ROOT, craft_window::restore::MAIN, &viewports::current(ctx));
+        let key = craft_window::restore::MAIN;
+        let facts = record_placement(ctx, ViewportId::ROOT, key, &viewports::current(ctx));
+        follow_monitors(ctx, key, &facts);
     }
     flush_store(ctx);
 }

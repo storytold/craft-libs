@@ -8,9 +8,9 @@
 //! zoom and starts and without a position, the root frame decided again, a held close, `act`, a hosted window's
 //! Control-click and window-input policy, and the shown windows under a desktop point.
 
-use craft_behavior::placement::Placement;
+use craft_behavior::placement::{Defaults, Placement};
 use craft_behavior::{Cursor, CursorIcon, PointerButton, Sense};
-use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo, WindowKind};
+use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo, WindowKind, WindowState};
 use craft_keymap::{Key, Mods};
 use craft_ui::contract::overlay::Dismiss;
 use craft_ui::contract::{
@@ -245,6 +245,277 @@ fn a_minimized_window_keeps_its_last_shown_placement() {
     windows.root_info(shown(Pos2::new(200.0, 100.0), Vec2::new(1000.0, 720.0)));
     frames(2);
     assert_eq!(saved(), Some(([1000.0, 720.0], [200.0, 100.0])), "shown again, the window records its placement");
+}
+
+/// The title the root window reports, which finds its OS window when AppKit is asked about it.
+const TITLE: &str = "craft-ui-contract placement trial";
+
+/// A root window's facts as macOS reports them: `inner_rect` and `outer_rect` follow the window, while `maximized` is
+/// whatever its first frame said (egui-winit asks `is_maximized` only then, egui#3494).
+fn mac_root_info(at: Rect, maximized: Option<bool>) -> ViewportInfo {
+    ViewportInfo {
+        title: Some(TITLE.to_owned()),
+        inner_rect: Some(at),
+        outer_rect: Some(at),
+        native_pixels_per_point: Some(1.0),
+        maximized,
+        ..ViewportInfo::default()
+    }
+}
+
+/// On macOS egui-winit reports a window's `maximized` state only in its first frame (egui#3494), so a window zoomed
+/// after start-up reported itself as a normal window: the maximized rectangle was recorded as the normal one, and
+/// unmaximizing after a relaunch would give back a screen-sized window. AppKit is asked each frame instead.
+#[trial]
+fn a_root_window_maximized_after_start_up_is_recorded_as_maximized() {
+    let system = Arc::new(FakeSystem::new());
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()).placement(store.clone()));
+    let frames = |count: usize| (0..count).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+    let placed = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    windows.root_info(mac_root_info(placed, Some(false)));
+    frames(2);
+    assert_eq!(main_entry(&store).and_then(|recorded| recorded.position_px), Some([120, 80]), "the window opens where it was saved");
+    // The user zooms the window; AppKit says so, while every frame still reports the state of the first one.
+    system.set_window_maximized(TITLE, true);
+    windows.root_info(mac_root_info(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1040.0)), Some(false)));
+    frames(2);
+    let recorded = main_entry(&store).expect("the recorded placement");
+    assert_eq!(
+        (recorded.normal.size, recorded.normal.pos, recorded.maximized),
+        ([900.0, 700.0], [120.0, 80.0], true),
+        "a maximized window keeps its normal rectangle and is recorded as maximized"
+    );
+    // The same facts are what the shell reports, so a control that asks the window whether it is maximized agrees with
+    // the record instead of reading egui's first-frame answer.
+    let reported = Cell::new(None);
+    windows.frame(vec![], vec![], |ui| {
+        let host = WindowHost::of(ui.ctx());
+        let facts = host.facts(ViewportId::ROOT);
+        reported.set(Some((host.shell().window.state, facts.map(|facts| facts.state))));
+    });
+    assert_eq!(
+        reported.get(),
+        Some((WindowState::Maximized, Some(WindowState::Maximized))),
+        "the shell and the window facts report the maximized root"
+    );
+}
+
+/// filmcraft#2156: a window moved to another place and then zoomed keeps the place it was moved to, so unmaximizing
+/// after a relaunch gives back that window and not the one before the move. The maximized frames report the maximized
+/// rectangle while macOS keeps saying the window is not maximized, so only AppKit's reading keeps the moved one.
+#[trial]
+fn a_window_moved_and_then_maximized_keeps_the_place_it_was_moved_to() {
+    let system = Arc::new(FakeSystem::new());
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()).placement(store.clone()));
+    let frames = |count: usize| (0..count).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+    let at = |pos: [f32; 2], size: [f32; 2]| Rect::from_min_size(Pos2::from(pos), Vec2::from(size));
+    windows.root_info(mac_root_info(at([100.0, 80.0], [900.0, 700.0]), Some(false)));
+    frames(2);
+    // The user moves and resizes the window, and the frames while the drag runs record where it went.
+    system.set_window_maximized(TITLE, false);
+    windows.root_info(mac_root_info(at([300.0, 200.0], [1000.0, 720.0]), Some(false)));
+    frames(2);
+    assert_eq!(main_entry(&store).and_then(|recorded| recorded.position_px), Some([300, 200]), "the move is recorded");
+    // Then the user zooms it: the maximized rectangle is reported, AppKit alone knows why.
+    system.set_window_maximized(TITLE, true);
+    windows.root_info(mac_root_info(at([0.0, 0.0], [1920.0, 1040.0]), Some(false)));
+    frames(2);
+    let recorded = main_entry(&store).expect("the recorded placement");
+    assert_eq!(
+        (recorded.normal.size, recorded.position_px, recorded.maximized),
+        ([1000.0, 720.0], Some([300, 200]), true),
+        "the moved rectangle is kept"
+    );
+    // The next start opens it maximized on the monitor it was moved to, and unmaximizing gives the moved window back.
+    let monitor = craft_behavior::Monitor::new(craft_behavior::MonitorKey::new("A", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let reopened = craft_behavior::placement::place(Some(&recorded), &[monitor], None, &Defaults::new([800.0, 600.0], [300.0, 200.0]));
+    assert_eq!(
+        (reopened.normal.size, reopened.normal.pos, reopened.maximized),
+        ([1000.0, 720.0], [300.0, 200.0], true),
+        "it reopens maximized, with the moved window behind it"
+    );
+}
+
+/// On macOS egui-winit reports `minimized` only in a window's first frame too (egui#3494), so a root window the user
+/// minimizes after start-up still reports itself as shown — and a minimized window reports no rect at all, which the
+/// recording takes for a window that tells no position (Wayland) and fills with the pass's content rect. AppKit's
+/// `isMiniaturized` keeps the guard, and the store keeps the placement the window was last shown at.
+#[trial]
+fn a_root_window_minimized_after_start_up_keeps_its_last_shown_placement() {
+    let system = Arc::new(FakeSystem::new());
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()).placement(store.clone()));
+    let frames = |count: usize| (0..count).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+    let shown = || main_entry(&store).map(|recorded| (recorded.normal.size, recorded.normal.pos));
+    windows.root_info(mac_root_info(Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0)), Some(false)));
+    frames(2);
+    assert_eq!(shown(), Some(([900.0, 700.0], [120.0, 80.0])), "the shown window's placement is kept");
+    // The user minimizes it: AppKit says so, while the window's facts keep the state of the first frame and report no
+    // rect, as a minimized window's do.
+    system.set_window_minimized(TITLE, true);
+    windows.root_info(ViewportInfo { title: Some(TITLE.to_owned()), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    frames(2);
+    assert_eq!(shown(), Some(([900.0, 700.0], [120.0, 80.0])), "a minimized window keeps its last shown placement");
+    // Shown again, it records where it is.
+    system.set_window_minimized(TITLE, false);
+    windows.root_info(mac_root_info(Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(1000.0, 720.0)), Some(false)));
+    frames(2);
+    assert_eq!(shown(), Some(([1000.0, 720.0], [200.0, 100.0])), "shown again, the window records its placement");
+}
+
+/// A zoomed root window that then goes full screen keeps the maximized state the user last chose: whichever answer
+/// AppKit gives for a full-screen window is not that state, and with `Defaults::restore_fullscreen` off it is the state
+/// the next start opens with.
+#[trial]
+fn a_root_window_in_full_screen_keeps_the_maximized_state_it_had() {
+    let system = Arc::new(FakeSystem::new());
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()).placement(store.clone()));
+    let frames = |count: usize| (0..count).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+    windows.root_info(mac_root_info(Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0)), Some(false)));
+    frames(2);
+    system.set_window_maximized(TITLE, true);
+    windows.root_info(mac_root_info(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1040.0)), Some(false)));
+    frames(2);
+    assert_eq!(main_entry(&store).map(|recorded| recorded.maximized), Some(true), "the zoomed window is recorded as maximized");
+    // Then the user takes it full screen, where AppKit reports the window as not zoomed at all.
+    system.set_window_maximized(TITLE, false);
+    windows
+        .root_info(ViewportInfo { fullscreen: Some(true), ..mac_root_info(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0)), Some(false)) });
+    frames(2);
+    let recorded = main_entry(&store).expect("the recorded placement");
+    assert!(recorded.fullscreen, "the full-screen state is recorded");
+    assert!(recorded.maximized, "the maximized state the user last chose stands");
+    assert_eq!((recorded.normal.size, recorded.normal.pos), ([900.0, 700.0], [120.0, 80.0]), "with the normal rectangle behind it");
+}
+
+/// A root window whose monitor is unplugged while it runs comes back onto a connected one: the monitors are read
+/// again every frame, and when the list changes the placement is validated with the monitors listed now.
+#[trial]
+fn a_root_window_whose_monitor_is_gone_comes_back_when_the_monitors_change() {
+    let system = Arc::new(FakeSystem::new());
+    let left = craft_behavior::Monitor::new(craft_behavior::MonitorKey::new("left", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let right = craft_behavior::Monitor::new(craft_behavior::MonitorKey::new("right", [1920, 1080]), [1920, 0], [1920, 1080], 1.0);
+    system.set_monitors(vec![left.clone(), right.clone()]);
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()).placement(store.clone()));
+    let frames = |count: usize| (0..count).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+    let at = Rect::from_min_size(Pos2::new(2000.0, 100.0), Vec2::new(900.0, 700.0));
+    windows.root_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    frames(2);
+    assert_eq!(main_entry(&store).and_then(|recorded| recorded.position_px), Some([2000, 100]), "the window stays on the display it was on");
+    let moves = |out: &Out| -> Vec<Pos2> {
+        out.commands
+            .iter()
+            .filter(|(viewport, _)| *viewport == ViewportId::ROOT)
+            .filter_map(|(_, command)| match command {
+                ViewportCommand::OuterPosition(at) => Some(*at),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(moves(&windows.frame(vec![], vec![], |_| {})).is_empty(), "nothing moves while both displays are there");
+    // The display the window is on is unplugged: the monitors listed change, and the window goes to the one left.
+    system.set_monitors(vec![left.clone()]);
+    let out = windows.frame(vec![], vec![], |_| {});
+    let moved = moves(&out);
+    assert!(!moved.is_empty(), "the window is moved back: {:?}", out.commands);
+    assert!(moved.iter().all(|at| left.rect_px().contains(*at)), "it goes onto the display that is left: {moved:?}");
+}
+
+/// A 1920 × 1080 monitor, or the one at `pos`.
+fn desk_monitor(name: &str, pos: [i32; 2]) -> craft_behavior::Monitor {
+    craft_behavior::Monitor::new(craft_behavior::MonitorKey::new(name, [1920, 1080]), pos, [1920, 1080], 1.0)
+}
+
+/// The commands of the frame that move or size `viewport`'s window.
+fn placed_commands(out: &Out, viewport: ViewportId) -> Vec<ViewportCommand> {
+    out.commands
+        .iter()
+        .filter(|(to, _)| *to == viewport)
+        .filter_map(|(_, command)| match command {
+            ViewportCommand::OuterPosition(_) | ViewportCommand::InnerSize(_) => Some(command.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A root window a user dragged across two displays — 2600 points wide on two 1920-wide monitors at the origin — keeps
+/// its rectangle: its title bar is on a display, and the window manager accepted that size, so nothing about it is out
+/// of reach. A display change that leaves its title bar reachable leaves it alone too.
+#[trial]
+fn a_root_window_spanning_two_monitors_keeps_its_rectangle() {
+    let system = Arc::new(FakeSystem::new());
+    let left = desk_monitor("left", [0, 0]);
+    let right = desk_monitor("right", [1920, 0]);
+    system.set_monitors(vec![left.clone(), right.clone()]);
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()).placement(store.clone()));
+    let at = Rect::from_min_size(Pos2::new(1000.0, 100.0), Vec2::new(2600.0, 900.0));
+    windows.root_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    let out = windows.frame(vec![], vec![], |_| {});
+    assert!(
+        placed_commands(&out, ViewportId::ROOT).is_empty(),
+        "the window stays where the user put it: {:?}",
+        placed_commands(&out, ViewportId::ROOT)
+    );
+    assert_eq!(main_entry(&store).and_then(|recorded| recorded.position_px), Some([1000, 100]), "and its record says so");
+    // A display change that does not take the window's title bar away — here the right display's taskbar appears —
+    // still leaves it alone.
+    system.set_monitors(vec![left, right.clone().with_work_px([1920, 0], [1920, 1040])]);
+    let out = windows.frame(vec![], vec![], |_| {});
+    assert!(
+        placed_commands(&out, ViewportId::ROOT).is_empty(),
+        "a work area that changes does not resize the window: {:?}",
+        placed_commands(&out, ViewportId::ROOT)
+    );
+}
+
+/// The monitors are listed again every frame, and a listing that comes back empty for a frame or two — a display change
+/// being reported, a listing that failed — must not move or resize the root window when it is back.
+#[trial]
+fn a_root_window_spanning_two_monitors_stays_when_the_list_flickers_through_empty() {
+    let system = Arc::new(FakeSystem::new());
+    let monitors = vec![desk_monitor("left", [0, 0]), desk_monitor("right", [1920, 0])];
+    system.set_monitors(monitors.clone());
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()).placement(Arc::new(Mutex::new(Store::in_memory()))));
+    let at = Rect::from_min_size(Pos2::new(1000.0, 100.0), Vec2::new(2600.0, 900.0));
+    windows.root_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    windows.frame(vec![], vec![], |_| {});
+    system.set_monitors(Vec::new());
+    for _ in 0..2 {
+        let out = windows.frame(vec![], vec![], |_| {});
+        assert!(placed_commands(&out, ViewportId::ROOT).is_empty(), "an empty listing moves nothing: {:?}", placed_commands(&out, ViewportId::ROOT));
+    }
+    system.set_monitors(monitors);
+    let out = windows.frame(vec![], vec![], |_| {});
+    assert!(
+        placed_commands(&out, ViewportId::ROOT).is_empty(),
+        "the window is where it was when the monitors come back: {:?}",
+        placed_commands(&out, ViewportId::ROOT)
+    );
+}
+
+/// A taskbar appearing or leaving changes the work area, not the displays: a window whose title bar is on a display
+/// stays at its size and place, even when it is taller than the space the taskbar leaves free.
+#[trial]
+fn a_root_window_stays_when_only_the_work_area_changes() {
+    let system = Arc::new(FakeSystem::new());
+    let monitor = desk_monitor("only", [0, 0]);
+    system.set_monitors(vec![monitor.clone().with_work_px([0, 0], [1920, 1040])]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()).placement(Arc::new(Mutex::new(Store::in_memory()))));
+    let at = Rect::from_min_size(Pos2::new(100.0, 20.0), Vec2::new(1200.0, 1000.0));
+    windows.root_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    windows.frame(vec![], vec![], |_| {});
+    system.set_monitors(vec![monitor.with_work_px([0, 0], [1920, 900])]);
+    let out = windows.frame(vec![], vec![], |_| {});
+    assert!(
+        placed_commands(&out, ViewportId::ROOT).is_empty(),
+        "a taller taskbar leaves the window where it is: {:?}",
+        placed_commands(&out, ViewportId::ROOT)
+    );
 }
 
 /// The `main` entry of `store`.

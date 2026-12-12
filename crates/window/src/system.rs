@@ -3,7 +3,7 @@
 //! platform's with the monitors from a listing the app supplies, `FakeSystem` the scripted implementation for tests.
 
 use craft_behavior::Monitor;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
@@ -57,7 +57,8 @@ fn physical_buttons(physical: [bool; 5], swapped: bool) -> HeldButtons {
     held
 }
 
-/// OS services the multi-window driver reads. Every method runs in the UI's `set_input`, outside every egui lock.
+/// OS services the multi-window driver reads. Every method runs on the UI thread: in its `set_input` or, for
+/// [`window_states`](Self::window_states), before and after the root window's pass; all outside every egui lock.
 pub trait WindowSystem: Send + Sync {
     /// The system pointer in desktop points, or `None` where the platform does not tell (Wayland, the web).
     fn desktop_pointer(&self) -> Option<[f32; 2]>;
@@ -76,8 +77,29 @@ pub trait WindowSystem: Send + Sync {
     /// Moves the system pointer to `to` in desktop points. Returns whether the platform moved it.
     fn warp_pointer(&self, to: [f32; 2]) -> bool;
 
-    /// The connected monitors.
+    /// The connected monitors. Read on the UI thread at any time, the root window's options included, before the window
+    /// and its event loop exist: an implementation answers with what it knows then rather than waiting for either, which
+    /// is no monitor for a listing that needs the window ([`ListingWindows`]).
     fn monitors(&self) -> Vec<Monitor>;
+
+    /// The state of the app's window titled `title`, where the platform knows it better than the window facts
+    /// egui-winit reports: on macOS `maximized` and `minimized` are only current in a window's first frame. `None` where
+    /// the platform tells nothing of the sort, and where it cannot find that window. Read when the window's rect changed
+    /// or once in a while, not each frame.
+    fn window_states(&self, title: &str) -> Option<WindowStates> {
+        let _ = title;
+        None
+    }
+}
+
+/// What the platform reports about a window's state, where the window facts egui-winit gives are stale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WindowStates {
+    /// The window is maximized (zoomed). `None` where the platform does not say.
+    pub maximized: Option<bool>,
+    /// The window is minimized. `None` where the platform does not say.
+    pub minimized: Option<bool>,
 }
 
 /// A platform with none of the services: the pointer is unknown, cannot be moved, and no monitors are listed.
@@ -210,6 +232,12 @@ impl WindowSystem for SystemWindows {
     fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
     }
+
+    /// AppKit's `isZoomed` and `isMiniaturized` for the window titled `title`, on the main thread
+    /// ([`crate::mac::states`]).
+    fn window_states(&self, title: &str) -> Option<WindowStates> {
+        crate::mac::states(title)
+    }
 }
 
 /// How long [`ListingWindows`] uses one listing of the monitors. Placement asks for the monitors several times a frame;
@@ -217,12 +245,15 @@ impl WindowSystem for SystemWindows {
 #[cfg(not(target_arch = "wasm32"))]
 pub const RELIST_AFTER: Duration = Duration::from_secs(1);
 
-/// The platform's services of [`SystemWindows`], with the monitors from a listing the app supplies (winit's, for an
-/// eframe app), listed again once [`RELIST_AFTER`] has passed. On Windows each monitor gets the work area the taskbar
-/// leaves free. On macOS no monitors are listed while the displays have different scales: winit gives each display's
-/// position in that display's own scale, so the pixel areas of such displays overlap or leave gaps.
+/// The services of a [`WindowSystem`] — [`SystemWindows`]'s alone, or those of the system an app passed in
+/// [`over`](Self::over) — with the monitors from a listing the app supplies (winit's, for an eframe app), listed again
+/// once [`RELIST_AFTER`] has passed. On Windows each monitor gets the work area the taskbar leaves free. On macOS no
+/// monitors are listed while the displays have different scales: winit gives each display's position in that display's
+/// own scale, so the pixel areas of such displays overlap or leave gaps.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct ListingWindows {
+    /// The services every call but [`monitors`](WindowSystem::monitors) goes to.
+    inner: Arc<dyn WindowSystem>,
     list: Box<dyn Fn() -> Option<Vec<Monitor>> + Send + Sync>,
     now: Box<dyn Fn() -> Instant + Send + Sync>,
     listed: Mutex<Listed>,
@@ -246,12 +277,29 @@ impl ListingWindows {
     /// Lists the monitors with `list`, which returns `None` when a listing fails (a display went away while it was
     /// listed, or the window is gone).
     pub fn new(list: impl Fn() -> Option<Vec<Monitor>> + Send + Sync + 'static) -> Self {
-        Self::timed(move || list().and_then(for_placement), Instant::now)
+        Self::over(Arc::new(SystemWindows), list)
     }
 
-    /// Lists the monitors with `list` as they come, timed by `now`.
+    /// The services of `inner`, with the monitors from `list` instead of the ones `inner` lists: the run path installs it
+    /// around the app's system once the root window exists, so placement reads the monitors the window really has
+    /// without giving up the app's own pointer, button and window-state services.
+    pub fn over(inner: Arc<dyn WindowSystem>, list: impl Fn() -> Option<Vec<Monitor>> + Send + Sync + 'static) -> Self {
+        Self::timed_over(inner, move || list().and_then(for_placement), Instant::now)
+    }
+
+    /// Lists the monitors with `list` as they come, timed by `now`: [`new`](Self::new) for a test that moves the clock.
+    #[cfg(test)]
     fn timed(list: impl Fn() -> Option<Vec<Monitor>> + Send + Sync + 'static, now: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
-        Self { list: Box::new(list), now: Box::new(now), listed: Mutex::default() }
+        Self::timed_over(Arc::new(SystemWindows), list, now)
+    }
+
+    /// [`over`](Self::over) with the listings timed by `now`.
+    fn timed_over(
+        inner: Arc<dyn WindowSystem>,
+        list: impl Fn() -> Option<Vec<Monitor>> + Send + Sync + 'static,
+        now: impl Fn() -> Instant + Send + Sync + 'static,
+    ) -> Self {
+        Self { inner, list: Box::new(list), now: Box::new(now), listed: Mutex::default() }
     }
 }
 
@@ -265,23 +313,23 @@ impl std::fmt::Debug for ListingWindows {
 #[cfg(not(target_arch = "wasm32"))]
 impl WindowSystem for ListingWindows {
     fn desktop_pointer(&self) -> Option<[f32; 2]> {
-        SystemWindows.desktop_pointer()
+        self.inner.desktop_pointer()
     }
 
     fn buttons_held(&self) -> Option<HeldButtons> {
-        SystemWindows.buttons_held()
+        self.inner.buttons_held()
     }
 
     fn discard_marked_text(&self) -> bool {
-        SystemWindows.discard_marked_text()
+        self.inner.discard_marked_text()
     }
 
     fn command_held(&self) -> Option<bool> {
-        SystemWindows.command_held()
+        self.inner.command_held()
     }
 
     fn warp_pointer(&self, to: [f32; 2]) -> bool {
-        SystemWindows.warp_pointer(to)
+        self.inner.warp_pointer(to)
     }
 
     /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last
@@ -322,6 +370,10 @@ impl WindowSystem for ListingWindows {
         let at = listed.last.as_ref().map_or(now, |(at, _)| now.max(*at));
         listed.last = Some((at, monitors.clone()));
         monitors
+    }
+
+    fn window_states(&self, title: &str) -> Option<WindowStates> {
+        self.inner.window_states(title)
     }
 }
 
@@ -462,6 +514,8 @@ struct FakeState {
     command: Option<bool>,
     monitors: Vec<Monitor>,
     warps: Vec<[f32; 2]>,
+    /// The window the test system reports a state for: its title, whether it is maximized, whether it is minimized.
+    states: Option<(String, bool, bool)>,
 }
 
 impl FakeSystem {
@@ -493,6 +547,24 @@ impl FakeSystem {
     /// Sets the monitors.
     pub fn set_monitors(&self, monitors: Vec<Monitor>) {
         self.with(|state| state.monitors = monitors);
+    }
+
+    /// Sets the window the test system calls maximized (zoomed): the one titled `title`, and whether it is. A title no
+    /// window has reports nothing, as the platform does where it cannot tell.
+    pub fn set_window_maximized(&self, title: &str, maximized: bool) {
+        self.with(|state| {
+            let (_, _, minimized) = state.states.clone().unwrap_or_else(|| (title.to_owned(), false, false));
+            state.states = Some((title.to_owned(), maximized, minimized));
+        });
+    }
+
+    /// Sets whether the window the test system reports the state of is minimized, as AppKit tells it where egui's window
+    /// facts do not ([`window_states`](WindowSystem::window_states)).
+    pub fn set_window_minimized(&self, title: &str, minimized: bool) {
+        self.with(|state| {
+            let (_, maximized, _) = state.states.clone().unwrap_or_else(|| (title.to_owned(), false, false));
+            state.states = Some((title.to_owned(), maximized, minimized));
+        });
     }
 
     /// The targets of every warp so far.
@@ -536,6 +608,13 @@ impl WindowSystem for FakeSystem {
     fn monitors(&self) -> Vec<Monitor> {
         self.with(|state| state.monitors.clone())
     }
+
+    fn window_states(&self, title: &str) -> Option<WindowStates> {
+        self.with(|state| {
+            let (held, maximized, minimized) = state.states.as_ref()?;
+            (held == title).then_some(WindowStates { maximized: Some(*maximized), minimized: Some(*minimized) })
+        })
+    }
 }
 
 #[cfg(test)]
@@ -560,7 +639,9 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     mod listing {
-        use super::super::{ListingWindows, RELIST_AFTER, WindowSystem, for_placement_with, from_edges, monitors_of_displays, one_scale_only};
+        use super::super::{
+            FakeSystem, ListingWindows, RELIST_AFTER, WindowSystem, for_placement_with, from_edges, monitors_of_displays, one_scale_only,
+        };
         use craft_behavior::{Monitor, MonitorKey};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
@@ -583,6 +664,20 @@ mod tests {
 
         fn advance(time: &Mutex<Instant>, by: Duration) {
             *time.lock().unwrap() += by;
+        }
+
+        /// The system the run path installs: the app's services, with the monitors from the root window's listing
+        /// instead of the ones the app's own system lists.
+        #[test]
+        fn a_listing_over_a_system_lists_its_own_monitors_and_keeps_the_systems_services() {
+            let inner = Arc::new(FakeSystem::new());
+            inner.set_pointer(Some([10.0, 20.0]));
+            inner.set_monitors(vec![monitor("app", [0, 0], [800, 600], 1.0)]);
+            inner.set_window_maximized("Craft", true);
+            let system = ListingWindows::timed_over(inner.clone(), || Some(vec![monitor("listed", [0, 0], [1920, 1080], 1.0)]), Instant::now);
+            assert_eq!(names(system.monitors()), ["listed"], "the listing's monitors, not the app's");
+            assert_eq!(system.desktop_pointer(), Some([10.0, 20.0]), "the app's services are the ones asked");
+            assert_eq!(system.window_states("Craft").and_then(|states| states.maximized), Some(true), "and its window state");
         }
 
         /// Placement's many calls a frame share one listing, and a display added since shows up in the first listing

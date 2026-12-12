@@ -1,7 +1,9 @@
 //! The hooks an app with its own eframe `App` calls to host the runtime: [`install`] once, then [`before_input`] and
 //! [`logic`] each frame and [`before_ui`] each pass, in that order. `app::run`'s driver is such an app and calls the
 //! same hooks. What the app calls where, and what the install takes over, is in docs/craft-framework.md section 2.2.
-//! With feature `app`, native apps can opt into `listed_monitors(cc)` as the window system in [`InstallSpec`].
+//! With feature `app`, `app::run` installs the root window's monitors itself ([`with_listed_monitors`]) so the saved
+//! placement is validated against the displays that are there; an app that hosts the runtime from its own eframe `App`
+//! opts in with [`listed_monitors`].
 //!
 //! The window's keys that no component took (an Escape while nothing has framework focus) are read with
 //! [`crate::runtime::keys::with_window_intents`], last in the app's UI.
@@ -124,22 +126,35 @@ fn fit_first(ctx: &Context) -> bool {
     true
 }
 
-/// An opt-in window system that lists the root window's distinct monitors through winit, again once
-/// [`RELIST_AFTER`](craft_window::system::RELIST_AFTER) has passed, so a display that is added, removed, moved or
-/// rescaled reaches placement. On Windows each monitor carries the work area the taskbar leaves free. See
-/// [`ListingWindows`](craft_window::system::ListingWindows) for macOS.
+/// `system`'s services, with the root window's distinct monitors listed through `cc`'s winit window, again once
+/// [`RELIST_AFTER`](craft_window::system::RELIST_AFTER) has passed. On Windows each monitor carries the work area the
+/// taskbar leaves free; on macOS no monitor is listed while the displays have different scales (see
+/// [`ListingWindows`](craft_window::system::ListingWindows)).
+///
+/// `app::run` installs it over the app's own window system once the root window exists, so the placement the app saved
+/// is validated against the displays that are there — when the window opens and whenever the display list changes — for
+/// every app that passes a placement `Store`, with nothing for the app to call. The app's own
+/// [`WindowSystem::monitors`](craft_window::system::WindowSystem::monitors) is not asked: the root window's listing is
+/// the one the platform has. An app that hosts the runtime from its own eframe `App` calls [`listed_monitors`] instead.
 #[cfg(all(feature = "app", not(target_arch = "wasm32")))]
-pub fn listed_monitors(cc: &eframe::CreationContext<'_>) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
+pub fn with_listed_monitors(
+    system: std::sync::Arc<dyn craft_window::system::WindowSystem>,
+    cc: &eframe::CreationContext<'_>,
+) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
     use craft_window::system::ListingWindows;
     use std::sync::{Arc, Weak};
 
-    let window = cc.winit_window().map_or_else(Weak::new, Arc::downgrade);
-    Arc::new(ListingWindows::new(move || {
-        let window = window.upgrade()?;
-        window_monitors(window.as_ref())
+    let window: Option<Weak<_>> = cc.winit_window().map(Arc::downgrade);
+    Arc::new(ListingWindows::over(system, move || {
+        let window = window.as_ref()?.upgrade()?;
+        window_monitors(&window)
     }))
 }
 
+/// The root window's monitors as winit lists them, for the placement to adjust
+/// ([`ListingWindows`](craft_window::system::ListingWindows) adds each display's work area and, on macOS, lists none
+/// while the displays have different scales). `None` when a listing fails, as when a display went away while it was
+/// listed. A window that is gone lists nothing.
 #[cfg(all(feature = "app", not(target_arch = "wasm32")))]
 pub(crate) fn window_monitors(window: &winit::window::Window) -> Option<Vec<craft_behavior::Monitor>> {
     use std::collections::BTreeSet;
@@ -177,4 +192,13 @@ pub(crate) fn window_monitors(window: &winit::window::Window) -> Option<Vec<craf
         }))
         .ok()
     }
+}
+
+/// An opt-in window system that lists the root window's distinct monitors through winit, for an app that hosts the
+/// runtime from its own eframe `App` ([`ListingWindows`](craft_window::system::ListingWindows) itself is the same
+/// listing over the platform's own services). `app::run` installs the same listing by itself
+/// ([`with_listed_monitors`]).
+#[cfg(all(feature = "app", not(target_arch = "wasm32")))]
+pub fn listed_monitors(cc: &eframe::CreationContext<'_>) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
+    with_listed_monitors(std::sync::Arc::new(craft_window::system::SystemWindows), cc)
 }

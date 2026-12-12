@@ -106,6 +106,9 @@ pub fn shell_of(ctx: &Context, viewport: ViewportId) -> ShellInfo {
 /// Stores `facts` as the viewport's window facts and, on macOS where the app draws the title bar, measures the
 /// traffic lights for `WindowInfo.insets` (21.2). The measurement is AppKit's, so it runs here, outside every egui lock.
 pub(super) fn refresh(ctx: &Context, viewport: ViewportId, facts: viewports::Facts) {
+    // The platform's reading stands where egui's is stale (macOS), so the shell reports the state the placement records
+    // and the fit of the root window sees it.
+    let facts = super::placement::platform_facts(ctx, viewport, &facts);
     let mut lights = PerViewport::<Record>::with(ctx, viewport, |record| {
         record.facts = Some(viewports::Facts { zoom: facts.zoom.or_else(|| Some(ctx.zoom_factor())), ..facts });
         std::mem::take(&mut record.lights)

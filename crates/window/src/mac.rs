@@ -20,6 +20,7 @@
 //!   equal to the lights.
 
 use crate::policy::MacInset;
+use crate::system::WindowStates;
 
 /// How far AppKit's corner resize area reaches into a titled, resizable window along each edge: AppKit takes a press
 /// there before the content sees it and shows its resize cursor. Measured on macOS 26 as a 19 pt square at each
@@ -257,5 +258,65 @@ pub fn set_opacity(title: &str, opacity: f32) -> bool {
     {
         let _ = (title, opacity);
         false
+    }
+}
+
+/// The state of the app's root window, read from the running application: AppKit's `isZoomed` (its maximize) and its
+/// `isMiniaturized`. `None` off macOS, off the main thread, and when no window, or more than one, has that title.
+///
+/// egui-winit reports a window's `maximized` and `minimized` state only in its first frame on macOS
+/// ([egui#3494](https://github.com/emilk/egui/issues/3494)), so AppKit is the only current reading of them there.
+///
+/// A sheet, and a window that belongs to one, is skipped: the root window is not a sheet, and a sheet's title can repeat
+/// the one of the window it is attached to. The root window itself is found by its title, the one egui-winit reports for
+/// it. Its `NSWindow` would be the better identity, but turning the winit or raw window handle into one needs `unsafe`,
+/// which no crate here may write, so a top-level window of the app that holds the root's title can still be read in its
+/// place; the state of two windows with one title is not read at all.
+#[cfg(all(feature = "appkit", target_os = "macos"))]
+pub fn states(title: &str) -> Option<WindowStates> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+
+    // eframe runs the app on the main thread; anywhere else AppKit is out of reach.
+    let mtm = MainThreadMarker::new()?;
+    let own = NSApplication::sharedApplication(mtm).windows();
+    // The windows a title can reach: not a sheet, and not a window attached to another one.
+    let top_level = own.iter().filter(|window| !window.isSheet() && window.parentWindow().is_none());
+    states_of(top_level.map(|window| (window.title().to_string(), window.isZoomed(), window.isMiniaturized())), title)
+}
+
+/// The state of the app's window titled `title`, read from AppKit. `None` off macOS.
+#[cfg(not(all(feature = "appkit", target_os = "macos")))]
+pub fn states(_: &str) -> Option<WindowStates> {
+    None
+}
+
+/// [`states`] for the app's windows at hand, each as its title, whether AppKit calls it zoomed and whether it calls it
+/// miniaturized: the state of the one window with that title, and `None` when no window, or more than one, has it.
+#[cfg(any(target_os = "macos", test))]
+pub fn states_of(windows: impl IntoIterator<Item = (String, bool, bool)>, title: &str) -> Option<WindowStates> {
+    let mut matching = windows.into_iter().filter(|(window, _, _)| window == title);
+    let (_, zoomed, miniaturized) = matching.next()?;
+    matching.next().is_none().then_some(WindowStates { maximized: Some(zoomed), minimized: Some(miniaturized) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn windows(states: &[(&str, bool, bool)]) -> Vec<(String, bool, bool)> {
+        states.iter().map(|(title, zoomed, miniaturized)| ((*title).to_owned(), *zoomed, *miniaturized)).collect()
+    }
+
+    /// The state is the one window's: a title no window has, or two windows sharing one title, tell none, and a window's
+    /// own zoomed and miniaturized states are passed on as they are.
+    #[test]
+    fn the_state_is_read_from_the_one_window_with_that_title() {
+        let desk = windows(&[("FilmCraft", true, false), ("Inspector", false, true)]);
+        assert_eq!(states_of(desk.clone(), "FilmCraft"), Some(WindowStates { maximized: Some(true), minimized: Some(false) }));
+        assert_eq!(states_of(desk.clone(), "Inspector"), Some(WindowStates { maximized: Some(false), minimized: Some(true) }));
+        assert_eq!(states_of(desk, "Untitled"), None, "no window has that title");
+        assert_eq!(states_of(windows(&[("Document", false, false), ("Document", true, false)]), "Document"), None, "two windows share the title");
+        assert_eq!(states_of(Vec::new(), "FilmCraft"), None, "the app has no window");
     }
 }

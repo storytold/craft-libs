@@ -47,6 +47,8 @@ pub struct AppSpec {
     /// Where window placement is kept.
     pub placement: Arc<Mutex<Store>>,
     /// The OS services the window host reads: the system pointer, button and modifier state, and the pointer's warp.
+    /// [`run`] lists the root window's monitors over them once the window exists ([`embed::with_listed_monitors`]), so an
+    /// app needs no monitor listing of its own; the listing replaces what this system's `monitors` would answer.
     pub window_system: Arc<dyn WindowSystem>,
     /// Who draws the root window's frame (`craft_window::policy::decide_for`). Unset: the OS draws it.
     pub frame: Option<Decision>,
@@ -234,6 +236,8 @@ impl<A: ShellApp> eframe::App for Driver<A> {
 pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
     use craft_window::policy::apply;
     use egui::{Pos2, ViewportBuilder};
+    // The monitors the app's window system lists before the window exists: a placement saved on a display that is
+    // gone, or diagonally off every display, opens on a connected one where a system can answer now.
     let placed = root_placement(spec);
     let scale = placed.scale.max(f32::EPSILON);
     if spec.windowless_root {
@@ -262,14 +266,18 @@ pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
     eframe::NativeOptions { viewport, event_loop_builder: event_loop_hook(spec), ..eframe::NativeOptions::default() }
 }
 
-/// The root window's saved placement, else the defaults. The monitors are not known before the window exists, so the
-/// saved geometry is kept as it is.
+/// The root window's saved placement, else the defaults, placed against the monitors the app's window system lists
+/// before any window exists, so a placement saved on a display that is gone, or diagonally off every display, opens on
+/// a connected one where a system can answer now. A system that lists none (`SystemWindows`, and winit's display list,
+/// which arrives with the window) keeps the saved geometry as it is, and the runtime validates it at the first frame,
+/// over the monitors `create` installs a listing for; [`restore_position_with_defaults`] moves the opened window to it
+/// with the monitors the window really has.
 #[cfg(not(target_arch = "wasm32"))]
 fn root_placement(spec: &AppSpec) -> craft_behavior::placement::Placement {
     use craft_behavior::placement::place;
     use craft_window::restore::MAIN;
     let saved = spec.placement.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(MAIN);
-    place(saved.as_ref(), &[], None, &spec.defaults)
+    place(saved.as_ref(), &spec.window_system.monitors(), None, &spec.defaults)
 }
 
 /// Moves the opened `window` to `placement`'s saved position, in the space [`Placement::outer_position`] gives for the
@@ -340,7 +348,12 @@ fn create<A: ShellApp + 'static>(
         }
         let ctx = cc.egui_ctx.clone();
         let system = crate::runtime::env::SystemReader::start(move || ctx.request_repaint());
-        let mut install = InstallSpec::new(spec.shell_info, spec.window_system).placement(spec.placement).system(system).app_id(spec.app_id.clone());
+        // The root window's monitors, which exist only now: the runtime validates the placement the app saved against
+        // them at the first frame and whenever the display list changes, so every app gets it without asking.
+        let window_system = Arc::clone(&spec.window_system);
+        #[cfg(not(target_arch = "wasm32"))]
+        let window_system = embed::with_listed_monitors(window_system, cc);
+        let mut install = InstallSpec::new(spec.shell_info, window_system).placement(spec.placement).system(system).app_id(spec.app_id.clone());
         if let Some(decision) = spec.frame {
             install = install.frame(decision);
         }
