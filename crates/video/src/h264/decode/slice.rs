@@ -477,6 +477,17 @@ fn expected_order_count(frame_num_offset: i32, frame_num: u32, is_ref: bool, sps
     if is_ref { expected } else { expected.saturating_add(i64::from(sps.offset_for_non_ref_pic)) }
 }
 
+/// TopFieldOrderCnt and BottomFieldOrderCnt of a frame with POC type 1 from its
+/// expectedPicOrderCnt and delta_pic_order_cnt (8.2.1.2, 8-9). The real frames of
+/// [`PocState::compute`] and the "non-existing" frames of [`PocState::gap_frame_poc`] share it, so
+/// both narrow to `i32` at the same steps.
+fn frame_order_counts(expected: i64, delta: [i32; 2], sps: &Sps) -> [i32; 2] {
+    let clamp = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let top = clamp(expected.saturating_add(i64::from(delta[0])));
+    let bottom = clamp(i64::from(top).saturating_add(i64::from(sps.offset_for_top_to_bottom_field)).saturating_add(i64::from(delta[1])));
+    [top, bottom]
+}
+
 impl PocState {
     /// Compute TopFieldOrderCnt/BottomFieldOrderCnt of a frame, or the order count of a field
     /// (8.2.1.1-8.2.1.3).
@@ -509,10 +520,7 @@ impl PocState {
                     let v = clamp(expected.saturating_add(offset).saturating_add(i64::from(sh.delta_pic_order_cnt[0])));
                     return Poc { top: v, bottom: v, msb: 0, frame_num_offset };
                 }
-                let top = clamp(expected.saturating_add(i64::from(sh.delta_pic_order_cnt[0])));
-                let bottom = clamp(
-                    i64::from(top).saturating_add(i64::from(sps.offset_for_top_to_bottom_field)).saturating_add(i64::from(sh.delta_pic_order_cnt[1])),
-                );
+                let [top, bottom] = frame_order_counts(expected, sh.delta_pic_order_cnt, sps);
                 Poc { top, bottom, msb: 0, frame_num_offset }
             }
             _ => {
@@ -569,9 +577,8 @@ impl PocState {
         match sps.pic_order_cnt_type {
             0 => 0,
             1 => {
-                let top = expected_order_count(frame_num_offset, frame_num, true, sps);
-                let bottom = top.saturating_add(i64::from(sps.offset_for_top_to_bottom_field));
-                top.min(bottom).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+                let [top, bottom] = frame_order_counts(expected_order_count(frame_num_offset, frame_num, true, sps), [0, 0], sps);
+                top.min(bottom)
             }
             _ => 2i32.saturating_mul(frame_num_offset.saturating_add(frame_num as i32)),
         }
@@ -707,13 +714,13 @@ mod poc_tests {
     }
 
     /// A "non-existing" frame has the order count of a reference frame without deltas (8.2.5.2),
-    /// across a frame_num wrap too.
+    /// across a frame_num wrap too, and where the top field's count saturates.
     #[test]
     fn a_gap_frame_has_the_order_count_of_a_reference_frame() {
-        for (poc_type, bottom_offset) in [(1, 3), (1, -3), (2, 0)] {
+        for (poc_type, offsets, bottom_offset) in [(1, vec![4, 6], 3), (1, vec![4, 6], -3), (1, vec![i32::MAX, 1], -2), (2, vec![4, 6], 0)] {
             let mut sps = sps(1);
             sps.pic_order_cnt_type = poc_type;
-            sps.offset_for_ref_frame = vec![4, 6];
+            sps.offset_for_ref_frame = offsets;
             sps.offset_for_top_to_bottom_field = bottom_offset;
             let mut state = PocState::default();
             for frame_num in (0..16).chain(0..4) {
