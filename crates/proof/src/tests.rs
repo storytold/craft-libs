@@ -565,6 +565,9 @@ fn an_address_is_not_the_first_word_of_a_sentence_in_any_language() {
             let text = format!("Aaa bbb. {address}");
             assert!(!marked(&text, 9), "{lang:?}: {text}");
         }
+        let text = "“www.example.test”. next step.";
+        let flagged: Vec<_> = check_grammar_in(text, lang).into_iter().map(|i| &text[i.start..i.end]).collect();
+        assert_eq!(flagged, ["next"], "{lang:?}: {text}");
     }
 }
 

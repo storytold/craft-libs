@@ -558,7 +558,9 @@ fn enclosing_token(text: &str, a: usize, b: usize) -> (usize, usize, bool) {
 /// asking for a capital at the start of a sentence skip it: `https` in `https://…`, `www` in
 /// `www.…` and `someone` in `someone@example.org` don't start a sentence.
 pub(crate) fn in_address(text: &str, a: usize, b: usize) -> bool {
-    enclosing_token(text, a, b).2
+    let (start, end, address) = enclosing_token(text, a, b);
+    // In `“www.example.test”` the opening quote belongs to the token, so `www.` starts at the word instead.
+    address || (start < a && text.get(a..end).is_some_and(is_address))
 }
 
 /// Does a whitespace-delimited token look like a web or e-mail address (`https://…`, `www.…`,
