@@ -455,3 +455,56 @@ fn each_loader_job_that_ends_asks_for_a_pass() {
     assert!(jobs.run_next(), "the second job runs");
     assert!(frames.repaint_requested(), "the job that ends after that pass asks for one too");
 }
+
+#[trial]
+fn asset_inputs_survive_catalog_reload_and_retired_work_cannot_overwrite_the_new_picture() {
+    use craft_ui::primitives::textures::AssetRevision;
+    let rebuild = |sidecar: Option<&[u8]>| {
+        let mut key = AssetRevision::new(b"preview-v1", b"asset source");
+        key.dependency(b"roughness", sidecar);
+        key
+    };
+    let old = rebuild(None);
+    let reloaded = rebuild(None);
+    let edited = rebuild(Some(b""));
+    let request = ThumbRequest::exact(64.0, 1.0);
+    assert_eq!(old.request_digest(&request), reloaded.request_digest(&request));
+    assert_ne!(edited.request_digest(&request), old.request_digest(&request));
+    assert_ne!(old.request_digest(&request), old.request_digest(&ThumbRequest::exact(128.0, 1.0)));
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (thumbs, jobs) = leased_thumbnails(&ctx, 1, 8, 8);
+    let (mut source, _) = LeasedThumb::new(old.revision().get(), RenderMode::Ready);
+    thumb_frame(&mut frames, &thumbs, &source, 0);
+    source.revision = reloaded.revision().get();
+    thumb_frame(&mut frames, &thumbs, &source, 0);
+    assert_eq!(source.runs.load(Ordering::Relaxed), 1);
+    source.revision = edited.revision().get();
+    source.mode = RenderMode::Later;
+    thumb_frame(&mut frames, &thumbs, &source, 0);
+    thumbs.retain(&ctx, |_| false);
+    jobs.run_all();
+    source.mode = RenderMode::Ready;
+    source.revision = old.revision().get();
+    thumb_frame(&mut frames, &thumbs, &source, 0);
+    assert_eq!(source.runs.load(Ordering::Relaxed), 2);
+}
+
+#[trial]
+fn retiring_unread_results_allows_the_same_key_and_revision_to_be_requested_again() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (loader, jobs) = loader_with(&ctx, 1, 8);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let request = || loader.request(&ctx, &7, Revision::new(1), Priority::VISIBLE, || failing(&runs));
+    frame(&mut frames, || {
+        request();
+    });
+    jobs.run_all();
+    loader.retain(&ctx, |_| false);
+    frame(&mut frames, || {
+        request();
+    });
+    jobs.run_all();
+    assert_eq!(runs.load(Ordering::Relaxed), 2);
+}

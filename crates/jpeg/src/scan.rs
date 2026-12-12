@@ -207,7 +207,7 @@ pub(super) fn decode_scan(frame: &mut Frame, tables: &Tables, scan: &Scan, d: &[
                 ProgressiveHuffmanScan { bits: Bits::new(d), tables: sel, mode, ss: scan.ss, se: scan.se, al: scan.al, pred: [0; 4], eob_run: 0 };
             walk_scan(frame, scan, tables.restart, &mut dec, done)
         } else {
-            let mut dec = HuffmanScan { bits: Bits::new(d), tables: sel, pred: [0; 4] };
+            let mut dec = HuffmanScan { bits: Bits::new(d), tables: sel, pred: [0; 4], last: 0 };
             walk_scan(frame, scan, tables.restart, &mut dec, done)
         }
     }

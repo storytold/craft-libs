@@ -1,7 +1,7 @@
-//! A pen reading in degrees, which the AppKit and WinTab readers convert their fields to (W3C Pointer Events
-//! convention: +x tilts to the right, +y towards the user, rotation clockwise), clamped and made into a [`Sample`]
-//! (radians). AppKit reports tilt as -1..=1 of the device's range and WinTab in its axes' units; the Windows Ink
-//! reader reports no angles.
+//! A pen reading in degrees, which the AppKit and WinTab readers convert their fields to and the Wayland pointer mapper
+//! reads (W3C Pointer Events convention: +x tilts to the right, +y towards the user, rotation clockwise), clamped and
+//! made into a [`Sample`] (radians). AppKit reports tilt as -1..=1 of the device's range and WinTab in its axes' units;
+//! the Windows Ink reader reports no angles.
 
 use crate::Sample;
 
@@ -49,9 +49,8 @@ impl Degrees {
 }
 
 /// Runs a user callback with a sample without letting a panic unwind into the platform's event loop: an unwind through
-/// the Objective-C block of the macOS monitor would abort the process or silently stop input. Only the macOS reader
-/// uses it; WinTab's `wake` runs in a Win32 hook without it.
-#[cfg(any(target_os = "macos", test))]
+/// an Objective-C block or a Win32 hook would abort the process or silently stop input.
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) fn deliver(callback: &dyn Fn(Option<Sample>), sample: Option<Sample>) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(sample)));
 }

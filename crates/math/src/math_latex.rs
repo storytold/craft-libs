@@ -1096,6 +1096,8 @@ fn chars(text: &str, s: &mut String) {
             }
             '\\' => s.push_str("\\backslash "),
             '−' => s.push('-'),
+            // LaTeX's nonbreaking space has no delimiter that trim() can remove.
+            '\u{A0}' => s.push('~'),
             c if c.is_ascii() => s.push(c),
             c => match name_of(c) {
                 Some(n) if !matches!(n, "sqrt" | "matrix" | "of" | "above" | "below" | "box" | "rect") => {
@@ -1896,6 +1898,32 @@ mod tests {
         }
         assert_eq!(parse_latex_checked(r"a\nobreakspace b"), Ok(vec![run("a\u{A0}b")]));
         assert_eq!(parse_latex_checked(r"\text{a\nobreakspace{}b}"), Ok(parse_latex(r"\text{a~b}")));
+    }
+
+    #[test]
+    fn math_run_nonbreaking_spaces_survive_serialization_at_run_and_equation_ends() {
+        for (input, tex, text) in
+            [(vec![run("a\u{A0}b")], "a~b", "a\u{A0}b"), (vec![run("a\u{A0}")], "a~", "a\u{A0}"), (vec![run("a"), run("\u{A0}")], "a~", "a\u{A0}")]
+        {
+            let emitted = to_latex(&input);
+            assert_eq!(emitted, tex);
+            assert_eq!(parse_latex_checked(&emitted), Ok(vec![run(text)]));
+            let equation = crate::Math { nodes: input, ..Default::default() };
+            let omml = crate::omml::write_str("", false, &equation, None);
+            let imported = crate::omml::read_str(&omml).map(|math| to_latex(&math.nodes));
+            assert_eq!(imported.as_deref(), Some(tex));
+        }
+    }
+
+    #[test]
+    fn nonbreaking_space_emission_leaves_normal_text_and_literal_controls_intact() {
+        let text = MNode::Run(MRun { nor: true, sty: Some(MSty::Plain), ..MRun::new("a \u{A0}~ b\u{A0}") });
+        let tex = to_latex(std::slice::from_ref(&text));
+        assert_eq!(tex, "\\text{a \u{A0}\\~ b\u{A0}}");
+        assert_eq!(parse_latex_checked(&tex), Ok(vec![text]));
+        assert_eq!(to_latex(&[run("a b")]), "a b");
+        assert_eq!(to_latex(&[run(r"\nbsp")]), r"\backslash nbsp");
+        assert_eq!(parse_latex_checked(r"a\nbsp b"), Ok(vec![run("a\u{A0}b")]));
     }
 
     /// An operator name with a script still applies to its argument when the LaTeX is read back.

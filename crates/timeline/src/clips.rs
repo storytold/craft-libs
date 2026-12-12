@@ -263,7 +263,13 @@ impl Extend<Tick> for SnapTargets {
 /// snapped to (the timeline draws the snap line there); `t` and `None` when none is in reach.
 // filmcraft: crates/ui-egui/src/panels/timeline/snap.rs:15 `snap_to` (distance in screen
 // points, nearest wins).
-pub fn snap_time(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32, except: &[ClipId]) -> (Tick, Option<Tick>) {
+pub fn snap_time(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32) -> (Tick, Option<Tick>) {
+    snap_time_except(targets, t, view, tolerance, &[])
+}
+
+/// [`snap_time`] skipping the targets owned by the clips in `except` ([`SnapTargets::owned`]), so a dragged clip
+/// does not snap to its own ends.
+pub fn snap_time_except(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32, except: &[ClipId]) -> (Tick, Option<Tick>) {
     let x = view.x_of(t, 0.0);
     let mut best: Option<(f32, Tick)> = None;
     let free = targets.times.iter().filter(|(owner, _)| owner.is_none_or(|o| !except.contains(&o)));

@@ -1,6 +1,6 @@
 [package]
 name = "craft-appkit"
-description = "The macOS menu-tracking observers, Save panel calls and Core Graphics display calls that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
+description = "The macOS menu-tracking observers, Save panel calls, Core Graphics display calls and pen tablet event monitor that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

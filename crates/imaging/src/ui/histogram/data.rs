@@ -113,6 +113,9 @@ pub enum HistogramScale {
     Typical,
     /// The square root of the [`Peak`](HistogramScale::Peak) heights, which lifts the small bins.
     Sqrt,
+    /// For a one-channel plot, scale to the sixth tallest occupied bin, so isolated spikes do not flatten the
+    /// distribution. Six or fewer occupied bins keep their peak scale, as do channel ribbons.
+    ClipSpikes,
 }
 
 /// Which way a [`Histogram`](super::Histogram)'s levels run.

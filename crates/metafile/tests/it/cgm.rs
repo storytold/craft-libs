@@ -941,6 +941,29 @@ fn a_figure_open_where_the_file_ends_keeps_its_segments() {
 }
 
 #[test]
+fn text_pending_in_a_figure_closed_by_the_picture_or_file_end_is_drawn_over_its_fill() {
+    let figure = [solid(), el(0, 8, &[]), el(4, 1, &be(&[0, 0, 100, 0, 100, 100])), el(4, 4, &[be(&[10, 10, 0]), s("Hi")].concat())];
+    let start = || {
+        let mut b = el(0, 1, &s("test"));
+        b.extend(el(1, 1, &be(&[1])));
+        b.extend(el(0, 3, &s("p1")));
+        b.extend(extent());
+        b.extend(el(0, 4, &[]));
+        figure.iter().for_each(|e| b.extend(e));
+        b
+    };
+    let kinds = |bytes: &[u8]| read(bytes).picture.items.iter().map(|i| matches!(i, Item::Text(_))).collect::<Vec<_>>();
+    let closed = kinds(&cgm(&[], &[extent()], &[figure.to_vec(), vec![el(0, 9, &[])]].concat()));
+    assert_eq!(closed, [false, true], "after END FIGURE the text is drawn over the fill");
+    let at_end_picture = cgm(&[], &[extent()], &figure);
+    let at_end_metafile = [start(), el(0, 2, &[])].concat();
+    let at_file_end = start();
+    for (end, bytes) in [("END PICTURE", at_end_picture), ("END METAFILE", at_end_metafile), ("the end of the file", at_file_end)] {
+        assert_eq!(kinds(&bytes), closed, "a figure closed by {end}");
+    }
+}
+
+#[test]
 fn begin_picture_body_opens_a_picture_once() {
     let rect = |x: i16| el(4, 11, &be(&[x, 0, x + 100, 100]));
     // Another BEGIN PICTURE BODY inside the picture draws no second background.

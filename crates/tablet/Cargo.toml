@@ -13,6 +13,9 @@ workspace = true
 [dependencies]
 # The window handed to `spawn_wayland_pen`.
 raw-window-handle = "0.6"
+# The egui adapter (`egui`): the frame's input it adds the pen to, and its log of readers that did not start.
+egui = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
 
 # The readers run on their own platform only; the mappings in `pen`, `xi`, `wayland`, `appkit` and `windows_ink` build
 # everywhere.
@@ -32,10 +35,17 @@ craft-appkit = { workspace = true }
 # published source with ciart/wintab at those commits before any bump.
 [target.'cfg(windows)'.dependencies]
 craft-win32 = { workspace = true }
-log = { workspace = true, optional = true }
+# The WinTab reader's log of a context that did not open; here, not behind `wintab`, so the feature adds no unused
+# dependency off Windows.
+log = { workspace = true }
 wintab = { version = "=0.1.1", optional = true }
 wintab-sys = { version = "=0.1.0", optional = true }
 windows = { version = "0.62", features = ["Win32_Foundation"], optional = true }
+
+# The browser's pointer events (`web`, feature `web`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "0.2", optional = true }
+web-sys = { version = "0.3", features = ["EventTarget", "HtmlCanvasElement", "PointerEvent"], optional = true }
 
 # Tests build real tablet `NSEvent`s from Quartz events and send them through the monitor on the main thread.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
@@ -48,10 +58,17 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 # The native Wayland reader (`spawn_wayland_pen`). It links libwayland-client, so a build without it needs no Wayland
 # development files.
 wayland = ["dep:craft-wayland"]
+# One pen for an egui app on every platform (`egui::Tablet`): starts the reader that fits its window and adds the pen
+# to each frame's input.
+egui = ["dep:egui", "dep:log"]
 # The WinTab reader (`wintab`), for tablets whose driver has Windows Ink turned off.
-wintab = ["dep:log", "dep:wintab", "dep:wintab-sys", "dep:windows"]
+wintab = ["dep:wintab", "dep:wintab-sys", "dep:windows"]
+# The browser pen reader (`web::install`, wasm32 only): a pen's pressure from the page's pointer events.
+web = ["dep:wasm-bindgen", "dep:web-sys"]
 
-# The macOS monitor must run on the main thread, which a libtest harness never gives a test.
+# The integration tests (the macOS monitor end to end) must run on the main thread, which a libtest harness never gives a
+# test.
 [[test]]
-name = "monitor_macos"
+name = "it"
+path = "tests/it/main.rs"
 harness = false

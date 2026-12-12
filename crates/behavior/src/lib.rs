@@ -53,6 +53,7 @@ pub mod scroll;
 pub mod selection;
 pub mod sense;
 pub mod sizing;
+pub mod spatial_layout;
 pub mod typing;
 pub mod value;
 pub mod value_drag;
@@ -98,6 +99,7 @@ pub use monitor::{Monitor, MonitorKey};
 pub use motion::{MotionKind, MotionMode, Playback};
 pub use nav::{Arrows, Letters, NavOutline, NavShape, NavState, NavStep, Roving, TypeAhead, lead_step, wheel_step};
 pub use part::{PartKey, PartRef};
+pub use spatial_layout::SpatialLayout;
 
 pub use pixel_size::PixelSize;
 

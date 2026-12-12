@@ -82,8 +82,12 @@ impl BodyHooks<'_> {
             Some(kind) => kind.ink(),
         };
         // A unit of a row given its width, counted in no room (`mount_room`).
-        let counted = matches!(scoped.shrink, Some(crate::layout::Shrink::Count(_))) && !scoped.content.0;
+        let counted = crate::layout::counts_in_no_room(scoped, props.fit_rank.is_some());
         scoped.start_room();
+        // The view the row scrolls in along x is no room of the unit either: the rows in it keep their whole widths.
+        if let Some(view) = scoped.lazy.as_mut().filter(|_| counted) {
+            view.no_room_x = true;
+        }
         // A container that sized an axis itself (a rect it was shown at, a fixed layer, a role's width) bounds the room
         // along it for every region: a child that fills its header's or footer's width takes the band, never the view
         // of a body further out that scrolls. One measured in a room unbounded along an axis it does not scroll (a
