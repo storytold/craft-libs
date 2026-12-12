@@ -45,7 +45,7 @@ const MAX_CUSTOM_MIME: usize = 255;
 
 /// Whether `mime` is a custom type: an app's own format that none of this module's names stands for. A custom flavour is
 /// carried on the system clipboard as the format of that name (an X11 target, a Wayland MIME type, a macOS pasteboard
-/// type, a registered Windows format named by [`SystemClipboard::custom_format`](crate::clipboard::SystemClipboard::custom_format)
+/// type, a registered Windows format named by `SystemClipboard::custom_format` (feature `clipboard-system`)
 /// or else the MIME type itself) and is capped by [`CUSTOM_BYTES`]. A name that is empty, longer than 255 bytes or holds
 /// a control character is not a custom type.
 pub fn is_custom(mime: &str) -> bool {
