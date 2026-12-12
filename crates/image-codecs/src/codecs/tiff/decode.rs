@@ -508,13 +508,13 @@ fn read_palette(f: &File<'_>, dir: &Ifd, spp: u64, bits: u64, src: Src) -> Resul
 }
 
 /// The layout of a multiband read that was asked for every sample.
-fn multiband_layout(photometric: u64, has_alpha: bool, gray_alpha: bool) -> ChannelLayout {
+fn multiband_layout(photometric: u64, has_alpha: bool) -> ChannelLayout {
     match (photometric, has_alpha) {
         (2 | 8 | 9, true) => ChannelLayout::Rgba,
         (2 | 8 | 9, false) => ChannelLayout::Rgb,
         (5, true) => ChannelLayout::CmykA,
         (5, false) => ChannelLayout::Cmyk,
-        _ if gray_alpha => ChannelLayout::GrayA,
+        _ if has_alpha => ChannelLayout::GrayA,
         _ => ChannelLayout::Gray,
     }
 }
@@ -715,7 +715,6 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
     let photometric_entry = dir.get(ifd::TAG_PHOTOMETRIC).copied();
     let photometric = f.tag_uint(dir, ifd::TAG_PHOTOMETRIC).ok_or_else(|| CodecError::unsupported(F, "missing PhotometricInterpretation"))?;
     let planar = f.tag_uint(dir, ifd::TAG_PLANAR) == Some(2);
-    let extra = f.tag_uints(dir, ifd::TAG_EXTRA_SAMPLES, 64).unwrap_or_default();
     let tiled = dir.get(ifd::TAG_TILE_OFFSETS).is_some();
     let (cw, ch, expected) = check_chunk_tables(f, dir, (w, h), spp, planar, tiled)?;
     let (offsets_tag, counts_tag) = if tiled { (324, 325) } else { (273, 279) };
@@ -743,6 +742,11 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
         5 => 4,
         _ => 1,
     };
+    // A sample past the colour samples is alpha only when ExtraSamples says so: without the tag,
+    // TIFF 6.0 leaves it unspecified, as ExtraSamples 0 does (#18321). The `tiff` crate reports
+    // a fourth RGB sample as alpha when the tag is missing, so the samples are named unspecified
+    // here and the layout below keeps alpha only for a sample marked 1 or 2.
+    let extra = f.tag_uints(dir, ifd::TAG_EXTRA_SAMPLES, 64).unwrap_or_else(|| vec![0; usize::try_from(spp).unwrap_or(0).saturating_sub(color)]);
     let alpha_at = extra.iter().position(|&e| e == 1 || e == 2).filter(|&a| (color as u64).saturating_add(a as u64) < spp);
     // Samples the colour model does not keep. RGB, CMYK and Lab only hand back every sample when
     // asked (photometric patched to black-is-zero below); gray already comes back as multiband.
@@ -762,23 +766,24 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
         return Err(err("inconsistent image directory"));
     }
     let ct = dec.colortype().map_err(map_err)?;
-    let gray_alpha = alpha_at.is_some() || (extra.is_empty() && spp == 2);
     let (out_layout, chunk_spp) = match ct {
         _ if palette.is_some() => (ChannelLayout::Rgb, 1),
         tiff::ColorType::Gray(_) => (ChannelLayout::Gray, 1),
         tiff::ColorType::Multiband { num_samples, .. } if all_samples => {
             // Lab reads as RGB here and is relabelled below.
-            let layout = multiband_layout(photometric, alpha_at.is_some(), gray_alpha);
+            let layout = multiband_layout(photometric, alpha_at.is_some());
             (layout, usize::from(num_samples))
         }
         tiff::ColorType::Multiband { num_samples, .. } if photometric <= 1 => {
-            (if gray_alpha { ChannelLayout::GrayA } else { ChannelLayout::Gray }, usize::from(num_samples))
+            (if alpha_at.is_some() { ChannelLayout::GrayA } else { ChannelLayout::Gray }, usize::from(num_samples))
         }
         tiff::ColorType::RGB(_) => (ChannelLayout::Rgb, 3),
         tiff::ColorType::YCbCr(_) if ycbcr => (ChannelLayout::Rgb, 3),
-        tiff::ColorType::RGBA(_) => (ChannelLayout::Rgba, 4),
+        // The `tiff` crate reports RGBA (CMYKA) whenever four RGB (five CMYK) samples are left
+        // once the ExtraSamples are counted; only a sample marked 1 or 2 is alpha.
+        tiff::ColorType::RGBA(_) => (if alpha_at.is_some() { ChannelLayout::Rgba } else { ChannelLayout::Rgb }, 4),
         tiff::ColorType::CMYK(_) => (ChannelLayout::Cmyk, 4),
-        tiff::ColorType::CMYKA(_) => (ChannelLayout::CmykA, 5),
+        tiff::ColorType::CMYKA(_) => (if alpha_at.is_some() { ChannelLayout::CmykA } else { ChannelLayout::Cmyk }, 5),
         other => return Err(CodecError::unsupported(F, format!("colour type {other:?}"))),
     };
     let out_layout = match out_layout {
