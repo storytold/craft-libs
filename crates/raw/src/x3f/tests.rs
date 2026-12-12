@@ -346,8 +346,12 @@ fn preview_fields_can_come_from_different_sections() {
     let mut b = planar(35);
     let mut dir = b.split_off(b.len() - 28);
     dir.truncate(24);
-    put(&mut dir, 8, 3);
-    for section in [preview_section(271, "Maker", false), preview_section(272, "Example", false)] {
+    put(&mut dir, 8, 4);
+    for section in [
+        preview_section(271, "Maker", false),
+        preview_section(272, "Example", false),
+        preview_section(craft_tiff::tags::UNIQUE_CAMERA_MODEL, "Unique", false),
+    ] {
         dir.extend((b.len() as u32).to_le_bytes());
         dir.extend((section.len() as u32).to_le_bytes());
         dir.extend(b"IMA2");
@@ -358,6 +362,7 @@ fn preview_fields_can_come_from_different_sections() {
     let camera = crate::probe_info(&b).unwrap().camera;
     assert_eq!(camera.make.as_deref(), Some("Maker"));
     assert_eq!(camera.model.as_deref(), Some("Example"));
+    assert_eq!(camera.unique_model.as_deref(), Some("Unique"));
 }
 
 #[test]
@@ -372,4 +377,11 @@ fn blank_properties_do_not_mask_exif() {
     };
     assert!(properties(&prop("  ")).is_none());
     assert_eq!(properties(&prop("  Model ")).unwrap().model.as_deref(), Some("Model"));
+}
+
+#[test]
+fn fill_before_exif_is_allowed() {
+    let mut s = preview_section(272, "Example", false);
+    s.insert(30, 255);
+    assert_eq!(camera(&s[28..]).unwrap().model.as_deref(), Some("Example"));
 }

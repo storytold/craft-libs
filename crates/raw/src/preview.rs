@@ -16,7 +16,12 @@ pub(crate) fn jpeg_exif_tiff(jpeg: &[u8]) -> Option<Tiff> {
         return None;
     }
     // every segment moves `at` forward by at least 4 bytes, so the walk ends within the JPEG's length
-    while let (Some(&0xff), Some(&marker)) = (jpeg.get(at), jpeg.get(at + 1)) {
+    while jpeg.get(at) == Some(&0xff) {
+        // JPEG permits fill bytes before any marker.
+        while jpeg.get(at + 1) == Some(&0xff) {
+            at += 1;
+        }
+        let marker = *jpeg.get(at + 1)?;
         if marker == 0xda || marker == 0xd9 {
             return None;
         }

@@ -171,7 +171,7 @@ fn sections(bytes: &[u8]) -> Result<Sections<'_>> {
                             return Err(bad());
                         }
                     }
-                    2 if word(s, 12)? == 18 && (identity.model.is_none() || identity.make.is_none()) => {
+                    2 if word(s, 12)? == 18 && (identity.model.is_none() || identity.make.is_none() || identity.unique_model.is_none()) => {
                         if let Some(exif) = camera(&s[28..]) {
                             identity.make = identity.make.or(exif.make);
                             identity.model = identity.model.or(exif.model);
