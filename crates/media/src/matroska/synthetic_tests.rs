@@ -399,6 +399,81 @@ fn an_index_store_keeps_the_scan() {
     the_store_keeps_the_scan_warnings();
 }
 
+/// The tables of `bytes` are saved, then changed in the store by `change` and saved whole (their
+/// checksum matches): the next open does not use them, but scans the file again and saves them anew.
+fn scanned_again_after(bytes: &[u8], change: impl FnOnce(&mut MkvFile)) {
+    use crate::matroska::index_store;
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let plain = OpenOptions::default();
+    let mut file = open_with(bytes, &plain).unwrap();
+    let reference = scanned(&file);
+    let key = store_key(&Versioned(bytes)).unwrap();
+    let store = std::sync::Arc::new(CountingStore::new(key.clone()));
+    let registered = Registered::new(store.clone());
+    assert_eq!(scanned(&open_with(Versioned(bytes), &plain).unwrap()), reference);
+    assert_eq!(scanned(&open_with(Versioned(bytes), &plain).unwrap()), reference);
+    assert_eq!(store.counts(), (2, 1));
+    change(&mut file);
+    {
+        let mut kept = store.kept.lock().unwrap();
+        let saved = kept.get_mut(&key).unwrap();
+        let len = bytes.len() as u64;
+        let elements = index_store::decode(saved, len).unwrap().elements;
+        let tracks: Vec<_> = file.tracks.iter().map(|t| (t.number, t.samples.as_slice(), t.keyframes())).collect();
+        let changed = index_store::encode(&file.clusters, &tracks, &elements, &file.warnings, len);
+        assert_ne!(&changed, saved);
+        *saved = changed;
+    }
+    assert_eq!(scanned(&open_with(Versioned(bytes), &plain).unwrap()), reference);
+    assert_eq!(store.counts(), (3, 2));
+    assert_eq!(scanned(&open_with(Versioned(bytes), &plain).unwrap()), reference);
+    assert_eq!(store.counts(), (4, 2));
+    drop(registered);
+}
+
+/// Used, they would make a file with clusters one without: no packets, nothing to seek to.
+#[test]
+fn saved_tables_without_clusters_are_not_used_for_a_file_with_one() {
+    scanned_again_after(&synthetic(), |f| {
+        f.clusters.clear();
+        for t in &mut f.tracks {
+            t.samples.clear();
+            t.sync.clear();
+        }
+    });
+}
+
+/// Every saved cluster is one of the file, but the first of them is missing.
+#[test]
+fn saved_tables_that_miss_the_first_cluster_are_not_used() {
+    scanned_again_after(&spread_clusters(3, 100, 0, 0), |f| {
+        f.clusters.remove(0);
+        f.tracks[0].samples.remove(0);
+        f.tracks[0].samples.iter_mut().for_each(|s| s.cluster -= 1);
+        f.tracks[0].sync.pop();
+    });
+}
+
+/// A frame's position inside its cluster and its block, but not where the frame starts: a read of
+/// the sample would give other bytes.
+#[test]
+fn a_saved_sample_that_is_not_its_blocks_frame_is_not_used() {
+    scanned_again_after(&spread_clusters(3, 100, 0, 0), |f| {
+        let s = &mut f.tracks[0].samples[0];
+        (s.offset, s.size) = (s.offset + 1, s.size - 1);
+    });
+}
+
+/// A sample that names a block of the file, with that block's frame, but of another track.
+#[test]
+fn a_saved_sample_at_another_tracks_block_is_not_used() {
+    scanned_again_after(&hostile::muxed(hostile::LacingMode::None), |f| {
+        let other = f.tracks[1].samples[0];
+        let s = &mut f.tracks[0].samples[0];
+        (s.offset, s.size, s.cluster, s.block_offset, s.lace) = (other.offset, other.size, other.cluster, other.block_offset, other.lace);
+    });
+}
+
 /// Two Tags after the clusters, the SeekHead pointing at the second only: a scan reads them in the
 /// file's order, and so does an open from the store (not the SeekHead's target first).
 fn the_store_keeps_the_order_of_elements_after_the_clusters() {

@@ -23,7 +23,14 @@
 //! [`crate::source::ReadSeekSource`]) does not use the store: it is scanned at every open. An edit
 //! that keeps the length, the first and last 64 KiB and the content version (on Windows, a write
 //! that sets the modification time back) is not seen: an open then gives the tables saved before
-//! it. The content version is read again before saved tables are used: those of a file written
+//! it.
+//!
+//! The same three tell one file from another; the store knows no path or name. Two sources that
+//! differ only between those 64 KiB and have the same content version are one file to it, and the
+//! second is given the tables of the first. A source of an app's own whose versions are not unique
+//! to the file (a revision number, a counter) must add to them what names the file (a path, an id).
+//!
+//! The content version is read again before saved tables are used: those of a file written
 //! while they were loaded are not, and the file is scanned as it is then. It is also read again
 //! after a scan, and the tables are saved only when it is the one the key was made from: the
 //! tables of a file written during the scan are not saved. With a store registered, a scan reads
@@ -32,9 +39,10 @@
 //!
 //! A saved index ends with a checksum of all of it, so one damaged in the store is not used. Saved
 //! tables are also checked before they are used: every count against the bytes that hold it, every
-//! offset against the file's length, every cluster and sync index against its table, and a spread
-//! of the saved clusters must start with a Cluster ID in the file. Anything that does not fit is
-//! ignored and the file is scanned.
+//! offset against the file's length, every cluster and sync index against its table, and every
+//! sample against its cluster. The first saved cluster must be the file's first, a spread of them
+//! must start with a Cluster ID in the file, and a spread of every track's samples must be frames
+//! of that track's blocks there. Anything that does not fit is ignored and the file is scanned.
 
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -46,7 +54,8 @@ use crate::source::ByteSource;
 ///
 /// A file is known by its length, hashes of its first and last 64 KiB and the source's
 /// [`ByteSource::content_version`]. A source without a content version (an in-memory buffer) does
-/// not use the store, and an edit that changes none of these is not seen.
+/// not use the store, and an edit that changes none of these is not seen. Two files that have all
+/// of these in common are one file to the store.
 pub trait IndexStore: Send + Sync {
     /// The index saved under `key`, when there is one.
     fn load(&self, key: &str) -> Option<Vec<u8>>;
@@ -81,6 +90,9 @@ const CHECK_SEED: u64 = 0xcbf2_9ce4_8422_2325;
 const SAMPLE_BYTES: usize = 8 + 4 + 8 + 8 + 1 + 4 + 8 + 2;
 /// How many saved clusters are checked against the file (spread over the table).
 const CLUSTER_CHECKS: usize = 64;
+/// How many of each track's saved samples are checked against the file (spread over the table),
+/// besides the last.
+const SAMPLE_CHECKS: usize = 16;
 
 /// The key of the file `src` holds, whose [`ByteSource::content_version`] is `version`: its length,
 /// hashes of its first and last [`KEY_WINDOW`] bytes and that version. `None` when those bytes
@@ -225,7 +237,7 @@ pub(crate) fn decode(bytes: &[u8], len: u64) -> Option<Saved> {
         let samples = r.count(SAMPLE_BYTES)?;
         let mut table = Vec::with_capacity(samples);
         for _ in 0..samples {
-            let s = sample(&mut r, len, clusters.len())?;
+            let s = sample(&mut r, len, &clusters)?;
             table.push(s);
         }
         let syncs = r.count(4)?;
@@ -242,8 +254,8 @@ pub(crate) fn decode(bytes: &[u8], len: u64) -> Option<Saved> {
     (r.at == bytes.len()).then_some(Saved { clusters, tracks, elements, warnings })
 }
 
-/// One saved sample, checked against a file `len` bytes long with `clusters` clusters.
-fn sample(r: &mut Reader<'_>, len: u64, clusters: usize) -> Option<Sample> {
+/// One saved sample, checked against a file `len` bytes long and its cluster in `clusters`.
+fn sample(r: &mut Reader<'_>, len: u64, clusters: &[ClusterInfo]) -> Option<Sample> {
     let offset = r.u64()?;
     let size = r.u32()?;
     let pts = r.i64()?;
@@ -258,9 +270,13 @@ fn sample(r: &mut Reader<'_>, len: u64, clusters: usize) -> Option<Sample> {
     } else {
         None
     };
-    let fits = offset.checked_add(u64::from(size)).is_some_and(|end| end <= len)
-        && block_offset < len
-        && usize::try_from(cluster).is_ok_and(|c| c < clusters)
+    let owner = clusters.get(usize::try_from(cluster).ok()?)?;
+    // the block is in the cluster, and the frame and the addition are in the block
+    let in_block = |at: u64, n: u32| at > block_offset && at.checked_add(u64::from(n)).is_some_and(|end| end <= owner.end);
+    let fits = block_offset >= owner.data_start
+        && block_offset < owner.end
+        && in_block(offset, size)
+        && addition.is_none_or(|(at, n)| in_block(at, n))
         && flags & !3 == 0;
     fits.then_some(Sample { offset, size, pts, duration, keyframe: flags & 1 != 0, cluster, block_offset, lace, addition })
 }
@@ -269,6 +285,13 @@ fn sample(r: &mut Reader<'_>, len: u64, clusters: usize) -> Option<Sample> {
 /// up to [`CLUSTER_CHECKS`] spread between them.
 pub(crate) fn clusters_to_check(count: usize) -> impl Iterator<Item = usize> {
     let step = (count / CLUSTER_CHECKS).max(1);
+    (0..count).step_by(step).chain(count.checked_sub(1))
+}
+
+/// Which of a track's `count` saved samples an open from the store checks against the file: up to
+/// [`SAMPLE_CHECKS`] spread over the table from the first, and the last.
+pub(crate) fn samples_to_check(count: usize) -> impl Iterator<Item = usize> {
+    let step = count.div_ceil(SAMPLE_CHECKS).max(1);
     (0..count).step_by(step).chain(count.checked_sub(1))
 }
 
@@ -368,6 +391,19 @@ mod tests {
         lost[1].cluster = 2;
         assert!(decode(&encode(&clusters, &[(1, &lost, &sync)], &[], &[], 10_000), 10_000).is_none());
         assert!(decode(&encode(&clusters, &[(1, &samples, &[5])], &[], &[], 10_000), 10_000).is_none());
+        // A sample whose block, frame or addition is in the file, but not in the sample's cluster.
+        let moved = |change: &dyn Fn(&mut Sample)| {
+            let mut moved = samples.clone();
+            change(&mut moved[1]);
+            decode(&encode(&clusters, &[(1, &moved, &sync)], &[], &[], 10_000), 10_000).is_none()
+        };
+        assert!(!moved(&|_| ()));
+        assert!(moved(&|s| s.block_offset = 5011), "a block before the cluster's data");
+        assert!(moved(&|s| (s.block_offset, s.offset, s.addition) = (9000, 9010, None)), "a block after the cluster");
+        assert!(moved(&|s| s.offset = 5015), "a frame before its block");
+        assert!(moved(&|s| s.size = 4000), "a frame past the cluster");
+        assert!(moved(&|s| s.addition = Some((120, 20))), "an addition in another cluster");
+        assert!(moved(&|s| s.addition = Some((8990, 20))), "an addition past the cluster");
         // A warning that is not UTF-8 (with a checksum that matches).
         let mut bad = encode(&clusters, &[(1, &samples, &sync)], &[40], &["ab".to_owned()], 10_000);
         let at = bad.windows(2).position(|w| w == b"ab").expect("the warning");

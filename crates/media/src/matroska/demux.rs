@@ -238,5 +238,11 @@ mod io;
 mod open;
 mod stream;
 
+/// Whether an open of `d` from the store would use `saved`, the tables of `file`.
+#[cfg(test)]
+pub(super) fn saved_fits(d: &[u8], file: &MkvFile, saved: &super::index_store::Saved) -> bool {
+    open::fits(&mut io::Io::new(d, &mut io::Cache::default()), file, saved).unwrap()
+}
+
 pub use open::{open, open_with};
 pub use stream::Demuxer;

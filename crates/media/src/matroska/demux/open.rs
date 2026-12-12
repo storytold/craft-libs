@@ -1,6 +1,6 @@
 //! Opening a file: the Segment walk, the sample index and `MkvFile` helpers.
 
-use super::block::{BlockRef, FrameRef, TrackIndex, expand, scan_cluster, track_index};
+use super::block::{BlockRef, FrameRef, TrackIndex, expand, parse_block_elem, scan_cluster, track_index};
 use super::io::{Cache, Hdr, Io};
 use super::{FrameBudget, MAX_EBML_HEADER, MAX_META, MAX_TRACKS, MkvFile, OpenOptions, RECOVERY_BUDGET, Resume, WIN, warn};
 use crate::matroska::ebml;
@@ -193,6 +193,38 @@ fn open_impl<S: ByteSource + ?Sized>(
     Ok((file, w.order))
 }
 
+/// Whether saved tables are those of `file`, whose headers were walked, as far as a few reads tell:
+/// the first saved cluster is the file's first, a spread of the clusters start at a Cluster, and a
+/// spread of every track's samples are frames of the track's own blocks, as the scan reads them.
+pub(super) fn fits<S: ByteSource + ?Sized>(io: &mut Io<'_, S>, file: &MkvFile, saved: &index_store::Saved) -> Result<bool> {
+    let seg_end = file.segment_end;
+    if saved.clusters.first().map(|c| c.offset) != file.first_cluster {
+        return Ok(false);
+    }
+    let cluster_id = CLUSTER.to_be_bytes();
+    for index in index_store::clusters_to_check(saved.clusters.len()) {
+        let Some(c) = saved.clusters.get(index) else { return Ok(false) };
+        if c.offset < file.segment_data_start || c.end > seg_end || io.peek(c.offset, 4)? != cluster_id {
+            return Ok(false);
+        }
+    }
+    // the blocks checked lie far apart: read their headers, not a window from each
+    io.avail = 0;
+    let lookup = track_index(&file.tracks);
+    for (track, (_, samples, _)) in saved.tracks.iter().enumerate() {
+        for index in index_store::samples_to_check(samples.len()) {
+            let Some(s) = samples.get(index) else { return Ok(false) };
+            let Some(h) = io.header(s.block_offset, seg_end)? else { return Ok(false) };
+            let block = parse_block_elem(io, &h, h.end(seg_end), 0, &lookup)?;
+            let same = |b: &BlockRef| b.track == track && b.frames.get(usize::from(s.lace)) == Some(&(s.offset, s.size)) && b.addition == s.addition;
+            if !block.as_ref().is_some_and(same) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 struct Walker<'o> {
     opts: &'o OpenOptions,
     /// Start and end of each level-1 element read.
@@ -360,12 +392,8 @@ impl Walker<'_> {
         if saved.tracks.len() != file.tracks.len() || saved.tracks.iter().zip(&file.tracks).any(|((number, _, _), t)| *number != t.number) {
             return Err(bad());
         }
-        let cluster_id = CLUSTER.to_be_bytes();
-        for index in index_store::clusters_to_check(saved.clusters.len()) {
-            let Some(c) = saved.clusters.get(index) else { return Err(bad()) };
-            if c.offset < file.segment_data_start || c.end > seg_end || io.peek(c.offset, 4)? != cluster_id {
-                return Err(bad());
-            }
+        if !fits(io, file, &saved)? {
+            return Err(bad());
         }
         file.clusters = saved.clusters;
         for (track, (_, samples, sync)) in file.tracks.iter_mut().zip(saved.tracks) {
