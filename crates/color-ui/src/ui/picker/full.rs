@@ -188,7 +188,7 @@ impl<'a> Body<'a> {
                         .unit_placement(UnitPlacement::After)
                         .sizing(Sizing::Content);
                     let field = match rule.kept_decimals() {
-                        Some(decimals) => field.commit_typed(true).commit_decimals(decimals).max_decimals(decimals),
+                        Some(decimals) => field.commit_typed(true).whole_steps().commit_decimals(decimals).max_decimals(decimals),
                         None => {
                             let decimals = usize::from(rule.decimals);
                             field.snap_typed(true).commit_decimals(decimals).fixed_decimals(decimals)

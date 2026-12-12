@@ -36,8 +36,9 @@ pub struct ChannelRule {
     /// The most decimals the number field shows and a typed value keeps, trailing zeros dropped ("75", "74.6", "74.61"
     /// for 2), at most 12, in place of `decimals`; `None` (the built-in rules) shows `decimals` and snaps typed values to
     /// the step.
-    /// The step, and so the keys, the wheel and a slider drag, stay as they are. A rule with `round_trip_f32` keeps
-    /// every digit and ignores it.
+    /// The keys, the wheel and a slider drag keep their whole steps, and Alt gives the number field no tenth of one; a
+    /// drag on the row's label keeps the value's decimals, and with Alt moves by a tenth. A rule with `round_trip_f32`
+    /// keeps every digit and ignores it.
     pub typed_decimals: Option<u8>,
     /// Whether number edits keep exact finite f32 values; false for the built-in rules.
     pub round_trip_f32: bool,
@@ -57,7 +58,7 @@ pub enum InkDecimals {
     #[default]
     Whole,
     /// Up to two decimals, trailing zeros dropped ("75", "74.6", "74.61"), shown and typed. The keys, the wheel and
-    /// slider drags keep their whole steps.
+    /// slider drags keep their whole steps, and Alt gives the number field no tenth of one.
     Hundredths,
 }
 
@@ -237,7 +238,7 @@ pub(crate) fn channel_slider<'a>(
     let range = rule.track_range.as_ref().unwrap_or(&rule.range).clone();
     let field = SliderField::new(name, value, range).step(rule.step).round_trip_f32(rule.round_trip_f32);
     let field = match rule.kept_decimals() {
-        Some(decimals) => field.typed_decimals(decimals).commit_typed(true),
+        Some(decimals) => field.typed_decimals(decimals).commit_typed(true).whole_steps(),
         None => field.field_decimals(FieldDecimals::Fixed(usize::from(rule.decimals))),
     };
     // A hue's 360° is written back as 0°, the same colour: that is not a change of the host's under a drag.

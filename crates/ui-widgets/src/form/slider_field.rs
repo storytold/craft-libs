@@ -110,6 +110,10 @@ pub struct SliderField<'a> {
     /// snap to the step. Off by default: a number with `typed_decimals` applies as it is typed.
     #[prop]
     commit_typed: bool,
+    /// The number field's keys, step buttons and wheel move by whole steps whatever `typed_decimals` it shows
+    /// ([`NumberField::whole_steps`]). Off by default: Alt steps a tenth where the decimals show it.
+    #[prop(flag)]
+    whole_steps: bool,
     /// Preserve finite f32 numbers in the numeric child instead of its decimal step grid.
     #[prop]
     round_trip_f32: bool,
@@ -264,6 +268,7 @@ impl<'a> SliderField<'a> {
             step: None,
             typed_decimals: None,
             commit_typed: false,
+            whole_steps: false,
             round_trip_f32: false,
             wraps: false,
             field_decimals: FieldDecimals::Look,
@@ -334,6 +339,7 @@ impl<'a> SliderField<'a> {
             step: self.step,
             typed_decimals: self.typed_decimals,
             commit_typed: self.commit_typed,
+            whole_steps: self.whole_steps,
             round_trip_f32: self.round_trip_f32,
             wraps: self.wraps,
             field_decimals: self.field_decimals,
@@ -382,6 +388,7 @@ struct Look {
     step: Option<f64>,
     typed_decimals: Option<usize>,
     commit_typed: bool,
+    whole_steps: bool,
     round_trip_f32: bool,
     wraps: bool,
     field_decimals: FieldDecimals,
@@ -574,6 +581,7 @@ impl Look {
             None => field,
         };
         let field = field.commit_typed(self.commit_typed);
+        let field = if self.whole_steps { field.whole_steps() } else { field };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };

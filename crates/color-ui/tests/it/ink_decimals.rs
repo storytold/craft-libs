@@ -17,7 +17,7 @@ use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::DialogHost;
 use craft_ui::runtime::env::Scale;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::{moved, wheel};
+use craft_ui::testing::pointer::{moved, wheel, wheel_lines};
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Vec2, vec2};
 
@@ -165,6 +165,38 @@ fn keys_the_wheel_and_drags_keep_whole_steps() {
     fixture.drag_at(cyan.center(), vec2(-17.0, 0.0)).settle();
     let dragged = values(&kept)[0];
     assert!(dragged != turned && dragged.fract() == 0.0, "a drag lands on a whole percent: {dragged}");
+}
+
+/// The decimals a number field shows give Alt no tenth of a percent: an arrow key and a wheel notch over the field move
+/// as they do without Alt, in the panel, the Full picker (whose steps keep the value's decimals) and the Compact one.
+#[trial]
+fn alt_and_the_wheel_over_a_number_field_keep_whole_steps() {
+    type Setup = fn() -> (Fixture, Kept);
+    let setups: [(&str, Setup, f32); 3] = [
+        ("panel", || panel(InkDecimals::Hundredths, ColorPanelMode::CmykSliders, picked(&cmyk(), &INKS)), 75.0),
+        ("Full", || picker(InkDecimals::Hundredths, ColorPickerLayout::Full, picked(&cmyk(), &INKS)), 75.61),
+        ("Compact", || picker(InkDecimals::Hundredths, ColorPickerLayout::Compact, picked(&cmyk(), &INKS)), 75.0),
+    ];
+    for (name, setup, to) in setups {
+        for modifiers in [Modifiers::NONE, Modifiers::ALT] {
+            let (mut fixture, kept) = setup();
+            let cyan = control(&fixture, Role::SPIN_BUTTON, "Cyan");
+            fixture.access(AccessActionKind::Focus, &cyan).settle();
+            fixture.key(Key::ArrowUp, modifiers).settle();
+            assert_eq!(values(&kept), [to, INKS[1], INKS[2], INKS[3]], "{name}: Up with {modifiers:?}");
+            let (mut fixture, kept) = setup();
+            let cyan = control(&fixture, Role::SPIN_BUTTON, "Cyan");
+            fixture.access(AccessActionKind::Focus, &cyan).settle();
+            fixture.frame(vec![moved(cyan.center())]);
+            // The notch reads its own event's modifiers, not the held ones.
+            let mut notch = wheel_lines(1.0);
+            if let egui::Event::MouseWheel { modifiers: own, .. } = &mut notch {
+                *own = modifiers;
+            }
+            fixture.hold(modifiers).frame(vec![notch]).settle();
+            assert_eq!(values(&kept), [to, INKS[1], INKS[2], INKS[3]], "{name}: a wheel notch with {modifiers:?}");
+        }
+    }
 }
 
 /// The picker's two layouts take the same decimals, and only for the inks: Lab lightness beside them stays whole. An
