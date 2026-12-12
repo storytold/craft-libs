@@ -45,6 +45,9 @@
 //! [`probe`] names every container it can tell apart whatever the features; [`RawFormat::is_supported`] says
 //! whether this build decodes one.
 //!
+//! With the default `x3f` feature, Sigma X3F returns three stacked channels.
+//! `x3f::decode_native` retains separate layer dimensions.
+//!
 //! # Hostile input
 //!
 //! The decoders never panic on input. Every offset from a file is bounds-checked, sizes are checked against
@@ -150,6 +153,8 @@ pub mod semantic;
 pub mod sparse;
 #[cfg(feature = "arw")]
 mod sr2;
+#[cfg(feature = "x3f")]
+pub mod x3f;
 // (the TIFF pixel plumbing every TIFF-based maker shares; DNG is its only user so far)
 #[allow(dead_code)] // each maker uses some of these helpers; which are live depends on the features
 mod shared;
@@ -397,6 +402,7 @@ impl RawFormat {
             || (self == RawFormat::Crw && cfg!(feature = "crw"))
             || (self == RawFormat::CfaTiff && cfg!(feature = "hasselblad"))
             || (self == RawFormat::KodakDcs && cfg!(feature = "kodak"))
+            || (self == RawFormat::X3f && cfg!(feature = "x3f"))
             || (self == RawFormat::Mrw && cfg!(feature = "mrw"))
             || (self == RawFormat::Erf && cfg!(feature = "erf"))
             || (self == RawFormat::Mef && cfg!(feature = "mef"))
@@ -703,6 +709,8 @@ fn decode_format(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> 
     // (unused when every format feature is off)
     let _ = (mode, limits);
     match probe(bytes).ok_or(RawError::NotRaw)? {
+        #[cfg(feature = "x3f")]
+        RawFormat::X3f => x3f::decode(bytes, mode, limits),
         #[cfg(feature = "dng")]
         RawFormat::Dng => dng::decode(bytes, mode, limits),
         #[cfg(feature = "crw")]
@@ -736,6 +744,7 @@ fn decode_format(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> 
         #[cfg(feature = "srw")]
         RawFormat::Srw => srw::decode(bytes, mode, limits),
         RawFormat::OtherTiff => Err(RawError::Unsupported(other_tiff_reason(bytes))),
+        #[allow(unreachable_patterns)] // every variant is covered when all decoders are enabled
         other => Err(RawError::Unsupported(format!("{other:?} files are not decoded by this build"))),
     }
 }
