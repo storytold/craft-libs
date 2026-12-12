@@ -634,11 +634,12 @@ impl Component for ListRow<'_> {
             ui.draw().rule(RuleKind::Divider, Pos2::new(rect.left(), y), Pos2::new(rect.right(), y));
             return;
         }
-        if let Some(card) = &style.card_fill {
-            // The card under the room it keeps above itself, with the row's corners.
+        // A card's body: the row under the room the card keeps above itself.
+        let body = style.card_fill.as_ref().map(|card| {
             let body = Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + self.room_above(sizes)).min(rect.bottom())), rect.max);
             ui.draw().fill(&PaintShape::Rect(body, style.surface.radius), cx.resolve(card));
-        }
+            body
+        });
         let mut widths = self.widths(sizes, &|run| ui.draw().layout(run, f32::INFINITY).size().x);
         if self.trailing_after_label {
             widths.label_text = Some(ui.draw().layout(&self.label_run(cx.resolved.label).role(style.text.role), f32::INFINITY).size().x);
@@ -647,6 +648,16 @@ impl Component for ListRow<'_> {
         self.label_rect = placed.label;
         {
             let draw = ui.draw();
+            if let Some(tint) = self.selected_tint
+                && (cx.resolved.selected == Some(true) || cx.env.facts_of(cx.id).is_some_and(|facts| facts.flags.contains(Flags::SELECTED)))
+            {
+                // Inside the outline the surface drew at its edge (a layer row's, an option's) and within its corners;
+                // a card's on its body, not over the gap above it.
+                let surface = &style.surface;
+                let painted = body.unwrap_or(rect);
+                let inner = if surface.border.is_some() { painted.shrink(surface.border_width) } else { painted };
+                draw.data_fill(&PaintShape::Rect(inner, surface.radius), tint);
+            }
             if let (Some(slot), Some((color, _))) = (placed.chip, &self.label_chip) {
                 draw.icon(Rect::from_center_size(slot.center(), Vec2::splat(sizes.mark)), &crate::primitives::IconSpec::swatch(*color));
             }
