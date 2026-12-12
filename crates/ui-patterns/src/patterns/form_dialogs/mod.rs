@@ -31,7 +31,7 @@ pub use preview::{
 
 mod size_model;
 
-pub use size_model::{LinkedSize, MAX_DOCUMENT_SIDE, SizeError, resize_from_scale, resize_from_side};
+pub use size_model::{EXPORT_MAX_SCALE, LinkedSize, MAX_DOCUMENT_SIDE, SizeError, resize_from_scale, resize_from_scale_up_to, resize_from_side};
 
 pub(crate) mod bug_report;
 pub(crate) mod list_manager;
