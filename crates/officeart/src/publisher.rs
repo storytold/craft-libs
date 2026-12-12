@@ -1,17 +1,18 @@
 //! OfficeArt as Publisher 2002 and later write it, in a `.pub` file's `Escher/EscherStm` stream.
-//! Two things there differ from [MS-ODRAW]:
+//! Two things in its layout need a Publisher reader:
 //!
-//! - Between the top-level containers sits a `u32` that no record length counts: after the
-//!   `OfficeArtDggContainer` and after every `OfficeArtDgContainer` but the last, which ends the
-//!   stream. It holds the drawing index of the container that follows, and Publisher refuses a
-//!   file where it is wrong or missing. [`Drawings`] walks the top level past it.
-//! - An `OfficeArtClientAnchor`, `OfficeArtClientData` or `OfficeArtClientTextbox` body is a
+//! - Between the top-level containers sits a `u32` that no record length counts, a departure from
+//!   [MS-ODRAW]: after the `OfficeArtDggContainer` and after every `OfficeArtDgContainer` but the
+//!   last, which ends the stream. It holds the drawing index of the container that follows, and
+//!   Publisher refuses a file where it is wrong or missing. [`Drawings`] walks the top level past it.
+//! - [MS-ODRAW] leaves the bodies of the client records to the host. Publisher's
+//!   `OfficeArtClientAnchor`, `OfficeArtClientData` and `OfficeArtClientTextbox` bodies are a
 //!   `u32` equal to the record's length, then (`u16` id, `u32` value) pairs: see [`pairs`].
 //!
-//! Nothing else here changes: the records inside a container, and the delay stream's BLIPs, are
-//! read with [`Records`](crate::record::Records) as for the other formats. Observed in files saved
-//! by Publisher 2007 and 2016; the pub-format notes (<https://alehel.github.io/pub-format/>,
-//! chapter 4) describe both.
+//! The record framing is otherwise the standard one: the records inside a container, and the delay
+//! stream's BLIPs, are read with [`Records`](crate::record::Records) as for the other formats.
+//! Observed in files saved by Publisher 2007 and 2016; the pub-format notes
+//! (<https://alehel.github.io/pub-format/>, chapter 4) describe both.
 
 use crate::record::{Rec, u32_at};
 use crate::rt;
@@ -61,12 +62,12 @@ impl<'a> Iterator for Drawings<'a> {
     }
 }
 
-/// The pairs of a Publisher client record body, if it starts with its own length. A body that
-/// doesn't (or was cut short, so its length no longer matches) is not this layout and gives `None`.
-/// A tail too short for a whole pair is ignored.
+/// The pairs of a Publisher client record body, if it starts with the record's length and is all
+/// there. A body that doesn't start with it is not this layout, and one cut short can't be
+/// trusted: both give `None`. A tail too short for a whole pair is ignored.
 pub fn pairs<'a>(rec: &Rec<'a>) -> Option<Pairs<'a>> {
-    let len = u32_at(rec.data, 0)?;
-    (usize::try_from(len).ok()? == rec.data.len()).then(|| Pairs { body: rec.data.get(4..).unwrap_or_default() })
+    let whole = usize::try_from(rec.len).ok()? == rec.data.len();
+    (whole && u32_at(rec.data, 0)? == rec.len).then(|| Pairs { body: rec.data.get(4..).unwrap_or_default() })
 }
 
 /// A client record's (id, value) pairs, in file order.
@@ -88,8 +89,15 @@ impl<'a> Pairs<'a> {
 }
 
 /// A client anchor's box, `[left, top, right, bottom]` in EMUs from the page centre, y down, each
-/// pair put in order. `None` unless the record has all four.
+/// pair put in order. `None` unless `rec` is an `OfficeArtClientAnchor` with all four edges.
+///
+/// As elsewhere in [MS-ODRAW], a shape turned by 45°–135° or 225°–315° is stored with its box
+/// turned a quarter about its centre (width and height swapped), so its frame is that box turned
+/// back. Compute widths and heights in `i64`: an edge pair can span more than `i32` holds.
 pub fn anchor(rec: &Rec) -> Option<[i32; 4]> {
+    if rec.kind != rt::CLIENT_ANCHOR {
+        return None;
+    }
     let p = pairs(rec)?;
     let at = |id| p.get(id).map(|v| v as i32);
     let (l, t, r, b) = (at(id::LEFT)?, at(id::TOP)?, at(id::RIGHT)?, at(id::BOTTOM)?);

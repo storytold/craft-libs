@@ -29,6 +29,8 @@ pub struct Rec<'a> {
     pub data: &'a [u8],
     /// Offset of the header in the slice it was read from.
     pub offset: usize,
+    /// The body length the header gives; more than `data.len()` when the record was cut short.
+    pub len: u32,
 }
 
 impl<'a> Rec<'a> {
@@ -37,10 +39,10 @@ impl<'a> Rec<'a> {
     pub fn at(bytes: &'a [u8], at: usize) -> Option<Rec<'a>> {
         let vi = u16_at(bytes, at)?;
         let kind = u16_at(bytes, at.checked_add(2)?)?;
-        let len = u32_at(bytes, at.checked_add(4)?)? as usize;
+        let len = u32_at(bytes, at.checked_add(4)?)?;
         let start = at.checked_add(8)?;
-        let end = start.saturating_add(len).min(bytes.len());
-        Some(Rec { ver: (vi & 0xF) as u8, instance: vi >> 4, kind, data: bytes.get(start..end)?, offset: at })
+        let end = start.saturating_add(len as usize).min(bytes.len());
+        Some(Rec { ver: (vi & 0xF) as u8, instance: vi >> 4, kind, data: bytes.get(start..end)?, offset: at, len })
     }
 
     /// The bytes the record spans in what it was read from: its header and its (clipped) body.
