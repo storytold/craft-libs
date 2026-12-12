@@ -6,11 +6,7 @@ use std::hash::Hash;
 
 use emath::{Rect, Vec2};
 
-use super::{
-    action::Action,
-    arrange::{Arrangement, tile_columns},
-    layout::Layout,
-};
+use super::{action::Action, arrange::Arrangement, layout::Layout};
 use crate::placement::cascade_rects;
 
 /// A document group: the documents in one tab strip, one of them shown.
@@ -173,8 +169,8 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
             return;
         }
 
+        // Tile stores its panes column by column already; the 4-up and 6-up grids store them row by row.
         let columns = match self.arrangement {
-            Some(Arrangement::Tile) => tile_columns(self.docked.len()),
             Some(Arrangement::FourUp) => 2,
             Some(Arrangement::SixUp) => 3,
             _ => 1,
