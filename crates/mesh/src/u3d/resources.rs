@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 const DEFAULT_COLOUR: [f32; 4] = [0.8, 0.8, 0.8, 1.0];
 const MATERIAL_METADATA_BYTES: usize = 4096;
+const VERTEX_ALPHA_WARNING: &str = "U3D GEQUAL mask makes passing fragments opaque instead of blending with varying vertex alpha";
 
 struct Layer {
     name: String,
@@ -52,6 +53,23 @@ pub(super) struct Resources {
     groups: [HashMap<String, Group>; 2],
     declared_image_bytes: usize,
     warnings: Vec<String>,
+}
+
+/// Alpha can vary across flat faces of one primitive. Only interpolate within a
+/// triangle: a rejected face and an opaque face need not have any values between them.
+fn loses_vertex_blending(part: &crate::Part, colours: &[[f32; 4]], opacity: f32, cutoff: f32) -> bool {
+    let mut part_low = f32::INFINITY;
+    let mut part_high = f32::NEG_INFINITY;
+    let mut loses_blend = false;
+    part.triangles().any(|face| {
+        let [a, b, c] = face.map(|v| opacity * colours.get(v.position as usize).map_or(1.0, |rgba| rgba[3]));
+        let low = a.min(b).min(c);
+        let high = a.max(b).max(c);
+        part_low = part_low.min(low);
+        part_high = part_high.max(high);
+        loses_blend |= low < 1.0 && high >= cutoff;
+        part_low < part_high && loses_blend
+    })
 }
 
 fn insert<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>, key: K, value: V, budget: &mut Budget) -> Result<()> {
@@ -455,6 +473,16 @@ impl Resources {
             budget.work(1)?;
             let Some(id) = part.material.filter(|_| !part.corners.is_empty()) else { continue };
             let material = scene.materials.get(id).ok_or_else(|| malformed("part material index"))?;
+            if shading.has_diffuse_corners
+                && let AlphaMode::Mask(cutoff) = material.alpha_mode
+                && cutoff < 1.0
+                && self.shaders.get(id).is_some_and(|s| s.flags & 4 != 0 && s.layers.is_empty() && s.blend == 0x606)
+                && !scene.warnings.iter().any(|w| w == VERTEX_ALPHA_WARNING)
+                && loses_vertex_blending(part, &mesh.colors, material.base_color[3], cutoff)
+            {
+                budget.bytes(VERTEX_ALPHA_WARNING.len())?;
+                push(&mut scene.warnings, VERTEX_ALPHA_WARNING.to_owned(), budget)?;
+            }
             if material.base_color_texture.is_none_or(|t| (t.uv_set as usize) < shading.layers) {
                 continue;
             }

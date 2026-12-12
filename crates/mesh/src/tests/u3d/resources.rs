@@ -156,6 +156,75 @@ fn gequal_keeps_a_passing_constant_opacity_blended_in_glb() {
 }
 
 #[test]
+fn varying_vertex_alpha_warns_once_when_the_mask_loses_blending() {
+    let read = |flags, opacity, alpha: [f32; 3]| {
+        let mut glass = Vec::new();
+        string(&mut glass, "glass");
+        u32s(&mut glass, &[0x20]); // opacity
+        floats(&mut glass, &[0.0; 13]);
+        floats(&mut glass, &[opacity]);
+        let mut declarations = vec![block(0xffff_ff54, &glass)];
+        let mut bases = Vec::new();
+        for name in ["first", "second"] {
+            let mut paint = Vec::new();
+            string(&mut paint, name);
+            u32s(&mut paint, &[flags]);
+            floats(&mut paint, &[0.5]);
+            u32s(&mut paint, &[0x616, 0x606, 1, 0, 0]); // GEQUAL, ordinary blending, no layers
+            string(&mut paint, "glass");
+            let decl = declaration_with(name, [1, 3, 0, 3, 0, 0], 3, 1, 1, 0);
+            declarations.extend([block(0xffff_ff53, &paint), chain(name, 1, &[decl, shading(name, name)]), node(name, "", Some(name), 0.0)]);
+            let colours = [[1.0, 0.0, 0.0, alpha[0]], [0.0, 1.0, 0.0, alpha[1]], [0.0, 0.0, 1.0, alpha[2]]];
+            let mut data = conversion::base_data(name, 1, &colours, &[]);
+            u32s(&mut data, &[0, 0, 0, 1, 1, 2, 2]);
+            bases.push(block(0xffff_ff3b, &data));
+        }
+        crate::u3d::read(&file(&declarations, &bases), &Limits::default()).unwrap()
+    };
+    let varying = [0.0, 0.5, 1.0];
+    assert!(read(3, 0.75, varying).warnings.is_empty(), "vertex colours disabled");
+    assert!(read(5, 0.75, varying).warnings.is_empty(), "alpha test disabled");
+    assert!(read(7, 1.0, [1.0; 3]).warnings.is_empty(), "only RGB varies");
+    assert!(read(7, 0.25, varying).warnings.is_empty(), "nothing passes");
+    let scene = read(7, 0.75, varying);
+    assert_eq!(scene.warnings.len(), 1);
+    assert!(scene.warnings[0].contains("vertex alpha") && scene.warnings[0].contains("opaque"));
+}
+
+#[test]
+fn flat_vertex_alpha_can_vary_across_faces_of_one_primitive() {
+    let read = |alpha: [f32; 2], split: bool| {
+        let mut paint = Vec::new();
+        string(&mut paint, "paint");
+        u32s(&mut paint, &[7]); // vertex colours and alpha test
+        floats(&mut paint, &[0.5]);
+        u32s(&mut paint, &[0x616, 0x606, 1, 0, 0]); // GEQUAL, ordinary blending
+        string(&mut paint, ""); // default material: opacity 1
+        let parts = if split { 2 } else { 1 };
+        let counts = [2, 4, 0, 2, 0, 0];
+        let decl = conversion::declared_shadings("quad", counts, &[(1, &[][..]); 2][..parts]);
+        let shape = chain("quad", 1, &[decl, shared_shading("quad", "paint", parts as u32)]);
+        let mut data = Vec::new();
+        string(&mut data, "quad");
+        u32s(&mut data, &[0]);
+        u32s(&mut data, &counts);
+        floats(&mut data, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0]);
+        for a in alpha {
+            floats(&mut data, &[1.0, 1.0, 1.0, a]);
+        }
+        // The triangles share an edge but each has its own constant diffuse index.
+        u32s(&mut data, &[0, 0, 0, 1, 0, 2, 0, u32::from(split), 2, 1, 1, 1, 3, 1]);
+        let bytes = file(&[shape, node("part", "", Some("quad"), 0.0), block(0xffff_ff53, &paint)], &[block(0xffff_ff3b, &data)]);
+        crate::u3d::read(&bytes, &Limits::default()).unwrap()
+    };
+    assert!(read([0.0, 1.0], false).warnings.is_empty(), "no interpolation across faces");
+    assert!(read([0.25, 0.75], true).warnings.is_empty(), "each primitive has constant alpha");
+    assert!(read([0.75, 0.75], false).warnings.is_empty(), "different indices need not mean different alpha");
+    assert_eq!(read([0.25, 0.75], false).warnings.len(), 1);
+    assert_eq!(read([0.5, 0.25], false).warnings.len(), 1, "the first face passes at equality");
+}
+
+#[test]
 fn shading_names_resolve_forward_to_material_colours_and_opacity() {
     let mesh = chain("shape", 1, &[declaration("shape", 1, 3, 3), shading("shape", "paint")]);
     let b = file(&[mesh, node("part", "", Some("shape"), 0.0), shader("paint", "red", None), material("red", [0.8, 0.2, 0.1])], &[base("shape")]);
