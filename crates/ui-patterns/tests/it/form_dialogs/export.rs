@@ -535,4 +535,14 @@ fn a_scale_preset_and_a_linked_side_past_the_pixel_limit_are_held_to_it() {
     type_into(&mut fixture, "Width", "4000");
     assert_eq!(options.borrow().size, ExportSize::pixels(3000, 300_000), "the linked height stops at the pixel limit");
     assert!(fixture.by_label(INEXACT).is_some());
+
+    // A valid Scale result one pixel past the linked limit (7498 % of 1 × 4001 is 75 × 299995) is left alone; an edit
+    // of the side is held to the limit, 74 pixels.
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    let mut fixture = export_as(PixelSize::new(1, 4001), &options);
+    type_into(&mut fixture, "Scale", "7498");
+    fixture.idle(4);
+    assert_eq!(options.borrow().size, ExportSize::Scale(7498.0), "left alone");
+    type_into(&mut fixture, "Width", "200");
+    assert_eq!(options.borrow().size, ExportSize::pixels(74, 296_074), "held to the linked limit");
 }
