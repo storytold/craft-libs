@@ -63,3 +63,40 @@ fn notes_formatting_survives_a_round_trip() {
     assert!(xml.contains(r#"lvl="1""#) && xml.contains(r#"marL="285750""#) && xml.contains(r#"indent="-285750""#), "{xml}");
     assert!(xml.contains(r#"<a:buFont typeface="Wingdings""#) && xml.contains("<a:buChar") && xml.contains("<a:buNone/>"), "{xml}");
 }
+
+/// [`NOTES_XML`] with PowerPoint's slide-number placeholder after the notes text.
+fn deck_with_slide_number() -> Vec<u8> {
+    let sld_num = r#"<p:sp><p:nvSpPr><p:cNvPr id="4" name="Slide Number Placeholder 3"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldNum" sz="quarter" idx="5"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:fld id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}" type="slidenum"><a:rPr lang="en-US"/><a:t>1</a:t></a:fld><a:endParaRPr lang="en-US"/></a:p></p:txBody></p:sp></p:spTree>"#;
+    let xml = NOTES_XML.replacen("</p:spTree>", sld_num, 1);
+    let mut p = common::deck();
+    Arc::make_mut(&mut p.slides[0]).notes = TextBody::from_text("placeholder");
+    rewrite(&export(&p), |name, data| Some(if name == NOTES { xml.as_bytes().to_vec() } else { data.to_vec() }), &[])
+}
+
+/// #2408 (DeckCraft): a notes page's slide-number placeholder survives a round trip, and a notes
+/// page without one doesn't gain one.
+#[test]
+fn notes_slide_number_survives_a_round_trip() {
+    let p = import(&deck_with_slide_number());
+    assert!(p.slides[0].notes_slide_number, "the placeholder is read");
+    let xml = part(&export(&p), NOTES);
+    assert_eq!(xml.matches(r#"type="sldNum""#).count(), 1, "written back once: {xml}");
+    assert!(xml.contains(r#"type="slidenum""#), "with its slide-number field: {xml}");
+    assert_formatted(&import(&export(&p)).slides[0].notes);
+
+    let plain = import(&deck());
+    assert!(!plain.slides[0].notes_slide_number);
+    assert!(!part(&export(&plain), NOTES).contains("sldNum"), "no placeholder is added");
+}
+
+/// The slide-number field shows the displayed number (`firstSlideNum`), and a slide that asks for
+/// the placeholder gets a notes page even without notes text.
+#[test]
+fn notes_slide_number_follows_first_slide_number() {
+    let mut p = common::deck();
+    p.first_slide_number = 10;
+    Arc::make_mut(&mut p.slides[0]).notes_slide_number = true;
+    let xml = part(&export(&p), NOTES);
+    assert!(xml.contains(r#"type="slidenum""#) && xml.contains("<a:t>10</a:t>"), "{xml}");
+    assert!(import(&export(&p)).slides[0].notes_slide_number);
+}
