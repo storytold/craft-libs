@@ -365,6 +365,39 @@ fn sampling_brush_modes_name_the_sampling_area() {
     assert_eq!(committed(&rig.events()).map(|stroke| stroke.mode), Some(EditMode::Subtract), "the stroke subtracts");
 }
 
+#[trial]
+fn fill_lasso_adds_by_default_and_carries_its_current_edge_options() {
+    let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 100));
+    let ctx = rig.fixture.ctx().clone();
+    let source: Arc<dyn FillSource> = Arc::new(Source);
+    rig.with(|work| work.set_json_field(&ctx, &*source, "tool", serde_json::json!("lasso"))).unwrap();
+    rig.fixture.settle();
+    let draw = |rig: &mut Rig| {
+        let start = rig.canvas();
+        rig.stroke(start, &[start + vec2(32.0, 0.0), start + vec2(32.0, 30.0), start + vec2(0.0, 30.0)], NONE);
+        let edits = rig.with(|work| work.session().fill_edits.clone());
+        serde_json::to_value(edits.last().expect("a lasso committed")).unwrap()
+    };
+    let first = draw(&mut rig);
+    assert_eq!(first["op"], "add");
+    assert_eq!(first["antiAlias"], true);
+    assert!(first.get("feather").is_none(), "zero feather is omitted");
+
+    assert!(rig.fixture.by_label("Anti-alias").is_some(), "the lasso bar shows an anti-alias checkbox before editing");
+    let radius = rig.fixture.by_label("Feather").expect("the feather field");
+    rig.fixture.click(&radius).key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Tab, NONE).settle();
+    let anti_alias = rig.fixture.by_label("Anti-alias").expect("the anti-alias checkbox");
+    rig.fixture.click(&anti_alias).settle();
+    let second = draw(&mut rig);
+    assert_eq!(second["op"], "add");
+    assert_eq!(second["feather"], 3.0);
+    assert!(second.get("antiAlias").is_none(), "an unchecked box preserves the hard-edge flag");
+
+    let legacy = serde_json::json!({"op":"add","points":[[1.0,1.0],[10.0,1.0],[10.0,10.0]]});
+    let decoded: FillAreaEdit = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), legacy);
+}
+
 /// Typed opacity clamping reports one alert through the hosted workspace, with the framework's range words.
 #[trial]
 fn fill_opacity_reports_a_clamped_value_once_and_leaves_in_range_values_quiet() {
