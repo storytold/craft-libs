@@ -284,6 +284,7 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
     // Word opens Word 97-2003 files in compatibility mode 11 (Word 2003); the model's default
     // 15 would apply Word 2013+ justification and line-breaking rules to them.
     doc.settings.compat_mode = Some(11);
+    read_dop_layout(&table, &fib, &mut doc.settings);
     if let Some(core) = metadata::read(&comp) {
         doc.core = core;
     }
@@ -495,6 +496,29 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], max_paragraphs: u
     doc.ensure_nonempty();
     work.log();
     Ok(doc)
+}
+
+/// The page-layout settings in the DOP's `DopBase` ([MS-DOC] 2.7.2), which the writer stores
+/// and the reader used to drop: `fFacingPages` (different odd and even headers and footers, bit
+/// 0 of byte 0), `fMirrorMargins` (bit 21 of the 32 flag bits from byte 4) and `dxaTab`, the
+/// default tab interval in twips (bytes 10-11). A DOP too short for a field leaves that setting
+/// at the model's default, and so does a zero interval.
+fn read_dop_layout(table: &[u8], fib: &fib::Fib, settings: &mut craft_wordmodel::Settings) {
+    let Some(dop) = fib.pair(fib::pair::DOP).and_then(|(fc, lcb)| table.get(fc as usize..(fc as usize).saturating_add(lcb as usize))) else {
+        return;
+    };
+    if let Some(&first) = dop.first() {
+        settings.even_odd_headers = first & 1 != 0;
+    }
+    if let Some(&[a, b, c, d]) = dop.get(4..8) {
+        settings.mirror_margins = u32::from_le_bytes([a, b, c, d]) & (1 << 21) != 0;
+    }
+    if let Some(&[lo, hi]) = dop.get(10..12) {
+        let twips = u16::from_le_bytes([lo, hi]);
+        if twips > 0 {
+            settings.default_tab = f32::from(twips) / 20.0;
+        }
+    }
 }
 
 fn paragraph_limit(max_paragraphs: usize) -> DocbinError {
