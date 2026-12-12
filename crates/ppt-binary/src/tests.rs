@@ -8,7 +8,7 @@ use craft_pptx::{
 };
 
 use crate::doc::rt;
-use crate::draw::prop;
+use crate::draw::{self, prop};
 use crate::record::build::{atom, container};
 use crate::text::tests::{cf_bytes, pf_bytes};
 
@@ -1359,4 +1359,86 @@ fn a_broken_chain_reads_the_newest_edits() {
     let cu = atom(rt::CURRENT_USER, 0, &le32(&[0x14, 0xE391_C05F, junk_at, 0, 0]));
     let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &stream), ("Pictures", &pics)])).unwrap();
     assert_eq!(p.slides[0].shapes[0].text.as_ref().unwrap().text(), "Newest");
+}
+
+/// An `FOPT` of simple properties and UTF-16 string properties (complex, NUL-terminated).
+fn fopt_strings(simple: &[(u16, u32)], strings: &[(u16, &str)]) -> Vec<u8> {
+    let mut b = vec![];
+    for (id, op) in simple {
+        b.extend_from_slice(&id.to_le_bytes());
+        b.extend_from_slice(&op.to_le_bytes());
+    }
+    let mut data = vec![];
+    for (id, s) in strings {
+        let mut bytes = utf16(s);
+        bytes.extend_from_slice(&[0, 0]);
+        b.extend_from_slice(&(0x8000 | id).to_le_bytes());
+        b.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        data.extend_from_slice(&bytes);
+    }
+    b.extend_from_slice(&data);
+    atom(rt::FOPT, (simple.len() + strings.len()) as u16, &b)
+}
+
+/// A WordArt shape: its type, text, fill colour and the geometry-text bools.
+fn word_art(shape_type: u16, spid: u32, text: Option<&str>, fill: u32, bools: u32) -> Vec<u8> {
+    let simple = [(prop::GTEXT_SIZE, 48 << 16), (prop::GTEXT_BOOLS, bools), (prop::FILL_COLOR, fill), (prop::FILL_BOOLS, 0x0010_0010)];
+    let mut strings = vec![(prop::GTEXT_FONT, "Impact")];
+    strings.extend(text.map(|t| (prop::GTEXT_UNICODE, t)));
+    container(rt::SP_CONTAINER, 0, &[fsp(shape_type, spid, 0xA00), fopt_strings(&simple, &strings), anchor(400, 500, 5000, 1600)])
+}
+
+fn word_art_slide(shapes: &[Vec<u8>]) -> Presentation {
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, shapes)]);
+    open_streams(streams_of(0xE391_C05F, 1, slide, None))
+}
+
+/// WordArt is its text (geometry-text properties) with the shape's fill on the letters, not a
+/// filled box, and the shape type's text warp: a plain effect, an arch and a wave
+/// (storytold/craft-libs#2482).
+#[test]
+fn word_art_is_warped_text_with_the_shapes_fill() {
+    // [MS-ODRAW] §2.3.22.10 lists the geometry-text bools from bit 31 down: gtextFBold is bit 5,
+    // gtextFItalic bit 4, gtextFUnderline bit 3, and each fUse bit is 16 above.
+    let bold_underline = 0x0028_0028;
+    let italic = 0x0010_0010;
+    let p = word_art_slide(&[
+        word_art(136, 2049, Some("Hello\rWorld"), 0x0000_00FF, bold_underline),
+        word_art(144, 2050, Some("Arch"), 0x00FF_0000, italic),
+        word_art(158, 2051, Some("Wave"), 0x0000_00FF, 0),
+    ]);
+    let [plain, arch, wave] = &p.slides[0].shapes[..] else { panic!("{} shapes", p.slides[0].shapes.len()) };
+    let body = plain.text.as_ref().expect("the WordArt text is imported");
+    assert_eq!(body.paragraphs.iter().map(|p| p.runs.iter().map(|r| r.text.as_str()).collect::<String>()).collect::<Vec<_>>(), ["Hello", "World"]);
+    let run = &body.paragraphs[0].runs[0].props;
+    assert_eq!(run.font.as_deref(), Some("Impact"));
+    assert!(run.size.is_some_and(|s| s > 40.0), "{:?}", run.size);
+    assert_eq!((run.bold, run.italic), (Some(true), Some(false)));
+    assert_eq!(run.underline.as_deref(), Some("sng"));
+    assert_eq!(body.body.warp.as_deref(), Some("textPlain"));
+    // The fill is on the letters, and the box is not filled.
+    assert!(matches!(run.fill, Some(Fill::Solid { .. })), "{:?}", run.fill);
+    assert_eq!(plain.fill, Some(Fill::None));
+    // The effect decides the warp, the fill colour the letters' fill.
+    let warp = |s: &Shape| s.text.as_ref().unwrap().body.warp.clone();
+    assert_eq!(warp(arch).as_deref(), Some("textArchUp"));
+    assert_eq!(warp(wave).as_deref(), Some("textDoubleWave1"));
+    let arch_run = &arch.text.as_ref().unwrap().paragraphs[0].runs[0].props;
+    assert_eq!((arch_run.bold, arch_run.italic, arch_run.underline.as_deref()), (Some(false), Some(true), Some("none")));
+    let fill = |s: &Shape| s.text.as_ref().unwrap().paragraphs[0].runs[0].props.fill.clone();
+    assert_ne!(fill(plain), fill(arch));
+    assert_eq!(fill(plain), fill(wave));
+}
+
+/// A WordArt with no text, an older text-effect shape (no warp) and a very long text.
+#[test]
+fn word_art_without_a_warp_or_text_and_with_too_much_text() {
+    let long = "A".repeat(3 * draw::MAX_STRING);
+    let p = word_art_slide(&[word_art(136, 2049, None, 0, 0), word_art(24, 2050, Some("Old"), 0, 0), word_art(136, 2051, Some(&long), 0, 0)]);
+    let [empty, old, big] = &p.slides[0].shapes[..] else { panic!("{} shapes", p.slides[0].shapes.len()) };
+    assert!(empty.text.is_none());
+    let old = old.text.as_ref().expect("an older text effect keeps its text");
+    assert_eq!(old.text(), "Old");
+    assert_eq!(old.body.warp, None);
+    assert!(big.text.as_ref().unwrap().text().chars().count() <= draw::MAX_STRING);
 }
