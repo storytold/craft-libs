@@ -2,8 +2,8 @@
 //! GIMP XCF (`.xcf`, `.xcf.gz`), read. Layout from the public specification
 //! (<https://developer.gimp.org/core/standards/xcf/>, versions 0 to 26): a header, image
 //! properties, then pointers to layer, channel and path structures; each drawable's pixels sit in
-//! 64×64 tiles, uncompressed, RLE-coded or zlib-coded. Written from the specification and from
-//! files GIMP 3.2 writes; no GIMP code.
+//! 64×64 tiles, uncompressed, RLE-coded or zlib-coded. The crate's `PROVENANCE.md` records
+//! documented format facts, reader policies and outstanding original-file/precision evidence.
 //!
 //! - [`Xcf::parse`] reads the header, the image properties and every layer's structure into an
 //!   [`Image`]: no pixel is decoded.
@@ -15,9 +15,13 @@
 //! Layer modes, colour tags and composite settings are kept as the numbers GIMP wrote; what
 //! they mean to an application is the application's to decide.
 
+pub mod samples;
 #[cfg(test)]
 mod tests;
+mod tile_framing;
 mod tiles;
+pub mod transport;
+mod zlib_tile;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -142,6 +146,8 @@ impl Precision {
                 550 => p(2, true, false),
                 600 => p(4, true, true),
                 650 => p(4, true, false),
+                // Only this version/code pair has a recorded perceptual float fixture (PROVENANCE.md).
+                675 if version == 12 => p(4, true, false),
                 700 => p(8, true, true),
                 750 => p(8, true, false),
                 c => Err(invalid(format!("unknown precision {c}"))),
@@ -231,6 +237,21 @@ impl<'a> Cursor<'a> {
         } else {
             self.u32().map(|v| v as usize)
         }
+    }
+
+    /// Include every dummy-level pointer and the terminator in the protected header.
+    fn first_level(&mut self) -> Result<usize> {
+        let first = self.ptr()?;
+        if first == 0 {
+            return Err(invalid("missing first hierarchy level"));
+        }
+        // Reader work limit: even a u32-sized side takes at most 32 halvings.
+        for _ in 0..32 {
+            if self.ptr()? == 0 {
+                return Ok(first);
+            }
+        }
+        Err(invalid("too many hierarchy levels"))
     }
 
     /// A STRING: `n+1` then `n` bytes and a NUL (0 for the empty string).
@@ -555,6 +576,8 @@ impl Image {
 
 /// A parsed XCF file: its [`Image`] and the pixels behind it.
 pub struct Xcf<'a> {
+    precision_code: u32,
+    /// Positioned at the end of the image header, the lower bound for tile data.
     c: Cursor<'a>,
     image: Image,
     channels: Vec<usize>,
@@ -591,7 +614,8 @@ impl<'a> Xcf<'a> {
         if (width as usize).saturating_mul(height as usize).saturating_mul(16) > MAX_PIXEL_BYTES {
             return Err(invalid("the canvas exceeds the 1 GiB pixel limit"));
         }
-        let precision = if version >= 4 { Precision::from_header(version, c.u32()?)? } else { Precision::GAMMA8 };
+        let precision_code = if version >= 4 { c.u32()? } else { 150 };
+        let precision = Precision::from_header(version, precision_code)?;
         let base_type = match base_type {
             0 => BaseType::Rgb,
             1 => BaseType::Gray,
@@ -642,16 +666,27 @@ impl<'a> Xcf<'a> {
             image.path_count += n;
         }
         image.channel_count = channels.len();
-        let c = c.at(0);
         let mut meta_budget = MAX_METADATA_BYTES;
+        let mut gray_attachment = None;
         for ptr in layer_ptrs {
             if !keep_going() {
                 return Err(Error::Cancelled);
             }
-            let layer = layer(c.at(ptr), &image, &mut meta_budget)?;
+            let (layer, attachment) = layer(c.at(ptr), &image, &mut meta_budget)?;
+            if attachment.is_some() {
+                gray_attachment = attachment;
+            }
             image.layers.push(layer);
         }
-        Ok(Xcf { c, image, channels, meta_budget: Cell::new(meta_budget) })
+        // A mask can belong to a later layer, so validate after reading the stack.
+        if let Some(target) = gray_attachment
+            && (target == 0
+                || target >= c.b.len()
+                || !(channels.contains(&target) || image.layers.iter().skip(1).any(|layer| !layer.floating_selection && layer.mask == target)))
+        {
+            return Err(invalid("grayscale floating selection needs a channel or mask"));
+        }
+        Ok(Xcf { precision_code, c, image, channels, meta_budget: Cell::new(meta_budget) })
     }
 
     /// The file's header and structure.
@@ -667,9 +702,10 @@ impl<'a> Xcf<'a> {
         if layer.hierarchy == 0 {
             return Ok(None);
         }
-        let color = if self.image.base_type == BaseType::Rgb { 3 } else { 1 };
+        let gray_float = layer.layer_type == 3 && layer.floating_selection;
+        let color = if self.image.base_type == BaseType::Rgb && !gray_float { 3 } else { 1 };
         let source_channels = color + usize::from(layer.has_alpha());
-        let indexed = self.image.base_type == BaseType::Indexed;
+        let indexed = self.image.base_type == BaseType::Indexed && !gray_float;
         let px = self.hierarchy(layer.hierarchy, source_channels, indexed, budget, keep_going)?;
         if (px.width, px.height) != (layer.width, layer.height) {
             let (name, lw, lh) = (&layer.name, layer.width, layer.height);
@@ -708,6 +744,22 @@ impl<'a> Xcf<'a> {
         Ok((Channel { name, selection }, px))
     }
 
+    fn tile_frames(
+        &self,
+        header: std::ops::Range<usize>,
+        level: usize,
+        count: usize,
+        keep_going: &dyn Fn() -> bool,
+    ) -> Result<tile_framing::TileFrames> {
+        let pointer_bytes = if self.c.wide { 8 } else { 4 };
+        let frames = tile_framing::read(self.c.b, header, level, pointer_bytes, count, keep_going)?;
+        // Framing guarantees increasing offsets, so only the first can be the minimum.
+        if frames.ranges().next().is_some_and(|range| range.start < self.c.pos) {
+            return Err(invalid("tile starts inside the image header"));
+        }
+        Ok(frames)
+    }
+
     /// Reads a hierarchy: the first level's tiles into floats, `source_channels` as stored
     /// (indexed pixels expand to RGB here).
     fn hierarchy(&self, hptr: usize, source_channels: usize, indexed: bool, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<Pixels> {
@@ -728,7 +780,7 @@ impl<'a> Xcf<'a> {
         let count = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(channels)).ok_or_else(|| invalid("drawable overflow"))?;
         let bytes = count.checked_mul(4).ok_or_else(|| invalid("drawable overflow"))?;
         *budget = budget.checked_sub(bytes).ok_or_else(|| invalid("the layers exceed the pixel limit"))?;
-        let lptr = c.ptr()?;
+        let lptr = c.first_level()?;
         if lptr == hptr {
             return Err(invalid("a hierarchy cannot be its own level"));
         }
@@ -738,7 +790,7 @@ impl<'a> Xcf<'a> {
         }
         let across = w.div_ceil(TILE) as usize;
         let down = h.div_ceil(TILE) as usize;
-        let tiles = tile_offsets(&mut l, lptr, across * down, keep_going)?;
+        let tiles = self.tile_frames(hptr..c.pos, lptr, across * down, keep_going)?;
         if !keep_going() {
             return Err(Error::Cancelled);
         }
@@ -747,14 +799,13 @@ impl<'a> Xcf<'a> {
         data.resize(count, 0.0f32);
         let stride = w as usize * channels;
         let side = TILE as usize;
-        for (i, &at) in tiles.iter().enumerate() {
+        for (i, range) in tiles.ranges().enumerate() {
             if i % 64 == 0 && !keep_going() {
                 return Err(Error::Cancelled);
             }
             let (tx, ty) = (i % across, i / across);
             let (tw, th) = ((w as usize - tx * side).min(side), (h as usize - ty * side).min(side));
-            let end = tiles.get(i + 1).copied().unwrap_or(self.c.b.len());
-            let input = self.c.b.get(at..end).ok_or_else(|| invalid("a tile pointer is outside the file"))?;
+            let input = self.c.b.get(range).ok_or_else(|| invalid("a tile range is outside the file"))?;
             let raw = tiles::decode(input, self.image.compression, bpp, tw * th)?;
             for (py, row) in raw.chunks_exact(tw * bpp).enumerate() {
                 let start = (ty * side + py) * stride + tx * side * channels;
@@ -777,36 +828,6 @@ impl<'a> Xcf<'a> {
         }
         Ok(Pixels { width: w, height: h, channels, data })
     }
-}
-
-/// The first level has one increasing offset per tile, then a zero terminator.
-/// Validate before allocating the output or deriving a compressed tile's byte extent.
-fn tile_offsets(level: &mut Cursor<'_>, level_start: usize, count: usize, keep_going: &dyn Fn() -> bool) -> Result<Vec<usize>> {
-    let mut tiles = Vec::new();
-    tiles.try_reserve_exact(count).map_err(|_| invalid("not enough memory for tile offsets"))?;
-    for index in 0..count {
-        if index % 64 == 0 && !keep_going() {
-            return Err(Error::Cancelled);
-        }
-        let offset = level.ptr()?;
-        if offset == 0 {
-            return Err(invalid("the tile list ends before every tile"));
-        }
-        if offset >= level.b.len() {
-            return Err(invalid("a tile pointer is outside the file"));
-        }
-        if tiles.last().is_some_and(|&previous| offset <= previous) {
-            return Err(invalid("tile offsets must increase"));
-        }
-        tiles.push(offset);
-    }
-    if level.ptr()? != 0 {
-        return Err(invalid("the tile list is missing its zero terminator"));
-    }
-    if tiles.iter().any(|offset| (level_start..level.pos).contains(offset)) {
-        return Err(invalid("a tile points into its own level table"));
-    }
-    Ok(tiles)
 }
 
 fn image_props(c: &mut Cursor<'_>, image: &mut Image) -> Result<()> {
@@ -861,7 +882,7 @@ fn image_props(c: &mut Cursor<'_>, image: &mut Image) -> Result<()> {
 }
 
 /// Reads a layer structure at `c`.
-fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<Layer> {
+fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<(Layer, Option<usize>)> {
     let (width, height, layer_type) = (c.u32()?, c.u32()?, c.u32()?);
     let name = c.string()?;
     // Charge the owned name against the image-wide metadata budget: repeated layer offsets
@@ -884,7 +905,27 @@ fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<La
         2..=5 => false,
         k => return Err(invalid(format!("unknown layer type {k} on '{name}'"))),
     };
-    if type_rgb != (image.base_type != BaseType::Gray) && image.base_type != BaseType::Indexed {
+    let mut gray_attachment = None;
+    // Reject ambiguous attachments instead of choosing between conflicting targets.
+    let mut attachments = lprops.iter().filter(|p| p.kind == 5);
+    let floating = attachments.next();
+    if attachments.next().is_some() {
+        return Err(invalid("duplicate floating selection attachment"));
+    }
+    if floating.is_some() && mask != 0 {
+        return Err(invalid("a floating selection cannot own a mask"));
+    }
+    if layer_type == 3 && image.base_type != BaseType::Gray {
+        // GrayA in RGB or indexed images requires a channel or another layer's mask.
+        if image.layers.is_empty()
+            && let Some(prop) = floating
+            && prop.data.len() == if c.wide { 8 } else { 4 }
+        {
+            gray_attachment = Some(Cursor { b: prop.data, pos: 0, wide: c.wide }.ptr()?);
+        } else {
+            return Err(invalid(format!("layer '{name}' does not match the image's colour model")));
+        }
+    } else if type_rgb != (image.base_type != BaseType::Gray) && image.base_type != BaseType::Indexed {
         return Err(invalid(format!("layer '{name}' does not match the image's colour model")));
     }
     let mut l = Layer {
@@ -962,5 +1003,5 @@ fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<La
         }
     }
     l.opacity = float_opacity.unwrap_or(l.opacity);
-    Ok(l)
+    Ok((l, gray_attachment))
 }
