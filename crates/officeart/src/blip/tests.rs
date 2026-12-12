@@ -76,6 +76,19 @@ fn a_failed_inflate_is_charged_to_the_budget() {
     assert_eq!(store.left(), 492);
 }
 
+/// An inflated metafile holds no more memory than it was charged, even when its header claimed
+/// far more than it inflated to: the inflater's spare room is given back with the refund.
+#[test]
+fn an_inflated_metafile_holds_no_more_than_it_was_charged() {
+    let blip = metafile(rt::BLIP_WMF, 0x216, 1 << 20, &[7; 1000], true);
+    let blip = parse(&Rec::at(&blip, 0).unwrap()).unwrap();
+    let mut work = Decode::new(2 << 20);
+    let out = blip.bytes(usize::MAX, &mut work).unwrap();
+    let charged = (2 << 20) - work.left;
+    assert_eq!(out.len(), 1000);
+    assert!(out.capacity() <= charged, "holds {} bytes, charged {charged}", out.capacity());
+}
+
 /// A compressed metafile whose header gives no uncompressed size inflates to nothing: no picture,
 /// and nothing charged.
 #[test]
