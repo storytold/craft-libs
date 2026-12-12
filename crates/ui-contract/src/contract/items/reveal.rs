@@ -111,7 +111,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
                 measured.push(row);
             }
-            self.take_extent(&**layout, comp.items().lead_room);
+            self.take_extent(&**layout, comp.items());
         }
     }
 

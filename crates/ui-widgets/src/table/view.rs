@@ -156,6 +156,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Table<'a, K> {
         self
     }
 
+    /// Leave space after the last row for a drag that starts outside the rows.
+    #[must_use]
+    pub fn trailing_room(mut self, on: bool) -> Self {
+        self.items.trailing_room = on;
+        self
+    }
+
     /// Adds a payload to a row drag.
     pub fn carry(mut self, payload: DragPayload) -> Self {
         self.items = self.items.carry(payload);

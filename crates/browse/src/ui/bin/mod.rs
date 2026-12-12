@@ -570,7 +570,8 @@ type ItemKeyFn<'a, K> = Box<dyn Fn(&K) -> String + 'a>;
 /// - **Search.** Typing filters live by [`name_matches`]; a non-empty search lists matches from every
 ///   sub-bin, flat; Esc clears, a second Esc leaves the field.
 /// - **List view** (`list.rs`): a tree `Table`, bins before items, every bin a group so an empty bin has
-///   its disclosure triangle, open bins' children under them; header sort is the table's.
+///   its disclosure triangle, open bins' children under them; header sort is the table's; a drag from the space
+///   below the rows selects with a marquee.
 /// - **Icon view** (`icon.rs`): a `TileGrid` of 16:9 tiles, bins as folder tiles before the items, hover
 ///   scrub, In and Out bars; a drag from the space between tiles selects with a marquee.
 /// - **Freeform view** (`free_view.rs`): a `FreeBin` of the host's [`FreeformCard`] positions.
