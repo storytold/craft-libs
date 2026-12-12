@@ -1176,6 +1176,8 @@ pub struct ContainerProps {
     pub collection_body: bool,
     /// The labelled rows of the body share the widest label as one column.
     pub label_column: bool,
+    /// The labelled rows of a named body read the label column of the group around ([`joins_labels`](Self::joins_labels)).
+    pub joins_labels: bool,
     /// A lead slot before a beside label (`Container::lead`), for one icon-only control (an inspector's keyframe
     /// toggle). It hangs in the room before the row's start edge (an inspector's indent under a section's disclosure),
     /// so every label of a group keeps its column whether or not its field has a lead; the room is the caller's.
@@ -1280,6 +1282,7 @@ impl ContainerProps {
             outer_edit: false,
             collection_body: false,
             label_column: false,
+            joins_labels: false,
             lead: false,
             fit_rank: None,
             labels: None,
@@ -1564,6 +1567,14 @@ impl ContainerProps {
     /// their lead column of marks and icons through it.
     pub const fn label_column(mut self, on: bool) -> Self {
         self.label_column = on;
+        self
+    }
+
+    /// The labelled rows of a container with a label of its own read the label column of the group around it, as the
+    /// rows of a plain stack or section do. With a label column of its own ([`label_column`](Self::label_column)) the
+    /// body keeps that column.
+    pub const fn joins_labels(mut self, on: bool) -> Self {
+        self.joins_labels = on;
         self
     }
 
