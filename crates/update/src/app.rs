@@ -26,10 +26,16 @@ pub struct App {
     pub developer: &'static str,
     /// Existing package identity when it differs from the suite's `ai.storyteller.<id>` convention.
     pub bundle_id_override: Option<&'static str>,
+    /// The publisher (`Manufacturer`) its Windows Installer package registers, which the update check matches
+    /// uninstall entries against. [`PUBLISHER`] unless the app is redistributed under its own.
+    pub publisher: &'static str,
 }
 
 /// The developer of every app in the storytold organisation.
 pub const DEVELOPER: &str = "ArtCraft";
+
+/// Who our Windows Installer packages name as their publisher.
+pub const PUBLISHER: &str = "Learning Machines LLC";
 
 impl App {
     /// An app with no former names and no icon.
@@ -45,6 +51,7 @@ impl App {
             accent: None,
             developer: DEVELOPER,
             bundle_id_override: None,
+            publisher: PUBLISHER,
         }
     }
 
