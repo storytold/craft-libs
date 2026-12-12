@@ -606,6 +606,25 @@ fn one_input_slider_leaves_the_other_end_alone() {
     assert_eq!(rig.points()[0], [7.0, 0.0], "a move of the black slider itself keeps the bound");
 }
 
+/// With and without the tone bars, a slider at either end of the input range lies wholly inside the graph, so nothing
+/// beside the graph clips or covers it: without the bars, the plot's own inset still leaves room for the slider.
+#[trial]
+fn the_input_sliders_at_the_ends_stay_inside_the_graph() {
+    for bars in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = Curve::smooth(IDENTITY.to_vec());
+            let _ = CurveEditor::new("Curve", Bind::bound(&mut value)).bars(bars).fields(false).input_sliders().show(ui);
+        });
+        fixture.room(room());
+        fixture.settle();
+        let graph = fixture.by_label("Curve").expect("the graph").rect;
+        let black = fixture.by_label(BLACK_SLIDER).expect("the black slider").rect;
+        let white = fixture.by_label(WHITE_SLIDER).expect("the white slider").rect;
+        assert!(black.left() >= graph.left(), "bars {bars}: the black slider {black:?} starts inside the graph {graph:?}");
+        assert!(white.right() <= graph.right(), "bars {bars}: the white slider {white:?} ends inside the graph {graph:?}");
+    }
+}
+
 /// Pencil mode has no end points to move: no sliders.
 #[trial]
 fn pencil_mode_shows_no_input_sliders() {
