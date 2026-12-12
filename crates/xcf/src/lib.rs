@@ -735,13 +735,26 @@ impl<'a> Xcf<'a> {
         let mut c = self.c.at(ptr);
         let (_w, _h) = (c.u32()?, c.u32()?);
         let name = c.string()?;
-        // As for layers: repeated channel pointers must not retain unbounded copies of one name.
-        self.meta_budget.set(self.meta_budget.get().checked_sub(name.len()).ok_or_else(|| invalid("channel metadata exceeds the budget"))?);
-        let selection = props(&mut c)?.iter().any(|p| p.kind == 4);
-        let hptr = c.ptr()?;
-        // Channels are always one plain sample per pixel, even in indexed images.
-        let px = self.hierarchy(hptr, 1, false, budget, keep_going)?;
-        Ok((Channel { name, selection }, px))
+        self.with_channel_name(name, || {
+            let selection = props(&mut c)?.iter().any(|p| p.kind == 4);
+            let hptr = c.ptr()?;
+            // Channels are always one plain sample per pixel, even in indexed images.
+            Ok((selection, self.hierarchy(hptr, 1, false, budget, keep_going)?))
+        })
+    }
+
+    /// Reserve the copied name before reading pixels. If the call fails, release
+    /// only that reservation. Successful nested reads and pixel charges still count.
+    fn with_channel_name<T>(&self, name: String, read: impl FnOnce() -> Result<(bool, T)>) -> Result<(Channel, T)> {
+        let reserved = name.len();
+        self.meta_budget.set(self.meta_budget.get().checked_sub(reserved).ok_or_else(|| invalid("channel metadata exceeds the budget"))?);
+        match read() {
+            Ok((selection, value)) => Ok((Channel { name, selection }, value)),
+            Err(error) => {
+                self.meta_budget.set(self.meta_budget.get().saturating_add(reserved));
+                Err(error)
+            }
+        }
     }
 
     fn tile_frames(

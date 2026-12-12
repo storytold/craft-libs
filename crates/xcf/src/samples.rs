@@ -300,17 +300,18 @@ impl Xcf<'_> {
             _ => {}
         }
         let name = cursor.string()?;
-        self.meta_budget.set(self.meta_budget.get().checked_sub(name.len()).ok_or_else(|| invalid("channel metadata exceeds the budget"))?);
-        let selection = props(&mut cursor)?.iter().any(|p| p.kind == 4);
-        let hierarchy = cursor.ptr()?;
-        let info = self.visit_hierarchy(
-            VisitTarget { pointer: hierarchy, channels: 1, indexed: false, dimensions: Some(dimensions) },
-            order,
-            budget,
-            keep_going,
-            visit,
-        )?;
-        Ok((Channel { name, selection }, info))
+        self.with_channel_name(name, || {
+            let selection = props(&mut cursor)?.iter().any(|p| p.kind == 4);
+            let hierarchy = cursor.ptr()?;
+            let info = self.visit_hierarchy(
+                VisitTarget { pointer: hierarchy, channels: 1, indexed: false, dimensions: Some(dimensions) },
+                order,
+                budget,
+                keep_going,
+                visit,
+            )?;
+            Ok((selection, info))
+        })
     }
 
     fn hierarchy_head(&self, pointer: usize, channels: usize) -> Result<HierarchyHead> {

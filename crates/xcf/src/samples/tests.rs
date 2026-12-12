@@ -841,3 +841,60 @@ fn tile_can_start_immediately_after_the_image_header() {
     assert_eq!(data, [73]);
     assert_eq!(reader.hierarchy(pointer, 1, false, &mut 4, GO).unwrap().data.len(), 1);
 }
+
+#[test]
+fn a_pixel_budget_refusal_leaves_enough_metadata_for_channel_and_mask_retries() {
+    let mut source = Source::gray(150, 1, vec![7]);
+    source.channel = Some(vec![11]);
+    source.mask = Some(vec![13]);
+    let bytes = source.write();
+    for (legacy, mask, expected) in [(false, false, "Selection"), (false, true, "Mask"), (true, false, "Selection"), (true, true, "Mask")] {
+        let reader = Xcf::parse(&bytes).unwrap();
+        reader.meta_budget.set(expected.len());
+        let read = |pixels: &mut usize| -> Result<String> {
+            let get_name = |(channel, _): (Channel, SourceDrawable)| channel.name;
+            match (legacy, mask) {
+                (false, false) => reader.visit_channel_tiles(0, SampleOptions::default(), pixels, GO, |_| Ok(())).map(get_name),
+                (false, true) => {
+                    reader.visit_layer_mask_tiles(0, SampleOptions::default(), pixels, GO, |_| Ok(())).map(|result| get_name(result.unwrap()))
+                }
+                (true, false) => reader.channel(0, pixels, GO).map(|(channel, _)| channel.name),
+                (true, true) => reader.layer_mask(0, pixels, GO).map(|result| result.unwrap().0.name),
+            }
+        };
+        let need = if legacy { 4 } else { 1 };
+        let mut too_small = need - 1;
+        let error = read(&mut too_small).unwrap_err();
+        assert!(error.to_string().contains("pixel limit"), "{legacy} {mask}: {error}");
+        assert_eq!(too_small, need - 1);
+        let mut enough = need;
+        assert_eq!(read(&mut enough).unwrap(), expected);
+        assert_eq!(enough, 0);
+        assert_eq!(reader.meta_budget.get(), 0);
+    }
+}
+
+#[test]
+fn a_failed_outer_visit_keeps_the_successful_nested_name_and_both_pixel_charges() {
+    let mut source = Source::gray(150, 1, vec![7]);
+    source.channel = Some(vec![11]);
+    source.mask = Some(vec![13]);
+    let bytes = source.write();
+    let reader = Xcf::parse(&bytes).unwrap();
+    reader.meta_budget.set("SelectionMask".len());
+    let mut outer_pixels = 1;
+    let mut nested_pixels = 1;
+    let error = reader
+        .visit_channel_tiles(0, SampleOptions::default(), &mut outer_pixels, GO, |_| {
+            let (mask, _) = reader.visit_layer_mask_tiles(0, SampleOptions::default(), &mut nested_pixels, GO, |_| Ok(())).unwrap().unwrap();
+            assert_eq!(mask.name, "Mask");
+            Err(invalid("caller stopped the visit"))
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("caller stopped"));
+    assert_eq!((outer_pixels, nested_pixels), (0, 0));
+    assert_eq!(reader.meta_budget.get(), "Selection".len(), "only the outer name was refunded");
+    let (channel, _) = reader.visit_channel_tiles(0, SampleOptions::default(), &mut 1, GO, |_| Ok(())).unwrap();
+    assert_eq!(channel.name, "Selection");
+    assert_eq!(reader.meta_budget.get(), 0);
+}
