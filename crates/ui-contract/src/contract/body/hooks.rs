@@ -1405,6 +1405,9 @@ fn measure_layer_ui(ui: &mut Ui, id: Id, body_rect: Rect) -> Box<Ui> {
 fn body_ui(run: &BodyRun<'_>, parent: &mut Ui, at: Rect) -> Box<Ui> {
     let builder = UiBuilder::new().max_rect(at).layout(child::column_layout(run.rtl)).scope_id(run.body_id);
     let mut body_ui = Box::new(alloc::child(parent, if run.node { access::with_parent(builder, run.id) } else { builder }));
+    if run.real && run.node {
+        crate::runtime::egui::access::note_layout_body(body_ui.ctx(), body_ui.unique_id());
+    }
     style::set_item_spacing(&mut body_ui, run.gap);
     if let Some(clip) = run.reveal_clip {
         body_ui.set_clip_rect(clip.intersect(body_ui.clip_rect()));
@@ -1898,8 +1901,14 @@ impl BodyHooks<'_> {
             // A row that places its block itself asks for its children's width, not the room it spans.
             None => {
                 let (body, settle) = (&mut *self.body, &self.settle);
+                let body_id = body_ui.unique_id();
                 let (_, natural) = layout::run_body_measured(&mut body_ui, run.env, run.layout_id, run.layout, run.gap, run.line, |ui| {
-                    shared_labels(ui, (run.id, run.layout_id), run.columns, run.room_x, settle.clone(), &mut labels, |ui| body(ui, bcx))
+                    shared_labels(ui, (run.id, run.layout_id), run.columns, run.room_x, settle.clone(), &mut labels, |ui| {
+                        if run.real && run.node && ui.unique_id() != body_id {
+                            crate::runtime::egui::access::note_layout_body(ui.ctx(), ui.unique_id());
+                        }
+                        body(ui, bcx)
+                    })
                 });
                 natural.map(|width| Vec2::new(width, body_ui.min_rect().height()))
             }
