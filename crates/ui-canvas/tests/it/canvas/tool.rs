@@ -24,6 +24,7 @@ use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{self, AppCatalog, Binding, CommandDef, CommandGate, CommandInput, CommandSet as _, FirePhase, FireSource, Scope};
 use craft_ui::runtime::drag;
+use craft_ui::runtime::env::with_env;
 use craft_ui::runtime::frame;
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::style::{DataColor, StyleCx};
@@ -1993,6 +1994,120 @@ fn space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding() {
     assert!(space_runs_the_app_command(false, MomentaryKeys::PassedOn), "without the momentary set Space reaches the app's binding");
     assert!(!space_runs_the_app_command(true, MomentaryKeys::Taken), "by default, with the momentary set Space is the canvas's Hand");
     assert!(!space_runs_the_app_command(false, MomentaryKeys::Taken), "by default the canvas keeps Space without the momentary set too");
+}
+
+/// An app can pass Space through an individual `Canvas` (`Canvas::momentary_keys`) or subtree (`with_env`) that
+/// runs no momentary tools — including a canvas with no `ToolHost` — while leaving other canvases at `Taken`.
+#[trial]
+fn momentary_keys_can_be_passed_on_per_canvas_or_subtree() {
+    const PLAY: &str = "spacePerCanvasTrial.play";
+
+    enum Target {
+        PerCanvas(Option<MomentaryKeys>),
+        Subtree(bool),
+    }
+
+    let space_reaches_app = |target: Target, with_host: bool, hover_while_elsewhere_focused: bool| {
+        let log = Log::default();
+        let main = Rc::new(RefCell::new(Probe::new("main", &log)));
+        let canvas = Rc::new(Cell::new(Id::NULL));
+        let shown_canvas = Rc::clone(&canvas);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = Button::new("Elsewhere").show(ui);
+            let show_canvas = |ui: &mut egui::Ui, per_canvas: Option<MomentaryKeys>| {
+                let mut builder = Canvas::new("Document").document(DOCUMENT);
+                if let Some(keys) = per_canvas {
+                    builder = builder.momentary_keys(keys);
+                }
+                let shown = builder.show(ui, |ui, cx| {
+                    if with_host && let Some(pass) = tool_pass(&cx.env) {
+                        let _ = ToolHost::new().run(ui, &pass, &mut *main.borrow_mut());
+                    }
+                });
+                shown_canvas.set(shown.output.response.id);
+            };
+            match target {
+                Target::PerCanvas(keys) => show_canvas(ui, keys),
+                Target::Subtree(passed_on) => {
+                    if passed_on {
+                        with_env(
+                            ui,
+                            |o| {
+                                o.values.set(MomentaryKeys::PassedOn);
+                            },
+                            |ui| show_canvas(ui, None),
+                        );
+                    } else {
+                        show_canvas(ui, None);
+                    }
+                }
+            }
+        });
+        let space = Binding::parse("Space").expect("the trial's chord parses");
+        let catalog =
+            AppCatalog::new(vec![CommandDef::new(PLAY, "Play", Scope::app()).with_default(space)], 1).expect("the trial's catalog is taken");
+        fixture.commands(CommandInput::new().catalog(catalog)).settle();
+        if hover_while_elsewhere_focused {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            assert_ne!(fixture.focused(), Some(canvas.get()), "first Tab focuses the button");
+            let rect = fixture.by_role(Role::CANVAS)[0].rect;
+            fixture.frame(vec![pointer::moved(rect.center())]).settle();
+        } else {
+            fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle().idle(4);
+            assert_eq!(fixture.focused(), Some(canvas.get()), "second Tab focuses the canvas");
+        }
+        frame::take_output(fixture.ctx());
+        fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+        frame::take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id.as_str() == PLAY)
+    };
+
+    assert!(!space_reaches_app(Target::PerCanvas(None), true, false), "default keeps Space with a non-momentary host");
+    assert!(
+        space_reaches_app(Target::PerCanvas(Some(MomentaryKeys::PassedOn)), true, false),
+        "Canvas::momentary_keys(PassedOn) passes Space through a non-momentary host"
+    );
+    assert!(!space_reaches_app(Target::PerCanvas(None), false, false), "default keeps Space with no ToolHost");
+    assert!(
+        space_reaches_app(Target::PerCanvas(Some(MomentaryKeys::PassedOn)), false, false),
+        "Canvas::momentary_keys(PassedOn) passes Space through a canvas without a ToolHost"
+    );
+    assert!(
+        space_reaches_app(Target::PerCanvas(Some(MomentaryKeys::PassedOn)), false, true),
+        "Canvas::momentary_keys(PassedOn) passes Space when hovered over a canvas without a ToolHost"
+    );
+    assert!(!space_reaches_app(Target::Subtree(false), true, false), "sibling outside with_env keeps Space");
+    assert!(space_reaches_app(Target::Subtree(true), true, false), "with_env(PassedOn) passes Space through a non-momentary host");
+    assert!(!space_reaches_app(Target::Subtree(false), false, false), "sibling without ToolHost outside with_env keeps Space");
+    assert!(space_reaches_app(Target::Subtree(true), false, false), "with_env(PassedOn) passes Space through a canvas without a ToolHost");
+}
+
+/// `Canvas::momentary_keys` is the canvas's own: a canvas nested in the body of a canvas that passes Space on still
+/// keeps Space, as `Taken` is its default.
+#[trial]
+fn momentary_keys_of_a_canvas_do_not_reach_a_canvas_nested_in_its_body() {
+    const PLAY: &str = "spaceNestedTrial.play";
+    let inner = Rc::new(Cell::new(Id::NULL));
+    let shown_inner = Rc::clone(&inner);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Canvas::new("Outer").document(DOCUMENT).momentary_keys(MomentaryKeys::PassedOn).show(ui, |ui, _| {
+            let nested = Canvas::new("Inner").document(DOCUMENT).show(ui, |_, _| {});
+            shown_inner.set(nested.output.response.id);
+        });
+    });
+    let space = Binding::parse("Space").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(vec![CommandDef::new(PLAY, "Play", Scope::app()).with_default(space)], 1).expect("the trial's catalog is taken");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    for _ in 0..4 {
+        if fixture.focused() == Some(inner.get()) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).settle().idle(4);
+    }
+    assert_eq!(fixture.focused(), Some(inner.get()), "Tab reaches the nested canvas");
+    frame::take_output(fixture.ctx());
+    fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    let reached = frame::take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id.as_str() == PLAY);
+    assert!(!reached, "the nested canvas keeps Space");
 }
 
 /// A canvas under a dialog that keeps the canvas: returns the fixture, the app's view and the canvas's rect.
@@ -4041,4 +4156,137 @@ fn invalid_or_nonfinite_zoom_schemes_do_not_report_selected_clicks() {
         rig.fixture.frame(vec![pointer::release(at)]).idle(3);
         assert!(rig.steps.borrow().is_empty(), "malformed scheme data cannot masquerade as a bounded selected click");
     }
+}
+
+/// A stable, modifier-qualified region is recorded before either the key or the pointer arrives.
+fn primary_alt_region_fixture() -> (ToolFixture<RegionRecorder>, Rc<RefCell<craft_behavior::geometry::CropBox>>, Rc<Cell<bool>>) {
+    let crop = Rc::new(RefCell::new(craft_behavior::geometry::CropBox::upright(craft_behavior::kurbo::Rect::new(100.0, 80.0, 300.0, 220.0))));
+    let value = Rc::clone(&crop);
+    let hovered = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&hovered);
+    let region = ToolRegion::polygon(vec![Point::new(85.0, 65.0), Point::new(115.0, 65.0), Point::new(115.0, 95.0), Point::new(85.0, 95.0)])
+        .primary_modifiers(Mods::ALT);
+    let tool = RegionRecorder { region, recorder: Recorder::default() };
+    let fixture = ToolFixture::with_view(
+        "Qualified document",
+        tool,
+        |rect| CanvasView::new(rect, Point::new(200.0, 150.0), 1.0),
+        move |ui, body| {
+            let out = CropOverlay::new("Qualified crop", Bind::bound(&mut *value.borrow_mut())).show_at(ui, body.rect);
+            seen.set(out.hovered.is_some());
+        },
+    );
+    (fixture, crop, hovered)
+}
+
+struct RegionRecorder {
+    region: ToolRegion,
+    recorder: Recorder,
+}
+
+impl CanvasTool for RegionRecorder {
+    fn regions(&self) -> Vec<ToolRegion> {
+        vec![self.region.clone()]
+    }
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        self.recorder.press(pointer, cx)
+    }
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.recorder.drag(pointer, cx);
+    }
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.recorder.release(pointer, cx);
+    }
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.recorder.cancel(reason, cx);
+    }
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.recorder.paint(draw, cx);
+    }
+    fn command_form(&self) -> ToolPath {
+        self.recorder.command_form()
+    }
+}
+
+fn raw_button(at: Pos2, pressed: bool, modifiers: Modifiers) -> Event {
+    Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers }
+}
+
+#[trial]
+fn a_qualified_region_takes_a_same_batch_alt_click_without_an_earlier_modifier_pass() {
+    for alt_released_before_button in [false, true] {
+        let (mut fixture, crop, _) = primary_alt_region_fixture();
+        let before = *crop.borrow();
+        let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+        let mut events = vec![Event::ModifiersChanged(Modifiers::ALT), pointer::moved(at), raw_button(at, true, Modifiers::ALT)];
+        if alt_released_before_button {
+            events.push(Event::ModifiersChanged(Modifiers::NONE));
+        }
+        events.push(raw_button(at, false, if alt_released_before_button { Modifiers::NONE } else { Modifiers::ALT }));
+        events.push(Event::ModifiersChanged(Modifiers::NONE));
+        fixture.fixture().frame(events).settle();
+        let tool = fixture.tool();
+        assert_eq!(tool.recorder.count(Call::Press), 1, "released Alt first: {alt_released_before_button}");
+        assert_eq!(tool.recorder.count(Call::Release), 1);
+        assert_eq!(*crop.borrow(), before, "the covered control receives no edit");
+    }
+}
+
+#[trial]
+fn a_qualified_region_keeps_ordinary_and_other_modified_presses_on_the_control() {
+    for mods in [Modifiers::NONE, Modifiers::ALT | Modifiers::SHIFT, Modifiers::ALT | Modifiers::CTRL] {
+        let (mut fixture, crop, _) = primary_alt_region_fixture();
+        let before = *crop.borrow();
+        let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+        fixture.fixture().hold(mods).frame(vec![Event::ModifiersChanged(mods), pointer::moved(at), raw_button(at, true, mods)]);
+        fixture.move_to(at + Vec2::new(30.0, 20.0)).release_at(at + Vec2::new(30.0, 20.0));
+        assert_eq!(fixture.tool().recorder.count(Call::Press), 0, "{mods:?}: the exact qualifier refuses other chords");
+        if mods == Modifiers::NONE {
+            assert_ne!(*crop.borrow(), before, "an ordinary drag still edits the covered control");
+        }
+    }
+}
+
+#[trial]
+fn a_qualified_regions_hover_follows_held_modifiers_and_returns_to_the_control() {
+    let (mut fixture, _, hovered) = primary_alt_region_fixture();
+    let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+    fixture.fixture().hold(Modifiers::NONE).frame(vec![pointer::moved(at)]).settle();
+    assert!(hovered.get(), "the stable region does not hide ordinary control hover");
+    fixture.fixture().hold(Modifiers::ALT).frame(vec![Event::ModifiersChanged(Modifiers::ALT)]).settle();
+    assert!(!hovered.get(), "the matching region owns Alt hover");
+    fixture.fixture().hold(Modifiers::NONE).frame(vec![Event::ModifiersChanged(Modifiers::NONE)]).settle();
+    assert!(hovered.get(), "releasing Alt restores ordinary hover without a press");
+    assert_eq!(fixture.tool().recorder.count(Call::Press), 0);
+}
+
+#[trial]
+fn a_qualified_regions_started_drag_keeps_its_owner_after_alt_is_released() {
+    let (mut fixture, crop, _) = primary_alt_region_fixture();
+    let before = *crop.borrow();
+    let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+    fixture.fixture().hold(Modifiers::ALT).frame(vec![
+        Event::ModifiersChanged(Modifiers::ALT),
+        pointer::moved(at),
+        raw_button(at, true, Modifiers::ALT),
+    ]);
+    fixture.fixture().hold(Modifiers::NONE).frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+    fixture.move_to(at + Vec2::new(90.0, 60.0)).release_at(at + Vec2::new(90.0, 60.0));
+    let tool = fixture.tool();
+    assert_eq!(tool.recorder.count(Call::Press), 1);
+    assert!(tool.recorder.count(Call::Drag) > 0);
+    assert_eq!(tool.recorder.count(Call::Release), 1);
+    assert_eq!(*crop.borrow(), before);
+}
+
+#[trial]
+fn a_qualified_region_does_not_steal_a_controls_drag_when_alt_is_pressed_later() {
+    let (mut fixture, crop, _) = primary_alt_region_fixture();
+    let before = *crop.borrow();
+    let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+    fixture.fixture().hold(Modifiers::NONE).frame(vec![pointer::moved(at), raw_button(at, true, Modifiers::NONE)]);
+    fixture.fixture().hold(Modifiers::ALT).frame(vec![Event::ModifiersChanged(Modifiers::ALT)]);
+    fixture.move_to(at + Vec2::new(30.0, 20.0)).release_at(at + Vec2::new(30.0, 20.0));
+    assert_eq!(fixture.tool().recorder.count(Call::Press), 0);
+    assert_ne!(*crop.borrow(), before, "the control that received the ordinary press finishes its drag");
 }

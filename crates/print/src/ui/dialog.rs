@@ -13,7 +13,7 @@ use craft_ui::contract::{
 };
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
-use craft_ui::form::Field;
+use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout::{RowAlign, SectionGroup};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ListRow;
@@ -1017,6 +1017,9 @@ pub struct PrintDialog<'a> {
     /// Makes Print keep the dialog open and report its press in `PrintDialogOutput::held`.
     #[prop(vis = "pub(crate)")]
     hold_ok: bool,
+    /// Disables Done while a held answer waits for the app.
+    #[prop(vis = "pub(crate)")]
+    ok_waits: bool,
     /// Closes the dialog as Print in this pass: the host accepted the held answer.
     #[prop(vis = "pub(crate)")]
     finish_held: bool,
@@ -1102,6 +1105,7 @@ impl<'a> PrintDialog<'a> {
             preview_pager: None,
             printer_search: false,
             hold_ok: false,
+            ok_waits: false,
             finish_held: false,
             refusal: None,
         }
@@ -1138,6 +1142,7 @@ impl<'a> PrintDialog<'a> {
             preview_pager,
             printer_search,
             hold_ok,
+            ok_waits,
             finish_held,
             refusal,
         } = self;
@@ -1159,7 +1164,7 @@ impl<'a> PrintDialog<'a> {
         let titles: Vec<String> = sections.iter().map(|section| section.title.as_str().to_owned()).collect();
         let mut form = FormDialog::new(title, fields).ok_label(ok).ok_enabled(editor || (ready && !busy)).accept_stays_open(hold_ok).answers(answers);
         if !editor && !document {
-            form = form.extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true)]);
+            form = form.extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true).enabled(!ok_waits)]);
         }
         if let Some(opened) = opened {
             form = form.opened(opened);
@@ -1368,20 +1373,24 @@ impl<'a> PrintDialog<'a> {
                             let mut preview =
                                 |ui: &mut Ui| preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, &mut moved, &mut stepped);
                             Stack::new().show(ui, |ui, _| {
-                                if let Some(presets) = &presets {
-                                    preset_row(ui, &words, presets, check_name.as_deref(), picker, &mut preset_events);
-                                }
-                                let panel = PrintPanel::new(settings.reborrowed(), printers)
-                                    .layout(PrintPanelLayout::PrinterOnly)
-                                    .driver(driver)
-                                    .discovering(discovering)
-                                    .busy(busy)
-                                    .show(ui);
-                                refresh |= panel.refresh;
-                                setup |= panel.settings_clicked;
-                                if !header.is_empty() {
-                                    param_rows(ui, form.requests(), &words.title, header, values);
-                                }
+                                FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
+                                    if let Some(presets) = &presets {
+                                        preset_row(ui, &words, presets, check_name.as_deref(), picker, &mut preset_events);
+                                    }
+                                    let panel = PrintPanel::new(settings.reborrowed(), printers)
+                                        .layout(PrintPanelLayout::PrinterOnly)
+                                        .driver(driver)
+                                        .discovering(discovering)
+                                        .busy(busy)
+                                        .joined(true)
+                                        .show(ui);
+                                    refresh |= panel.refresh;
+                                    setup |= panel.settings_clicked;
+                                    if !header.is_empty() {
+                                        let rows = ParamRows::new(words.title.clone(), header, Bind::bound(&mut *values)).joined(true);
+                                        form.requests().absorb(&mut rows.show(ui));
+                                    }
+                                });
                                 let current = read(&mut section_bind).filter(|title| titles.contains(title)).or_else(|| titles.first().cloned());
                                 let Some(current) = current else {
                                     preview(ui);
@@ -1476,10 +1485,10 @@ type NameFn = dyn Fn(&str) -> Option<PresetError> + Send;
 /// asks the app for a printer list with [`take_refresh`](Self::take_refresh) and takes the list
 /// with [`listen`](Self::listen).
 ///
-/// With [`held_ok`](Self::held_ok), Print files its answer for the app ([`take_ok`](Self::take_ok)) and waits disabled
-/// until [`answer_ok`](Self::answer_ok): `Ok` closes the dialog with the held answer at the next pass, `Err` shows the
-/// reason under the rows until a setting or a value changes, and [`release_ok`](Self::release_ok) takes the held answer
-/// back without a reason.
+/// With [`held_ok`](Self::held_ok), Print and Done file their answer for the app ([`take_ok`](Self::take_ok)). Both
+/// buttons are disabled while the answer waits. With [`answer_ok`](Self::answer_ok), `Ok` closes the dialog with the
+/// held answer at the next pass and `Err` shows the reason under the rows until a setting or a value changes.
+/// A refusal or a call to [`release_ok`](Self::release_ok) enables Done again.
 pub struct HostedPrint {
     id: DialogId,
     state: State,
@@ -1782,7 +1791,8 @@ impl HostedPrint {
         self.printer_chosen.take()
     }
 
-    /// Withdraws a held OK: OK is enabled again, the values are kept and no refusal line shows.
+    /// Withdraws a waiting answer and enables Done again. The dialog keeps its values and shows no refusal.
+    /// Print is enabled when a job can start.
     pub fn release_ok(&mut self) {
         self.held.withdraw();
     }
@@ -1899,8 +1909,8 @@ impl StackDialog for HostedPrint {
         self.state.poll(ui.ctx());
         let answers = if craft_ui::runtime::measure::active(ui.ctx()) { Vec::new() } else { self.requests.take_answers() };
         let finish_held = self.held.is_accepted();
-        // Print waits for the app's answer: a second press cannot file over the held one.
-        let ready = self.state.ready() && self.settings_valid && !self.held.is_waiting();
+        let ok_waits = self.held.is_waiting();
+        let ready = self.state.ready() && self.settings_valid && !ok_waits;
         let (busy, discovering) = (self.state.busy(), self.state.discovering());
         let refusal = self.held.refusal().map(|(reason, refused)| (reason.clone(), refused.settings.clone(), refused.fields.clone()));
         let mut dialog = PrintDialog::new(Bind::bound(&mut self.state.settings), &self.state.printers, Bind::bound(&mut self.fields))
@@ -1916,6 +1926,7 @@ impl StackDialog for HostedPrint {
             .duplex_by_layout(self.duplex_by_layout)
             .printer_search(self.printer_search)
             .hold_ok(self.hold)
+            .ok_waits(ok_waits)
             .finish_held(finish_held)
             .sheet_index(Bind::bound(&mut self.sheet_index))
             .section(Bind::bound(&mut self.section))
@@ -1980,8 +1991,16 @@ impl StackDialog for HostedPrint {
         }
         self.requests.extend(requests);
         match (finish, closed) {
+            (_, Some(CloseReason::Activated)) if finish_held => Some(self.held.finish().map_or(DialogResult::Cancel, DialogResult::Ok)),
+            (Some(PrintFinish::Done), Some(_)) if self.hold => Some(DialogResult::Cancel),
+            // A held dialog files Done for the app, as `choice: "done"` does, and closes once the app accepts it.
+            (Some(PrintFinish::Done), _) if self.hold => {
+                if !self.held.is_waiting() {
+                    self.held.file(self.answer(PrintFinish::Done));
+                }
+                None
+            }
             (Some(finish), _) => Some(DialogResult::Ok(self.answer(finish))),
-            (None, Some(CloseReason::Activated)) if finish_held => Some(self.held.finish().map_or(DialogResult::Cancel, DialogResult::Ok)),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }

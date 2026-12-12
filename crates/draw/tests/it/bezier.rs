@@ -266,6 +266,8 @@ struct State {
     display: bool,
     /// The paths the binding's reset restores, if any.
     reset: Option<Vec<EditPath>>,
+    /// The overlay's Convert anchor reach in device pixels, if set.
+    anchor_reach_px: Option<f32>,
 }
 
 struct Harness {
@@ -339,6 +341,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         revision: None,
         display: false,
         reset: None,
+        anchor_reach_px: None,
     }));
     let shown = Rc::clone(&state);
     let mut fixture = Fixture::new(move |ui| {
@@ -389,14 +392,18 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 Some(source) => overlay.cursor_tool(source),
                 None => overlay,
             };
-            let output = overlay
+            let overlay = overlay
                 .tool(tool)
                 .handles(st.handles)
                 .anchors(st.anchors)
                 .segment_mark(st.segment_mark)
                 .body_drag(st.body_drag)
-                .constrain_path_dragging(st.constrain)
-                .show_at(ui, body.rect);
+                .constrain_path_dragging(st.constrain);
+            let output = match st.anchor_reach_px {
+                Some(px) => overlay.anchor_reach_px(px),
+                None => overlay,
+            }
+            .show_at(ui, body.rect);
             if let (Some(tool), Some(pass)) = (st.canvas_tool, tool_pass(&body.env)) {
                 let mut host = ToolHost::new();
                 if let Some(momentary) = st.momentary.as_mut() {
@@ -785,6 +792,59 @@ fn a_wide_handle_end_of_another_path_just_off_the_overlay_draws() {
     for revision in [None, Some(1)] {
         assert!(vertices(true, revision) > vertices(false, revision), "{revision:?}: the wide handle end 10 points off the overlay draws");
     }
+}
+
+// The edited path's own handles use the same draw reach (`handle_reach` and lines crossing the overlay) while keeping
+// press hits strictly within `reach`.
+#[trial]
+fn a_wide_or_crossing_handle_of_the_edited_path_off_the_overlay_draws_without_taking_hits() {
+    let sizes = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
+    let wide_vertices = |selected: bool, revision: Option<u64>| {
+        let mut edited = path_b();
+        edited.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(-10.0, 200.0));
+        edited.subpaths[1].knots[0] = Knot::corner(p(-60.0, 240.0));
+        let mut h = harness(vec![edited]);
+        let selection = if selected { sel(2, &[(0, 0)]) } else { sel(2, &[(1, 0)]) };
+        h.update(|st| (st.selection, st.revision) = (selection, revision));
+        h.fixture.frame_shapes();
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+        h.fixture.root(root);
+        let shapes = h.fixture.frame_shapes();
+        let count = shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>();
+        if selected && revision.is_none() {
+            let inside_painted_end = h.screen(p(1.0, 190.0));
+            h.fixture.frame(vec![pointer::moved(inside_painted_end), pointer::press(inside_painted_end)]);
+            assert!(h.state.borrow().pressed_empty, "a press inside the wide handle's painted circle but past `reach` misses the handle");
+            assert!(h.state.borrow().changes.is_empty(), "the press starts no handle edit");
+        }
+        count
+    };
+    for revision in [None, Some(1)] {
+        assert!(
+            wide_vertices(true, revision) > wide_vertices(false, revision),
+            "{revision:?}: the edited path's wide handle end 10 points off the overlay draws"
+        );
+    }
+
+    let line_vertices = |anchor: Point, out: Point, selected: bool| {
+        let mut edited = path_b();
+        edited.subpaths[0].knots[0] = Knot::smooth(anchor, out);
+        edited.subpaths[1].knots[0] = Knot::corner(p(-60.0, 240.0));
+        let mut h = harness(vec![edited]);
+        h.update(|st| st.selection = if selected { sel(2, &[(0, 0)]) } else { sel(2, &[(1, 0)]) });
+        let shapes = h.fixture.frame_shapes();
+        shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
+    };
+    assert!(
+        line_vertices(p(-20_000.0, 200.0), p(20_000.0, 200.0), true) > line_vertices(p(-20_000.0, 200.0), p(20_000.0, 200.0), false),
+        "an edited path's handle line crossing the overlay with both ends off it draws"
+    );
+    assert_eq!(
+        line_vertices(p(-20_000.0, 200.0), p(-19_970.0, 170.0), true),
+        line_vertices(p(-20_000.0, 200.0), p(-19_970.0, 170.0), false),
+        "an edited path's handle wholly off the overlay adds nothing"
+    );
 }
 
 // The feathered edge of a wide handle end paints half a pixel past its stroke, so another path's handle end whose
@@ -1284,6 +1344,69 @@ fn convert_bends_a_straight_segment_and_moves_a_fully_selected_path() {
     });
     h.drag(straight, vec2(0.0, FAR));
     assert!(matches!(h.last_change(), Some(PathEdit::BendSegment { path: 1, .. })), "{:?}", h.last_change());
+}
+
+/// PhotoCraft's Convert Point reach (storytold/photocraft#12748, #13174): an anchor 5 device pixels from the press is
+/// converted and one 6 px away is not, on every display scale. Without `anchor_reach_px` the theme's reach in points
+/// applies; Direct Selection and the shown handles keep it either way.
+#[trial]
+fn a_convert_anchor_reach_in_device_pixels_holds_on_every_display_scale() {
+    let anchor = p(60.0, 60.0);
+    let converts = |ppp: f32, px: f32, reach: Option<f32>| {
+        let mut h = two_paths();
+        h.fixture.pixels_per_point(ppp);
+        h.update(|st| (st.tool, st.anchor_reach_px) = (BezierTool::Convert, reach));
+        let at = h.screen(anchor) - vec2(px / ppp, 0.0);
+        h.drag(at, vec2(0.0, FAR));
+        let st = h.state.borrow();
+        match st.changes.last() {
+            Some(PathEdit::Convert { path: 1, knot, out: Some(_), .. }) if *knot == kr(0) => true,
+            None => false,
+            other => panic!("{px} px at display scale {ppp}: {other:?}"),
+        }
+    };
+    for ppp in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
+        assert!(converts(ppp, 5.0, Some(5.01)), "5 px at display scale {ppp}");
+        assert!(!converts(ppp, 6.0, Some(5.01)), "6 px at display scale {ppp}");
+    }
+    // The theme's reach is in points: 6 px at display scale 2 is 3 points, well inside it.
+    assert!(converts(2.0, 6.0, None), "without a pixel reach");
+
+    // Direct Selection keeps the theme's reach: 6 px at display scale 2 picks the anchor.
+    let mut h = two_paths();
+    h.fixture.pixels_per_point(2.0);
+    h.update(|st| (st.tool, st.anchor_reach_px) = (BezierTool::Direct, Some(5.01)));
+    let at = h.screen(anchor) - vec2(3.0, 0.0);
+    h.press_at(at);
+    h.release_at(at);
+    assert!(h.state.borrow().selection.has_anchor(1, kr(0)), "Direct Selection picks the anchor 6 px away");
+
+    // A shown handle keeps the theme's reach under Convert: 12 px (6 points) from it at display scale 2 drags it.
+    let mut h = two_paths();
+    h.fixture.pixels_per_point(2.0);
+    h.update(|st| (st.tool, st.anchor_reach_px, st.selection) = (BezierTool::Convert, Some(5.01), sel(1, &[(0, 2)])));
+    let at = h.screen(p(290.0, 100.0)) + vec2(6.0, 0.0);
+    h.drag(at, vec2(0.0, FAR));
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { path: 1, side: HandleSide::Out, .. })), "{:?}", h.last_change());
+}
+
+/// With a revision the overlay keeps its parts from pass to pass; the Convert reach in device pixels is part of what
+/// they were kept for, so after the display scale changes the anchors' parts cover the new reach.
+#[trial]
+fn a_kept_convert_reach_follows_the_display_scale() {
+    let anchor = p(60.0, 60.0);
+    let mut h = two_paths();
+    h.update(|st| (st.tool, st.anchor_reach_px, st.revision) = (BezierTool::Convert, Some(5.01), Some(1)));
+    // At display scale 0.5, 5 px are 10 points, past the theme's reach the parts were kept with at display scale 1.
+    h.fixture.pixels_per_point(0.5);
+    h.fixture.settle();
+    let at = h.screen(anchor) - vec2(5.0 / 0.5, 0.0);
+    h.drag(at, vec2(0.0, FAR));
+    assert!(
+        matches!(h.last_change(), Some(PathEdit::Convert { path: 1, knot, out: Some(_), .. }) if knot == kr(0)),
+        "5 px at display scale 0.5 after a pass at 1: {:?}",
+        h.last_change()
+    );
 }
 
 // Delete reports the selected anchors with `segments` true under the tools that delete anchors; under Anchors and Auto

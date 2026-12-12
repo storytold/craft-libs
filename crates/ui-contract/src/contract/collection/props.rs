@@ -365,6 +365,14 @@ pub struct CollectionProps {
     /// The scroll range of a collection that scrolls its own rows begins with empty room before the first row, as tall
     /// as the first row: room a drop past the first row lands in (a timeline's new track above its top video track).
     pub lead_room: bool,
+    /// The scroll bar of a collection that scrolls its own rows is docked ([`ScrollBarKind::Docked`]): a wide bar in a
+    /// gutter that cuts the rows, as a timeline's zoom bar is.
+    ///
+    /// [`ScrollBarKind::Docked`]: crate::style::ScrollBarKind::Docked
+    pub docked_bar: bool,
+    /// The docked scroll bar always shows, and dragging an end of its thumb zooms the rows: the collection reports
+    /// [`CollectionEvent::BarZoom`](super::CollectionEvent::BarZoom), and the app makes its rows taller or shorter by it.
+    pub bar_zooms: bool,
 }
 
 type Payload = Arc<dyn Any + Send + Sync>;
@@ -483,6 +491,8 @@ impl CollectionProps {
             scroll_anchor: ScrollAnchor::Start,
             content_align: ContentAlign::Start,
             lead_room: false,
+            docked_bar: false,
+            bar_zooms: false,
         }
     }
 
@@ -504,6 +514,20 @@ impl CollectionProps {
     #[must_use]
     pub const fn lead_room(mut self, on: bool) -> Self {
         self.lead_room = on;
+        self
+    }
+
+    /// Whether the scroll bar is docked (`docked_bar`).
+    #[must_use]
+    pub const fn docked_bar(mut self, on: bool) -> Self {
+        self.docked_bar = on;
+        self
+    }
+
+    /// Whether the ends of the docked scroll bar's thumb zoom the rows (`bar_zooms`).
+    #[must_use]
+    pub const fn bar_zooms(mut self, on: bool) -> Self {
+        self.bar_zooms = on;
         self
     }
 

@@ -16,6 +16,7 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
+use unicode_bidi::{BidiClass, bidi_class};
 
 /// How a run fits its room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -39,7 +40,8 @@ pub enum Wrap {
     /// One line, a folder or file path that drops leading folders first (`…/Pictures/Library`, `…\Pictures`), so the
     /// name at its end stays; a last name too long by itself is cut at its end.
     ElidePath,
-    /// Wraps at the room's width and is cut with an ellipsis at the end of the given number of lines (at least 1).
+    /// Wraps at the room's width and is cut with an ellipsis at the end of the given number of lines (at least 1). A
+    /// word wider than the room is cut with the ellipsis at the end of its line, and the lines after it are not shown.
     Clamp(u8),
 }
 
@@ -280,6 +282,50 @@ pub(super) fn free_room_before(align: HAlign, rtl: bool) -> f32 {
         (HAlign::Start, true) | (HAlign::End, false) => 1.0,
         _ => 0.0,
     }
+}
+
+/// The first row of `galley` that ends inside a word: a letter or digit of a spaced script on each side of the row's
+/// end, and no line break between them. Word wrapping splits a word that way only when it is wider than the room. The
+/// character before the end is the base of the row's last character cluster, before any combining marks on it.
+/// The check reads the next character from the original text.
+fn word_cut_row(galley: &Galley) -> Option<usize> {
+    let mut text = galley.job.text.chars();
+    galley.rows.windows(2).position(|pair| {
+        for _ in 0..pair[0].row.glyphs.len() {
+            let _ = text.next();
+        }
+        if pair[0].ends_with_newline {
+            let _ = text.next();
+            return false;
+        }
+        let before = pair[0].row.glyphs.iter().rev().map(|glyph| glyph.chr).find(|&c| bidi_class(c) != BidiClass::NSM);
+        let (Some(before), Some(after)) = (before, text.clone().next()) else { return false };
+        spaced_word_char(before) && spaced_word_char(after)
+    })
+}
+
+/// A letter or digit of a script that separates its words with spaces. Chinese, Japanese, Korean, Yi, Thai, Lao,
+/// Tibetan, Myanmar and Khmer text may wrap between any two of its characters, so those scripts are left out.
+fn spaced_word_char(c: char) -> bool {
+    c.is_alphanumeric()
+        && !matches!(
+            c,
+            '\u{0E00}'..='\u{0FFF}'
+                | '\u{1000}'..='\u{109F}'
+                | '\u{1100}'..='\u{11FF}'
+                | '\u{1780}'..='\u{17FF}'
+                | '\u{2E80}'..='\u{A4CF}'
+                | '\u{A960}'..='\u{A97F}'
+                | '\u{A9E0}'..='\u{A9FF}'
+                | '\u{AA60}'..='\u{AA7F}'
+                | '\u{AC00}'..='\u{D7FF}'
+                | '\u{F900}'..='\u{FAFF}'
+                | '\u{FF66}'..='\u{FF9F}'
+                | '\u{FFA0}'..='\u{FFDC}'
+                | '\u{116D0}'..='\u{116FF}'
+                | '\u{1AFF0}'..='\u{1B16F}'
+                | '\u{20000}'..='\u{3FFFF}'
+        )
 }
 
 /// What a layout reads from the env: the tokens, the direction and the ink colour.
@@ -584,16 +630,21 @@ impl TextRun<'_> {
         let (galley, flags) = match &full {
             Some(full) => self.layout_cut(ctx, env, full, max_width),
             None => {
-                let (job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), max_width);
-                let galley = text_layout::layout(ctx, job.clone());
+                let (mut job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), max_width);
+                let mut galley = text_layout::layout(ctx, job.clone());
+                if let Wrap::Clamp(_) = self.wrap
+                    && let Some(row) = word_cut_row(&galley)
+                {
+                    // A word wider than the room ends its row with the ellipsis instead of going on to the next row.
+                    job.wrap.max_rows = row + 1;
+                    galley = text_layout::layout(ctx, job.clone());
+                }
                 if matches!(self.wrap, Wrap::Wrap | Wrap::Clamp(_)) && galley.size().x > max_width {
                     // A single unbroken word can be wider than the room even after word wrapping.
-                    let mut job = job;
                     job.wrap.break_anywhere = true;
-                    (text_layout::layout(ctx, job), flags)
-                } else {
-                    (galley, flags)
+                    galley = text_layout::layout(ctx, job);
                 }
+                (galley, flags)
             }
         };
         let changed = full.as_ref().is_some_and(|full| galley.job.text != *full);
