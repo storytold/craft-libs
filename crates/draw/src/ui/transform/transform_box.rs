@@ -956,7 +956,7 @@ impl<'a> TransformBox<'a> {
                 return Some(*line);
             }
             snap?
-                .aligned_point(at, mods, gesture)
+                .aligned_point(at, mods, gesture.kinds(SnapKinds::only(line.kind)))
                 .into_iter()
                 .find(|hit| hit.along == line.along && hit.kind == line.kind && hit.position == line.position)
         };

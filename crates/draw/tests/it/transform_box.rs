@@ -1403,13 +1403,18 @@ fn a_linked_corner_snaps_back_to_the_canvas_after_scaling_down() {
     }
 }
 
-fn linked_corner_at_edge(end: f64, past_spans: bool) -> Harness {
+fn linked_corner_at_edge(end: f64, past_spans: bool, competing: bool) -> Harness {
     let start = BoxState::from_rect(Rect::new(30.0, 30.0, 174.0, 126.0));
     let mut target = SnapTarget::new(craft_behavior::Axis::Y, 222.0, SnapKind::LayerEdge);
     target.span = Some((140.0, end));
     let mut h = harness(start, |config| {
         config.snap = true;
         config.past_spans = past_spans;
+        if competing {
+            let mut centre = SnapTarget::new(target.along, target.position, SnapKind::LayerCenter);
+            centre.span = Some((156.0, 180.0));
+            config.targets.push(centre);
+        }
         config.targets.push(target);
     });
     let from = h.screen(start.quad[2]);
@@ -1423,17 +1428,24 @@ fn linked_corner_at_edge(end: f64, past_spans: bool) -> Harness {
 
 #[trial]
 fn a_linked_corner_respects_the_edge_span_after_scaling() {
-    let short = linked_corner_at_edge(155.0, false);
+    let short = linked_corner_at_edge(155.0, false, false);
     assert!(short.state().quad[2].x < 222.0);
     assert_eq!(short.host.borrow().snapped, 0);
-    let long = linked_corner_at_edge(160.0, false);
+    let long = linked_corner_at_edge(160.0, false, false);
     assert!(long.state().quad[2].distance(Point::new(222.0, 158.0)) < 1e-6);
     assert_eq!(long.host.borrow().snapped, 1);
 }
 
 #[trial]
+fn a_linked_corner_keeps_the_edge_when_a_centre_also_reaches_the_landing() {
+    let h = linked_corner_at_edge(160.0, false, true);
+    assert!(h.state().quad[2].distance(Point::new(222.0, 158.0)) < 1e-6);
+    assert_eq!(h.host.borrow().snap_span, Some((140.0, 160.0)));
+}
+
+#[trial]
 fn a_linked_corner_extends_the_smart_guide_to_the_snap() {
-    let h = linked_corner_at_edge(155.0, true);
+    let h = linked_corner_at_edge(155.0, true, false);
     let corner = h.state().quad[2];
     assert!(corner.distance(Point::new(222.0, 158.0)) < 1e-6);
     let (lo, hi) = h.host.borrow().snap_span.unwrap();
