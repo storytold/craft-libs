@@ -23,7 +23,7 @@ use craft_ui::pickers::Select;
 use craft_ui::primitives::{Span, TextRun};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::TypeRole;
-use egui::{Align, Id, Layout, Response, Ui, vec2};
+use egui::{Id, Response, Ui};
 
 use super::context::{read_shown, write_shown};
 use super::{AdjustContext, AdjustWords, ToneChannel, ToneChannelCommands, ToneChannels, TonePicker, TonePickerRow};
@@ -233,7 +233,7 @@ fn editor_and_display(
         let graph_width = graph.measure_in(ui, Proposal::Width(ui.available_width() - width - gap)).x;
         ui.horizontal_top(|ui| {
             let shown = ui
-                .allocate_ui_with_layout(vec2(graph_width, 0.0), Layout::top_down(Align::Min), |ui| {
+                .vertical(|ui| {
                     ui.set_width(graph_width);
                     editor.show(ui)
                 })
