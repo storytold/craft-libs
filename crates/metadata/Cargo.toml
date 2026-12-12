@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 craft-tiff = { workspace = true }
+# HEIF item catalog (box structure only, no HEVC decoder): the Exif item of a HEIF's focus point
+craft-heif = { workspace = true, default-features = false, features = ["metadata"] }
 serde = { workspace = true }
 quick-xml = "0.41"
 chrono = { workspace = true }
@@ -19,6 +21,8 @@ chrono = { workspace = true }
 brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+# synthetic HEIF files for the HEIF focus-read tests
+craft-heif = { workspace = true, default-features = false, features = ["metadata", "test-support"] }
 proptest = { workspace = true }
 serde_json = { workspace = true }
 # writes the `brob` boxes of the JPEG XL tests
