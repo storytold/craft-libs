@@ -14,8 +14,12 @@ use std::process::Command;
 
 /// Frames whose two fields are of different moments (the top field from time `2t`, the bottom one from `2t + 1`).
 fn woven(w: usize, h: usize, t: usize) -> Yuv {
-    let (top, bottom) = (synth(w, h, 2 * t), synth(w, h, 2 * t + 1));
-    let mut frame = top;
+    weave(synth(w, h, 2 * t), &synth(w, h, 2 * t + 1))
+}
+
+/// The frame whose top field is of the picture `top` and whose bottom field is of `bottom`.
+fn weave(top: Yuv, bottom: &Yuv) -> Yuv {
+    let (w, h, mut frame) = (top.w, top.h, top);
     for row in (1..h).step_by(2) {
         frame.y[row * w..(row + 1) * w].copy_from_slice(&bottom.y[row * w..(row + 1) * w]);
     }
@@ -25,6 +29,36 @@ fn woven(w: usize, h: usize, t: usize) -> Yuv {
         frame.v[row * cw..(row + 1) * cw].copy_from_slice(&bottom.v[row * cw..(row + 1) * cw]);
     }
     frame
+}
+
+/// The part of [`panned`] frame `t` is in: six frames each, the even parts slow and the odd ones fast. (The first
+/// frame comes before them, so that the parts begin with the B-frames that go with a P frame.)
+fn pan_part(t: usize) -> usize {
+    t.saturating_sub(1) / 6
+}
+
+/// Frame `t` of a pan over one picture, its fields taken one after the other in `order`: half a sample a field in the
+/// slow parts and six in the fast ones. The picture is smooth but for small squares of fine stripes, so that the slow
+/// pan combs the squares only and the fast one nearly everything.
+fn panned(w: usize, h: usize, t: usize, order: FieldOrder) -> Yuv {
+    let field = |f: usize| {
+        let at: f32 = (0..f).map(|g| if pan_part(g / 2).is_multiple_of(2) { 0.5 } else { 6.0 }).sum();
+        let luma = |i: usize| {
+            let (x, y) = ((i % w) as f32 + at, (i / w) as f32);
+            let stripes = if x % 176.0 < 32.0 && y % 144.0 < 32.0 { 40.0 * (x * 0.8).sin() } else { 0.0 };
+            (128.0 + 30.0 * (x / 11.0).sin() * (y / 9.0).cos() + 20.0 * ((x + y) / 37.0).sin() + stripes) as u8
+        };
+        let chroma = |k: f32| {
+            let c = move |i: usize| 128.0 + 40.0 * (((i % (w / 2)) as f32 + at / 2.0) / k).sin() * ((i / (w / 2)) as f32 / 13.0).cos();
+            (0..w * h / 4).map(|i| c(i) as u8).collect()
+        };
+        Yuv { w, h, y: (0..w * h).map(luma).collect(), u: chroma(9.0), v: chroma(15.0) }
+    };
+    let (first, second) = (field(2 * t), field(2 * t + 1));
+    match order {
+        FieldOrder::TopFirst => weave(first, &second),
+        FieldOrder::BottomFirst => weave(second, &first),
+    }
 }
 
 /// The frames of a progressive source, each one moment (shown as an interlaced frame).
@@ -346,6 +380,35 @@ fn a_stream_switching_between_progressive_and_interlaced_footage_mixes_frames_an
             let (frame_pictures, field_pairs) = structures(&packets);
             assert!(frame_pictures >= 6 && field_pairs >= 6, "{what}: {frame_pictures} frame pictures, {field_pairs} field pairs");
         }
+    }
+}
+
+/// A pan that is slow and fast in turn, with either field first, changes between MBAFF frames (the slow parts) and
+/// field pairs (the fast ones) within one GOP, so that the pictures after a change are predicted from pictures of the
+/// other kind, and decodes bit-identically to the reconstruction in ffmpeg and craft-video's decoder: the trial of a
+/// macroblock pair that is not kept leaves nothing behind.
+#[test]
+fn a_pan_slow_and_fast_in_turn_changes_between_mbaff_frames_and_field_pairs() {
+    let (w, h) = (352, 288);
+    for (order, expected_order) in [(FieldOrder::TopFirst, "tt"), (FieldOrder::BottomFirst, "bb")] {
+        let frames = (0..25).map(|t| panned(w, h, t, order)).collect();
+        let packets = run_frames(&format!("pan_{expected_order}"), (w, h), order, expected_order, frames, |c| {
+            (c.keyint, c.scenecut) = (25, false);
+            c.rate = RateControl::Crf(24.0);
+        });
+        if packets.is_empty() {
+            return;
+        }
+        assert_eq!(packets.iter().filter(|p| p.keyframe).count(), 1, "{expected_order}: one GOP");
+        // field pairs in each part of six frames
+        let (mut field_pairs, mut frame_num_bits) = ([0; 4], 0);
+        for p in &packets {
+            if pictures(&p.data, &mut frame_num_bits).len() == 2 {
+                field_pairs[pan_part(p.pts as usize)] += 1;
+            }
+        }
+        let [slow1, fast1, slow2, fast2] = field_pairs;
+        assert!(slow1 <= 2 && fast1 >= 4 && slow2 <= 2 && fast2 >= 4, "{expected_order}: {field_pairs:?} field pairs in the parts");
     }
 }
 
