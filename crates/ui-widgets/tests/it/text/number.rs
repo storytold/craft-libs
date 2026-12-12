@@ -921,6 +921,36 @@ fn a_drag_along_a_restoring_whole_number_popup_slider_follows_the_pointer() {
     assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after the drag");
 }
 
+/// A restoring popup slider of whole numbers that snaps to the field's step keeps its stops under a drag: the value
+/// lands on the step, not on any whole number between two stops.
+#[trial]
+fn a_drag_along_a_restoring_popup_slider_with_a_step_lands_on_the_step() {
+    use craft_ui::contract::Role;
+    fn stepped(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Spacing", data.bind("value", Some(10.0)))
+            .range(0.0..=100.0)
+            .step(5.0)
+            .commit_decimals(0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    // Drags of several lengths, so a pointer that lands between two stops is among them.
+    for length in [0.2, 0.25, 0.3] {
+        let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_step_drag", stepped));
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        fixture.click(&chevron).settle();
+        let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+        let from = egui::pos2(track.left() + track.width() * 0.1, track.center().y);
+        fixture.drag_hold_at(from, Vec2::new(track.width() * length, 0.0));
+        fixture.settle();
+        let held: f64 = fixture.data().value("value", Some(10.0)).expect("a value");
+        assert!(held > 10.0 && held % 5.0 == 0.0, "a drag of {length} of the track moved the value onto a stop of the step: {held}");
+    }
+}
+
 /// A glyph label inside the field is a scrub handle at the field's start: it lies before the text without
 /// overlapping it, and a drag on it scrubs the value, in edit too.
 #[trial]
