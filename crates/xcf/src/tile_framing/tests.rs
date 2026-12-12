@@ -100,3 +100,31 @@ fn interrupts_pointer_validation() {
     let result = read(&file, header, 64, 4, 2, &|| keep_reading.replace(false));
     assert!(matches!(result, Err(Error::Cancelled)));
 }
+
+#[test]
+fn adjacent_structures_leave_exactly_the_two_grayscale_tiles() {
+    // A 65 × 2 drawable stores two rows of 64 samples, then two edge samples.
+    // Put the first tile flush with the table and the last against the hierarchy.
+    for width in [4, 8] {
+        let level = 32;
+        let data = level + 8 + 3 * width;
+        let edge = data + 2 * 64;
+        let hierarchy = edge + 2;
+        let mut file = vec![0; hierarchy + 12 + 2 * width];
+        for start in [level, hierarchy] {
+            file[start..start + 4].copy_from_slice(&65u32.to_be_bytes());
+            file[start + 4..start + 8].copy_from_slice(&2u32.to_be_bytes());
+        }
+        file[hierarchy + 8..hierarchy + 12].copy_from_slice(&1u32.to_be_bytes());
+        put_pointer(&mut file, hierarchy + 12, width, level as u64);
+        put_pointer(&mut file, level + 8, width, data as u64);
+        put_pointer(&mut file, level + 8 + width, width, edge as u64);
+        file[data..edge].fill(7);
+        file[edge..hierarchy].copy_from_slice(&[9, 11]);
+
+        let header = hierarchy..hierarchy + 12 + width;
+        let frames = read(&file, header, level, width, 2, &|| true).unwrap();
+        let tiles: Vec<_> = frames.ranges().map(|range| &file[range]).collect();
+        assert_eq!(tiles, [&[7; 128][..], &[9, 11][..]]);
+    }
+}

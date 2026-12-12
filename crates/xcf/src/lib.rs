@@ -21,6 +21,7 @@ mod tests;
 mod tile_framing;
 mod tiles;
 pub mod transport;
+mod zlib_tile;
 
 use std::cell::Cell;
 use std::collections::HashMap;
