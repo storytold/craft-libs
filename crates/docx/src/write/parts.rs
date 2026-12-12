@@ -33,6 +33,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         eq_number: 0,
         doc,
         media_files: BTreeMap::new(),
+        media_bytes: BTreeMap::new(),
         bookmarks: HashMap::new(),
         next_rev_id: 0,
         open_moves: Vec::new(),
@@ -171,6 +172,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
             continue;
         }
         if let Some(bytes) = doc.media.get(key) {
+            let bytes = wr.media_bytes.get(key).map_or(bytes.as_slice(), Vec::as_slice);
             let ext = file.rsplit('.').next().unwrap_or("bin").to_ascii_lowercase();
             media_types.insert(ext, content_type_for(file));
             entries.push((format!("word/media/{file}"), bytes.to_vec()));
@@ -524,6 +526,30 @@ pub(super) fn content_type_for(file: &str) -> &'static str {
         "ico" => "image/x-icon",
         _ => "application/octet-stream",
     }
+}
+
+/// The largest picture side [`webp_as_png`] converts: WebP's own limit.
+const MAX_WEBP_SIDE: u32 = 16_383;
+/// The most memory one conversion may allocate for the decoded picture.
+const MAX_WEBP_ALLOC: u64 = 1 << 30;
+
+/// A WebP picture as PNG with the same pixels (lossless, alpha kept; an animation keeps its first
+/// frame), or `None` when `bytes` is no WebP or doesn't decode within the limits, and is written as
+/// it is. Readers of the file without WebP support show such a picture as missing; all read PNG.
+pub(super) fn webp_as_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    if sniff(bytes) != "webp" {
+        return None;
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::WebP);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_WEBP_SIDE);
+    limits.max_image_height = Some(MAX_WEBP_SIDE);
+    limits.max_alloc = Some(MAX_WEBP_ALLOC);
+    reader.limits(limits);
+    let picture = reader.decode().ok()?;
+    let mut png = Vec::new();
+    picture.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+    Some(png)
 }
 
 /// Guess an image extension from magic bytes.
