@@ -10,7 +10,7 @@ use craft_ui::contract::Bind;
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The box before the transform, in document units.
@@ -20,6 +20,7 @@ struct Host {
     row: TransformRow,
     linked: bool,
     enabled: bool,
+    numeric_focus: bool,
     relative: bool,
     events: Vec<EditEvent<TransformRow>>,
     sources: Vec<TransformSource>,
@@ -28,6 +29,7 @@ struct Host {
 
 struct Config {
     bar: bool,
+    arrangement: FieldArrangement,
     size_unit: SizeUnit,
     rulers: Option<CanvasRulers>,
     groups: TransformGroups,
@@ -44,6 +46,7 @@ struct Harness {
 fn plain() -> Config {
     Config {
         bar: false,
+        arrangement: FieldArrangement::default(),
         size_unit: SizeUnit::default(),
         rulers: None,
         groups: TransformGroups::ALL,
@@ -58,6 +61,7 @@ fn harness_of(row: TransformRow, config: Config) -> Harness {
         row,
         linked: true,
         enabled: true,
+        numeric_focus: false,
         relative: config.relative,
         events: Vec::new(),
         sources: Vec::new(),
@@ -66,9 +70,12 @@ fn harness_of(row: TransformRow, config: Config) -> Harness {
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Host { row, linked, enabled, relative, events, sources, submitted } = &mut *host;
-        let mut fields =
-            TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(linked)).size_unit(config.size_unit.clone()).enabled(*enabled);
+        let Host { row, linked, enabled, numeric_focus, relative, events, sources, submitted } = &mut *host;
+        let mut fields = TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(linked))
+            .size_unit(config.size_unit.clone())
+            .arrangement(config.arrangement)
+            .enabled(*enabled)
+            .request_first_numeric_focus(numeric_focus);
         if config.bar {
             fields = fields.bar().groups(config.groups);
         }
@@ -119,6 +126,79 @@ impl Harness {
         self.fixture.type_text(text);
         self.fixture.key(Key::Enter, Modifiers::NONE);
         self.fixture.idle(3);
+    }
+}
+
+#[trial]
+fn a_numeric_focus_request_enters_the_first_editor_and_allows_tabbing_away() {
+    let config = Config { arrangement: FieldArrangement::PositionFirst, ..plain() };
+    let start = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let mut h = harness_of(start, config);
+    let x = h.target("X position");
+    assert_ne!(h.fixture.tree().focused_key(), x.node, "the form does not take focus by default");
+
+    h.host.borrow_mut().numeric_focus = true;
+    h.fixture.idle(2);
+    assert_eq!(h.fixture.tree().focused_key(), x.node, "the request reaches the numeric editor");
+    assert!(!h.host.borrow().numeric_focus, "focusing takes the request");
+    h.fixture.key(Key::A, Modifiers::COMMAND);
+    h.fixture.type_text("137");
+    h.fixture.key(Key::Enter, Modifiers::NONE);
+    assert!(h.row().state.pivot.x > start.state.pivot.x, "the keyboard edited X without a pointer press");
+    assert_eq!(h.row().state.pivot.y, start.state.pivot.y, "the Y coordinate did not change");
+
+    h.fixture.key(Key::Tab, Modifiers::NONE);
+    h.fixture.idle(2);
+    assert!(h.fixture.focused().is_some(), "Tab moves focus to another stop");
+    assert_ne!(h.fixture.tree().focused_key(), x.node, "an ordinary later frame does not take back focus");
+}
+
+#[trial]
+fn measuring_defers_numeric_focus_but_a_real_draw_without_an_editor_discards_it() {
+    use craft_behavior::Proposal;
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::measure;
+
+    let mut reference_only = TransformGroups::NONE;
+    reference_only.reference = true;
+    // Exercise a disabled editor, an absent row, and a form whose only control is the reference point.
+    for (enabled, has_row, groups) in [(false, true, TransformGroups::ALL), (true, false, TransformGroups::ALL), (true, true, reference_only)] {
+        let normal = Rc::new(Cell::new(false));
+        let measuring = Rc::new(Cell::new(true));
+        let pending = Rc::new(Cell::new(true));
+        let (show_normal, measure_only, request) = (Rc::clone(&normal), Rc::clone(&measuring), Rc::clone(&pending));
+        let row = TransformRow::new(BoxState::from_rect(START), 0.0);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut wanted = request.get();
+            let draw = |ui: &mut egui::Ui, pending: &mut bool, normal| {
+                TransformFields::new("Transform", if normal || has_row { Bind::given(row) } else { Bind::kept() }, START, Bind::given(false))
+                    .groups(if normal { TransformGroups::ALL } else { groups })
+                    .enabled(normal || enabled)
+                    .request_first_numeric_focus(pending)
+                    .show(ui);
+            };
+            if measure_only.get() {
+                let size = Stack::new().measure_in(ui, Proposal::Width(ui.available_width()), |sizing, _| {
+                    assert!(sizing.is_sizing_pass() && measure::active(sizing.ctx()), "the fields run inside the sizing pass");
+                    draw(sizing, &mut wanted, true);
+                });
+                assert!(size.x > 0.0 && size.y > 0.0, "measurement visits the enabled fields");
+            } else {
+                draw(ui, &mut wanted, show_normal.get());
+            }
+            request.set(wanted);
+        });
+        fixture.idle(1);
+        assert!(pending.get(), "measurement does not consume a host request");
+        measuring.set(false);
+        fixture.idle(1);
+        assert!(!pending.get(), "a real draw without an eligible editor consumes the request");
+
+        normal.set(true);
+        fixture.idle(2);
+        let width = fixture.by_label("Width").expect("the enabled editor is now present");
+        assert_ne!(fixture.tree().focused_key(), width.node, "the discarded request does not focus an editor later");
     }
 }
 
