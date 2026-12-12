@@ -254,3 +254,10 @@ retained as documented above. That check does not establish whether its author
 derived any implementation from libbzip2. No such derivation audit was performed
 in this follow-up, and no absence-of-derivation claim is made. Maintainer
 admission of this pinned decoder remains a separate decision.
+
+
+The version 18+ path-table terminator is reserved for metadata when its
+eight zero bytes also match the beginning of a referenced uncompressed
+tile. The sample fixture uses original bytes for a transparent RGBA
+tile immediately after a separate terminator and checks that pointing
+the tile at the terminator is rejected.

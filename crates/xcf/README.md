@@ -72,6 +72,13 @@ these interpretations as established format facts.
 
 ## Uncompressed tile-boundary ambiguity
 
+A version 18+ path table ends with a zero pointer. If an uncompressed
+tile starts at that word, the reader reserves the word for the path
+table and rejects the overlapping tile. The bytes alone cannot tell
+whether a writer omitted the terminator and started a transparent
+tile with an all-zero word. An all-zero tile immediately after a
+separate terminator decodes normally.
+
 For a nonfinal uncompressed tile, the reader prefers its computed sample extent
 when that extent ends exactly at the next primary tile pointer. An unused mip
 pointer into those samples does not override that extent, including when the

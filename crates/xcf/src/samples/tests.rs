@@ -2391,20 +2391,25 @@ fn a_dummy_overlapping_the_image_header_does_not_bound_a_stored_zero_tile() {
 #[test]
 fn a_missing_path_table_terminator_does_not_claim_the_next_tile() {
     for pointer_shaped_tile in [false, true] {
-        check_path_table_pixel_boundary(false, false, pointer_shaped_tile);
+        check_path_table_pixel_boundary(false, false, pointer_shaped_tile, false);
     }
 }
 
 #[test]
 fn a_terminated_path_table_protects_its_boundary_after_a_backward_pointer() {
     for backward in [false, true] {
-        check_path_table_pixel_boundary(true, backward, false);
+        check_path_table_pixel_boundary(true, backward, false, false);
     }
 }
 
-fn check_path_table_pixel_boundary(terminated: bool, backward: bool, pointer_shaped_tile: bool) {
+#[test]
+fn transparent_tile_after_the_path_terminator_remains_readable() {
+    check_path_table_pixel_boundary(true, false, false, true);
+}
+
+fn check_path_table_pixel_boundary(terminated: bool, backward: bool, pointer_shaped_tile: bool, transparent: bool) {
     use crate::records::{Budget, Limits, StopReason};
-    let mut expected = [17, 34, 51, 68, 85, 102, 119, 136];
+    let mut expected = if transparent { [0; 8] } else { [17, 34, 51, 68, 85, 102, 119, 136] };
     let mut file = W::new(18);
     for word in [2, 1, 0, 150] {
         file.u32(word);
