@@ -7,6 +7,7 @@ pub(super) struct Timing {
     pub spans: Vec<Span>,
     pub frames: u64,
     pub has_short_frames: bool,
+    pub has_primary: bool,
 }
 
 pub(super) struct Span {
@@ -92,8 +93,8 @@ pub(super) fn index(src: &Src<'_>, t: &matroska::Track, rate: u32, tag_ns: Optio
         if spans.len() == t.samples.len() {
             // Compare the entire final block with its nearest tick. A shorter duration
             // trims this block locally, without rounding its start or CodecDelay.
-            let (num, den) = t.timebase;
-            let scale = rate64.checked_mul(num)?;
+            let (num, mut den) = t.timebase;
+            let mut scale = rate64.checked_mul(num)?;
             let mut measured = total;
             if ticks == 0
                 && let Some(ns) = tag_ns
@@ -103,7 +104,16 @@ pub(super) fn index(src: &Src<'_>, t: &matroska::Track, rate: u32, tag_ns: Optio
                 let ns_per_tick = num.checked_mul(1_000_000_000)? / den;
                 let delay = rescale_round(t.codec_delay_ns, ns_per_tick, 1);
                 let origin = t.samples[0].pts.saturating_add(i64::try_from(delay).ok()?);
-                ticks = rescale_round(ns, ns_per_tick, 1).saturating_sub(origin.max(0) as u64);
+                // Only tick-aligned tags have the same rounding ambiguity as
+                // BlockDuration. Keep finer end times in nanoseconds.
+                let elapsed = ns.saturating_sub((origin.max(0) as u64).saturating_mul(ns_per_tick));
+                if elapsed.is_multiple_of(ns_per_tick) {
+                    ticks = elapsed.checked_div(ns_per_tick)?;
+                } else {
+                    ticks = elapsed;
+                    scale = rate64;
+                    den = 1_000_000_000;
+                }
                 measured = decoded;
             }
             let expected = rescale_round(measured, scale, den);
@@ -117,5 +127,5 @@ pub(super) fn index(src: &Src<'_>, t: &matroska::Track, rate: u32, tag_ns: Optio
             }
         }
     }
-    (!spans.is_empty()).then_some(Timing { spans, frames, has_short_frames })
+    (!spans.is_empty()).then_some(Timing { spans, frames, has_short_frames, has_primary: decoded != 0 })
 }

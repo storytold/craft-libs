@@ -1134,8 +1134,12 @@ fn open_mkv<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
         && let Some(timing) = ac3_mkv::index(src, t, rate, track_duration_tag(&file.tags, t.uid))
     {
         let frames = Some(timing.frames.saturating_sub(skip));
+        // Padding can exhaust a programme. Dependent substreams alone never form one.
+        let has_primary = timing.has_primary;
         let packets = Packets::Ac3Mkv { demux: Box::new(demux), track, timing, next: 0 };
-        return Some(Ok(with_decoder(container, packets, probe, skip, frames, frames)));
+        let mut reader = with_decoder(container, packets, probe, skip, frames, frames);
+        reader.empty_ok = has_primary;
+        return Some(Ok(reader));
     }
     // Packet starts come from the packets where they can: block timestamps are rounded (to
     // milliseconds by default). ALAC packets are all its frame length except the last, so every
@@ -1953,6 +1957,30 @@ mod ac3_tests {
         }
     }
 
+    #[test]
+    fn matroska_short_syncframes_reuse_exponents_across_seek_boundaries() {
+        use craft_media::matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
+        let mut track = TrackSpec::new(TrackKind::Audio, "A_EAC3");
+        track.audio = Some((48000., 1, None));
+        let mut w = MkvWriter::new(std::io::Cursor::new(Vec::new()), vec![track], MuxOptions::default()).unwrap();
+        for i in 0..20 {
+            w.write_frame(0, i * 256 * 1_000_000_000 / 48000, true, &single_block_eac3(i == 0), None).unwrap();
+        }
+        let file = w.finish().unwrap().into_inner();
+        let (_, linear) = crate::decode(&file, Some("mka")).unwrap();
+        assert_eq!(linear.frames(), 5120);
+        assert!(linear.channels[0][3072..].iter().any(|s| s.abs() > 1e-5));
+        let mut reader = Decoder::from_bytes(&file, Some("mka"), &DecodeOptions::default()).unwrap();
+        for at in [3071, 3072, 3073] {
+            reader.seek(at).unwrap();
+            let mut tail = Vec::new();
+            while let Some(block) = reader.next_block().unwrap() {
+                tail.extend_from_slice(&block.channels[0]);
+            }
+            assert_eq!(tail, linear.channels[0][at as usize..]);
+        }
+    }
+
     /// One-block E-AC-3 syncframes may reuse exponents sent long before a seek target.
     #[test]
     fn a_seek_in_one_block_e_ac3_keeps_exponents_sent_before_the_preroll() {
@@ -2006,6 +2034,51 @@ mod eac3_7_1_tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn grouped_matroska_rear_pairs_add_channels_without_adding_time() {
+        use craft_media::matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
+        let (_, packets) = seven_one();
+        let mut t = TrackSpec::new(TrackKind::Audio, "A_EAC3");
+        t.audio = Some((48000., 8, None));
+        let mut w = MkvWriter::new(std::io::Cursor::new(Vec::new()), vec![t], MuxOptions::default()).unwrap();
+        for (i, pair) in packets.chunks(2).enumerate() {
+            let data: Vec<_> = pair.iter().flat_map(|p| p.data.iter().copied()).collect();
+            w.write_frame(0, i as i64 * 64_000_000, true, &data, None).unwrap();
+        }
+        let file = w.finish().unwrap().into_inner();
+        let mut dec = Decoder::from_bytes(&file, Some("mka"), &DecodeOptions::default()).unwrap();
+        let linear = reference(&packets);
+        assert_eq!((dec.info().channels, dec.info().frames), (8, linear[0].len() as u64));
+        assert!(read_all(&mut dec) == linear);
+        for at in [6143, 6144, 6145] {
+            dec.seek(at).unwrap();
+            for (samples, expected) in read_all(&mut dec).iter().zip(&linear) {
+                assert!(samples == &expected[at as usize..], "seek {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn matroska_dependent_only_is_not_a_fully_trimmed_programme() {
+        use craft_media::matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
+        let (_, packets) = seven_one();
+        let data = &packets[0].data;
+        let dependent = &data[crate::ac3::parse_header(data).unwrap().frame_bytes..];
+        for (packet, discard) in [(dependent, 0), (data.as_slice(), 32_000_000)] {
+            let mut t = TrackSpec::new(TrackKind::Audio, "A_EAC3");
+            t.audio = Some((48000., 8, None));
+            let mut w = MkvWriter::new(std::io::Cursor::new(Vec::new()), vec![t], MuxOptions::default()).unwrap();
+            w.write_frame_with_discard_padding(0, 0, true, packet, None, discard).unwrap();
+            let file = w.finish().unwrap().into_inner();
+            let mut dec = Decoder::from_bytes(&file, Some("mka"), &DecodeOptions::default()).unwrap();
+            if discard == 0 {
+                assert!(matches!(dec.next_block(), Err(crate::AudioError::Malformed(_))));
+            } else {
+                assert!(dec.next_block().unwrap().is_none());
+            }
+        }
     }
 
     #[test]

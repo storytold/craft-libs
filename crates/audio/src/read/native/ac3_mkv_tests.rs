@@ -108,7 +108,67 @@ fn a_rounded_duration_tag_preserves_the_last_samples() -> TestResult {
     assert_eq!(timed(383u64), Some(16896));
     assert_eq!(timed(380), Some(16758));
     assert_eq!(timed(10), Some(16896));
+    // A tag can name a finer end than a timestamp tick.
+    assert_eq!(super::ac3_mkv::index(&src, t, 44100, Some(380_250_000)).map(|v| v.frames), Some(16769));
+    // Even a precise trim within the tick that represents the full track counts.
+    assert_eq!(super::ac3_mkv::index(&src, t, 44100, Some(382_750_000)).map(|v| v.frames), Some(16879));
     t.samples.last_mut().ok_or("last header")?.size = 7;
     assert!(super::ac3_mkv::index(&src, t, 44100, None).is_none());
+    Ok(())
+}
+
+/// The muxer normally flushes its pending lace before writing a padded block.
+/// Supply a fixed lace payload and set the Block flags after muxing so padding
+/// really spans two frames of one BlockGroup (RFC 9559).
+#[test]
+fn signed_discard_crosses_a_lace_and_seeks_match_both_edges() -> TestResult {
+    let mut enc = Encoder::new(Config { codec: Codec::Ac3, sample_rate: 48_000, bitrate_kbps: 192, mode: CodingMode::Mono, lfe: false })?;
+    let signal: Vec<_> = (0..15_360).map(|n| 0.3 * (n as f32 * 0.061).sin()).collect();
+    let packets = enc.push(&[&signal])?;
+    let raw: Vec<_> = packets[..8].iter().flat_map(|p| p.data.iter().copied()).collect();
+    let (_, linear) = crate::decode(&raw, None)?;
+    for padding in [-40_000_000, 40_000_000, i64::MIN, i64::MAX] {
+        let mut spec = TrackSpec::new(TrackKind::Audio, "A_AC3");
+        spec.audio = Some((48000., 1, None));
+        spec.codec_delay_ns = 4_333_333; // 208 samples
+        let opts = MuxOptions { lacing: LacingMode::FixedOrEbml, ..Default::default() };
+        let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![spec], opts)?;
+        for i in [0, 1, 2, 4, 5, 6, 7] {
+            let pts = i as i64 * 32_000_000 - 4_333_333;
+            if i == 2 {
+                let lace = [&[1][..], &packets[i].data, &packets[i + 1].data].concat();
+                w.write_frame_with_discard_padding(0, pts, true, &lace, Some(64_000_000), padding)?;
+            } else {
+                w.write_frame(0, pts, true, &packets[i].data, Some(32_000_000))?;
+            }
+        }
+        let mut file = w.finish()?.into_inner();
+        let index = craft_media::matroska::open(&file[..])?;
+        let at = index.tracks[0].samples[2].offset as usize;
+        file[at - 1] |= 0x04;
+        let index = craft_media::matroska::open(&file[..])?;
+        let track = &index.tracks[0];
+        assert_eq!(track.samples.len(), 8);
+        assert_eq!(track.block_padding_ns(2), Some(padding));
+        assert_eq!(track.block_padding_ns(3), None);
+        let mut expected = linear.channels[0].clone();
+        let cut = if padding.unsigned_abs() == 40_000_000 { 1920 } else { 3072 };
+        let first = if padding < 0 { 3072 } else { 6144 - cut };
+        expected.drain(first..first + cut);
+        let expected = &expected[208..];
+        let mut reader = Decoder::from_bytes(&file, Some("mka"), &DecodeOptions::default())?;
+        assert_eq!(reader.info().frames, expected.len() as u64);
+        assert!(crate::decode(&file, Some("mka"))?.1.channels[0] == expected);
+        for edge in [3072 - 208, 6144 - cut - 208, expected.len() - 1] {
+            for pos in edge - 1..=edge + 1 {
+                assert_eq!(reader.seek(pos as u64)?, pos as u64);
+                let mut tail = Vec::new();
+                while let Some(b) = reader.next_block()? {
+                    tail.extend_from_slice(&b.channels[0]);
+                }
+                assert!(tail == expected[pos..], "padding {padding}, seek {pos}");
+            }
+        }
+    }
     Ok(())
 }
