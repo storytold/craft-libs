@@ -30,6 +30,8 @@ use crate::{BlackLevel, Camera, Cfa, ColorData, Limits, Mode, OpcodeLists, Orien
 use craft_tiff::{ByteOrder, Ifd, Tiff};
 use rayon::prelude::*;
 
+mod legacy;
+
 const CROP_TOP_LEFT: u16 = 0x0110;
 const CROPPED_SIZE: u16 = 0x0111;
 const XTRANS_LAYOUT: u16 = 0x0131;
@@ -187,9 +189,21 @@ fn fuji_kelvin_presets(ifd: &Ifd) -> Option<crate::kelvin::KelvinPresets> {
     crate::kelvin::KelvinPresets::from_neutral_pair(a, d65)
 }
 
+fn camera_and_orientation(bytes: &[u8], h: &Header) -> (Camera, Orientation) {
+    let exif = h.jpeg.and_then(jpeg_exif_tiff);
+    let ifd0 = exif.as_ref().and_then(|t| t.ifds.first());
+    let orientation = Orientation::from_exif(ifd0.and_then(|i| i.u16(craft_tiff::tags::ORIENTATION)).unwrap_or(1));
+    let camera =
+        ifd0.map(Camera::from_ifd0).unwrap_or_else(|| Camera { model: Some(camera_name(bytes)).filter(|n| !n.is_empty()), ..Default::default() });
+    (camera, orientation)
+}
+
 pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> {
     let h = header(bytes)?;
     let raw = h.raw.ok_or_else(|| RawError::Corrupt("RAF without raw data".into()))?;
+    if !raw.starts_with(b"II*\0") && !raw.starts_with(b"MM\0*") && record(&h, 0x0121).is_some() {
+        return legacy::decode(bytes, &h, raw, mode, limits);
+    }
     let ifd = raw_ifd(raw)?;
     let get = |t: u16| ifd.u64(t).map(|v| usize::try_from(v).map_err(|_| RawError::Limit("RAF IFD value too large"))).transpose();
     let (w, hgt) = (get(0xf001)?.unwrap_or(0), get(0xf002)?.unwrap_or(0));
@@ -279,9 +293,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         ifd.f64s(0xf00e).filter(|v| v.len() >= 3 && v.iter().take(3).all(|x| *x > 0.0)).map(|v| [(v[1] / v[0]) as f32, 1.0, (v[2] / v[0]) as f32]);
     let (white, white_source) = white_from_data_sourced(&data, bits);
     let kelvin_presets = fuji_kelvin_presets(&ifd);
-    let exif = h.jpeg.and_then(jpeg_exif_tiff);
-    let ifd0 = exif.as_ref().and_then(|t| t.ifds.first());
-    let orientation = Orientation::from_exif(ifd0.and_then(|i| i.u16(craft_tiff::tags::ORIENTATION)).unwrap_or(1));
+    let (camera, orientation) = camera_and_orientation(bytes, &h);
     let img = RawImage {
         format: RawFormat::Raf,
         width: w,
@@ -301,9 +313,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         linearization_table: None,
         pixel_aspect: 1.0,
         opcodes: OpcodeLists { list3: crate::raf_lens::corrections(&camera_name(bytes), &ifd, active), ..Default::default() },
-        camera: ifd0
-            .map(Camera::from_ifd0)
-            .unwrap_or_else(|| Camera { model: Some(camera_name(bytes)).filter(|n| !n.is_empty()), ..Default::default() }),
+        camera,
         cinema: Default::default(),
         lens_metadata: Default::default(),
         notices: crate::RawNotices { assumed_cfa: record(&h, XTRANS_LAYOUT).is_none() && record(&h, 0x0130).is_none(), ..Default::default() },
