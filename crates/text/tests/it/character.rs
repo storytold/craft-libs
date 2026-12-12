@@ -322,6 +322,208 @@ fn the_digits_select_reports_the_picked_tag() {
     assert_eq!(picked, vec![CharacterChange::Digits("devanagari".to_owned())]);
 }
 
+/// Several layers with auto leading and different sizes: the leading is Auto, not mixed, so the leading field reads
+/// "(Auto)" while the size field reads Mixed. One size keeps showing the worked-out leading (36 pt × 120 % = 43.2).
+#[trial]
+fn auto_leading_over_a_mixed_size_reads_auto() {
+    let shown_in = |size: Option<f32>| {
+        let values = CharacterValues { size, leading: Some(Leading::Auto), kerning: Some(Kerning::Metrics), ..CharacterValues::default() };
+        let mut fixture = Fixture::new(move |ui| {
+            CharacterControls::new("Character", &values, &[], &[]).show(ui);
+        });
+        fixture.room(vec2(402.0, 600.0)).settle();
+        let in_field = |label: &str| {
+            let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field is shown")).rect;
+            let texts = fixture.texts();
+            texts.iter().filter(|run| field.contains_rect(run.rect) && !run.text.is_empty()).map(|run| run.text.clone()).collect::<Vec<_>>()
+        };
+        (in_field("Font size"), in_field("Leading"))
+    };
+    let (size, leading) = shown_in(None);
+    assert!(size.iter().any(|text| text == "Mixed"), "the size reads Mixed: {size:?}");
+    assert!(leading.iter().any(|text| text == "(Auto)"), "the leading reads (Auto): {leading:?}");
+    assert!(!leading.iter().any(|text| text == "Mixed" || text == "pt"), "the leading reads no Mixed and no unit: {leading:?}");
+    let (_, leading) = shown_in(Some(36.0));
+    // The decimal separator is the locale's ("43,2" in German).
+    assert!(leading.iter().any(|text| text.replace(',', ".") == "43.2"), "one size shows its auto leading: {leading:?}");
+    assert!(!leading.iter().any(|text| text == "(Auto)"), "one size shows no (Auto): {leading:?}");
+}
+
+/// A number typed into the "(Auto)" leading field sets a fixed leading.
+#[trial]
+fn a_number_typed_over_auto_leading_sets_a_fixed_leading() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+
+    let values = CharacterValues { size: None, leading: Some(Leading::Auto), ..CharacterValues::default() };
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+        sink.borrow_mut().extend(out.edits);
+    });
+    fixture.room(vec2(402.0, 600.0)).settle();
+    let leading = fixture.by_label("Leading").expect("the leading field is shown");
+    fixture.click(&leading).settle();
+    fixture.type_text("30").key(Key::Enter, Modifiers::NONE).settle();
+    let changes: Vec<CharacterChange> = edits.borrow().iter().filter_map(|e| e.value().cloned()).collect();
+    assert!(changes.contains(&CharacterChange::Leading(Leading::Fixed(30.0))), "typing 30 sets a fixed leading: {changes:?}");
+}
+
+/// The Auto leading over a mixed size is the edit's before: a number typed over it, and an edit cancelled over it,
+/// report Auto, not a fixed 0 pt.
+#[trial]
+fn an_edit_over_auto_leading_reports_auto_as_its_before() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use craft_behavior::{EditEvent, Mixed};
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+
+    let befores = |finish: Key| {
+        let values = CharacterValues { size: None, leading: Some(Leading::Auto), ..CharacterValues::default() };
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let sink = edits.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+            sink.borrow_mut().extend(out.edits);
+        });
+        fixture.room(vec2(402.0, 600.0)).settle();
+        let leading = fixture.by_label("Leading").expect("the leading field is shown");
+        fixture.click(&leading).settle();
+        fixture.type_text("30").key(finish, Modifiers::NONE).settle();
+        let befores: Vec<Mixed<CharacterChange>> = edits
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                EditEvent::Begin { before, .. } | EditEvent::Commit { before, .. } | EditEvent::Set { before, .. } => Some(before.clone()),
+                EditEvent::Cancel { before, .. } => before.clone(),
+                _ => None,
+            })
+            .filter(|before| matches!(before, Mixed::Same(CharacterChange::Leading(_))))
+            .collect();
+        befores
+    };
+    for finish in [Key::Enter, Key::Escape] {
+        let befores = befores(finish);
+        assert!(!befores.is_empty(), "{finish:?}: the edit reports its before");
+        assert!(
+            befores.iter().all(|before| *before == Mixed::Same(CharacterChange::Leading(Leading::Auto))),
+            "{finish:?}: the before is Auto: {befores:?}"
+        );
+    }
+}
+
+/// The Character panel over Auto leading at `size`, with a caller that applies every leading event it reports (a live
+/// update, a commit, a set, and a cancel's before) and shows the leading it then holds. `drive` edits the leading
+/// field; the result is the events and the leading the caller holds after them.
+fn applied_leading_edit(
+    size: Option<f32>,
+    drive: impl FnOnce(&mut Fixture),
+) -> (Vec<craft_behavior::EditEvent<craft_text::ui::character::CharacterChange>>, Leading) {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use craft_behavior::{EditEvent, Mixed};
+    use craft_text::ui::character::CharacterChange;
+
+    let held = Rc::new(Cell::new(Leading::Auto));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let (holds, sink) = (held.clone(), edits.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size, leading: Some(holds.get()), ..CharacterValues::default() };
+        let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+        for event in out.edits {
+            let landed = match &event {
+                EditEvent::Cancel { before: Some(Mixed::Same(CharacterChange::Leading(before))), .. } => Some(*before),
+                event => match event.value() {
+                    Some(CharacterChange::Leading(leading)) => Some(*leading),
+                    _ => None,
+                },
+            };
+            if let Some(landed) = landed {
+                holds.set(landed);
+            }
+            sink.borrow_mut().push(event);
+        }
+    });
+    fixture.room(vec2(402.0, 600.0)).settle();
+    let leading = fixture.by_label("Leading").expect("the leading field is shown");
+    fixture.click(&leading).settle();
+    drive(&mut fixture);
+    let events = edits.borrow().clone();
+    (events, held.get())
+}
+
+/// Typing a number over Auto leading and clearing it again proposes nothing for the blank: Enter on it commits no
+/// leading (the blank is no value, so the edit stays open to correct), and Escape then ends the gesture back at Auto,
+/// taking back the fixed leading the caller applied on the way. With a mixed size (the field reads "(Auto)") and with
+/// one size (it shows 36 × 120 % = 43.2).
+#[trial]
+fn a_cleared_edit_over_auto_leading_ends_back_at_auto() {
+    use craft_behavior::EditEvent;
+    use egui::{Key, Modifiers};
+
+    for size in [None, Some(36.0)] {
+        let (events, held) = applied_leading_edit(size, |fixture| {
+            fixture.type_text("30").settle();
+            fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+        });
+        assert!(
+            events.iter().all(|event| !matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. })),
+            "{size:?}: the blank commits nothing: {events:?}"
+        );
+        assert!(matches!(events.last(), Some(EditEvent::Update { .. })), "{size:?}: the edit stays open on the blank: {events:?}");
+
+        let (events, held_after_escape) = applied_leading_edit(size, |fixture| {
+            fixture.type_text("30").settle();
+            fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+        });
+        assert_eq!(held, Leading::Fixed(30.0), "{size:?}: the live update applied before the blank");
+        assert!(matches!(events.last(), Some(EditEvent::Cancel { .. })), "{size:?}: Escape ends the gesture: {events:?}");
+        assert_eq!(held_after_escape, Leading::Auto, "{size:?}: the leading is Auto again: {events:?}");
+    }
+}
+
+/// Once a caller has applied a live update (Auto, then a fixed 30 pt), the gesture still ends with Auto as its before:
+/// Escape takes the leading back to Auto, and Enter commits 30 pt over Auto, not over the fixed 43.2 pt the field showed
+/// for Auto at one size.
+#[trial]
+fn an_edit_after_a_live_update_keeps_auto_as_its_before() {
+    use craft_behavior::{EditEvent, Mixed};
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+
+    let auto = Mixed::Same(CharacterChange::Leading(Leading::Auto));
+    for size in [None, Some(36.0)] {
+        for (finish, ends_at) in [(Key::Escape, Leading::Auto), (Key::Enter, Leading::Fixed(30.0))] {
+            let (events, held) = applied_leading_edit(size, |fixture| {
+                fixture.key(Key::A, Modifiers::COMMAND).type_text("30").settle();
+                fixture.key(finish, Modifiers::NONE).settle();
+            });
+            assert!(
+                events.iter().any(|event| matches!(event, EditEvent::Update { .. })),
+                "{size:?} {finish:?}: the caller applied a live update: {events:?}"
+            );
+            let terminal = events.iter().rev().find(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }));
+            let before = match terminal {
+                Some(EditEvent::Commit { before, .. }) => Some(before.clone()),
+                Some(EditEvent::Cancel { before, .. }) => before.clone(),
+                _ => None,
+            };
+            assert_eq!(before, Some(auto.clone()), "{size:?} {finish:?}: the gesture ends with Auto as its before: {events:?}");
+            assert_eq!(held, ends_at, "{size:?} {finish:?}: {events:?}");
+        }
+    }
+}
+
 #[trial]
 fn character_scale_menus_apply_the_selected_percentage() {
     use craft_text::ui::character::CharacterChange;

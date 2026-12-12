@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use crate::ui::length::DocUnit;
 use crate::ui::type_options::{TextAntiAlias, TypeOptionWords};
-use craft_behavior::{ColumnWidth, EditEvent, IconId, Preview};
+use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed, Preview};
 use craft_theme::{Rgba, Srgba};
 use craft_ui::choice::Swatch;
 use craft_ui::contract::Bind;
@@ -46,8 +46,8 @@ pub use paragraph_dialog::{
     ParagraphPreview, ParagraphPreviewStyle, ParagraphTab, SpacingKind, SpecialIndent,
 };
 use rows::{
-    LengthRow, Lengths, PlainRow, Toggle, agree, family_field_keyed, font_height_entries, hidden_side, leading_menu, mark, mixed, number_change,
-    number_presets, plain, select_row, size_menu, string_entries, toggle_row,
+    LengthRow, Lengths, PlainRow, Toggle, agree, family_field_keyed, font_height_entries, hidden_side, leading_events, leading_menu, mark, mixed,
+    number_change, number_presets, plain, select_row, size_menu, string_entries, toggle_row,
 };
 pub use style_options::{
     STYLE_COLOR_KEY, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions, TextStyleOptionsOutput, TextStyleOptionsWords,
@@ -884,8 +884,8 @@ impl Outcome for CharacterControlsOutput {
 ///   the field (presets are shortcuts, not limits: any value in range can be typed). Ranges in points: size
 ///   0.1–1296, leading 0.1–5000, baseline shift −1296–1296; tracking and kerning −1000–10000; scales 0–1000 %. The
 ///   leading menu starts with an Auto row ([`Leading::Auto`]); while leading is Auto the field shows the font size
-///   × 120 %. The kerning menu starts with Metrics and Optical; while either is the kerning the field shows its name,
-///   and the name typed sets it.
+///   × 120 %, or "(Auto)" when the size is mixed. The kerning menu starts with Metrics and Optical; while either is
+///   the kerning the field shows its name, and the name typed sets it.
 /// - Family: craft-font-manager's `FontPicker` with `font-picker` and `font_picker`, else a
 ///   `Select` of `families`.
 /// - Toggles are toggle buttons in one row, pressed while on; Tab reaches each.
@@ -1120,7 +1120,13 @@ impl<'a> CharacterControls<'a> {
                             Some(Leading::Auto) => values.size.map(|size| size * AUTO_LEADING),
                             None => None,
                         };
-                        let value = mixed(points.map(|points| NamedOr::<AutoLeading>::Number(f64::from(points))));
+                        // Auto over a mixed size has no one number to show: it reads "(Auto)" (the leading is not mixed).
+                        let auto_over_mixed_size = values.leading == Some(Leading::Auto) && values.size.is_none();
+                        let value = if auto_over_mixed_size {
+                            Mixed::Same(NamedOr::Named(AutoLeading))
+                        } else {
+                            mixed(points.map(|points| NamedOr::<AutoLeading>::Number(f64::from(points))))
+                        };
                         let label = words.leading.clone();
                         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
                             let field = NumberField::named(label.clone(), Bind::given(value))
@@ -1129,6 +1135,7 @@ impl<'a> CharacterControls<'a> {
                                 .presets(&leading_presets)
                                 .scrub_by_label()
                                 .mixed_word(true)
+                                .derived(auto_over_mixed_size)
                                 .sizing(Sizing::FillWidth)
                                 .doc_key(keys::LEADING);
                             match leading_lengths.target {
@@ -1140,9 +1147,8 @@ impl<'a> CharacterControls<'a> {
                             .events
                         });
                         let events = field.inner.unwrap_or_default();
-                        edits.extend(events.map(|value: NamedOr<AutoLeading>| {
-                            let leading = value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32));
-                            CharacterChange::Leading(leading)
+                        edits.extend(leading_events(ui, events, values.leading, |value: NamedOr<AutoLeading>| {
+                            Some(value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32)))
                         }));
                     }
                     Cell::FontHeight => {

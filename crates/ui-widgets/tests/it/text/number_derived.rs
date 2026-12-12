@@ -3,7 +3,7 @@
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, NumberPick};
 use egui::{Key, Modifiers};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -80,4 +80,143 @@ fn a_blank_derived_number_shows_no_parentheses() {
     fixture.click(&field).settle();
     fixture.type_text("12").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(12.0), "a number typed over the blank is the field's value");
+}
+
+/// A derived, automatic field with no number to show (an automatic leading over several font sizes) reads the
+/// automatic word in parentheses, "(Auto)", with no unit after it; a number typed over it is the field's value.
+#[trial]
+fn a_blank_derived_automatic_field_reads_auto_in_parentheses() {
+    let value = Rc::new(Cell::new(None::<f64>));
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let (shown, seen) = (value.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shown.get();
+        let out = NumberField::new("Leading", Bind::bound(&mut current))
+            .id_salt("leading")
+            .unit_kind(UnitKind::Points)
+            .derived(true)
+            .automatic(true)
+            .show(ui);
+        seen.set(out.response.id);
+        shown.set(current);
+    });
+    fixture.settle();
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(texts.iter().any(|text| text == "(Auto)"), "the field reads (Auto): {texts:?}");
+    assert!(!texts.iter().any(|text| text == "pt"), "no unit follows the word: {texts:?}");
+    assert_eq!(fixture.tree().value(id.get()), Some("(Auto)"), "a screen reader reads (Auto) too");
+
+    let field = fixture.by_label("Leading").expect("the Leading number field");
+    fixture.click(&field).settle();
+    fixture.type_text("12").settle();
+    // The field draws no unit while its value is (Auto), so a screen reader is given none either.
+    assert_eq!(fixture.tree().value(id.get()), Some("12"), "the typed text is read without a unit the field does not draw");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(12.0), "a number typed over (Auto) is the field's value");
+}
+
+/// Without `derived`, an automatic blank field keeps its plain "Auto" placeholder.
+#[trial]
+fn a_blank_automatic_field_that_is_not_derived_reads_auto() {
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = None::<f64>;
+        NumberField::new("Resolution", Bind::bound(&mut current)).automatic(true).show(ui);
+    });
+    fixture.settle();
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(texts.iter().any(|text| text == "Auto") && !texts.iter().any(|text| text == "(Auto)"), "plain Auto: {texts:?}");
+}
+
+/// The one name of the named leading field below, tied to its presets row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Auto;
+
+/// The presets row of [`Auto`].
+const AUTO_ROW: u32 = 0;
+
+impl craft_ui::text::NumberName for Auto {
+    fn id(self) -> u32 {
+        AUTO_ROW
+    }
+
+    fn from_id(id: u32) -> Option<Self> {
+        (id == AUTO_ROW).then_some(Auto)
+    }
+}
+
+/// A derived field over a name (an automatic leading over several font sizes, held as the Auto name) reads the name in
+/// parentheses, "(Auto)", with no unit after it; an edit starts from the plain name, and a number typed over it is the
+/// field's value. Without `derived` the name reads plain, as before.
+#[trial]
+fn a_derived_name_reads_in_parentheses() {
+    use craft_ui::contract::Entry;
+    use craft_ui::text::NamedOr;
+
+    for derived in [true, false] {
+        let value = Rc::new(Cell::new(NamedOr::Named(Auto)));
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let (shown, seen) = (value.clone(), id.clone());
+        let presets = vec![Entry::new(NumberPick::Choice(AUTO_ROW), "Auto"), Entry::new(NumberPick::Number(12.0), "12")];
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            let out = NumberField::named("Leading", Bind::bound(&mut current))
+                .id_salt("leading")
+                .unit_kind(UnitKind::Points)
+                .presets(&presets)
+                .derived(derived)
+                .show(ui);
+            seen.set(out.response.id);
+            shown.set(current);
+        });
+        fixture.settle();
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        let reads = if derived { "(Auto)" } else { "Auto" };
+        assert!(texts.iter().any(|text| text == reads), "derived {derived}: the field reads {reads}: {texts:?}");
+        if !derived {
+            continue;
+        }
+        assert!(!texts.iter().any(|text| text == "pt"), "no unit follows the derived name: {texts:?}");
+        assert_eq!(fixture.tree().value(id.get()), Some("(Auto)"), "a screen reader reads (Auto) too");
+
+        let field = fixture.by_label("Leading").expect("the Leading number field");
+        fixture.click(&field).settle();
+        assert_eq!(fixture.tree().value(id.get()), Some("Auto"), "an edit starts from the plain name");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("12").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(value.get(), NamedOr::Number(12.0), "a number typed over (Auto) is the field's value");
+    }
+}
+
+/// A content-sized field fitted to its value is measured for the derived word it shows at rest: "(Auto)" takes a
+/// wider field than the plain "Auto" of the same field without `derived`, and shows whole inside it.
+#[trial]
+fn a_content_sized_field_is_measured_for_its_derived_word() {
+    use craft_ui::contract::{Entry, Sizing};
+    use craft_ui::text::{NamedOr, NumberFit};
+
+    let boxes = Rc::new(Cell::new([egui::Rect::NOTHING; 2]));
+    let seen = boxes.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let presets = vec![Entry::new(NumberPick::Choice(AUTO_ROW), "Auto")];
+        let field = |ui: &mut egui::Ui, label: &str, derived: bool| {
+            let mut value = NamedOr::Named(Auto);
+            NumberField::named(label.to_owned(), Bind::bound(&mut value))
+                .presets(&presets)
+                .derived(derived)
+                .fit(NumberFit::Value)
+                .sizing(Sizing::Content)
+                .show(ui)
+                .response
+                .rect
+        };
+        let derived = field(ui, "Leading", true);
+        let plain = field(ui, "Kerning", false);
+        seen.set([derived, plain]);
+    });
+    fixture.settle();
+    fixture.idle(3);
+    let [derived, plain] = boxes.get();
+    assert!(derived.width() > plain.width(), "the derived field {derived:?} is wider than the plain one {plain:?}");
+    let text = fixture.texts().iter().find(|text| text.text == "(Auto)").expect("the derived word is painted").clone();
+    assert!(derived.contains_rect(text.rect), "the word {:?} lies inside the field {derived:?}", text.rect);
+    assert!(text.clip.contains_rect(text.rect), "the word {:?} is not cut by its clip {:?}", text.rect, text.clip);
 }
