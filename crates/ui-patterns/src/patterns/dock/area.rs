@@ -1674,7 +1674,7 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
         let (closing, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| rank(row) < 2);
         group.extend(closing);
         group.sort_by_key(rank);
-        if !rest.is_empty() {
+        if !group.is_empty() && !rest.is_empty() {
             group.push(PanelRow::Separator);
         }
         group.extend(rest);

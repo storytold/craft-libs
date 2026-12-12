@@ -183,13 +183,13 @@ impl DockPanels<usize> for PanelMenuWithCloseOnly {
 
 #[trial]
 fn a_single_panel_can_keep_only_the_dock_closing_rows() {
-    let menu_rows = |active| {
+    use craft_ui::docking::DockMenuOrder;
+    let menu_rows = |active, config: DockConfig| {
         let root = Node::tabs(vec![0usize, 1], active);
         let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
         let specs = Tracked::new(Specs);
         let mut fixture = Fixture::new(move |ui| {
-            let config = DockConfig::default().close_others_item(true).maximize_item(true).group_order_items(true);
-            DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut PanelMenuWithCloseOnly, config).show(ui);
+            DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut PanelMenuWithCloseOnly, config.clone()).show(ui);
         });
         fixture.room(Vec2::new(800.0, 600.0)).settle();
         let opener = fixture.by_label("Panel Menu").expect("the panel menu button");
@@ -197,11 +197,21 @@ fn a_single_panel_can_keep_only_the_dock_closing_rows() {
         let mut rows: Vec<_> =
             [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO].into_iter().flat_map(|role| fixture.by_role(role)).collect();
         rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
-        rows.into_iter().filter_map(|row| fixture.tree().name_of(row.node).map(str::to_owned)).collect::<Vec<_>>()
+        let menu_top = fixture.by_role(Role::MENU).first().expect("the open panel menu").rect.top();
+        let first_row_offset = rows.first().expect("the first menu row").rect.top() - menu_top;
+        (rows.into_iter().filter_map(|row| fixture.tree().name_of(row.node).map(str::to_owned)).collect::<Vec<_>>(), first_row_offset)
     };
-    assert_eq!(menu_rows(0), ["Panel commands", "Close", "Close Tab Group"]);
-    let other = menu_rows(1);
+    let config = DockConfig::default().close_others_item(true).maximize_item(true).group_order_items(true);
+    assert_eq!(menu_rows(0, config.clone()).0, ["Panel commands", "Close", "Close Tab Group"]);
+    let (other, _) = menu_rows(1, config.clone());
     assert!(other.iter().any(|row| row == "Float"), "the other panel keeps its dock rows");
+
+    let config = config.close_menu_items(false);
+    let (host_first, host_first_offset) = menu_rows(0, config.clone());
+    let (dock_first, dock_first_offset) = menu_rows(0, config.menu_order(DockMenuOrder::DockFirst));
+    assert_eq!(host_first, ["Panel commands"]);
+    assert_eq!(dock_first, host_first);
+    assert_eq!(dock_first_offset, host_first_offset, "an empty dock section adds no divider above the host row");
 }
 
 /// The group's header parts at its end edge come after its tabs in Tab order, in the order they sit: the drag band,
