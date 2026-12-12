@@ -166,7 +166,7 @@ fn take_out(xml: &str, files: &mut Vec<(String, Vec<u8>)>, folders: &mut Vec<(St
                     if let Some(holder) = part.holder {
                         let Some(before) = xml.get(pos..holder.href_at) else { continue };
                         let Some(after) = xml.get(holder.href_at..part.start) else { continue };
-                        if take_picture(before, after, body, holder.ole, out, files, max_entry).is_none() {
+                        if take_picture(before, after, body, holder.ole, &mut out, files, max_entry).is_none() {
                             continue;
                         }
                     } else {
