@@ -267,7 +267,10 @@ impl Writer<'_> {
                         match pc {
                             Piece::Text(t) if !t.is_empty() => w.leaf(if del { "w:delText" } else { "w:t" }, &[("xml:space", "preserve")], t),
                             Piece::Tab => w.empty("w:tab", &[]),
-                            Piece::Br(None) => w.empty("w:br", &[]),
+                            Piece::Br(None) => match props.break_clear {
+                                Some(c) => w.empty("w:br", &[("w:clear", c.ooxml())]),
+                                None => w.empty("w:br", &[]),
+                            },
                             Piece::Br(Some(t)) => w.empty("w:br", &[("w:type", t)]),
                             Piece::NbHyphen => w.empty("w:noBreakHyphen", &[]),
                             Piece::SoftHyphen => w.empty("w:softHyphen", &[]),

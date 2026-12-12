@@ -122,8 +122,13 @@ impl Reader<'_> {
         let tracked_inside = f.buf.iter().any(|(_, p)| (p.ins, p.del) != (f.props.ins, f.props.del));
         // A uniform result needs one formatting revision; a mix needs independent runs.
         let mixed_format_changes = f.buf.windows(2).any(|pair| pair[0].1.fmt_change != pair[1].1.fmt_change);
+        // A text result keeps no run properties of its own: a break clearing floats keeps its run.
+        let clearing_break = f.buf.iter().any(|(_, p)| p.break_clear.is_some());
         if !nested_in_instr
-            && (tracked_inside || mixed_format_changes || f.buf.iter().any(|(it, _)| matches!(it, Item::Obj(o) if o.frame().is_some())))
+            && (tracked_inside
+                || mixed_format_changes
+                || clearing_break
+                || f.buf.iter().any(|(it, _)| matches!(it, Item::Obj(o) if o.frame().is_some())))
         {
             self.emit_obj(
                 sc,

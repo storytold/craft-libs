@@ -66,6 +66,8 @@ fn tiny_png() -> Vec<u8> {
 #[test]
 fn every_char_prop_round_trips() {
     let all = CharProps {
+        // Read and written on line breaks only (break_clear.rs); this text has none.
+        break_clear: None,
         style: Some("Strong".into()),
         font: Some("Georgia".into()),
         // Theme slots naming Georgia in the document's theme (set below).

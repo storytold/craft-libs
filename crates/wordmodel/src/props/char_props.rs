@@ -299,6 +299,39 @@ impl Highlight {
     }
 }
 
+/// The floating objects a text-wrapping line break clears (`w:br/@w:clear`, ECMA-376
+/// §17.18.3 ST_BrClear): the line after the break starts below those on this side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BreakClear {
+    None,
+    Left,
+    Right,
+    All,
+}
+
+impl BreakClear {
+    /// The `w:clear` value, or `None` for an unknown one.
+    pub fn from_ooxml(value: &str) -> Option<Self> {
+        match value.trim() {
+            "none" => Some(Self::None),
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    pub fn ooxml(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::All => "all",
+        }
+    }
+}
+
 /// The text size, in points, of a run whose size no style or default sets.
 pub const DEFAULT_FONT_SIZE: f32 = 11.0;
 
@@ -306,6 +339,10 @@ pub const DEFAULT_FONT_SIZE: f32 = 11.0;
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CharProps {
+    /// The floats a text-wrapping line break in this run clears ([`BreakClear`]); read on line
+    /// breaks only, and not formatting: Clear Formatting keeps it, styles never set it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub break_clear: Option<BreakClear>,
     /// Character style id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
@@ -654,7 +691,7 @@ impl CharProps {
             self.link_tooltip = None;
             self.link_history = None;
         }
-        drop_same_fields!(self, base; ins, del, ligatures);
+        drop_same_fields!(self, base; ins, del, ligatures, break_clear);
     }
 
     /// Apply every `Some` field of `patch` on top of `self`.
@@ -709,7 +746,7 @@ impl CharProps {
             self.link_tooltip = patch.link_tooltip.clone();
             self.link_history = patch.link_history;
         }
-        overlay_fields!(self, patch; ins, del, fmt_change, ligatures);
+        overlay_fields!(self, patch; ins, del, fmt_change, ligatures, break_clear);
     }
     pub fn overlaid(mut self, patch: &CharProps) -> CharProps {
         self.overlay(patch);
@@ -739,13 +776,15 @@ impl CharProps {
             ins: self.ins,
             del: self.del,
             fmt_change: self.fmt_change.clone(),
-            // A symbol stays the symbol it is.
+            // A symbol stays the symbol it is, and a break clears what it cleared.
             sym_font: self.sym_font.clone(),
+            break_clear: self.break_clear,
             ..Default::default()
         }
     }
-    /// Just the formatting: without the link, revision marks and tracked formatting change.
+    /// Just the formatting: without the link, revision marks, tracked formatting change and
+    /// break clearing.
     pub fn formatting(&self) -> CharProps {
-        CharProps { link: None, link_tooltip: None, link_history: None, ins: None, del: None, fmt_change: None, ..self.clone() }
+        CharProps { break_clear: None, link: None, link_tooltip: None, link_history: None, ins: None, del: None, fmt_change: None, ..self.clone() }
     }
 }
