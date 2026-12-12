@@ -1,11 +1,10 @@
 //! What the system clipboard offers and how it is written, per platform.
 //!
-//! arboard writes the bitmap, or the HTML with its text, or the text, on every desktop platform.
-//! What it can't hold goes beside it where the platform lets a second writer add formats: on
+//! Each platform publishes the primary bitmap, HTML with text, text, or file list.
+//! Extra formats go beside it where the platform supports a second writer: on
 //! Windows and macOS RTF, MathML, SVG, PDF (macOS only: Windows has no standard PDF format) and
 //! (beside a bitmap) PNG and HTML, after arboard's write; on Wayland everything in one offer. On
-//! X11 arboard owns the selection and serves only its own targets, so a copy there carries text
-//! and HTML, or the bitmap, alone. Reading another program's RTF, SVG and PDF works on all four
+//! X11 a native offer serves text and HTML, the bitmap as PNG, or a prepared file list. Reading another program's RTF, SVG and PDF works on all four
 //! (PDF except on Windows), and the PNG a write added beside its bitmap reads back on Windows,
 //! macOS and Wayland. An app's own type (`is_custom`) goes beside them under its own name (a registered format on
 //! Windows), on every platform but X11.
@@ -40,8 +39,7 @@ pub(super) type WaylandClient = std::sync::Arc<craft_wayland::clipboard::Wayland
 #[cfg(not(target_os = "linux"))]
 pub(super) type WaylandClient = ();
 
-/// The platform's offer state: the cached X11 `TARGETS` connection, the macOS change count recorded at a write and
-/// the names Windows registers custom formats under.
+/// The platform's cached clipboard readers, ownership state and the names Windows registers custom formats under.
 pub(super) struct Offer {
     state: platform::State,
 }
@@ -68,6 +66,16 @@ impl Offer {
         self.state.name_custom(mime, windows_name);
         #[cfg(not(windows))]
         let _ = (mime, windows_name);
+    }
+
+    pub(super) fn begin_read(&mut self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.state.begin_read();
+    }
+
+    pub(super) fn end_read(&mut self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.state.end_read();
     }
 
     pub(super) fn attach_wayland_display<D>(&mut self, display: std::sync::Arc<D>)
@@ -148,7 +156,7 @@ struct Plan<'a> {
     custom: Vec<Custom<'a>>,
 }
 
-/// Which of a plan's shapes a write takes: arboard holds a bitmap, rich text or a file list, one of them.
+/// Which of a plan's shapes a write takes: a bitmap, rich text or a file list, one of them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Primary {
     Picture,
@@ -208,8 +216,8 @@ impl<'a> Plan<'a> {
     }
 }
 
-/// arboard's part of a write: the bitmap, else the HTML with its text, else the text. Answers
-/// the index of the flavour it wrote and the shape it took.
+/// The primary bitmap, HTML with text, text, or file list written through the handle.
+/// Returns the index and kind of the content written.
 fn arboard_write(handle: &mut arboard::Clipboard, plan: &Plan<'_>) -> Result<(usize, Primary), ClipboardError> {
     match plan.primary().ok_or(ClipboardError::NoFormat)? {
         Primary::Picture => {
@@ -256,9 +264,8 @@ fn picture_signature(plan: &Plan<'_>) -> Option<u64> {
     }
 }
 
-/// Every flavour the platform can hold through `arboard`, tagged with `owner`; the index of the
-/// first one written. On Unix/Linux, `try_wayland_write` already attempted native Wayland before
-/// falling back here.
+/// Writes the primary content and any additional formats this platform supports.
+/// On Unix, `try_wayland_write` already attempted native Wayland before this fallback.
 pub(super) fn write(
     handle: &mut arboard::Clipboard,
     offer: &mut Offer,
