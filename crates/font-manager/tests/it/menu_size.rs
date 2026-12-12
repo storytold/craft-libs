@@ -278,6 +278,35 @@ fn the_menu_fits_a_small_window_at_each_scale() {
     }
 }
 
+/// A window with no room for both the least name and the least sample shows no samples, and one with room for both shows
+/// them. The rows end inside the window either way, and a filter that empties the list leaves the menu's rect.
+#[trial]
+fn a_list_too_narrow_for_its_samples_leaves_them_out() {
+    let faces: [&[u8]; 2] = [epaint_default_fonts::HACK_REGULAR, epaint_default_fonts::UBUNTU_LIGHT];
+    let cases = [
+        (FontPickerKind::Library, 240.0, false),
+        (FontPickerKind::Library, 320.0, false),
+        (FontPickerKind::Library, 400.0, true),
+        (FontPickerKind::Plain, 200.0, false),
+        (FontPickerKind::Plain, 300.0, true),
+    ];
+    for (kind, width, samples) in cases {
+        let of = Menu { kind, preview: FontPreviewSize::Large, window: Vec2::new(width, 600.0), scripts: &[], ..Menu::new(catalog_of(&faces)) };
+        let (mut fx, filters) = of.open();
+        let (row, sample) = (fx.by_label("Hack").expect("a family row").rect, fx.by_label("Hack: Sample").map(|sample| sample.rect));
+        assert_eq!(sample.is_some(), samples, "{kind:?} at {width}: {sample:?}");
+        assert!(row.right() <= width, "{kind:?} at {width}: {row:?} ends in the window");
+        assert!(sample.is_none_or(|sample| row.contains_rect(sample)), "{kind:?} at {width}: {sample:?} in {row:?}");
+        let all = menu(&fx);
+        let empty = filtered(&mut fx, &filters, |f| f.favorites = true);
+        assert!(same(empty, all), "{kind:?} at {width}: {empty:?}, unfiltered {all:?}");
+    }
+    // The rows without their samples are as high as rows with no samples chosen, and the menu as tall.
+    let of = |preview| Menu { kind: FontPickerKind::Plain, preview, window: Vec2::new(200.0, 600.0), recent: &[], ..Menu::new(families(0)) };
+    let (left_out, none) = (menu(&of(FontPreviewSize::Large).open().0), menu(&of(FontPreviewSize::None).open().0));
+    assert!(same(left_out, none), "{left_out:?} is as tall as {none:?}");
+}
+
 /// A short catalog's menu is as short as its fonts, and the rows of a family opened in it get their room.
 #[trial]
 fn a_short_list_is_no_taller_than_its_fonts_and_grows_by_an_opened_family() {

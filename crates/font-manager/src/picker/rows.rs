@@ -678,17 +678,14 @@ struct ListSize {
     least_sample: f32,
     /// How many rows the list holds with nothing typed and no filter on.
     entries: usize,
-    /// The family rows' height.
-    row: f32,
 }
 
-/// The list's size in the room the menu leaves it.
+/// The list's columns in the room the menu leaves it.
 struct ListPlace {
     width: f32,
-    height: f32,
     /// The name column's width.
     name: f32,
-    /// The sample column's width.
+    /// The sample column's width; 0 without samples and where they have no room.
     sample: f32,
 }
 
@@ -701,20 +698,28 @@ impl ListSize {
             sample: sample.side * SAMPLE_WIDTH,
             least_sample: sample.side,
             entries,
-            row: sample.row,
         }
     }
 
-    /// The list in `room`: its columns, narrowed to fit, the name before the sample, and as many whole rows as it holds
-    /// unfiltered up to what fits.
-    fn within(&self, room: egui::Vec2) -> ListPlace {
-        let across = room.x - self.star;
-        let name = self.name.min(across - self.sample).max(self.least_name);
-        let sample = self.sample.min(across - name).max(self.least_sample);
+    /// The columns in `room` points, narrowed to fit, the name before the sample. Their least widths may take up to
+    /// `beyond` points more, which widens the menu. Where that does not hold the least of both, there is no sample
+    /// column, and the name narrows to what is left.
+    fn within(&self, room: f32, beyond: f32) -> ListPlace {
+        let across = room - self.star;
+        let most = (across + beyond).max(0.0);
+        let samples = self.least_name + self.least_sample <= most;
+        let (sample, least_sample) = if samples { (self.sample, self.least_sample) } else { (0.0, 0.0) };
+        let name = self.name.min(across - sample).max(self.least_name).min(most);
+        let sample = sample.min(across - name).max(least_sample);
+        ListPlace { width: self.star + name + sample, name, sample }
+    }
+
+    /// The height of as many whole rows, each `row` points high, as the list holds unfiltered, up to what fits in `room`
+    /// points.
+    fn height(&self, room: f32, row: f32) -> f32 {
         // The half point keeps the last row when the room is the height of these very rows.
-        let fit = ((room.y + 0.5) / self.row).floor().max(1.0);
-        let rows = (self.entries.max(LEAST_ROWS) as f32).min(fit);
-        ListPlace { width: self.star + name + sample, height: rows * self.row, name, sample }
+        let fit = ((room + 0.5) / row).floor().max(1.0);
+        (self.entries.max(LEAST_ROWS) as f32).min(fit) * row
     }
 }
 
@@ -741,16 +746,17 @@ fn unfiltered_rows(picker: &FontPicker<'_>, infos: &FamilyInfos, settings: Optio
     host + recents + headings + families + actions + styles
 }
 
-/// The menu's layer in a window `window` points high: a dropdown whose share of the window is `kept_room` points more
+/// The menu's layer in a window of the size `window`: a dropdown whose share of the window is `kept_room` points higher
 /// than a dropdown's, so the line the filter area keeps while no filter is on takes no room from the classes and the
-/// list.
-fn menu_overlay(window: f32, kept_room: f32) -> Overlay {
+/// list. With it comes the window's width beyond the menu's share, which content at its least width may take.
+fn menu_overlay(window: egui::Vec2, kept_room: f32) -> (Overlay, f32) {
     let overlay = Overlay::dropdown().dismiss(Dismiss::new().focus_left(true));
     match overlay.fit {
-        OverlayFit::ContentCapped(share) if window > 0.0 => {
-            overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(share.x, (share.y + kept_room / window).min(1.0))))
+        OverlayFit::ContentCapped(share) if window.y > 0.0 => {
+            let fit = OverlayFit::ContentCapped(ViewportShare::new(share.x, (share.y + kept_room / window.y).min(1.0)));
+            (overlay.fit(fit), window.x * (1.0 - share.x))
         }
-        _ => overlay,
+        _ => (overlay, 0.0),
     }
 }
 
@@ -1024,7 +1030,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     // The field's list keys go to the family list, not to the class column beside it.
     let families = cx.id.with("families");
     let kept_room = if has_filters { kept_line + cx.style.row_gap } else { 0.0 };
-    let overlay = menu_overlay(cx.response.ctx.content_rect().height(), kept_room).list(families);
+    let (overlay, beyond) = menu_overlay(cx.response.ctx.content_rect().size(), kept_room);
+    let overlay = overlay.list(families);
     let faces_at = &*cx;
     let events = ui.show(popup, overlay, |ui, _| {
         let mut events = Vec::new();
@@ -1053,15 +1060,17 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             if has_filters || previews {
                 Divider::horizontal().show(ui);
             }
-            let height = list_size.within(ui.available_size()).height;
-            Row::new().least_height(LeastHeight::Points(height)).show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
                 if let (Some(filters), false, false) = (filters.as_mut(), hide_classes, chips) {
                     class_column(ui, filters, &words);
                 }
-                let place = list_size.within(ui.available_size());
+                let room = ui.available_size();
+                let place = list_size.within(room.x, beyond);
+                let (size, sample_size) =
+                    if place.sample > 0.0 { (size, sample_size) } else { (ThumbSize::None, faces_at.style.sample(ThumbSize::None)) };
                 let columns = list_columns(plain, size != ThumbSize::None, &place, &words);
-                // Whatever stands here, the rows or the text of an empty list, has the same room.
-                Stack::new().width(LeastWidth::Points(place.width.ceil() as u16)).room_height(height).show(ui, |ui, _| {
+                let height = list_size.height(room.y, sample_size.row);
+                let mut list = |ui: &mut egui::Ui| {
                     if information_loading {
                         Text::new(words.information_loading.clone()).show(ui);
                     }
@@ -1141,6 +1150,12 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     let pointer = craft_ui::runtime::pointer::hover_point_in(ui.ctx(), rows.response.rect);
                     under_pointer = pointer.and_then(|at| rows.shown.iter().find(|row| row.rect.contains(at)).map(|row| row.key.clone()));
                     events = rows.events;
+                };
+                // Whatever stands here, the rows or the text of an empty list, has the same room. The exact width wraps
+                // the text at the list's width, also where the least widths take more than the menu's share.
+                let width = Sizing::RoleWidth(LeastWidth::Points(place.width.ceil() as u16));
+                Row::new().least_height(LeastHeight::Points(height)).show(ui, |ui, _| {
+                    Stack::new().sizing(width).room_height(height).show(ui, |ui, _| list(ui));
                 });
             });
         });
