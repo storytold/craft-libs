@@ -13,7 +13,7 @@ mod opener;
 mod place;
 mod placement;
 pub(crate) mod popups;
-mod props;
+pub(crate) mod props;
 mod toggles;
 mod ui;
 

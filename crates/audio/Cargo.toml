@@ -84,7 +84,7 @@ mpa-encode = ["mpa-decode", "mp3-encode"]
 sbc = []
 # Sierra VMD sound decoder (`vmd::Decoder`): 8-bit PCM and 16-bit DPCM.
 vmd-decode = []
-# Multi-resolution waveform overviews (`peaks`).
+# Multi-resolution waveform overviews (`peaks`), and saving them to disk (`peak_file`).
 peaks = []
 # Encode AAC channels in parallel (with `aac-encode`).
 rayon = ["dep:rayon"]

@@ -41,6 +41,10 @@ pub(super) struct Sizes {
     pub(super) thumb_frame: f32,
     /// The least height of a row with a thumbnail.
     thumb_row: f32,
+    /// The square boxes a fitted thumbnail's picture fits into (`size.thumb.fit`), inside the frame.
+    fits: [f32; 3],
+    /// The room a fitted thumbnail row adds to its box: `space.gap.row` above and below and the thin rule between rows.
+    fit_pad: f32,
     pub(super) tight: f32,
     /// The room `space_above` adds: `space.gap.row`.
     pub(super) gap_row: f32,
@@ -111,6 +115,8 @@ impl Sizes {
             thumb_frame: tokens.stroke.thin,
             // A standard control and the panel padding, as the old `thumb_row_min`.
             thumb_row: if tight { row } else { tokens.size.control.md + tokens.space.pad.regular },
+            fits: [thumbs.fit.sm, thumbs.fit.md, thumbs.fit.lg],
+            fit_pad: 2.0 * tokens.space.gap.row + tokens.stroke.thin,
             tight: tokens.space.gap.tight,
             gap_row: tokens.space.gap.row,
             card_gap: tokens.space.gap.item,
@@ -149,6 +155,42 @@ impl Sizes {
             ThumbSize::Custom(points) => (points.length() * scale - self.thumb_pad).max(0.0),
             _ => thumb.pick(self.thumbs) * scale,
         }
+    }
+
+    /// The side of the square box a fitted thumbnail of `thumb` scaled by `scale` fits its picture into, inside the
+    /// frame: a token side, or for a custom size the scaled entered height less the room around the box and the frame.
+    fn fit_side(&self, thumb: ThumbSize, scale: f32) -> f32 {
+        let scale = scale.max(0.0);
+        match thumb {
+            ThumbSize::Custom(points) => (points.length() * scale - self.fit_pad - 2.0 * self.thumb_frame).max(0.0),
+            _ => thumb.pick(self.fits) * scale,
+        }
+    }
+
+    /// The slot of a fitted thumbnail of `thumb` scaled by `scale` whose picture has `aspect`: the picture's longer
+    /// side is the box's side, its shorter side follows in whole points (at least one), and the frame hugs it.
+    fn fitted(&self, thumb: ThumbSize, aspect: ThumbAspect, scale: f32) -> Vec2 {
+        let side = self.fit_side(thumb, scale);
+        if side <= 0.0 {
+            return Vec2::ZERO;
+        }
+        let ratio = aspect.of(1.0);
+        let picture = if ratio >= 1.0 { Vec2::new(side, (side / ratio).round().max(1.0)) } else { Vec2::new((side * ratio).round().max(1.0), side) };
+        picture + Vec2::splat(2.0 * self.thumb_frame)
+    }
+
+    /// The height of a row whose fitted thumbnails of `thumb` scaled by `scale` stand `high` with their frames, or the
+    /// box itself when `box_high`: that and the room around it, at least the row height; a custom size is the row's
+    /// scaled height itself, and a size scaled to nothing the row height.
+    fn fitted_height(&self, thumb: ThumbSize, scale: f32, high: f32, box_high: bool, detail: bool) -> f32 {
+        let base = match thumb {
+            ThumbSize::Custom(points) => (points.length() * scale.max(0.0)).max(self.label_line),
+            ThumbSize::None => self.row,
+            _ if self.fit_side(thumb, scale) <= 0.0 => self.row,
+            _ if box_high => (self.fit_side(thumb, scale) + 2.0 * self.thumb_frame + self.fit_pad).max(self.row),
+            _ => (high + self.fit_pad).max(self.row),
+        };
+        if detail { base.max(self.label_line + self.detail_line + self.gap) } else { base }
     }
 
     /// The width of a thumbnail slot `side` high whose picture, inside the slot's frame, has `aspect`.
@@ -291,26 +333,47 @@ impl ListRow<'_> {
 
     /// Whether the leading part holds thumbnails; without a first thumbnail or a thumbnail side none are placed.
     pub(super) fn shows_thumbs(&self, sizes: &Sizes) -> bool {
-        self.first.is_some() && self.thumb_side(sizes) > 0.0
+        let side = if self.fit.is_some() { sizes.fit_side(self.thumb, self.thumb_scale) } else { self.thumb_side(sizes) };
+        self.first.is_some() && side > 0.0
     }
 
     pub(super) fn shows_icon(&self, sizes: &Sizes) -> bool {
         self.icon.is_some() && self.lead.is_none() && self.lead_paint.is_none() && !self.shows_thumbs(sizes)
     }
 
+    /// The height of this row: as for any thumbnail row, or with fitted thumbnails (`thumb_fit`) as tall as its tallest
+    /// picture, or its box (`thumb_box_high`), and the room around it.
+    pub(super) fn height(&self, sizes: &Sizes) -> f32 {
+        if self.fit.is_none() {
+            return sizes.height(self.thumb, self.thumb_scale, self.detail_line());
+        }
+        let high = self.thumb_sizes(sizes).iter().map(|size| size.y).fold(0.0, f32::max);
+        sizes.fitted_height(self.thumb, self.thumb_scale, high, self.fit_box_high, self.detail_line())
+    }
+
+    /// The slot sizes of the first thumbnail and each extra one, in order, frames included.
+    pub(super) fn thumb_sizes(&self, sizes: &Sizes) -> Vec<Vec2> {
+        let first = self.thumb_size(sizes);
+        let extra = |thumb: &Thumb<'_>| match self.fit {
+            Some(fit) => sizes.fitted(self.thumb, thumb.aspect.unwrap_or(fit), self.thumb_scale),
+            None => first,
+        };
+        std::iter::once(first).chain(self.extras.iter().map(extra)).collect()
+    }
+
     /// The size of a row that is its thumbnails (`thumbnails_only`): the leading part wide, a thumbnail high.
     pub(super) fn thumbs_extent(&self, sizes: &Sizes, widths: &Widths) -> Vec2 {
-        Vec2::new(self.leading(sizes, widths).unwrap_or(0.0), self.thumb_size(sizes).y)
+        let high = self.thumb_sizes(sizes).iter().map(|size| size.y).fold(0.0, f32::max);
+        Vec2::new(self.leading(sizes, widths).unwrap_or(0.0), high)
     }
 
     /// The width of the leading part: every thumbnail and what is between them, the leading text's slot, or the icon;
     /// `None` for a row with none of them.
     fn leading(&self, sizes: &Sizes, widths: &Widths) -> Option<f32> {
-        let side = self.thumb_side(sizes);
         if self.shows_thumbs(sizes) {
-            let first = sizes.thumb_width(side, self.thumb_aspect);
+            let slots = self.thumb_sizes(sizes);
             let between = |extra: &Thumb<'_>| if extra.link.is_some() { sizes.icon } else { sizes.gap };
-            Some(first + self.extras.iter().map(|extra| first + between(extra)).sum::<f32>())
+            Some(slots[0].x + self.extras.iter().zip(&slots[1..]).map(|(extra, slot)| slot.x + between(extra)).sum::<f32>())
         } else if let Some(lead) = widths.lead {
             Some(lead)
         } else {
@@ -363,8 +426,11 @@ impl ListRow<'_> {
         self.line_limit.map_or(Wrap::Wrap, Wrap::Clamp)
     }
 
-    /// The thumbnail width and height of this row.
+    /// The width and height of this row's first thumbnail, frame included.
     pub(super) fn thumb_size(&self, sizes: &Sizes) -> Vec2 {
+        if let Some(fit) = self.fit {
+            return sizes.fitted(self.thumb, fit, self.thumb_scale);
+        }
         let side = self.thumb_side(sizes);
         Vec2::new(sizes.thumb_width(side, self.thumb_aspect), side)
     }
@@ -477,7 +543,9 @@ impl ListRow<'_> {
         // levels.
         let steps = self.steps();
         let past_disclosure = usize::from(steps > 0 && self.group.is_none());
-        (steps - past_disclosure + usize::from(self.clipped)) as f32 * sizes.indent + past_disclosure as f32 * sizes.icon
+        // A fitted thumbnail's clip room is its marker column alone (`place_in`).
+        let clip_step = usize::from(self.clipped && self.fit.is_none());
+        (steps - past_disclosure + clip_step) as f32 * sizes.indent + past_disclosure as f32 * sizes.icon
     }
 
     /// The column no text or toggle cell claims, which holds the label.
@@ -622,7 +690,12 @@ impl ListRow<'_> {
         let leading = self.leading(sizes, widths);
         let leading_width = leading.map_or(0.0, |side| side + sizes.gap);
         let disclosure = if self.keeps_disclosure() { sizes.icon } else { 0.0 };
-        let marker = if self.clipped { sizes.icon } else { 0.0 };
+        let marker = match () {
+            _ if !self.clipped => 0.0,
+            // A fitted thumbnail moves right by half its box, its frame included, and the clip arrow stands in that room.
+            _ if self.fit.is_some() => ((sizes.fit_side(self.thumb, self.thumb_scale) + 2.0 * sizes.thumb_frame) / 2.0).floor().max(sizes.icon),
+            _ => sizes.icon,
+        };
         let check = if self.check.is_some() { sizes.icon + sizes.gap } else { 0.0 };
         // A table's leading label column holds the chip at the cell's start, before the indent, in every row; else the
         // chip leads the label after the indent.
@@ -694,14 +767,15 @@ impl ListRow<'_> {
         let (mut icon, mut first, mut extras) = (None, None, Vec::new());
         match leading {
             Some(_) if self.shows_thumbs(sizes) => {
-                let size = self.thumb_size(sizes);
-                let place = |x: f32, width: f32| Rect::from_center_size(inner.span(x, width).center(), Vec2::new(width, size.y));
-                first = Some(place(at, size.x));
-                at += size.x;
-                for extra in &self.extras {
+                let slots = self.thumb_sizes(sizes);
+                // Centred in the row on whole points, so an odd-sized picture doesn't straddle a pixel.
+                let place = |x: f32, size: Vec2| Rect::from_min_size((inner.span(x, size.x).center() - size / 2.0).round(), size);
+                first = Some(place(at, slots[0]));
+                at += slots[0].x;
+                for (extra, size) in self.extras.iter().zip(&slots[1..]) {
                     let link = extra.link.is_some().then(|| inner.span(at, sizes.icon));
                     at += if link.is_some() { sizes.icon } else { sizes.gap };
-                    extras.push((place(at, size.x), link));
+                    extras.push((place(at, *size), link));
                     at += size.x;
                 }
             }
@@ -794,6 +868,8 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         thumb_pad: 4.0,
         thumb_frame: 1.0,
         thumb_row: 28.0,
+        fits: [30.0, 55.0, 78.0],
+        fit_pad: 9.0,
         tight: 2.0,
         gap_row: 0.0,
         card_gap: 0.0,

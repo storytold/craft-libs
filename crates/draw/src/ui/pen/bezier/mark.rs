@@ -105,9 +105,25 @@ pub(super) fn square(at: Pos2, side: f32) -> PaintShape {
     PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(side)), CornerRadius::ZERO)
 }
 
-/// A hollow anchor (or a handle end, `circle`) centred on `at`, filled with `fill`, outlined in the path's colour or the
-/// look's stroke.
-pub(super) fn paint_handle(mut draw: impl Paint, look: &HandleLook, circle: bool, at: Pos2, fill: Fill, color: Option<Srgba>) {
+/// The ring just outside a handle's rim: `color` (`overlay.halo`), `width` wide.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Halo {
+    pub(super) color: StyleColor,
+    pub(super) width: f32,
+}
+
+impl Halo {
+    pub(super) fn of(style: &BezierStyle) -> Self {
+        Halo { color: style.halo, width: style.halo_width }
+    }
+}
+
+/// A hollow anchor (or a handle end, `circle`) centred on `at` over its `halo`, filled with `fill`, outlined in the
+/// path's colour or the look's stroke. The halo keeps a white fill readable on a light canvas and the rim on a dark one.
+pub(super) fn paint_handle(mut draw: impl Paint, look: &HandleLook, halo: Halo, circle: bool, at: Pos2, fill: Fill, color: Option<Srgba>) {
+    let outer = look.side + look.stroke_width + 2.0 * halo.width;
+    let ring = if circle { PaintShape::Circle(at, outer / 2.0) } else { square(at, outer) };
+    draw.fill(&ring, halo.color);
     let shape = if circle { PaintShape::Circle(at, look.side / 2.0) } else { square(at, look.side) };
     match fill {
         Fill::Style(fill) => draw.fill(&shape, fill),
@@ -132,6 +148,8 @@ pub(super) struct MarkLooks {
     pub(super) control: HandleLook,
     /// The style's line color, for a path without a color of its own.
     pub(super) line: StyleColor,
+    /// The ring around every anchor and handle end.
+    pub(super) halo: Halo,
     /// Anchors draw as circles (the Curvature tool's look).
     pub(super) circles: bool,
 }
@@ -159,10 +177,10 @@ pub(super) fn paint_marks(marks: &[Mark], mut draw: impl Paint, looks: &MarkLook
         }
     }
     for mark in marks.iter().filter(|mark| mark.handle) {
-        paint_handle(&mut draw, &looks.control, true, mark.at, mark.fill, mark.color);
+        paint_handle(&mut draw, &looks.control, looks.halo, true, mark.at, mark.fill, mark.color);
     }
     for mark in marks.iter().filter(|mark| !mark.handle) {
-        paint_handle(&mut draw, &looks.anchor, looks.circles, mark.at, mark.fill, mark.color);
+        paint_handle(&mut draw, &looks.anchor, looks.halo, looks.circles, mark.at, mark.fill, mark.color);
     }
 }
 
@@ -227,16 +245,24 @@ pub(crate) fn paint_mark(draw: &Draw<'_>, view: &ObjectView, mark: HitMark<'_>, 
                 stroke(draw, &shape, StrokeWidth::Medium, color, style.line);
             }
             let at = view.to_screen(curve.eval(t.clamp(0.0, 1.0)));
-            paint_handle(draw, &style.anchor, false, at, Fill::Style(style.anchor.fill.off.rest), color);
+            paint_handle(draw, &style.anchor, Halo::of(style), false, at, Fill::Style(style.anchor.fill.off.rest), color);
         }
         BezierHit::Anchor { knot, .. } => {
             if let Some(knot) = path.knot(knot) {
-                paint_handle(draw, &style.close, false, view.to_screen(knot.anchor), Fill::Style(style.close.fill.off.hover), color);
+                paint_handle(draw, &style.close, Halo::of(style), false, view.to_screen(knot.anchor), Fill::Style(style.close.fill.off.hover), color);
             }
         }
         BezierHit::Handle { knot, side, .. } => {
             if let Some(knot) = path.knot(knot) {
-                paint_handle(draw, &style.close, true, view.to_screen(knot.handle(side)), Fill::Style(style.close.fill.off.hover), color);
+                paint_handle(
+                    draw,
+                    &style.close,
+                    Halo::of(style),
+                    true,
+                    view.to_screen(knot.handle(side)),
+                    Fill::Style(style.close.fill.off.hover),
+                    color,
+                );
             }
         }
         BezierHit::Fill { .. } => {}

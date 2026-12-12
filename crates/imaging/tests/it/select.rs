@@ -1209,6 +1209,33 @@ fn the_magnetic_lasso_shows_the_width_circle_under_the_precise_cursor() {
     }
 }
 
+// Under the precise cursor the width circle carries a centre mark on the hotspot and no operation badge; at the
+// minimum width the pointer is four dots round the hotspot instead (photocraft#19898).
+#[trial]
+fn the_magnetic_lasso_precise_cursor_marks_its_centre_and_shows_dots_at_width_one() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let (mut rig, _) = magnetic();
+    let over = rig.canvas().center();
+    let ctx = rig.fixture().ctx().clone();
+    rig.fixture().frame(vec![pointer::moved(over)]);
+    craft_ui::runtime::windows::WindowHost::of(&ctx).set_caps_lock(Some(true));
+    let cursor_at = |rig: &mut Rig<MagneticLassoTool<Circle>>, width: f32| {
+        rig.tool_mut().tool().settings_mut().width = width;
+        rig.fixture().frame(vec![pointer::moved(over + egui::vec2(width, 0.0))]);
+        rig.fixture().frame(Vec::new());
+        craft_ui::runtime::cursor::current(&ctx)
+    };
+    let circle = cursor_at(&mut rig, 10.0);
+    assert!(
+        matches!(circle, Some(Cursor::Painted(PaintedCursor::Circle { centre: true, badge: None, .. }))),
+        "width 10: a marked circle without a badge, {circle:?}"
+    );
+    for width in [1.0, 1.3] {
+        let dots = cursor_at(&mut rig, width);
+        assert_eq!(dots, Some(Cursor::Painted(PaintedCursor::FourDots)), "width {width}");
+    }
+}
+
 // The Lasso and the Polygonal Lasso follow the canvas's precise cursor too (Other Cursors > Precise, swapped by Caps
 // Lock): the crosshair, its centre the point the outline takes, while it is on; the arrow with the lasso icon otherwise.
 // Before, Caps Lock left the arrow and icon in place.
@@ -1571,6 +1598,52 @@ fn a_polygonal_lasso_alt_drag_shows_the_lasso_icon() {
         up(&mut rig, (220.0, 170.0), Mods::ALT);
         assert!(matches!(rig.tool().phase(), SelectPhase::Outline { .. }), "{what}: the outline stays open");
         assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: after the release");
+    }
+}
+
+// Pressing Alt after starting a Polygonal Lasso outline without Alt draws freehand during that first press, so the
+// cursor switches to the Lasso's icon with the latched badge until the button or Alt comes up (#6828).
+#[trial]
+fn alt_pressed_during_the_first_polygonal_press_shows_the_lasso_icon_while_drawing_freehand() {
+    use craft_behavior::{Cursor, CursorBadge, IconId, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    fn shown(cursor: Option<Cursor>) -> (IconId, Option<CursorBadge>) {
+        match cursor {
+            Some(Cursor::Painted(PaintedCursor::PointerTool { icon, badge, .. })) => (icon, badge),
+            other => panic!("an arrow with a tool icon, got {other:?}"),
+        }
+    }
+    let away = Rect::new(300.0, 250.0, 320.0, 270.0);
+    let polygon = || ToolIcon::PolygonalLasso.icon();
+    for (probe, start, badge, lasso, what) in [
+        (Fake::empty(), Modifiers::NONE, None, true, "a plain first press"),
+        (Fake::selected(away), Modifiers::SHIFT, Some(CursorBadge::Add), true, "a Shift first press"),
+        (Fake::empty(), Modifiers::ALT, None, false, "an Alt first press"),
+    ] {
+        let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), probe);
+        focus(&mut rig);
+        hold(&mut rig, start);
+        down(&mut rig, (100.0, 100.0), Mods { shift: start.shift, alt: start.alt, ..NONE });
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: at the press");
+
+        hold(&mut rig, start | Modifiers::ALT);
+        let drag_mods = Mods { shift: start.shift, alt: true, ..NONE };
+        drag_to(&mut rig, (125.0, 110.0), drag_mods);
+        drag_to(&mut rig, (150.0, 130.0), drag_mods);
+        assert_eq!(
+            shown(cursor_now(&mut rig)),
+            (if lasso { ToolIcon::Lasso.icon() } else { polygon() }, badge),
+            "{what}: Alt held during the first press's drag"
+        );
+        if lasso {
+            assert!(
+                matches!(rig.tool().phase(), SelectPhase::Outline { points, .. } if points > 2),
+                "{what}: the first-press Alt drag added freehand points"
+            );
+        }
+
+        up(&mut rig, (150.0, 130.0), drag_mods);
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: after releasing the first press");
     }
 }
 

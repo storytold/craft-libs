@@ -10,7 +10,7 @@ use crate::contract::{
 };
 use crate::primitives::IconSpec;
 use crate::runtime::env::{Label, WordSet as _};
-use crate::style::{ComponentStyle, Stateful, StyleCx, SurfaceKind, SurfaceLook};
+use crate::style::{ComponentStyle, FocusLook, Stateful, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::{DisplayOrder, IconId, ItemSource, Metrics, Selection, SpanLayout};
 use craft_i18n::Format;
 use craft_theme::TypeRole;
@@ -221,7 +221,7 @@ impl LogListLook {
     }
 }
 
-/// The style of the event list: the ground its app's [`LogListLook`] names.
+/// The style of the event list: the ground its app's [`LogListLook`] names, and the focus ring around the whole list.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct EventListStyle {
@@ -229,6 +229,8 @@ pub struct EventListStyle {
     metrics: Metrics,
     #[style(surface)]
     surface: Option<SurfaceLook>,
+    #[style(focus)]
+    focus: Option<FocusLook>,
 }
 
 /// The list of events: one selected event; an empty log says so.
@@ -281,7 +283,7 @@ impl Component for EventList<'_> {
     type Output = CollectionResponse<u64, RowEvent>;
 
     fn style(cx: &StyleCx<'_>, _: EventListStyleKey) -> EventListStyle {
-        EventListStyle { metrics: Metrics::default(), surface: LogListLook::surface(cx) }
+        EventListStyle { metrics: Metrics::default(), surface: LogListLook::surface(cx), focus: Some(cx.focus_look()) }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {

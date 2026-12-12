@@ -56,6 +56,17 @@ craft_ui::words! {
         opening: template "openingCard.title" = "Opening {name}…";
         /// The accessible name of a recent row's revealed remove part.
         remove_recent: template "startScreen.removeRecent" = "Remove {name} from Recent";
+        /// The header of the recent files' column of names (`RecentRows::Columns`).
+        column_name: "startScreen.columnName" = "Name";
+        /// The header of the recent files' column of file formats.
+        column_type: "startScreen.columnType" = "Type";
+        /// The header of the recent files' column of how long ago each was opened.
+        column_recent: "startScreen.columnRecent" = "Recent";
+        /// The header of the recent files' column of file sizes.
+        column_size: "startScreen.columnSize" = "Size";
+        /// The tooltip of a recent card's badge, which shows its file's extension in capitals; also part of the card's
+        /// accessible name.
+        file_type: template "startScreen.fileType" = "File type: {type}";
 
         /// The minimize button.
         minimize: "captionButton.minimize" = "Minimize";
