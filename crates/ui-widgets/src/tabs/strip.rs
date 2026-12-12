@@ -140,10 +140,18 @@ fn even(kind: TabKind, width: super::TabWidth) -> bool {
     width == super::TabWidth::Even && kind.text_only() && kind != TabKind::Ribbon
 }
 
-/// The gap between tabs: the inline gap between shrinking document tabs, a roomy pad between even text tabs; the
+/// The gap between tabs: the inline gap between shrinking document tabs and between pill panel tabs (a pill spans
+/// its whole tab, so without a gap two pills touch and read as one bar), a roomy pad between even text tabs; the
 /// other kinds and looks touch.
-fn tab_gap(kind: TabKind, width: super::TabWidth, look: super::DocumentTabLook, tokens: &crate::style::UiTokens) -> f32 {
-    if kind.shrinks_in(look) {
+fn tab_gap(
+    kind: TabKind,
+    width: super::TabWidth,
+    look: super::DocumentTabLook,
+    panel_look: super::PanelTabLook,
+    tokens: &crate::style::UiTokens,
+) -> f32 {
+    let pill = kind == TabKind::Panel && matches!(panel_look, super::PanelTabLook::Pill | super::PanelTabLook::PillCaption);
+    if kind.shrinks_in(look) || pill {
         tokens.space.gap.inline
     } else if even(kind, width) {
         tokens.space.pad.roomy
@@ -833,7 +841,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
     /// not counted.
     pub fn ideal_width<'r>(&self, ui: &egui::Ui, tabs: impl IntoIterator<Item = Tab<'r>>) -> f32 {
         let env = crate::runtime::env::Env::of(ui);
-        let gap = tab_gap(self.kind, self.width, env.get::<super::DocumentTabLook>(), &env.tokens);
+        let gap = tab_gap(self.kind, self.width, env.get::<super::DocumentTabLook>(), self.panel_look, &env.tokens);
         let mut width = strip_lead(self.kind, self.width, &env.tokens);
         let (mut count, mut sum, mut widest) = (0usize, 0.0_f32, 0.0_f32);
         for tab in tabs {
@@ -1357,7 +1365,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
             ghosts,
             departed,
         };
-        let gap = tab_gap(self.kind, self.width, look, cx.tokens);
+        let gap = tab_gap(self.kind, self.width, look, self.panel_look, cx.tokens);
         let measuring = crate::runtime::measure::active(cx.frame_ctx());
         let trail = strip_trail(self.kind, cx.tokens, self.trailing.len());
         let mut layout = StripLayout::new(count, Vec2::new(width, cx.tokens.size.bar.tab), gap, trail, fitting, self.report.clone(), measuring);

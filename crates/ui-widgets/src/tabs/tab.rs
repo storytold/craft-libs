@@ -415,6 +415,12 @@ impl<'a> Tab<'a> {
         if self.shows_close() {
             let at_start = self.close_before_title || style.close_side == if rtl { CloseSide::Right } else { CloseSide::Left };
             let (slot, rest) = if at_start { flow.take_start(sizes.close_box) } else { flow.take_end(sizes.close_box) };
+            // The button fills its slot, which is as tall as the tab's content: on a pill tab that is
+            // taller than the pill, so its hover fill spilled above and below it. Keep the button in the pill.
+            let slot = match &style.pill {
+                Some(pill) => Rect::from_center_size(slot.center(), Vec2::new(slot.width(), slot.height().min(pill.height))),
+                None => slot,
+            };
             // The glyph takes clicks in a square of the button's width, not the content's whole height.
             close = Some(if style.close_glyph.is_some() { Rect::from_center_size(slot.center(), Vec2::splat(sizes.close_box)) } else { slot });
             flow = if at_start { rest.take_start(sizes.gap).1 } else { rest.take_end(sizes.gap).1 };

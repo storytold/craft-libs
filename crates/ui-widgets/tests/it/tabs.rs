@@ -2415,3 +2415,102 @@ fn large_text_tabs_have_bigger_labels_and_a_wider_gap() {
     assert!(large_gap > gap, "the large tabs stand further apart: {large_gap} against {gap}");
     assert!(large_width > width, "the large labels are set larger or stronger: {large_width} against {width}");
 }
+
+/// Pill panel tabs stand apart by the inline gap counted in both `ideal_width` and the strip layout: in a room
+/// exactly `ideal_width` wide, a tight two-tab pill strip still shows both tabs at their natural widths (nothing
+/// shrunk for the gap), where the plain control strip's tabs touch.
+#[trial]
+fn pill_panel_tabs_fit_at_their_ideal_width_without_shrinking() {
+    use craft_ui::tabs::PanelTabLook;
+    // The rects of the two tabs and the strip, for `look` in a room `width` wide.
+    let frame = |look: PanelTabLook, width: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Panels").kind(TabKind::Panel).panel_look(look).shown(0);
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+        });
+        fixture.room(egui::Vec2::new(width, 120.0)).settle();
+        let tabs: Vec<Rect> = TITLES[..2].iter().map(|title| tab_rect(fixture.tree(), title)).collect();
+        let strip = fixture.by_role(Role::TAB_LIST).first().map(|node| node.rect).expect("the strip's node");
+        (tabs, strip)
+    };
+    // What `ideal_width` asks for `look`, measured in a wide room.
+    let ideal = |look: PanelTabLook| {
+        let asked = Rc::new(Cell::new(0.0_f32));
+        let seen = asked.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Panels").kind(TabKind::Panel).panel_look(look).shown(0);
+            seen.set(strip.ideal_width(ui, [Tab::new(TITLES[0]), Tab::new(TITLES[1])]));
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+        });
+        fixture.room(egui::Vec2::new(600.0, 120.0)).settle();
+        asked.get()
+    };
+    let (plain_natural, _) = frame(PanelTabLook::Plain, 600.0);
+    let plain_gap = plain_natural[1].left() - plain_natural[0].right();
+    for look in [PanelTabLook::Pill, PanelTabLook::PillCaption] {
+        let (natural, _) = frame(look, 600.0);
+        let gap = natural[1].left() - natural[0].right();
+        assert!(gap > plain_gap + 1.0, "pill tabs stand apart ({look:?}): gap {gap} against the plain strip's {plain_gap}");
+        let asked = ideal(look);
+        let (tight, strip) = frame(look, asked);
+        assert!(
+            strip.contains_rect(tight[0]) && strip.contains_rect(tight[1]),
+            "both tabs lie inside the strip at its ideal width ({look:?}): {tight:?} in {strip:?}"
+        );
+        for (at, (natural, tight)) in natural.iter().zip(&tight).enumerate() {
+            assert!(
+                tight.width() >= natural.width() - 0.5,
+                "tab {at} keeps its natural width at the ideal width ({look:?}): {tight:?} against {natural:?} in a {asked} room"
+            );
+        }
+    }
+}
+
+/// On a pill panel tab the close button's slot is clamped to the pill's height, so its hover fill stays inside
+/// the pill and it still closes the tab; the glyph look keeps its square hit area instead.
+#[trial]
+fn a_pill_tabs_close_button_stays_in_the_pill_and_still_closes() {
+    use craft_ui::tabs::{PanelTabLook, TabCloseLook};
+    let frame = |look: PanelTabLook, close_look: TabCloseLook| {
+        let closed = Rc::new(RefCell::new(Vec::new()));
+        let seen = closed.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Panels").kind(TabKind::Panel).panel_look(look).shown(0);
+            let out = strip.show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]).closable(true));
+            seen.borrow_mut().extend(out.closed);
+        });
+        fixture.root_value(close_look);
+        fixture.room(egui::Vec2::new(480.0, 120.0)).settle();
+        (fixture, closed)
+    };
+    for look in [PanelTabLook::Pill, PanelTabLook::PillCaption] {
+        let (mut fixture, closed) = frame(look, TabCloseLook::Button);
+        let tab = tab_rect(fixture.tree(), TITLES[0]);
+        let close = close_rect(fixture.tree(), TITLES[0]);
+        assert!(close.height() < tab.height() - 1.0, "the close button is clamped inside the pill's height ({look:?}): {close:?} in {tab:?}");
+        assert!((close.center().y - tab.center().y).abs() < 2.0, "the close button stays centred on the tab ({look:?}): {close:?} in {tab:?}");
+        fixture.frame(vec![moved(close.center())]).idle(1);
+        let hover_inside = fixture.frame_shapes().iter().any(|shape| match shape {
+            egui::Shape::Rect(rect) => {
+                rect.fill.a() > 0
+                    && rect.rect.contains(close.center())
+                    && rect.rect.height() <= close.height() + 1.0
+                    && rect.rect.width() < tab.width()
+            }
+            _ => false,
+        });
+        assert!(hover_inside, "the close button's hover fill stays inside the pill ({look:?})");
+        let node = fixture.by_label("Close One").expect("the close button's node");
+        fixture.click(&node);
+        assert_eq!(closed.borrow().clone(), vec![0], "the clamped close button still closes its tab ({look:?})");
+    }
+    let (fixture, _) = frame(PanelTabLook::Pill, TabCloseLook::Glyph);
+    let close = close_rect(fixture.tree(), TITLES[0]);
+    assert!((close.width() - close.height()).abs() < 0.5, "the glyph close keeps its square hit area on a pill tab: {close:?}");
+}
