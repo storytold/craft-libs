@@ -13,6 +13,8 @@
 //! - [`CompoundFile::open`] parses a file held in memory (no copies of large streams; every chain
 //!   is bounds- and cycle-checked, so damaged files give errors, never panics or endless loops).
 //!   [`Limits`] caps the stream size and the number of directory entries.
+//! - [`CompoundFile::open_reader`] indexes a seekable input. [`CompoundFile::copy_stream_range`]
+//!   copies a selected range without buffering its payload.
 //! - [`Writer`] builds a tree of storages and streams and lays it out in one pass
 //!   ([`Writer::finish`]): stream sectors, mini stream, mini FAT, directory, FAT and DIFAT.
 //!   [`write_streams`] is the one-call form for a list of `(path, bytes)`.
@@ -21,6 +23,7 @@
 //!
 //! No dependencies beyond `std`, no `unsafe`, nothing platform-specific.
 
+mod input;
 mod read;
 mod scan;
 mod write;
@@ -57,6 +60,8 @@ pub const MAX_NAME_LEN: usize = 31;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
+    /// An underlying reader or output sink failed.
+    Io(String),
     /// Not a compound file (bad signature or byte order mark).
     NotCfb,
     /// Structurally invalid or truncated.
@@ -72,6 +77,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Error::Io(s) => write!(f, "I/O error: {s}"),
             Error::NotCfb => f.write_str("not a compound file"),
             Error::Invalid(s) => write!(f, "invalid compound file: {s}"),
             Error::NotFound(s) => write!(f, "no entry {s:?}"),
@@ -90,7 +96,21 @@ pub fn sniff(head: &[u8]) -> bool {
     head.starts_with(&SIGNATURE)
 }
 
+/// One UTF-16 code unit as [MS-CFB] §2.6.4 compares it: the default case conversion
+/// algorithm's **simple** uppercase mapping. `char::to_uppercase` gives the full mapping; most
+/// two-character expansions are ligatures and the like whose simple mapping is the character
+/// itself, but the Greek iota-subscript letters have a precomposed capital instead. Surrogate
+/// code units have no uppercase mapping and are left alone (the specification uppercases one
+/// code unit at a time, so a surrogate pair is never folded).
 fn upper(u: u16) -> u16 {
+    match u {
+        // Simple uppercase is the corresponding titlecase letter.
+        0x1F80..=0x1F87 | 0x1F90..=0x1F97 | 0x1FA0..=0x1FA7 => return u + 8,
+        0x1FB3 => return 0x1FBC,
+        0x1FC3 => return 0x1FCC,
+        0x1FF3 => return 0x1FFC,
+        _ => {}
+    }
     if (b'a' as u16..=b'z' as u16).contains(&u) {
         return u - 32;
     }
@@ -112,6 +132,8 @@ fn upper(u: u16) -> u16 {
 /// The sibling order of directory entries (§2.6.4): shorter names first, then a code-unit
 /// comparison of the upper-cased names.
 pub fn compare_names(a: &str, b: &str) -> Ordering {
+    #[cfg(test)]
+    tests::count_name_work();
     // No allocation: the iterators are walked in place (`child` calls this once per sibling).
     let (la, lb) = (a.encode_utf16().count(), b.encode_utf16().count());
     la.cmp(&lb).then_with(|| a.encode_utf16().map(upper).cmp(b.encode_utf16().map(upper)))

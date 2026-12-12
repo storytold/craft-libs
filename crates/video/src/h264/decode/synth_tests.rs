@@ -6,7 +6,7 @@
 //! scan tests at the end code residual data and compare field pictures with progressive ones.
 
 use crate::h264::decode::cabac::{Cabac, NEXT_STATE, RANGE_TAB_LPS};
-use crate::h264::decode::{Decoder, PictureStructure};
+use crate::h264::decode::{ChromaFormat, DecodedPicture, Decoder, PictureStructure, Plane};
 use craft_media::bitstream::{BitWriter, escape_rbsp};
 
 const MB_W: usize = 4;
@@ -504,6 +504,13 @@ type Planes3 = (Vec<u8>, Vec<u8>, Vec<u8>);
 
 /// Validate the hand-built stream and its expected output with ffmpeg when available.
 fn cross_check_ffmpeg(stream: &[u8], expected: &[Planes3], name: &str) {
+    let want: Vec<u8> = expected.iter().flat_map(|(y, u, v)| y.iter().chain(u).chain(v).copied()).collect();
+    cross_check_ffmpeg_raw(stream, &want, name, "yuv420p");
+}
+
+/// [`cross_check_ffmpeg`] with the expected output as raw video `want` in ffmpeg pixel format
+/// `pix_fmt`.
+fn cross_check_ffmpeg_raw(stream: &[u8], want: &[u8], name: &str, pix_fmt: &str) {
     let Some(ff) = craft_media_testkit::ffmpeg_or_skip(name) else { return };
     let dir = craft_media_testkit::fixtures_dir("h264");
     let src = craft_media_testkit::temp_path(&dir.join(format!("{name}.h264")));
@@ -512,7 +519,7 @@ fn cross_check_ffmpeg(stream: &[u8], expected: &[Planes3], name: &str) {
     let ok = std::process::Command::new(&ff)
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(&src)
-        .args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuv420p"])
+        .args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", pix_fmt])
         .arg(&dst)
         .status()
         .map(|s| s.success())
@@ -521,8 +528,8 @@ fn cross_check_ffmpeg(stream: &[u8], expected: &[Planes3], name: &str) {
     let got = std::fs::read(&dst).unwrap();
     let _ = std::fs::remove_file(&src);
     let _ = std::fs::remove_file(&dst);
-    let want: Vec<u8> = expected.iter().flat_map(|(y, u, v)| y.iter().chain(u).chain(v).copied()).collect();
-    assert!(got == want, "ffmpeg output differs from the expected output of {name} ({} vs {} bytes)", got.len(), want.len());
+    let first = got.iter().zip(want).position(|(a, b)| a != b);
+    assert!(got == want, "ffmpeg output differs from the expected output of {name} ({} vs {} bytes, first at byte {first:?})", got.len(), want.len());
 }
 
 #[test]
@@ -626,7 +633,8 @@ fn mmco5_picture_decodes_with_its_own_order_count() {
             let mut out = dec.decode(&stream, 0).unwrap();
             out.extend(dec.flush());
             assert!(dec.take_error().is_none());
-            assert_eq!(out.len(), 3);
+            // (the picture with MMCO 5 is output after all earlier ones, at POC 0)
+            assert_eq!(out.iter().map(|p| p.poc).collect::<Vec<_>>(), [0, 8, 0]);
             for (i, (p, e)) in out.iter().zip(expected.iter()).enumerate() {
                 assert!(p.y == e.0 && p.u == e.1 && p.v == e.2, "picture {i} differs (cabac={cabac}, threads={threads})");
             }
@@ -846,6 +854,47 @@ fn frame_num_gap_is_filled_when_the_sps_allows_gaps() {
     assert_eq!(dec.stats().frame_num_gaps, 1);
 }
 
+/// With POC type 1 a "non-existing" frame has order counts of its own (8.2.5.2, 8.2.1), which place
+/// it in the lists of a B picture (8.2.4.2.3). Pictures in decoding order: POC 0 (evicted by the
+/// gap), -2, 8, the missing frame at 12 and a B picture at 1, whose skipped macroblocks average
+/// list 0 (POC -2) and list 1 (POC 8). At order count 0 the missing frame would head list 0.
+#[test]
+fn a_frame_num_gap_takes_its_place_in_the_lists_of_a_b_picture() {
+    for cabac in [false, true] {
+        let mut seed = 23u32;
+        let mut pcm = || (0..NMB).map(|_| Some(random_mb(&mut seed))).collect::<Vec<_>>();
+        let (a, b, c) = (pcm(), pcm(), pcm());
+        let pics = [
+            Pic { idr: true, frame_num: 0, ref_idc: 3, poc_delta: Some(0), mbs: a.clone(), ..Default::default() },
+            Pic { frame_num: 1, ref_idc: 2, poc_delta: Some(-6), mbs: b.clone(), ..Default::default() },
+            Pic { frame_num: 2, ref_idc: 2, poc_delta: Some(0), mbs: c.clone(), ..Default::default() },
+            Pic { frame_num: 4, ref_idc: 0, poc_delta: Some(-8), b: true, mbs: vec![None; NMB], ..Default::default() },
+        ];
+        let mut stream = sps(77, 3, true, PocType::T1);
+        stream.extend(pps(cabac, false));
+        for p in &pics {
+            stream.extend(slice_nal(p, cabac));
+        }
+        let (pa, pb, pc) = (render(&a, None), render(&b, None), render(&c, None));
+        let avg = |x: &[u8], y: &[u8]| x.iter().zip(y).map(|(&p, &q)| (u16::from(p) + u16::from(q)).div_ceil(2) as u8).collect::<Vec<_>>();
+        let bi = (avg(&pb.0, &pc.0), avg(&pb.1, &pc.1), avg(&pb.2, &pc.2));
+        let name = if cabac { "synth_gap_poc1_cabac" } else { "synth_gap_poc1_cavlc" };
+        let expected = [pb, pa, bi, pc];
+        cross_check_ffmpeg(&stream, &expected, name);
+        for threads in [1, 3] {
+            let mut dec = Decoder::with_threads(threads);
+            let mut out = dec.decode(&stream, 0).unwrap();
+            out.extend(dec.flush());
+            assert!(dec.take_error().is_none());
+            assert_eq!(dec.stats().frame_num_gaps, 1);
+            assert_eq!(out.iter().map(|p| p.poc).collect::<Vec<_>>(), [-2, 0, 1, 8]);
+            for (p, e) in out.iter().zip(&expected) {
+                assert!(p.y == e.0 && p.u == e.1 && p.v == e.2, "picture {} differs (cabac={cabac}, threads={threads})", p.poc);
+            }
+        }
+    }
+}
+
 /// An IDR picture followed by `pictures` reference P pictures of P_Skip macroblocks.
 fn skip_stream(pictures: u32) -> (Vec<u8>, Vec<Vec<u8>>) {
     let mut seed = 11u32;
@@ -898,12 +947,16 @@ fn output_queue_counts_against_the_memory_budget() {
     assert!(err.to_string().contains("memory budget"), "{err}");
 }
 
-/// A held picture is charged at its own size (luma and both 4:2:0 chroma planes), the same
-/// count the budget uses for the incoming SPS's pictures.
+/// A held picture is charged at its own size (luma and both chroma planes, two bytes a sample
+/// above 8 bits), the same count the budget uses for the incoming SPS's pictures.
 #[test]
 fn a_held_frame_is_charged_at_its_own_size() {
-    let f = crate::h264::decode::picture::Frame::new(0, 0, 2, 3);
+    use crate::h264::decode::picture::Frame;
+    use crate::h264::decode::pixel::PicFormat;
+    let f = Frame::new(0, 0, 2, 3, PicFormat::default());
     assert_eq!(f.bytes(), (2 * 3 * 256 + 2 * 2 * 3 * 64) as u64);
+    let f = Frame::new(0, 0, 2, 3, PicFormat { c422: true, bit_depth_luma: 10, bit_depth_chroma: 10 });
+    assert_eq!(f.bytes(), 2 * (2 * 3 * 256 + 2 * 2 * 3 * 128) as u64);
 }
 
 /// A slice_qp_delta at the end of the Exp-Golomb range is an error, not an overflow of
@@ -1116,6 +1169,26 @@ fn a_lone_field_is_output_with_its_lines_repeated() {
             &[PictureStructure::TopField, PictureStructure::Frame],
             None,
         );
+    }
+}
+
+/// A frame cannot reference a lone field (8.2.4.2.1), but a damaged stream can leave nothing else:
+/// a P frame after one is predicted from the field with its lines repeated, as it is output.
+#[test]
+fn a_frame_after_a_lone_field_predicts_from_its_repeated_lines() {
+    use PictureStructure::{BottomField, Frame, TopField};
+    for cabac in [false, true] {
+        for bottom in [false, true] {
+            let mut seed = 17;
+            let field = pcm_field(&mut seed);
+            let pics = [
+                Pic { idr: true, ref_idc: 2, field: Some(bottom), poc_lsb: Some(0), mbs: field.clone(), ..Default::default() },
+                Pic { frame_num: 1, ref_idc: 2, poc_lsb: Some(2), mbs: vec![None; MB_W * FRAME_MB_H], ..Default::default() },
+            ];
+            let f = render_pcm(&field, MB_W, FRAME_MB_H / 2);
+            let frame = weave(&f, &f);
+            check_interlaced(cabac, &pics, &[frame.clone(), frame], &[if bottom { BottomField } else { TopField }, Frame], None);
+        }
     }
 }
 
@@ -1393,6 +1466,59 @@ fn field_pictures_use_the_field_scan_and_contexts_cabac() {
 #[test]
 fn field_pictures_use_the_8x8_field_scan_and_contexts() {
     check_field_scan(true, true, "synth_field_scan8_cabac");
+}
+
+/// Damaged field pictures never panic. libx264 codes no field pictures, so the hostile sweep over
+/// its streams (tests/it/h264_decode/fuzz_hostile.rs) does not reach this code; this one covers
+/// intra fields with residual, P fields (skipped, and moved in CAVLC), a B field pair, a frame and
+/// field pairs with MMCOs, 4x4 blocks in CAVLC and 8x8 blocks in CABAC.
+#[test]
+fn hostile_field_pictures_never_panic() {
+    for cabac in [false, true] {
+        let mut stream = scan_sps(cabac, true);
+        stream.extend(scan_pps(cabac, cabac));
+        let pos: Vec<usize> = (0..4 * SCAN_NMB).map(|i| i % 16).collect();
+        stream.extend(scan_picture(cabac, cabac, Some(false), true, &pos[..if cabac { 4 } else { 1 } * SCAN_NMB]));
+        stream.extend(scan_picture(cabac, cabac, Some(true), false, &pos[..if cabac { 4 } else { 1 } * SCAN_NMB]));
+        let skip = Pic { interlaced: true, ref_idc: 2, mbs: vec![None; FIELD_NMB], ..Default::default() };
+        let field = |frame_num, bottom, lsb| Pic { frame_num, field: Some(bottom), poc_lsb: Some(lsb), ..skip.clone() };
+        let first = field(1, false, 6);
+        stream.extend(if cabac { slice_nal(&first, true) } else { mv_field_nal(&first, [5, -3]) });
+        // the second field makes its frame long-term, the first field of the next frame drops one
+        stream.extend(slice_nal(&Pic { mmcos: vec![(4, 2, 0), (6, 0, 1)], ..field(1, true, 7) }, cabac));
+        if cabac {
+            stream.extend(slice_nal(&Pic { ref_idc: 0, b: true, ..field(2, false, 2) }, true));
+            stream.extend(slice_nal(&Pic { ref_idc: 0, b: true, ..field(2, true, 3) }, true));
+        }
+        stream.extend(slice_nal(&Pic { frame_num: 2, poc_lsb: Some(8), mbs: vec![None; 2 * FIELD_NMB], ..skip.clone() }, cabac));
+        stream.extend(slice_nal(&Pic { mmcos: vec![(1, 2, 0), (3, 1, 0)], ..field(3, true, 10) }, cabac));
+        stream.extend(slice_nal(&Pic { mmcos: vec![(5, 0, 0)], ..field(3, false, 11) }, cabac));
+        let threads = if cabac { 3 } else { 1 };
+        let intact = std::cell::Cell::new(0);
+        decode_by_nal(&stream, threads, |e| assert!(e.is_none(), "{e:?}"), &intact);
+        assert_eq!(intact.get(), if cabac { 6 } else { 5 });
+        craft_media_testkit::hostile::hammer(if cabac { "h264 fields cabac" } else { "h264 fields cavlc" }, &stream, 2000, move |d| {
+            // a job reports a panic as an error, and an error hides the ones after it until it is taken
+            let check = |e: Option<String>| assert!(!e.is_some_and(|e| e.contains("internal error")));
+            decode_by_nal(d, threads, check, &std::cell::Cell::new(0));
+        });
+    }
+}
+
+/// Decode `stream` NAL unit by NAL unit, passing every error to `check` and counting the pictures.
+fn decode_by_nal(stream: &[u8], threads: usize, check: impl Fn(Option<String>), pictures: &std::cell::Cell<usize>) {
+    let mut dec = Decoder::with_threads(threads);
+    dec.set_max_picture_luma_samples(1 << 18);
+    let mut starts: Vec<usize> = stream.windows(4).enumerate().filter(|(_, w)| *w == [0, 0, 0, 1]).map(|(i, _)| i).collect();
+    starts.push(stream.len());
+    for w in starts.windows(2) {
+        let out = dec.decode(&stream[w[0]..w[1]], 0);
+        check(out.as_ref().err().map(|e| e.to_string()));
+        pictures.set(pictures.get() + out.map_or(0, |o| o.len()));
+        check(dec.take_error().map(|e| e.to_string()));
+    }
+    pictures.set(pictures.get() + dec.flush().len());
+    check(dec.take_error().map(|e| e.to_string()));
 }
 
 /// Draft mode switched on between the two fields of a non-reference pair: the output pair says
@@ -1970,4 +2096,310 @@ fn mbaff_constrained_intra_with_half_the_left_column() {
     assert!(decode_all(&stream, 3) == one, "threads differ");
     cross_check_ffmpeg(&stream, &one, "synth_mbaff_constrained_intra");
     assert_eq!(planes_hash(&one), 10295339011532637482, "output differs from ffmpeg's recorded output");
+}
+
+// ------------------------------------------------------------------------------------------------
+// High 4:2:2 and High 10: I_PCM samples of 8 to 10 bits and 4:2:2 field pictures
+// ------------------------------------------------------------------------------------------------
+//
+// The same I_PCM / skip construction in the sample formats `Decoder::decode_pictures` adds:
+// I_PCM carries BitDepthY / BitDepthC bits a sample (7.3.5) and 16 chroma lines a macroblock in
+// 4:2:2, a skipped macroblock copies its reference (no chroma offset between fields of opposite
+// parity in 4:2:2, 8.4.1.4), and deblocking cannot change these pictures.
+
+/// The sample format of a synthetic High 4:2:2 or High 10 stream.
+#[derive(Clone, Copy, Debug)]
+struct Wide {
+    c422: bool,
+    bits_y: u32,
+    bits_c: u32,
+}
+
+impl Wide {
+    /// Chroma lines a macroblock (MbHeightC).
+    fn mbhc(self) -> usize {
+        if self.c422 { 16 } else { 8 }
+    }
+    /// ffmpeg's raw pixel format of this layout, if it has one.
+    fn pix_fmt(self) -> Option<&'static str> {
+        match (self.c422, self.bits_y, self.bits_c) {
+            (true, 8, 8) => Some("yuv422p"),
+            (true, 9, 9) => Some("yuv422p9le"),
+            (true, 10, 10) => Some("yuv422p10le"),
+            (false, 8, 8) => Some("yuv420p"),
+            (false, 9, 9) => Some("yuv420p9le"),
+            (false, 10, 10) => Some("yuv420p10le"),
+            _ => None,
+        }
+    }
+    /// A plane as `decode_pictures` returns it: `U8` when luma and chroma are 8-bit, else `U16`.
+    fn plane(self, v: &[u16]) -> Plane {
+        if self.bits_y == 8 && self.bits_c == 8 { Plane::U8(v.iter().map(|&s| s as u8).collect()) } else { Plane::U16(v.to_vec()) }
+    }
+}
+
+/// Planes (Y, Cb, Cr) of a synthetic picture.
+type Wide3 = (Vec<u16>, Vec<u16>, Vec<u16>);
+
+/// SPS of High 4:2:2 (profile_idc 122) or High 10 (110) in format `fmt`: POC type 0 with a 4-bit
+/// lsb, 4 reference frames, MB_W x MB_H macroblocks, or when `interlaced` field pictures of
+/// MB_W x FRAME_MB_H macroblock frames.
+fn wide_sps(fmt: Wide, interlaced: bool) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.write_bits(if fmt.c422 { 122 } else { 110 }, 8);
+    w.write_bits(0, 8);
+    w.write_bits(30, 8);
+    w.write_ue(0); // sps id
+    w.write_ue(if fmt.c422 { 2 } else { 1 }); // chroma_format_idc
+    w.write_ue(fmt.bits_y - 8); // bit_depth_luma_minus8
+    w.write_ue(fmt.bits_c - 8); // bit_depth_chroma_minus8
+    w.write_bit(false); // qpprime_y_zero_transform_bypass_flag
+    w.write_bit(false); // seq_scaling_matrix_present_flag
+    w.write_ue(0); // log2_max_frame_num - 4
+    w.write_ue(0); // pic_order_cnt_type
+    w.write_ue(0); // log2_max_pic_order_cnt_lsb - 4
+    w.write_ue(4); // max_num_ref_frames
+    w.write_bit(false); // gaps
+    w.write_ue(MB_W as u32 - 1);
+    if interlaced {
+        w.write_ue(FRAME_MB_H as u32 / 2 - 1); // field rows
+        w.write_bit(false); // frame_mbs_only_flag
+        w.write_bit(false); // mb_adaptive_frame_field_flag
+    } else {
+        w.write_ue(MB_H as u32 - 1);
+        w.write_bit(true); // frame_mbs_only_flag
+    }
+    w.write_bit(true); // direct_8x8_inference
+    w.write_bit(false); // cropping
+    w.write_bit(false); // vui
+    w.rbsp_trailing();
+    nal(3, 7, &w.finish())
+}
+
+/// The pcm_sample_luma and pcm_sample_chroma of one I_PCM macroblock in format `fmt`, packed as
+/// coded (`bits_y` / `bits_c` bits each; a whole number of bytes for these formats).
+fn wide_pcm_mb(fmt: Wide, seed: &mut u32) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    for i in 0..256 + 2 * 8 * fmt.mbhc() {
+        *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let bits = if i < 256 { fmt.bits_y } else { fmt.bits_c };
+        w.write_bits(*seed >> (32 - bits), bits);
+    }
+    w.finish()
+}
+
+/// The samples of a packed I_PCM macroblock (see [`wide_pcm_mb`]): luma, Cb, Cr in raster order.
+fn wide_pcm_samples(fmt: Wide, packed: &[u8]) -> (Vec<u16>, Vec<u16>, Vec<u16>) {
+    let mut pos = 0usize;
+    let mut read = |bits: u32| {
+        let mut v = 0u16;
+        for _ in 0..bits {
+            v = (v << 1) | u16::from(packed[pos / 8] >> (7 - pos % 8) & 1);
+            pos += 1;
+        }
+        v
+    };
+    let y = (0..256).map(|_| read(fmt.bits_y)).collect();
+    let cb = (0..8 * fmt.mbhc()).map(|_| read(fmt.bits_c)).collect();
+    let cr = (0..8 * fmt.mbhc()).map(|_| read(fmt.bits_c)).collect();
+    (y, cb, cr)
+}
+
+/// Planes of a picture `mb_w` x `mb_h` macroblocks: its I_PCM macroblocks over `reference` (zero
+/// planes without one).
+fn render_wide(fmt: Wide, mbs: &[Option<Vec<u8>>], mb_w: usize, mb_h: usize, reference: Option<&Wide3>) -> Wide3 {
+    let (w, cw, ch) = (mb_w * 16, mb_w * 8, mb_h * fmt.mbhc());
+    let (mut y, mut u, mut v) = reference.cloned().unwrap_or_else(|| (vec![0; w * mb_h * 16], vec![0; cw * ch], vec![0; cw * ch]));
+    for (i, mb) in mbs.iter().enumerate() {
+        let Some(packed) = mb else { continue };
+        let (sy, su, sv) = wide_pcm_samples(fmt, packed);
+        let (x0, y0) = ((i % mb_w) * 16, (i / mb_w) * 16);
+        for r in 0..16 {
+            y[(y0 + r) * w + x0..][..16].copy_from_slice(&sy[r * 16..][..16]);
+        }
+        let cy0 = (i / mb_w) * fmt.mbhc();
+        for r in 0..fmt.mbhc() {
+            let o = (cy0 + r) * cw + x0 / 2;
+            u[o..o + 8].copy_from_slice(&su[r * 8..][..8]);
+            v[o..o + 8].copy_from_slice(&sv[r * 8..][..8]);
+        }
+    }
+    (y, u, v)
+}
+
+/// The frame whose even lines are `top` and odd lines `bottom` (luma and chroma lines alike, as
+/// 4:2:2 chroma has the luma height).
+fn weave_wide(top: &Wide3, bottom: &Wide3) -> Wide3 {
+    let lines = |t: &[u16], b: &[u16], w: usize| -> Vec<u16> { t.chunks(w).zip(b.chunks(w)).flat_map(|(a, b)| a.iter().chain(b).copied()).collect() };
+    (lines(&top.0, &bottom.0, MB_W * 16), lines(&top.1, &bottom.1, MB_W * 8), lines(&top.2, &bottom.2, MB_W * 8))
+}
+
+/// Decode `stream` through `decode_pictures` at 1 and 3 threads and compare with `expected`
+/// (`mb_h` macroblock rows a frame); with a name, check that ffmpeg agrees where it has the format.
+fn check_wide(fmt: Wide, stream: &[u8], expected: &[Wide3], mb_h: usize, name: Option<&str>) {
+    if let (Some(name), Some(pix_fmt)) = (name, fmt.pix_fmt()) {
+        let bytes = |v: &[u16], bits: u32| -> Vec<u8> {
+            if bits == 8 { v.iter().map(|&s| s as u8).collect() } else { v.iter().flat_map(|s| s.to_le_bytes()).collect() }
+        };
+        let want: Vec<u8> =
+            expected.iter().flat_map(|(y, u, v)| [bytes(y, fmt.bits_y), bytes(u, fmt.bits_c), bytes(v, fmt.bits_c)].concat()).collect();
+        cross_check_ffmpeg_raw(stream, &want, name, pix_fmt);
+    }
+    for threads in [1, 3] {
+        let mut dec = Decoder::with_threads(threads);
+        let mut out: Vec<DecodedPicture> = dec.decode_pictures(stream, 0).unwrap();
+        out.extend(dec.flush_pictures());
+        assert!(dec.take_error().is_none(), "{fmt:?} threads={threads}");
+        assert_eq!(out.len(), expected.len(), "{fmt:?} threads={threads}");
+        for (i, (p, e)) in out.iter().zip(expected).enumerate() {
+            let chroma = if fmt.c422 { ChromaFormat::C422 } else { ChromaFormat::C420 };
+            assert_eq!(
+                (p.width, p.height, p.chroma_width, p.chroma_height, p.chroma, p.bit_depth, p.bit_depth_chroma),
+                ((MB_W * 16) as u32, (mb_h * 16) as u32, (MB_W * 8) as u32, (mb_h * fmt.mbhc()) as u32, chroma, fmt.bits_y, fmt.bits_c),
+                "{fmt:?} picture {i}"
+            );
+            assert!(p.y == fmt.plane(&e.0), "{fmt:?} picture {i}: luma differs (threads={threads})");
+            assert!(p.u == fmt.plane(&e.1) && p.v == fmt.plane(&e.2), "{fmt:?} picture {i}: chroma differs (threads={threads})");
+        }
+        // `decode` returns 8-bit 4:2:0 only
+        let mut dec = Decoder::with_threads(threads);
+        assert!(matches!(dec.decode(stream, 0), Err(crate::h264::decode::Error::Unsupported(_))), "{fmt:?}");
+    }
+}
+
+const WIDE_FORMATS: [Wide; 6] = [
+    Wide { c422: true, bits_y: 8, bits_c: 8 },
+    Wide { c422: true, bits_y: 9, bits_c: 9 },
+    Wide { c422: true, bits_y: 10, bits_c: 10 },
+    Wide { c422: false, bits_y: 10, bits_c: 10 },
+    // luma and chroma of different bit depths (ffmpeg has no such raw format)
+    Wide { c422: true, bits_y: 10, bits_c: 9 },
+    Wide { c422: false, bits_y: 8, bits_c: 10 },
+];
+
+/// I_PCM macroblocks of 8, 9 and 10 bits in 4:2:2 and 4:2:0, in an I picture and between skipped
+/// macroblocks of P pictures, CAVLC and CABAC.
+#[test]
+fn pcm_of_4_2_2_and_high_bit_depths() {
+    for fmt in WIDE_FORMATS {
+        for cabac in [false, true] {
+            let mut seed = 21 + fmt.bits_y + 3 * fmt.bits_c;
+            let all: Vec<Option<Vec<u8>>> = (0..NMB).map(|_| Some(wide_pcm_mb(fmt, &mut seed))).collect();
+            let mixed: Vec<Option<Vec<u8>>> = (0..NMB).map(|i| (i % 3 == 1).then(|| wide_pcm_mb(fmt, &mut seed))).collect();
+            let pics = [
+                Pic { idr: true, ref_idc: 3, poc_lsb: Some(0), mbs: all.clone(), ..Default::default() },
+                Pic { frame_num: 1, ref_idc: 2, poc_lsb: Some(2), mbs: mixed.clone(), ..Default::default() },
+                Pic { frame_num: 2, ref_idc: 0, poc_lsb: Some(4), mbs: vec![None; NMB], ..Default::default() },
+            ];
+            let mut stream = wide_sps(fmt, false);
+            stream.extend(pps(cabac, false));
+            for p in &pics {
+                stream.extend(slice_nal(p, cabac));
+            }
+            let p0 = render_wide(fmt, &all, MB_W, MB_H, None);
+            let p1 = render_wide(fmt, &mixed, MB_W, MB_H, Some(&p0));
+            let name =
+                format!("synth_pcm_{}_{}_{}_{}", if fmt.c422 { 422 } else { 420 }, fmt.bits_y, fmt.bits_c, if cabac { "cabac" } else { "cavlc" });
+            check_wide(fmt, &stream, &[p0, p1.clone(), p1], MB_H, Some(&name));
+        }
+    }
+}
+
+/// One P field of P_L0_16x16 macroblocks without residual, all with motion vector `mv` from
+/// refIdx 0 (CAVLC; the first macroblock codes the vector, the others predict it).
+fn mv_field_nal(p: &Pic, mv: [i32; 2]) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    slice_header(&mut w, p, false);
+    for i in 0..FIELD_NMB {
+        w.write_ue(0); // mb_skip_run
+        w.write_ue(0); // mb_type P_L0_16x16 (one active reference: no ref_idx_l0)
+        let d = if i == 0 { mv } else { [0, 0] };
+        w.write_se(d[0]);
+        w.write_se(d[1]);
+        w.write_ue(0); // coded_block_pattern 0 (Table 9-4)
+    }
+    w.rbsp_trailing();
+    nal(p.ref_idc, 1, &w.finish())
+}
+
+/// `field` predicted with motion vector (4, 2) from itself, at the samples of 4:2:2 (8.4.2.2):
+/// luma one sample right and half a sample down (6-tap), chroma half a sample right (8.4.1.4:
+/// mvCLX = mvLX, xFracC = 4) and half a sample down (yFracC = (2 & 3) << 1 = 4).
+fn moved_4_2(field: &Wide3, fmt: Wide) -> Wide3 {
+    let (w, h) = (MB_W * 16, FRAME_MB_H / 2 * 16);
+    let at =
+        |p: &[u16], pw: usize, ph: usize, x: i32, y: i32| i32::from(p[y.clamp(0, ph as i32 - 1) as usize * pw + x.clamp(0, pw as i32 - 1) as usize]);
+    let max_y = (1 << fmt.bits_y) - 1;
+    let luma = (0..h as i32)
+        .flat_map(|y| (0..w as i32).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let t = |dy: i32| at(&field.0, w, h, x + 1, y + dy);
+            let v = t(-2) - 5 * t(-1) + 20 * t(0) + 20 * t(1) - 5 * t(2) + t(3);
+            ((v + 16) >> 5).clamp(0, max_y) as u16
+        })
+        .collect();
+    let (cw, ch) = (MB_W * 8, FRAME_MB_H / 2 * fmt.mbhc());
+    let chroma = |c: &[u16]| -> Vec<u16> {
+        (0..ch as i32)
+            .flat_map(|y| (0..cw as i32).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                ((16 * (at(c, cw, ch, x, y) + at(c, cw, ch, x + 1, y) + at(c, cw, ch, x, y + 1) + at(c, cw, ch, x + 1, y + 1)) + 32) >> 6) as u16
+            })
+            .collect()
+    };
+    (luma, chroma(&field.1), chroma(&field.2))
+}
+
+/// 4:2:2 field pictures, top or bottom field first: an I_PCM field and a second field skipped from
+/// it (a plain copy, without the 4:2:0 chroma offset between parities), a P frame skipped from the
+/// pair, a field pair skipped from that frame, and (CAVLC) a field pair whose first field moves
+/// its reference by a fractional vector and whose second field is skipped.
+#[test]
+fn field_pictures_of_4_2_2() {
+    for fmt in [Wide { c422: true, bits_y: 8, bits_c: 8 }, Wide { c422: true, bits_y: 10, bits_c: 10 }] {
+        for cabac in [false, true] {
+            for bottom_first in [false, true] {
+                let mut seed = 40 + fmt.bits_y + u32::from(bottom_first);
+                let first: Vec<Option<Vec<u8>>> = (0..FIELD_NMB).map(|_| Some(wide_pcm_mb(fmt, &mut seed))).collect();
+                let skip_field = vec![None; FIELD_NMB];
+                let field = |frame_num, bottom, poc_lsb, mbs: &Vec<Option<Vec<u8>>>| Pic {
+                    idr: frame_num == 0 && bottom == bottom_first,
+                    frame_num,
+                    ref_idc: 2,
+                    field: Some(bottom),
+                    poc_lsb: Some(poc_lsb),
+                    mbs: mbs.clone(),
+                    interlaced: true,
+                    ..Default::default()
+                };
+                let (b, t) = (bottom_first, !bottom_first);
+                let mut stream = wide_sps(fmt, true);
+                stream.extend(pps(cabac, false));
+                for p in [
+                    field(0, b, 0, &first),
+                    field(0, t, 1, &skip_field),
+                    Pic { frame_num: 1, ref_idc: 2, poc_lsb: Some(4), mbs: vec![None; MB_W * FRAME_MB_H], interlaced: true, ..Default::default() },
+                    field(2, b, 8, &skip_field),
+                    field(2, t, 9, &skip_field),
+                ] {
+                    stream.extend(slice_nal(&p, cabac));
+                }
+                let p0 = render_wide(fmt, &first, MB_W, FRAME_MB_H / 2, None);
+                let frame = weave_wide(&p0, &p0);
+                let mut expected = vec![frame.clone(), frame.clone(), frame];
+                if !cabac {
+                    // each field predicts from the field of its own parity of the latest frame (the
+                    // current frame has no field of the second field's parity yet, 8.2.4.2.5):
+                    // both are `p0`
+                    stream.extend(mv_field_nal(&field(3, b, 12, &skip_field), [4, 2]));
+                    stream.extend(slice_nal(&field(3, t, 13, &skip_field), false));
+                    let moved = moved_4_2(&p0, fmt);
+                    expected.push(if bottom_first { weave_wide(&p0, &moved) } else { weave_wide(&moved, &p0) });
+                }
+                let name =
+                    format!("synth_fields_422_{}_{}_{}", fmt.bits_y, if cabac { "cabac" } else { "cavlc" }, if bottom_first { "bff" } else { "tff" });
+                check_wide(fmt, &stream, &expected, FRAME_MB_H, Some(&name));
+            }
+        }
+    }
 }

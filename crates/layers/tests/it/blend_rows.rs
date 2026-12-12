@@ -1,0 +1,244 @@
+//! `BlendRows`: a percent field keeps its side label while the field's tooltip shows.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use craft_behavior::EditEvent;
+use craft_layers::ui::mock::FakeLayers;
+use craft_layers::ui::rows::{BlendRows, LayerPropertyEdit};
+use craft_layers::ui::tree::{LayerProperties, LayerTree as _};
+use craft_ui::contract::Role;
+use craft_ui::contract::tooltip::DELAY;
+use craft_ui::testing::pointer::moved;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers, Rect, vec2};
+
+/// The rect of the run whose text starts with `start`, if the last frame painted one.
+fn run(fixture: &Fixture, start: &str) -> Option<Rect> {
+    fixture.texts().iter().find(|run| run.text.starts_with(start)).map(|run| run.rect)
+}
+
+#[trial]
+fn a_field_keeps_its_side_label_while_its_tooltip_shows() {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut properties = LayerProperties::new("normal");
+    properties.opacity = 80.0;
+    properties.editable = true;
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(320.0);
+        let _ = BlendRows::new(Some(&properties), &modes).show(ui);
+    });
+    fixture.settle();
+    let label = run(&fixture, "Opacity").expect("the Opacity label shows");
+    let value = run(&fixture, "80").expect("the Opacity value shows");
+    fixture.frame(vec![moved(value.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let texts: Vec<_> = fixture.texts().iter().map(|run| (run.text.clone(), run.rect)).collect();
+    let shown: Vec<Rect> = fixture.texts().iter().filter(|run| run.text.starts_with("Opacity")).map(|run| run.rect).collect();
+    assert!(shown.len() >= 2, "the tooltip shows beside the label: {texts:?}");
+    assert!(shown.contains(&label), "the label stays where it was while the tooltip shows: {label:?} in {texts:?}");
+}
+
+#[trial]
+fn opacity_and_fill_commit_text_once_and_keep_scrub_preview() {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut properties = LayerProperties::new("normal");
+    properties.opacity = 80.0;
+    properties.fill = 65.0;
+    properties.editable = true;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let events = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(320.0);
+        events.borrow_mut().extend(BlendRows::new(Some(&properties), &modes).show(ui).events);
+    });
+    fixture.settle();
+
+    for (value, finish) in [("80", Key::Escape), ("80", Key::Enter), ("65", Key::Tab)] {
+        let at = run(&fixture, value).expect("the numeric value is visible").center();
+        fixture.click_at(at).key(Key::A, Modifiers::COMMAND).type_text("30");
+        assert!(seen.borrow().is_empty(), "typing {value} does not edit the layer");
+        fixture.key(finish, Modifiers::NONE).settle();
+        let edits = std::mem::take(&mut *seen.borrow_mut());
+        match finish {
+            Key::Escape => assert!(edits.is_empty()),
+            Key::Enter => assert!(matches!(edits.as_slice(), [LayerPropertyEdit::Opacity(EditEvent::Set { after, .. })] if *after == 30.0)),
+            Key::Tab => assert!(matches!(edits.as_slice(), [LayerPropertyEdit::Fill(EditEvent::Set { after, .. })] if *after == 30.0)),
+            _ => unreachable!(),
+        }
+    }
+
+    for (value, key) in [("80", Key::ArrowUp), ("65", Key::ArrowDown)] {
+        let at = run(&fixture, value).expect("the numeric value is visible").center();
+        fixture.click_at(at).key(Key::A, Modifiers::COMMAND).type_text("40");
+        assert!(seen.borrow().is_empty(), "typing in {value} still leaves the layer unchanged");
+        fixture.key(key, Modifiers::NONE).settle();
+        let edits = std::mem::take(&mut *seen.borrow_mut());
+        match key {
+            Key::ArrowUp => assert!(matches!(edits.last(), Some(LayerPropertyEdit::Opacity(EditEvent::Set { after, .. })) if *after == 41.0)),
+            Key::ArrowDown => assert!(matches!(edits.last(), Some(LayerPropertyEdit::Fill(EditEvent::Set { after, .. })) if *after == 39.0)),
+            _ => unreachable!(),
+        }
+    }
+
+    assert!(fixture.by_role(Role::SLIDER).is_empty());
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "Alt+Down still opens the popup slider");
+    assert!(seen.borrow().is_empty(), "opening the slider does not step the value");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+
+    let label = run(&fixture, "Opacity").expect("the Opacity scrub label is visible").center();
+    fixture.drag_at_pausing(label, vec2(-24.0, 0.0), |_| {
+        assert!(seen.borrow().iter().any(|event| matches!(event, LayerPropertyEdit::Opacity(EditEvent::Update { value, .. }) if *value < 80.0)));
+    });
+    assert!(seen.borrow().iter().any(|event| matches!(event, LayerPropertyEdit::Opacity(EditEvent::Commit { after, .. }) if *after < 80.0)));
+}
+
+/// The rows with editable Opacity 80 and Fill 65, recording their edits.
+fn editable_rows() -> (Fixture, Rc<RefCell<Vec<LayerPropertyEdit>>>) {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut properties = LayerProperties::new("normal");
+    properties.opacity = 80.0;
+    properties.fill = 65.0;
+    properties.editable = true;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let events = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(320.0);
+        events.borrow_mut().extend(BlendRows::new(Some(&properties), &modes).show(ui).events);
+    });
+    fixture.settle();
+    (fixture, seen)
+}
+
+/// The focused field's name and whether its whole text is selected.
+fn focus_and_selection(fixture: &Fixture) -> (Option<String>, bool) {
+    use craft_ui::testing::access::focused_key;
+    let node = focused_key(fixture.tree());
+    let name = ["Opacity", "Fill"].into_iter().find(|label| fixture.by_label(label).is_some_and(|field| field.node == node));
+    let selected = fixture.focused().and_then(|id| fixture.tree().text_selection(id)).is_some_and(|(anchor, focus)| anchor.1.abs_diff(focus.1) >= 2);
+    (name.map(str::to_owned), selected)
+}
+
+/// photocraft#19889: Tab and Shift+Tab in Opacity or Fill commit and move to the other field with its text selected,
+/// never to a Lock button.
+#[trial]
+fn tab_and_shift_tab_cycle_between_opacity_and_fill() {
+    let (mut fixture, seen) = editable_rows();
+    let at = run(&fixture, "80").expect("the Opacity value shows").center();
+    fixture.click_at(at).key(Key::A, Modifiers::COMMAND).type_text("50");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(matches!(seen.borrow().as_slice(), [LayerPropertyEdit::Opacity(EditEvent::Set { after, .. })] if *after == 50.0), "Tab commits Opacity");
+    assert_eq!(focus_and_selection(&fixture), (Some("Fill".to_owned()), true), "Tab from Opacity goes to Fill");
+
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focus_and_selection(&fixture), (Some("Opacity".to_owned()), true), "Tab from Fill wraps to Opacity");
+    fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert_eq!(focus_and_selection(&fixture), (Some("Fill".to_owned()), true), "Shift+Tab from Opacity goes to Fill");
+    fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert_eq!(focus_and_selection(&fixture), (Some("Opacity".to_owned()), true), "Shift+Tab from Fill goes to Opacity");
+    assert_eq!(seen.borrow().len(), 1, "Tab with an unchanged value edits nothing");
+}
+
+/// photocraft#19893: a single click in the value puts a caret at the click; a double-click still selects it all.
+#[trial]
+fn a_click_in_the_value_places_a_caret() {
+    for value in ["80", "65"] {
+        let (mut fixture, seen) = editable_rows();
+        let text = run(&fixture, value).expect("the value shows");
+        let at = egui::pos2(text.left() + text.width() * 0.3, text.center().y);
+        fixture.click_at(at).settle();
+        let focused = fixture.focused().expect("the click focuses the field");
+        let (anchor, focus) = fixture.tree().text_selection(focused).expect("the field exposes its caret");
+        assert_eq!(anchor, focus, "a click in {value} selects nothing");
+        assert!(focus.1 > 0 && focus.1 < 2, "the caret sits between the digits of {value}: {focus:?}");
+        fixture.key(Key::Backspace, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+        // Backspace at the caret takes the digit before it, not the whole value.
+        let want: f64 = format!("{}{}", &value[..focus.1 - 1], &value[focus.1..]).parse().unwrap_or_default();
+        assert!(
+            seen.borrow().iter().any(|edit| matches!(edit, LayerPropertyEdit::Opacity(EditEvent::Set { after, .. }) | LayerPropertyEdit::Fill(EditEvent::Set { after, .. }) if *after == want)),
+            "the edit happens at the caret: {want} in {:?}",
+            seen.borrow()
+        );
+    }
+}
+
+/// photocraft#19893: a double-click in Opacity or Fill selects the whole value, on its digits or beside them (the unit,
+/// the room up to the slider button), so typing replaces it; the fields show and commit whole percents, so a typed
+/// fraction commits rounded.
+#[trial]
+fn a_double_click_selects_the_whole_value_and_fractions_round() {
+    let set = |seen: &RefCell<Vec<LayerPropertyEdit>>, want: f64| {
+        seen.borrow().iter().any(|edit| {
+            matches!(edit, LayerPropertyEdit::Opacity(EditEvent::Set { after, .. }) | LayerPropertyEdit::Fill(EditEvent::Set { after, .. }) if *after == want)
+        })
+    };
+    for (name, value) in [("Opacity", "80"), ("Fill", "65")] {
+        for beside in [false, true] {
+            let (mut fixture, seen) = editable_rows();
+            let text = run(&fixture, value).expect("the value shows");
+            let field = fixture.by_label(name).expect("the field").rect;
+            // On the value's last digit, where a fraction's digits would sit, or between the digits and the slider button.
+            let x = if beside { (text.right() + field.right() - 24.0) / 2.0 } else { text.right() - 1.0 };
+            let at = egui::pos2(x, text.center().y);
+            fixture.click_at(at).click_at(at).settle();
+            fixture.type_text("30").key(Key::Enter, Modifiers::NONE).settle();
+            assert!(set(&seen, 30.0), "a double-click (beside the digits: {beside}) selected all of {name}, so 30 replaced it: {:?}", seen.borrow());
+        }
+        let (mut fixture, seen) = editable_rows();
+        let at = run(&fixture, value).expect("the value shows").center();
+        fixture.click_at(at).key(Key::A, Modifiers::COMMAND).type_text("42.6").key(Key::Enter, Modifiers::NONE).settle();
+        assert!(set(&seen, 43.0), "a fraction typed in {name} commits as the nearest whole percent: {:?}", seen.borrow());
+    }
+}
+
+/// photocraft#19889 with photocraft#19893: Tab from Opacity while a button held since a press in Opacity's text sits over
+/// Fill still selects Fill's whole value, so the next digit replaces it; only a click that brings the focus keeps a caret.
+#[trial]
+fn tab_with_a_held_button_over_fill_still_selects_its_value() {
+    use craft_ui::testing::pointer::{moved, press, release};
+    let (mut fixture, seen) = editable_rows();
+    let opacity = run(&fixture, "80").expect("the Opacity value shows").center();
+    let fill = run(&fixture, "65").expect("the Fill value shows").center();
+    fixture.click_at(opacity).key(Key::A, Modifiers::COMMAND).type_text("50");
+    fixture.frame(vec![moved(opacity)]).frame(vec![press(opacity)]).frame(vec![moved(fill)]);
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.frame(vec![release(fill)]).settle();
+    assert_eq!(focus_and_selection(&fixture), (Some("Fill".to_owned()), true), "Fill arrives with its value selected");
+    fixture.type_text("4").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(
+        seen.borrow().iter().any(|edit| matches!(edit, LayerPropertyEdit::Fill(EditEvent::Set { after, .. }) if *after == 4.0)),
+        "the digit replaced Fill's value: {:?}",
+        seen.borrow()
+    );
+}
+
+/// The lock row's edits after one click on Lock all, with the document taking locks or not.
+fn lock_all_click(locks_enabled: bool) -> (Vec<craft_layers::ui::rows::LayerPropertyEdit>, bool) {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut properties = LayerProperties::new("normal");
+    properties.locks_enabled = locks_enabled;
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = std::rc::Rc::clone(&events);
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(320.0);
+        seen.borrow_mut().extend(BlendRows::new(Some(&properties), &modes).show(ui).events);
+    });
+    fixture.settle();
+    let lock_all = fixture.by_label("Lock all").expect("the Lock all button");
+    let described = fixture.tree().description_of(lock_all.node).is_some_and(|text| text.contains("not available in this color mode"));
+    let disabled = fixture.tree().is_disabled_key(lock_all.node) && described;
+    fixture.click(&lock_all).settle();
+    let edits = events.borrow().clone();
+    (edits, disabled)
+}
+
+#[trial]
+fn locks_grey_out_and_send_nothing_where_the_document_takes_none() {
+    let (edits, disabled) = lock_all_click(true);
+    assert!(!disabled && !edits.is_empty(), "with locks enabled a click on Lock all asks for it: {edits:?}");
+    let (edits, disabled) = lock_all_click(false);
+    assert!(disabled, "Lock all is reported disabled, its description saying why");
+    assert!(edits.is_empty(), "a click on a disabled lock sends nothing: {edits:?}");
+}

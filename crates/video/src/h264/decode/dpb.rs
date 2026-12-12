@@ -63,15 +63,14 @@ pub struct DpbEntry<F> {
 }
 
 impl<F> DpbEntry<F> {
-    /// A frame entry (both fields present and marked alike).
-    #[allow(clippy::too_many_arguments)]
+    /// A frame entry (both fields present and marked alike). It waits for output unless it is
+    /// `non_existing` (C.4.2).
     fn frame_entry(
         frame: F,
         field_poc: [i32; 2],
         frame_num: u32,
         long_term_frame_idx: u32,
         mark: RefMark,
-        needed_for_output: bool,
         non_existing: bool,
         meta: Arc<OutputMeta>,
     ) -> Self {
@@ -81,7 +80,7 @@ impl<F> DpbEntry<F> {
             frame_num,
             long_term_frame_idx,
             mark,
-            needed_for_output,
+            needed_for_output: !non_existing,
             non_existing,
             meta,
             field_mark: [mark; 2],
@@ -150,6 +149,15 @@ struct HeldField<F> {
     open: bool,
 }
 
+/// A decoded field for [`Dpb::store_field`].
+pub struct DecodedField<F> {
+    /// The picture that holds the field.
+    pub frame: F,
+    /// The field's order count.
+    pub poc: i32,
+    pub meta: Arc<OutputMeta>,
+}
+
 /// A picture leaving the DPB for output.
 pub struct Output<F> {
     pub frame: F,
@@ -208,7 +216,10 @@ impl<F: Clone> Dpb<F> {
         self.prune();
     }
 
-    /// IDR: mark all references unused; output (or drop) prior pictures.
+    /// IDR: mark all references unused; output (or drop) prior pictures. `no_output_of_prior_pics`
+    /// empties the DPB without output (C.4.4). A held field ([`Dpb::held`]) is not in the DPB: it
+    /// was output when it was decoded (C.4.5.2) and only waited to go out with its second field, so
+    /// it still goes out.
     pub fn idr(&mut self, no_output_of_prior_pics: bool, out: &mut Vec<Output<F>>) {
         self.close_open();
         self.release_held(out);
@@ -275,7 +286,7 @@ impl<F: Clone> Dpb<F> {
             self.sliding_window(unused, max_frame_num, max_num_ref_frames);
             let (frame, poc, meta) = make_frame(unused);
             poc_state(unused);
-            self.entries.push(DpbEntry::frame_entry(frame, [poc; 2], unused, 0, RefMark::Short, false, true, meta));
+            self.entries.push(DpbEntry::frame_entry(frame, [poc; 2], unused, 0, RefMark::Short, true, meta));
             unused = (unused + 1) % max_frame_num;
             guard += 1;
         }
@@ -696,33 +707,30 @@ impl<F: Clone> Dpb<F> {
                 }
             }
         }
-        self.entries.push(DpbEntry::frame_entry(frame, field_poc, frame_num, long_idx, mark, true, false, meta));
+        self.entries.push(DpbEntry::frame_entry(frame, field_poc, frame_num, long_idx, mark, false, meta));
         // Low-delay output: honour max_num_reorder_frames.
         self.bump_reorder(out);
         Ok(())
     }
 
-    /// Reference marking and storage of a decoded field of parity `parity` (0 top, 1 bottom) with
-    /// order count `poc`. A field completing a complementary field pair with the first field just
-    /// stored (3.36, 3.37) joins that field's frame buffer, `pair` merging it into the stored
-    /// picture (C.4.5); any other field takes a frame buffer of its own and stays there, not
-    /// output, until the next picture shows whether a second field follows. `fits` tells whether a
-    /// stored first field can take this field as its second (same picture size).
-    #[allow(clippy::too_many_arguments)]
+    /// Reference marking and storage of a decoded field, top or bottom as the slice header `sh`
+    /// says. A field completing a complementary field pair with the first field just stored (3.36,
+    /// 3.37) joins that field's frame buffer, `pair` merging it into the stored picture (C.4.5);
+    /// any other field takes a frame buffer of its own and stays there, not output, until the next
+    /// picture shows whether a second field follows. `fits` tells whether a stored first field can
+    /// take this field as its second (same picture size).
     pub fn store_field(
         &mut self,
         sh: &SliceHeader,
-        field: F,
-        parity: usize,
-        poc: i32,
+        field: DecodedField<F>,
         limits: (u32, usize),
-        meta: Arc<OutputMeta>,
         out: &mut Vec<Output<F>>,
         fits: impl Fn(&F) -> bool,
         pair: impl FnOnce(&mut F, F),
     ) -> Result<()> {
         ensure!(sh.field_pic, "a frame stored as a field (use store_frame)");
-        let parity = parity & 1;
+        let DecodedField { frame: field, poc, meta } = field;
+        let parity = sh.bottom_field as usize;
         let is_ref = sh.nal_ref_idc != 0;
         let pairs_held = self
             .held
@@ -753,8 +761,14 @@ impl<F: Clone> Dpb<F> {
                 (RefMark::Short, 0)
             } else {
                 // a second field never carries MMCO 5 (it would not pair)
-                let (m, idx, _) = self.mark_current(sh, limits, Some(i))?;
-                (m, idx)
+                match self.mark_current(sh, limits, Some(i)) {
+                    Ok((m, idx, _)) => (m, idx),
+                    Err(e) => {
+                        // the first field has lost its second field
+                        self.close_open();
+                        return Err(e);
+                    }
+                }
             };
             // the marking may have dropped other entries; find the first field again (it waits for
             // output, so it is still there)
@@ -801,7 +815,7 @@ impl<F: Clone> Dpb<F> {
         }
         let mut field_mark = [RefMark::Unused; 2];
         field_mark[parity] = mark;
-        let mut e = DpbEntry::frame_entry(field, [poc; 2], frame_num, long_idx, mark, true, false, meta);
+        let mut e = DpbEntry::frame_entry(field, [poc; 2], frame_num, long_idx, mark, false, meta);
         e.field_mark = field_mark;
         e.fields = 1 << parity;
         e.field_pic = true;
@@ -959,7 +973,7 @@ mod tests {
         let mut dpb: Dpb<u32> = Dpb::new();
         let m = meta();
         for f in 0..2 {
-            dpb.entries.push(DpbEntry::frame_entry(f, [0; 2], f, 0, RefMark::Short, false, false, m.clone()));
+            dpb.entries.push(DpbEntry::frame_entry(f, [0; 2], f, 0, RefMark::Short, false, m.clone()));
         }
         let mut make = |f: u32| (f, 0, m.clone());
         let mut upd = |_f: u32| {};
@@ -986,12 +1000,12 @@ mod tests {
 
     /// Store a field whose picture is `id`; a second field merges as `first * 100 + second`.
     fn store_field(dpb: &mut Dpb<u32>, sh: &SliceHeader, id: u32, poc: i32, max_num_ref_frames: usize, out: &mut Vec<Output<u32>>) -> Result<()> {
-        dpb.store_field(sh, id, sh.bottom_field as usize, poc, (16, max_num_ref_frames), meta(), out, |_| true, |f, g| *f = *f * 100 + g)
+        dpb.store_field(sh, DecodedField { frame: id, poc, meta: meta() }, (16, max_num_ref_frames), out, |_| true, |f, g| *f = *f * 100 + g)
     }
 
     /// A stored frame (both fields) or field pair with the given markings.
     fn entry(id: u32, frame_num: u32, marks: [RefMark; 2], poc: [i32; 2]) -> DpbEntry<u32> {
-        let mut e = DpbEntry::frame_entry(id, poc, frame_num, 0, RefMark::Unused, true, false, meta());
+        let mut e = DpbEntry::frame_entry(id, poc, frame_num, 0, RefMark::Unused, false, meta());
         e.field_mark = marks;
         e.sync_mark();
         e
@@ -1070,8 +1084,10 @@ mod tests {
         let mut dpb: Dpb<u32> = Dpb::new();
         let mut out = Vec::new();
         let (a, b) = (field_slice(0, false, true, SliceType::I), field_slice(0, true, true, SliceType::I));
-        dpb.store_field(&a, 1, 0, 0, (16, 4), meta(), &mut out, |_| true, |f, g| *f = *f * 100 + g).unwrap();
-        dpb.store_field(&b, 2, 1, 1, (16, 4), meta(), &mut out, |_| false, |f, g| *f = *f * 100 + g).unwrap();
+        for (sh, id, fits) in [(&a, 1, true), (&b, 2, false)] {
+            let field = DecodedField { frame: id, poc: id as i32, meta: meta() };
+            dpb.store_field(sh, field, (16, 4), &mut out, |_| fits, |f, g| *f = *f * 100 + g).unwrap();
+        }
         assert_eq!(dpb.entries.iter().map(|e| e.frame).collect::<Vec<_>>(), [1, 2]);
     }
 
@@ -1095,9 +1111,9 @@ mod tests {
         for (poc_type0, field) in [(true, false), (true, true), (false, false)] {
             let mut dpb: Dpb<u32> = Dpb::new();
             dpb.poc_type0 = poc_type0;
-            dpb.entries.push(DpbEntry::frame_entry(1, [0, 0], 0, 0, RefMark::Short, false, false, meta()));
-            dpb.entries.push(DpbEntry::frame_entry(2, [0, 0], 1, 0, RefMark::Short, false, true, meta()));
-            dpb.entries.push(DpbEntry::frame_entry(3, [8, 8], 2, 0, RefMark::Short, false, false, meta()));
+            dpb.entries.push(DpbEntry::frame_entry(1, [0, 0], 0, 0, RefMark::Short, false, meta()));
+            dpb.entries.push(DpbEntry::frame_entry(2, [0, 0], 1, 0, RefMark::Short, true, meta()));
+            dpb.entries.push(DpbEntry::frame_entry(3, [8, 8], 2, 0, RefMark::Short, false, meta()));
             let mut sh = if field { field_slice(3, false, false, SliceType::B) } else { reference_slice() };
             sh.slice_type = SliceType::B;
             sh.frame_num = 3;
@@ -1162,7 +1178,8 @@ mod tests {
                 dpb.store_frame(&sh, 2, [8, 8], (16, 2), meta(), &mut out).unwrap();
                 let fields = [field_slice(2, false, false, SliceType::B), field_slice(2, true, false, SliceType::B)];
                 let store = |dpb: &mut Dpb<u32>, out: &mut Vec<_>, sh: &SliceHeader, id, poc, d| {
-                    dpb.store_field(sh, id, sh.bottom_field as usize, poc, (16, 2), with_draft(d), out, |_| true, |f, g| *f = *f * 100 + g).unwrap()
+                    let field = DecodedField { frame: id, poc, meta: with_draft(d) };
+                    dpb.store_field(sh, field, (16, 2), out, |_| true, |f, g| *f = *f * 100 + g).unwrap()
                 };
                 store(&mut dpb, &mut out, &fields[0], 3, base, d0);
                 assert_eq!(dpb.held().is_some(), held);
@@ -1201,6 +1218,51 @@ mod tests {
         assert_eq!(dpb.held(), Some(&3));
         dpb.flush(&mut out);
         assert_eq!(out.iter().map(|o| o.frame).collect::<Vec<_>>(), [1, 3, 2]);
+    }
+
+    /// no_output_of_prior_pics_flag drops what waits in the DPB (C.4.4), not a non-reference field
+    /// or field pair that C.4.5.2 output directly before the IDR picture.
+    #[test]
+    fn an_idr_without_output_of_prior_pictures_keeps_a_directly_output_field() {
+        for pair in [false, true] {
+            let mut dpb: Dpb<u32> = Dpb::new();
+            dpb.capacity = 2;
+            let mut out = Vec::new();
+            let mut sh = reference_slice();
+            sh.idr = true;
+            dpb.store_frame(&sh, 1, [0, 0], (16, 2), meta(), &mut out).unwrap();
+            let mut sh = reference_slice();
+            sh.frame_num = 1;
+            dpb.store_frame(&sh, 2, [8, 8], (16, 2), meta(), &mut out).unwrap();
+            store_field(&mut dpb, &field_slice(2, false, false, SliceType::B), 3, 4, 2, &mut out).unwrap();
+            assert_eq!(dpb.held(), Some(&3));
+            if pair {
+                store_field(&mut dpb, &field_slice(2, true, false, SliceType::B), 4, 5, 2, &mut out).unwrap();
+            }
+            dpb.idr(true, &mut out);
+            dpb.flush(&mut out);
+            // picture 2 (POC 8) waited in the DPB
+            assert_eq!(out.iter().map(|o| o.frame).collect::<Vec<_>>(), [1, if pair { 304 } else { 3 }]);
+        }
+    }
+
+    /// A second field whose reference marking fails is lost, and its frame with it: the first field
+    /// goes out alone, and a later field of the same frame_num does not join it.
+    #[test]
+    fn a_first_field_stays_alone_after_its_second_field_fails() {
+        let mut dpb: Dpb<u32> = Dpb::new();
+        let mut out = Vec::new();
+        store_field(&mut dpb, &field_slice(0, false, true, SliceType::I), 1, 0, 4, &mut out).unwrap();
+        let sh = field_slice(0, true, true, SliceType::P);
+        // MMCO 6 without long-term frame indices fails
+        let mut broken = sh.clone();
+        broken.adaptive_ref_pic_marking = true;
+        broken.mmcos =
+            vec![Mmco { op: 6, difference_of_pic_nums_minus1: 0, long_term_pic_num: 0, long_term_frame_idx: 0, max_long_term_frame_idx_plus1: 0 }];
+        assert!(store_field(&mut dpb, &broken, 2, 1, 4, &mut out).is_err());
+        store_field(&mut dpb, &sh, 3, 5, 4, &mut out).unwrap();
+        dpb.flush(&mut out);
+        assert_eq!(out.iter().map(|o| o.frame).collect::<Vec<_>>(), [1, 3]);
     }
 
     /// 8.2.5.3: the second field of a pair whose first field is short-term does not run the
@@ -1248,7 +1310,8 @@ mod tests {
         let mut dpb: Dpb<u32> = Dpb::new();
         let mut out = Vec::new();
         assert!(dpb.store_picture(&field_slice(0, false, true, SliceType::I), 1, 0, (16, 4), meta(), &mut out).is_err());
-        assert!(dpb.store_field(&reference_slice(), 1, 0, 0, (16, 4), meta(), &mut out, |_| true, |_, _| {}).is_err());
+        let field = DecodedField { frame: 1, poc: 0, meta: meta() };
+        assert!(dpb.store_field(&reference_slice(), field, (16, 4), &mut out, |_| true, |_, _| {}).is_err());
     }
 
     /// Lists of (picture, parity) for a slice of a field picture.

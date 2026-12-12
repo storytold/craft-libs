@@ -109,7 +109,7 @@ fn no_style_is_written_twice() {
 }
 
 #[test]
-fn many_paragraphs_in_custom_styles_open_quickly() {
+fn many_paragraphs_in_custom_styles_build_each_style_once() {
     // Each paragraph checked its style chain by building every custom style in it.
     let tabs: String = (0..60).map(|i| format!(r#"<style:tab-stop style:position="{i}pt"/>"#)).collect();
     let chain: String = (0..15)
@@ -119,13 +119,18 @@ fn many_paragraphs_in_custom_styles_open_quickly() {
         })
         .collect();
     let styles = format!(r#"<office:document-styles {NS_T}><office:styles>{chain}</office:styles></office:document-styles>"#);
-    let body = r#"<text:p text:style-name="S14">x</text:p>"#.repeat(20_000);
-    let content =
-        format!(r#"<office:document-content {NS_T}><office:body><office:text>{body}</office:text></office:body></office:document-content>"#);
-    let t = std::time::Instant::now();
-    let d = import(&package(&content, Some(&styles))).unwrap();
-    assert_eq!(d.body.len(), 20_000);
-    assert!(t.elapsed() < std::time::Duration::from_secs(20), "{:?}", t.elapsed());
+    let built = |paragraphs: usize| {
+        let body = r#"<text:p text:style-name="S14">x</text:p>"#.repeat(paragraphs);
+        let content =
+            format!(r#"<office:document-content {NS_T}><office:body><office:text>{body}</office:text></office:body></office:document-content>"#);
+        crate::text::styles::BUILT.with(|n| n.set(0));
+        let d = import(&package(&content, Some(&styles))).unwrap();
+        assert_eq!(d.body.len(), paragraphs);
+        crate::text::styles::BUILT.with(|n| n.get())
+    };
+    let one = built(1);
+    assert!(one >= 15, "the chain's 15 styles are built: {one}");
+    assert_eq!(built(20_000), one, "styles built for 20,000 paragraphs and for one");
 }
 
 #[test]

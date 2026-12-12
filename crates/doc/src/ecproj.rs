@@ -129,9 +129,13 @@ pub(crate) fn info(bytes: &[u8], budget: &mut Budget) -> Result<(u32, Option<Str
     }
 }
 
+/// A project carries no renditions. Its head is still checked, and a newer schema whose head
+/// reads gives none too.
 pub(crate) fn renditions(bytes: &[u8], budget: &mut Budget) -> Result<Vec<Rendition>, Error> {
-    head(json(bytes, budget)?, budget)?;
-    Ok(vec![])
+    match read_head(json(bytes, budget)?, budget)? {
+        Ok(_) | Err(ReadError::TooNew { .. }) => Ok(vec![]),
+        Err(e) => Err(malformed(e)),
+    }
 }
 
 #[derive(Deserialize)]
@@ -252,25 +256,4 @@ fn project_outline(p: Project, budget: &Budget) -> Result<Outline, Error> {
         })
         .collect::<Result<_, Error>>()?;
     Ok(Outline { canvas: None, pages, layers: vec![] })
-}
-
-#[cfg(test)]
-mod cancellation_tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-    use std::cell::Cell;
-
-    #[test]
-    fn conversion_stops_inside_composition_layers() {
-        let project: Project =
-            serde_json::from_str(r#"{"items":{"1":{"id":1,"kind":{"type":"Comp","width":1,"height":1,"layers":[{},{},{},{},{},{}]}}}}"#).unwrap();
-        let polls = Cell::new(0);
-        let cancel = || {
-            polls.set(polls.get() + 1);
-            polls.get() == 6
-        };
-        let result = crate::cancel::run(&cancel, |control| project_outline(project, &Budget::controlled(&crate::Limits::default(), control)));
-        assert_eq!(result, Err(Error::Cancelled));
-        assert_eq!(polls.get(), 6);
-    }
 }

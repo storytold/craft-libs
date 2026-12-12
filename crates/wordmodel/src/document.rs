@@ -26,6 +26,7 @@ impl MediaIndex {
         self.by_bytes.clear();
         // The first key (in key order) of equal bytes wins, as a scan would find it.
         for (k, v) in media.iter().rev() {
+            crate::work::steps(1);
             self.by_bytes.insert(v.clone(), k.clone());
         }
         self.len = media.len();
@@ -33,6 +34,7 @@ impl MediaIndex {
     }
 
     fn find(&self, media: &BTreeMap<String, Arc<Vec<u8>>>, bytes: &Vec<u8>) -> Option<String> {
+        crate::work::steps(1);
         self.by_bytes.get(bytes).filter(|k| media.get(*k).is_some_and(|v| **v == *bytes)).cloned()
     }
 }
@@ -725,6 +727,37 @@ impl Document {
         max.saturating_add(1).max(1)
     }
 
+    /// The stacking orders ([`para::Float::z`]) the floating objects of every story have, and how
+    /// many floating objects have none (objects made in the app). Every story saved with the document
+    /// counts: the body, the parts, the note separators and the glossary's building blocks (saved
+    /// with the same numbering, so none of their orders is left out when it is renumbered).
+    pub fn stacking_orders(&self) -> (std::collections::BTreeSet<u32>, usize) {
+        let (mut orders, mut unset) = (std::collections::BTreeSet::new(), 0usize);
+        let separators = [&self.footnote_separators, &self.endnote_separators]
+            .into_iter()
+            .flat_map(|s| [&s.separator, &s.continuation_separator, &s.continuation_notice])
+            .flatten();
+        let stories = std::iter::once(&self.body)
+            .chain(self.parts.values().map(|p| &p.blocks))
+            .chain(separators)
+            .chain(self.glossary.iter().map(|g| &g.blocks));
+        for blocks in stories {
+            for b in blocks {
+                crate::walk::each_para(b, 0, &mut |p| {
+                    for (_, _, f) in p.objects.iter().filter_map(InlineObject::frame).filter(|(_, _, f)| f.wrap != para::Wrap::Inline) {
+                        match f.z {
+                            0 => unset = unset.saturating_add(1),
+                            z => {
+                                orders.insert(z);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+        (orders, unset)
+    }
+
     /// Change every inline object in every story (paragraphs inside tables too), copying only
     /// the blocks whose paragraphs `wants` says have objects to change.
     pub fn objects_mut(&mut self, wants: &dyn Fn(&InlineObject) -> bool, f: &mut dyn FnMut(&mut InlineObject)) {
@@ -829,6 +862,7 @@ impl Document {
         let mut i = n.max(ix.next);
         let mut key = format!("image{i}.{ext}");
         while self.media.contains_key(&key) {
+            crate::work::steps(1);
             i = i.saturating_add(1);
             key = format!("image{i}.{ext}");
         }

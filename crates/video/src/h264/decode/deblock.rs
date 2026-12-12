@@ -1,6 +1,7 @@
-//! Deblocking filter (8.7) for progressive frames, 4:2:0, 8-bit.
+//! Deblocking filter (8.7): frames, fields and MBAFF frames, 4:2:0 and 4:2:2, 8 to 10 bits.
 
 use crate::h264::decode::picture::{MbKind, MbState, Planes};
+use crate::h264::decode::pixel::Pixel;
 use crate::h264::decode::slicedec::{PicState, SliceInfo};
 use crate::h264::decode::tables::{ALPHA, BETA, TC0};
 
@@ -105,67 +106,69 @@ fn clip3(lo: i32, hi: i32, v: i32) -> i32 {
     v.clamp(lo, hi)
 }
 
-/// Filter one set of eight samples p3 p2 p1 p0 | q0 q1 q2 q3 across an edge (8.7.2.3 / 8.7.2.4):
-/// the per-line reference for [`filter_lanes`], and the filter of single lines of MBAFF edges
-/// between a frame and a field macroblock pair, whose bS and QPs change line by line.
-fn filter8(v: &mut [u8; 8], bs: u8, alpha: i32, beta: i32, tc0: i32, chroma: bool) {
-    let p0 = v[3] as i32;
-    let q0 = v[4] as i32;
-    let p1 = v[2] as i32;
-    let q1 = v[5] as i32;
+/// Filter one set of eight samples p3 p2 p1 p0 | q0 q1 q2 q3 across an edge (8.7.2.3 / 8.7.2.4),
+/// clipping to 0..=`max`: the per-line reference for [`filter_lanes`], and the filter of single
+/// lines of MBAFF edges between a frame and a field macroblock pair, whose bS and QPs change
+/// line by line.
+fn filter8<T: Pixel>(v: &mut [T; 8], bs: u8, alpha: i32, beta: i32, tc0: i32, chroma: bool, max: i32) {
+    let p0: i32 = v[3].into();
+    let q0: i32 = v[4].into();
+    let p1: i32 = v[2].into();
+    let q1: i32 = v[5].into();
     if (p0 - q0).abs() >= alpha || (p1 - p0).abs() >= beta || (q1 - q0).abs() >= beta {
         return;
     }
+    let s = T::from_i32;
     if chroma {
         if bs < 4 {
             let tc = tc0 + 1;
             let delta = clip3(-tc, tc, (((q0 - p0) << 2) + (p1 - q1) + 4) >> 3);
-            v[3] = (p0 + delta).clamp(0, 255) as u8;
-            v[4] = (q0 - delta).clamp(0, 255) as u8;
+            v[3] = T::clip(p0 + delta, max);
+            v[4] = T::clip(q0 - delta, max);
         } else {
-            v[3] = ((2 * p1 + p0 + q1 + 2) >> 2) as u8;
-            v[4] = ((2 * q1 + q0 + p1 + 2) >> 2) as u8;
+            v[3] = s((2 * p1 + p0 + q1 + 2) >> 2);
+            v[4] = s((2 * q1 + q0 + p1 + 2) >> 2);
         }
         return;
     }
-    let p2 = v[1] as i32;
-    let q2 = v[6] as i32;
+    let p2: i32 = v[1].into();
+    let q2: i32 = v[6].into();
     let ap = (p2 - p0).abs();
     let aq = (q2 - q0).abs();
     if bs < 4 {
         let tc = tc0 + (ap < beta) as i32 + (aq < beta) as i32;
         let delta = clip3(-tc, tc, (((q0 - p0) << 2) + (p1 - q1) + 4) >> 3);
-        v[3] = (p0 + delta).clamp(0, 255) as u8;
-        v[4] = (q0 - delta).clamp(0, 255) as u8;
+        v[3] = T::clip(p0 + delta, max);
+        v[4] = T::clip(q0 - delta, max);
         if ap < beta {
-            v[2] = (p1 + clip3(-tc0, tc0, (p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1)) as u8;
+            v[2] = s(p1 + clip3(-tc0, tc0, (p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1));
         }
         if aq < beta {
-            v[5] = (q1 + clip3(-tc0, tc0, (q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1)) as u8;
+            v[5] = s(q1 + clip3(-tc0, tc0, (q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1));
         }
     } else {
         let strong = (p0 - q0).abs() < ((alpha >> 2) + 2);
         if ap < beta && strong {
-            let p3 = v[0] as i32;
-            v[3] = ((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3) as u8;
-            v[2] = ((p2 + p1 + p0 + q0 + 2) >> 2) as u8;
-            v[1] = ((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3) as u8;
+            let p3: i32 = v[0].into();
+            v[3] = s((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3);
+            v[2] = s((p2 + p1 + p0 + q0 + 2) >> 2);
+            v[1] = s((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3);
         } else {
-            v[3] = ((2 * p1 + p0 + q1 + 2) >> 2) as u8;
+            v[3] = s((2 * p1 + p0 + q1 + 2) >> 2);
         }
         if aq < beta && strong {
-            let q3 = v[7] as i32;
-            v[4] = ((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3) as u8;
-            v[5] = ((p0 + q0 + q1 + q2 + 2) >> 2) as u8;
-            v[6] = ((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3) as u8;
+            let q3: i32 = v[7].into();
+            v[4] = s((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3);
+            v[5] = s((p0 + q0 + q1 + q2 + 2) >> 2);
+            v[6] = s((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3);
         } else {
-            v[4] = ((2 * q1 + q0 + p1 + 2) >> 2) as u8;
+            v[4] = s((2 * q1 + q0 + p1 + 2) >> 2);
         }
     }
 }
 
 /// Edge filter parameters for `n` lines; `bs[i]` / `tc0[i]` apply to lines `i * n / 4 .. (i + 1) * n / 4`.
-struct EdgeParams {
+pub struct EdgeParams {
     bs: [u8; 4],
     tc0: [i32; 4],
     alpha: i32,
@@ -175,8 +178,10 @@ struct EdgeParams {
 /// Filter one edge for `N` lines at once (lane `i` = line `i` across the edge). `s[k][i]` holds
 /// sample p3 p2 p1 p0 q0 q1 q2 q3 (k = 0..8) of line `i`. Branch-free per lane, so the loops
 /// vectorise; bit-exact with [`filter8`] applied to every line (8.7.2.3 / 8.7.2.4).
+/// Samples are clipped to 0..=`max` (255 for 8-bit samples; lanes hold samples of up to 12
+/// bits without overflow).
 #[inline(always)]
-fn filter_lanes<const N: usize>(s: &mut [[i16; N]; 8], ep: &EdgeParams, chroma: bool) {
+fn filter_lanes<const N: usize>(s: &mut [[i16; N]; 8], ep: &EdgeParams, chroma: bool, max: i16) {
     let per = N / 4;
     let (alpha, beta) = (ep.alpha as i16, ep.beta as i16);
     let mut bs_on = [false; N];
@@ -210,7 +215,7 @@ fn filter_lanes<const N: usize>(s: &mut [[i16; N]; 8], ep: &EdgeParams, chroma: 
             } else {
                 let tc = tc0[i] + 1;
                 let delta = ((((q0[i] - p0[i]) << 2) + (p1[i] - q1[i]) + 4) >> 3).max(-tc).min(tc);
-                ((p0[i] + delta).clamp(0, 255), (q0[i] - delta).clamp(0, 255))
+                ((p0[i] + delta).max(0).min(max), (q0[i] - delta).max(0).min(max))
             };
             s[3][i] = sel(on[i], np0, p0[i]);
             s[4][i] = sel(on[i], nq0, q0[i]);
@@ -245,8 +250,8 @@ fn filter_lanes<const N: usize>(s: &mut [[i16; N]; 8], ep: &EdgeParams, chroma: 
             let avg = (p0[i] + q0[i] + 1) >> 1;
             let np1 = p1[i] + ((p2[i] + avg - (p1[i] << 1)) >> 1).max(-t0).min(t0);
             let nq1 = q1[i] + ((q2[i] + avg - (q1[i] << 1)) >> 1).max(-t0).min(t0);
-            s[3][i] = sel(on[i], (p0[i] + delta).clamp(0, 255), p0[i]);
-            s[4][i] = sel(on[i], (q0[i] - delta).clamp(0, 255), q0[i]);
+            s[3][i] = sel(on[i], (p0[i] + delta).max(0).min(max), p0[i]);
+            s[4][i] = sel(on[i], (q0[i] - delta).max(0).min(max), q0[i]);
             s[2][i] = sel(on[i] & ap, np1, p1[i]);
             s[5][i] = sel(on[i] & aq, nq1, q1[i]);
         }
@@ -255,7 +260,7 @@ fn filter_lanes<const N: usize>(s: &mut [[i16; N]; 8], ep: &EdgeParams, chroma: 
 
 /// Filter a vertical edge whose q0 column is at `x`, for `N` lines starting at row `y`.
 #[inline(always)]
-fn filter_vertical<const N: usize>(pix: &mut [u8], stride: usize, x: usize, y: usize, ep: &EdgeParams, chroma: bool) {
+pub fn filter_vertical<const N: usize>(pix: &mut [u8], stride: usize, x: usize, y: usize, ep: &EdgeParams, chroma: bool) {
     // Each line's eight samples as one little-endian word: byte k = sample k (p3 .. q3).
     let mut w = [0u64; N];
     for (i, w) in w.iter_mut().enumerate() {
@@ -271,7 +276,7 @@ fn filter_vertical<const N: usize>(pix: &mut [u8], stride: usize, x: usize, y: u
             row[i] = ((w[i] >> (8 * k)) & 0xff) as i16;
         }
     }
-    filter_lanes(&mut s, ep, chroma);
+    filter_lanes(&mut s, ep, chroma, 255);
     for (i, w) in w.iter_mut().enumerate() {
         *w = (0..8).fold(0u64, |acc, k| acc | ((s[k][i] as u8 as u64) << (8 * k)));
     }
@@ -283,7 +288,7 @@ fn filter_vertical<const N: usize>(pix: &mut [u8], stride: usize, x: usize, y: u
 
 /// Filter a horizontal edge whose q0 row is `y`, for `N` columns starting at `x`.
 #[inline(always)]
-fn filter_horizontal<const N: usize>(pix: &mut [u8], stride: usize, x: usize, y: usize, ep: &EdgeParams, chroma: bool) {
+pub fn filter_horizontal<const N: usize>(pix: &mut [u8], stride: usize, x: usize, y: usize, ep: &EdgeParams, chroma: bool) {
     let base = (y - 4) * stride + x;
     let mut s = [[0i16; N]; 8];
     for (k, row) in s.iter_mut().enumerate() {
@@ -294,7 +299,7 @@ fn filter_horizontal<const N: usize>(pix: &mut [u8], stride: usize, x: usize, y:
             row[i] = src[i] as i16;
         }
     }
-    filter_lanes(&mut s, ep, chroma);
+    filter_lanes(&mut s, ep, chroma, 255);
     let (k0, k1) = if chroma { (3, 5) } else { (1, 7) };
     for (k, row) in s.iter().enumerate().take(k1).skip(k0) {
         let Some(dst) = pix.get_mut(base + k * stride..).and_then(<[u8]>::first_chunk_mut::<N>) else {
@@ -302,6 +307,55 @@ fn filter_horizontal<const N: usize>(pix: &mut [u8], stride: usize, x: usize, y:
         };
         for i in 0..N {
             dst[i] = row[i] as u8;
+        }
+    }
+}
+
+/// [`filter_vertical`] for u16 samples (bit depths above 8), clipped to 0..=`max`.
+#[inline(always)]
+pub fn filter_vertical_wide<const N: usize>(pix: &mut [u16], stride: usize, x: usize, y: usize, ep: &EdgeParams, chroma: bool, max: i16) {
+    let mut s = [[0i16; N]; 8];
+    for i in 0..N {
+        let o = (y + i) * stride + x - 4;
+        let Some(src) = pix.get(o..).and_then(<[u16]>::first_chunk::<8>) else {
+            return;
+        };
+        for k in 0..8 {
+            s[k][i] = src[k] as i16;
+        }
+    }
+    filter_lanes(&mut s, ep, chroma, max);
+    for i in 0..N {
+        let o = (y + i) * stride + x - 4;
+        if let Some(dst) = pix.get_mut(o..).and_then(<[u16]>::first_chunk_mut::<8>) {
+            for k in 1..7 {
+                dst[k] = s[k][i] as u16;
+            }
+        }
+    }
+}
+
+/// [`filter_horizontal`] for u16 samples (bit depths above 8), clipped to 0..=`max`.
+#[inline(always)]
+pub fn filter_horizontal_wide<const N: usize>(pix: &mut [u16], stride: usize, x: usize, y: usize, ep: &EdgeParams, chroma: bool, max: i16) {
+    let base = (y - 4) * stride + x;
+    let mut s = [[0i16; N]; 8];
+    for (k, row) in s.iter_mut().enumerate() {
+        let Some(src) = pix.get(base + k * stride..).and_then(<[u16]>::first_chunk::<N>) else {
+            return;
+        };
+        for i in 0..N {
+            row[i] = src[i] as i16;
+        }
+    }
+    filter_lanes(&mut s, ep, chroma, max);
+    let (k0, k1) = if chroma { (3, 5) } else { (1, 7) };
+    for (k, row) in s.iter().enumerate().take(k1).skip(k0) {
+        let Some(dst) = pix.get_mut(base + k * stride..).and_then(<[u16]>::first_chunk_mut::<N>) else {
+            return;
+        };
+        for i in 0..N {
+            dst[i] = row[i] as u16;
         }
     }
 }
@@ -316,15 +370,23 @@ fn intra_edge_bs(dir: usize, field: bool) -> u8 {
     if dir == 1 && field { 3 } else { 4 }
 }
 
+/// The bS of internal edge `e` of direction `dir` is needed: luma filters edges 1 and 3 only
+/// without the 8x8 transform, but 4:2:2 chroma filters the horizontal chroma edges that take
+/// their bS from luma edges 1 and 3 in either case (8.7, 8.7.2).
+#[inline(always)]
+fn edge_needed(t8: bool, c422: bool, dir: usize, e: usize) -> bool {
+    !(t8 && e % 2 == 1) || (c422 && dir == 1)
+}
+
 /// Boundary strengths of an intra macroblock (8.7.2.1).
-fn intra_mb_bs(t8: bool, left: Option<usize>, top: Option<usize>, field: bool) -> MbBs {
+fn intra_mb_bs(t8: bool, c422: bool, left: Option<usize>, top: Option<usize>, field: bool) -> MbBs {
     let mut bs = [[[0u8; 4]; 4]; 2];
     for (dir, neighbor) in [left, top].into_iter().enumerate() {
         if neighbor.is_some() {
             bs[dir][0] = [intra_edge_bs(dir, field); 4];
         }
         for e in 1..4 {
-            if !(t8 && e % 2 == 1) {
+            if edge_needed(t8, c422, dir, e) {
                 bs[dir][e] = [3; 4];
             }
         }
@@ -333,7 +395,7 @@ fn intra_mb_bs(t8: bool, left: Option<usize>, top: Option<usize>, field: bool) -
 }
 
 /// Boundary strengths of the macroblock edge between neighbour `p` and the inter macroblock `q`.
-fn inter_outer_edge_bs(pic: &PicState, p: &MbState, q: &MbState, qm: &mut MbMotion, dir: usize, field: bool) -> [u8; 4] {
+fn inter_outer_edge_bs<T: Pixel>(pic: &PicState<T>, p: &MbState, q: &MbState, qm: &mut MbMotion, dir: usize, field: bool) -> [u8; 4] {
     if p.kind.is_intra() {
         return [intra_edge_bs(dir, field); 4];
     }
@@ -371,10 +433,11 @@ fn inter_inner_edge_bs(q: &MbState, qm: &mut MbMotion, dir: usize, e: usize, yli
 }
 
 /// Boundary strengths of an inter macroblock (8.7.2.1).
-fn inter_mb_bs(pic: &PicState, q: &MbState, sq: &SliceInfo, left: Option<usize>, top: Option<usize>) -> MbBs {
+fn inter_mb_bs<T: Pixel>(pic: &PicState<T>, q: &MbState, sq: &SliceInfo, left: Option<usize>, top: Option<usize>) -> MbBs {
     let mut bs = [[[0u8; 4]; 4]; 2];
     let ylim = if q.field { 2 } else { 4 };
     let t8 = q.transform_8x8;
+    let c422 = pic.planes.fmt.c422;
     let q_uniform = (0..2).all(|l| {
         let r = q.ref_idx[l];
         r[1] == r[0] && r[2] == r[0] && r[3] == r[0] && q.mv[l].iter().all(|m| *m == q.mv[l][0])
@@ -389,7 +452,7 @@ fn inter_mb_bs(pic: &PicState, q: &MbState, sq: &SliceInfo, left: Option<usize>,
             continue;
         }
         for e in 1..4 {
-            if !(t8 && e % 2 == 1) {
+            if edge_needed(t8, c422, dir, e) {
                 bs[dir][e] = inter_inner_edge_bs(q, &mut qm, dir, e, ylim);
             }
         }
@@ -404,13 +467,19 @@ struct FilterOffsets {
     beta: i32,
 }
 
-/// Edge filter parameters for neighbouring QPs `qpp` / `qpq` (8.7.2.2).
-fn edge_params(qpp: i32, qpq: i32, b: [u8; 4], off: FilterOffsets) -> EdgeParams {
+/// Edge filter parameters for neighbouring QPs `qpp` / `qpq` (8.7.2.2); `shift` is
+/// BitDepth − 8 of the plane (α, β and tC0 scale with the bit depth, 8-460, 8-461, 8-469).
+fn edge_params(qpp: i32, qpq: i32, b: [u8; 4], off: FilterOffsets, shift: u32) -> EdgeParams {
     let qpav = (qpp + qpq + 1) >> 1;
     let index_a = (qpav + off.alpha).clamp(0, 51) as usize;
     let index_b = (qpav + off.beta).clamp(0, 51) as usize;
-    let tc = |b: u8| if (1..4).contains(&b) { TC0[index_a][b as usize - 1] as i32 } else { 0 };
-    EdgeParams { bs: b, tc0: [tc(b[0]), tc(b[1]), tc(b[2]), tc(b[3])], alpha: ALPHA[index_a] as i32, beta: BETA[index_b] as i32 }
+    let tc = |b: u8| if (1..4).contains(&b) { (TC0[index_a][b as usize - 1] as i32) << shift } else { 0 };
+    EdgeParams {
+        bs: b,
+        tc0: [tc(b[0]), tc(b[1]), tc(b[2]), tc(b[3])],
+        alpha: (ALPHA[index_a] as i32) << shift,
+        beta: (BETA[index_b] as i32) << shift,
+    }
 }
 
 /// Everything the per-plane edge filters need to know about one macroblock.
@@ -427,19 +496,22 @@ struct MbEdges {
     par: usize,
     step: usize,
     q_qp: i32,
-    q_qpc: [u8; 2],
+    q_qpc: [i32; 2],
     /// (luma QP, chroma QPs) of the left and top neighbours.
-    p_qp: [Option<(i32, [u8; 2])>; 2],
+    p_qp: [Option<(i32, [i32; 2])>; 2],
+    /// transform_size_8x8_flag: the internal luma edges 1 and 3 are not filtered.
+    t8: bool,
 }
 
 /// Filter luma edge `e` of direction `dir` of one macroblock.
 #[inline(always)]
-fn filter_luma_edge(planes: &mut Planes, m: &MbEdges, dir: usize, e: usize) {
-    if m.bs[dir][e] == [0; 4] {
+fn filter_luma_edge<T: Pixel>(planes: &mut Planes<T>, m: &MbEdges, dir: usize, e: usize) {
+    if m.bs[dir][e] == [0; 4] || (m.t8 && e % 2 == 1) {
         return;
     }
     let qpp = if e == 0 { m.p_qp[dir].map(|p| p.0).unwrap_or(m.q_qp) } else { m.q_qp };
-    let ep = edge_params(qpp, m.q_qp, m.bs[dir][e], m.offsets);
+    let fmt = planes.fmt;
+    let ep = edge_params(qpp, m.q_qp, m.bs[dir][e], m.offsets, u32::from(fmt.bit_depth_luma) - 8);
     if ep.alpha == 0 || ep.beta == 0 {
         // filterSamplesFlag needs |p0 - q0| < alpha and |p1 - p0| < beta (8.7.2.2): no sample of
         // the edge changes (low QPs)
@@ -448,15 +520,16 @@ fn filter_luma_edge(planes: &mut Planes, m: &MbEdges, dir: usize, e: usize) {
     let width = planes.width;
     let (stride, y) = (width * m.step, m.lrow);
     let Some(pix) = planes.y.get_mut(m.par * width..) else { return };
+    let max = fmt.max_luma() as i16;
     if dir == 0 {
-        filter_vertical::<16>(pix, stride, m.mx * 16 + e * 4, y, &ep, false);
+        T::filter_vertical::<16>(pix, stride, m.mx * 16 + e * 4, y, &ep, false, max);
     } else {
-        filter_horizontal::<16>(pix, stride, m.mx * 16, y + e * 4, &ep, false);
+        T::filter_horizontal::<16>(pix, stride, m.mx * 16, y + e * 4, &ep, false, max);
     }
 }
 
 /// Filter the luma edges of one macroblock.
-fn filter_luma_edges(planes: &mut Planes, m: &MbEdges) {
+fn filter_luma_edges<T: Pixel>(planes: &mut Planes<T>, m: &MbEdges) {
     for dir in 0..2 {
         for e in 0..4 {
             filter_luma_edge(planes, m, dir, e);
@@ -464,16 +537,25 @@ fn filter_luma_edges(planes: &mut Planes, m: &MbEdges) {
     }
 }
 
-/// Filter chroma (4:2:0) edge `ce` (at chroma sample 0 or 4, with the bS of luma edge 0 or 2) of
-/// direction `dir` of component `c`.
+/// Chroma edges of direction `dir` in a macroblock: the vertical ones at chroma x 0 and 4, the
+/// horizontal ones at chroma y 0 and 4 (4:2:0) or 0, 4, 8 and 12 (4:2:2).
 #[inline(always)]
-fn filter_chroma_edge(planes: &mut Planes, m: &MbEdges, c: usize, dir: usize, ce: usize) {
-    let e = ce * 2;
+fn chroma_edges(c422: bool, dir: usize) -> usize {
+    if c422 && dir == 1 { 4 } else { 2 }
+}
+
+/// Filter chroma edge `ce` (at chroma sample 4 * `ce`) of direction `dir` of component `c`. Its
+/// bS is that of the luma edge holding the corresponding luma samples (8.7.2): luma edge 2 * `ce`,
+/// or `ce` for the horizontal edges of 4:2:2 chroma, which has the luma height.
+#[inline(always)]
+fn filter_chroma_edge<T: Pixel>(planes: &mut Planes<T>, m: &MbEdges, c: usize, dir: usize, ce: usize) {
+    let fmt = planes.fmt;
+    let e = if dir == 1 && fmt.c422 { ce } else { ce * 2 };
     if m.bs[dir][e] == [0; 4] {
         return;
     }
-    let qpp = if e == 0 { m.p_qp[dir].map(|p| p.1[c]).unwrap_or(m.q_qpc[c]) } else { m.q_qpc[c] } as i32;
-    let ep = edge_params(qpp, m.q_qpc[c] as i32, m.bs[dir][e], m.offsets);
+    let qpp = if e == 0 { m.p_qp[dir].map(|p| p.1[c]).unwrap_or(m.q_qpc[c]) } else { m.q_qpc[c] };
+    let ep = edge_params(qpp, m.q_qpc[c], m.bs[dir][e], m.offsets, u32::from(fmt.bit_depth_chroma) - 8);
     if ep.alpha == 0 || ep.beta == 0 {
         return;
     }
@@ -481,18 +563,20 @@ fn filter_chroma_edge(planes: &mut Planes, m: &MbEdges, c: usize, dir: usize, ce
     let (stride, y) = (cwidth * m.step, m.crow);
     let plane = if c == 0 { &mut planes.cb } else { &mut planes.cr };
     let Some(pix) = plane.get_mut(m.par * cwidth..) else { return };
-    if dir == 0 {
-        filter_vertical::<8>(pix, stride, m.mx * 8 + ce * 4, y, &ep, true);
-    } else {
-        filter_horizontal::<8>(pix, stride, m.mx * 8, y + ce * 4, &ep, true);
+    let max = fmt.max_chroma() as i16;
+    match (dir, fmt.c422) {
+        (0, false) => T::filter_vertical::<8>(pix, stride, m.mx * 8 + ce * 4, y, &ep, true, max),
+        (0, true) => T::filter_vertical::<16>(pix, stride, m.mx * 8 + ce * 4, y, &ep, true, max),
+        _ => T::filter_horizontal::<8>(pix, stride, m.mx * 8, y + ce * 4, &ep, true, max),
     }
 }
 
-/// Filter the chroma (4:2:0) edges of one macroblock.
-fn filter_chroma_edges(planes: &mut Planes, m: &MbEdges) {
+/// Filter the chroma edges of one macroblock.
+fn filter_chroma_edges<T: Pixel>(planes: &mut Planes<T>, m: &MbEdges) {
+    let c422 = planes.fmt.c422;
     for c in 0..2 {
         for dir in 0..2 {
-            for ce in 0..2 {
+            for ce in 0..chroma_edges(c422, dir) {
                 filter_chroma_edge(planes, m, c, dir, ce);
             }
         }
@@ -500,7 +584,7 @@ fn filter_chroma_edges(planes: &mut Planes, m: &MbEdges) {
 }
 
 /// Deblock one macroblock (macroblocks must be processed in raster order).
-pub fn deblock_mb(pic: &mut PicState, addr: usize, mb_w: usize) {
+pub fn deblock_mb<T: Pixel>(pic: &mut PicState<T>, addr: usize, mb_w: usize) {
     let q = &pic.mbs[addr];
     if q.slice_num == u32::MAX {
         return;
@@ -520,20 +604,21 @@ pub fn deblock_mb(pic: &mut PicState, addr: usize, mb_w: usize) {
     };
     let left = usable(if mx > 0 { Some(addr - 1) } else { None });
     let top = usable(if my > 0 { Some(addr - mb_w) } else { None });
-    let bs = if q.kind.is_intra() { intra_mb_bs(q.transform_8x8, left, top, q.field) } else { inter_mb_bs(pic, q, sq, left, top) };
-    let qp_of = |st: &MbState| if st.kind == MbKind::IPcm { 0 } else { st.qp as i32 };
-    let neighbor_qp = |n: Option<usize>| n.map(|n| (qp_of(&pic.mbs[n]), pic.mbs[n].qpc));
+    let c422 = pic.planes.fmt.c422;
+    let bs = if q.kind.is_intra() { intra_mb_bs(q.transform_8x8, c422, left, top, q.field) } else { inter_mb_bs(pic, q, sq, left, top) };
+    let neighbor_qp = |n: Option<usize>| n.map(|n| (qp_of(&pic.mbs[n]), qpc_of(&pic.mbs[n])));
     let edges = MbEdges {
         bs,
         offsets: FilterOffsets { alpha: sq.alpha_offset, beta: sq.beta_offset },
         mx,
         lrow: my * 16,
-        crow: my * 8,
+        crow: my * pic.planes.fmt.mbhc(),
         par: 0,
         step: 1,
         q_qp: qp_of(q),
-        q_qpc: q.qpc,
+        q_qpc: qpc_of(q),
         p_qp: [neighbor_qp(left), neighbor_qp(top)],
+        t8: q.transform_8x8,
     };
     filter_luma_edges(&mut pic.planes, &edges);
     filter_chroma_edges(&mut pic.planes, &edges);
@@ -545,14 +630,20 @@ pub fn deblock_mb(pic: &mut PicState, addr: usize, mb_w: usize) {
 
 /// Luma QP of a macroblock for deblocking (0 for I_PCM, 8.7.2).
 fn qp_of(st: &MbState) -> i32 {
-    if st.kind == MbKind::IPcm { 0 } else { st.qp as i32 }
+    if st.kind == MbKind::IPcm { 0 } else { i32::from(st.qp) }
+}
+
+/// Chroma QPs of a macroblock for deblocking (those of QPY 0 for I_PCM, which
+/// [`MbState::qpc`] then holds, 8.7.2).
+fn qpc_of(st: &MbState) -> [i32; 2] {
+    st.qpc.map(i32::from)
 }
 
 /// bS of a macroblock edge between `p` and `q`, both of the same kind (frame or field)
 /// unless `mixed` (mixedModeEdgeFlag, 8.7.2.1). For a mixed edge the motion is not compared:
 /// bS is 1 when neither intra nor coefficients give more. `rp` / `rq` give the 4x4 blocks of the
 /// four segments.
-fn mbaff_outer_bs(pic: &PicState, p: &MbState, q: &MbState, dir: usize, mixed: bool, rp: [usize; 4], rq: [usize; 4]) -> [u8; 4] {
+fn mbaff_outer_bs<T: Pixel>(pic: &PicState<T>, p: &MbState, q: &MbState, dir: usize, mixed: bool, rp: [usize; 4], rq: [usize; 4]) -> [u8; 4] {
     if p.kind.is_intra() || q.kind.is_intra() {
         // 4 on vertical edges; on horizontal edges only between two frame macroblocks
         return [intra_edge_bs(dir, p.field || q.field); 4];
@@ -582,7 +673,7 @@ fn mbaff_outer_bs(pic: &PicState, p: &MbState, q: &MbState, dir: usize, mixed: b
 /// Filter the left edge of a macroblock of an MBAFF frame whose left pair is of the other kind
 /// (frame next to field), line by line: each line's p samples belong to the left macroblock that
 /// holds that frame line (8.7.1), which sets bS and qPp per line (8.7.2).
-fn mbaff_mixed_left(pic: &mut PicState, addr: usize, mb_w: usize, off: FilterOffsets) {
+fn mbaff_mixed_left<T: Pixel>(pic: &mut PicState<T>, addr: usize, mb_w: usize, off: FilterOffsets) {
     let q = pic.mbs[addr];
     let (mx, my) = (addr % mb_w, addr / mb_w);
     let (pair, b) = (my & !1, my % 2);
@@ -593,41 +684,44 @@ fn mbaff_mixed_left(pic: &mut PicState, addr: usize, mb_w: usize, off: FilterOff
     let pair_line = |k: usize| if q.field { 2 * k + b } else { 16 * b + k };
     let mut bs = [0u8; 16];
     let mut qpp = [0i32; 16];
-    let mut qpcp = [[0u8; 2]; 16];
     for k in 0..16 {
         let (pa, pl) = left(pair_line(k));
         let p = &pic.mbs[pa];
         bs[k] = mbaff_outer_bs(pic, p, &q, 0, true, [(pl / 4) * 4 + 3; 4], [(k / 4) * 4; 4])[0];
         qpp[k] = qp_of(p);
-        qpcp[k] = p.qpc;
     }
+    let fmt = pic.planes.fmt;
+    let (shift_y, shift_c) = (u32::from(fmt.bit_depth_luma) - 8, u32::from(fmt.bit_depth_chroma) - 8);
     let w = pic.planes.width;
     let x = mx * 16;
     let line0 = pair * 16;
     for k in 0..16 {
-        let ep = edge_params(qpp[k], qp_of(&q), [bs[k]; 4], off);
+        let ep = edge_params(qpp[k], qp_of(&q), [bs[k]; 4], off, shift_y);
         let o = (line0 + pair_line(k)) * w + x;
-        if let Some(v) = pic.planes.y.get_mut(o - 4..o + 4).and_then(|s| <&mut [u8; 8]>::try_from(s).ok()) {
-            filter8(v, bs[k], ep.alpha, ep.beta, ep.tc0[0], false);
+        if let Some(v) = pic.planes.y.get_mut(o - 4..o + 4).and_then(|s| <&mut [T; 8]>::try_from(s).ok()) {
+            filter8(v, bs[k], ep.alpha, ep.beta, ep.tc0[0], false, fmt.max_luma());
         }
     }
     // chroma line c uses the bS of the luma line holding the luma sample of the same field
-    // (8.7.2): line 2c of a field macroblock, line 4 * (c / 2) + c % 2 of a frame macroblock
+    // (8.7.2): in 4:2:0 line 2c of a field macroblock, line 4 * (c / 2) + c % 2 of a frame
+    // macroblock; in 4:2:2 (chroma has the luma height) line c
     let cw = pic.planes.cwidth;
-    let cpair_line = |c: usize| if q.field { 2 * c + b } else { 8 * b + c };
+    let mbhc = fmt.mbhc();
+    let cpair_line = |c: usize| if q.field { 2 * c + b } else { mbhc * b + c };
+    let q_qpc = qpc_of(&q);
     for comp in 0..2 {
-        for c in 0..8 {
-            let l = if q.field { 2 * c } else { 4 * (c / 2) + c % 2 };
+        for c in 0..mbhc {
             let cl = cpair_line(c);
             // the left macroblock holding chroma pair line cl also holds luma pair line
-            // 2 * cl - cl % 2 (same parity, same half of the pair)
-            let (pa, _) = left(2 * cl - cl % 2);
-            let qpc_p = pic.mbs[pa].qpc[comp] as i32;
-            let ep = edge_params(qpc_p, q.qpc[comp] as i32, [bs[l]; 4], off);
-            let o = (pair * 8 + cl) * cw + mx * 8;
+            // 2 * cl - cl % 2 in 4:2:0 (same parity, same half of the pair), cl in 4:2:2
+            let (l, luma_line) = if fmt.c422 { (c, cl) } else { (if q.field { 2 * c } else { 4 * (c / 2) + c % 2 }, 2 * cl - cl % 2) };
+            let (pa, _) = left(luma_line);
+            let qpc_p = qpc_of(&pic.mbs[pa])[comp];
+            let ep = edge_params(qpc_p, q_qpc[comp], [bs[l]; 4], off, shift_c);
+            let o = (pair * mbhc + cl) * cw + mx * 8;
             let plane = if comp == 0 { &mut pic.planes.cb } else { &mut pic.planes.cr };
-            if let Some(v) = plane.get_mut(o - 4..o + 4).and_then(|s| <&mut [u8; 8]>::try_from(s).ok()) {
-                filter8(v, bs[l], ep.alpha, ep.beta, ep.tc0[0], true);
+            if let Some(v) = plane.get_mut(o - 4..o + 4).and_then(|s| <&mut [T; 8]>::try_from(s).ok()) {
+                filter8(v, bs[l], ep.alpha, ep.beta, ep.tc0[0], true, fmt.max_chroma());
             }
         }
     }
@@ -636,7 +730,7 @@ fn mbaff_mixed_left(pic: &mut PicState, addr: usize, mb_w: usize, off: FilterOff
 /// Deblock one macroblock of an MBAFF frame (macroblocks in decoding order: pair by pair, the top
 /// macroblock of a pair first). Field macroblocks filter their own lines (every other frame line);
 /// edges between a frame and a field pair follow 8.7 step 3 and 8.7.1.
-pub fn deblock_mb_mbaff(pic: &mut PicState, addr: usize, mb_w: usize) {
+pub fn deblock_mb_mbaff<T: Pixel>(pic: &mut PicState<T>, addr: usize, mb_w: usize) {
     let q = pic.mbs[addr];
     if q.slice_num == u32::MAX {
         return;
@@ -679,33 +773,36 @@ pub fn deblock_mb_mbaff(pic: &mut PicState, addr: usize, mb_w: usize) {
             (true, false) => Top::Edge(ab, true),
         }
     };
-    let mut bs = if q.kind.is_intra() { intra_mb_bs(q.transform_8x8, None, None, q.field) } else { inter_mb_bs(pic, &q, sq, None, None) };
+    let c422 = pic.planes.fmt.c422;
+    let mbhc = pic.planes.fmt.mbhc();
+    let mut bs = if q.kind.is_intra() { intra_mb_bs(q.transform_8x8, c422, None, None, q.field) } else { inter_mb_bs(pic, &q, sq, None, None) };
     let mut p_qp = [None, None];
     if left_pair.is_some() && !left_mixed {
         // same kind: the left macroblock on the same lines
         let p = &pic.mbs[my * mb_w + mx - 1];
         bs[0][0] = mbaff_outer_bs(pic, p, &q, 0, false, [3, 7, 11, 15], [0, 4, 8, 12]);
-        p_qp[0] = Some((qp_of(p), p.qpc));
+        p_qp[0] = Some((qp_of(p), qpc_of(p)));
     }
     if let Top::Edge(n, mixed) = top {
         let p = &pic.mbs[n];
         bs[1][0] = mbaff_outer_bs(pic, p, &q, 1, mixed, [12, 13, 14, 15], [0, 1, 2, 3]);
-        p_qp[1] = Some((qp_of(p), p.qpc));
+        p_qp[1] = Some((qp_of(p), qpc_of(p)));
     }
     let edges = MbEdges {
         bs,
         offsets: off,
         mx,
         lrow: if q.field { pr * 16 } else { my * 16 },
-        crow: if q.field { pr * 8 } else { my * 8 },
+        crow: if q.field { pr * mbhc } else { my * mbhc },
         par: if q.field { b } else { 0 },
         step: if q.field { 2 } else { 1 },
         q_qp: qp_of(&q),
-        q_qpc: q.qpc,
+        q_qpc: qpc_of(&q),
         p_qp,
+        t8: q.transform_8x8,
     };
     // the top edge of a frame macroblock under a field pair, once per field (8.7 step 3 c, e iii)
-    let field_edges = |pic: &PicState, parity: usize, p: usize| -> MbEdges {
+    let field_edges = |pic: &PicState<T>, parity: usize, p: usize| -> MbEdges {
         let pm = &pic.mbs[p];
         let mut fb = [[[0u8; 4]; 4]; 2];
         fb[1][0] = mbaff_outer_bs(pic, pm, &q, 1, true, [12, 13, 14, 15], [0, 1, 2, 3]);
@@ -715,12 +812,13 @@ pub fn deblock_mb_mbaff(pic: &mut PicState, addr: usize, mb_w: usize) {
             mx,
             // (a frame macroblock at the top of its pair: the field rows start at the pair's)
             lrow: pr * 16,
-            crow: pr * 8,
+            crow: pr * mbhc,
             par: parity,
             step: 2,
             q_qp: qp_of(&q),
-            q_qpc: q.qpc,
-            p_qp: [None, Some((qp_of(pm), pm.qpc))],
+            q_qpc: qpc_of(&q),
+            p_qp: [None, Some((qp_of(pm), qpc_of(pm)))],
+            t8: false,
         }
     };
     let fields = if let Top::Fields(at, ab) = top { Some([field_edges(pic, 0, at), field_edges(pic, 1, ab)]) } else { None };
@@ -742,7 +840,7 @@ pub fn deblock_mb_mbaff(pic: &mut PicState, addr: usize, mb_w: usize) {
     }
     for c in 0..2 {
         for dir in 0..2 {
-            for ce in 0..2 {
+            for ce in 0..chroma_edges(c422, dir) {
                 match (&fields, dir, ce) {
                     (Some(f), 1, 0) => {
                         filter_chroma_edge(&mut pic.planes, &f[0], c, 1, 0);
@@ -759,12 +857,13 @@ pub fn deblock_mb_mbaff(pic: &mut PicState, addr: usize, mb_w: usize) {
 mod tests {
     use super::*;
     use crate::h264::decode::picture::Frame;
+    use crate::h264::decode::pixel::PicFormat;
     use std::sync::Arc;
 
     /// An MBAFF picture `mb_w` x `mb_h` macroblocks of one P slice with deblocking on: luma 100
     /// left of x = 16 and 108 from there (chroma likewise), every macroblock undecoded.
-    fn mbaff_pic(mb_w: usize, mb_h: usize) -> PicState {
-        let mut pic = PicState::new(Arc::new(Frame::new(0, 0, mb_w, mb_h)));
+    fn mbaff_pic(mb_w: usize, mb_h: usize) -> PicState<u8> {
+        let mut pic = PicState::new(Arc::new(Frame::new(0, 0, mb_w, mb_h, PicFormat::default())));
         pic.mbaff = true;
         pic.slices.push(SliceInfo { disable_deblocking_filter_idc: 0, alpha_offset: 0, beta_offset: 0, ref_ids: [vec![7], vec![]], mbaff: true });
         for m in &mut pic.mbs {
@@ -795,7 +894,7 @@ mod tests {
     fn a_reused_picture_state_forgets_the_previous_kinds() {
         let mut pic = mbaff_pic(2, 2);
         pic.mbs[2] = MbState { slice_num: 0, kind: MbKind::IPcm, ..coded_p(false, true) };
-        pic.reset(Arc::new(Frame::new(1, 2, 2, 2)));
+        pic.reset(Arc::new(Frame::new(1, 2, 2, 2, PicFormat::default())));
         assert!(pic.mbs.iter().all(|m| m.slice_num == u32::MAX && m.kind == MbKind::None));
     }
 
@@ -848,7 +947,8 @@ mod tests {
     }
 
     /// The vectorised edge filter equals the per-line reference [`filter8`] on random edges
-    /// (small differences across the edge so that every filter branch is taken).
+    /// (small differences across the edge so that every filter branch is taken), for 8- and
+    /// 10-bit samples (α, β and tC0 scaled by the bit depth, the clip bound `max`).
     #[test]
     fn lane_filter_matches_per_line_reference() {
         let mut rng = 0x9e37_79b9_7f4a_7c15u64;
@@ -858,50 +958,53 @@ mod tests {
             rng ^= rng << 17;
             rng
         };
-        for iter in 0..20_000 {
-            let chroma = iter % 3 == 0;
-            let strong = iter % 4 == 1;
-            let bs: [u8; 4] = if strong { [4; 4] } else { std::array::from_fn(|_| (next() % 4) as u8) };
-            let index_a = (next() % 52) as usize;
-            let index_b = (next() % 52) as usize;
-            let tc = |b: u8| if (1..4).contains(&b) { TC0[index_a][b as usize - 1] as i32 } else { 0 };
-            let ep = EdgeParams { bs, tc0: bs.map(tc), alpha: ALPHA[index_a] as i32, beta: BETA[index_b] as i32 };
-            let base = (next() % 256) as i32;
-            let spread = 1 + (next() % 24) as i32;
-            let mut lines = [[0u8; 8]; 16];
-            for l in lines.iter_mut() {
-                for v in l.iter_mut() {
-                    *v = (base + (next() % (2 * spread as u64 + 1)) as i32 - spread).clamp(0, 255) as u8;
-                }
-            }
-            let n = if chroma { 8 } else { 16 };
-            let mut want = lines;
-            for (i, l) in want.iter_mut().enumerate().take(n) {
-                let k = i / (n / 4);
-                if bs[k] != 0 {
-                    filter8(l, bs[k], ep.alpha, ep.beta, ep.tc0[k], chroma);
-                }
-            }
-            let got: Vec<[u8; 8]> = if chroma {
-                let mut s = [[0i16; 8]; 8];
-                for i in 0..8 {
-                    for k in 0..8 {
-                        s[k][i] = lines[i][k] as i16;
+        for shift in [0u32, 2] {
+            let max = (256i32 << shift) - 1;
+            for iter in 0..20_000 {
+                let chroma = iter % 3 == 0;
+                let strong = iter % 4 == 1;
+                let bs: [u8; 4] = if strong { [4; 4] } else { std::array::from_fn(|_| (next() % 4) as u8) };
+                let index_a = (next() % 52) as usize;
+                let index_b = (next() % 52) as usize;
+                let tc = |b: u8| if (1..4).contains(&b) { (TC0[index_a][b as usize - 1] as i32) << shift } else { 0 };
+                let ep = EdgeParams { bs, tc0: bs.map(tc), alpha: (ALPHA[index_a] as i32) << shift, beta: (BETA[index_b] as i32) << shift };
+                let base = (next() % (max as u64 + 1)) as i32;
+                let spread = (1 + (next() % 24) as i32) << shift;
+                let mut lines = [[0u16; 8]; 16];
+                for l in lines.iter_mut() {
+                    for v in l.iter_mut() {
+                        *v = (base + (next() % (2 * spread as u64 + 1)) as i32 - spread).clamp(0, max) as u16;
                     }
                 }
-                filter_lanes(&mut s, &ep, true);
-                (0..8).map(|i| std::array::from_fn(|k| s[k][i] as u8)).collect()
-            } else {
-                let mut s = [[0i16; 16]; 8];
-                for i in 0..16 {
-                    for k in 0..8 {
-                        s[k][i] = lines[i][k] as i16;
+                let n = if chroma { 8 } else { 16 };
+                let mut want = lines;
+                for (i, l) in want.iter_mut().enumerate().take(n) {
+                    let k = i / (n / 4);
+                    if bs[k] != 0 {
+                        filter8(l, bs[k], ep.alpha, ep.beta, ep.tc0[k], chroma, max);
                     }
                 }
-                filter_lanes(&mut s, &ep, false);
-                (0..16).map(|i| std::array::from_fn(|k| s[k][i] as u8)).collect()
-            };
-            assert_eq!(&got[..], &want[..n], "iteration {iter}: bs {bs:?} indexA {index_a} indexB {index_b}");
+                let got: Vec<[u16; 8]> = if chroma {
+                    let mut s = [[0i16; 8]; 8];
+                    for i in 0..8 {
+                        for k in 0..8 {
+                            s[k][i] = lines[i][k] as i16;
+                        }
+                    }
+                    filter_lanes(&mut s, &ep, true, max as i16);
+                    (0..8).map(|i| std::array::from_fn(|k| s[k][i] as u16)).collect()
+                } else {
+                    let mut s = [[0i16; 16]; 8];
+                    for i in 0..16 {
+                        for k in 0..8 {
+                            s[k][i] = lines[i][k] as i16;
+                        }
+                    }
+                    filter_lanes(&mut s, &ep, false, max as i16);
+                    (0..16).map(|i| std::array::from_fn(|k| s[k][i] as u16)).collect()
+                };
+                assert_eq!(&got[..], &want[..n], "{} bit, iteration {iter}: bs {bs:?} indexA {index_a} indexB {index_b}", 8 + shift);
+            }
         }
     }
 }
@@ -960,7 +1063,7 @@ mod speed {
                                 for k in 0..8 {
                                     v[k] = if vert { pix[(y + i) * w + x - 4 + k] } else { pix[(y - 4 + k) * w + x + i] };
                                 }
-                                filter8(&mut v, b, ep.alpha, ep.beta, ep.tc0[i / 4], false);
+                                filter8(&mut v, b, ep.alpha, ep.beta, ep.tc0[i / 4], false, 255);
                                 for k in 1..7 {
                                     if vert {
                                         pix[(y + i) * w + x - 4 + k] = v[k];

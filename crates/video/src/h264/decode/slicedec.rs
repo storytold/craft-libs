@@ -3,11 +3,12 @@
 use crate::h264::decode::cavlc;
 use crate::h264::decode::deblock;
 use crate::h264::decode::error::{Result, ensure, invalid};
-use crate::h264::decode::inter::{self, McBlock, Weight};
+use crate::h264::decode::inter::{McBlock, Weight};
 use crate::h264::decode::intra::{self, Avail};
 use crate::h264::decode::mbtypes::{CBP_ME, MbTypeInfo, Part, SubMbInfo, SubPart, b_mb_type, b_sub_mb_type, intra_mb_type, p_mb_type, p_sub_mb_type};
 use crate::h264::decode::params::{Pps, Sps};
 use crate::h264::decode::picture::{Frame, FrameRef, MbKind, MbState, Planes, RefPic, RefSrc};
+use crate::h264::decode::pixel::{PicFormat, Pixel};
 use crate::h264::decode::slice::{SliceHeader, SliceType};
 use crate::h264::decode::tables::{BLK4_XY, FIELD_SCAN4, FIELD_SCAN8, QPC_TABLE, RASTER_TO_BLK4, ZIGZAG4, ZIGZAG8};
 use crate::h264::decode::transform::{self, Dequant, LevelScale};
@@ -45,8 +46,8 @@ impl SliceInfo {
 
 /// The picture under construction: private reconstruction buffers plus the shared [`Frame`] that
 /// finished (deblocked) macroblock rows are published into.
-pub struct PicState {
-    pub planes: Planes,
+pub struct PicState<T> {
+    pub planes: Planes<T>,
     pub mbs: Vec<MbState>,
     pub slices: Vec<SliceInfo>,
     pub mb_w: usize,
@@ -78,11 +79,11 @@ fn mbs_fit(decoded: usize, add: usize, total: usize) -> bool {
     decoded.checked_add(add).is_some_and(|n| n <= total)
 }
 
-impl PicState {
+impl<T: Pixel> PicState<T> {
     pub fn new(frame: FrameRef) -> Self {
         let (mb_w, mb_h) = (frame.mb_w, frame.mb_h());
         PicState {
-            planes: Planes::new(mb_w * 16, mb_h * 16),
+            planes: Planes::new(mb_w * 16, mb_h * 16, frame.fmt),
             mbs: vec![MbState::default(); mb_w * mb_h],
             slices: Vec::new(),
             mb_w,
@@ -101,9 +102,9 @@ impl PicState {
         }
     }
 
-    /// Reuse the buffers of a finished picture of the same size for a new frame.
+    /// Reuse the buffers of a finished picture of the same size and format for a new frame.
     pub fn reset(&mut self, frame: FrameRef) {
-        debug_assert_eq!((self.mb_w, self.mb_h), (frame.mb_w, frame.mb_h()));
+        debug_assert_eq!((self.mb_w, self.mb_h, self.planes.fmt), (frame.mb_w, frame.mb_h(), frame.fmt));
         // start_mb() re-initialises each macroblock before use. Availability is reset, and the
         // kind too: a macroblock that a damaged slice leaves undecoded must not look like the
         // previous picture's (an intra kind would change the bS of an edge reaching it).
@@ -273,34 +274,35 @@ pub(crate) struct MbCur {
 }
 
 /// Coefficient scratch for one macroblock.
-pub(crate) struct Scratch {
+pub(crate) struct Scratch<T> {
     /// Luma: 16 4x4 blocks (raster block index * 16 + raster coefficient) or 4 8x8 blocks (b8 * 64 + raster).
     pub coef: [i32; 256],
-    /// Chroma: [Cb, Cr][raster 2x2 block * 16 + raster coefficient].
-    pub coef_c: [[i32; 64]; 2],
+    /// Chroma: [Cb, Cr][chroma4x4BlkIdx * 16 + raster coefficient] (4 blocks in 4:2:0, 8 in 4:2:2).
+    pub coef_c: [[i32; 128]; 2],
     /// Luma blocks with coefficients: raster 4x4 bits, or b8 bits in 8x8 mode.
     pub blk_nz: u16,
     /// Subset of `blk_nz` with a non-zero AC coefficient (the others take the DC-only transform).
     pub blk_ac: u16,
-    /// Chroma blocks with coefficients (bit per raster 2x2 block).
+    /// Chroma blocks with coefficients (bit per chroma4x4BlkIdx).
     pub c_nz: [u8; 2],
     /// Subset of `c_nz` with a non-zero AC coefficient.
     pub c_ac: [u8; 2],
-    pub pred: [[u8; 256]; 2],
-    pub pred_c: [[[u8; 64]; 2]; 2],
+    pub pred: [[T; 256]; 2],
+    /// Chroma predictions, stride 8 (8x8 in 4:2:0, 8x16 in 4:2:2).
+    pub pred_c: [[[T; 128]; 2]; 2],
 }
 
-impl Scratch {
+impl<T: Pixel> Scratch<T> {
     pub fn new() -> Box<Self> {
         Box::new(Scratch {
             coef: [0; 256],
-            coef_c: [[0; 64]; 2],
+            coef_c: [[0; 128]; 2],
             blk_nz: 0,
             blk_ac: 0,
             c_nz: [0; 2],
             c_ac: [0; 2],
-            pred: [[0; 256]; 2],
-            pred_c: [[[0; 64]; 2]; 2],
+            pred: [[T::default(); 256]; 2],
+            pred_c: [[[T::default(); 128]; 2]; 2],
         })
     }
 }
@@ -328,18 +330,26 @@ struct View {
     mul: usize,
 }
 
-pub struct SliceDecoder<'a> {
+pub struct SliceDecoder<'a, T> {
     pub sh: &'a SliceHeader,
     pub pps: &'a Pps,
     pub sps: &'a Sps,
-    pub pic: &'a mut PicState,
+    pub pic: &'a mut PicState<T>,
     pub refs: &'a [Vec<RefPic>; 2],
     pub ls: &'a LevelScale,
     pub slice_num: u32,
     pub mb_w: usize,
     pub mb_h: usize,
+    /// QPY of the current macroblock (QpBdOffsetY below 0 at bit depths above 8).
     pub qp: i32,
     pub chroma_qp_offset: [i32; 2],
+    /// Sample layout of the picture.
+    pub fmt: PicFormat,
+    /// QpBdOffsetY and QpBdOffsetC (7-4, 7-6).
+    qp_off: [i32; 2],
+    /// 1 << (BitDepth − 1) and the largest sample value, luma and chroma.
+    half: [i32; 2],
+    max: [i32; 2],
     // current macroblock
     pub mb_addr: usize,
     pub mb_x: usize,
@@ -359,7 +369,7 @@ pub struct SliceDecoder<'a> {
     frefs: [[Vec<RefPic>; 2]; 2],
     pub mv_done: u16,
     pub cur: MbCur,
-    pub s: Box<Scratch>,
+    pub s: Box<Scratch<T>>,
     weights: Weights,
     /// Temporal direct: DistScaleFactor per refIdxL0, and whether pic0 is long-term.
     tdirect: Vec<(i32, bool)>,
@@ -374,25 +384,50 @@ pub struct SliceDecoder<'a> {
 }
 
 /// Interpolate a bw x bh luma block at (px, py) with motion vector `mv` from reference `f` into `y`,
-/// and the corresponding chroma blocks into `c` (stride `cs`).
+/// and the corresponding chroma blocks into `c` (stride `cs`), 8.4.2.2. `fmt` is the current
+/// picture's layout (`max`: largest luma sample).
 #[inline]
-fn predict_block(f: &RefPic, mv: [i16; 2], (px, py): (usize, usize), (bw, bh): (usize, usize), y: (&mut [u8], usize), c: [&mut [u8]; 2], cs: usize) {
+fn predict_block<T: Pixel>(
+    f: &RefPic,
+    mv: [i16; 2],
+    (px, py): (usize, usize),
+    (bw, bh): (usize, usize),
+    y: (&mut [T], usize),
+    (c, cs): ([&mut [T]; 2], usize),
+    fmt: PicFormat,
+) {
     const LW: usize = 24;
-    let mut win = [0u8; LW * 21];
+    let mut win = [T::default(); LW * 21];
     let ix = px as i32 + (mv[0] as i32 >> 2);
     let iy = py as i32 + (mv[1] as i32 >> 2);
     f.luma_window((ix - 2, iy - 2), bw + 5, bh + 5, &mut win, LW);
-    inter::mc_luma_win(&win, LW, McBlock { fx: (mv[0] & 3) as u32, fy: (mv[1] & 3) as u32, bw, bh }, y.0, y.1);
+    T::mc_luma_win(&win, LW, McBlock { fx: (mv[0] & 3) as u32, fy: (mv[1] & 3) as u32, bw, bh }, y.0, y.1, fmt.max_luma());
     let cx = (px / 2) as i32 + (mv[0] as i32 >> 3);
-    let cmv = mv[1].saturating_add(f.chroma_dy);
-    let cy = (py / 2) as i32 + (cmv as i32 >> 3);
-    let (cw, ch) = (bw / 2, bh / 2);
-    let (fx, fy) = ((mv[0] & 7) as u32, (cmv & 7) as u32);
+    let fx = (mv[0] & 7) as u32;
+    let (cy, fy, cw, ch) = if fmt.c422 {
+        // chroma has the luma height: quarter sample vertical vectors, no field offset (8-228, 8-230)
+        (py as i32 + (mv[1] as i32 >> 2), ((mv[1] & 3) << 1) as u32, bw / 2, bh)
+    } else {
+        let cmv = mv[1].saturating_add(f.chroma_dy);
+        ((py / 2) as i32 + (cmv as i32 >> 3), (cmv & 7) as u32, bw / 2, bh / 2)
+    };
+    let blk = McBlock { fx, fy, bw: cw, bh: ch };
     for (comp, out) in c.into_iter().enumerate() {
-        let mut w = [0u8; 16 * 9];
-        f.chroma_window(comp, (cx, cy), cw + 1, ch + 1, &mut w, 16);
-        inter::mc_chroma_win(&w, 16, McBlock { fx, fy, bw: cw, bh: ch }, out, cs);
+        if fmt.c422 {
+            chroma_block::<T, { 16 * 17 }>(f, comp, (cx, cy), blk, out, cs);
+        } else {
+            chroma_block::<T, { 16 * 9 }>(f, comp, (cx, cy), blk, out, cs);
+        }
     }
+}
+
+/// Interpolate chroma block `blk` of component `comp` at integer position `at` of reference `f`
+/// into `out`, through a window of `N` samples (16 a line).
+#[inline(always)]
+fn chroma_block<T: Pixel, const N: usize>(f: &RefPic, comp: usize, at: (i32, i32), blk: McBlock, out: &mut [T], os: usize) {
+    let mut w = [T::default(); N];
+    f.chroma_window(comp, at, blk.bw + 1, blk.bh + 1, &mut w, 16);
+    T::mc_chroma_win(&w, 16, blk, out, os);
 }
 
 /// vertMvScale of the co-located block (8.4.1.2.1).
@@ -405,21 +440,20 @@ enum VertMvScale {
     FldToFrm,
 }
 
-/// Table 6-4: the macroblock holding the neighbouring luma (or chroma, `max_h` 8) location
-/// (xN, yN) of a macroblock in an MBAFF frame, for a location outside the current macroblock
-/// to the left, above left, above or above right. `frame` and `bottom` describe the current
-/// macroblock; `pair(dx, dy)` says whether the pair at that offset from the current pair is
-/// available and a frame macroblock pair. Returns the pair offset, whether the neighbour is
-/// the pair's bottom macroblock (mbAddrX + 1), and yM.
+/// Table 6-4: the macroblock holding the neighbouring luma (`max_w` x `max_h` 16 x 16) or chroma
+/// (8 x 8 in 4:2:0, 8 x 16 in 4:2:2) location (xN, yN) of a macroblock in an MBAFF frame, for a
+/// location outside the current macroblock to the left, above left, above or above right.
+/// `frame` and `bottom` describe the current macroblock; `pair(dx, dy)` says whether the pair
+/// at that offset from the current pair is available and a frame macroblock pair. Returns the
+/// pair offset, whether the neighbour is the pair's bottom macroblock (mbAddrX + 1), and yM.
 fn mbaff_neighbour(
     xn: i32,
     yn: i32,
-    max_h: i32,
+    (max_w, max_h): (i32, i32),
     frame: bool,
     bottom: bool,
     pair: impl Fn(isize, isize) -> Option<bool>,
 ) -> Option<(isize, isize, bool, i32)> {
-    let max_w = if max_h == 16 { 16 } else { 8 };
     if xn < 0 && yn < 0 {
         // D (A for the bottom frame macroblock)
         return match (frame, bottom) {
@@ -466,15 +500,16 @@ fn median(a: i16, b: i16, c: i16) -> i16 {
     a.max(b).min(a.min(b).max(c))
 }
 
-impl<'a> SliceDecoder<'a> {
+impl<'a, T: Pixel> SliceDecoder<'a, T> {
     pub fn new(
         sh: &'a SliceHeader,
         pps: &'a Pps,
         sps: &'a Sps,
-        pic: &'a mut PicState,
+        pic: &'a mut PicState<T>,
         refs: &'a [Vec<RefPic>; 2],
         ls: &'a LevelScale,
     ) -> Result<Self> {
+        let fmt = pic.planes.fmt;
         let slice_num = pic.slices.len() as u32;
         let chroma_qp_offset = [pps.chroma_qp_index_offset, pps.second_chroma_qp_index_offset];
         pic.slices.push(SliceInfo {
@@ -484,7 +519,7 @@ impl<'a> SliceDecoder<'a> {
             ref_ids: [refs[0].iter().map(|r| r.id()).collect(), refs[1].iter().map(|r| r.id()).collect()],
             mbaff: sps.mb_adaptive_frame_field && !sh.field_pic,
         });
-        let mut weights = Self::build_weights(sh, pps, refs, pic.poc);
+        let mut weights = Self::build_weights(sh, pps, refs, pic.poc, fmt);
         let temporal = sh.slice_type == SliceType::B && !sh.direct_spatial_mv_pred;
         let tdirect = match refs[1].first() {
             Some(pic1) if temporal => direct_scale(&refs[0], pic1, pic.poc),
@@ -523,6 +558,10 @@ impl<'a> SliceDecoder<'a> {
             mb_h,
             qp: sh.qp(pps),
             chroma_qp_offset,
+            fmt,
+            qp_off: [6 * (i32::from(fmt.bit_depth_luma) - 8), 6 * (i32::from(fmt.bit_depth_chroma) - 8)],
+            half: [1 << (fmt.bit_depth_luma - 1), 1 << (fmt.bit_depth_chroma - 1)],
+            max: [fmt.max_luma(), fmt.max_chroma()],
             mb_addr: 0,
             mb_x: 0,
             mb_y: 0,
@@ -543,7 +582,8 @@ impl<'a> SliceDecoder<'a> {
         })
     }
 
-    fn build_weights(sh: &SliceHeader, pps: &Pps, refs: &[Vec<RefPic>; 2], cur_poc: i32) -> Weights {
+    /// The explicit offsets are scaled to the bit depth (o = offset * (1 << (BitDepth − 8)), 8-294).
+    fn build_weights(sh: &SliceHeader, pps: &Pps, refs: &[Vec<RefPic>; 2], cur_poc: i32, fmt: PicFormat) -> Weights {
         let mut w = Weights {
             mode: WpMode::Default,
             luma_denom: 0,
@@ -561,10 +601,13 @@ impl<'a> SliceDecoder<'a> {
                 w.mode = WpMode::Explicit;
                 w.luma_denom = t.luma_log2_denom as i32;
                 w.chroma_denom = t.chroma_log2_denom as i32;
+                let (sy, sc) = (u32::from(fmt.bit_depth_luma) - 8, u32::from(fmt.bit_depth_chroma) - 8);
                 for (l, entries) in [&t.l0, &t.l1].into_iter().enumerate() {
-                    w.luma[l] = entries.iter().map(|e| (e.luma_weight, e.luma_offset)).collect();
-                    w.chroma[l] =
-                        entries.iter().map(|e| [(e.chroma_weight[0], e.chroma_offset[0]), (e.chroma_weight[1], e.chroma_offset[1])]).collect();
+                    w.luma[l] = entries.iter().map(|e| (e.luma_weight, e.luma_offset << sy)).collect();
+                    w.chroma[l] = entries
+                        .iter()
+                        .map(|e| [(e.chroma_weight[0], e.chroma_offset[0] << sc), (e.chroma_weight[1], e.chroma_offset[1] << sc)])
+                        .collect();
                 }
             }
         } else if pps.weighted_bipred_idc == 2 && sh.slice_type.is_b() {
@@ -593,7 +636,7 @@ impl<'a> SliceDecoder<'a> {
             self.scan4 = scan4;
             self.scan8 = scan8;
             self.pic.mbs[addr] = MbState { slice_num: sn, field, bottom: self.mb_y % 2 == 1, ..MbState::default() };
-            let at = |s: &Self, x: i32, y: i32| s.locate_mbaff(x, y, 16).map(|(m, _)| m);
+            let at = |s: &Self, x: i32, y: i32| s.locate_mbaff(x, y, (16, 16)).map(|(m, _)| m);
             self.nb = [at(self, -1, 0), at(self, 0, -1), at(self, 16, -1), at(self, -1, -1)];
         } else {
             self.view = View { y: self.mb_y * 16, off: 0, mul: 1 };
@@ -620,10 +663,10 @@ impl<'a> SliceDecoder<'a> {
         self.locate_in(xn, yn, 16, 16)
     }
 
-    /// [`Self::locate`] for a chroma location (4:2:0, 8x8 samples per macroblock).
+    /// [`Self::locate`] for a chroma location (MbWidthC x MbHeightC: 8x8 in 4:2:0, 8x16 in 4:2:2).
     #[inline]
     pub(crate) fn locate_c(&self, xn: i32, yn: i32) -> Option<(usize, usize, usize)> {
-        self.locate_in(xn, yn, 8, 8)
+        self.locate_in(xn, yn, 8, self.fmt.mbhc() as i32)
     }
 
     #[inline]
@@ -646,13 +689,13 @@ impl<'a> SliceDecoder<'a> {
             };
             return m.map(|m| (m, xw, yn.rem_euclid(max_h) as usize));
         }
-        let (m, ym) = self.locate_mbaff(xn, yn, max_h)?;
+        let (m, ym) = self.locate_mbaff(xn, yn, (max_w, max_h))?;
         Some((m, xw, ym.rem_euclid(max_h) as usize))
     }
 
     /// Table 6-4 (6.4.12.2): mbAddrN as a raster address and yM, for a location outside the current
     /// macroblock of an MBAFF frame (xn: < 0, inside, or > maxW - 1 of the macroblock; yn < maxH).
-    fn locate_mbaff(&self, xn: i32, yn: i32, max_h: i32) -> Option<(usize, i32)> {
+    fn locate_mbaff(&self, xn: i32, yn: i32, max: (i32, i32)) -> Option<(usize, i32)> {
         let w = self.mb_w;
         let (px, pr) = (self.mb_x, self.mb_y / 2);
         // the top macroblock of an available pair (6.4.10) and whether it is a frame macroblock pair
@@ -662,7 +705,7 @@ impl<'a> SliceDecoder<'a> {
             self.pic.mbs.get(top).filter(|st| st.slice_num == self.slice_num).map(|_| top)
         };
         let pair = |dx: isize, dy: isize| top_of(dx, dy).and_then(|t| self.pic.mbs.get(t)).map(|st| !st.field);
-        let (dx, dy, lower, ym) = mbaff_neighbour(xn, yn, max_h, !self.field, self.mb_y % 2 == 1, pair)?;
+        let (dx, dy, lower, ym) = mbaff_neighbour(xn, yn, max, !self.field, self.mb_y % 2 == 1, pair)?;
         Some((top_of(dx, dy)? + if lower { w } else { 0 }, ym))
     }
 
@@ -683,8 +726,11 @@ impl<'a> SliceDecoder<'a> {
         }
     }
 
+    /// QPC of component `c` for luma QPY `qp` (8.5.8, Table 8-15): qPI below 30 (also below 0 at
+    /// bit depths above 8) is QPC itself.
     fn chroma_qp(&self, qp: i32, c: usize) -> i32 {
-        QPC_TABLE[(qp + self.chroma_qp_offset[c]).clamp(0, 51) as usize] as i32
+        let qpi = (qp + self.chroma_qp_offset[c]).clamp(-self.qp_off[1], 51);
+        if qpi < 0 { qpi } else { QPC_TABLE[qpi as usize] as i32 }
     }
 
     /// nC for a luma 4x4 block (raster index) - 9.2.1.
@@ -1127,7 +1173,8 @@ impl<'a> SliceDecoder<'a> {
         let use1 = refs[1] >= 0 && lists[1].get(refs[1] as usize).is_some();
         let (yo, ys) = self.luma_view();
         let (co, cs) = self.chroma_view();
-        let (cx, cy) = (px / 2, py / 2);
+        let fmt = self.fmt;
+        let (cx, cy, cbh) = if fmt.c422 { (px / 2, py, bh) } else { (px / 2, py / 2, bh / 2) };
         if use0 != use1 && wts.iter().all(|w| *w == Weight::Default) {
             // single-list unweighted prediction: interpolate straight into the picture
             let l = if use0 { 0 } else { 1 };
@@ -1139,8 +1186,8 @@ impl<'a> SliceDecoder<'a> {
                 (px, py),
                 (bw, bh),
                 (&mut planes.y[yo + py * ys + px..], ys),
-                [&mut planes.cb[co + cy * cs + cx..], &mut planes.cr[co + cy * cs + cx..]],
-                cs,
+                ([&mut planes.cb[co + cy * cs + cx..], &mut planes.cr[co + cy * cs + cx..]], cs),
+                fmt,
             );
             return;
         }
@@ -1151,23 +1198,23 @@ impl<'a> SliceDecoder<'a> {
             }
             let Some(rp) = lists[l].get(refs[l] as usize) else { continue };
             let [pc0, pc1] = &mut s.pred_c[l];
-            predict_block(rp, mvs[l], (px, py), (bw, bh), (&mut s.pred[l][..], 16), [&mut pc0[..], &mut pc1[..]], 8);
+            predict_block(rp, mvs[l], (px, py), (bw, bh), (&mut s.pred[l][..], 16), ([&mut pc0[..], &mut pc1[..]], 8), fmt);
         }
-        inter::weighted_store(
-            &mut self.pic.planes.y[yo + py * ys + px..],
-            ys,
+        T::weighted_store(
+            (&mut self.pic.planes.y[yo + py * ys + px..], ys),
             if use0 { Some(&s.pred[0][..]) } else { None },
             if use1 { Some(&s.pred[1][..]) } else { None },
             16,
             (bw, bh),
             wts[0],
+            self.max[0],
         );
         for c in 0..2 {
             let wc = wts[c + 1];
             let a = if use0 { Some(&s.pred_c[0][c][..]) } else { None };
             let b = if use1 { Some(&s.pred_c[1][c][..]) } else { None };
             let plane = if c == 0 { &mut self.pic.planes.cb } else { &mut self.pic.planes.cr };
-            inter::weighted_store(&mut plane[co + cy * cs + cx..], cs, a, b, 8, (bw / 2, bh / 2), wc);
+            T::weighted_store((&mut plane[co + cy * cs + cx..], cs), a, b, 8, (bw / 2, cbh), wc, self.max[1]);
         }
     }
 
@@ -1298,10 +1345,10 @@ impl<'a> SliceDecoder<'a> {
         };
         let dst = &mut self.pic.planes.y[base + py * stride + px..];
         if self.s.blk_ac & (1 << raster) == 0 {
-            transform::idct_dc_add::<4>(blk[0], dst, stride);
+            transform::idct_dc_add::<T, 4>(blk[0], dst, stride, self.max[0]);
             blk[0] = 0;
         } else {
-            transform::idct4_add(blk, dst, stride);
+            transform::idct4_add(blk, dst, stride, self.max[0]);
             blk.fill(0);
         }
     }
@@ -1318,36 +1365,49 @@ impl<'a> SliceDecoder<'a> {
         };
         let dst = &mut self.pic.planes.y[base + py * stride + px..];
         if self.s.blk_ac & (1 << b8) == 0 {
-            transform::idct_dc_add::<8>(blk[0], dst, stride);
+            transform::idct_dc_add::<T, 8>(blk[0], dst, stride, self.max[0]);
             blk[0] = 0;
         } else {
-            transform::idct8_add(blk, dst, stride);
+            transform::idct8_add(blk, dst, stride, self.max[0]);
             blk.fill(0);
         }
     }
 
+    /// Number of 4x4 chroma blocks per component (4 * NumC8x8).
+    #[inline]
+    fn chroma_blocks(&self) -> usize {
+        if self.fmt.c422 { 8 } else { 4 }
+    }
+
+    /// The current macroblock's first chroma row in its view.
+    #[inline]
+    fn chroma_y0(&self) -> usize {
+        if self.fmt.c422 { self.view.y } else { self.view.y / 2 }
+    }
+
     fn add_chroma(&mut self) {
         let (base, stride) = self.chroma_view();
+        let cy0 = self.chroma_y0();
         for c in 0..2 {
             if self.s.c_nz[c] == 0 {
                 continue;
             }
-            for b in 0..4 {
+            for b in 0..self.chroma_blocks() {
                 if self.s.c_nz[c] & (1 << b) == 0 {
                     continue;
                 }
                 let px = self.mb_x * 8 + (b & 1) * 4;
-                let py = self.view.y / 2 + (b >> 1) * 4;
+                let py = cy0 + (b >> 1) * 4;
                 let Some(blk) = self.s.coef_c[c].get_mut(b * 16..).and_then(<[i32]>::first_chunk_mut::<16>) else {
                     continue;
                 };
                 let plane = if c == 0 { &mut self.pic.planes.cb } else { &mut self.pic.planes.cr };
                 let dst = &mut plane[base + py * stride + px..];
                 if self.s.c_ac[c] & (1 << b) == 0 {
-                    transform::idct_dc_add::<4>(blk[0], dst, stride);
+                    transform::idct_dc_add::<T, 4>(blk[0], dst, stride, self.max[1]);
                     blk[0] = 0;
                 } else {
-                    transform::idct4_add(blk, dst, stride);
+                    transform::idct4_add(blk, dst, stride, self.max[1]);
                     blk.fill(0);
                 }
             }
@@ -1414,7 +1474,7 @@ impl<'a> SliceDecoder<'a> {
                     let (bx, by) = (bx as usize, by as usize);
                     let av = self.luma_avail4(bx, by, 1);
                     let mode = self.mb().intra_modes[by * 4 + bx];
-                    intra::pred4x4(&mut self.pic.planes.y[yo..], stride, x0 + bx * 4, y0 + by * 4, mode, av);
+                    intra::pred4x4(&mut self.pic.planes.y[yo..], stride, x0 + bx * 4, y0 + by * 4, mode, av, self.half[0]);
                     self.add_luma_block4(by * 4 + bx);
                 }
             }
@@ -1429,28 +1489,35 @@ impl<'a> SliceDecoder<'a> {
                         _ => false,
                     };
                     let mode = self.mb().intra_modes[by * 4 + bx];
-                    intra::pred8x8(&mut self.pic.planes.y[yo..], stride, x0 + bx * 4, y0 + by * 4, mode, av);
+                    intra::pred8x8(&mut self.pic.planes.y[yo..], stride, x0 + bx * 4, y0 + by * 4, mode, av, self.half[0]);
                     self.add_luma_block8(b8);
                 }
             }
             MbKind::I16x16 => {
                 let av = Avail { left: self.left_ok(0, 16), top: self.intra_nb(1), top_left: self.intra_nb(3), top_right: false };
                 let mode = self.cur.info.i16_mode;
-                intra::pred16x16(&mut self.pic.planes.y[yo..], stride, x0, y0, mode, av);
+                intra::pred16x16(&mut self.pic.planes.y[yo..], stride, (x0, y0), mode, av, self.half[0], self.max[0]);
                 for r in 0..16 {
                     self.add_luma_block4(r);
                 }
             }
             _ => {}
         }
-        // chroma rows 0..3 have the left neighbours of luma rows 0..7, rows 4..7 those of 8..15 (6.4.12)
+        // the upper half of the chroma rows (0..3 in 4:2:0, 0..7 in 4:2:2) has the left
+        // neighbours of luma rows 0..7, the lower half those of 8..15 (6.4.12)
         let av = Avail { left: self.left_ok(0, 8), top: self.intra_nb(1), top_left: self.intra_nb(3), top_right: false };
         let left_lower = self.left_ok(8, 8);
         let (co, cs) = self.chroma_view();
         let mode = self.mb().intra_chroma_mode;
-        let (cx, cy) = (self.mb_x * 8, self.view.y / 2);
-        intra::pred_chroma(&mut self.pic.planes.cb[co..], cs, cx, cy, mode, av, left_lower);
-        intra::pred_chroma(&mut self.pic.planes.cr[co..], cs, cx, cy, mode, av, left_lower);
+        let (cx, cy) = (self.mb_x * 8, self.chroma_y0());
+        let (half, max) = (self.half[1], self.max[1]);
+        for plane in [&mut self.pic.planes.cb, &mut self.pic.planes.cr] {
+            if self.fmt.c422 {
+                intra::pred_chroma::<T, 16>(&mut plane[co..], cs, (cx, cy), mode, (av, left_lower), half, max);
+            } else {
+                intra::pred_chroma::<T, 8>(&mut plane[co..], cs, (cx, cy), mode, (av, left_lower), half, max);
+            }
+        }
         self.add_chroma();
         self.s.blk_nz = 0;
         self.s.blk_ac = 0;
@@ -1472,53 +1539,68 @@ impl<'a> SliceDecoder<'a> {
         self.s.blk_ac = 0;
     }
 
-    /// Write I_PCM samples.
-    pub fn write_pcm(&mut self, samples: &[u8]) {
+    /// Bytes of the pcm_sample_luma and pcm_sample_chroma of an I_PCM macroblock (7.3.5): 256 luma
+    /// samples and 2 * MbWidthC * MbHeightC chroma ones of BitDepthY / BitDepthC bits.
+    pub fn pcm_bytes(&self) -> usize {
+        let fmt = self.fmt;
+        (256 * usize::from(fmt.bit_depth_luma) + 16 * fmt.mbhc() * usize::from(fmt.bit_depth_chroma)) / 8
+    }
+
+    /// Write the I_PCM samples in `data` (at least [`Self::pcm_bytes`] long).
+    pub fn write_pcm(&mut self, data: &[u8]) -> Result<()> {
+        let mut r = BitReader::new(data);
+        let (by, bc) = (u32::from(self.fmt.bit_depth_luma), u32::from(self.fmt.bit_depth_chroma));
         let (yo, stride) = self.luma_view();
         let (x0, y0) = (self.mb_x * 16, self.view.y);
-        for r in 0..16 {
-            let o = yo + (y0 + r) * stride + x0;
-            self.pic.planes.y[o..o + 16].copy_from_slice(&samples[r * 16..r * 16 + 16]);
-        }
-        let (co, cs) = self.chroma_view();
-        let (cx, cy) = (self.mb_x * 8, self.view.y / 2);
-        for c in 0..2 {
-            let src = &samples[256 + c * 64..256 + c * 64 + 64];
-            let plane = if c == 0 { &mut self.pic.planes.cb } else { &mut self.pic.planes.cr };
-            for r in 0..8 {
-                let o = co + (cy + r) * cs + cx;
-                plane[o..o + 8].copy_from_slice(&src[r * 8..r * 8 + 8]);
+        for row in 0..16 {
+            let o = yo + (y0 + row) * stride + x0;
+            for v in &mut self.pic.planes.y[o..o + 16] {
+                *v = T::from_i32(r.read_bits(by)? as i32);
             }
         }
+        let (co, cs) = self.chroma_view();
+        let (cx, cy) = (self.mb_x * 8, self.chroma_y0());
+        for c in 0..2 {
+            let plane = if c == 0 { &mut self.pic.planes.cb } else { &mut self.pic.planes.cr };
+            for row in 0..self.fmt.mbhc() {
+                let o = co + (cy + row) * cs + cx;
+                for v in &mut plane[o..o + 8] {
+                    *v = T::from_i32(r.read_bits(bc)? as i32);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Common state for an I_PCM MB.
     pub fn finish_pcm(&mut self) {
-        let qpc = [self.chroma_qp(0, 0) as u8, self.chroma_qp(0, 1) as u8];
+        let qpc = [self.chroma_qp(0, 0) as i8, self.chroma_qp(0, 1) as i8];
         let st = self.mb_mut();
         st.kind = MbKind::IPcm;
         st.qp = 0;
         st.qpc = qpc;
         st.nnz = [16; 16];
-        st.nnz_c = [[16; 4]; 2];
+        st.nnz_c = [[16; 8]; 2];
         st.cbf_dc = 7;
         st.cbp = 0x2f;
         st.nz_mask = 0xffff;
         st.ref_idx = [[-1; 4]; 2];
     }
 
-    /// Update QP after mb_qp_delta.
+    /// Update QP after mb_qp_delta (7-37): mb_qp_delta lies in −(26 + QpBdOffsetY / 2) to
+    /// +(25 + QpBdOffsetY / 2) and QPY in −QpBdOffsetY to 51.
     pub fn apply_qp_delta(&mut self, delta: i32) -> Result<()> {
-        ensure!((-26..=25).contains(&delta), "mb_qp_delta {delta} out of range");
-        self.qp = (self.qp + delta + 52) % 52;
+        let off = self.qp_off[0];
+        ensure!((-(26 + off / 2)..=25 + off / 2).contains(&delta), "mb_qp_delta {delta} out of range");
+        self.qp = (self.qp + delta + 52 + 2 * off).rem_euclid(52 + off) - off;
         Ok(())
     }
 
     pub fn store_qp(&mut self) {
         let qp = self.qp;
-        let qpc = [self.chroma_qp(qp, 0) as u8, self.chroma_qp(qp, 1) as u8];
+        let qpc = [self.chroma_qp(qp, 0) as i8, self.chroma_qp(qp, 1) as i8];
         let st = self.mb_mut();
-        st.qp = qp as u8;
+        st.qp = qp as i8;
         st.qpc = qpc;
     }
 
@@ -1533,7 +1615,7 @@ impl<'a> SliceDecoder<'a> {
     /// Coefficients, level scales and dequantiser of luma 4x4 block `raster`: the residual
     /// decoders write each coefficient straight to its raster position.
     pub fn luma4_dst(&mut self, raster: usize) -> (&mut [i32; 16], &'a [i32; 16], Dequant) {
-        let qp = self.qp;
+        let qp = self.qp + self.qp_off[0];
         let ls = &self.ls.ls4[self.luma_list4()][(qp % 6) as usize];
         let blk = &mut self.s.coef.as_chunks_mut::<16>().0[raster];
         (blk, ls, Dequant::new4(qp))
@@ -1549,7 +1631,7 @@ impl<'a> SliceDecoder<'a> {
 
     /// `luma4_dst` for luma 8x8 block `b8`.
     pub fn luma8_dst(&mut self, b8: usize) -> (&mut [i32; 64], &'a [i32; 64], Dequant) {
-        let qp = self.qp;
+        let qp = self.qp + self.qp_off[0];
         let list = if self.mb().kind.is_intra() { 0 } else { 1 };
         let ls = &self.ls.ls8[list][(qp % 6) as usize];
         let blk = &mut self.s.coef.as_chunks_mut::<64>().0[b8];
@@ -1572,7 +1654,7 @@ impl<'a> SliceDecoder<'a> {
         for (k, &lv) in levels.iter().enumerate() {
             c[self.scan4[k] as usize] = lv;
         }
-        let qp = self.qp;
+        let qp = self.qp + self.qp_off[0];
         let ls00 = self.ls.ls4[0][(qp % 6) as usize][0];
         transform::luma_dc_dequant(&mut c, qp, ls00);
         for (r, &dc) in c.iter().enumerate() {
@@ -1583,14 +1665,29 @@ impl<'a> SliceDecoder<'a> {
         }
     }
 
-    /// Chroma DC levels (4:2:0: 4 values in raster order) for component `c`.
-    pub fn put_chroma_dc(&mut self, c: usize, levels: &[i32; 4]) {
-        let mut v = *levels;
-        let qpc = self.chroma_qp(self.qp, c);
+    /// QP'C of component `c` for the current macroblock.
+    #[inline]
+    fn chroma_qp_prime(&self, c: usize) -> i32 {
+        self.chroma_qp(self.qp, c) + self.qp_off[1]
+    }
+
+    /// Chroma DC levels for component `c`: 4 values in raster order (4:2:0) or the 8 values of the
+    /// 4:2:2 coefficient list in parsing order.
+    pub fn put_chroma_dc(&mut self, c: usize, levels: &[i32; 8]) {
+        let qpc = self.chroma_qp_prime(c);
         let list = if self.mb().kind.is_intra() { 1 + c } else { 4 + c };
-        let ls00 = self.ls.ls4[list][(qpc % 6) as usize][0];
-        transform::chroma_dc_dequant_420(&mut v, qpc, ls00);
-        for (b, &dc) in v.iter().enumerate() {
+        let mut dc = [0i32; 8];
+        if self.fmt.c422 {
+            let qp_dc = qpc + 3;
+            let ls00 = self.ls.ls4[list][(qp_dc % 6) as usize][0];
+            dc = transform::chroma_dc_dequant_422(levels, qp_dc, ls00);
+        } else {
+            let ls00 = self.ls.ls4[list][(qpc % 6) as usize][0];
+            let mut v = [levels[0], levels[1], levels[2], levels[3]];
+            transform::chroma_dc_dequant_420(&mut v, qpc, ls00);
+            dc[..4].copy_from_slice(&v);
+        }
+        for (b, &dc) in dc.iter().enumerate() {
             if dc != 0 {
                 self.s.coef_c[c][b * 16] = dc;
                 self.s.c_nz[c] |= 1 << b;
@@ -1600,7 +1697,7 @@ impl<'a> SliceDecoder<'a> {
 
     /// `luma4_dst` for chroma AC block `b` of component `c`.
     pub fn chroma_ac_dst(&mut self, c: usize, b: usize) -> (&mut [i32; 16], &'a [i32; 16], Dequant) {
-        let qpc = self.chroma_qp(self.qp, c);
+        let qpc = self.chroma_qp_prime(c);
         let list = if self.mb().kind.is_intra() { 1 + c } else { 4 + c };
         let ls = &self.ls.ls4[list][(qpc % 6) as usize];
         let blk = &mut self.s.coef_c[c].as_chunks_mut::<16>().0[b];
@@ -1673,14 +1770,13 @@ impl<'a> SliceDecoder<'a> {
         if info.kind == MbKind::IPcm {
             r.byte_align();
             let pos = r.byte_pos();
-            let data = r.data();
-            ensure!(data.len() >= pos + 384, "truncated I_PCM macroblock");
-            let Some(&samples) = data.get(pos..).and_then(|d| d.first_chunk::<384>()) else {
+            let n = self.pcm_bytes();
+            let Some(samples) = r.data().get(pos..).and_then(|d| d.get(..n)) else {
                 return invalid("truncated I_PCM macroblock");
             };
-            r.skip(384 * 8)?;
             self.finish_pcm();
-            self.write_pcm(&samples);
+            self.write_pcm(samples)?;
+            r.skip(n * 8)?;
             return Ok(());
         }
         let mut transform_8x8 = false;
@@ -1866,15 +1962,17 @@ impl<'a> SliceDecoder<'a> {
         }
         let cbp_c = cbp >> 4;
         if cbp_c & 3 != 0 {
+            // 4 * NumC8x8 coefficients, nC -1 (4:2:0) or -2 (4:2:2), 9.2.1
+            let (n, nc) = if self.fmt.c422 { (8, -2) } else { (4, -1) };
             for c in 0..2 {
-                let mut lv = [0i32; 4];
-                cavlc::residual_block(r, 0, 3, 4, -1, |k, v| lv[k] = v)?;
+                let mut lv = [0i32; 8];
+                cavlc::residual_block(r, 0, n - 1, n, nc, |k, v| lv[k] = v)?;
                 self.put_chroma_dc(c, &lv);
             }
         }
         if cbp_c & 2 != 0 {
             for c in 0..2 {
-                for b in 0..4 {
+                for b in 0..self.chroma_blocks() {
                     let nc = self.nc_chroma(c, b);
                     let (blk, ls, dq) = self.chroma_ac_dst(c, b);
                     let tc = cavlc::residual_block(r, 0, 14, 15, nc, |k, v| {
@@ -2025,7 +2123,7 @@ mod temporal_direct_tests {
     fn temporal_direct_mvs_at_i16_extremes_stay_in_the_spec_range() {
         for dsf in [-1024i32, -1, 256, 1023] {
             for col in [[i16::MIN, i16::MIN], [i16::MAX, i16::MAX], [i16::MIN, i16::MAX]] {
-                let (mv0, mv1) = SliceDecoder::temporal_direct_mvs(dsf, col);
+                let (mv0, mv1) = SliceDecoder::<u8>::temporal_direct_mvs(dsf, col);
                 for mv in [mv0, mv1] {
                     for c in mv {
                         assert!((-(1 << 15)..(1 << 15)).contains(&i32::from(c)), "dsf {dsf}, col {col:?}: {mv:?}");
@@ -2038,7 +2136,7 @@ mod temporal_direct_tests {
         }
         // mvL1 is scaled from the unclamped mvL0 with only the results clipped; deriving it from
         // the clipped mvL0 gave [0, 0] here.
-        let (mv0, mv1) = SliceDecoder::temporal_direct_mvs(512, [i16::MAX, 0]);
+        let (mv0, mv1) = SliceDecoder::<u8>::temporal_direct_mvs(512, [i16::MAX, 0]);
         assert_eq!((mv0, mv1), ([i16::MAX, 0], [i16::MAX, 0]), "mvL1 keeps mvL0's off-range part");
     }
 }
@@ -2117,12 +2215,12 @@ mod mbaff_neighbour_tests {
     }
 
     /// Every neighbour location, current macroblock kind and availability and kind of the four
-    /// neighbouring pairs, for luma (maxH 16) and chroma (maxH 8), against the table.
+    /// neighbouring pairs, for luma (16x16), 4:2:0 chroma (8x8) and 4:2:2 chroma (8x16), against
+    /// the table.
     #[test]
     fn mbaff_neighbours_follow_table_6_4() {
         let mut used = [false; TABLE_6_4.len()];
-        for max_h in [16, 8] {
-            let max_w = max_h;
+        for (max_w, max_h) in [(16, 16), (8, 8), (8, 16)] {
             let xs = [("<0", -1), ("in", 0), ("in", max_w - 1), (">", max_w), (">", max_w + 3)];
             let ys = std::iter::once(("<0", -1)).chain((0..max_h).map(|y| ("in", y)));
             for (yc, yn) in ys {
@@ -2175,7 +2273,7 @@ mod mbaff_neighbour_tests {
                             } else {
                                 None
                             };
-                            let got = mbaff_neighbour(xn, yn, max_h, frame, !top, pair);
+                            let got = mbaff_neighbour(xn, yn, (max_w, max_h), frame, !top, pair);
                             assert_eq!(got, want, "xN {xn} yN {yn} maxH {max_h} frame {frame} top {top} pairs {combo}");
                         }
                     }
