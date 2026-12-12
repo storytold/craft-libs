@@ -261,7 +261,7 @@ impl ScanDecoder for ProgressiveHuffmanScan<'_> {
             }
             ArithMode::DcRefine => {
                 if self.bits.get(1) != 0 {
-                    blk[0] = if blk[0] < 0 { blk[0].wrapping_sub(p1) } else { blk[0].wrapping_add(p1) };
+                    blk[0] |= p1;
                 }
             }
             ArithMode::AcFirst => {
@@ -301,7 +301,7 @@ impl ScanDecoder for ProgressiveHuffmanScan<'_> {
                                 self.eob_run = (1usize << r).saturating_add(self.bits.get(r as u32) as usize);
                                 break;
                             }
-                            r = 16;
+                            r = 15;
                         } else {
                             if s != 1 {
                                 return Err(err("bad AC refinement category"));
