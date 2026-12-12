@@ -1261,7 +1261,7 @@ fn a_two_anchor_curvature_path_continued_from_an_existing_path_stays_open() {
     pen.click_doc(60.0, 220.0);
     assert!(pen.filed().is_none());
     assert!(!pen.draft().closed);
-    assert_eq!(&pen.draft().knots[..2], carried.knots.as_ref());
+    assert_eq!(&pen.draft().knots[..2], &carried.knots[..]);
 }
 
 // A press on the first anchor of the draft closes it at once, as it did before the segment hit test.
