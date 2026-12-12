@@ -277,7 +277,8 @@ Breaking (migrate as shown):
   `DecodedPicture` says which. MBAFF frames are still `Error::Unsupported`.
 - The order count of an H.264 frame missing from a `frame_num` gap follows 8.2.5.2 with `pic_order_cnt_type` 1 and 2, so
   a B picture after the gap finds its references.
-- Breaking: `h264::decode::Picture`, `DecodedPicture` and `dpb::DpbEntry` have new public fields, and
+- Breaking: `h264::decode::Picture` and `dpb::DpbEntry` have new public fields (`DecodedPicture`'s new `structure` is
+  not breaking: it is `#[non_exhaustive]`), and
   `Sps::check_supported` no longer refuses `frame_mbs_only_flag` 0. A hardware decoder driven by these headers must
   refuse field pictures and MBAFF frames itself if it cannot decode them. `dpb::Dpb` has a private field, so it can
   no longer be built with a struct literal: use `Dpb::new()` or `Dpb::default()`. `DpbEntry::mark` is now derived
