@@ -210,10 +210,167 @@ fn newly_read_geometry_cannot_replay_an_unkeyed_run() {
                     }
                     if step == 3 {
                         let runs = last_frame_memo_runs(&frames.ctx);
-                        assert!(runs.iter().any(|(_, _, run)| *run == MemoRun::Replayed), "settled geometry replays: {runs:?}");
+                        let readers: Vec<_> = runs.iter().filter(|(name, ..)| *name == "bool").collect();
+                        assert!(!readers.is_empty(), "geometry readers were visible: {runs:?}");
+                        assert!(readers.iter().all(|(_, _, run)| *run == MemoRun::Replayed), "settled geometry readers replay: {readers:?}");
                     }
                 }
             }
+        }
+    }
+}
+
+/// A measuring replay must pass absent reads to its new outer record too.
+#[trial]
+fn measuring_replay_retains_absent_geometry_reads() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::contract::overlay::PopupRegion;
+    use craft_ui::runtime::{env::ShellEntry, measure};
+    use egui::{Pos2, Rect, Ui, Vec2};
+
+    fn reader(shell: &mut bool, ui: &mut Ui) -> Option<f32> {
+        let _ = ui.allocate_space(Vec2::new(12.0, 10.0));
+        if *shell {
+            Env::of(ui).get::<ShellEntry>().0.map(|shell| shell.regions().body.width())
+        } else {
+            Env::of(ui).get::<PopupRegion>().0.map(|rect| rect.width())
+        }
+    }
+
+    fn outer(props: &mut (bool, bool), ui: &mut Ui) -> Option<f32> {
+        let ctx = ui.ctx().clone();
+        if props.1 {
+            measure::run(&ctx, || MemoView::new("inner", props.0, reader).show(ui).flatten())
+        } else {
+            MemoView::new("inner", props.0, reader).show(ui).flatten()
+        }
+    }
+
+    for shell in [false, true] {
+        let mut frames = Frames::new();
+        for (measuring, width) in [(false, None), (false, None), (true, None), (true, Some(56.0)), (true, None)] {
+            frames.frame(vec![], |ui| {
+                with_env(
+                    ui,
+                    |scope| {
+                        if let Some(width) = width {
+                            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 100.0));
+                            if shell {
+                                use craft_ui::runtime::env::{BodyMode, ShellCx, ShellRegions, WindowKey};
+                                scope.values.set(ShellEntry(Some(ShellCx::new(WindowKey::main(), BodyMode::Normal, ShellRegions::new(rect)))));
+                            } else {
+                                scope.values.set(PopupRegion::new(Some(rect)));
+                            }
+                        }
+                    },
+                    |ui| {
+                        assert_eq!(MemoView::new("outer", (shell, measuring), outer).show(ui).flatten(), width);
+                    },
+                );
+            });
+        }
+    }
+}
+
+/// A newly discovered geometry dependency completes both the output and measurement keys immediately.
+#[trial]
+fn discovered_geometry_reads_replay_on_the_next_frame() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::contract::overlay::PopupRegion;
+    use craft_ui::runtime::env::{BodyMode, ShellCx, ShellEntry, ShellRegions, WindowKey};
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
+    use egui::{Ui, UiBuilder};
+
+    fn reader(shell: &mut bool, ui: &mut Ui) -> bool {
+        let _ = ui.allocate_space(egui::vec2(12.0, 10.0));
+        if *shell { Env::of(ui).get::<ShellEntry>().0.is_none() } else { Env::of(ui).get::<PopupRegion>().0.is_none() }
+    }
+
+    for shell in [false, true] {
+        for other_installed in [false, true] {
+            for (installed, sizing) in [(false, false), (false, true), (true, false), (true, true)] {
+                let mut frames = Frames::new();
+                for step in 0..2 {
+                    frames.frame(vec![], |ui| {
+                        with_env(
+                            ui,
+                            |scope| {
+                                if installed {
+                                    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(56.0, 100.0));
+                                    if shell {
+                                        scope.values.set(ShellEntry(Some(ShellCx::new(
+                                            WindowKey::main(),
+                                            BodyMode::Normal,
+                                            ShellRegions::new(rect),
+                                        ))));
+                                    } else {
+                                        scope.values.set(PopupRegion::new(Some(rect)));
+                                    }
+                                }
+                                if other_installed {
+                                    if shell {
+                                        scope.values.set(PopupRegion::new(None));
+                                    } else {
+                                        scope.values.set(ShellEntry(None));
+                                    }
+                                }
+                            },
+                            |ui| {
+                                let cell = UiBuilder::new().scope_id(ui.scope_id().with("cell"));
+                                if sizing {
+                                    let mut child = ui.new_child(cell.clone().sizing_pass().invisible());
+                                    assert_eq!(MemoView::new("reader", shell, reader).show(&mut child), Some(!installed));
+                                }
+                                assert_eq!(MemoView::new("reader", shell, reader).show(&mut ui.new_child(cell)), Some(!installed));
+                            },
+                        );
+                    });
+                    if step == 1 {
+                        let runs = last_frame_memo_runs(&frames.ctx);
+                        assert!(!runs.is_empty());
+                        assert!(runs.iter().all(|(_, _, run)| *run == MemoRun::Replayed), "discovered reads replay immediately: {runs:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A sizing run need not repeat because only the real run read shell geometry.
+#[trial]
+fn real_only_geometry_reads_leave_the_sizing_measure_reusable() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::contract::overlay::PopupRegion;
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
+    use egui::{Pos2, Rect, Ui, UiBuilder, Vec2};
+
+    fn reader(_: &mut (), ui: &mut Ui) {
+        if !ui.is_sizing_pass() {
+            let _ = Env::of(ui).get::<PopupRegion>();
+        }
+        let _ = ui.allocate_space(Vec2::new(12.0, 10.0));
+    }
+
+    let mut frames = Frames::new();
+    for (step, width) in [32.0, 32.0, 56.0, 56.0].into_iter().enumerate() {
+        frames.frame(vec![], |ui| {
+            with_env(
+                ui,
+                |scope| {
+                    scope.values.set(PopupRegion::new(Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 100.0)))));
+                },
+                |ui| {
+                    let cell = UiBuilder::new().scope_id(ui.scope_id().with("cell"));
+                    MemoView::new("reader", (), reader).show(&mut ui.new_child(cell.clone().sizing_pass().invisible()));
+                    MemoView::new("reader", (), reader).show(&mut ui.new_child(cell));
+                },
+            );
+        });
+        if step > 0 {
+            let runs = last_frame_memo_runs(&frames.ctx);
+            assert_eq!(runs.len(), 2, "the sizing and real calls were visible: {runs:?}");
+            assert_eq!(runs[0].2, MemoRun::Replayed, "the sizing run did not read geometry: {runs:?}");
+            assert_eq!(runs[1].2, if step == 2 { MemoRun::Ran } else { MemoRun::Replayed }, "only a geometry change runs the real view: {runs:?}");
         }
     }
 }

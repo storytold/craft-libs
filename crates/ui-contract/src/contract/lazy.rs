@@ -91,9 +91,9 @@ impl Lazy {
         let ctx = ui.ctx().clone();
         let view = env.view().lazy_view();
         let id = self.id(ui, &env);
-        let memo = matches!(key, Key::Memo(_));
-        let keyed_reads = if memo { lazy::app_value_reads(&ctx, id) } else { Default::default() };
+        let memo = matches!(key, Key::Memo(..));
         let sizing = ui.is_sizing_pass();
+        let keyed_reads = if memo && !sizing { lazy::app_value_reads(&ctx, id) } else { Default::default() };
         // The child is not part of its body's transcript: in a real run it counts there by its extent, whether it
         // runs or not, so what scrolls into reach does not change the body's content.
         let real = !sizing && !crate::runtime::measure::active(&ctx);
@@ -166,7 +166,7 @@ impl Lazy {
         // Scroll owners with queued moves wake the settled regions holding them, as routed intents do.
         let settled = if memo && (real || !children_on_line(&ctx, &env, id, sizing)) {
             let moving = crate::contract::steps::scroll_owner::move_targets(&ctx);
-            lazy::settled(&ctx, owner, id, call, view, key, &moving)
+            lazy::settled(&ctx, owner, id, call, view, (key, &env.values), &moving)
         } else {
             None
         };
@@ -244,11 +244,19 @@ impl Lazy {
             crate::layout::close_flow_start(&ctx, &env);
             alloc::advance_past(ui, rect);
         }
-        // A newly discovered geometry dependency was absent from the pre-run key. Keep the reads,
-        // but require another run with them in its key before reusing either output or measurement.
-        let unkeyed_read =
-            handed.app_values.iter().chain(record.iter().flat_map(|record| &record.facts.app_values)).any(|ty| !keyed_reads.contains(ty));
-        let stored_key = if unkeyed_read { Key::None } else { key };
+        // Complete geometry from the run's discovered reads while keeping the props key taken before
+        // the run. Each sizing measure keeps only its own reads; the real key also follows retained measures.
+        let stored_key = match key {
+            Key::Memo(inputs, _) => {
+                let mut reads = keyed_reads;
+                layout_memory::extend_app_value_reads(&mut reads, &handed.app_values);
+                if let Some(record) = &record {
+                    layout_memory::extend_app_value_reads(&mut reads, &record.facts.app_values);
+                }
+                Key::Memo(inputs, lazy::geometry_key(&ctx, &env.values, &reads))
+            }
+            Key::None => Key::None,
+        };
         if view.is_some() || memo {
             let registered = real.then(|| record.as_ref().map_or_else(|| focus::transcript(&ctx, mark), |record| record.focus.clone()));
             let measured =
@@ -261,7 +269,7 @@ impl Lazy {
             lazy::place(&ctx, &view, id, rect, row_bounds(rect, row));
         }
         if let Some(record) = record {
-            // The key from before the run: a run that wrote through its props moved the key, so the view runs once more,
+            // The props key from before the run: a run that wrote through its props moved the key, so the view runs once more,
             // from the written value, before it replays.
             lazy::ran(&ctx, id, record, place, rect, lazy::Ran { key: stored_key, edits, seen, view, output: run.output.take() });
         }
