@@ -758,8 +758,14 @@ impl<F: Clone> Dpb<F> {
                 (RefMark::Short, 0)
             } else {
                 // a second field never carries MMCO 5 (it would not pair)
-                let (m, idx, _) = self.mark_current(sh, limits, Some(i))?;
-                (m, idx)
+                match self.mark_current(sh, limits, Some(i)) {
+                    Ok((m, idx, _)) => (m, idx),
+                    Err(e) => {
+                        // the first field has lost its second field
+                        self.close_open();
+                        return Err(e);
+                    }
+                }
             };
             // the marking may have dropped other entries; find the first field again (it waits for
             // output, so it is still there)
@@ -1209,6 +1215,25 @@ mod tests {
         assert_eq!(dpb.held(), Some(&3));
         dpb.flush(&mut out);
         assert_eq!(out.iter().map(|o| o.frame).collect::<Vec<_>>(), [1, 3, 2]);
+    }
+
+    /// A second field whose reference marking fails is lost, and its frame with it: the first field
+    /// goes out alone, and a later field of the same frame_num does not join it.
+    #[test]
+    fn a_first_field_stays_alone_after_its_second_field_fails() {
+        let mut dpb: Dpb<u32> = Dpb::new();
+        let mut out = Vec::new();
+        store_field(&mut dpb, &field_slice(0, false, true, SliceType::I), 1, 0, 4, &mut out).unwrap();
+        let sh = field_slice(0, true, true, SliceType::P);
+        // MMCO 6 without long-term frame indices fails
+        let mut broken = sh.clone();
+        broken.adaptive_ref_pic_marking = true;
+        broken.mmcos =
+            vec![Mmco { op: 6, difference_of_pic_nums_minus1: 0, long_term_pic_num: 0, long_term_frame_idx: 0, max_long_term_frame_idx_plus1: 0 }];
+        assert!(store_field(&mut dpb, &broken, 2, 1, 4, &mut out).is_err());
+        store_field(&mut dpb, &sh, 3, 5, 4, &mut out).unwrap();
+        dpb.flush(&mut out);
+        assert_eq!(out.iter().map(|o| o.frame).collect::<Vec<_>>(), [1, 3]);
     }
 
     /// 8.2.5.3: the second field of a pair whose first field is short-term does not run the
