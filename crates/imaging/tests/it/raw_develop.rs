@@ -408,6 +408,16 @@ fn show_before_keeps_the_before_picture_until_pressed_again() {
     };
     assert!(!read(&mut fixture, &hold_y).1, "a press and release of Y leaves Show Before on");
     assert!(read(&mut fixture, &backslash).1, "\\ again shows the settings");
+
+    // The automation reply's `before` is the picture shown, Y's hold included; `showBefore` the toggle alone.
+    let field = |name: &str| {
+        let fields = host.borrow_mut().get_mut::<Hosted>().and_then(|hosted| hosted.workspace().json_fields(&**hosted.source()));
+        fields.and_then(|fields| fields.get(name).and_then(serde_json::Value::as_bool))
+    };
+    fixture.frame(vec![key_event(Key::Y, true)]).idle(2);
+    assert_eq!((field("before"), field("showBefore")), (Some(true), Some(false)), "Y held: the reply reports the before picture shown");
+    fixture.frame(vec![key_event(Key::Y, false)]).idle(2);
+    assert_eq!(field("before"), Some(false), "Y released: the reply reports the settings shown");
 }
 
 #[trial]

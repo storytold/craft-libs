@@ -1660,7 +1660,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
     fn json_fields(&self, source: &Self::Source) -> Option<serde_json::Value> {
         let mut fields = serde_fields(&self.settings)?;
         if let serde_json::Value::Object(map) = &mut fields {
-            map.insert("before".to_owned(), serde_json::Value::Bool(self.before));
+            // `before` is the picture the preview shows (Show Before on or Y held), which the scope and readouts follow;
+            // `showBefore` is the Show Before toggle alone.
+            map.insert("before".to_owned(), serde_json::Value::Bool(self.shows_before()));
+            map.insert("showBefore".to_owned(), serde_json::Value::Bool(self.before));
             map.insert("demosaic".to_owned(), serde_json::to_value(self.demosaic).unwrap_or(serde_json::Value::Null));
             let view = if self.view.is_fit() { serde_json::Value::from("fit") } else { serde_json::Value::from(self.view.zoom_percent()) };
             map.insert("view".to_owned(), view);
@@ -1754,7 +1757,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
                 Ok(())
             }
-            "before" => {
+            "before" | "showBefore" => {
                 self.before = flag(field, &value)?;
                 Ok(())
             }
