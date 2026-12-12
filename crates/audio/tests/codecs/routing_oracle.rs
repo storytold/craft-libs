@@ -1,5 +1,5 @@
 //! `craft_audio::decode` routes each container and codec below to the home-grown demuxers and
-//! decoders, or to symphonia (FLAC): each pair decodes, sample-aligned, to its presentation length
+//! decoders: each pair decodes, sample-aligned, to its presentation length
 //! (edit lists, Matroska `CodecDelay` and `DiscardPadding`, Ogg Opus pre-skip and end trimming
 //! applied), within an SNR of ffmpeg's decode; truncated and corrupted copies never panic. Fixtures
 //! are written by ffmpeg (skipped without it).
