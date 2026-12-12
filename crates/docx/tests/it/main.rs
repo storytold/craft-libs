@@ -43,6 +43,7 @@ mod restart_after_break;
 mod roundtrip;
 mod row_property_exceptions;
 mod run_props;
+mod section_exact_margins;
 mod section_form_protection;
 mod section_metadata_preservation;
 mod section_page_number_type;
