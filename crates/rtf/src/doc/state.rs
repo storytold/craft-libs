@@ -80,6 +80,9 @@ pub(super) const MARK_CLOSE: char = '\u{F8F1}';
 
 /// Most sections we read (`\sect`); later breaks end paragraphs only.
 pub(super) const MAX_SECTIONS: usize = 10_000;
+pub(super) const MAX_SECTION_COLUMNS: usize = 45;
+/// Word's 22" page limit, in twips.
+pub(super) const MAX_COLUMN_TWIPS: i32 = 31_680;
 
 // ---------------------------------------------------------------------------------------------
 // Import
@@ -353,6 +356,12 @@ impl PageGeom {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(super) struct ColumnSpec {
+    pub(super) width: Option<i32>,
+    pub(super) gap: Option<i32>,
+}
+
 /// Section formatting (`\sectd` resets it): the section's page words (`\pgwsxn`…, over the
 /// document's `\paperw`…), its break, columns, page numbering and title page.
 #[derive(Clone, Debug, Default)]
@@ -361,6 +370,8 @@ pub(super) struct SecFmt {
     pub(super) start: craft_wordmodel::section::SectionStart,
     pub(super) cols: Option<i32>,
     pub(super) colsx: Option<i32>,
+    column_index: Option<usize>,
+    column_specs: Vec<ColumnSpec>,
     pub(super) linebetcol: bool,
     pub(super) pgn_restart: bool,
     pub(super) pgn_start: Option<i32>,
@@ -369,6 +380,16 @@ pub(super) struct SecFmt {
 }
 
 impl SecFmt {
+    pub(super) fn select_column(&mut self, number: Option<i32>) {
+        self.column_index = number.filter(|n| (1..=MAX_SECTION_COLUMNS as i32).contains(n)).map(|n| (n - 1) as usize);
+    }
+
+    pub(super) fn column_mut(&mut self) -> Option<&mut ColumnSpec> {
+        let index = self.column_index?;
+        self.column_specs.resize(self.column_specs.len().max(index + 1), ColumnSpec::default());
+        self.column_specs.get_mut(index)
+    }
+
     /// The section's properties over the document's page (`doc`); headers and footers unset.
     pub(super) fn props(&self, doc: &PageGeom) -> craft_wordmodel::SectionProps {
         let p = &self.page;
@@ -388,10 +409,27 @@ impl SecFmt {
         let mut s = page.section();
         s.start = self.start;
         if let Some(n) = self.cols {
-            s.columns.count = n.clamp(1, 45) as u32;
+            s.columns.count = n.clamp(1, MAX_SECTION_COLUMNS as i32) as u32;
         }
         if let Some(x) = self.colsx {
             s.columns.space = (x as f32 / 20.0).clamp(0.0, 1584.0);
+        }
+        let count = s.columns.count as usize;
+        if count > 1
+            && let Some(specs) = self.column_specs.get(..count)
+        {
+            // The model needs a width for each column. An incomplete definition keeps the
+            // equal layout. An unstated gap uses the section gap, except after the last column.
+            s.columns.widths = specs
+                .iter()
+                .enumerate()
+                .map(|(index, spec)| {
+                    let width = spec.width? as f32 / 20.0;
+                    let gap = spec.gap.map_or_else(|| if index + 1 == count { 0.0 } else { s.columns.space }, |twips| twips as f32 / 20.0);
+                    Some((width, gap))
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default();
         }
         s.columns.separator = self.linebetcol;
         if self.pgn_restart {

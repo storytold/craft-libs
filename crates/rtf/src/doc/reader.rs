@@ -303,10 +303,10 @@ impl Reader {
         use craft_wordmodel::section::{NumFormat, SectionStart};
         let on = p != Some(0);
         let pv = p.unwrap_or(0);
-        // Inside a header or footer the word is read into a scratch copy and dropped.
+        // Section words in another story must not change the body's section.
         let mut scratch;
         let sec = if self.hf.is_some() || self.sub.is_some() {
-            scratch = self.sec.clone();
+            scratch = SecFmt::default();
             &mut scratch
         } else {
             &mut self.sec
@@ -330,6 +330,21 @@ impl Reader {
             "sbkodd" => sec.start = SectionStart::OddPage,
             "cols" => sec.cols = Some(pv),
             "colsx" => sec.colsx = Some(pv),
+            "colno" => sec.select_column(p),
+            "colw" => {
+                if let Some(width) = p.filter(|n| (1..=super::state::MAX_COLUMN_TWIPS).contains(n))
+                    && let Some(column) = sec.column_mut()
+                {
+                    column.width = Some(width);
+                }
+            }
+            "colsr" => {
+                if let Some(gap) = p.filter(|n| (0..=super::state::MAX_COLUMN_TWIPS).contains(n))
+                    && let Some(column) = sec.column_mut()
+                {
+                    column.gap = Some(gap);
+                }
+            }
             "linebetcol" => sec.linebetcol = on,
             "pgnrestart" => sec.pgn_restart = true,
             "pgncont" => sec.pgn_restart = false,
