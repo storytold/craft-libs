@@ -57,6 +57,22 @@ fn header_end(bytes: &[u8], h: &Header) -> Result<usize> {
     Ok(first.min(jpeg.start))
 }
 
+// The original header ends at 108. Extended headers give the stride and
+// band size in bytes (GX680: 1376 and 5305856). A cleared pointer may leave
+// the original JPEG at 108 or zero padding before the directory. A nonempty
+// extension must supply both stride and length, even without a preview.
+fn band_width(bytes: &[u8], header_size: usize, rows: usize, cols: usize) -> Result<usize> {
+    let extension = bytes.get(108..120).filter(|_| header_size >= 120).unwrap_or_default();
+    if extension.starts_with(&[0xff, 0xd8]) || extension.iter().all(|&v| v == 0) {
+        return Ok(cols);
+    }
+    let stride = be32(bytes, 112).ok_or_else(corrupt)?;
+    if stride == 0 || !stride.is_multiple_of(2) || !(2 * cols).is_multiple_of(stride) || stride.checked_mul(rows) != be32(bytes, 116) {
+        return Err(corrupt());
+    }
+    Ok(stride / 2)
+}
+
 impl Grid {
     fn parse(bytes: &[u8], h: &Header, rows: usize, cols: usize) -> Result<Self> {
         let header_size = header_end(bytes, h)?;
@@ -64,29 +80,33 @@ impl Grid {
         let (top, left) = pair(h, CROP_TOP_LEFT).ok_or_else(corrupt)?;
         let (ch, cw) = pair(h, CROPPED_SIZE).ok_or_else(corrupt)?;
         let fits = |w, h| iw <= w && ih * 2 <= h;
+        let lines = fits(cols, 2 * rows);
+        let columns = fits(2 * rows, cols);
         let (layout, width, height, scale) = match record(h, 0x130) {
             // Both orders start with a red site, as measured against the preview.
             Some([8, 9, 11, 10] | [10, 11, 9, 8]) => (Layout::Bayer, cols, rows, 1),
             Some([0x80, 0x81, 0x82, 0x83] | [0x83, 0x82, 0x81, 0x80]) => (Layout::Rows, 2 * cols, rows, 2),
-            Some([0, 1, 2, 1] | [1, 2, 1, 0]) if fits(cols, 2 * rows) => (Layout::Lines, cols, 2 * rows, 2),
-            Some([0, 1, 2, 1]) if fits(2 * rows, cols) => {
-                // The original header ends at 108. Extended headers give the
-                // stride and band size in bytes (GX680: 1376 and 5305856).
-                // A cleared pointer may leave the original JPEG at 108 or
-                // zero padding before the directory. A nonempty extension
-                // must supply both stride and length, even without a preview.
-                let extended = header_size >= 120 && !bytes[108..].starts_with(&[0xff, 0xd8]) && bytes[108..120].iter().any(|&v| v != 0);
-                let band_width = if extended {
-                    let stride = be32(bytes, 112).ok_or_else(corrupt)?;
-                    if stride == 0 || !stride.is_multiple_of(2) || !(2 * cols).is_multiple_of(stride) || stride.checked_mul(rows) != be32(bytes, 116)
-                    {
-                        return Err(corrupt());
-                    }
-                    stride / 2
-                } else {
-                    cols
+            Some([1, 2, 1, 0]) if lines => (Layout::Lines, cols, 2 * rows, 2),
+            // The S3 Pro (lines) shares this order with the S2 Pro and GX680
+            // (columns). Record 0x0120 holds half the margin around the 0x0121
+            // image within the readout frame: S3 Pro 2,32 in 1444 by 4352,
+            // S2 Pro 16,48 in 2944 by 4384. Use it when both frames fit.
+            Some([0, 1, 2, 1]) if lines || columns => {
+                let offset = pair(h, 0x120);
+                let centred = |w: usize, h: usize| offset.is_some_and(|(t, l)| 2 * t + ih == h / 2 && 2 * l + iw == w);
+                let transposed = match (lines, columns) {
+                    (true, true) => match (centred(cols, 2 * rows), centred(2 * rows, cols)) {
+                        (true, false) => false,
+                        (false, true) => true,
+                        _ => return Err(RawError::Unsupported("ambiguous legacy RAF readout".into())),
+                    },
+                    _ => columns,
                 };
-                (Layout::Columns { band_width }, 2 * rows, cols, 2)
+                if transposed {
+                    (Layout::Columns { band_width: band_width(bytes, header_size, rows, cols)? }, 2 * rows, cols, 2)
+                } else {
+                    (Layout::Lines, cols, 2 * rows, 2)
+                }
             }
             _ => return Err(RawError::Unsupported("unknown legacy RAF layout".into())),
         };
@@ -347,11 +367,19 @@ mod tests {
     use super::*;
 
     // Synthetic header and records. No camera name, JPEG or raw IFD.
+    fn words(v: &[u16]) -> Vec<u8> {
+        v.iter().flat_map(|x| x.to_be_bytes()).collect()
+    }
+
     fn file(rows: u16, cols: u16, image: [u16; 2], layout: [u8; 4], samples: Vec<u8>) -> Vec<u8> {
+        file_with(rows, cols, image, layout, &[], samples)
+    }
+
+    // `extra` replaces a default record with the same tag or adds one.
+    fn file_with(rows: u16, cols: u16, image: [u16; 2], layout: [u8; 4], extra: &[(u16, Vec<u8>)], samples: Vec<u8>) -> Vec<u8> {
         let mut b = vec![0; 148];
         b[..15].copy_from_slice(b"FUJIFILMCCD-RAW");
-        let words = |v: &[u16]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<_>>();
-        let records = [
+        let mut records = vec![
             (0x100u16, words(&[rows, cols])),
             (0x110, words(&[1, 2])),
             (0x111, words(&[image[0] - 2, image[1] - 4])),
@@ -360,6 +388,12 @@ mod tests {
             (0x4000, words(&[30, 10, 30, 20])),
             (0x2ff0, words(&[100, 200, 100, 150])),
         ];
+        for (tag, d) in extra {
+            match records.iter_mut().find(|r| r.0 == *tag) {
+                Some(r) => r.1 = d.clone(),
+                None => records.push((*tag, d.clone())),
+            }
+        }
         b.extend((records.len() as u32).to_be_bytes());
         for (tag, d) in records {
             b.extend(tag.to_be_bytes());
@@ -393,6 +427,10 @@ mod tests {
     }
 
     fn columns(band: u16) -> Vec<u8> {
+        columns_with(band, [6, 16], &[])
+    }
+
+    fn columns_with(band: u16, image: [u16; 2], extra: &[(u16, Vec<u8>)]) -> Vec<u8> {
         let mut samples = vec![];
         for start in (0..12).step_by(band as usize) {
             for r in 0..8 {
@@ -403,7 +441,7 @@ mod tests {
                 }
             }
         }
-        let mut b = file(8, 12, [6, 16], [0, 1, 2, 1], samples);
+        let mut b = file_with(8, 12, image, [0, 1, 2, 1], extra, samples);
         if band < 12 {
             b[84..88].copy_from_slice(&148u32.to_be_bytes());
             b[112..116].copy_from_slice(&(u32::from(band) * 2).to_be_bytes());
@@ -446,6 +484,30 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn frame_offset_selects_between_lines_and_columns() {
+        // A 12-wide image fits both the 12 by 16 line frame and the
+        // 16 by 12 column frame of an 8 by 12 readout.
+        let columns = columns_with(4, [6, 12], &[(0x120, words(&[0, 2]))]);
+        let raw = crate::decode(&columns).unwrap();
+        assert_eq!((raw.width, raw.height), (16, 12));
+        assert_eq!(raw.bits, 12);
+        for y in 3..9 {
+            for x in 3..9 {
+                for c in 0..3 {
+                    assert_eq!(raw.data.get(((y * 16 + x) * 3 + c) as usize), f32::from(plane(x, y, c)));
+                }
+            }
+        }
+        let lines = columns_with(4, [6, 12], &[(0x120, words(&[1, 0]))]);
+        let info = crate::probe_info(&lines).unwrap();
+        assert_eq!((info.width, info.height), (12, 16));
+        for unknown in [columns_with(4, [6, 12], &[]), columns_with(4, [6, 12], &[(0x120, words(&[1, 1]))])] {
+            assert!(matches!(crate::probe_info(&unknown), Err(RawError::Unsupported(_))));
+            assert!(matches!(crate::decode(&unknown), Err(RawError::Unsupported(_))));
         }
     }
 

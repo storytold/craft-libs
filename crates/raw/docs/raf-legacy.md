@@ -43,6 +43,13 @@ steps. Three readouts give the same diagonal lattice.
   5,305,856 bytes. Eight successive bands each supply 688 picture rows.
   The resulting grid is 7,712 by 5,504 with a 7,648 by 5,408 active area.
 
+The S3 Pro records the same 0x0130 order as the column readouts. Record
+0x0120 gives half the margin around the 0x0121 image within the readout
+frame, vertically in pairs of lines: 2 and 32 for the S3 Pro, 0 and 64 for
+the S6500fd, S6000fd and S100FS, 16 and 48 for the S2 Pro and 16 and 16
+for the GX680. When the image fits both the line frame and the column
+frame, this record selects the frame. Without a match the file is not decoded.
+
 Green occupies odd picture rows. On even rows red and blue alternate,
 exchanging places every two rows. The two Bayer axes run along the
 diagonals. For each missing component at an occupied site, weight its
