@@ -174,10 +174,21 @@ struct Fake {
     fail_time: Mutex<Option<f64>>,
 }
 
+// Each RGBA word identifies both its frame and its absolute word offset.
+// Reordering, repeating or omitting any 512-byte chunk changes the payload.
+fn large_pixels(frame: u8, len: usize) -> Vec<u8> {
+    let mut pixels = vec![0; len];
+    for (offset, word) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let pixel = ((offset as u32) << 8) | u32::from(frame);
+        *word = pixel.to_le_bytes();
+    }
+    pixels
+}
+
 impl FrameSource for Fake {
     fn open(&self, spec: &FrameSpec) -> Result<FrameLayout, LinkError> {
         if spec.link_id == "large" {
-            return Ok(FrameLayout { w: 320, h: 180, stride: 1280, len: 230400 });
+            return Ok(FrameLayout { w: 1920, h: 1080, stride: 7680, len: 8294400 });
         }
         Ok(FrameLayout { w: W, h: H, stride: STRIDE, len: u64::from(STRIDE * H) })
     }
@@ -195,13 +206,13 @@ impl FrameSource for Fake {
             return Err(LinkError::NotReady("comp is busy".into()));
         }
         let FrameLayout { w, h, stride, len } = self.open(spec)?;
-        let mut pixels = vec![0u8; len as usize];
-        if spec.link_id == "large" {
-            for (i, byte) in pixels.iter_mut().enumerate() {
-                *byte = (i as u8).wrapping_add(request.time_s as u8);
-            }
-        }
-        pixels[0] = request.time_s as u8;
+        let pixels = if spec.link_id == "large" {
+            large_pixels(request.time_s as u8, len as usize)
+        } else {
+            let mut pixels = vec![0u8; len as usize];
+            pixels[0] = request.time_s as u8;
+            pixels
+        };
         Ok(RenderedFrame { epoch: self.epoch.load(Ordering::SeqCst).max(request.epoch), w, h, stride, format: spec.format, render_ms: 1.0, pixels })
     }
 
@@ -512,6 +523,6 @@ fn large_native_frames_arrive_intact_on_one_connection() {
         let reply = fetcher.fetch(key(frame), frame as f64, 1, HANG_GUARD);
         let Fetched::Frame(picture) = reply else { panic!("large frame missing: {reply:?}") };
         assert_eq!(picture.pixels.len() as u64, fetcher.layout().len);
-        assert!(picture.pixels.iter().enumerate().all(|(i, byte)| *byte == (i as u8).wrapping_add(frame as u8)));
+        assert!(picture.pixels.as_slice() == large_pixels(frame as u8, picture.pixels.len()).as_slice(), "wrong bytes for frame {frame}");
     }
 }

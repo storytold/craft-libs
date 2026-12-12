@@ -167,14 +167,14 @@ pub(crate) enum Transport {
 /// authentication and frame requests retain the same bounded waits as other transports.
 #[cfg(windows)]
 pub(crate) struct PipeTransport {
-    stream: Stream,
+    stream: NativePipe,
     recv_timeout: std::cell::Cell<Option<Duration>>,
     send_timeout: std::cell::Cell<Option<Duration>>,
 }
 
 #[cfg(windows)]
 impl PipeTransport {
-    pub(crate) fn new(stream: Stream) -> std::io::Result<Self> {
+    pub(crate) fn new(stream: NativePipe) -> std::io::Result<Self> {
         stream.set_nonblocking(true)?;
         Ok(Self { stream, recv_timeout: std::cell::Cell::new(None), send_timeout: std::cell::Cell::new(None) })
     }
@@ -206,7 +206,7 @@ impl Read for PipeTransport {
         Self::poll(self.recv_timeout.get(), || match self.stream.read(buf) {
             // interprocess converts Windows ERROR_NO_DATA on an empty nonblocking pipe
             // to EOF. A disconnected pipe has no peer; otherwise retry until the deadline.
-            Ok(0) if !buf.is_empty() && self.stream.peer_creds().is_ok() => Err(std::io::ErrorKind::WouldBlock.into()),
+            Ok(0) if !buf.is_empty() && self.stream.peer_process_id().is_ok() => Err(std::io::ErrorKind::WouldBlock.into()),
             result => result,
         })
     }
@@ -215,11 +215,10 @@ impl Read for PipeTransport {
 #[cfg(windows)]
 impl PipeTransport {
     fn write_chunk(&mut self, buf: &[u8], timeout: Option<Duration>) -> std::io::Result<usize> {
-        // A nonblocking Windows pipe may accept zero bytes when a write exceeds
-        // its capacity. Retrying the whole frame then makes no progress, even
-        // with a reader waiting. Use the buffer hint of interprocess 2.4.4 and
-        // let write_all advance through the remaining bytes.
-        let buf = &buf[..buf.len().min(512)];
+        // Only new servers own the enlarged outbound pipe buffer. Clients
+        // must still fit requests into older servers' 512-byte input buffers.
+        let chunk = if self.stream.is_server() { 64 * 1024 } else { 512 };
+        let buf = &buf[..buf.len().min(chunk)];
         Self::poll(timeout, || match self.stream.write(buf) {
             Ok(0) if !buf.is_empty() => Err(std::io::ErrorKind::WouldBlock.into()),
             result => result,
@@ -251,7 +250,9 @@ impl Write for PipeTransport {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.stream.flush()
+        // Match local_socket's unbuffered writes. A native pipe flush would
+        // wait indefinitely for the peer to drain the pipe.
+        Ok(())
     }
 }
 
@@ -379,10 +380,12 @@ fn connect_pipe(name: &str) -> Result<Stream, LinkError> {
 }
 
 #[cfg(windows)]
-fn connect_pipe(name: &str) -> Result<Stream, LinkError> {
-    use interprocess::local_socket::GenericNamespaced;
-    let socket_name = name.to_ns_name::<GenericNamespaced>().map_err(LinkError::io)?;
-    ConnectOptions::new().name(socket_name).connect_sync().map_err(LinkError::io)
+type NativePipe = interprocess::os::windows::named_pipe::DuplexPipeStream<interprocess::os::windows::named_pipe::pipe_mode::Bytes>;
+
+#[cfg(windows)]
+fn connect_pipe(name: &str) -> Result<NativePipe, LinkError> {
+    let path = widestring::U16CString::from_str(format!(r"\\.\pipe\{name}")).map_err(LinkError::io)?;
+    Ok(NativePipe::connect_by_path(path.as_ucstr())?)
 }
 
 fn authenticate(reader: &mut BufReader<Transport>, token: &str) -> Result<(), LinkError> {
