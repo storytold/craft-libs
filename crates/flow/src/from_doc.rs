@@ -204,6 +204,17 @@ pub fn tabs_from_indent(doc: &Document) -> bool {
     doc.settings.odf.is_some_and(|o| o.tabs_from_indent)
 }
 
+/// [`Para::extra`] for `p`: all of [`para_extra`] when `opts` keeps paragraph formatting, else only
+/// an exclusion from line numbering, which every writer whose format numbers lines needs (RTF
+/// `\noline`), not only those that keep all of a paragraph's formatting.
+fn flow_para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps, opts: FlowOpts) -> Option<Box<craft_wordmodel::props::ParaProps>> {
+    if opts.paras {
+        return para_extra(doc, p);
+    }
+    (p.suppress_line_numbers == Some(true))
+        .then(|| Box::new(craft_wordmodel::props::ParaProps { suppress_line_numbers: Some(true), ..Default::default() }))
+}
+
 /// The paragraph formatting only [`Para::extra`] holds that `p` sets itself; `None` when none.
 fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<Box<craft_wordmodel::props::ParaProps>> {
     let tabs = p.tabs.clone().filter(|t| !t.is_empty()).map(|mut tabs| {
@@ -225,6 +236,7 @@ fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<B
         shading: doc.styles.resolve_para(p).shading,
         style,
         contextual_spacing: p.contextual_spacing,
+        suppress_line_numbers: p.suppress_line_numbers,
         bidi: p.bidi.filter(|b| *b),
         drop_cap: p.drop_cap.filter(|l| *l > 1),
         drop_cap_distance: p.drop_cap_distance.filter(|_| p.drop_cap.is_some_and(|l| l > 1)),
@@ -570,9 +582,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         group: None,
         item: p.props.list_item.filter(|_| list.is_none()).map(|l| l.min(8)),
     };
-    if opts.paras {
-        out.extra = para_extra(doc, &p.props);
-    }
+    out.extra = flow_para_extra(doc, &p.props, opts);
     let in_code = kind == Kind::Code;
     let mut k = 0usize;
     let mut control = OpenControl::default();

@@ -334,6 +334,13 @@ impl Reader {
             "pgnrestart" => sec.pgn_restart = true,
             "pgncont" => sec.pgn_restart = false,
             "pgnstarts" => sec.pgn_start = Some(pv),
+            // Line numbering (RTF 1.9.1 section formatting): on when `\linemod` is above 0.
+            "linemod" => sec.linemod = Some(pv),
+            "linex" => sec.linex = Some(pv),
+            "linestarts" => sec.linestarts = Some(pv),
+            "lineppage" => sec.line_restart = craft_wordmodel::section::LineNumberRestart::Page,
+            "linerestart" => sec.line_restart = craft_wordmodel::section::LineNumberRestart::Section,
+            "linecont" => sec.line_restart = craft_wordmodel::section::LineNumberRestart::Continuous,
             "pgndec" => sec.pgn_fmt = NumFormat::Decimal,
             "pgnucrm" => sec.pgn_fmt = NumFormat::UpperRoman,
             "pgnlcrm" => sec.pgn_fmt = NumFormat::LowerRoman,

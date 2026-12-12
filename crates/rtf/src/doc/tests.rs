@@ -2435,3 +2435,43 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
 }
+
+/// Line numbering (RTF 1.9.1 `\linemod`, `\linex`, `\linestarts`, `\lineppage`, `\linerestart`,
+/// `\linecont`) and the paragraph exclusion `\noline`, both ways. storytold/wordcraft#7392.
+#[test]
+fn line_numbering_and_paragraph_exclusions_round_trip() {
+    use craft_wordmodel::section::{LineNumberRestart, LineNumbering};
+    let rtf = br"{\rtf1\ansi\sectd\linemod3\linex360\linestarts41\linecont
+\pard Numbered\par
+\pard\noline Skipped\par
+\pard Numbered again\par}";
+    let excluded = |d: &Document| {
+        d.body.iter().filter_map(|b| if let Block::Para(p) = &**b { Some(p.props.suppress_line_numbers) } else { None }).collect::<Vec<_>>()
+    };
+    let want = LineNumbering { count_by: 3, start: 41, distance: 18.0, restart: LineNumberRestart::Continuous };
+    let d = import(rtf).unwrap();
+    assert_eq!(d.last_section.line_numbers, Some(want.clone()));
+    assert_eq!(excluded(&d), [None, Some(true), None], "\\pard ends the exclusion");
+    let out = export(&d);
+    assert!(out.contains("\\linemod3") && out.contains("\\linecont") && out.contains("\\linestarts41"), "{out}");
+    assert_eq!(out.matches("\\noline").count(), 1, "{out}");
+    let back = import(out.as_bytes()).unwrap();
+    assert_eq!(back.last_section.line_numbers, Some(want));
+    assert_eq!(excluded(&back), [None, Some(true), None]);
+}
+
+#[test]
+fn line_numbering_restart_words_and_off() {
+    use craft_wordmodel::section::LineNumberRestart;
+    let restart = |words: &str| {
+        let rtf = format!(r"{{\rtf1\ansi\sectd{words}\pard x\par}}");
+        import(rtf.as_bytes()).unwrap().last_section.line_numbers.map(|l| (l.count_by, l.start, l.restart))
+    };
+    assert_eq!(restart(r"\linemod1"), Some((1, 1, LineNumberRestart::Page)), "each page by default");
+    assert_eq!(restart(r"\linemod2\lineppage"), Some((2, 1, LineNumberRestart::Page)));
+    assert_eq!(restart(r"\linemod5\linerestart"), Some((5, 1, LineNumberRestart::Section)));
+    assert_eq!(restart(r"\linestarts9\linecont"), None, "no \\linemod: no line numbering");
+    assert_eq!(restart(r"\linemod0"), None);
+    // A later \sectd turns it off again.
+    assert_eq!(restart(r"\linemod3\sectd"), None);
+}
