@@ -585,12 +585,17 @@ impl<'a> Xcf<'a> {
             return Ok(None);
         }
         let mut frames = crate::tile_framing::read(self.c.b, head.header.clone(), head.level, pointer_bytes, count, keep_going)?;
-        frames.exclude_owner(&(0..self.c.pos))?;
+        let image_header = 0..self.c.pos;
+        frames.exclude_owner(&image_header)?;
         for span in excluded {
             frames.exclude_owner(span)?;
         }
         for dummy in &head.unused {
-            if overlaps(dummy, &level) || overlaps(dummy, &head.header) || excluded.iter().any(|span| overlaps(dummy, span)) {
+            if overlaps(dummy, &image_header)
+                || overlaps(dummy, &level)
+                || overlaps(dummy, &head.header)
+                || excluded.iter().any(|span| overlaps(dummy, span))
+            {
                 continue;
             }
             frames.bound_dummy(dummy.clone(), |index| {
