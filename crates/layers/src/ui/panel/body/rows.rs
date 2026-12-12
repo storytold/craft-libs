@@ -116,8 +116,13 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
 
     fn allows_center_drop(&self, at: usize) -> bool {
         let row = &self.model.rows[at];
+        // A group takes a drop on its middle band whether or not it holds anything yet; a sublayer does the same once it has a parent.
         row.has_children
-            || matches!(&row.key, LayerRowKey::Layer(id) if self.tree.info(id).kind == LayerKind::Layer && self.tree.parent(id).is_some())
+            || matches!(&row.key, LayerRowKey::Layer(id) if match self.tree.info(id).kind {
+                LayerKind::Group => true,
+                LayerKind::Layer => self.tree.parent(id).is_some(),
+                _ => false,
+            })
     }
 
     fn open(&self, at: usize) -> bool {

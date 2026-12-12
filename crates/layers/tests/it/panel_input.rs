@@ -257,11 +257,71 @@ fn sublayer_center_drops_include_empty_sublayers_and_keep_sibling_edges() {
         ("Empty sublayer", 0.1, layer, LayerPosition::Into),
         ("Empty sublayer", 0.9, group, LayerPosition::Before),
         ("Empty group", 0.1, group, LayerPosition::Before),
-        ("Empty group", 0.5, populated, LayerPosition::Before),
+        ("Empty group", 0.5, group, LayerPosition::Into),
     ] {
         let to = at(&row(&fixture, name), share);
         assert_eq!(dropped(&mut fixture, &app, from, to), Some((vec![source], target, position, false)), "{name} at {share}");
     }
+}
+
+/// A group made just now holds nothing, and the middle of its row still takes a dropped layer; the edges and a layer that is not a
+/// group keep their sibling slots. (storytold/photocraft#21728)
+#[trial]
+fn a_new_empty_group_takes_a_center_drop_and_a_plain_layer_does_not() {
+    let mut tree = FakeLayers::default();
+    let group = tree.add(None, LayerInfo::new("New group", LayerKind::Group), false);
+    let plain = tree.add(None, LayerInfo::new("Plain layer", LayerKind::Pixel), false);
+    let source = tree.add(None, LayerInfo::new("Dragged layer", LayerKind::Pixel), false);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged layer").center();
+
+    let into = {
+        let to = at(&row(&fixture, "New group"), 0.5);
+        dropped(&mut fixture, &app, from, to)
+    };
+    assert_eq!(into, Some((vec![source], group, LayerPosition::Into, false)), "the middle of an empty group lands inside it");
+    let edge = {
+        let to = at(&row(&fixture, "New group"), 0.1);
+        dropped(&mut fixture, &app, from, to)
+    };
+    assert_eq!(edge, Some((vec![source], group, LayerPosition::Before, false)), "its top edge still lands before it");
+    let beside = {
+        let to = at(&row(&fixture, "Plain layer"), 0.5);
+        dropped(&mut fixture, &app, from, to)
+    };
+    assert_ne!(
+        beside.map(|(_, target, position, _)| (target, position)),
+        Some((plain, LayerPosition::Into)),
+        "a plain layer never takes a drop inside"
+    );
+}
+
+/// An empty group whose effects rows show still takes a drop on its middle inside it: the effects rows under it are not
+/// a place beside the group. (storytold/photocraft#21728)
+#[trial]
+fn an_empty_group_with_open_effects_takes_a_center_drop() {
+    let mut tree = FakeLayers::default();
+    let group = tree.add(None, LayerInfo::new("Styled group", LayerKind::Group), false);
+    tree.layer_mut(group).info.has_effects = true;
+    tree.layer_mut(group).effects_open = true;
+    tree.layer_mut(group).effects = Some(craft_layers::ui::mock::effects(&["Drop Shadow"]));
+    tree.add(None, LayerInfo::new("Plain layer", LayerKind::Pixel), false);
+    let source = tree.add(None, LayerInfo::new("Dragged layer", LayerKind::Pixel), false);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged layer").center();
+
+    let to = at(&row(&fixture, "Styled group"), 0.5);
+    assert_eq!(
+        dropped(&mut fixture, &app, from, to),
+        Some((vec![source], group, LayerPosition::Into, false)),
+        "the middle of an empty group with open effects lands inside it"
+    );
+    let to = at(&row(&fixture, "Styled group"), 0.1);
+    assert_eq!(
+        dropped(&mut fixture, &app, from, to),
+        Some((vec![source], group, LayerPosition::Before, false)),
+        "its top edge still lands before it"
+    );
 }
 
 /// With the rows focused on a layer that has effects, Shift+Right opens its effects and Shift+Left closes them.
