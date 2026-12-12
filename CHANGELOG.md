@@ -279,7 +279,10 @@ Breaking (migrate as shown):
   a B picture after the gap finds its references.
 - Breaking: `h264::decode::Picture`, `DecodedPicture` and `dpb::DpbEntry` have new public fields, and
   `Sps::check_supported` no longer refuses `frame_mbs_only_flag` 0. A hardware decoder driven by these headers must
-  refuse field pictures and MBAFF frames itself if it cannot decode them.
+  refuse field pictures and MBAFF frames itself if it cannot decode them. `dpb::Dpb` has a private field, so it can
+  no longer be built with a struct literal: use `Dpb::new()` or `Dpb::default()`. `DpbEntry::mark` is now derived
+  from `field_mark`: mark a picture by its `field_mark`, since a write to `mark` alone no longer changes which
+  pictures stay for reference.
 
 ### craft-win32: displays and their colour profiles
 
