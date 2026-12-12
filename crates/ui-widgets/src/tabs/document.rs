@@ -480,7 +480,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                     tab = tab.close_label(close.clone());
                 }
                 if let Some(tooltip) = &document.tooltip {
-                    tab = tab.tooltip(tooltip.clone());
+                    tab = tab.document_tooltip(tooltip.clone());
                 }
                 tab
             })

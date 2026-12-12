@@ -296,6 +296,8 @@ pub struct Tab<'a> {
     icon: Option<IconSpec<'a>>,
     /// The accessible status of the document indicated by its leading icon.
     status_description: Option<String>,
+    /// Tooltip text kept for document tab access; the collection takes the hover tooltip out of Common.
+    document_tooltip: Option<Label>,
     /// Unsaved changes: a `*` after the detail, or after the label without one; the marker dot there under
     /// [`DocumentTabLook::Shrinking`](super::DocumentTabLook::Shrinking).
     #[prop(flag)]
@@ -345,6 +347,7 @@ impl<'a> Tab<'a> {
             detail: None,
             icon: None,
             status_description: None,
+            document_tooltip: None,
             modified: false,
             spaced_mark: false,
             name_len: None,
@@ -362,6 +365,11 @@ impl<'a> Tab<'a> {
     pub(super) fn status_icon(mut self, icon: IconSpec<'a>, description: String) -> Self {
         self.status_description = Some(description);
         self.icon(icon)
+    }
+
+    pub(super) fn document_tooltip(mut self, tooltip: Label) -> Self {
+        self.document_tooltip = Some(tooltip.clone());
+        self.tooltip(tooltip)
     }
 
     /// Whether the tab can be closed.
@@ -740,14 +748,15 @@ impl Component for Tab<'_> {
         let words = cx.words::<TabWords>();
         let label = cx.resolved.label;
         let name = self.name(label, &words);
+        let tooltip = self.document_tooltip.as_ref().map(|label| cx.env.resolve(label));
+        let tooltip = tooltip.as_ref().map(Label::as_str).filter(|tip| !tip.is_empty() && *tip != name);
         if let Some(status) = self.status_description.as_deref().filter(|status| !status.is_empty()) {
-            let tooltip = cx.resolved.tooltip_text(&cx.env);
-            if let Some(tip) = tooltip.filter(|tip| !tip.is_empty() && tip != &name && tip != status) {
+            if let Some(tip) = tooltip.filter(|tip| *tip != status) {
                 access.description(format!("{tip}\n{status}"));
             } else {
                 access.description(status);
             }
-        } else if let Some(description) = cx.resolved.description {
+        } else if let Some(description) = cx.resolved.description.or(tooltip) {
             access.description(description);
         }
         access.name(Name::Text(name));
