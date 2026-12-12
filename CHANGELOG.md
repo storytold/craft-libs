@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### Minimized and covered floating windows are no longer painted
+
+- Repinned egui at `dab3e05b3ee4636814834c5d846e12ebcf133dc6`, the head of egui's `next` branch and
+  `craft::egui_fork::REV`. An immediate viewport whose window is minimized or fully covered still runs its pass, but is
+  not painted or presented until it is shown again (storytold/egui#118). Presenting to a minimized window is the likely
+  cause of WordCraft closing on 4th generation Intel graphics under Windows (storytold/wordcraft#10587). The winit pin
+  does not change.
+
 ### craft-font-manager: the font menu keeps its size while it is open
 
 - `FontPicker`'s menu keeps its width and its height whatever the filters and the typed text leave in the list, so its
