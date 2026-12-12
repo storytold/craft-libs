@@ -858,6 +858,56 @@ fn a_drop_in_another_window_lands_where_the_button_went_up() {
     assert!((at - went_up).length() < 0.5, "the drop is where the button went up, not where the pointer moved on: {at:?}");
 }
 
+/// A drag's end read from the window the drop landed in lies in that window's space, and in the source's from the
+/// source window.
+#[trial]
+fn a_drag_end_read_in_another_window_lies_in_that_windows_space() {
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+    windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+    let read_root = Cell::new(None);
+    let read_other = Cell::new(None);
+    let frame = |events: Vec<egui::Event>| {
+        windows.frame(events, vec![], |ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            if let Some((_, at, _)) = drag::ended_with::<Payload>(ui.ctx(), ui.layer_id()) {
+                read_root.set(Some(at));
+            }
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
+                if let Some((_, at, _)) = drag::ended_with::<Payload>(other_ui.ctx(), other_ui.layer_id()) {
+                    read_other.set(Some(at));
+                }
+            });
+        });
+    };
+    // The slot's centre in the other window is (250, 35), (350, 135) in the source window.
+    let over = Pos2::new(350.0, 135.0);
+    let from = CHIP.center();
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(100.0, 0.0), over] {
+        frame(vec![moved(to)]);
+    }
+    frame(vec![]);
+    frame(vec![release(over)]);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    assert_eq!(seen.borrow().dropped, vec![(7, DropOperation::Move)], "the other window's target took the drop");
+    let (Some(in_root), Some(in_other)) = (read_root.get(), read_other.get()) else {
+        panic!("both windows read the end: {:?} {:?}", read_root.get(), read_other.get());
+    };
+    assert!((in_root - over).length() < 0.5, "the source window reads the end in its own space: {in_root:?}");
+    assert!(SLOT.contains(in_other), "the other window reads the end inside its slot: {in_other:?}");
+}
+
 /// A release for another window's target with no place on the desktop gives that window no pointer: its target does
 /// not take the drop at the pointer it sees later.
 #[trial]

@@ -315,8 +315,10 @@ struct Ended {
     values: Vec<Arc<dyn Any + Send + Sync>>,
     /// `None` when no target took the drop.
     op: Option<DropOperation>,
-    /// The release point, in screen space.
+    /// The release point, in screen space of `viewport`'s window.
     at: Pos2,
+    /// The session's window, whose space `at` lies in.
+    viewport: ViewportId,
     /// What the topmost target under a release no target took refused.
     refused: Option<Arc<dyn Any + Send + Sync>>,
     frame: u64,
@@ -999,7 +1001,7 @@ pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperatio
         session.taken = true;
         let values = std::iter::once(&session.payload).chain(&session.also).filter(|value| (***value).type_id() == payload).cloned().collect();
         let at = session.dropped_at.or(pointer).unwrap_or_default();
-        board.ended = Some(Ended { source: session.source, values, op: Some(op), at, refused: None, frame });
+        board.ended = Some(Ended { source: session.source, values, op: Some(op), at, viewport: session.viewport, refused: None, frame });
         true
     })
 }
@@ -1204,11 +1206,14 @@ pub(crate) fn ended<P: Clone + 'static>(ctx: &Context, source: Id) -> Option<Dra
 pub fn ended_with<P: Clone + 'static>(ctx: &Context, layer: egui::LayerId) -> Option<(Option<DropOperation>, Pos2, P)> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
     let frame = pass::root_frame_nr(ctx);
-    let (op, at, payload) = board(ctx, |board| {
+    let (op, at, from, payload) = board(ctx, |board| {
         let ended = board.ended.as_ref().filter(|ended| ended.frame + 1 == frame)?;
         let payload = ended.values.iter().find_map(|value| value.downcast_ref::<P>().cloned())?;
-        Some((ended.op, ended.at, payload))
+        Some((ended.op, ended.at, ended.viewport, payload))
     })?;
+    // A drag that ended in another window lies in that window's space; the reader reads it in its own.
+    let viewport = pass::current_viewport(ctx);
+    let at = if from == viewport { at } else { WindowHost::of(ctx).offset_between(from, viewport).map_or(at, |by| at + by) };
     let at = areas::layer_map(ctx, layer).map_or(at, |map| map.to_layer(at));
     Some((op, at, payload))
 }
@@ -1295,7 +1300,15 @@ pub(crate) fn end_pass(ctx: &Context) {
                 if !session.taken && !session.os {
                     let values = std::iter::once(&session.payload).chain(&session.also).cloned().collect();
                     let at = session.last_pointer.unwrap_or_default();
-                    board.ended = Some(Ended { source: session.source, values, op: None, at, refused: session.refused.clone(), frame });
+                    board.ended = Some(Ended {
+                        source: session.source,
+                        values,
+                        op: None,
+                        at,
+                        viewport: session.viewport,
+                        refused: session.refused.clone(),
+                        frame,
+                    });
                 }
                 let next = std::mem::take(&mut session.hovering_next);
                 board.session = (!next.is_empty()).then(|| os_session(next, viewport, frame));
