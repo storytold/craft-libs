@@ -31,6 +31,33 @@ struct Chunk {
     len: usize,
 }
 
+impl Drop for Chunk {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        let _probe = recursion_probe::Guard::enter();
+        // Release the older chain iteratively. A derived drop would recurse once
+        // per chunk, so a long history could overflow the stack; walking the
+        // links here keeps the depth constant. A chunk that another snapshot
+        // still owns is left intact, so earlier states keep their own chain.
+        let mut cursor = self.older.take();
+        while let Some(link) = cursor {
+            match Arc::try_unwrap(link) {
+                Ok(mut next) => {
+                    cursor = next.older.take();
+                    // `next.older` is now `None`, so releasing `next` here does
+                    // not recurse into the chain; the loop carries it on.
+                    drop(next);
+                }
+                Err(shared) => {
+                    // Another snapshot still holds this chunk and its history.
+                    drop(shared);
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// The opaque state of one text. An app never looks inside, which is what lets
 /// the engine be replaced without the app noticing.
 #[derive(Clone)]
@@ -279,5 +306,90 @@ impl Rng {
         x ^= x << 17;
         self.0 = x;
         x
+    }
+}
+
+/// Counts how deeply `Chunk::drop` nests, so a test can prove the release of a
+/// long history walks the chain instead of recursing into it.
+#[cfg(test)]
+mod recursion_probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static CURRENT: Cell<usize> = const { Cell::new(0) };
+        static PEAK: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) struct Guard;
+
+    impl Guard {
+        pub(super) fn enter() -> Self {
+            CURRENT.with(|current| {
+                let depth = current.get() + 1;
+                current.set(depth);
+                PEAK.with(|peak| {
+                    if depth > peak.get() {
+                        peak.set(depth);
+                    }
+                });
+            });
+            Guard
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            CURRENT.with(|current| current.set(current.get() - 1));
+        }
+    }
+
+    pub(super) fn reset() {
+        CURRENT.with(|current| current.set(0));
+        PEAK.with(|peak| peak.set(0));
+    }
+
+    pub(super) fn peak() -> usize {
+        PEAK.with(|peak| peak.get())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chain(operator: u64, length: usize) -> TextState {
+        let engine = RgaEngine;
+        let mut state = engine.empty();
+        for counter in 0..length {
+            let id = ElementId { replica: ReplicaId(operator), counter: counter as u64 };
+            let after = if counter == 0 { None } else { Some(ElementId { replica: ReplicaId(operator), counter: counter as u64 - 1 }) };
+            state = engine.apply(&state, &TextOp::Insert { id, after, text: 'a' });
+        }
+        state
+    }
+
+    #[test]
+    fn releasing_a_deep_chain_does_not_recurse() {
+        // One chunk per 64 operations, so this spans more than a thousand
+        // chunks — a recursive release would nest as deep.
+        let state = chain(1, CHUNK * 1024);
+        recursion_probe::reset();
+        drop(state);
+        assert!(recursion_probe::peak() <= 2, "the chunk release nested {} deep", recursion_probe::peak());
+    }
+
+    #[test]
+    fn a_shared_chain_survives_the_newer_state() {
+        let engine = RgaEngine;
+        let older = chain(1, CHUNK * 4);
+        let mut newer = older.clone();
+        let head = ElementId { replica: ReplicaId(1), counter: (CHUNK * 4) as u64 };
+        let after = Some(ElementId { replica: ReplicaId(1), counter: (CHUNK * 4) as u64 - 1 });
+        newer = engine.apply(&newer, &TextOp::Insert { id: head, after, text: 'b' });
+
+        // Dropping the newer snapshot with its own partial head must leave the
+        // older chain intact for the other state.
+        drop(newer);
+        assert_eq!(engine.text(&older).len(), CHUNK * 4);
     }
 }
