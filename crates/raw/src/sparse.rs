@@ -12,10 +12,13 @@
 //! start of the first one, where the coding headers a header probe validates sit), a CR3's image
 //! tracks (keeping the raw track's coding headers and quantization maps, and the timed-metadata
 //! track where Canon puts the as-shot white balance), a RAF's CFA strip (keeping its compression
-//! header) and a Panasonic RW2's raw data. Formats whose header probe reads samples (NEF: masked
-//! columns; ORF: bit depth and CFA phase; PEF: dark borders; ARW6, for its header plan only: the
-//! start of every tile) and anything else get [`HeaderPlan::Whole`], as does a structure that is
-//! incomplete, inconsistent or keeps metadata inside its sample data: the plan never guesses.
+//! header) and a Panasonic RW2's raw data. A Sony ARW6's header probe reads on into its strip (each
+//! tile's header, its streams' header words and index entries, and the first half of its residual
+//! stream, megabytes apart): the plan asks for those ranges in rounds, each placed by the bytes of
+//! the round before, by running the probe's own walk over what is loaded. Formats whose header
+//! probe reads samples (NEF: masked columns; ORF: bit depth and CFA phase; PEF: dark borders) and
+//! anything else get [`HeaderPlan::Whole`], as does a structure that is incomplete, inconsistent or
+//! keeps metadata inside its sample data: the plan never guesses.
 
 use std::collections::HashSet;
 
@@ -206,7 +209,8 @@ pub fn header_plan(bytes: &[u8], loaded: &Ranges) -> HeaderPlan {
 
 /// [`header_plan`] for a raw shown from its embedded preview (a coding not decoded yet): also what
 /// [`crate::embedded_preview`] reads — a CR3's JPEG track and preview boxes, the strips of a TIFF
-/// raw's preview images.
+/// raw's preview images. A format whose header probe reads samples is not read whole for it, so
+/// its buffer is for the preview only; any other buffer also probes as the whole file does.
 pub fn preview_plan(bytes: &[u8], loaded: &Ranges) -> HeaderPlan {
     plan(bytes, loaded, true)
 }
@@ -306,13 +310,27 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     let Ok(tiff) = Tiff::parse(bytes) else { return HeaderPlan::Whole("TIFF structure") };
     let mut holes = Ranges::new();
     let mut spans = Vec::new();
+    // each single-strip ARW6 image: its strip and size (the one the ARW reader decodes is among them)
+    #[cfg(feature = "arw")]
+    let mut arw6 = Vec::new();
     for ifd in tiff.all_ifds() {
         let chunks: Vec<(u64, u64)> = match ifd.image() {
             // a preview's strips are read when the preview is wanted: only the raw image is skipped
             Ok(info) if preview && !matches!(info.photometric, t::photometric::CFA | t::photometric::LINEAR_RAW) => continue,
-            // (Sony Compressed RAW 2: the header probe decodes the start of every tile; a preview reads none)
-            Ok(info) if !preview && info.compression == 32766 => return HeaderPlan::Whole("an ARW6 header probe reads its tiles"),
-            Ok(info) => info.chunks(len).iter().map(|c| (c.offset, c.len)).collect(),
+            #[cfg(not(feature = "arw"))]
+            Ok(info) if !preview && info.compression == 32766 => return HeaderPlan::Whole("ARW6 support not built"),
+            Ok(info) => {
+                let chunks = info.chunks(len);
+                // (Sony Compressed RAW 2: the header probe reads on into the strip. A preview reads none of it, but
+                // its plan's buffer is described too, so both plans load what the probe reads.)
+                #[cfg(feature = "arw")]
+                if info.compression == 32766
+                    && let [strip] = chunks.as_slice()
+                {
+                    arw6.push((*strip, info.width as usize, info.height as usize));
+                }
+                chunks.iter().map(|c| (c.offset, c.len)).collect()
+            }
             // a raw IFD without the tags a TIFF image needs (an older CR2's) still lists its strips
             Err(_) => match (ifd.u64s(t::STRIP_OFFSETS), ifd.u64s(t::STRIP_BYTE_COUNTS)) {
                 (Some(offsets), Some(counts)) if offsets.len() == counts.len() => offsets.into_iter().zip(counts).collect(),
@@ -336,12 +354,28 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     {
         holes.insert(off.saturating_add(HEAD), len);
     }
-    finish(len, loaded, &holes, &meta, || match crate::probe(bytes) {
-        Some(RawFormat::Nef | RawFormat::Nrw | RawFormat::Orf | RawFormat::Pef | RawFormat::Erf | RawFormat::Mef) => {
-            HeaderPlan::Whole("its header probe reads samples")
+    finish(len, loaded, &holes, &meta, || {
+        #[cfg(feature = "arw")]
+        {
+            let mut w = Want::new(bytes, loaded);
+            for (chunk, width, height) in &arw6 {
+                let Some(strip) = craft_tiff::image::chunk_bytes(bytes, chunk) else { continue };
+                let at = |pos: usize| chunk.offset.saturating_add(pos as u64);
+                for r in crate::arw6::header_reads(strip, *width, *height, |r| loaded.contains(at(r.start), at(r.end))) {
+                    w.want(at(r.start), at(r.end));
+                }
+            }
+            if let Some(plan) = w.into_plan() {
+                return plan;
+            }
         }
-        Some(f) if f.is_supported() => HeaderPlan::Ready,
-        _ => HeaderPlan::Whole("not a supported raw"),
+        match crate::probe(bytes) {
+            Some(RawFormat::Nef | RawFormat::Nrw | RawFormat::Orf | RawFormat::Pef | RawFormat::Erf | RawFormat::Mef) => {
+                HeaderPlan::Whole("its header probe reads samples")
+            }
+            Some(f) if f.is_supported() => HeaderPlan::Ready,
+            _ => HeaderPlan::Whole("not a supported raw"),
+        }
     })
 }
 
@@ -571,6 +605,11 @@ mod tests {
 
     /// Run a plan to its end, loading from `file` what it asks for; the buffer's unloaded bytes are `fill`.
     pub(crate) fn run(file: &[u8], prefix: usize, fill: u8) -> (HeaderPlan, Vec<u8>, Ranges) {
+        run_plan(file, prefix, fill, false)
+    }
+
+    /// [`run`] for the header plan or, with `preview`, the preview plan.
+    fn run_plan(file: &[u8], prefix: usize, fill: u8, preview: bool) -> (HeaderPlan, Vec<u8>, Ranges) {
         let mut buf = vec![fill; file.len()];
         let mut loaded = Ranges::new();
         let load = |buf: &mut Vec<u8>, loaded: &mut Ranges, a: u64, b: u64| {
@@ -579,7 +618,7 @@ mod tests {
         };
         load(&mut buf, &mut loaded, 0, prefix.min(file.len()) as u64);
         for _ in 0..32 {
-            match header_plan(&buf, &loaded) {
+            match plan(&buf, &loaded, preview) {
                 HeaderPlan::Need(r) => {
                     for &(a, b) in r.spans() {
                         assert!(!loaded.overlaps(a, b), "asked again for {a}..{b}");
@@ -686,18 +725,83 @@ mod tests {
         }
     }
 
-    /// An ARW6 header probe reads every tile's headers and the first lines of its data, which lie in the strip a
-    /// plan would skip: here the second tile, past a first one of bulk size.
+    /// Two-tile ARW6 files whose second tile lies past a first one of bulk size, in the part of the strip a plan skips.
+    #[cfg(feature = "arw")]
+    fn arw6_past_bulk(second: Vec<u8>, w: usize, h: usize) -> Vec<u8> {
+        use crate::arw6_testenc::{Qis, arw6_file, one_tile_quantised};
+        let (mut first, _) = one_tile_quantised(w, h, 0, Qis::REAL);
+        first.resize(first.len().max(BULK as usize), 0);
+        arw6_file(&[(0, 0, w, h, first), (w, 0, w, h, second)], 2 * w, h)
+    }
+
+    /// The strip of the ARW6 `file`: its place in the file.
+    #[cfg(feature = "arw")]
+    fn arw6_strip(file: &[u8]) -> (usize, usize) {
+        let tiff = Tiff::parse(file).unwrap();
+        let raw = tiff.all_ifds().into_iter().find(|i| i.u16(t::COMPRESSION) == Some(32766)).unwrap();
+        let chunk = raw.image().unwrap().chunks(file.len() as u64)[0];
+        (chunk.offset as usize, chunk.len as usize)
+    }
+
+    /// An ARW6 header probe reads every tile's header, its streams' header words and index entries and the first half
+    /// of its residual stream, which lie in the strip a plan skips. The plan loads them, in part of the file, and the
+    /// buffer then probes as the whole file does, whatever fills the rest. The preview plan's buffer is described the
+    /// same way, so it loads them too.
     #[cfg(feature = "arw")]
     #[test]
-    fn arw6_is_described_from_the_whole_file() {
-        use crate::arw6_testenc::{Qis, arw6_file, one_tile_quantised};
-        let (tile, _) = one_tile_quantised(64, 48, 0, Qis::REAL);
-        let mut first = tile.clone();
-        first.resize(BULK as usize, 0);
-        let file = arw6_file(&[(0, 0, 64, 48, first), (64, 0, 64, 48, tile)], 128, 48);
-        assert!(crate::probe_info(&file).is_ok());
-        assert_eq!(run(&file, 16, 0).0, HeaderPlan::Whole("an ARW6 header probe reads its tiles"));
+    fn arw6_is_described_from_the_ranges_its_probe_reads() {
+        use crate::arw6::{FIRST_HALF_AHEAD, INDEX_AHEAD, parse_tile_header, tu_count};
+        use crate::arw6_testenc::{Qis, one_tile_quantised};
+        // an anchor offset of 0 and of 3; a first half longer than what is read along with its stream's header;
+        // index tables longer than what is read along with theirs
+        let wide = one_tile_quantised(32768, 64, 5, Qis::ZERO).0;
+        let g4 = parse_tile_header(&wide, 32768, 64).unwrap().streams.remove(12);
+        let first_half = usize::from(u16::from_be_bytes([wide[(g4.word + 1) * 16], wide[(g4.word + 1) * 16 + 1]]));
+        assert!(first_half > FIRST_HALF_AHEAD, "{first_half}");
+        assert!(tu_count(28000 / 2, 0) * 5 > INDEX_AHEAD);
+        let files = [
+            arw6_past_bulk(one_tile_quantised(64, 48, 0, Qis::REAL).0, 64, 48),
+            arw6_past_bulk(one_tile_quantised(64, 48, 3, Qis::REAL).0, 64, 48),
+            arw6_past_bulk(wide, 32768, 64),
+            arw6_past_bulk(one_tile_quantised(16, 28000, 0, Qis::REAL).0, 16, 28000),
+        ];
+        for (i, file) in files.iter().enumerate() {
+            let whole = crate::probe_info(file);
+            assert!(whole.is_ok(), "file {i}: {whole:?}");
+            for (fill, preview) in [(0, false), (0xff, false), (0, true), (0xff, true)] {
+                let (plan, buf, loaded) = run_plan(file, 16, fill, preview);
+                assert_eq!(plan, HeaderPlan::Ready, "file {i}");
+                assert!(loaded.total() < file.len() as u64, "file {i} was read whole");
+                assert_eq!(format!("{:?}", crate::probe_info(&buf)), format!("{whole:?}"), "file {i}, skipped bytes {fill}, preview plan {preview}");
+            }
+        }
+    }
+
+    #[cfg(feature = "arw")]
+    proptest::proptest! {
+        /// A damaged ARW6 strip (bytes changed among those its header probe reads) still gets a plan that ends,
+        /// asks for nothing twice and, when it says `Ready`, leaves a buffer that probes as the damaged file does.
+        #[test]
+        fn a_damaged_arw6_probes_the_same_from_its_plan(flips in proptest::collection::vec((proptest::num::usize::ANY, 1u8..), 1..6)) {
+            use crate::arw6_testenc::{Qis, one_tile_quantised};
+            let mut file = arw6_past_bulk(one_tile_quantised(64, 48, 3, Qis::REAL).0, 64, 48);
+            let (start, _) = arw6_strip(&file);
+            // what the plan loaded of the strip: the first tile (its padding left out) and the ranges of the second
+            let first = start..start + 512 + 4096;
+            let spans = run(&file, 16, 0).2;
+            let read: Vec<usize> = spans.spans().iter().flat_map(|&(a, b)| a as usize..b as usize).filter(|&p| first.contains(&p) || p as u64 >= start as u64 + HEAD).collect();
+            for (i, b) in flips {
+                file[read[i % read.len()]] ^= b;
+            }
+            for fill in [0, 0xff] {
+                let (plan, buf, _) = run(&file, 16, fill);
+                if plan == HeaderPlan::Ready {
+                    proptest::prop_assert_eq!(format!("{:?}", crate::probe_info(&buf)), format!("{:?}", crate::probe_info(&file)));
+                } else {
+                    proptest::prop_assert!(matches!(plan, HeaderPlan::Whole(_)), "{:?}", plan);
+                }
+            }
+        }
     }
 
     /// An IFD whose `SubIFDs` entries would queue 33 million child pointers (8192 entries of
