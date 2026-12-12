@@ -716,9 +716,13 @@ impl Board {
 
     /// The instance a source with no component of its own delivers `scope`'s commands to.
     fn pick(&self, ctx: &Context, scope: &str, from: &Vantage) -> Option<Id> {
-        // The held-open canvas ranks below every instance around the focus.
-        let focused: Vec<Id> = self.held_open.into_iter().chain(from.focused.iter().flat_map(|(_, chain)| chain.iter().copied())).collect();
-        let last = self.views.get(&pass::current_viewport(ctx)).map_or(&[][..], |view| view.last_focused.as_slice());
+        let viewport = pass::current_viewport(ctx);
+        // Other windows retain their focus chains. Use those only if the originating
+        // window has no focused instance for this scope.
+        let local = from.focused.iter().find(|(at, _)| *at == viewport).map_or(&[][..], |(_, chain)| chain.as_slice());
+        let others = from.focused.iter().filter(|(at, _)| *at != viewport).flat_map(|(_, chain)| chain.iter());
+        let focused: Vec<Id> = self.held_open.iter().chain(others).chain(local).copied().collect();
+        let last = self.views.get(&viewport).map_or(&[][..], |view| view.last_focused.as_slice());
         pick_instance(&self.live_instances(ctx, scope), &focused, last)
     }
 
@@ -2706,5 +2710,43 @@ pub(crate) fn end(ctx: &Context) {
     });
     for (number, instance) in lapsed {
         lazy::note_edit(ctx, BindKey::Command(number, instance));
+    }
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod tests {
+    use super::{Board, Instance, Vantage};
+    use crate::runtime::commands::CommandScope;
+    use crate::testing::trial;
+    use egui::{Context, Id, RawInput, ViewportId, ViewportInfo};
+
+    #[trial]
+    fn a_scoped_command_prefers_the_viewport_that_received_it() {
+        let ctx = Context::default();
+        let left = ViewportId::from_hash_of("left document");
+        let right = ViewportId::from_hash_of("right document");
+        let left_canvas = Id::unique("left canvas");
+        let right_canvas = Id::unique("right canvas");
+        let right_panel = Id::unique("right panel");
+        let canvas = CommandScope::new("test.canvas");
+        let panel = CommandScope::new("test.panel");
+        let mut board = Board::default();
+        for (id, scope, viewport) in [(left_canvas, canvas, left), (right_canvas, canvas, right), (right_panel, panel, right)] {
+            board.instances.upsert(Instance { id, scope, viewport, stamp: 0, layer: None });
+        }
+        let from = Vantage { focused: vec![(left, vec![left_canvas]), (right, vec![right_panel, right_canvas])], ..Default::default() };
+
+        for (viewport, expected) in [(left, left_canvas), (right, right_canvas)] {
+            let viewports = [ViewportId::ROOT, left, right]
+                .into_iter()
+                .map(|id| (id, ViewportInfo { focused: Some(id == viewport), ..Default::default() }))
+                .collect();
+            let input = RawInput { viewport_id: viewport, viewports, ..Default::default() };
+            let mut output = ctx.run_ui(input, |_| {
+                assert_eq!(board.pick(&ctx, canvas.name(), &from), Some(expected));
+                assert_eq!(board.pick(&ctx, panel.name(), &from), Some(right_panel), "a scope in another viewport remains reachable");
+            });
+            output.textures_delta.clear();
+        }
     }
 }
