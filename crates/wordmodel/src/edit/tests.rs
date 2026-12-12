@@ -548,6 +548,10 @@ fn pasted_box_copies_count_the_objects_they_copy() {
             crop: [0.0; 4],
             ole: None,
             fx: Default::default(),
+            stroke: None,
+            stroke_width: 0.0,
+            dash: Default::default(),
+            compound: Default::default(),
         };
         let chain = |mut object, groups| {
             for level in 0..groups {
