@@ -160,6 +160,26 @@ fn own_picture_fill_keeps_image() {
 }
 
 #[test]
+fn a_rotated_picture_keeps_its_crop_in_both_percentage_forms() {
+    // The same four source edges in thousandths of a percent and in percent.
+    for sides in [r#"l="12500" t="6250" r="25000" b="18750""#, r#"l="12.5%" t="6.25%" r="25%" b="18.75%""#] {
+        let xml = INLINE_XML
+            .replace("<a:stretch>", &format!("<a:srcRect {sides}/><a:stretch>"))
+            .replace("<pic:spPr><a:xfrm>", r#"<pic:spPr><a:xfrm rot="5400000">"#);
+        let doc = craft_docx::read(&package(&xml)).unwrap();
+        let reopened = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        for (stage, current) in [("import", &doc), ("reopen", &reopened)] {
+            let part = current.parts.values().find(|p| p.kind == PartKind::TextBox).unwrap();
+            let InlineObject::Image { w, h, float, crop, .. } = &part.blocks[0].as_para().unwrap().objects[0] else {
+                panic!("inline picture lost");
+            };
+            assert_eq!((*w, *h, float.rot), (40.0, 10.0, 90.0), "{stage}: {sides}");
+            assert_eq!(*crop, [0.125, 0.0625, 0.25, 0.1875], "{stage}: {sides}");
+        }
+    }
+}
+
+#[test]
 fn nested_picture_soft_edges_survive_repeated_saves() {
     use std::io::Read;
 
