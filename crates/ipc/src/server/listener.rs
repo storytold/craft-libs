@@ -125,7 +125,7 @@ pub(super) fn accept_loop(listener: Listener, tcp: Option<BoundTcp>, hub: Arc<Hu
     while !hub.stop.load(Ordering::SeqCst) {
         reap(&hub);
         let mut busy = false;
-        match listener.accept() {
+        match accept_stream(&listener) {
             Ok(stream) => {
                 busy = true;
                 accept_local(stream, &hub);
@@ -146,6 +146,19 @@ pub(super) fn accept_loop(listener: Listener, tcp: Option<BoundTcp>, hub: Arc<Hu
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+/// Accept one local connection. On Unix its reads and writes block up to the stream's timeouts.
+///
+/// macOS and the BSDs give an accepted socket the listener's `O_NONBLOCK`. Linux does not. Left
+/// nonblocking, a write stops with `WouldBlock` when the socket buffer is full and cuts the reply
+/// off, and an idle read returns at once instead of waiting for the read poll.
+/// Windows pipes stay nonblocking: `PipeTransport` polls them against its own timeouts.
+fn accept_stream(listener: &Listener) -> std::io::Result<Stream> {
+    let stream = listener.accept()?;
+    #[cfg(unix)]
+    stream.set_nonblocking(false)?;
+    Ok(stream)
 }
 
 fn idle_accept(err: &std::io::Error) -> bool {
@@ -642,6 +655,61 @@ mod tests {
         let mut whole = Vec::new();
         wire::write_cfrm(&mut whole, &header, &payload).unwrap();
         assert_eq!(*seen.lock().unwrap(), whole[..10].to_vec(), "only the bytes of the first record, and no error record after them");
+    }
+
+    /// Far more than a socket buffer holds, so one write has to wait for the peer to read.
+    const BIGGER_THAN_A_BUFFER: usize = 4 * MAX_LINE;
+
+    /// Write one large reply on the accepted end and have the peer read it to the end of the stream.
+    fn assert_a_large_write_waits_for_its_reader(mut accepted: impl Write + Send, mut peer: impl Read) {
+        let sent: Vec<u8> = (0..BIGGER_THAN_A_BUFFER / 4).flat_map(|n| (n as u32).to_le_bytes()).collect();
+        let mut seen = Vec::new();
+        let (done, finished) = std::sync::mpsc::channel();
+        let wrote = std::thread::scope(|scope| {
+            // The writer owns the accepted end, so a failed write ends the stream instead of hanging the reader.
+            let writer = scope.spawn(|| {
+                let wrote = accepted.write_all(&sent);
+                drop(accepted);
+                let _ = done.send(());
+                wrote
+            });
+            // Nothing is read yet, so the buffer fills: a nonblocking write fails here, and a
+            // blocking one is still waiting when the pause ends.
+            let _ = finished.recv_timeout(Duration::from_millis(100));
+            peer.read_to_end(&mut seen).unwrap();
+            writer.join().unwrap()
+        });
+        if let Err(err) = wrote {
+            panic!("the accepted stream kept the listener's nonblocking mode: the write stopped after {} bytes: {err}", seen.len());
+        }
+        assert!(seen == sent, "the reply arrived changed: {} of {} bytes", seen.len(), sent.len());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_large_write_to_an_accepted_local_stream_waits_for_the_reader() {
+        let dir = std::env::temp_dir().join(format!("cl-accept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runtime = RuntimeDir::at(&dir).unwrap();
+        let listener = bind(&runtime, "ec", 1).unwrap();
+        let peer = std::os::unix::net::UnixStream::connect(runtime.socket_file("ec", 1)).unwrap();
+        assert_a_large_write_waits_for_its_reader(accept_stream(&listener).unwrap(), peer);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_large_write_to_an_accepted_tcp_stream_waits_for_the_reader() {
+        use super::super::tcp;
+
+        let bound = tcp::bind_loopback(0).unwrap();
+        let peer = std::net::TcpStream::connect(("127.0.0.1", bound.port)).unwrap();
+        let accepted = loop {
+            if let Some(stream) = tcp::poll_accept(&bound.listener).unwrap() {
+                break stream;
+            }
+            std::thread::yield_now();
+        };
+        assert_a_large_write_waits_for_its_reader(accepted, peer);
     }
 
     #[test]
