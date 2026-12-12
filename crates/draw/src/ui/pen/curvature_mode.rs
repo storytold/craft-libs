@@ -141,15 +141,17 @@ impl PenTool {
         let draft = &self.shown;
         paint_path(draw, look, view, draft);
         let pointer = cx.pointer.filter(|_| self.sensing).map(|pointer| pointer.pos);
+        let alt_corner = self.alt_corner(draft, cx.mods);
         if let Some(pointer) = pointer
             && self.drag.is_none()
             && !draft.closed
         {
-            let line = next_segment(draft, self.kept, view, pointer);
+            let line = next_segment(draft, self.kept, view, pointer, !alt_corner);
             draw.dashed(&line, Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
         }
         paint_anchors(draw, look, view, draft);
-        if let Some(pointer) = pointer
+        if !alt_corner
+            && let Some(pointer) = pointer
             && self.closes_at(draft, pointer, view, super::tool::reach(cx))
         {
             paint_close_cue(draw, look, view, draft);
@@ -159,9 +161,9 @@ impl PenTool {
 
 /// The screen line of the segment the next click would add: the curve through the anchors and the pointer, from the
 /// last anchor to the pointer.
-fn next_segment(draft: &EditSubpath, kept: usize, view: &CanvasView, pointer: Pos2) -> Vec<Pos2> {
+fn next_segment(draft: &EditSubpath, kept: usize, view: &CanvasView, pointer: Pos2, smooth: bool) -> Vec<Pos2> {
     let mut next = draft.clone();
-    next.knots.push(Knot { smooth: true, ..Knot::corner(view.to_doc(pointer)) });
+    next.knots.push(Knot { smooth, ..Knot::corner(view.to_doc(pointer)) });
     next.reflow_kept(kept);
     let mut line = Vec::new();
     if let [.., a, b] = next.knots.as_slice() {
