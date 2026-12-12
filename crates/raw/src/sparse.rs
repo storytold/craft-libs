@@ -8,6 +8,8 @@
 //! loads the ranges it names and asks again. Once it says [`HeaderPlan::Ready`], probing the buffer
 //! gives what probing the whole file gives.
 //!
+//! Bare sensor dumps need short bands at distributed row positions for the packing and Bayer checks.
+//!
 //! Only bulk sample data is left out: the strips and tiles of each large TIFF image (keeping the
 //! start of the first one, where the coding headers a header probe validates sit), a CR3's image
 //! tracks (keeping the raw track's coding headers and quantization maps, and the timed-metadata
@@ -234,6 +236,13 @@ fn plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     } else if Tiff::sniff(bytes).is_some() {
         tiff_plan(bytes, loaded, preview)
     } else {
+        if !preview
+            && crate::headerless::ranges(bytes.len(), |a, b| {
+                w.want(a as u64, b as u64);
+            })
+        {
+            return w.into_plan().unwrap_or(HeaderPlan::Ready);
+        }
         HeaderPlan::Whole("not a raw layout read in part")
     }
 }
