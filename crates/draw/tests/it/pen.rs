@@ -1244,8 +1244,7 @@ fn a_curvature_press_on_a_segment_of_a_carried_on_draft_appends_as_today() {
     assert_eq!(&draft.knots[..3], carried.knots[..].as_ref(), "the carried anchors keep their places and handles");
 }
 
-// Not measured either, so today's behaviour: a closed draft, a draft of two anchors, and a press with ⇧ or ⌥ held
-// (#12751 and #12700) all gain their anchor at the press, at the end.
+// A closed draft, a plain press on a short draft, and Shift or Alt+Shift presses still append.
 #[trial]
 fn a_curvature_press_on_a_closed_or_short_draft_or_with_a_modifier_appends_as_today() {
     let mut kept_closed = pen();
@@ -1276,7 +1275,7 @@ fn a_curvature_press_on_a_closed_or_short_draft_or_with_a_modifier_appends_as_to
     assert_eq!(anchors.len(), 3, "a draft of two anchors has one straight segment: {anchors:?}");
     assert!(near(doc(85.0, 150.0), anchors[2], 1e-6), "the press appended, as today: {anchors:?}");
 
-    for mods in [Modifiers::SHIFT, Modifiers::ALT] {
+    for mods in [Modifiers::SHIFT, Modifiers::ALT | Modifiers::SHIFT] {
         let mut pen = curvature_drawing();
         let on = point_on(&pen.draft(), 1, 0.5);
         let at = pen.at(on.x, on.y);
@@ -1287,6 +1286,57 @@ fn a_curvature_press_on_a_closed_or_short_draft_or_with_a_modifier_appends_as_to
         assert!(near(doc(350.0, 220.0), anchors[4], 1e-6), "E stays the fifth anchor with {mods:?}: {anchors:?}");
         assert!(near(on, anchors[5], 1.0), "the new anchor is the press point, last, with {mods:?}: {anchors:?}");
     }
+}
+
+#[trial]
+fn curvature_alt_click_places_a_corner_and_toggles_an_existing_anchor() {
+    let mut pen = curvature_drawing();
+    let first = pen.at(CURVE[0].0, CURVE[0].1);
+    pen.click(first, Modifiers::ALT);
+    let toggled = pen.draft();
+    assert!(!toggled.closed, "Alt on the first anchor toggles it instead of closing the path");
+    assert_eq!(toggled.knots.len(), CURVE.len());
+    assert!(!toggled.knots[0].smooth);
+
+    let at = pen.at(365.0, 55.0);
+    pen.click(at, Modifiers::ALT);
+    let draft = pen.draft();
+    assert_eq!(draft.knots.len(), CURVE.len() + 1);
+    assert_eq!(draft.knots.last().copied(), Some(Knot::corner(doc(365.0, 55.0))));
+}
+
+#[trial]
+fn curvature_alt_drag_moves_an_anchor_and_leaves_a_corner() {
+    for already_corner in [false, true] {
+        let mut pen = curvature_drawing();
+        let from = pen.at(CURVE[2].0, CURVE[2].1);
+        if already_corner {
+            pen.click(from, Modifiers::ALT);
+            assert!(!pen.draft().knots[2].smooth);
+        }
+        let to = pen.at(210.0, 170.0);
+        pen.drag(from, to, Modifiers::ALT);
+        let draft = pen.draft();
+        assert_eq!(draft.knots.len(), CURVE.len());
+        assert!(near(draft.knots[2].anchor, doc(210.0, 170.0), 1e-6));
+        assert!(!draft.knots[2].smooth);
+    }
+}
+
+#[trial]
+fn curvature_alt_click_inserts_a_corner_on_the_hit_segment() {
+    let mut pen = curvature_drawing();
+    let on = point_on(&pen.draft(), 1, 0.5);
+    let at = pen.at(on.x, on.y);
+    pen.click(at, Modifiers::ALT);
+    let draft = pen.draft();
+    let anchors = anchors_of(&draft);
+    assert_eq!(anchors.len(), CURVE.len() + 1);
+    let prior: Vec<_> = CURVE.iter().map(|&(x, y)| doc(x, y)).collect();
+    assert_eq!(&anchors[..2], &prior[..2]);
+    assert_eq!(&anchors[3..], &prior[2..]);
+    assert!(near(anchors[2], on, 1.0));
+    assert!(!draft.knots[2].smooth);
 }
 
 /// A closed-shape Curvature draft closed by Enter or Escape reflows over its closing segment as one closed by a press
