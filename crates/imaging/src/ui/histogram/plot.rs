@@ -433,18 +433,24 @@ impl Component for Histogram<'_> {
         });
         self.double_click = press.double_pressed();
         self.refresh = self.stale.as_ref().is_some_and(|mark| mark.is_button() && cx.part_activated(STALE).is_some());
-        if !self.selectable() || !super::paint::usable(rect) {
+        if !self.selectable() {
             return;
         }
         let current = Self::current(cx);
         let last = bins as f32 - 1.0;
         let dragged = |origin: f32, at: f32| LevelRange::new(level_at(rect, bins, origin, self.axis), level_at(rect, bins, at, self.axis));
         match press.phase {
+            // A resize can remove the plot under a captured pointer. End the drag even on its release frame.
+            _ if !super::paint::usable(rect) => {
+                if cx.gesture().is_some() {
+                    cx.cancel(CancelReason::Refused);
+                }
+            }
             PressPhase::DragStart { start, pos, .. } => {
                 cx.begin();
                 cx.propose(Some(dragged(start.origin.x, pos.x)));
             }
-            PressPhase::Drag { start, pos, .. } => cx.propose(Some(dragged(start.origin.x, pos.x))),
+            PressPhase::Drag { start, pos, .. } if cx.gesture().is_some() => cx.propose(Some(dragged(start.origin.x, pos.x))),
             PressPhase::Release { start, pos, click, .. } => {
                 if cx.gesture().is_some() {
                     cx.propose(Some(dragged(start.origin.x, pos.x)));

@@ -149,3 +149,30 @@ fn a_drag_selects_a_level_range_and_a_click_clears_it() {
     pointer::click(&mut frames, rect.center(), &mut show);
     assert_eq!(*selection.borrow(), None, "a click clears the selection the plot shows");
 }
+
+#[trial]
+fn shrinking_a_bordered_plot_during_a_drag_keeps_the_keyboard_usable() {
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let bounds = Rc::new(Cell::new(rect()));
+    let initial = Some(LevelRange::new(2.0, 5.0));
+    let selection = Rc::new(RefCell::new(initial));
+    let (area, shown) = (Rc::clone(&bounds), Rc::clone(&selection));
+    let mut fixture = Fixture::new(move |ui| {
+        let data = HistogramData::tone(&[1_u32; 16], ChannelColor::Neutral);
+        Histogram::new("Histogram", &data).bordered().selection(Bind::bound(&mut *shown.borrow_mut())).show_at(ui, area.get());
+    });
+    fixture.settle();
+    let from = rect().center();
+    let to = from + Vec2::new(60.0, 0.0);
+    fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]).frame(vec![pointer::moved(to)]);
+    bounds.set(Rect::from_min_size(rect().min, Vec2::new(1.0, PLOT.y)));
+    fixture.frame(vec![pointer::release(to)]);
+    bounds.set(rect());
+    fixture.settle();
+    assert_eq!(*selection.borrow(), initial, "a collapsed plot cancels the drag");
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(*selection.borrow(), Some(LevelRange::new(2.0, 6.0)));
+}
