@@ -276,7 +276,7 @@ impl<'a> ChannelRow<'a> {
     /// Shows the row with a blank units cell after the number field, for a row whose host can switch the units the
     /// value counts in: the edit of the slider or the field, and whether the cell was double-clicked or activated. The
     /// cell is highlighted under the pointer and is a button after the number field in the focus order, named
-    /// "<row> units" with the row's units as its value; Enter, Space and an assistive-technology click activate it.
+    /// `<row> units` with the row's units as its value; Enter, Space and an assistive-technology click activate it.
     /// A switch made while the cell does not hold the focus is announced with the units the row shows on the next
     /// pass. In a disabled container it reports neither. The slider gives up the cell's width, so the row keeps its width.
     pub fn show_with_units(self, ui: &mut Ui) -> ChannelRowOutput {
