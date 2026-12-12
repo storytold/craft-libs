@@ -112,7 +112,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         (record.level.get_or_insert(spec.level).standing(viewport, state, os), window_state)
     });
     if standing.lowered {
-        shared(ctx, |shared| shared.lowered = true);
+        shared(ctx, |shared| shared.lowered.push(viewport));
     }
     // A palette also yields to the root window's layers: hidden while an app-modal layer shows, or while a popup over
     // its window shows.

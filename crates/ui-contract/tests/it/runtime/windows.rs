@@ -3550,6 +3550,42 @@ fn a_palette_level_document_window_stays_shown_under_a_modal_or_menu_of_the_root
     assert_eq!(menu.last().and_then(level), on_top, "it stands above the main window after the menu");
 }
 
+/// A palette-level document window opened while the main window's modal is already up, after the modal's window was
+/// raised above the palettes it lowered, gets the modal's window raised above it too, once.
+#[trial]
+fn a_document_window_opened_under_a_raised_modal_of_the_root_gets_the_modal_raised_above_it() {
+    let windows = Windows::new();
+    windows.root_info(ViewportInfo {
+        focused: Some(true),
+        inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+        ..ViewportInfo::default()
+    });
+    let document = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let frame = |second: bool| {
+        windows.child_info(ViewportInfo { inner_rect: Some(document), outer_rect: Some(document), focused: Some(false), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |_, _| {});
+            if second {
+                Palette::new("second", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |_, _| {});
+            }
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            Modal { common: Common::new(), props }.id_salt("dialog").show(ui, |_, _| {});
+        })
+    };
+    let raises = |outs: &[Out]| {
+        outs.iter()
+            .flat_map(|out| &out.commands)
+            .filter(|(id, command)| *id == ViewportId::ROOT && matches!(command, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)))
+            .count()
+    };
+    let first: Vec<Out> = (0..6).map(|_| frame(false)).collect();
+    assert!(raises(&first) > 0, "the main window, which holds the dialog, is raised above the first document window");
+    let opened: Vec<Out> = (0..6).map(|_| frame(true)).collect();
+    assert!(raises(&opened) > 0, "it is raised again above the document window opened under the modal");
+    let later: Vec<Out> = (0..6).map(|_| frame(true)).collect();
+    assert_eq!(raises(&later), 0, "and not again while the same windows stay lowered");
+}
+
 /// A menu of the root window closes on a press in a palette window shown beside it.
 #[trial]
 fn a_menu_of_the_root_closes_on_a_press_in_a_palette_beside_it() {

@@ -124,8 +124,10 @@ pub(crate) struct Shared {
     had_documents: bool,
     /// Whether a windowless root still has to be asked to close for its last document window: a modal layer holds it.
     end_pending: bool,
-    /// Whether a palette window stood lowered under an app-modal layer in this frame.
-    lowered: bool,
+    /// The palette windows that stood lowered under an app-modal layer in this frame.
+    lowered: Vec<ViewportId>,
+    /// The palette windows that stood lowered in the last frame: a window not among them was lowered since.
+    stood_lowered: Vec<ViewportId>,
     /// Where the raise of the modal's window above the palettes it lowered stands.
     raise: Raise,
     /// The pass time at which the modal's window takes the keyboard from a window it blocks, until then.
@@ -252,7 +254,8 @@ enum Raise {
     Waiting,
     /// A palette stood lowered in the last frame: the modal's window is raised in this one.
     Due,
-    /// The modal's window was raised.
+    /// The modal's window was raised. A palette lowered after the raise, as a window opened under the modal, makes it
+    /// due again.
     Done,
 }
 
@@ -1213,7 +1216,8 @@ fn flush_store(_ctx: &Context) {}
 /// of them reports that it has no focus: the batch that took focus from one window gave it to no other. A window
 /// with no facts yet is unknown, and the app is not away while one is.
 ///
-/// Once a palette has stood lowered under an app-modal layer, the modal's window is raised above it, once per modal.
+/// Once a palette has stood lowered under an app-modal layer, the modal's window is raised above it, once per modal
+/// and again for a palette lowered after the raise.
 /// A window that has the keyboard when a modal comes to block it drops the keys the modal needs, so the modal's window
 /// takes the keyboard from it ([`focus_modal`]).
 fn follow_activity(ctx: &Context) {
@@ -1276,17 +1280,20 @@ fn follow_activity(ctx: &Context) {
         shared.stacking.extend(&focused);
         let app = AppState { away, modal, minimized };
         let lowered = std::mem::take(&mut shared.lowered);
+        let newly_lowered = lowered.iter().any(|viewport| !shared.stood_lowered.contains(viewport));
         let modal_changed = app.modal != shared.app.modal;
         if modal_changed {
             shared.modal_focus = app.modal.map(|_| now + MODAL_FOCUS_WAIT);
         }
         let (step, raise) = match shared.raise {
             _ if modal_changed => (Raise::Waiting, None),
-            Raise::Waiting if lowered => (Raise::Due, None),
+            Raise::Waiting if !lowered.is_empty() => (Raise::Due, None),
+            Raise::Done if newly_lowered => (Raise::Due, None),
             Raise::Due => (Raise::Done, app.modal),
             step => (step, None),
         };
         shared.raise = step;
+        shared.stood_lowered = lowered;
         let changed = std::mem::replace(&mut shared.app, app) != app;
         (changed || step == Raise::Due, raise)
     });
