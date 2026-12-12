@@ -107,6 +107,23 @@ pub(crate) fn stacking(doc: &Document) -> (u32, BTreeMap<u32, u32>) {
     (zmap.values().last().copied().unwrap_or(FIRST_Z), zmap)
 }
 
+/// Compare XML decimal spellings without a machine integer's digit limit.
+fn decimal_id(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let digits = raw.strip_prefix(['+', '-']).unwrap_or(raw);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    Some(if digits.is_empty() {
+        "0".into()
+    } else if raw.starts_with('-') {
+        format!("-{digits}")
+    } else {
+        digits.into()
+    })
+}
+
 pub(crate) struct Writer<'d> {
     doc: &'d Document,
     /// Numbered display equations written so far (automatic numbers are written as text).
@@ -114,7 +131,9 @@ pub(crate) struct Writer<'d> {
     /// Media key → file name under `word/media/`.
     media_files: BTreeMap<String, String>,
     bookmarks: HashMap<String, String>,
-    bookmark_ids: std::collections::HashSet<String>,
+    /// Reserved decimal IDs. An imported ID is claimed only when a marker is emitted.
+    bookmark_ids: HashMap<String, bool>,
+    in_table_cell: bool,
     next_bookmark_id: u64,
     /// Current block and enclosing row/cell indices. Shared model blocks may occur more than once.
     block_path: Vec<usize>,
@@ -250,12 +269,22 @@ impl Writer<'_> {
         if let Some(id) = self.bookmarks.get(name) {
             return id.clone();
         }
-        let mut id = self.next_bookmark_id.to_string();
-        while !self.bookmark_ids.insert(id.clone()) {
-            self.next_bookmark_id = self.next_bookmark_id.saturating_add(1);
-            id = self.next_bookmark_id.to_string();
+        if let Some(attrs) = self.doc.bookmark_attrs.get(name)
+            && let Some(key) = decimal_id(&attrs.id)
+            && let Some(claimed) = self.bookmark_ids.get_mut(&key)
+            && !*claimed
+        {
+            *claimed = true;
+            self.bookmarks.insert(name.to_string(), attrs.id.clone());
+            return attrs.id.clone();
         }
-        self.next_bookmark_id = self.next_bookmark_id.saturating_add(1);
+        let id = loop {
+            let id = self.next_bookmark_id.to_string();
+            self.next_bookmark_id = self.next_bookmark_id.saturating_add(1);
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.bookmark_ids.entry(id) {
+                break slot.insert_entry(true).key().clone();
+            }
+        };
         self.bookmarks.insert(name.to_string(), id.clone());
         id
     }

@@ -60,9 +60,10 @@ Equations (OMML) are read and written by `craft_math::omml`.
 
 Bookmarks read directly between body/header blocks, table rows or row cells keep
 source identifiers, optional column bounds and structural placement while their
-inline model markers remain at the matching paragraph edges. Moved markers save
-inline without their structural column bounds. A bookmark imported inline keeps its
-original bounds. Deleted markers are not recreated.
+inline model markers remain at matching paragraph edges. Moving to an equivalent
+edge keeps that placement. A marker that no longer matches an eligible edge saves
+inline without its structural column bounds. An inline column range keeps its
+bounds in a table and loses them when moved into body text. Deleted markers are not recreated.
 The metadata lives in `craft_wordmodel::Document::bookmark_attrs` and is shared
 between document snapshots. Applications replacing a bookmark name must remove
 its old metadata when removing/replacing the original markers.

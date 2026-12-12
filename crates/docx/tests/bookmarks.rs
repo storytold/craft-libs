@@ -77,9 +77,12 @@ fn markers(xml: &str) -> Vec<Marker> {
     use quick_xml::events::Event;
     let mut r = quick_xml::Reader::from_str(xml);
     let mut stack: Vec<(String, usize)> = Vec::new();
+    let mut ordinals = vec![0usize];
     let mut result = Vec::new();
     loop {
-        match r.read_event().unwrap() {
+        let event = r.read_event().unwrap();
+        let opening = matches!(event, Event::Start(_));
+        match event {
             Event::Start(e) | Event::Empty(e) if matches!(e.name().as_ref(), b"w:bookmarkStart" | b"w:bookmarkEnd") => {
                 let (parent, at) = stack.last().cloned().unwrap();
                 let mut attrs: Vec<_> = e
@@ -93,25 +96,31 @@ fn markers(xml: &str) -> Vec<Marker> {
                     })
                     .collect();
                 attrs.sort();
-                result.push((parent, at, String::from_utf8(e.name().as_ref().to_vec()).unwrap(), attrs, stack.clone()));
+                result.push((
+                    parent,
+                    at,
+                    String::from_utf8(e.name().as_ref().to_vec()).unwrap(),
+                    attrs,
+                    stack.iter().zip(&ordinals).map(|((tag, _), index)| (tag.clone(), *index)).collect(),
+                ));
             }
-            Event::Start(e) => {
-                if matches!(e.name().as_ref(), b"w:tr" | b"w:tc" | b"w:tbl" | b"w:p")
-                    && let Some((_, at)) = stack.last_mut()
-                {
+            Event::Start(e) | Event::Empty(e) => {
+                let tag = String::from_utf8(e.name().as_ref().to_vec()).unwrap();
+                let block = matches!(tag.as_str(), "w:tr" | "w:tc" | "w:tbl" | "w:p");
+                if block && let Some((_, at)) = stack.last_mut() {
                     *at += 1;
                 }
-                stack.push((String::from_utf8(e.name().as_ref().to_vec()).unwrap(), 0));
-            }
-            Event::Empty(e) => {
-                if matches!(e.name().as_ref(), b"w:tr" | b"w:tc" | b"w:tbl" | b"w:p")
-                    && let Some((_, at)) = stack.last_mut()
-                {
-                    *at += 1;
+                if block || tag == "w:sdt" {
+                    *ordinals.last_mut().unwrap() += 1;
+                }
+                if opening {
+                    ordinals.push(0);
+                    stack.push((tag, 0));
                 }
             }
             Event::End(_) => {
                 stack.pop();
+                ordinals.pop();
             }
             Event::Eof => break,
             _ => {}
@@ -517,7 +526,9 @@ fn unsupported_chunk_without_an_output_paragraph_keeps_its_bookmarks() {
 fn marker_observations_distinguish_ancestor_sibling_positions() {
     let marked = format!("<w:tc>{}{}{}</w:tc>", start(701, "Position", false), para("marked"), end(701));
     let plain = cell("plain");
+    let wrap = |tc: &str| format!("<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>", row(tc));
     let cases = [
+        (table(&format!("{}{}", wrap(&marked), wrap(&plain))), table(&format!("{}{}", wrap(&plain), wrap(&marked)))),
         (table(&row(&format!("{marked}{plain}"))), table(&row(&format!("{plain}{marked}")))),
         (table(&format!("{}{}", row(&marked), row(&plain))), table(&format!("{}{}", row(&plain), row(&marked)))),
         (format!("{}{}", table(&row(&marked)), table(&row(&plain))), format!("{}{}", table(&row(&plain)), table(&row(&marked)))),
@@ -598,6 +609,140 @@ fn row_bookmark_around_a_symbol_preserves_its_hyphen_code_and_font() {
             assert!(before.contains("<w:bookmarkStart") && after.contains("<w:bookmarkEnd"));
         }
     }
+}
+
+#[test]
+fn merged_away_controlled_cell_keeps_start_before_end() {
+    let first = r#"<w:tc><w:tcPr><w:hMerge w:val="restart"/></w:tcPr><w:p/></w:tc>"#;
+    let merged = r#"<w:tc><w:tcPr><w:hMerge w:val="continue"/></w:tcPr><w:p/></w:tc>"#;
+    let control = format!("<w:sdt><w:sdtContent>{}{merged}{}</w:sdtContent></w:sdt>", start(31, "Merged", false), end(31));
+    for next in [String::new(), cell("next")] {
+        let mut bytes = package(&table(&row(&format!("{first}{control}{next}"))), "");
+        for _ in 0..2 {
+            let main;
+            (bytes, main) = saved_main(&bytes);
+            let marks = markers(&main);
+            assert_eq!(marks.len(), 2);
+            assert_eq!(marks[0].2, "w:bookmarkStart");
+            assert_eq!(marks[1].2, "w:bookmarkEnd");
+            assert_eq!(marks[0].4, marks[1].4);
+        }
+    }
+}
+
+#[test]
+fn flattened_table_reads_only_the_selected_alternate_content() {
+    let mut body = format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="unknown">{}{}</mc:Choice><mc:Fallback>{}{}</mc:Fallback></mc:AlternateContent>"#,
+        start(71, "Discarded", false),
+        end(71),
+        start(72, "Selected", false),
+        end(72)
+    );
+    for _ in 0..25 {
+        body = table(&row(&format!("<w:tc>{body}</w:tc>")));
+    }
+    let doc = craft_docx::read(&package(&body, "")).unwrap();
+    assert!(doc.bookmark_attrs.contains_key("Selected"));
+    assert!(!doc.bookmark_attrs.contains_key("Discarded"));
+}
+
+#[test]
+fn bookmarks_remain_inside_or_outside_nested_block_controls() {
+    let control = |body: String| format!("<w:sdt><w:sdtPr/><w:sdtContent>{body}</w:sdtContent></w:sdt>");
+    let around = |id, body: String| format!("{}{body}{}", start(id, &format!("Range{id}"), false), end(id));
+    let inner = around(3, table(&row(&cell("inside"))));
+    let body = around(1, control(around(2, control(inner))));
+    let mut bytes = package(&body, "");
+    for _ in 0..2 {
+        let main;
+        (bytes, main) = saved_main(&bytes);
+        let depths: Vec<_> = markers(&main).iter().map(|m| m.4.iter().filter(|(tag, _)| tag == "w:sdtContent").count()).collect();
+        assert_eq!(depths, [0, 1, 2, 2, 1, 0]);
+    }
+}
+
+#[test]
+fn only_surviving_bookmarks_reserve_decimal_ids() {
+    let body = format!(
+        "<w:p>{}{}{}</w:p>",
+        start(17, "B", false),
+        end(17),
+        r#"<w:bookmarkStart w:id="bad" w:name="Invalid"/><w:bookmarkEnd w:id="bad"/><w:bookmarkStart w:id="+0002" w:name="Valid"/><w:bookmarkEnd w:id="+0002"/>"#
+    );
+    let mut doc = craft_docx::read(&package(&body, "")).unwrap();
+    let deleted = doc.bookmark_attrs["B"].clone();
+    std::sync::Arc::make_mut(&mut doc.bookmark_attrs).insert("A".into(), deleted);
+    let out = craft_docx::write(&doc).unwrap();
+    let marks = markers(&xml(&out, "word/document.xml"));
+    let ids: Vec<_> = marks.iter().map(|m| m.3.iter().find(|(k, _)| k == "w:id").unwrap().1.as_str()).collect();
+    assert_eq!(ids.len(), 6);
+    assert_eq!(&ids[..2], ["17", "17"]);
+    assert_eq!(ids[2], ids[3]);
+    assert!(ids[2].parse::<i128>().is_ok());
+    assert_eq!(&ids[4..], ["+0002", "+0002"]);
+}
+
+#[test]
+fn moving_an_inline_range_out_of_a_table_drops_columns() {
+    use craft_wordmodel::{Path, StoryRef};
+    let inner = format!("<w:tc><w:p>{}<w:r><w:t>text</w:t></w:r>{}</w:p></w:tc>", start(9, "Moved", true), end(9));
+    let mut doc = craft_docx::read(&package(&format!("{}<w:p/>", table(&row(&inner))), "")).unwrap();
+    let path = doc.para_paths(StoryRef::Body).into_iter().find(|p| p.cell().is_some()).unwrap();
+    let moved = std::mem::replace(doc.para_mut(StoryRef::Body, &path).unwrap(), craft_wordmodel::Paragraph::new());
+    *doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap() = moved;
+    let out = craft_docx::write(&doc).unwrap();
+    let main = xml(&out, "word/document.xml");
+    assert_eq!(markers(&main).len(), 2);
+    assert!(!main.contains("w:colFirst") && !main.contains("w:colLast"));
+}
+
+#[test]
+fn a_discarded_header_cannot_claim_an_adopted_body_bookmark() {
+    let range = |id| format!("<w:p>{}{}</w:p>", start(id, "Range", false), end(id));
+    let mut target = craft_wordmodel::Document::new();
+    for input in [package(&para("first"), &range(11)), package(&range(22), "")] {
+        let src = craft_docx::read(&input).unwrap();
+        let blocks = target.adopt_blocks(src, false, &mut 0);
+        target.body.extend(blocks.into_iter().map(std::sync::Arc::new));
+    }
+    assert_eq!(target.bookmark_attrs["Range"].id, "22");
+}
+
+#[test]
+fn pending_chunk_markers_keep_source_order_as_a_batch() {
+    let chunk = package(&table(&row(&cell("imported"))), "");
+    let starts: String = (0..256).map(|id| start(id, &format!("Range{id}"), false)).collect();
+    let ends: String = (0..256).rev().map(end).collect();
+    let body = format!(r#"{starts}<w:altChunk r:id="chunk"/>{ends}"#);
+    let bytes = package_with_chunk(&body, "", Some(&chunk));
+    let (_, main) = saved_main(&bytes);
+    let marks = markers(&main);
+    assert_eq!(marks.len(), 512);
+    for (i, mark) in marks.iter().enumerate() {
+        let start = i < 256;
+        let id = if start { i } else { 511 - i };
+        assert_eq!(mark.0, "w:body");
+        assert_eq!(mark.1 == 0, start);
+        assert_eq!(mark.2, if start { "w:bookmarkStart" } else { "w:bookmarkEnd" });
+        assert!(mark.3.contains(&("w:id".into(), id.to_string())));
+    }
+}
+
+#[test]
+fn adoption_keeps_note_bookmarks_but_skips_unreferenced_text_boxes() {
+    use craft_wordmodel::{Document, PartKind};
+    let range = |id, name| craft_docx::read(&package(&format!("<w:p>{}{}</w:p>", start(id, name, false), end(id)), "")).unwrap();
+    let mut source = Document::new();
+    for (id, name, kind) in [(31, "Note", PartKind::Footnote), (32, "Unused", PartKind::TextBox)] {
+        let doc = range(id, name);
+        source.add_part(kind, doc.body);
+        std::sync::Arc::make_mut(&mut source.bookmark_attrs).insert(name.into(), doc.bookmark_attrs[name].clone());
+    }
+    let mut target = Document::new();
+    let _ = target.adopt_blocks(source, false, &mut 0);
+    assert_eq!(target.bookmark_attrs["Note"].id, "31");
+    assert!(!target.bookmark_attrs.contains_key("Unused"));
 }
 
 fn saved_main(bytes: &[u8]) -> (Vec<u8>, String) {

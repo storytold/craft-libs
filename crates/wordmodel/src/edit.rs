@@ -1021,6 +1021,38 @@ impl Document {
         self.adopt_in(src, keep_styles, &mut 0)
     }
 
+    /// Follow the body and copied notes/comments through the text boxes they use.
+    /// A discarded header or unreferenced box must not claim a later chunk's name.
+    fn adopt_bookmark_attrs(&mut self, src: &Document, notes: &BTreeMap<u32, u32>) {
+        if src.bookmark_attrs.is_empty() {
+            return;
+        }
+        let target = Arc::make_mut(&mut self.bookmark_attrs);
+        let mut seen = std::collections::HashSet::new();
+        let mut stories = vec![&src.body];
+        stories.extend(notes.keys().filter_map(|id| src.parts.get(id).map(|part| &part.blocks)));
+        while let Some(blocks) = stories.pop() {
+            for block in blocks {
+                each_para(block, 0, &mut |p| {
+                    for obj in &p.objects {
+                        if let InlineObject::BookmarkStart { name } | InlineObject::BookmarkEnd { name } = obj
+                            && let Some(attrs) = src.bookmark_attrs.get(name)
+                        {
+                            target.entry(name.clone()).or_insert_with(|| attrs.clone());
+                        }
+                    }
+                    for id in box_ids(p) {
+                        if seen.insert(id)
+                            && let Some(part) = src.parts.get(&id).filter(|p| p.kind == PartKind::TextBox)
+                        {
+                            stories.push(&part.blocks);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
     /// [`Self::adopt_with`], its permission range ids from at least `perms` on (and past ours);
     /// `perms` moves past them.
     fn adopt_in(&mut self, mut src: Document, keep_styles: bool, perms: &mut u32) -> Fragment {
@@ -1051,14 +1083,6 @@ impl Document {
                 *id = Some(new.clone());
             }
         };
-        // Adoption keeps bookmark names unchanged. Existing target metadata wins on a
-        // name collision; source-only attributes follow their adopted inline markers.
-        if !src.bookmark_attrs.is_empty() {
-            let target = Arc::make_mut(&mut self.bookmark_attrs);
-            for (name, attrs) in src.bookmark_attrs.iter() {
-                target.entry(name.clone()).or_insert_with(|| attrs.clone());
-            }
-        }
         let mut media = BTreeMap::new();
         for (key, data) in &src.media {
             let ext = key.rsplit_once('.').map(|(_, e)| e).unwrap_or("png");
@@ -1145,6 +1169,7 @@ impl Document {
                 comments.insert(*id, new_comment);
             }
         }
+        self.adopt_bookmark_attrs(&src, &notes);
         let boxes: BTreeMap<u32, Part> = src.parts.iter().filter(|(_, p)| p.kind == PartKind::TextBox).map(|(k, p)| (*k, p.clone())).collect();
         // Its permission ranges are numbered after ours, so no end of theirs closes one of ours.
         let first_perm = perm_end(self.body.iter().chain(self.parts.values().flat_map(|p| p.blocks.iter()))).max(*perms);

@@ -69,6 +69,7 @@ impl Reader<'_> {
                 }
                 "w:bookmarkStart" | "w:bookmarkEnd" | "w:commentRangeStart" | "w:commentRangeEnd" | "w:permStart" | "w:permEnd" => {
                     if let Some(o) = self.marker(e) {
+                        self.bookmark_control_depth(&o, sc.block_controls);
                         sc.pending.push((o, sc.tables));
                     }
                 }
@@ -87,7 +88,15 @@ impl Reader<'_> {
         ctl.end_pr_xml = crate::read::sdt::sdt_end_pr(e.child("w:sdtEndPr"));
         ctl.run_props = e.child("w:sdtPr").and_then(|pr| pr.child("w:rPr")).map(|r| self.pc.rpr(r));
         let mut inner = Blocks::new();
+        let outer = sc.block_controls;
+        sc.block_controls = outer.saturating_add(1);
         self.read_blocks(sc, content, rels, &mut inner, depth + 1);
+        sc.block_controls = outer;
+        // A trailing marker inside the control belongs to its last block, even
+        // when there is another block immediately outside the control.
+        if !inner.is_empty() {
+            self.flush_pending(sc, &mut inner);
+        }
         // A table of contents' control is handed to the TOC later, when the writer puts it back
         // (`toc_control_to_toc`).
         if inner.is_empty() {
@@ -141,25 +150,33 @@ impl Reader<'_> {
             self.bookmark_place(o, BookmarkPlace { container, after, tables });
         }
         if after {
-            for o in marks {
-                let props = p.runs.last().map(|r| r.props.clone()).unwrap_or_default();
-                p.text.push(craft_wordmodel::para::OBJ);
-                p.objects.push(o);
-                p.runs.push(Run { len: craft_wordmodel::para::OBJ.len_utf8(), props });
+            // The edge paragraph is normalized. Extending its final run avoids
+            // rescanning every run for each successive end at this boundary.
+            let len = marks.len() * craft_wordmodel::para::OBJ.len_utf8();
+            p.text.extend(std::iter::repeat_n(craft_wordmodel::para::OBJ, marks.len()));
+            p.objects.extend(marks);
+            if let Some(last) = p.runs.last_mut() {
+                last.len += len;
+            } else {
+                p.runs.push(Run { len, props: CharProps::default() });
             }
-            p.normalize();
         } else {
-            let props = p.props_of_char(0).clone();
-            let len = marks.len().saturating_mul(craft_wordmodel::para::OBJ.len_utf8());
-            let mut text = craft_wordmodel::para::OBJ.to_string().repeat(marks.len());
-            text.push_str(&p.text);
-            p.text = text;
-            let mut objects = marks;
-            objects.append(&mut p.objects);
-            p.objects = objects;
-            p.runs.insert(0, Run { len, props });
-            p.normalize();
+            Self::prepend_markers(p, marks, p.props_of_char(0).clone());
         }
+    }
+
+    fn prepend_markers(p: &mut Paragraph, mut marks: Vec<InlineObject>, props: CharProps) {
+        if marks.is_empty() {
+            return;
+        }
+        let mut text = craft_wordmodel::para::OBJ.to_string().repeat(marks.len());
+        let len = text.len();
+        text.push_str(&p.text);
+        p.text = text;
+        marks.append(&mut p.objects);
+        p.objects = marks;
+        p.runs.insert(0, Run { len, props });
+        p.normalize();
     }
 
     /// Record the structural position of one imported bookmark boundary.
@@ -177,23 +194,31 @@ impl Reader<'_> {
         }
     }
 
-    /// Markers are read in order with their rows/cells. Ends can follow the preceding
-    /// child; a pending start and its subsequent markers stay together before the next child.
-    fn boundary_bookmark(&mut self, child: &TableChild, previous: Option<&mut Blocks>, lead: &mut Vec<InlineObject>, container: BookmarkContainer) {
-        let Some(o) = self.marker(child.el) else { return };
-        let (name, end) = match &o {
+    fn bookmark_control_depth(&mut self, o: &InlineObject, depth: u8) {
+        let (name, end) = match o {
             InlineObject::BookmarkStart { name } => (name, false),
             InlineObject::BookmarkEnd { name } => (name, true),
             _ => return,
         };
         if let Some(attrs) = Arc::make_mut(&mut self.doc.bookmark_attrs).get_mut(name) {
             if end {
-                attrs.end_control_depth = child.control_depth;
+                attrs.end_control_depth = depth;
             } else {
-                attrs.start_control_depth = child.control_depth;
+                attrs.start_control_depth = depth;
             }
         }
-        if child.after.unwrap_or(end && lead.is_empty())
+    }
+
+    /// Markers are read in order with their rows/cells. Ends can follow the preceding
+    /// child; a pending start and its subsequent markers stay together before the next child.
+    fn boundary_bookmark(&mut self, child: &TableChild, previous: Option<&mut Blocks>, lead: &mut Vec<InlineObject>, container: BookmarkContainer) {
+        let Some(o) = self.marker(child.el) else { return };
+        self.bookmark_control_depth(&o, child.control_depth);
+        let end = matches!(o, InlineObject::BookmarkEnd { .. });
+        // A wrapped continuation cell can disappear into its predecessor.
+        // Never send its end back ahead of a still-pending start.
+        if lead.is_empty()
+            && child.after.unwrap_or(end)
             && let Some(previous) = previous
         {
             self.attach_bookmarks(previous, vec![o], container, true);
@@ -211,7 +236,8 @@ impl Reader<'_> {
             return self.flush_pending(sc, out);
         }
         if let Some((p, nested)) = next.first_mut().and_then(|block| edge_block_para_mut(block, false, 0)) {
-            for (o, tables) in sc.pending.drain(..).rev() {
+            let mut marks = Vec::with_capacity(sc.pending.len());
+            for (o, tables) in sc.pending.drain(..) {
                 self.bookmark_place(
                     &o,
                     BookmarkPlace {
@@ -220,8 +246,9 @@ impl Reader<'_> {
                         tables: sc.tables.saturating_sub(tables).saturating_add(nested),
                     },
                 );
-                let _ = p.insert_object(0, o, &CharProps::default());
+                marks.push(o);
             }
+            Self::prepend_markers(p, marks, CharProps::default());
         }
     }
 
@@ -306,6 +333,12 @@ impl Reader<'_> {
             if matches!(el.name.as_str(), "w:bookmarkStart" | "w:bookmarkEnd") {
                 if let Some(marker) = reader.marker(el) {
                     pb.push_obj(marker, &CharProps::default());
+                }
+                return;
+            }
+            if el.name == "mc:AlternateContent" {
+                if let Some(branch) = children_of_choice(el) {
+                    append(reader, branch, pb, depth + 1);
                 }
                 return;
             }
@@ -556,7 +589,9 @@ impl Reader<'_> {
                 }
                 let mut blocks = Blocks::new();
                 let outer = std::mem::replace(&mut sc.in_cell, true);
+                let controls = std::mem::take(&mut sc.block_controls);
                 self.read_blocks(sc, tc, rels, &mut blocks, depth + 4);
+                sc.block_controls = controls;
                 if blocks.is_empty() {
                     // Treat an omitted cell paragraph like <w:p/>, including pending-marker depth.
                     let empty = El { name: "w:p".into(), ..Default::default() };

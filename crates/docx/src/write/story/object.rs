@@ -13,7 +13,7 @@ impl Writer<'_> {
         }
         let mut attrs = vec![("w:id", id.as_str()), ("w:name", name)];
         if let Some(source) = self.doc.bookmark_attrs.get(name)
-            && (structural || source.start.is_none())
+            && (structural || (source.start.is_none() && self.in_table_cell))
         {
             if let Some(first) = source.col_first.as_deref() {
                 attrs.push(("w:colFirst", first));

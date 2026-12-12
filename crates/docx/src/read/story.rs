@@ -122,6 +122,8 @@ pub struct StoryCtx {
     fields: Vec<FieldState>,
     ignored_begins: usize,
     pending: Vec<(InlineObject, u8)>,
+    /// Block controls in the current block list (each cell starts its own list).
+    block_controls: u8,
     /// Current table nesting, so a story-level marker can be written outside the same tables.
     tables: u8,
     /// Text-box nesting depth.

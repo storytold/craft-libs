@@ -31,7 +31,7 @@ pub struct BookmarkAttrs {
     pub start: Option<BookmarkPlace>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<BookmarkPlace>,
-    /// Number of enclosing row or cell content controls at each structural boundary.
+    /// Number of enclosing block, row or cell content controls at each structural boundary.
     #[serde(skip_serializing_if = "is_zero")]
     pub start_control_depth: u8,
     #[serde(skip_serializing_if = "is_zero")]

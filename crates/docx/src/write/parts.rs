@@ -29,26 +29,13 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     } else {
         doc
     };
-    let mut source_ids = std::collections::HashSet::new();
     let mut wr = Writer {
         eq_number: 0,
         doc,
         media_files: BTreeMap::new(),
-        bookmarks: doc
-            .bookmark_attrs
-            .iter()
-            .filter(|(_, attrs)| {
-                !attrs.id.is_empty() && source_ids.insert(attrs.id.trim().parse::<i128>().map_or_else(|_| attrs.id.clone(), |id| id.to_string()))
-            })
-            .map(|(name, attrs)| (name.clone(), attrs.id.clone()))
-            .collect(),
-        // Reserve numeric values, while `bookmarks` retains the original XML spelling.
-        bookmark_ids: doc
-            .bookmark_attrs
-            .values()
-            .filter(|attrs| !attrs.id.is_empty())
-            .map(|attrs| attrs.id.trim().parse::<i128>().map_or_else(|_| attrs.id.clone(), |id| id.to_string()))
-            .collect(),
+        bookmarks: HashMap::new(),
+        bookmark_ids: doc.bookmark_attrs.values().filter_map(|attrs| super::decimal_id(&attrs.id).map(|id| (id, false))).collect(),
+        in_table_cell: false,
         next_bookmark_id: 0,
         block_path: Vec::new(),
         lifted_bookmarks: HashMap::new(),

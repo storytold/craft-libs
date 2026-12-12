@@ -80,16 +80,15 @@ impl Writer<'_> {
         let toc = if top { written_toc_span(bl) } else { None };
         // Whether the heading's TOC field was written and still needs its end.
         let mut toc_field_open = false;
+        let mut open_blocks = 0;
         for (i, b) in bl.iter().enumerate() {
-            for c in plan.opens.get(i).into_iter().flatten() {
-                crate::write::sdt::open(w, c);
-            }
-            self.update_toc_before_block(i, toc, toc_field_open, w);
             self.block_path.push(i);
             let one = std::slice::from_ref(b);
             let before = self.lift_bookmarks(one, BookmarkContainer::Block, false, depth);
             let after = self.lift_bookmarks(one, BookmarkContainer::Block, true, depth);
-            self.write_bookmarks(w, &before);
+            let controls = plan.opens.get(i).into_iter().flatten().copied();
+            self.open_controls(w, controls, &mut open_blocks, &before);
+            self.update_toc_before_block(i, toc, toc_field_open, w);
             match &**b {
                 Block::Para(p) => {
                     self.inline_controls = plan.inline_in(i);
@@ -99,11 +98,8 @@ impl Writer<'_> {
                 Block::Table(t) => self.table(w, t, rels, depth),
             }
             self.block_path.pop();
-            self.write_bookmarks(w, &after);
             self.update_toc_after_block(i, toc, &mut toc_field_open, w);
-            for _ in 0..plan.closes.get(i).copied().unwrap_or(0) {
-                crate::write::sdt::close(w);
-            }
+            self.close_controls(w, plan.closes.get(i).copied().unwrap_or(0), &mut open_blocks, &after);
         }
         if depth == 0 {
             self.move_ranges(w, &[]);
@@ -143,16 +139,14 @@ impl Writer<'_> {
         out
     }
 
-    /// Emit the structural markers previously matched to their source boundary.
-    fn write_bookmarks(&mut self, w: &mut W, marks: &[LiftedBookmark]) {
-        for mark in marks {
-            self.bookmark(w, &mark.name, mark.end, true);
-        }
-    }
-
-    /// Interleave marks with the control boundaries that open before a physical row or cell.
-    fn open_controls(&mut self, w: &mut W, controls: &craft_wordmodel::control::ControlWrap, open: &mut u32, marks: &[LiftedBookmark]) {
-        let mut controls = controls.open.iter();
+    /// Interleave marks with opening block, row or cell controls in source order.
+    fn open_controls<'a>(
+        &mut self,
+        w: &mut W,
+        mut controls: impl Iterator<Item = &'a craft_wordmodel::control::ContentControl>,
+        open: &mut u32,
+        marks: &[LiftedBookmark],
+    ) {
         for mark in marks {
             for c in controls.by_ref().take(u32::from(mark.control_depth).saturating_sub(*open) as usize) {
                 crate::write::sdt::open(w, c);
@@ -249,7 +243,7 @@ impl Writer<'_> {
             self.block_path.push(ri);
             let before = self.row_bookmarks(r, false, depth);
             let after = self.row_bookmarks(r, true, depth);
-            self.open_controls(w, &r.controls, &mut open_rows, &before);
+            self.open_controls(w, r.controls.open.iter(), &mut open_rows, &before);
             w.open("w:tr", &[]);
             let row_changes = self.table_changes(
                 r.props.ins,
@@ -263,11 +257,13 @@ impl Writer<'_> {
                 self.block_path.push(ci);
                 let before = self.lift_bookmarks(&c.blocks, BookmarkContainer::Cell, false, depth);
                 let after = self.lift_bookmarks(&c.blocks, BookmarkContainer::Cell, true, depth);
-                self.open_controls(w, &c.controls, &mut open_cells, &before);
+                self.open_controls(w, c.controls.open.iter(), &mut open_cells, &before);
                 w.open("w:tc", &[]);
                 let cell_changes = self.table_changes(c.props.ins, c.props.del, c.props.fmt_change.as_ref().map(|ch| ch.rev), None);
                 tcpr(w, &c.props, &cell_changes);
+                let outer = std::mem::replace(&mut self.in_table_cell, true);
                 self.blocks(w, &c.blocks, rels, false, depth + 1);
+                self.in_table_cell = outer;
                 w.close("w:tc");
                 self.close_controls(w, c.controls.close, &mut open_cells, &after);
                 self.block_path.pop();
