@@ -20,7 +20,9 @@ pub struct NumberStepper<'a>(Box<dyn Fn(f64, i32, f64) -> f64 + 'a>);
 
 impl<'a> NumberStepper<'a> {
     /// The stepper that runs `next(from, direction, scale)`: `scale` is 1 for a plain arrow, wheel notch or AccessKit
-    /// step, `LARGE_STEPS` with Shift or a Page key, and a tenth with Alt where the field has one.
+    /// step, `LARGE_STEPS` with Shift or a Page key, and a tenth with Alt where the field has one. A wheel share of
+    /// several notches runs it once per notch, up to 1000 times, and stops at the first run that leaves the value
+    /// where it was or gives a value that is not a number.
     pub fn new(next: impl Fn(f64, i32, f64) -> f64 + 'a) -> Self {
         NumberStepper(Box::new(next))
     }
@@ -28,6 +30,34 @@ impl<'a> NumberStepper<'a> {
     pub(crate) fn next(&self, from: f64, direction: i32, scale: f64) -> f64 {
         (self.0)(from, direction, scale)
     }
+}
+
+/// The most notches one wheel share steps a stepper by; a share that carries more steps this many.
+pub(crate) const MOST_WHEEL_NOTCHES: f64 = 1000.0;
+
+/// Walk at most [`MOST_WHEEL_NOTCHES`] notches. Each call returns the raw proposal and its checked stored value;
+/// only the checked value feeds the next notch. Keep the last raw proposal so the edit pipeline checks it once,
+/// even when a later notch cannot move. Preserve blank and named corrections for the next notch.
+/// Allow the first callback to recover an initial NaN, but stop after a NaN proposal or checked landing.
+/// `last` lets the final notch leave checking to that pipeline.
+pub(crate) fn walk_notches<V: NumberValue>(from: V, count: f64, mut notch: impl FnMut(V, bool) -> Option<(V, V)>) -> Option<V> {
+    let mut at = from;
+    let mut proposal = None;
+    let mut left = count.min(MOST_WHEEL_NOTCHES);
+    while left >= 1.0 {
+        match notch(at.clone(), left < 2.0) {
+            Some((raw, checked)) if raw != at && !raw.number().is_some_and(f64::is_nan) => {
+                proposal = Some(raw);
+                if checked == at || checked.number().is_some_and(f64::is_nan) {
+                    break;
+                }
+                at = checked;
+            }
+            _ => break,
+        }
+        left -= 1.0;
+    }
+    proposal
 }
 
 /// The most an f32 rounding may put a value off a multiple of the step, in steps, for the value to count as on it. A
