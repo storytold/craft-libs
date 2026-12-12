@@ -236,7 +236,7 @@ pub fn parse_cube_tables(text: &str) -> Result<CubeTables, LutError> {
 
 /// Read both stages with the single input domain used by EffectCraft.
 /// Each domain or range directive updates the current bounds in file order.
-/// The row limit is applied during parsing, before allocating more samples.
+/// Size headers can follow the samples. The row cap applies even before the first header.
 pub fn parse_cube_single_domain(text: &str, max_rows: usize) -> Result<CubeTables, LutError> {
     parse_tables(text, CubeMode::SingleDomain(max_rows))
 }
@@ -303,7 +303,7 @@ fn read_cube(text: &str, mode: CubeMode) -> Result<CubeRows, LutError> {
         CubeMode::Profile(_) => return err("3D profile size limit must be in 2..=256"),
         CubeMode::Baked => (MAX_SIZE, 256usize.pow(3)),
         CubeMode::Tables => (256, usize::MAX),
-        CubeMode::SingleDomain(max) => (256, max),
+        CubeMode::SingleDomain(max) => (256, max.min(65_536 + 256usize.pow(3))),
     };
     let profile = matches!(mode, CubeMode::Profile(_));
     let mut p = CubeRows { max: [1.0; 3], ..Default::default() };
@@ -312,7 +312,7 @@ fn read_cube(text: &str, mode: CubeMode) -> Result<CubeRows, LutError> {
     let mode = if single { CubeMode::Tables } else { mode };
     for raw in text.lines() {
         let line = if profile { raw.trim() } else { raw.split('#').next().unwrap_or("").trim() };
-        if mode == CubeMode::Tables && !p.rows.is_empty() && line.starts_with(char::is_alphabetic) {
+        if !single && mode == CubeMode::Tables && !p.rows.is_empty() && line.starts_with(char::is_alphabetic) {
             return err("keyword after table data");
         }
         // The standard dialect protects '#' inside quoted titles; profile titles are literal.
@@ -388,7 +388,11 @@ fn read_cube(text: &str, mode: CubeMode) -> Result<CubeRows, LutError> {
                 if numeric || nonfinite || (mode != CubeMode::Baked && !key.starts_with(|c: char| c.is_ascii_alphabetic())) {
                     let row = cube_triplet(line)?;
                     if mode == CubeMode::Tables && p.rows.is_empty() {
-                        row_limit = row_limit.min(p.size1 + p.size3.pow(3));
+                        // EffectCraft permits dimensions after the rows, so only its
+                        // caller and format bounds are known at the first sample.
+                        if !single {
+                            row_limit = p.size1 + p.size3.pow(3);
+                        }
                     }
                     if p.rows.len() >= row_limit {
                         return err("LUT exceeds row budget");
@@ -910,6 +914,15 @@ fn fmt6(v: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_headers_still_respect_the_single_domain_budget() {
+        let text = format!("{}LUT_1D_SIZE 2\nLUT_3D_SIZE 2\n", "0 0 0\n".repeat(10));
+        let table = parse_cube_single_domain(&text, 10).unwrap();
+        assert_eq!((table.size_1d, table.size_3d), (2, 2));
+        assert!(parse_cube_single_domain(&text, 9).is_err());
+        assert!(parse_cube_tables(&text).is_err());
+    }
 
     #[test]
     fn combined_tables_round_trip_and_honour_a_single_domain_in_file_order() {
