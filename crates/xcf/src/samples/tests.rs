@@ -2289,3 +2289,54 @@ fn tile_can_start_immediately_after_the_image_header() {
     assert_eq!(data, [73]);
     assert_eq!(reader.hierarchy(pointer, 1, false, &mut 4, GO).unwrap().data.len(), 1);
 }
+
+#[test]
+fn legacy_mask_and_channel_reject_hierarchy_dimension_mismatches_without_charging_pixels() {
+    for version in [10, 26] {
+        let mut source = Source::gray(150, 1, vec![0; 4]);
+        source.version = version;
+        source.width = 2;
+        source.height = 2;
+        source.mask = Some(vec![128; 4]);
+        source.channel = Some(vec![64; 4]);
+        let baseline = source.write();
+
+        // The ordinary, matching hierarchies still decode with the expected size and pixel charge.
+        let reader = Xcf::parse(&baseline).unwrap();
+        let mut budget = 32;
+        let (_, mask) = reader.layer_mask(0, &mut budget, GO).unwrap().unwrap();
+        let (_, channel) = reader.channel(0, &mut budget, GO).unwrap();
+        assert_eq!((mask.width, mask.height, channel.width, channel.height, budget), (2, 2, 2, 2, 0));
+
+        for (width, height) in [(1, 2), (2, 1)] {
+            let mut fixture = W { out: baseline.clone(), wide: version >= 11 };
+            let wrong = hierarchy(&mut fixture, width, height, 1, &[255; 2], Compression::None);
+            let reader = Xcf::parse(&fixture.out).unwrap();
+            let slots = [reader.image.layers[0].mask, reader.channels[0]].map(|offset| {
+                let mut cursor = reader.c.at(offset);
+                cursor.take(8).unwrap();
+                cursor.string_bytes().unwrap();
+                props(&mut cursor).unwrap();
+                cursor.pos
+            });
+            for slot in slots {
+                // See the metadata record's original dimensions while following a different hierarchy.
+                if fixture.wide {
+                    fixture.out[slot..slot + 8].copy_from_slice(&(wrong as u64).to_be_bytes());
+                } else {
+                    fixture.out[slot..slot + 4].copy_from_slice(&(wrong as u32).to_be_bytes());
+                }
+            }
+            let reader = Xcf::parse(&fixture.out).unwrap();
+            for mask in [false, true] {
+                let mut budget = 32;
+                let result = if mask { reader.layer_mask(0, &mut budget, GO) } else { reader.channel(0, &mut budget, GO).map(Some) };
+                assert!(
+                    matches!(result, Err(Error::Invalid(ref message)) if message.contains("hierarchy dimensions do not match")),
+                    "version {version}, mask={mask}, wrong dimensions {width}x{height}: {result:?}"
+                );
+                assert_eq!(budget, 32, "mismatched pixels must be refused before the budget charge");
+            }
+        }
+    }
+}

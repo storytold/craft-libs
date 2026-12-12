@@ -223,7 +223,7 @@ pub(super) struct ChannelRecord<'a> {
     selection: bool,
     pointer: usize,
     span: std::ops::Range<usize>,
-    dimensions: (u32, u32),
+    pub(super) dimensions: (u32, u32),
 }
 
 impl<'a> Xcf<'a> {

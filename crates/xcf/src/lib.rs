@@ -885,8 +885,8 @@ impl<'a> Xcf<'a> {
             return Err(Error::Cancelled);
         }
         let (source_channels, indexed) = layer.source_layout(self.image.base_type)?;
-        let px =
-            self.hierarchy_excluding(layer.hierarchy, source_channels, indexed, std::slice::from_ref(&layer.source_record), budget, keep_going)?;
+        let head = self.hierarchy_head(layer.hierarchy, source_channels)?;
+        let px = self.decode_hierarchy(&head, source_channels, indexed, std::slice::from_ref(&layer.source_record), budget, keep_going)?;
         if (px.width, px.height) != (layer.width, layer.height) {
             let (name, lw, lh) = (&layer.name, layer.width, layer.height);
             return Err(invalid(format!("layer '{name}' pixels are {}x{} where {lw}x{lh} were declared", px.width, px.height)));
@@ -933,17 +933,25 @@ impl<'a> Xcf<'a> {
             return Err(Error::Cancelled);
         }
         let record = self.channel_record(ptr, owner, keep_going)?;
-        self.with_channel(record, owner, |hierarchy, spans| self.hierarchy_excluding(hierarchy, 1, false, spans, budget, keep_going))
+        let dimensions = record.dimensions;
+        self.with_channel(record, owner, |hierarchy, spans| {
+            let head = self.hierarchy_head(hierarchy, 1)?;
+            if (head.width, head.height) != dimensions {
+                return Err(invalid("channel hierarchy dimensions do not match the record"));
+            }
+            self.decode_hierarchy(&head, 1, false, spans, budget, keep_going)
+        })
     }
 
     #[cfg(test)]
     fn hierarchy(&self, hptr: usize, source_channels: usize, indexed: bool, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<Pixels> {
-        self.hierarchy_excluding(hptr, source_channels, indexed, &[], budget, keep_going)
+        let head = self.hierarchy_head(hptr, source_channels)?;
+        self.decode_hierarchy(&head, source_channels, indexed, &[], budget, keep_going)
     }
 
-    fn hierarchy_excluding(
+    fn decode_hierarchy(
         &self,
-        hptr: usize,
+        head: &samples::HierarchyHead,
         source_channels: usize,
         indexed: bool,
         excluded: &[std::ops::Range<usize>],
@@ -951,14 +959,13 @@ impl<'a> Xcf<'a> {
         keep_going: &dyn Fn() -> bool,
     ) -> Result<Pixels> {
         let precision = self.image.precision;
-        let head = self.hierarchy_head(hptr, source_channels)?;
         let (w, h, bpp) = (head.width, head.height, head.bpp);
         let channels = if indexed { source_channels + 2 } else { source_channels };
         let count = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(channels)).ok_or_else(|| invalid("drawable overflow"))?;
         let bytes = count.checked_mul(4).ok_or_else(|| invalid("drawable overflow"))?;
         *budget = budget.checked_sub(bytes).ok_or_else(|| invalid("the layers exceed the pixel limit"))?;
         let across = w.div_ceil(TILE) as usize;
-        let tiles = self.hierarchy_tiles(&head, false, excluded, keep_going)?.ok_or_else(|| invalid("missing first tile"))?;
+        let tiles = self.hierarchy_tiles(head, false, excluded, keep_going)?.ok_or_else(|| invalid("missing first tile"))?;
         if !keep_going() {
             return Err(Error::Cancelled);
         }
