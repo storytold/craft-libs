@@ -18,7 +18,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ThumbAspect;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::patterns::presets::{
-    CellShape, PickerField, PresetFns, PresetListStyle, PresetPicker, PresetRow, PresetSource, PresetState, PresetView,
+    CellShape, PickerField, PresetEvent, PresetFns, PresetListStyle, PresetPicker, PresetRow, PresetSource, PresetState, PresetView,
 };
 use craft_ui::primitives::{ContentPainterCx, FacePaint, IconSpec};
 use craft_ui::runtime::env::{Env, Label};
@@ -200,6 +200,9 @@ impl Outcome for GradientFieldOutput {
 struct Kept {
     view: GradientView,
     browser: PresetState<GradientKey>,
+    /// The preset last picked, which names the gradient while its stops are still the field's: of two presets with
+    /// the same stops, the one picked.
+    picked: Option<GradientKey>,
 }
 
 /// The stops of the preset `key` names.
@@ -291,12 +294,18 @@ impl<'a> GradientField<'a> {
     pub fn show(self, ui: &mut Ui) -> GradientFieldOutput {
         let Self { label, mut stops, groups, mut reverse } = self;
         let words = Env::of(ui).words::<GradientFieldWords>();
-        let source = PresetSource::new(GradientInputs { groups }, PresetFns::new(gradient_rows));
+        // The row menu offers what reaches the host: Delete of a preset. A rename in place and Move to have no
+        // `GradientAction`; the gear menu's Rename Gradient… asks the host.
+        let fns = PresetFns::new(gradient_rows)
+            .can_rename(|_, _| false)
+            .can_move(|_, _| false)
+            .can_delete(|_, key| matches!(key, GradientKey::Preset { .. }));
+        let source = PresetSource::new(GradientInputs { groups }, fns);
         let mut result: Option<GradientFieldOutput> = None;
         let shown = Stack::new().label(label.clone()).show(ui, |ui, root| {
             let held = stops.reborrow().read(root).and_then(|held| held.same().cloned()).unwrap_or_default();
             let mut kept = root.memory::<Kept>().clone();
-            let mut key = matching(groups, &held);
+            let mut key = kept.picked.filter(|&key| stops_of(groups, key) == Some(&held)).or_else(|| matching(groups, &held));
             let current = key;
             let action = RefCell::new(None);
             let view = Cell::new(kept.view);
@@ -363,6 +372,11 @@ impl<'a> GradientField<'a> {
                     .resizable(SaveKey::new("craft_imaging.layer_style.gradient_presets"))
                     .edit_face()
                     .show(ui);
+                for event in &picker.events {
+                    if let PresetEvent::Delete(key @ GradientKey::Preset { .. }) = event {
+                        *action.borrow_mut() = Some(GradientAction::Delete(*key));
+                    }
+                }
                 if picker.edit_requested {
                     edit_gradient = Some(GradientRequest::new(label.as_str(), held.clone()));
                 }
@@ -379,6 +393,7 @@ impl<'a> GradientField<'a> {
                 }
             });
             kept.view = view.get();
+            kept.picked = key;
             *root.memory::<Kept>() = kept;
             let from_key = |key: Option<GradientKey>| key.and_then(|key| stops_of(groups, key)).cloned().unwrap_or_else(|| held.clone());
             let edit = picked.map(|edit| edit.map(from_key));

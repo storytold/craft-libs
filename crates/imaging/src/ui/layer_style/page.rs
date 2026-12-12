@@ -230,11 +230,14 @@ fn gradient_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, beside:
         let op = StyleOp::Param { id, key: check.key.to_string(), value: StyleValue::Bool(on) };
         push_edit(&mut out.edit, set_edit(input.style, &op, field_label(input, check).as_str()));
     }
-    out.edit_gradient = gradient.edit_gradient.map(|mut asked| {
+    // A spec may hold more than one gradient: an idle field keeps what an earlier one asked for.
+    if let Some(mut asked) = gradient.edit_gradient {
         asked.key = format!("{}/{key}", id.key());
-        asked
-    });
-    out.gradient_action = gradient.action;
+        out.edit_gradient = Some(asked);
+    }
+    if let Some(action) = gradient.action {
+        out.gradient_action = Some(action);
+    }
 }
 
 fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &StyleParams, out: &mut PageOutput) {

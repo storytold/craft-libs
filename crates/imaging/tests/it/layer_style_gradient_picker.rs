@@ -10,8 +10,9 @@ use craft_imaging::ui::layer_style::{GradientAction, GradientKey, GradientPreset
 use craft_theme::Srgba;
 use craft_ui::contract::Role;
 use craft_ui::testing::access::name;
+use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, Target, trial};
-use egui::{Key, Modifiers, Vec2, pos2};
+use egui::{Key, Modifiers, Pos2, Vec2, pos2};
 
 /// The room the dialog is shown in.
 const ROOM: Vec2 = Vec2::new(900.0, 1400.0);
@@ -42,6 +43,11 @@ struct Host {
 
 /// A Gradient Overlay page whose gradient is `stops`, with or without the gradient dialog.
 fn rig(stops: GradientStops, dialog: bool) -> (Fixture, Rc<RefCell<Host>>) {
+    rig_with(stops, dialog, groups())
+}
+
+/// [`rig`] offering the presets of `groups`.
+fn rig_with(stops: GradientStops, dialog: bool, groups: Vec<GradientPresetGroup>) -> (Fixture, Rc<RefCell<Host>>) {
     let mut params = EffectSpec::photoshop(EffectKind::GradientOverlay).defaults;
     params.set("stops", StyleValue::Gradient(stops));
     let effects = vec![EffectInstance { id: EffectId(1), kind: EffectKind::GradientOverlay, on: true, params }];
@@ -50,7 +56,6 @@ fn rig(stops: GradientStops, dialog: bool) -> (Fixture, Rc<RefCell<Host>>) {
     let host =
         Rc::new(RefCell::new(Host { draft, channels: ["R", "G", "B"].map(String::from).to_vec(), edit_gradient: Vec::new(), actions: Vec::new() }));
     let shown = host.clone();
-    let groups = groups();
     let mut fixture = Fixture::new(move |ui| {
         let mut guard = shown.borrow_mut();
         let host = &mut *guard;
@@ -194,4 +199,46 @@ fn rename_delete_and_export_need_a_preset() {
     fixture.click(&delete);
     fixture.settle();
     assert!(host.borrow().actions.is_empty(), "a gradient that is no preset has nothing to delete");
+}
+
+fn open_gear(fixture: &mut Fixture) {
+    let gear = fixture.by_label("Gradient options").expect("the gear button");
+    fixture.click(&gear);
+    fixture.settle();
+}
+
+fn right_click(fixture: &mut Fixture, at: Pos2) {
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.settle();
+}
+
+#[trial]
+fn of_two_presets_with_the_same_stops_the_gear_menu_names_the_one_picked() {
+    let twins = vec![GradientPresetGroup::new("Basics", vec![("Sunset".to_owned(), sunset()), ("Sunset copy".to_owned(), sunset())])];
+    let (mut fixture, host) = rig_with(ramp("#123456", "#654321"), true, twins);
+    open_presets(&mut fixture);
+    let copy = fixture.by_label("Sunset copy").expect("the second preset");
+    fixture.click(&copy);
+    fixture.settle();
+    assert_eq!(stops_of(&host.borrow()), Some(sunset()), "the click applies the preset");
+    open_gear(&mut fixture);
+    let delete = fixture.by_label("Delete Gradient…").expect("Delete");
+    fixture.click(&delete);
+    fixture.settle();
+    assert_eq!(host.borrow().actions, [GradientAction::Delete(GradientKey::preset(0, 1))], "Delete names the preset picked, not its twin");
+}
+
+#[trial]
+fn the_row_menu_offers_only_what_reaches_the_host_and_its_delete_asks_for_the_row() {
+    let (mut fixture, host) = rig(sunset(), true);
+    open_presets(&mut fixture);
+    let mint = fixture.by_label("Mint").expect("Mint").rect.center();
+    right_click(&mut fixture, mint);
+    assert!(fixture.by_label("Move to").is_none(), "no Move to: the host has no request for it");
+    let delete = fixture.by_label("Delete").expect("the row menu's Delete");
+    fixture.click(&delete);
+    fixture.settle();
+    assert_eq!(host.borrow().actions, [GradientAction::Delete(GradientKey::preset(1, 0))], "the row menu's Delete names the row it opened on");
 }
