@@ -123,6 +123,8 @@ fn the_size_field_reads_its_value_in_a_272_point_pane() {
     fixture.room(egui::vec2(218.0, 600.0)).density(Size::Comfortable);
     fixture.idle(10);
     let size = fixture.by_label("Font size").expect("the size field is shown");
+    let family = fixture.by_label("Font family").expect("the family field is shown");
+    assert!(size.rect.width() * 2.5 < family.rect.width(), "a common font size should take less than two fifths of the family width");
     let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
     assert!(texts.iter().any(|text| text == "14") && texts.iter().any(|text| text == "pt"), "the size reads 14pt: {texts:?} in {:?}", size.rect);
     assert!(size.rect.width() >= 64.0, "the size field is {} wide: {:?}", size.rect.width(), size.rect);

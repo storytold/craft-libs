@@ -347,7 +347,12 @@ impl<'a> FormatText<'a> {
             }
 
             // A short number, its point unit and the preset arrow. Keep the swatch beside it as the panel grows.
-            let columns = vec![craft_behavior::ColumnWidth::Fixed(env.tokens.size.length.number.md), craft_behavior::ColumnWidth::Content];
+            let widths = &env.tokens.size.length.number;
+            let size_width = match character.size {
+                Some(size) if (0.0..100.0).contains(&size) && size.fract() == 0.0 => widths.sm,
+                _ => widths.md,
+            };
+            let columns = vec![craft_behavior::ColumnWidth::Fixed(size_width), craft_behavior::ColumnWidth::Content];
             Grid::of_columns(columns).show(ui, |ui, _| {
                 let size = LengthRow {
                     label: cw.size.clone(),
