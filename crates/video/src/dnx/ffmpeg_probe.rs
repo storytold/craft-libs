@@ -2,9 +2,9 @@
 //!
 //! Each probe writes a stream whose first DCT block holds one AC coefficient (all other blocks
 //! empty), decodes it with ffmpeg as an external process, and measures the reconstructed
-//! coefficient with a forward DCT of the output pixels. They established the two places where
-//! ffmpeg's decoder differs from the text of SMPTE ST 2019-1 (see the README): the quantisation
-//! weights it uses for CID 1271, and its reconstruction offset.
+//! coefficient with a forward DCT of the output pixels. They established where ffmpeg's decoder
+//! differs from the text of SMPTE ST 2019-1 (see the README): its reconstruction offset and, in
+//! ffmpeg before 9.1, the quantisation weights it used for CID 1271.
 //!
 //! `DNX_CID=1271 cargo test -p craft-video --features dnx --lib ffmpeg_probe -- --ignored --nocapture`
 use crate::dnx::bits::Writer;
