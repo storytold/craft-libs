@@ -5,5 +5,6 @@ mod common;
 
 mod objects;
 mod read;
+mod skipped_objects;
 mod styles;
 mod validation;
