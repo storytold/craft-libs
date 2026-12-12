@@ -1817,6 +1817,41 @@ fn swatches_panel_reports_each_edit_and_leaves_the_library() {
 }
 
 #[trial]
+fn an_opted_in_panel_reports_one_edit_for_a_drag_of_two_swatches() {
+    use craft_ui::contract::SelectMode;
+
+    let entry = |name: &str, color| SwatchEntry::new(name.to_owned(), SwatchColor::Rgb(color));
+    let groups = vec![
+        SwatchGroup { name: "Basics".into(), entries: vec![entry("Red", [1.0, 0.0, 0.0]), entry("Blue", [0.0, 0.0, 1.0])] },
+        SwatchGroup { name: "Other".into(), entries: vec![entry("Green", [0.0, 1.0, 0.0])] },
+    ];
+    let shown = groups.clone();
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let seen = edits.clone();
+    let mut state = SwatchesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = SwatchesPanel::new(&shown, Bind::bound(&mut state), RED).select(SelectMode::Multi).bulk_reorders(2).show(ui);
+        seen.borrow_mut().extend(out.edits);
+    });
+    fixture.room(Vec2::new(320.0, 400.0)).settle();
+
+    let red = fixture.by_label("Red, #ff0000").expect("the Red swatch");
+    let blue = fixture.by_label("Blue, #0000ff").expect("the Blue swatch");
+    let target = fixture.by_label("Other").expect("the destination group").center();
+    fixture.click(&red).hold(Modifiers::COMMAND).click(&blue).hold(Modifiers::NONE).settle();
+    fixture.drag(&red, target - red.center()).settle();
+
+    let reported = edits.borrow();
+    assert!(matches!(&reported[..], [SwatchEdit::Reorder(_)]), "one bulk edit from the drag: {reported:?}");
+    let mut result = SwatchLibrary::new(groups);
+    assert!(result.apply(&reported[0]));
+    assert!(result.groups[0].entries.is_empty());
+    let names: Vec<_> = result.groups[1].entries.iter().map(|swatch| swatch.name.as_str()).collect();
+    let moved = names.windows(2).find(|pair| *pair == ["Red", "Blue"]);
+    assert!(moved.is_some(), "the swatches stay together in the destination group: {names:?}");
+}
+
+#[trial]
 fn a_mixed_swatches_selection_rejects_reorder_and_deletes_each_entry_once() {
     use craft_ui::contract::SelectMode;
 

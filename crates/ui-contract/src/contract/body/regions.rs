@@ -147,20 +147,42 @@ pub(super) fn footer_rule_under(props: &ContainerProps) -> bool {
 /// where its padding edges leave the top unpadded. None for a header with no rule or with a fill band, which starts at
 /// the top edge.
 pub(super) fn header_room_of(props: &ContainerProps, pad: f32) -> HeaderPlace {
-    let Some(header) = props.header.filter(|header| header.rule && !header.inline && header.fill.is_none()) else {
+    let Some(header) = props.header.filter(|_| keeps_header_room(props)) else {
         return HeaderPlace::default();
     };
     let kept = pad * header.room.share();
-    HeaderPlace { under: kept, rise: pad - kept }
+    HeaderPlace { under: kept, rise: pad - kept, give: kept - pad * header.room.least_share() }
+}
+
+/// Whether `props`' header keeps a `HeaderRoom` share of the padding round its row: a stacked header with a rule and
+/// no fill band.
+pub(super) fn keeps_header_room(props: &ContainerProps) -> bool {
+    props.header.is_some_and(|header| header.rule && !header.inline && header.fill.is_none())
 }
 
 /// Where a ruled stacked header stands against the container's padding (`header_room_of`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct HeaderPlace {
-    /// The room the header takes under its row, before the rule.
+    /// The room the header takes under its row, before the rule. The header keeps as much above its row.
     pub(super) under: f32,
     /// How far the header rises into the padding above it.
     pub(super) rise: f32,
+    /// The part of `under`, and of the room above the row, beyond the header's least share
+    /// (`HeaderRoom::least_share`): what it gives up where the container's room is too short (`HeaderPlace::short`).
+    /// The header's measured size leaves it out, and the regions add it above and under the row.
+    pub(super) give: f32,
+}
+
+impl HeaderPlace {
+    /// The place at the header's least share: `give` taken off the room under the row and added to the rise.
+    pub(super) fn short(self) -> HeaderPlace {
+        HeaderPlace { under: self.under - self.give, rise: self.rise + self.give, give: 0.0 }
+    }
+
+    /// The room under the row the header's measured size counts: `under` less `give`.
+    pub(super) fn kept(self) -> f32 {
+        self.under - self.give
+    }
 }
 
 /// The space `props`' stacked header leaves before the body: its `HeaderRegion::gap`, none without one.
@@ -397,8 +419,9 @@ impl<'b> BodyHooks<'b> {
         }
         took.y = took.y.max(controls.y);
         // A ruled header takes the room under its children and its controls as its own, so its rule ends below both.
+        // The room it may give up (`HeaderPlace::give`) is the regions' to add.
         if took.y > 0.0 {
-            took.y += self.header_room.under;
+            took.y += self.header_room.kept();
         }
         let slot = |width: f32| if width > 0.0 { width + self.region_gap } else { 0.0 };
         took.x += 2.0 * inset + slot(parts.start) + slot(parts.end);
@@ -469,9 +492,17 @@ impl<'b> BodyHooks<'b> {
 
     /// The space a stacked header `header_h` high adds under it: the room before its rule and the rule's band, then
     /// `HeaderRegion::gap` while the body shows, scaled by its presence, less what the header rose into the padding
-    /// above it (`HeaderPlace::rise`), which the body rises by too.
+    /// above it (`HeaderPlace::rise`), which the body rises by too, and with the room under the row its measured size
+    /// leaves out (`HeaderPlace::give`).
     pub(super) fn header_space(&self, header_h: f32) -> f32 {
-        self.rules.under_lead + self.rules.under + if header_h > 0.0 { self.header_gap * self.presence.t - self.header_room.rise } else { 0.0 }
+        let room = &self.header_room;
+        self.rules.under_lead + self.rules.under + if header_h > 0.0 { self.header_gap * self.presence.t - room.rise + room.give } else { 0.0 }
+    }
+
+    /// How far a header `header_h` high rises into the padding above it (`HeaderPlace::rise`), and the room under its
+    /// row that its measured size leaves out (`HeaderPlace::give`): none for an inline header or one that took no height.
+    fn header_band_room(&self, header_h: f32, inline: bool) -> (f32, f32) {
+        if header_h > 0.0 && !inline { (self.header_room.rise, self.header_room.give) } else { (0.0, 0.0) }
     }
 
     /// The regions inside `inner` (the rect minus padding and the padding tier), placed from `sizes`, in a real run when
@@ -502,7 +533,7 @@ impl<'b> BodyHooks<'b> {
             let body_room = (room.y - stacked_h - across_h).max(0.0);
             // A body that fills records the band it was given, which may predate the footer's measure: the line is
             // never taller than the room less header and footer, so the footer stays inside the room.
-            let body_h = (self.measured_body.map_or(0.0, |size| size.y) * self.presence.t).min(body_room);
+            let body_h = (self.body_height() * self.presence.t).min(body_room);
             let line_h = if inline { body_h.max(header_h) } else { body_h };
             // A full-height end region stands beside the footer too, so only the part of it under the line counts.
             let end_line = if full { (end_h - across_h).max(0.0) } else { end_h };
@@ -510,8 +541,10 @@ impl<'b> BodyHooks<'b> {
             // A scrolling body offered no bound (a content-sized container in a body that scrolls) shows all of its
             // content: in the real run its view is the line this pass measured, never an unbounded band. Its measuring
             // run keeps the unbounded band, in which the content takes its whole extent.
-            let unbounded_view = real && !body_room.is_finite() && scroll_of(props).is_some();
-            let bottom = if unbounded_view { line_bottom } else { top + body_room };
+            // A shortened header may release more room than the content needs. Its real scroll view ends at the
+            // resulting body line too, including the horizontal bar, so it cannot overlap an across footer.
+            let measured_view = real && scroll_of(props).is_some() && (!body_room.is_finite() || self.header_view_capped);
+            let bottom = if measured_view { line_bottom } else { top + body_room };
             (bottom, line_bottom)
         } else {
             // A fill-width body is offered the room the parent gives this pass, never the height its content took last
@@ -546,10 +579,10 @@ impl<'b> BodyHooks<'b> {
         let (left, right) = if rtl { (inner.max.x - width, inner.max.x) } else { (inner.min.x, inner.min.x + width) };
         let band = |top: f32, bottom: f32| Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom.max(top)));
         // A ruled header rises into the padding above it by what its room leaves of it (`header_space` takes the body up
-        // with it).
-        let rise = if header_h > 0.0 && !inline { self.header_room.rise } else { 0.0 };
+        // with it), and its band holds the room under its row that its measured size leaves out.
+        let (rise, give) = self.header_band_room(header_h, inline);
         let header_top = inner.min.y + self.rules.above_band() - rise;
-        let header = band(header_top, if props.header.is_some() { header_top + header_h.max(0.0) } else { header_top });
+        let header = band(header_top, if props.header.is_some() { header_top + header_h.max(0.0) + give } else { header_top });
         let mut body = band(top, bottom);
         let header = if inline {
             // The header keeps the width it measured, none when it measured nothing; before its first measure it
@@ -672,7 +705,7 @@ impl LabelColumns {
     /// while its other columns are the group's. A roving group's body (one control over its members: a radio group),
     /// a body on a mount of its own (a popup, a dialog, a pane), one with a scroll region (a view of its own, as a
     /// bar's) and a grid (whose columns align its cells) lay out apart. Every other body (a section, a box, a stack, a
-    /// row) passes the group through.
+    /// row, a labelled container that joins the labels around) passes the group through.
     pub(super) fn of(props: &ContainerProps, sized: bool) -> Self {
         let apart = props.roving.is_some()
             || props.mount != Mount::Inline
@@ -682,7 +715,7 @@ impl LabelColumns {
             LabelColumns::Own
         } else if apart {
             LabelColumns::Apart
-        } else if props.label.is_some() {
+        } else if props.label.is_some() && !props.joins_labels {
             LabelColumns::Field
         } else {
             LabelColumns::Through { sized }

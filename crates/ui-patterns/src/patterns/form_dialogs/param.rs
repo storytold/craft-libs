@@ -613,6 +613,8 @@ pub(crate) struct RowOptions {
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
     pub(crate) popup_slider: bool,
+    /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
+    pub(crate) step_from_typed: bool,
     randomize: bool,
     eyedropper: bool,
     eyedropper_armed: bool,
@@ -1618,6 +1620,15 @@ impl Param {
     #[must_use]
     pub fn popup_slider(mut self) -> Self {
         self.options.get_or_insert_default().popup_slider = true;
+        self
+    }
+
+    /// On a [`popup_slider`](Param::popup_slider) row, Up and Down pressed over typed, uncommitted text step from the
+    /// typed number (from blank for an empty field, from the applied value for text that is no number), and the whole
+    /// text is selected after each step, as `NumberField::step_from_typed`; other rows are unchanged.
+    #[must_use]
+    pub fn step_from_typed(mut self) -> Self {
+        self.options.get_or_insert_default().step_from_typed = true;
         self
     }
 

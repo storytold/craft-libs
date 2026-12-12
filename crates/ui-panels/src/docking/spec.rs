@@ -235,6 +235,16 @@ pub struct PanelSpec {
     pub icon: Option<IconSpec<'static>>,
     /// Body size limits.
     pub limits: SizeLimits,
+    /// The panel's group is at least as wide as it measures at its least (`Proposal::Min`) with the panel shown, its
+    /// padding included, on top of [`limits`](Self::limits): a dock area keeps a split, a dock column and a floating
+    /// window holding the panel at least that wide, so the floor follows the body's content and the tokens it lays out
+    /// with. The area measures the group once more in each pass that runs it as a dock group with the panel in front (a
+    /// pass that replays a kept view keeps the width measured before), and applies the width from the next pass. It
+    /// does not measure a minimized group, a group the host's `group_view` shows, or a `host_body` panel, whose
+    /// measuring run takes the size it last took. A stepped column (one with steps and a valid panel
+    /// [`grid`](Self::grid)) takes the widths of its steps and not the limits, so the measured width does not change it
+    /// either.
+    pub least_width_from_content: bool,
     /// How the panel's group sizes itself in a dock column until the user resizes it, and under
     /// [`FlyoutHeight::Docked`] the least height of its flyout. `None` shares the column's free height with the
     /// column's last open group, which fills it, and with the other groups that have none.
@@ -295,6 +305,7 @@ impl PanelSpec {
             label: label.into(),
             icon: None,
             limits: SizeLimits::default(),
+            least_width_from_content: false,
             heights: None,
             flyout_height: FlyoutHeight::Docked,
             float_size: None,
@@ -381,6 +392,13 @@ impl PanelSpec {
     #[must_use]
     pub fn limits(mut self, limits: SizeLimits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Sets the field `least_width_from_content`: the panel's group is at least as wide as it measures at its least.
+    #[must_use]
+    pub fn least_width_from_content(mut self) -> Self {
+        self.least_width_from_content = true;
         self
     }
 

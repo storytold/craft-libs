@@ -537,6 +537,71 @@ fn a_range_row_moves_and_snaps_by_its_step() {
     assert_eq!(Param::new("on", "On", ParamKind::bool(false)).step(0.5), Param::new("on", "On", ParamKind::bool(false)), "other kinds are unchanged");
 }
 
+/// A whole-percent popup-slider row that steps from typed text (`step_from_typed`, photocraft#19641): Up over a typed,
+/// uncommitted number steps from it rather than from the value committed before, over an empty field from blank, and
+/// over text that is no number from the committed value; after each step the whole text is selected, so the next
+/// typed number replaces it.
+#[trial]
+fn a_popup_slider_row_that_steps_from_typed_text_steps_the_typed_number() {
+    let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+        .decimals(0)
+        .unit(UnitKind::Percent)
+        .popup_slider()
+        .step_from_typed();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![opacity], &values);
+    let number = |values: &Rc<RefCell<DialogFields>>| values.borrow().number("opacity").expect("a number");
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("51").key(Key::Enter, Modifiers::NONE).settle();
+    let committed = number(&values);
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("33.6").settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let up = number(&values);
+    assert!(up > 33.6 && up < committed, "Up steps from the typed 33.6, not from the committed {committed}: {up}");
+    fixture.type_text("4").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(number(&values), 4.0, "the step selected the whole text, so the typed 4 replaced it");
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let from_blank = number(&values);
+    assert!(from_blank > 0.0 && from_blank < 4.0, "Up over an empty field steps from blank: {from_blank}");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("abc").settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let past_text = number(&values);
+    assert!(past_text > from_blank, "Up over text that is no number steps the committed value: {from_blank} to {past_text}");
+    fixture.type_text("7").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(number(&values), 7.0, "the stepped number replaced the text and is selected, so the typed 7 replaced it");
+}
+
+/// `step_from_typed` is for Up and Down alone: Page Up over a typed number on the same row still steps the committed
+/// value, as on a popup-slider row without it.
+#[trial]
+fn a_popup_slider_row_that_steps_from_typed_text_pages_from_the_committed_value() {
+    let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+        .decimals(0)
+        .unit(UnitKind::Percent)
+        .popup_slider()
+        .step_from_typed();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![opacity], &values);
+    let number = |values: &Rc<RefCell<DialogFields>>| values.borrow().number("opacity").expect("a number");
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("51").key(Key::Enter, Modifiers::NONE).settle();
+    let committed = number(&values);
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("33.6").settle();
+    fixture.key(Key::PageUp, Modifiers::NONE).settle();
+    let paged = number(&values);
+    assert!(paged > committed, "Page Up steps the committed {committed}, not the typed 33.6: {paged}");
+}
+
 const CHOICE_TINT: craft_theme::Srgba = craft_theme::Srgba::rgb(0.7, 0.2, 0.4);
 
 fn choice_icons_form(fields: &mut DialogFields) -> ParamDialog<'_> {

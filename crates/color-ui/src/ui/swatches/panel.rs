@@ -106,6 +106,7 @@ pub struct SwatchesPanel<'a> {
     host_version: Option<u64>,
     document: Option<IdSalt>,
     select_groups: bool,
+    bulk_reorder_at: Option<usize>,
     columns: u16,
 }
 
@@ -142,6 +143,7 @@ impl<'a> SwatchesPanel<'a> {
             host_version: None,
             document: None,
             select_groups: false,
+            bulk_reorder_at: None,
             columns: 0,
         }
     }
@@ -279,6 +281,14 @@ impl<'a> SwatchesPanel<'a> {
         self
     }
 
+    /// Emits one [`SwatchEdit::Reorder`] for a move of at least `items`, so a host using
+    /// [`SwatchLibrary::apply`](super::SwatchLibrary::apply) can move them together. Single moves still report an
+    /// individual edit. Without this option the panel reports one edit per moved item.
+    pub fn bulk_reorders(mut self, items: usize) -> Self {
+        self.bulk_reorder_at = Some(items.max(2));
+        self
+    }
+
     /// Draws the panel and returns the user's actions this pass.
     pub fn show(self, ui: &mut Ui) -> SwatchesPanelOutput {
         let SwatchesPanel {
@@ -302,6 +312,7 @@ impl<'a> SwatchesPanel<'a> {
             host_version,
             document,
             select_groups,
+            bulk_reorder_at,
             columns,
         } = self;
         let cmyk = cmyk.unwrap_or_else(|| CmykConverter::coated());
@@ -406,7 +417,7 @@ impl<'a> SwatchesPanel<'a> {
                 // if translating it into an edit fails. Validation and its selection updates still run in one place.
                 let attempted_rename =
                     (report_invalid_renames && matches!(&event, PresetEvent::Rename { key, .. } if rows.has(key))).then(|| event.clone());
-                let resolved = event_edits(&rows, &mut st, event, foreground, &words);
+                let resolved = event_edits(&rows, &mut st, event, foreground, &words, bulk_reorder_at);
                 if resolved.is_empty() {
                     events.extend(attempted_rename);
                 }

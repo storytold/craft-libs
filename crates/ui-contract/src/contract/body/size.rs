@@ -3,7 +3,7 @@
 use super::BodyHooks;
 use super::placement::overlay_of;
 use super::regions::{RegionSizes, end_full_height, footer_in_body, footer_in_end, least_of};
-use super::scroll::scroll_of;
+use super::scroll::{overflow_inset, scroll_of};
 use crate::contract::run::ShowAt;
 use crate::contract::{ContainerProps, Mount, PadEdges, PaneEdge, ShellPane, Sizing};
 use crate::layout;
@@ -11,7 +11,7 @@ use crate::runtime::egui::areas;
 use crate::runtime::env::Env;
 use crate::runtime::layout_memory;
 use crate::runtime::memory::sub;
-use crate::style::UiTokens;
+use crate::style::{UiTokens, scroll_bar_thickness};
 use craft_behavior::layout_memory::measure_tolerance;
 use egui::{Context, Id, Rect, Ui, Vec2};
 use std::sync::Arc;
@@ -346,6 +346,66 @@ impl<'b> BodyHooks<'b> {
         self.squeezed = column.y > 0.0
             && height + frame.y > self.room.y
             && row.is_none_or(|row| self.regions_size(props, body, header, row, end).x + frame.x <= across + 0.5);
+    }
+
+    /// Decides from this pass's measures how much room a ruled stacked header keeps round its row: its whole
+    /// `HeaderRoom` share while the header, the footer, the end region and a control row of the body
+    /// (`size.control.md`), or the whole body when it is shorter, fit the room inside the container's frame `frame`,
+    /// else its least share (`HeaderPlace::short`). On a short screen the body then keeps a row in view and the footer
+    /// stays in the room. A body that scrolls over content taller than its view takes the room the header gives up, up
+    /// to that content and its horizontal scrollbar lane (`BodyHooks::header_freed`); a collection body, whose content
+    /// the container does not measure, takes all of it.
+    pub(super) fn fit_header_room(&mut self, props: &ContainerProps, frame: f32, tokens: &UiTokens) {
+        self.header_freed = 0.0;
+        self.header_view_capped = false;
+        if self.header_room.give <= 0.0 || !self.room.y.is_finite() {
+            return;
+        }
+        let (header, end) = (self.measured_header.unwrap_or(Vec2::ZERO), self.measured_end.unwrap_or(Vec2::ZERO));
+        // A body that scrolls measures at most its room: its content height follows the extent it scrolls over. A
+        // collection that owns its scroll measures only its view, so its content counts as unbounded.
+        let content = self.measured_body.map_or(0.0, |body| body.y);
+        let content = if props.collection_body {
+            f32::INFINITY
+        } else if let Some(scroll) = scroll_of(props) {
+            // The measured body includes its horizontal bar. The extent does not: reserve the lane too before
+            // capping growth, or the real view will take that height away from otherwise-fitting content.
+            let extent = Vec2::new(self.last_extent.0, self.last_extent.1);
+            let measured = self.measured_body.unwrap_or(Vec2::ZERO);
+            let lane = overflow_inset(scroll, extent, measured, scroll_bar_thickness(tokens)).y;
+            content.max(extent.y + lane)
+        } else {
+            content
+        };
+        let body = self.shown_body(Vec2::new(0.0, content.min(tokens.size.control.md)));
+        if self.regions_size(props, body, header, self.measured_footer, end).y + frame > self.room.y {
+            let full = self.header_space(header.y);
+            self.header_room = self.header_room.short();
+            // A body that scrolls measured at most the room the whole header left it: it takes the room the header
+            // gave up, up to its content and horizontal scrollbar lane, so the footer stays under its view.
+            let freed = (full - self.header_space(header.y)).max(0.0);
+            let measured = self.measured_body.map_or(0.0, |body| body.y);
+            self.header_freed = freed.min((content - measured).max(0.0));
+            self.header_view_capped = self.header_freed < freed;
+        }
+    }
+
+    /// What of a body of size `body` shows this pass: all of it while a closed layer fades out, its presence's share
+    /// while it shows, and nothing while it is collapsed.
+    pub(super) fn shown_body(&self, body: Vec2) -> Vec2 {
+        if self.shown_closed {
+            body
+        } else if self.presence.visible {
+            Vec2::new(body.x, body.y * self.presence.t)
+        } else {
+            Vec2::ZERO
+        }
+    }
+
+    /// The height the body takes this pass before its presence scales it: what it measured, and the room a header gave
+    /// up for it (`BodyHooks::header_freed`).
+    pub(super) fn body_height(&self) -> f32 {
+        self.measured_body.map_or(0.0, |body| body.y) + self.header_freed
     }
 
     /// The size the regions take together, from what the body, header, footer and end region took (zero for a region

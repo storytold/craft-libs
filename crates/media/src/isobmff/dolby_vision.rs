@@ -43,9 +43,11 @@ impl DolbyVisionConfig {
     }
 
     /// A version 1.0 record for a new stream, [`MAX_RECORD_LEN`](Self::MAX_RECORD_LEN) bytes with
-    /// every byte after the compatibility ID zero. The box type follows the profile: `dvcC` up to
-    /// profile 7, `dvvC` for 8 to 10, `dvwC` above. Errors when a value does not fit its field:
-    /// 7 bits for the profile, 6 for the level, 4 for the compatibility ID.
+    /// every byte after the compatibility ID zero. The box type follows the profile as
+    /// draft-ietf-cellar-codec §6.2.7 to §6.2.9 assign it, citing Dolby's ISO BMFF specification:
+    /// `dvcC` for 0 to 7, `dvvC` for 8 to 10 and 20, `dvwC` for 11 to 19. Profiles no document
+    /// assigns (21 and up) go in `dvwC`. Errors when a value does not fit its field: 7 bits for the
+    /// profile, 6 for the level, 4 for the compatibility ID.
     pub fn new(profile: u8, level: u8, rpu_present: bool, el_present: bool, bl_present: bool, bl_signal_compatibility_id: u8) -> Result<Self> {
         if profile > 0x7F || level > 0x3F || bl_signal_compatibility_id > 0x0F {
             return Err(Error::Invalid(format!(
@@ -62,7 +64,8 @@ impl DolbyVisionConfig {
         record.resize(Self::MAX_RECORD_LEN, 0);
         let box_kind = FourCc(*match profile {
             0..=7 => b"dvcC",
-            8..=10 => b"dvvC",
+            8..=10 | 20 => b"dvvC",
+            // 11 to 19, and the profiles no document assigns.
             _ => b"dvwC",
         });
         Ok(DolbyVisionConfig { box_kind, record })
@@ -175,9 +178,19 @@ mod tests {
     /// profile is stored in; values too wide for their field are refused, not cut.
     #[test]
     fn new_records_pick_the_box_type_from_the_profile() {
-        for (profile, kind) in
-            [(0, b"dvcC"), (5, b"dvcC"), (7, b"dvcC"), (8, b"dvvC"), (9, b"dvvC"), (10, b"dvvC"), (11, b"dvwC"), (20, b"dvwC"), (127, b"dvwC")]
-        {
+        for (profile, kind) in [
+            (0, b"dvcC"),
+            (5, b"dvcC"),
+            (7, b"dvcC"),
+            (8, b"dvvC"),
+            (9, b"dvvC"),
+            (10, b"dvvC"),
+            (11, b"dvwC"),
+            (19, b"dvwC"),
+            (20, b"dvvC"),
+            (21, b"dvwC"),
+            (127, b"dvwC"),
+        ] {
             let dv = DolbyVisionConfig::new(profile, 63, false, true, false, 15).unwrap();
             assert_eq!(dv.box_kind(), FourCc(*kind), "profile {profile}");
             assert_eq!(dv.record().len(), DolbyVisionConfig::MAX_RECORD_LEN);

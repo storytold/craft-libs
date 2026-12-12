@@ -4538,3 +4538,56 @@ fn numeric_only_named_fields_filter_letters_and_leave_default_name_typing_availa
         }
     }
 }
+
+/// A field over 0 to 100 with a popup slider whose Up and Down step from typed text, over a bound `f64`, which holds
+/// no blank value.
+fn stepping_from_typed(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+    NumberField::named("Opacity", data.bind("value", 51.0_f64)).range(0.0..=100.0).popup_slider(0.0..=100.0).step_from_typed().show(ui).into()
+}
+
+/// The settled `stepping_from_typed` story with its field focused, and the field.
+fn focused_stepping_from_typed() -> (craft_ui::testing::Fixture, craft_ui::testing::Target) {
+    use craft_ui::contract::Role;
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_step_from_typed", stepping_from_typed));
+    fixture.settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the number field");
+    fixture.click(&field).settle();
+    (fixture, field)
+}
+
+/// `step_from_typed` steps an emptied field from blank even when the bound value cannot be blank: the empty draft is
+/// no value of an `f64`, but it is not text that is no number either.
+#[trial]
+fn up_over_an_emptied_field_steps_from_blank_on_a_value_that_cannot_be_blank() {
+    let (mut fixture, _) = focused_stepping_from_typed();
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let stepped = *fixture.data().value("value", 51.0_f64);
+    assert!(stepped > 0.0 && stepped < 51.0, "Up over the empty field steps from blank, not from the applied 51: {stepped}");
+}
+
+/// A typed number applies as it is typed; text that is no number typed over it, then an Up that cannot go past the
+/// range's end, keeps the typed number rather than putting back the value from before the typing.
+#[trial]
+fn up_at_the_range_end_over_text_that_is_no_number_keeps_the_typed_number() {
+    let (mut fixture, _) = focused_stepping_from_typed();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("100").settle();
+    assert_eq!(*fixture.data().value("value", 51.0_f64), 100.0, "the typed 100 applies as it is typed");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("abc").settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(*fixture.data().value("value", 51.0_f64), 100.0, "Up at the range's end keeps the typed 100");
+}
+
+/// Two Up presses in one pass over an emptied field step from blank once: the second steps on from the value the first
+/// set, as two presses in two passes do.
+#[trial]
+fn two_ups_in_one_pass_over_an_emptied_field_step_twice() {
+    let emptied_then = |ups: usize| {
+        let (mut fixture, _) = focused_stepping_from_typed();
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+        fixture.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE); ups]).settle();
+        *fixture.data().value("value", 51.0_f64)
+    };
+    let (once, twice) = (emptied_then(1), emptied_then(2));
+    assert!(twice > once, "the second Up of the pass steps on from the first's value: once {once}, twice {twice}");
+}

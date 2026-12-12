@@ -183,6 +183,7 @@ pub struct ParamRows<'a> {
     field_refusals: &'a [(String, Label)],
     sliders: SliderFieldLayout,
     labels: Option<LabelScheme>,
+    joined: bool,
     gap: Option<Gap>,
     heading: Option<Label>,
     automation_prefix: Option<Arc<str>>,
@@ -217,6 +218,7 @@ impl<'a> ParamRows<'a> {
             field_refusals: &[],
             sliders: SliderFieldLayout::Inline,
             labels: None,
+            joined: false,
             gap: None,
             heading: None,
             automation_prefix: None,
@@ -299,6 +301,13 @@ impl<'a> ParamRows<'a> {
         self
     }
 
+    /// Whether the rows' captions share the label column of the field group around the rows ([`FieldGroup::joined`]), so
+    /// rows a form shows in several parts line up.
+    pub fn joined(mut self, on: bool) -> Self {
+        self.joined = on;
+        self
+    }
+
     /// The gap between the rows, over the group's own (`Gap::Row`).
     pub fn gap(mut self, gap: Gap) -> Self {
         self.gap = Some(gap);
@@ -319,6 +328,7 @@ impl<'a> ParamRows<'a> {
             field_refusals,
             sliders,
             labels,
+            joined,
             gap,
             heading,
             automation_prefix,
@@ -340,7 +350,7 @@ impl<'a> ParamRows<'a> {
         let mut values = None;
         let mut edited = Vec::new();
         let mut group = |ui: &mut Ui| {
-            let group = FieldGroup::new(label.clone());
+            let group = FieldGroup::new(label.clone()).joined(joined);
             let group = match labels {
                 Some(scheme) => group.labels(scheme),
                 None => group,
@@ -1164,6 +1174,9 @@ impl<'p> Pass<'p> {
                 }
                 if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
                     field = field.step(step).snap_typed(set_step.is_some());
+                }
+                if line.param.option().step_from_typed {
+                    field = field.step_from_typed();
                 }
                 // The row's codec reads typed text, as a number row's does.
                 if let Some(codec) = line.param.option().codec() {
