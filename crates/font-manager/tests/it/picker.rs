@@ -170,6 +170,83 @@ fn a_style_row_under_an_expanded_family_picks_family_and_style_once() {
     assert!(!present(&fx, "SemiBold"), "the expanded set is gone when the list reopens");
 }
 
+/// The style rows an expanded family lists, top to bottom.
+fn style_rows(fx: &Fixture, styles: &[&str]) -> Vec<String> {
+    let mut shown: Vec<_> = styles.iter().filter_map(|style| fx.by_label(style).map(|row| (row.rect.top(), (*style).to_owned()))).collect();
+    shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+    shown.into_iter().map(|(_, style)| style).collect()
+}
+
+/// A click on a family row picks the family in its first listed style, the first row under its chevron, as the
+/// reference applications do: from Arial Bold, a click on Cambria gives Cambria Regular, not Cambria Bold.
+#[trial]
+fn a_family_row_click_picks_the_familys_first_listed_style() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_SEMIBOLD, INTER_REGULAR]), vec![]);
+    open(&mut fx);
+    let inter = fx.by_label("Inter").expect("the Inter row");
+    fx.access(AccessActionKind::Expand, &inter);
+    fx.settle();
+    let listed = style_rows(&fx, &["Regular", "SemiBold"]);
+    assert_eq!(listed.len(), 2, "the open family lists both styles: {listed:?}");
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.settle();
+
+    open(&mut fx);
+    assert!(!present(&fx, "SemiBold"), "the family is closed again");
+    let inter = fx.by_label("Inter").expect("the Inter row");
+    fx.click(&inter);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), listed.first().cloned())], "the family in its first listed style");
+    assert_eq!(seen.borrow().family, "Inter");
+}
+
+/// A family name typed into the field and committed with Enter picks the family alone: the host keeps its style
+/// logic for a typed name.
+#[trial]
+fn a_typed_name_picks_no_style_and_a_row_clicked_under_a_query_does() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Inter");
+    fx.settle();
+    fx.key(Key::Enter, Modifiers::NONE);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), None)], "the typed name picks the family without a style");
+
+    // A click on a family row the typed query lists is a row pick: the family's first listed style.
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Int");
+    fx.settle();
+    let inter = fx.by_label("Inter").expect("the typed query lists Inter");
+    fx.click(&inter);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("Regular".to_owned()))], "the clicked row picks its first style");
+}
+
+/// A query typed and then deleted leaves no typed name: Enter on the lead family row is a row pick, the family in
+/// its first listed style, as when no query was typed.
+#[trial]
+fn enter_on_a_family_row_after_the_query_was_deleted_picks_its_first_style() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Int");
+    fx.settle();
+    for _ in 0..3 {
+        fx.key(Key::Backspace, Modifiers::NONE);
+    }
+    fx.settle();
+    assert!(fx.by_label("Inter").is_some(), "the list stays open on every family");
+    fx.key(Key::Enter, Modifiers::NONE);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("Regular".to_owned()))], "an emptied query is no typed name");
+}
+
 /// The rows a typed query lists: Hack is listed only when the query does not narrow the list to Inter.
 fn hack_listed(fx: &Fixture) -> bool {
     fx.by_label("Favorite Hack").is_some()
@@ -2161,7 +2238,7 @@ fn a_click_on_a_rows_sample_picks_its_family() {
         .expect("Inter's row shows its sample");
     fx.click_at(sample);
     fx.settle();
-    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), None)], "the click picks the row");
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("Regular".to_owned()))], "the click picks the row and its only style");
 }
 
 /// The open list loads its rows' faces through the host's jobs, never in a pass, and a list opened again over the

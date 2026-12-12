@@ -245,16 +245,9 @@ fn slots(
         let (family, shown) = (row.family.clone(), row.shown.clone());
         slots.push(Slot::Family { row, open });
         if open {
-            let mut seen: Vec<String> = Vec::new();
-            let styles = catalog.styles(&family);
-            // Hidden styles of a family with listed ones are left out.
-            let listed = styles.iter().any(|f| !f.is_hidden());
-            for face in styles.into_iter().filter(|f| !listed || !f.is_hidden()) {
-                if !seen.contains(&face.style) {
-                    seen.push(face.style.clone());
-                    let style = face.style.clone();
-                    slots.push(Slot::Style { family: family.clone(), shown: shown.clone(), style, face: Box::new(face) });
-                }
+            for face in style_faces(catalog, &family) {
+                let style = face.style.clone();
+                slots.push(Slot::Style { family: family.clone(), shown: shown.clone(), style, face: Box::new(face) });
             }
         }
     }
@@ -262,6 +255,32 @@ fn slots(
         slots.extend((0..layout.actions).map(Slot::Action));
     }
     slots
+}
+
+/// The style rows an expanded `family` lists, in order: the first face of each style name. Hidden styles of a family
+/// with listed ones are left out.
+fn style_faces(catalog: &Catalog, family: &str) -> Vec<FaceInfo> {
+    let styles = catalog.styles(family);
+    let listed = styles.iter().any(|f| !f.is_hidden());
+    let mut faces: Vec<FaceInfo> = Vec::new();
+    for face in styles.into_iter().filter(|f| !listed || !f.is_hidden()) {
+        if !faces.iter().any(|seen| seen.style == face.style) {
+            faces.push(face);
+        }
+    }
+    faces
+}
+
+/// The style a pick of `family`'s row reports: a style row's own `style`. A family row reports the family's first
+/// listed style, the first row under its chevron, as the reference applications do, except for Enter or Tab on a
+/// non-empty typed query (`drafting`, no pointer press): that commits a typed name, which picks the family alone, as a name
+/// typed without the list does.
+fn row_style(catalog: &Catalog, ctx: &egui::Context, drafting: bool, family: &str, style: Option<&str>) -> Option<String> {
+    if let Some(style) = style {
+        return Some(style.to_owned());
+    }
+    let typed = drafting && !ctx.input(|input| input.pointer.any_down() || input.pointer.any_released());
+    if typed { None } else { style_faces(catalog, family).into_iter().next().map(|face| face.style) }
 }
 
 fn class_label(class: FontClass, words: &FontPickerWords) -> Label {
@@ -1139,7 +1158,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         popup.close(cx);
     } else if let Some((family, style)) = chosen.and_then(Slot::pick) {
         picker.picked = Some(family.to_owned());
-        picker.picked_style = style.map(str::to_owned);
+        // A query typed and deleted again is no typed name: the family row is a row pick.
+        picker.picked_style = row_style(catalog, &cx.response.ctx, drafting && !query.trim().is_empty(), family, style);
         end_preview(picker, cx);
         // A press on a row can end a typed name first, and that commit may already have set this family. A typed query
         // the press held ends, so the field shows the picked family's name.
