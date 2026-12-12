@@ -25,12 +25,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
-use super::Limits;
+use super::{FreeMemory, Limits};
 
 /// The argument that makes the app a worker.
 pub const WORKER_ARG: &str = "--dwg-worker";
 /// Bumped when the messages change: an app updated while running may start a newer copy.
-const PROTOCOL: u8 = 2;
+const PROTOCOL: u8 = 3;
 const DECODE: u8 = 1;
 const ENCODE: u8 = 2;
 const CRASH: u8 = 0xff;
@@ -40,8 +40,10 @@ const TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MAX_NOTES_BYTES: u64 = 64 << 20;
 /// Most bytes accepted as a written DWG.
 const MAX_DWG_REPLY: u64 = 2 << 30;
-/// Most bytes one request holds: the largest input, whichever the direction, and its header.
-const MAX_REQUEST: u64 = (2 << 30) + 256;
+/// Most bytes one request holds: the largest input, whichever the direction (a DXF to write may
+/// take up to [`Limits::MAX_DXF_BYTES`]), and its header (at most 539 bytes with both version
+/// strings at their longest).
+const MAX_REQUEST: u64 = Limits::MAX_DXF_BYTES + 1024;
 /// What a conversion says when it has no worker and is not allowed to run here.
 const NO_WORKER: &str = "DWG: no worker is configured, so this file was not converted; \
      call use_worker or use_own_worker at startup, or allow_in_process for input that is trusted";
@@ -123,26 +125,34 @@ pub fn encode_noted(dxf: &[u8], version: &str) -> Result<(Vec<u8>, super::Unwrit
 /// [`encode_noted`] for a DXF whose carried-over groups were read from a file of version `kept`
 /// ([`super::dxf_to_dwg_kept_noted`]); `None` is [`encode_noted`].
 pub fn encode_kept_noted(dxf: &[u8], version: &str, kept: Option<&str>) -> Result<(Vec<u8>, super::Unwritten), String> {
+    encode_kept_noted_with(dxf, version, kept, Limits::DEFAULT)
+}
+
+/// [`encode_kept_noted`] within `limits` ([`super::dxf_to_dwg_noted_with`]): saving a drawing as
+/// DWG takes [`Limits::for_saving`], so a drawing that opened can be saved.
+pub fn encode_kept_noted_with(dxf: &[u8], version: &str, kept: Option<&str>, limits: Limits) -> Result<(Vec<u8>, super::Unwritten), String> {
     if u8::try_from(version.len()).is_err() {
         return Err(super::unsupported(version));
     }
     // A kept version too long to send is unsupported by this bridge and changes nothing.
     let kept = kept.filter(|k| u8::try_from(k.len()).is_ok());
-    let mut header = request(ENCODE, Limits::DEFAULT, version);
+    // Before starting a process, and so the same limit holds with or without one: the size is
+    // checked before anything is decoded.
+    if dxf.len() > limits.max_dxf_bytes {
+        return encode_here(dxf, version, kept, limits);
+    }
+    let mut header = request(ENCODE, limits, version);
     push_str(&mut header, kept.unwrap_or(""));
     match call(&header, dxf, MAX_DWG_REPLY, "writing this file") {
         Some(reply) => reply?.map(|(dwg, notes)| (dwg, unwritten_from(&notes))),
-        None if in_process_allowed() => encode_here(dxf, version, kept),
+        None if in_process_allowed() => encode_here(dxf, version, kept, limits),
         None => Err(NO_WORKER.to_string()),
     }
 }
 
 /// The conversion in this process.
-fn encode_here(dxf: &[u8], version: &str, kept: Option<&str>) -> Result<(Vec<u8>, super::Unwritten), String> {
-    match kept {
-        Some(kept) => super::dxf_to_dwg_kept_noted(dxf, version, kept),
-        None => super::dxf_to_dwg_noted(dxf, version),
-    }
+fn encode_here(dxf: &[u8], version: &str, kept: Option<&str>, limits: Limits) -> Result<(Vec<u8>, super::Unwritten), String> {
+    super::dxf_to_dwg_noted_with(dxf, version, kept, limits)
 }
 
 fn unwritten_from(notes: &[String]) -> super::Unwritten {
@@ -162,11 +172,27 @@ pub fn crash_worker_for_test() -> Result<(), String> {
 }
 
 fn request(op: u8, limits: Limits, version: &str) -> Vec<u8> {
+    // What the limits know of the free memory: its kind in one byte, the figure (or 0) before it.
+    let (kind, free) = match limits.memory {
+        FreeMemory::Fixed => (0, 0),
+        FreeMemory::NotRead => (1, 0),
+        FreeMemory::Read(free) => (2, free),
+        FreeMemory::Set(free) => (3, free),
+    };
     let mut r = vec![PROTOCOL, op];
     r.extend((limits.max_dwg_bytes as u64).to_le_bytes());
     r.extend((limits.max_dxf_bytes as u64).to_le_bytes());
+    r.extend(free.to_le_bytes());
+    r.push(kind);
     push_str(&mut r, version);
     r
+}
+
+/// Whether a request of `header` and `payload` bytes fits what the worker reads ([`MAX_REQUEST`]).
+/// A request carries no length of its own, so a longer one, which limits built by hand allow,
+/// would reach the worker cut short instead of being refused.
+fn fits_request(header: u64, payload: u64) -> bool {
+    header.saturating_add(payload) <= MAX_REQUEST
 }
 
 /// `text` with a one-byte length before it; callers keep it under 256 bytes.
@@ -188,6 +214,13 @@ fn call(header: &[u8], payload: &[u8], reply_limit: u64, doing: &str) -> Option<
         c.args(&worker.args);
         c
     };
+    if !fits_request(header.len() as u64, payload.len() as u64) {
+        return Some(Err(format!(
+            "DWG: {} is more than the worker accepts for {doing} ({} at most)",
+            super::mb(payload.len() as u64),
+            super::mb(Limits::MAX_DXF_BYTES)
+        )));
+    }
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {
@@ -308,15 +341,24 @@ fn handle(mut b: &[u8]) -> Reply {
     let op = take(&mut b, 1).and_then(<[u8]>::first).copied().ok_or_else(bad)?;
     let max_dwg_bytes = take_u64(&mut b).and_then(|n| usize::try_from(n).ok()).ok_or_else(bad)?;
     let max_dxf_bytes = take_u64(&mut b).and_then(|n| usize::try_from(n).ok()).ok_or_else(bad)?;
+    let free = take_u64(&mut b).ok_or_else(bad)?;
+    let memory = match take(&mut b, 1).and_then(<[u8]>::first) {
+        Some(0) => FreeMemory::Fixed,
+        Some(1) => FreeMemory::NotRead,
+        Some(2) => FreeMemory::Read(free),
+        Some(3) => FreeMemory::Set(free),
+        _ => return Err(bad()),
+    };
+    let limits = Limits { max_dwg_bytes, max_dxf_bytes, memory };
     let version_len = take(&mut b, 1).and_then(<[u8]>::first).copied().ok_or_else(bad)?;
     let version = take(&mut b, usize::from(version_len)).and_then(|v| std::str::from_utf8(v).ok()).ok_or_else(bad)?;
     match op {
-        DECODE => super::dwg_to_dxf_noted(b, Limits { max_dwg_bytes, max_dxf_bytes }),
+        DECODE => super::dwg_to_dxf_noted(b, limits),
         ENCODE => {
             // The version the DXF's carried-over groups were read from; empty for none.
             let kept_len = take(&mut b, 1).and_then(<[u8]>::first).copied().ok_or_else(bad)?;
             let kept = take(&mut b, usize::from(kept_len)).and_then(|v| std::str::from_utf8(v).ok()).ok_or_else(bad)?;
-            encode_here(b, version, (!kept.is_empty()).then_some(kept))
+            encode_here(b, version, (!kept.is_empty()).then_some(kept), limits)
                 .map(|(dwg, left_out)| (dwg, left_out.iter().map(|(kind, n)| format!("{kind}\t{n}")).collect()))
         }
         CRASH => std::process::abort(),
@@ -397,6 +439,35 @@ mod tests {
             let err = handle(&request).unwrap_err();
             assert_ne!(err, bad, "kept {kept:?}");
         }
+    }
+
+    /// Every field of the limits reaches the worker: a DXF one byte over its limit is refused
+    /// there, with the memory note for what the limits knew of the memory and none for fixed
+    /// limits. A kind byte other than 0 to 3 is a request it can't read.
+    #[test]
+    fn the_limits_reach_the_worker_whole() {
+        let dxf = b"0\nEOF\n";
+        let limits = Limits { max_dxf_bytes: dxf.len() - 1, ..Limits::for_memory(64 << 30) };
+        for memory in [FreeMemory::Fixed, FreeMemory::NotRead, FreeMemory::Read(64 << 30), FreeMemory::Set(64 << 30)] {
+            let mut request = self::request(ENCODE, Limits { memory, ..limits }, "AC1032");
+            push_str(&mut request, "");
+            request.extend(dxf);
+            let e = handle(&request).unwrap_err();
+            assert!(e.contains("larger than the"), "{e}");
+            assert_eq!(e.contains(crate::MEMORY_ENV), memory != FreeMemory::Fixed, "{e}");
+        }
+        let mut odd = self::request(DECODE, Limits::DEFAULT, "");
+        odd[2 + 3 * 8] = 4;
+        assert_eq!(handle(&odd).unwrap_err(), "the DWG worker got a request it can't read (a different bridge version?)");
+    }
+
+    /// A request longer than the worker reads is refused before it is sent, never cut short; the
+    /// largest DXF with both version strings at their longest still fits.
+    #[test]
+    fn a_request_longer_than_the_worker_reads_is_refused() {
+        assert!(fits_request(539, Limits::MAX_DXF_BYTES));
+        assert!(!fits_request(539, Limits::MAX_DXF_BYTES + 1024));
+        assert!(!fits_request(u64::MAX, 1), "no overflow");
     }
 
     /// A conversion is refused rather than run here, and a worker that cannot start is an error:
