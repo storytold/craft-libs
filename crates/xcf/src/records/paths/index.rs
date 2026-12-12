@@ -12,8 +12,9 @@ fn check(keep_going: &dyn Fn() -> bool) -> Result<()> {
 pub(crate) struct Table {
     pub start: usize,
     pub end: Option<usize>,
-    /// Slot bytes observed without overlapping a forward target are excluded,
-    /// even when no complete table terminator could be established.
+    /// End of the slots inspected before the forward target bound. Without a
+    /// terminator, this limits metadata scanning while drawable framing stays
+    /// at the channel-table boundary.
     pub minimum_end: usize,
     /// Earliest target bounds the pointer envelope when its zero is missing.
     pub target_start: Option<usize>,
