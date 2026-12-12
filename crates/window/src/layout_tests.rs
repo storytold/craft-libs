@@ -63,6 +63,8 @@ fn every_desktop_grammar_places_the_buttons_it_names() {
     for raw in [
         names("appmenu:close"),
         placement(&[], &["close"]),
+        // An unknown name on the leading end must not take Close away from the trailing end.
+        placement(&[" close "], &["close", "minimize "]),
         RawLayout::Kwin { left: Some("".into()), right: Some("X".into()) },
         RawLayout::Xfwm("O|C".into()),
         RawLayout::Openbox("NLC".into()),

@@ -260,8 +260,9 @@ impl Layout {
         let mut seen = Vec::new();
         match raw {
             RawLayout::Placement { leading, trailing } => {
-                let leading = buttons(leading.iter().map(String::as_str), &mut seen, gtk_button);
-                let trailing = buttons(trailing.iter().map(String::as_str), &mut seen, gtk_button);
+                // The portal supplies whole names, not a comma list. Spaces are part of each name.
+                let leading = unique(leading.iter().filter_map(|name| gtk_button(name)), &mut seen);
+                let trailing = unique(trailing.iter().filter_map(|name| gtk_button(name)), &mut seen);
                 if rtl {
                     Self { left: trailing.into_iter().rev().collect(), right: leading.into_iter().rev().collect() }
                 } else {
