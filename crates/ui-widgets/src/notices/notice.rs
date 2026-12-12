@@ -780,11 +780,12 @@ impl Component for Notice<'_> {
             ),
         };
         let lead = if key.layout == NoticeLayout::Centred { cx.tokens.space.gap.section } else { 0.0 };
-        let bar_ink = if key.layout == NoticeLayout::Bar { Some(message.color.clone()) } else { None };
-        let brand = TextLook::new(TypeRole::Display, bar_ink.clone().unwrap_or_else(|| stateful(normal)));
-        let byline = TextLook::new(TypeRole::Label, bar_ink.clone().unwrap_or_else(|| stateful(faint)));
-        let line = TextLook::new(message.role, bar_ink.clone().unwrap_or_else(|| stateful(muted)));
-        let more = TextLook::new(message.role, bar_ink.unwrap_or_else(|| stateful(faint)));
+        // The muted and faint inks are tuned for the ordinary surfaces: a bar or a toast paints everything in its own ink.
+        let own_ink = matches!(key.layout, NoticeLayout::Bar | NoticeLayout::Toast).then(|| message.color.clone());
+        let brand = TextLook::new(TypeRole::Display, own_ink.clone().unwrap_or_else(|| stateful(normal)));
+        let byline = TextLook::new(TypeRole::Label, own_ink.clone().unwrap_or_else(|| stateful(faint)));
+        let line = TextLook::new(message.role, own_ink.clone().unwrap_or_else(|| stateful(muted)));
+        let more = TextLook::new(message.role, own_ink.unwrap_or_else(|| stateful(faint)));
         NoticeStyle {
             surface,
             metrics: Metrics::new().padding(padding).gap(if window { cx.tokens.space.gap.stack } else { control.gap }),

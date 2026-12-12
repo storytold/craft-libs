@@ -56,6 +56,9 @@ pub(crate) struct View {
     /// The axes the area scrolls along (x, y).
     pub(crate) axes: (bool, bool),
     pub(crate) rtl: bool,
+    /// The content runs in a unit its row counts in no room along x (`layout::counts_in_no_room`): what the view shows
+    /// bounds nothing there.
+    pub(crate) no_room_x: bool,
 }
 
 impl View {
@@ -269,8 +272,8 @@ impl Measured {
     }
 }
 
-/// Where a memoized view ran: it replays only at a place of the same size, layer, layout, AccessKit state, opacity, flow
-/// and environment, and its record moves with the room's position (`Place::shift_to`).
+/// Where a memoized view ran: it replays only at a place with the same layout and interaction state, and its record
+/// moves with the room's position (`Place::shift_to`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Place {
     /// The region its parent offered it.
@@ -291,6 +294,8 @@ pub(crate) struct Place {
     /// The opacity everything painted in the room is faded to (`Ui::opacity`, a layer fading in or out): the run's
     /// colours hold it.
     pub(crate) opacity: f32,
+    /// Exiting overlays do not register wheel takers. Reopening at the same opacity must register them again.
+    pub(crate) overlay_exiting: bool,
     /// The scope's environment (`Env::key`): its tokens (theme, density), scale, direction, language and whether the
     /// window is active.
     pub(crate) env: EnvKey,
@@ -322,8 +327,8 @@ impl Place {
     }
 
     /// How a run at this place that took `rect` replays at `now`, or `None` when it cannot. The room may have moved;
-    /// its size, the layer, layout, scale, font atlas, AccessKit state and access mapping, opacity, flow and environment are the ones the run
-    /// had. A record
+    /// its size, layer, layout, scale, font atlas, AccessKit state and mapping, opacity, overlay exit state, flow, and
+    /// environment match the run. A record
     /// that shows an overlay replays only at the room and clip of its run (`Record::pinned`). Any other record moves by
     /// the room's move when that keeps where a run places content (`keeps_placement`, so a moved record is what a run
     /// there gives) and, for a move, the record holds nothing a move cannot place (`Record::movable`: no paint
@@ -345,6 +350,7 @@ impl Place {
             && now.access == self.access
             && now.access_map == self.access_map
             && now.opacity == self.opacity
+            && now.overlay_exiting == self.overlay_exiting
             && now.env == self.env
             && now.flow == self.flow;
         let placeable = if record.pinned() {
@@ -848,13 +854,13 @@ fn moved(ctx: &Context, settled: &Settled, view: Option<(Option<View>, Option<Vi
 
 /// Whether a press that is held started in `rect` (shown) on `layer`, outside the rects `holes` (on `layer`) the run left
 /// to content shown after it, or in one of the overlay layers `overlays` shown, with the layer the top layer at its
-/// origin, so a press on an overlay above the view leaves it alone. A press that started in a hole is the later
-/// content's wherever it drags to: a stroke that leaves a canvas is still the canvas's; a drag that started on the view
-/// (a tab) runs it wherever it goes, as before.
+/// origin when the press went down, so a press on an overlay above the view leaves it alone even after that overlay
+/// moves off the origin. A press that started in a hole is the later content's wherever it drags to: a stroke that
+/// leaves a canvas is still the canvas's; a drag that started on the view (a tab) runs it wherever it goes, as before.
 fn pressed(ctx: &Context, layer: Layer, rect: Rect, overlays: &[replay::ShownLayer], holes: &[Rect]) -> bool {
-    let Some(origin) = input_state::held_press_origin(ctx) else { return false };
-    (on_layer(ctx, layer, rect, origin) && !in_hole(ctx, layer, holes, origin))
-        || overlays.iter().any(|shown| on_layer(ctx, shown.layer, shown.rect, origin))
+    let Some((origin, top)) = crate::runtime::pointer::egui_held_press(ctx) else { return false };
+    (on_top_layer(ctx, layer, rect, origin, top) && !in_hole_on(ctx, layer, holes, origin, top))
+        || overlays.iter().any(|shown| on_top_layer(ctx, shown.layer, shown.rect, origin, top))
 }
 
 /// Whether egui's dragged widget is one of the kept run `settled`'s, outside the rects `holes` (on the run's layer) the
@@ -862,19 +868,29 @@ fn pressed(ctx: &Context, layer: Layer, rect: Rect, overlays: &[replay::ShownLay
 /// began in a hole over content that takes none lands on the run's widget around it, which shows nothing there.
 fn dragged_widget(ctx: &Context, settled: &Settled, dragged: Option<Id>, holes: &[Rect]) -> bool {
     dragged.is_some_and(|widget| settled.record.widgets.contains(&widget))
-        && !input_state::held_press_origin(ctx).is_some_and(|origin| in_hole(ctx, settled.place.layer, holes, origin))
+        && !crate::runtime::pointer::egui_held_press(ctx).is_some_and(|(origin, top)| in_hole_on(ctx, settled.place.layer, holes, origin, top))
+}
+
+/// Whether `at` (screen points) lies in `rect` on `layer`, with `layer` matching `top`.
+fn on_top_layer(ctx: &Context, layer: Layer, rect: Rect, at: egui::Pos2, top: Option<Layer>) -> bool {
+    let screen = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
+    screen.contains(at) && top == Some(layer)
 }
 
 /// Whether `at` (screen points) lies in `rect` on `layer`, with the layer the top layer there.
 fn on_layer(ctx: &Context, layer: Layer, rect: Rect, at: egui::Pos2) -> bool {
-    let screen = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
-    screen.contains(at) && ctx.layer_id_at(at) == Some(layer)
+    on_top_layer(ctx, layer, rect, at, ctx.layer_id_at(at))
+}
+
+/// Whether `at` (screen points) lies in one of the rects `holes` on `layer` (`replay::hole`), with `layer` matching `top`.
+fn in_hole_on(ctx: &Context, layer: Layer, holes: &[Rect], at: egui::Pos2, top: Option<Layer>) -> bool {
+    holes.iter().any(|hole| on_top_layer(ctx, layer, *hole, at, top))
 }
 
 /// Whether `at` (screen points) lies in one of the rects `holes` on `layer` (`replay::hole`), with the layer the top
 /// layer there: an overlay above the hole takes the point from it.
 fn in_hole(ctx: &Context, layer: Layer, holes: &[Rect], at: egui::Pos2) -> bool {
-    holes.iter().any(|hole| on_layer(ctx, layer, *hole, at))
+    in_hole_on(ctx, layer, holes, at, ctx.layer_id_at(at))
 }
 
 /// Whether the pointer input of this pass reaches the kept run `settled`, which replays at `rect` (shown), moved by

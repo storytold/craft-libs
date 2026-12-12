@@ -18,6 +18,19 @@ fn set_offset(draft: &mut LayerStyleDraft, n: u32, offset: [f64; 2]) {
 // Per effect, the field keys in order with their kinds and ranges match the table in
 // `EffectSpec::photoshop`'s doc (Outer Glow: Technique before Spread, Range after Contour).
 
+// photocraft#14944, #14917: both glow pages draw Noise right under Opacity, ahead of the Color
+// and Technique rows, so a host shows the reference order without reordering the spec.
+#[trial]
+fn the_glow_pages_put_noise_right_under_opacity() {
+    for kind in [EffectKind::OuterGlow, EffectKind::InnerGlow] {
+        let rows: Vec<String> = EffectSpec::photoshop(kind).fields.iter().map(|f| f.key.to_string()).collect();
+        let at = |key: &str| rows.iter().position(|k| k == key);
+        let (opacity, noise) = (at("opacity"), at("noise"));
+        assert!(opacity.is_some() && noise == opacity.map(|o| o + 1), "{}: Noise follows Opacity in {rows:?}", kind.key());
+        assert!(noise < at("color") && noise < at("technique"), "{}: Noise comes before Color and Technique in {rows:?}", kind.key());
+    }
+}
+
 // The ten tables' defaults equal PhotoCraft's engine `effect_defaults` (Drop Shadow Multiply,
 // black, 75, 120°, global light, 5, 0, 5; Satin Multiply, 50, 19°, 11, 14, anti-aliased, inverted).
 

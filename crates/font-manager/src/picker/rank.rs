@@ -339,7 +339,12 @@ impl FamilyInfos {
                 ranked.push((found.rank, row));
             }
         }
-        ranked.sort_by(|(a_rank, a), (b_rank, b)| a_rank.cmp(b_rank).then_with(|| language.collator.compare(&a.shown, &b.shown)));
+        // In the browse list the name-language preference changes the caption, not the family's place.
+        let browse = matcher.is_empty();
+        ranked.sort_by(|(a_rank, a), (b_rank, b)| {
+            let (a_name, b_name) = if browse { (&a.family, &b.family) } else { (&a.shown, &b.shown) };
+            a_rank.cmp(b_rank).then_with(|| language.collator.compare(a_name, b_name))
+        });
         let rows: Vec<FamilyRow> = ranked.into_iter().map(|(_, row)| row).collect();
         if cache.len() >= RANKINGS_HELD {
             cache.remove(0);
@@ -1054,6 +1059,18 @@ fn list_with_read(
         rows.retain(|r| {
             !infos.families.contains_key(&r.family)
                 || matches!(read(&r.family, ReadKind::Scripts), Some(FontRead::Scripts(scripts)) if scripts.contains(&script))
+        });
+    }
+    if let Some(preset) = filters.indic_preset {
+        rows.retain(|r| {
+            if !preset.family_matches(&r.family) {
+                return false;
+            }
+            infos.families.contains_key(&r.family)
+                && matches!(
+                    read(&r.family, ReadKind::Scripts),
+                    Some(FontRead::Scripts(scripts)) if preset.scripts().iter().any(|script| scripts.contains(script))
+                )
         });
     }
     if filters.properties.any() {
