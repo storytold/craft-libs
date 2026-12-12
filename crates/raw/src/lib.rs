@@ -84,6 +84,8 @@ mod hasselblad;
 #[cfg(feature = "arw")]
 mod arw;
 #[cfg(feature = "arw")]
+mod arw1;
+#[cfg(feature = "arw")]
 mod arw6;
 #[cfg(feature = "arw")]
 mod arw6_curve;
