@@ -14,6 +14,8 @@ pub mod browser;
 /// Direct local-CUPS transport, independent of command-line spooler selection.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cups;
+/// Sheets drawn by the application, sent through GDI (Windows).
+mod drawn;
 #[cfg(any(test, windows))]
 mod font_names;
 #[cfg(any(test, windows))]
@@ -26,6 +28,7 @@ pub mod manual_duplex;
 pub mod raster;
 pub mod spool;
 pub mod submission;
+pub use drawn::{DrawnSheet, MAX_DRAWN_PAGES, SheetPainter, submit_drawn};
 
 pub(crate) mod dev_mode;
 #[cfg(any(test, windows))]
