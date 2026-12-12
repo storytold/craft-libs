@@ -137,6 +137,9 @@ craft_ui::words! {
         noise: "saveForWeb.noise" = "Noise";
         amount: "saveForWeb.amount" = "Amount";
         transparency: "saveForWeb.transparency" = "Transparency";
+        transparency_dither: "saveForWeb.transparencyDither" = "Transparency Dither";
+        no_transparency_dither: "saveForWeb.noTransparencyDither" = "No Transparency Dither";
+        transparency_amount: "saveForWeb.transparencyAmount" = "Transparency Amount";
         interlaced: "saveForWeb.interlaced" = "Interlaced";
         web_snap: "saveForWeb.webSnap" = "Web Snap";
         lossy: "saveForWeb.lossy" = "Lossy";
