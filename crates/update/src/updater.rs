@@ -991,6 +991,7 @@ impl Updater {
         }
         if let Some(check) = dialogs.get_mut::<UpdateCheckDialog>() {
             check.set_app(self.app);
+            check.set_known_install(self.known.as_ref().map(|(release, installs)| (release.tag.as_str(), *installs)));
         }
         self.sync(dialogs);
         action

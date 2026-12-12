@@ -91,8 +91,7 @@ pub struct Floating<P> {
     pub native: Option<Placement>,
     /// The edge of the float area, in reading order, the window keeps to, as the area decided it from where the strip
     /// of the collapsed column was dropped ([`Action::MoveFloating`](super::Action::MoveFloating),
-    /// [`Target::Float`](super::Target::Float)): the collapsed column shows against that edge of `rect`, and the
-    /// title row's double arrow sits at that end. `None`: the edge nearer `rect`, which the area takes. Collapsing
+    /// [`Target::Float`](super::Target::Float)): the collapsed column shows against that edge of `rect`. `None`: the edge nearer `rect`, which the area takes. Collapsing
     /// the column clears it, so the strip hangs from the edge the expanded window showed.
     pub edge: Option<DockEdge>,
 }

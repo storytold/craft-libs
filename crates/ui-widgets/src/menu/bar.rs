@@ -164,6 +164,7 @@ impl Component for TitleFace {
                 chord: None,
                 detail: None,
             },
+            cx.style.icon.side,
         )
     }
 

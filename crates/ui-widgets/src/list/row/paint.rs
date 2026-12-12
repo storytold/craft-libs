@@ -53,7 +53,7 @@ impl ListRow<'_> {
                         item.show(ui, field_key(at), Rect::from_center_size(slot.center(), Vec2::new(slot.width(), height)));
                     }
                 }
-                TrailingItem::Part { part, face, enabled, revealed, .. } => {
+                TrailingItem::Part { part, face, enabled, revealed, on, .. } => {
                     let key = part.part();
                     if !Self::part_shown(cx, key, *revealed, selected, self.menu_open) {
                         continue;
@@ -65,8 +65,10 @@ impl ListRow<'_> {
                             icon.color.get_or_insert(cx.resolve(&cx.style.trailing_icon.color));
                             ui.draw().icon(shape, &icon);
                         }
+                        // A part that shows a state that holds rests in the control's ink, a rail action in the faint one.
                         TrailingFace::Icon(icon) => {
-                            ui.face(key, IconButton::new(icon.clone()).focusable(false).enabled(*enabled).glyphs(GlyphRole::PanelRail))
+                            let role = if *on { GlyphRole::Control } else { GlyphRole::PanelRail };
+                            ui.face(key, IconButton::new(icon.clone()).focusable(false).enabled(*enabled).glyphs(role))
                         }
                         TrailingFace::Disclosure { open } => ui.face(key, Disclosure::new(Bind::given(*open)).node(false).enabled(*enabled)),
                         TrailingFace::Strong(text) => {

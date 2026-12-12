@@ -1180,3 +1180,102 @@ fn a_toned_glyph_badge_draws_its_glyph_in_its_tone() {
     let (neutral, accent) = (painted(Tone::Neutral), painted(Tone::Accent));
     assert!(accent.iter().any(|colour| !neutral.contains(colour)), "the accent badge paints a glyph ink the neutral one does not");
 }
+
+/// What a tile with a transparent `.thumb` painter paints: the rect the painter was given, the filled rects, the
+/// stroked rects, and the sunken plate when it paints one. `selected` and `hovered` ring it; `band` puts its actions in
+/// a band (the Organize grid's tiles).
+struct PainterTile {
+    picture: Rect,
+    fills: Vec<Rect>,
+    strokes: Vec<Rect>,
+    plate: Option<Rect>,
+}
+
+fn painter_tile(plateless: bool, band: bool, selected: bool, hovered: bool) -> PainterTile {
+    use craft_ui::runtime::env::Env;
+    use craft_ui::tile_grid::TileActionPlace;
+    use std::cell::Cell;
+    let mut frames = Frames::new();
+    let painter = Cell::new(None);
+    let (mut sunken, mut shapes) = (Color32::TRANSPARENT, Vec::new());
+    let mut body = |ui: &mut egui::Ui| {
+        let [r, g, b, a] = Env::of(ui).tokens.tokens().color.surface.sunken.0;
+        sunken = Color32::from_rgba_unmultiplied(r, g, b, a);
+        let region = Rect::from_min_size(pos2(20.0, 20.0), vec2(160.0, 200.0));
+        in_region(ui, region, |ui| {
+            // A painter whose art sits on the surface under the tile: it paints no ground of its own.
+            let tile = Tile::new("Painter").thumb(ThumbAspect::SQUARE, |_, rect| painter.set(Some(rect))).selected(selected);
+            let tile = if band { tile.action_place(TileActionPlace::Band) } else { tile };
+            let _ = (if plateless { tile.plateless() } else { tile }).show(ui);
+        });
+    };
+    for _ in 0..3 {
+        painter.set(None);
+        if hovered {
+            frames.frame(vec![egui::Event::PointerMoved(pos2(100.0, 60.0))], &mut body);
+        }
+        shapes = frames.frame_shapes(&mut body);
+    }
+    let picture = painter.get().expect("the tile calls its painter");
+    let fills: Vec<(Rect, Color32)> = shapes
+        .iter()
+        .filter_map(|shape| if let Shape::Rect(r) = shape { Some((r.rect, r.fill)).filter(|(_, fill)| fill.a() > 0) } else { None })
+        .collect();
+    let plate = fills.iter().find(|(rect, fill)| *fill == sunken && rect.area() > 100.0).map(|(rect, _)| *rect);
+    let strokes = shapes
+        .iter()
+        .filter_map(|shape| if let Shape::Rect(r) = shape { (r.stroke.width > 0.0 && r.stroke.color.a() > 0).then_some(r.rect) } else { None })
+        .collect();
+    PainterTile { picture, fills: fills.into_iter().map(|(rect, _)| rect).collect(), strokes, plate }
+}
+
+/// A plateless tile with a transparent `.thumb` painter paints no sunken plate under it (a default one keeps it), and
+/// its hover and selection rings go around the painter's rect without filling it, so the art is not flooded by the
+/// accent or the muted ink.
+#[trial]
+fn a_plateless_painter_tile_paints_no_plate_and_its_rings_leave_the_picture_clear() {
+    let default = painter_tile(false, false, false, false);
+    let plate = default.plate.expect("a default tile paints the plate under its painter");
+    assert!(plate.contains_rect(default.picture.shrink(1.0)), "the plate lies under the painter: {plate:?}, {:?}", default.picture);
+    let plain = painter_tile(true, false, false, false);
+    assert!(plain.plate.is_none(), "a plateless tile paints no plate under its painter: {:?}", plain.fills);
+    for (selected, hovered) in [(false, false), (true, false), (false, true)] {
+        let tile = painter_tile(true, false, selected, hovered);
+        let picture = tile.picture;
+        let inside = picture.shrink(1.0);
+        assert!(
+            !tile.fills.iter().any(|r| overlap(r, &inside)),
+            "selected {selected}, hovered {hovered}: nothing fills the painter's rect {picture:?}: {:?}",
+            tile.fills
+        );
+        if selected || hovered {
+            assert!(
+                tile.strokes.iter().any(|r| r.contains_rect(picture) && picture.expand(2.0).contains_rect(*r)),
+                "selected {selected}, hovered {hovered}: a ring is stroked around the painter's rect: {:?}",
+                tile.strokes
+            );
+        }
+    }
+}
+
+/// A selected band tile is selected as a whole card, with no picture well of its own, and `.plateless()` changes
+/// neither: the selection fill still covers the whole tile, picture included, and the selected tile paints the same
+/// with it as without.
+#[trial]
+fn a_selected_band_tile_keeps_its_whole_card_selection_and_no_picture_well() {
+    let unselected = painter_tile(false, true, false, false);
+    let selected = painter_tile(false, true, true, false);
+    let picture = selected.picture;
+    let whole = |tile: &PainterTile| tile.fills.iter().copied().filter(|r| r.contains_rect(picture.expand(1.0))).collect::<Vec<_>>();
+    assert!(whole(&unselected).is_empty(), "an unselected band tile has no fill over its picture: {:?}", unselected.fills);
+    assert!(!whole(&selected).is_empty(), "a selected band tile's fill covers the whole tile, picture included: {:?}", selected.fills);
+    for tile in [&unselected, &selected] {
+        assert!(tile.plate.is_none(), "a band tile paints no picture well: {:?}", tile.fills);
+        let wells: Vec<_> = tile.fills.iter().filter(|r| overlap(r, &picture.shrink(1.0)) && !r.contains_rect(picture.expand(1.0))).collect();
+        assert!(wells.is_empty(), "no fill sits on the picture alone: {wells:?}");
+    }
+    let plateless = painter_tile(true, true, true, false);
+    assert_eq!(plateless.picture, selected.picture, "plateless moves no band picture");
+    assert_eq!(plateless.fills, selected.fills, "plateless changes no band tile's fills");
+    assert_eq!(plateless.strokes, selected.strokes, "plateless changes no band tile's outline or frame");
+}

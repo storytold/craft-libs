@@ -483,7 +483,9 @@ pub enum HeaderRoom {
     #[default]
     Half,
     /// The whole padding above the row and again under it: a dialog's title row, whose close x then stands as far from
-    /// the top edge as from the end edge.
+    /// the top edge as from the end edge. Where the container's room is too short for its header, its footer, its end
+    /// region and a control row of its body (`size.control.md`), or the body's own height when shorter, as shown,
+    /// with this room, the header keeps `Half`'s room instead.
     Full,
 }
 
@@ -494,6 +496,12 @@ impl HeaderRoom {
             HeaderRoom::Half => HALF_ROOM,
             HeaderRoom::Full => 1.0,
         }
+    }
+
+    /// The share the header keeps where the container's room is too short for its whole share: [`HeaderRoom::Half`]'s,
+    /// or its own when that is less.
+    pub(crate) fn least_share(self) -> f32 {
+        self.share().min(HALF_ROOM)
     }
 }
 
@@ -866,11 +874,13 @@ pub struct Scroll {
     pub indicator: ScrollIndicator,
     /// Whether an overlay bar also shows while the pointer is away from the container.
     pub at_rest: bool,
+    /// The distance a vertical overlay bar keeps from the container's end edge, in points ([`Scroll::clear`]).
+    pub clear: f32,
 }
 
 impl Scroll {
     const fn on(axes: ScrollAxes) -> Scroll {
-        Scroll { axes, anchor: ScrollAnchor::Start, notch: Notch::Lines(3.0), indicator: ScrollIndicator::Bar, at_rest: false }
+        Scroll { axes, anchor: ScrollAnchor::Start, notch: Notch::Lines(3.0), indicator: ScrollIndicator::Bar, at_rest: false, clear: 0.0 }
     }
 
     /// Shows the overflow along y as scroll strips instead of a bar.
@@ -900,6 +910,14 @@ impl Scroll {
     /// another indicator already shows at rest.
     pub const fn at_rest(mut self) -> Scroll {
         self.at_rest = true;
+        self
+    }
+
+    /// Keeps a vertical overlay bar `clear` points inside the container's end edge, as far as the end padding reaches,
+    /// for a container whose edge something else takes the pointer at: a docked rail's lies under the divider that
+    /// resizes its column. A bar of another indicator stays at the edge.
+    pub const fn clear(mut self, clear: f32) -> Scroll {
+        self.clear = clear;
         self
     }
 
@@ -1158,6 +1176,8 @@ pub struct ContainerProps {
     pub collection_body: bool,
     /// The labelled rows of the body share the widest label as one column.
     pub label_column: bool,
+    /// The labelled rows of a named body read the label column of the group around ([`joins_labels`](Self::joins_labels)).
+    pub joins_labels: bool,
     /// A lead slot before a beside label (`Container::lead`), for one icon-only control (an inspector's keyframe
     /// toggle). It hangs in the room before the row's start edge (an inspector's indent under a section's disclosure),
     /// so every label of a group keeps its column whether or not its field has a lead; the room is the caller's.
@@ -1262,6 +1282,7 @@ impl ContainerProps {
             outer_edit: false,
             collection_body: false,
             label_column: false,
+            joins_labels: false,
             lead: false,
             fit_rank: None,
             labels: None,
@@ -1546,6 +1567,14 @@ impl ContainerProps {
     /// their lead column of marks and icons through it.
     pub const fn label_column(mut self, on: bool) -> Self {
         self.label_column = on;
+        self
+    }
+
+    /// The labelled rows of a container with a label of its own read the label column of the group around it, as the
+    /// rows of a plain stack or section do. With a label column of its own ([`label_column`](Self::label_column)) the
+    /// body keeps that column.
+    pub const fn joins_labels(mut self, on: bool) -> Self {
+        self.joins_labels = on;
         self
     }
 

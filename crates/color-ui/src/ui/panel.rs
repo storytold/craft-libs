@@ -246,7 +246,8 @@ pub struct ColorPanelState {
     /// The FillStroke layout shows the Recent Colors slot.
     pub recent_colors: bool,
     /// The R, G and B rows count percents, 0 to 100, in place of 0 to 255; Web Color's rows keep 0 to 255. A double
-    /// click on a units cell ([`ColorPanel::rgb_units_cell`]) switches it.
+    /// click on a units cell ([`ColorPanel::rgb_units_cell`]), or Enter, Space or an assistive-technology click on it,
+    /// switches it.
     pub rgb_percent: bool,
 }
 
@@ -587,9 +588,10 @@ impl<'a> ColorPanel<'a> {
         self
     }
 
-    /// A units cell right of each R, G and B field (not Web Color's): a double click on it switches
-    /// [`ColorPanelState::rgb_percent`]. The cell has no keyboard stop, so a host that turns it on offers the same
-    /// switch as a command that writes `rgb_percent`. Off by default.
+    /// A units cell right of each R, G and B field (not Web Color's, nor a row that keeps exact float values): a double
+    /// click on it switches [`ColorPanelState::rgb_percent`]. The cell is a button after its field in the focus order,
+    /// named after its row with the units as its value, and Enter, Space or an assistive-technology click switch the
+    /// units too. A host may also offer the switch as a command that writes `rgb_percent`. Off by default.
     pub fn rgb_units_cell(mut self, on: bool) -> Self {
         self.rgb_units = on;
         self

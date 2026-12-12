@@ -205,6 +205,8 @@ pub struct SliderField<'a> {
     out_of_range: Option<RangeAlert>,
     /// The field refused a typed entry that is not a number this pass, which `finish` reports.
     rejected: bool,
+    /// The field's emptied entry of this pass, which `finish` reports.
+    emptied: Option<RangeAlert>,
 }
 
 /// What a slider field reports: the edit of its value and its field's range alert.
@@ -217,6 +219,9 @@ pub struct SliderFieldOutput {
     pub out_of_range: Option<RangeAlert>,
     /// Enter committed text in the field that is not a number, in that pass; the value stays.
     pub rejected: bool,
+    /// The field's text was emptied and committed (Enter, Tab, focus loss), in that pass; the value stays. The alert
+    /// words the field's range, with `typed` and `kept` the value kept.
+    pub emptied: Option<RangeAlert>,
 }
 
 impl Deref for SliderFieldOutput {
@@ -281,6 +286,7 @@ impl<'a> SliderField<'a> {
             field_size: Vec2::ZERO,
             out_of_range: None,
             rejected: false,
+            emptied: None,
         }
         .label(label)
     }
@@ -715,6 +721,7 @@ impl Component for SliderField<'_> {
         };
         self.out_of_range = typed.out_of_range.clone();
         self.rejected = typed.rejected;
+        self.emptied = typed.emptied.clone();
         let start = *self.range.start();
         cx.adopt(&typed, &start, |value, mine| {
             if let Some(value) = value {
@@ -734,7 +741,7 @@ impl Component for SliderField<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> SliderFieldOutput {
-        SliderFieldOutput { edit: cx.edit_response(), out_of_range: self.out_of_range, rejected: self.rejected }
+        SliderFieldOutput { edit: cx.edit_response(), out_of_range: self.out_of_range, rejected: self.rejected, emptied: self.emptied }
     }
 }
 

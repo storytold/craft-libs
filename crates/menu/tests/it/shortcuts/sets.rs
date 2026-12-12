@@ -70,7 +70,7 @@ fn a_stale_delete_prompt_neither_reloads_nor_drops_edits() {
 }
 
 /// A catalog of `n` File commands: a table taller than the window.
-fn long_keymap(n: usize) -> Keymap {
+pub(super) fn long_keymap(n: usize) -> Keymap {
     let catalog = (0..n)
         .map(|i| {
             CommandDef::new(CommandRef::new(format!("file.c{i}")), format!("Command {i}"), Scope::app())

@@ -80,6 +80,10 @@ impl<E> ItemOutput<NodeEvent<E>> for NodeOutput<E> {
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(probe(Node<'static, ()>))]
 pub struct Node<'r, E: 'static = ()> {
+    /// Collect node painting and accessibility durations in the owning fixture.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    #[prop]
+    frame_timings: Option<&'r std::cell::Cell<super::timings::FrameWork>>,
     #[common]
     common: Common,
     id: NodeId,
@@ -95,7 +99,7 @@ pub struct Node<'r, E: 'static = ()> {
     #[style_key]
     dot: bool,
     /// For each input port, the id and source port of the wire that ends there.
-    fed: Vec<Option<(u64, PortRef)>>,
+    fed: Option<super::geometry::IncomingPorts>,
     /// When the ports' names show.
     port_labels: PortLabels,
     /// The bounds the title and footer keep on screen, and the graph's zoom.
@@ -110,6 +114,8 @@ impl<'r, E: 'static> Node<'r, E> {
     /// The node `id` of `kind`; its title names it, and the kind's tooltip shows over it.
     pub fn new(id: NodeId, kind: &'r dyn NodeKind<E>) -> Self {
         let node = Node {
+            #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+            frame_timings: None,
             common: Common::new(),
             id,
             kind,
@@ -117,7 +123,7 @@ impl<'r, E: 'static> Node<'r, E> {
             failed: false,
             bypassed: false,
             dot: kind.shape() == NodeShape::Dot,
-            fed: Vec::new(),
+            fed: None,
             port_labels: PortLabels::default(),
             text: (NodeTextBounds::default(), 1.0),
             place: Pos2::ZERO,
@@ -132,7 +138,7 @@ impl<'r, E: 'static> Node<'r, E> {
     /// The node as a member of a graph: `fed[port]` is the id and source port of the wire that ends at that input
     /// port, `port_labels` says when the ports' names show, and `text` gives the bounds its title and footer keep on
     /// screen at the graph's zoom.
-    pub(super) fn in_graph(self, fed: Vec<Option<(u64, PortRef)>>, port_labels: PortLabels, text: (NodeTextBounds, f32)) -> Self {
+    pub(super) fn in_graph(self, fed: Option<super::geometry::IncomingPorts>, port_labels: PortLabels, text: (NodeTextBounds, f32)) -> Self {
         Node { fed, port_labels, text, ..self }
     }
 
@@ -148,7 +154,7 @@ impl<'r, E: 'static> Node<'r, E> {
     fn wire_from(&self, port: usize) -> Option<WireDrag> {
         let here = PortRef::new(self.id, port);
         Some(match self.kind.port_direction(port) {
-            PortDirection::Input => match self.fed.get(port).copied().flatten() {
+            PortDirection::Input => match self.fed.as_ref().and_then(|ports| ports.get(&port)).copied() {
                 Some((wire, source)) if !self.kind.port_takes_many(port) => {
                     if !self.kind.port_detaches(port) {
                         return None;
@@ -184,20 +190,28 @@ struct WireDrop {
 
 /// A node accepts a wire only where the pointer is over one of its ports, from another node, on a port whose
 /// direction pairs with the wire's start.
-struct PortsTarget {
+struct PortsTarget<'a, E: 'static> {
     node: NodeId,
-    ports: Vec<(usize, Pos2, PortDirection)>,
+    kind: &'a dyn NodeKind<E>,
+    rect: Rect,
     reach: f32,
 }
 
-impl DropTarget<WireDrag> for PortsTarget {
+impl<E: 'static> PortsTarget<'_, E> {
+    fn port_at(&self, at: Pos2) -> Option<usize> {
+        (0..self.kind.port_count()).find(|&port| port_center(self.kind, self.rect, port).distance(at) <= self.reach)
+    }
+}
+
+impl<E: 'static> DropTarget<WireDrag> for PortsTarget<'_, E> {
     type Drop = WireDrop;
 
     fn accept(&self, wire: &WireDrag, at: Pos2, op: DropOperation) -> Option<WireDrop> {
         if wire.from.node == self.node {
             return None;
         }
-        let &(port, _, direction) = self.ports.iter().find(|(_, center, _)| center.distance(at) <= self.reach)?;
+        let port = self.port_at(at)?;
+        let direction = self.kind.port_direction(port);
         if direction == wire.from_direction && direction != PortDirection::Any {
             return None;
         }
@@ -210,12 +224,12 @@ impl DropTarget<WireDrag> for PortsTarget {
 
     /// The port under `at`: `accept` refused it for the same-node or direction rule.
     fn refusal(&self, _wire: &WireDrag, at: Pos2) -> Option<Arc<dyn Any + Send + Sync>> {
-        let &(port, _, _) = self.ports.iter().find(|(_, center, _)| center.distance(at) <= self.reach)?;
+        let port = self.port_at(at)?;
         Some(Arc::new(PortRef::new(self.node, port)))
     }
 
     fn mark(&self, drop: &WireDrop) -> DropMark {
-        let center = self.ports.iter().find(|(port, _, _)| *port == drop.port).map_or(Pos2::ZERO, |(_, center, _)| *center);
+        let center = port_center(self.kind, self.rect, drop.port);
         DropMark::Into(Rect::from_center_size(center, Vec2::splat(2.0 * self.reach)))
     }
 }
@@ -363,9 +377,7 @@ impl<E: 'static> Component for Node<'_, E> {
         if primary_click(&body) {
             self.event = Some(NodeEvent::Clicked { port: None, mods: body.mods });
         }
-        let centers = (0..ports).map(|port| (port, port_center(self.kind, cx.rect, port), self.kind.port_direction(port)));
-        let centers = centers.collect();
-        let target = PortsTarget { node: self.id, ports: centers, reach: cx.style.reach };
+        let target = PortsTarget { node: self.id, kind: self.kind, rect: cx.rect, reach: cx.style.reach };
         if let Some(WireDrop { from, to, op, detached, .. }) = cx.drop_target::<WireDrag, _>(&target) {
             self.event = Some(NodeEvent::Wired { from, to, op, detached });
         }
@@ -380,6 +392,8 @@ impl<E: 'static> Component for Node<'_, E> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        let _paint = super::timings::span(self.frame_timings, |t| &mut t.node_paint);
         let (rect, style) = (cx.rect, cx.style);
         let variant = cx.resolved.variant;
         let inner = rect.shrink(style.pad);
@@ -389,10 +403,11 @@ impl<E: 'static> Component for Node<'_, E> {
         // A footer below the card is the graph's to paint (`NodeGraph::paint_body_over`), outside the card's clip.
         let footer = self.kind.footer().filter(|footer| !footer.below);
         let (bounds, zoom) = self.text;
-        let title_scale = NodeTextBounds::scale(bounds.title, style.text_sizes.0, zoom);
-        let footer_scale = NodeTextBounds::scale(bounds.footer, style.text_sizes.1, zoom);
-        let over_part = (0..self.kind.port_count()).any(|port| cx.part(PORT.at(port as u64)).hovered) || (self.dot && cx.part(BODY).hovered);
-        let hovered = cx.hit() || over_part;
+        let title_scale = bounds.scale(bounds.title, style.text_sizes.0, zoom);
+        let footer_scale = bounds.scale(bounds.footer, style.text_sizes.1, zoom);
+        let hover_changes_paint = self.port_labels == PortLabels::OnHover || header.as_ref().is_some_and(|band| band.overlay);
+        let hovered = hover_changes_paint
+            && (cx.hit() || (self.dot && cx.part(BODY).hovered) || (0..self.kind.port_count()).any(|port| cx.part(PORT.at(port as u64)).hovered));
         let mut below = Rect::from_min_max(Pos2::new(inner.left(), inner.top() + style.title_height), inner.max);
         {
             let draw = ui.draw();
@@ -526,6 +541,8 @@ impl<E: 'static> Component for Node<'_, E> {
 
     /// The ports are buttons named by the kind; the footer's caption is the node's description.
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        let _access = super::timings::span(self.frame_timings, |t| &mut t.port_access);
         for port in 0..self.kind.port_count() {
             access.node(PORT.at(port as u64), Role::BUTTON).name = Name::Text(self.kind.port_name(port));
         }

@@ -1266,6 +1266,152 @@ fn a_message_padded_dialog_band_ends_at_its_rule() {
     assert!(band.bottom() >= rule.top() - 0.5 && band.bottom() <= rule.bottom() + 0.5, "the band {band:?} ends at the rule {rule:?}");
 }
 
+/// The rows of the dialog [`short_screen`] shows.
+const SHORT_ROWS: [&str; 6] = ["Row 1", "Row 2", "Row 3", "Row 4", "Row 5", "Row 6"];
+
+/// What the dialog [`short_screen`] shows paints.
+struct ShortScreen {
+    /// The texts painted whole inside their clip and the window.
+    seen: Vec<String>,
+    /// The gap from the dialog's top edge to its title.
+    gap: f32,
+    /// The band behind the title, when one is painted.
+    band: Option<Rect>,
+    /// The header's rule.
+    rule: Option<Rect>,
+    /// The body's view: the clip its content shows under.
+    view: Option<Rect>,
+    /// The OK button.
+    ok: Option<Rect>,
+}
+
+/// [`SHORT_ROWS`] as the items of a list.
+struct ShortRows;
+
+impl craft_behavior::DisplayOrder<usize> for ShortRows {
+    fn len(&self) -> usize {
+        SHORT_ROWS.len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+}
+
+impl craft_behavior::ItemSource<usize> for ShortRows {}
+
+/// What a dialog titled "Grid" with [`SHORT_ROWS`] in its body and an OK button paints in a window `height` points
+/// high, under the app's header `look`: the rows as lines of text in the dialog's own scroll, or with `list` as a list
+/// that scrolls itself as the dialog's collection body.
+fn short_screen(height: f32, list: bool, look: Option<craft_ui::dialog::DialogHeaderLook>) -> ShortScreen {
+    use craft_ui::contract::ShowCollection as _;
+    let clip = Rc::new(Cell::new(Rect::NOTHING));
+    let seen_clip = Rc::clone(&clip);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        let dialog = Dialog::new("Grid").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]);
+        let dialog = if list { dialog.collection_body() } else { dialog };
+        dialog.show(ui, |ui, _| {
+            seen_clip.set(ui.clip_rect());
+            if list {
+                craft_ui::list::List::new("Rows").show_items(ui, &ShortRows, &mut |key, _| craft_ui::list::ListRow::new(SHORT_ROWS[*key]));
+                return;
+            }
+            for row in SHORT_ROWS {
+                Text::new(row).show(ui);
+            }
+        });
+    });
+    fixture.window(vec2(640.0, height));
+    if let Some(look) = look {
+        fixture.root_value(look);
+    }
+    fixture.settle().record_paint();
+    fixture.frame(Vec::new());
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(640.0, height));
+    let dialog = dialog_rect(&fixture).expect("the dialog is shown");
+    let title = fixture.by_role(Role::HEADING).first().map(|node| node.rect).expect("the title is shown");
+    let mut painted = Vec::new();
+    for clipped in fixture.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
+        flatten(clipped.clip_rect, clipped.shape, &mut painted);
+    }
+    let seen = painted
+        .iter()
+        .filter_map(|(clip, shape)| match shape {
+            egui::Shape::Text(text) => {
+                let rect = text.visual_bounding_rect();
+                clip.intersect(window).expand(0.5).contains_rect(rect).then(|| text.galley.text().to_owned())
+            }
+            _ => None,
+        })
+        .collect();
+    let band = painted.iter().find_map(|(_, shape)| match shape {
+        egui::Shape::Rect(rect)
+            if rect.fill.a() > 0 && rect.rect.top() < title.top() && rect.rect.bottom() > title.bottom() && rect.rect.width() < dialog.width() =>
+        {
+            Some(rect.rect)
+        }
+        _ => None,
+    });
+    let rule = painted
+        .iter()
+        .map(|(_, shape)| shape.visual_bounding_rect())
+        .filter(|rect| rect.is_positive() && rect.height() <= 2.5 && rect.width() >= title.width() / 2.0 && rect.top() >= title.bottom() - 0.5)
+        .min_by(|a, b| a.top().total_cmp(&b.top()));
+    let (view, ok) = (clip.get(), fixture.by_label("OK").map(|node| node.rect));
+    ShortScreen { seen, gap: title.top() - dialog.top(), band, rule, view: view.is_positive().then_some(view), ok }
+}
+
+/// A dialog keeps its title row the whole padding off its top edge where the screen has room, and gives up half of it
+/// on a screen too short for that room, a row of its body and its buttons: the buttons come into view on a shorter
+/// screen, and a row of the body with them. The body's view then stops as far above the buttons as with the whole
+/// room, and a band behind the title still ends at the rule. The same holds for a list that scrolls itself.
+#[trial]
+fn a_dialog_on_a_short_screen_gives_up_title_room_for_its_buttons_and_a_row() {
+    let shows = |shown: &ShortScreen, text: &str| shown.seen.iter().any(|seen| seen == text);
+    let to_ok = |shown: &ShortScreen| {
+        let (view, ok) = (shown.view.expect("the body's view"), shown.ok.expect("the OK button"));
+        ok.top() - view.bottom()
+    };
+    for list in [false, true] {
+        let kind = if list { "list" } else { "text" };
+        let tall = short_screen(600.0, list, None);
+        for text in SHORT_ROWS.iter().chain(&["OK", "Grid"]) {
+            assert!(shows(&tall, text), "{kind}: {text} shows on a tall screen: {:?}", tall.seen);
+        }
+        let (mut first_ok, mut first_row) = (None, None);
+        for height in (40..=300).step_by(2).map(|height| height as f32) {
+            let shown = short_screen(height, list, None);
+            if first_ok.is_none() && shows(&shown, "OK") {
+                first_ok = Some((height, shown.gap));
+            }
+            if shows(&shown, SHORT_ROWS[0]) {
+                assert!(shows(&shown, "OK"), "{kind}: at {height} the buttons show with the first row: {:?}", shown.seen);
+                first_row = Some((height, shown));
+                break;
+            }
+        }
+        let (ok_height, ok_gap) = first_ok.expect("the buttons come into view on some screen");
+        let (row_height, row) = first_row.expect("a row comes into view on some screen");
+        assert!(ok_gap < tall.gap - 0.5, "{kind}: at {ok_height} the title gives up room for the buttons: {ok_gap} against {}", tall.gap);
+        assert!(row.gap < tall.gap - 0.5, "{kind}: at {row_height} the title gives up room for a row: {} against {}", row.gap, tall.gap);
+        // A little taller, the title keeps its whole room while the body still scrolls.
+        let whole = (row_height as usize..=600)
+            .step_by(2)
+            .map(|height| short_screen(height as f32, list, None))
+            .find(|shown| shown.gap >= tall.gap - 0.5)
+            .expect("the title keeps its whole room on some screen");
+        assert!(!shows(&whole, SHORT_ROWS[SHORT_ROWS.len() - 1]), "{kind}: the body still scrolls with the whole room: {:?}", whole.seen);
+        let (short, full) = (to_ok(&row), to_ok(&whole));
+        assert!((short - full).abs() < 0.5, "{kind}: the body's view stops as far above the buttons: {short} against {full}");
+        if !list {
+            let band = short_screen(row_height, list, Some(craft_ui::dialog::DialogHeaderLook::Band));
+            let (band, rule) = (band.band.expect("the title band is painted"), band.rule.expect("the header's rule is painted"));
+            assert!(band.bottom() >= rule.top() - 0.5 && band.bottom() <= rule.bottom() + 0.5, "the band {band:?} ends at the rule {rule:?}");
+        }
+    }
+}
+
 /// Every shape `shape` holds, each with the clip it is painted under.
 fn flatten(clip: Rect, shape: egui::Shape, out: &mut Vec<(Rect, egui::Shape)>) {
     match shape {
@@ -2060,6 +2206,33 @@ fn a_band_header_is_tighter_than_the_ruled_one() {
     assert!((band_title.height() - title.height()).abs() < 0.5, "the title rows are as high: {band_title:?} against {title:?}");
     assert!(band_gap < ruled_gap, "the body stands nearer the top: {band_gap} against {ruled_gap}");
     assert!(band_title.center().y < band_body.top(), "the title stands over the body: {band_title:?} {band_body:?}");
+}
+
+/// PhotoCraft's flat title strip (`DialogHeaderLook::Flat`): the title nearer the dialog's top than under the ruled
+/// row, on the close square's centre line, and the close square in the top end corner, while the body stays put.
+#[trial]
+fn a_flat_header_sets_the_close_square_in_the_corner() {
+    let (dialog, title, body) = header_rects(None);
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Paste Attributes").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+            Text::new("Video Attributes").show(ui);
+        });
+    });
+    fixture.root_value(craft_ui::dialog::DialogHeaderLook::Flat);
+    fixture.settle();
+    let flat_dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    let flat_title = fixture.by_role(craft_ui::contract::Role::HEADING).first().map(|d| d.rect).expect("the title is shown");
+    let flat_body = fixture.by_label("Video Attributes").expect("the body text").rect;
+    let close = fixture.by_label("Close").expect("the close square").rect;
+    assert!(flat_title.top() - flat_dialog.top() < title.top() - dialog.top(), "the title stands nearer the top: {flat_title:?} against {title:?}");
+    assert!((close.center().y - flat_title.center().y).abs() < 1.0, "the title is on the close square's centre line: {flat_title:?} {close:?}");
+    assert!(
+        close.top() - flat_dialog.top() < 1.5 && flat_dialog.right() - close.right() < 1.5,
+        "the close square is in the corner: {close:?} in {flat_dialog:?}"
+    );
+    assert!((close.width() - close.height()).abs() < 0.5, "the close square is square: {close:?}");
+    assert!(flat_body.top() - flat_dialog.top() <= body.top() - dialog.top() + 0.5, "the body stays put: {flat_body:?} against {body:?}");
 }
 
 /// The rects of a Save / Don't Save / Cancel dialog's buttons on Linux and the dialog's, with the app's
