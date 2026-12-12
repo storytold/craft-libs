@@ -6,6 +6,7 @@
 use crate::Error;
 use crate::bytes::Reader;
 use serde::Serialize;
+use std::collections::HashMap;
 
 pub const RES_STRING_POOL: u16 = 0x0001;
 pub const RES_XML: u16 = 0x0003;
@@ -641,30 +642,73 @@ impl Document {
     /// An XML text rendition (for reading, not byte-exact source).
     pub fn to_xml(&self, max_bytes: usize) -> String {
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-        let mut first = true;
+        // `in_scope` maps each prefix to the URI declared for it on the
+        // current element or an ancestor. `pending` holds the bindings opened
+        // since the last start element, and `undo` records, per open element,
+        // what to restore when it closes. Each element therefore costs only
+        // the namespace events that belong to it.
+        let mut in_scope: HashMap<String, String> = HashMap::new();
+        let mut pending: Vec<(String, String)> = Vec::new();
+        let mut undo: Vec<Vec<(String, Option<String>)>> = Vec::new();
         for n in &self.nodes {
             if out.len() > max_bytes {
                 out.push_str("<!-- truncated -->\n");
                 break;
             }
             match n {
+                Node::Namespace { prefix, uri } => {
+                    pending.push((prefix.clone(), uri.clone()));
+                }
                 Node::Start { depth, name, attributes, .. } => {
+                    // Keep the last binding for each prefix opened here, so a
+                    // re-bound prefix resolves to its innermost URI.
+                    let mut index: HashMap<String, usize> = HashMap::new();
+                    let mut opened: Vec<(String, String)> = Vec::new();
+                    for (p, u) in pending.drain(..) {
+                        match index.get(&p) {
+                            Some(&i) => opened[i].1 = u,
+                            None => {
+                                index.insert(p.clone(), opened.len());
+                                opened.push((p, u));
+                            }
+                        }
+                    }
+                    // Declare only bindings that differ from what is in scope.
+                    let mut to_declare: Vec<(String, String)> = Vec::new();
+                    let mut restore: Vec<(String, Option<String>)> = Vec::new();
+                    for (p, u) in opened {
+                        if in_scope.get(&p) != Some(&u) {
+                            let old = in_scope.insert(p.clone(), u.clone());
+                            restore.push((p.clone(), old));
+                            to_declare.push((p, u));
+                        }
+                    }
                     out.push_str(&"  ".repeat((*depth).min(64)));
                     out.push('<');
                     out.push_str(name);
-                    if first {
-                        for (p, u) in &self.namespaces {
-                            out.push_str(&format!(" xmlns:{p}=\"{}\"", esc(u)));
-                        }
-                        first = false;
+                    for (p, u) in &to_declare {
+                        out.push_str(&format!(" xmlns:{p}=\"{}\"", esc(u)));
                     }
                     for a in attributes {
                         let p = a.namespace.as_deref().and_then(|u| self.prefix_for(u)).map(|p| format!("{p}:")).unwrap_or_default();
                         out.push_str(&format!(" {p}{}=\"{}\"", a.name, esc(&a.value)));
                     }
                     out.push_str(">\n");
+                    undo.push(restore);
                 }
                 Node::End { depth, name } => {
+                    // Namespace events left over inside this element bind nothing.
+                    pending.clear();
+                    for (p, old) in undo.pop().unwrap_or_default().into_iter().rev() {
+                        match old {
+                            Some(u) => {
+                                in_scope.insert(p, u);
+                            }
+                            None => {
+                                in_scope.remove(&p);
+                            }
+                        }
+                    }
                     out.push_str(&"  ".repeat((*depth).min(64)));
                     out.push_str(&format!("</{name}>\n"));
                 }
@@ -673,7 +717,6 @@ impl Document {
                     out.push_str(&esc(text));
                     out.push('\n');
                 }
-                Node::Namespace { .. } => {}
             }
         }
         out
@@ -1066,6 +1109,65 @@ mod tests {
         let partial = parse_with_limits(&bytes, 5, 1, MAX_RETAINED_VALUE_BYTES).unwrap();
         assert!(partial.truncated);
         assert_eq!(partial.nodes, complete.nodes[..2]);
+    }
+
+    #[test]
+    fn to_xml_emits_duplicate_namespace_declarations_once() {
+        let doc = Document {
+            nodes: vec![
+                Node::Namespace { prefix: "android".into(), uri: ANDROID_NS.into() },
+                Node::Namespace { prefix: "android".into(), uri: ANDROID_NS.into() },
+                Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes: vec![] },
+                Node::End { depth: 0, name: "root".into() },
+            ],
+            namespaces: vec![("android".into(), ANDROID_NS.into())],
+            ..Default::default()
+        };
+        let xml = doc.to_xml(1_000_000);
+        assert_eq!(xml.matches("xmlns:android=").count(), 1);
+    }
+
+    #[test]
+    fn to_xml_declares_rebound_prefixes_on_their_own_scope() {
+        let u1 = "http://example.com/one";
+        let u2 = "http://example.com/two";
+        let doc = Document {
+            nodes: vec![
+                Node::Namespace { prefix: "foo".into(), uri: u1.into() },
+                Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes: vec![] },
+                Node::Namespace { prefix: "foo".into(), uri: u2.into() },
+                Node::Start { depth: 1, name: "child".into(), namespace: None, line: 0, attributes: vec![] },
+                Node::End { depth: 1, name: "child".into() },
+                Node::End { depth: 0, name: "root".into() },
+            ],
+            namespaces: vec![("foo".into(), u1.into()), ("foo".into(), u2.into())],
+            ..Default::default()
+        };
+        let xml = doc.to_xml(1_000_000);
+        // The outer declaration carries the first URI, the inner one carries the
+        // second, so attributes resolve to the right namespace in each scope.
+        assert!(xml.contains("<root xmlns:foo=\"http://example.com/one\">"));
+        assert!(xml.contains("<child xmlns:foo=\"http://example.com/two\">"));
+        assert_eq!(xml.matches("xmlns:foo=").count(), 2);
+    }
+
+    #[test]
+    fn to_xml_cost_per_element_does_not_grow_with_earlier_namespace_events() {
+        let mut nodes = Vec::new();
+        for _ in 0..50_000 {
+            nodes.push(Node::Namespace { prefix: "android".into(), uri: ANDROID_NS.into() });
+        }
+        nodes.push(Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes: vec![] });
+        for _ in 0..50_000 {
+            nodes.push(Node::Start { depth: 1, name: "child".into(), namespace: None, line: 0, attributes: vec![] });
+            nodes.push(Node::End { depth: 1, name: "child".into() });
+        }
+        nodes.push(Node::End { depth: 0, name: "root".into() });
+        let doc = Document { nodes, namespaces: vec![("android".into(), ANDROID_NS.into())], ..Default::default() };
+        let started = std::time::Instant::now();
+        let xml = doc.to_xml(usize::MAX);
+        assert_eq!(xml.matches("xmlns:android=").count(), 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]
