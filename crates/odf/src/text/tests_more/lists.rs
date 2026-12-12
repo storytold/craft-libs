@@ -196,18 +196,18 @@ fn generated_list_styles_preserve_the_effective_label_separator() {
     let xml = craft_xml::parse(content.as_bytes()).unwrap();
     let styles = xml.child("office:automatic-styles").unwrap();
     let text = xml.child("office:body").unwrap().child("office:text").unwrap();
-    let lists: Vec<_> = text.els().filter(|node| node.name == "text:list").collect();
+    let lists: Vec<_> = text.children("text:list").collect();
     assert_eq!(lists.len(), cases.len());
     for (list, (suffix, rows)) in lists.into_iter().zip(cases) {
         let name = list.attr("text:style-name").unwrap();
-        let style = styles.els().find(|style| style.name == "text:list-style" && style.attr("style:name") == Some(name)).unwrap();
-        let level = style.els().find(|level| level.attr("text:level") == Some("1")).unwrap();
+        let style = styles.children("text:list-style").find(|style| style.attr("style:name") == Some(name)).unwrap();
+        let level = style.elements().find(|level| level.attr("text:level") == Some("1")).unwrap();
         let alignment = level.child("style:list-level-properties").unwrap().child("style:list-level-label-alignment").unwrap();
         assert_eq!(alignment.attr("text:label-followed-by"), Some(suffix), "{name}");
         assert_eq!(alignment.attr("text:list-tab-stop-position"), Some("42pt"));
         assert_eq!(alignment.attr("fo:margin-left"), Some("42pt"));
         assert_eq!(alignment.attr("fo:text-indent"), Some("-12pt"));
-        let mut items = list.els().filter(|node| node.name == "text:list-item");
+        let mut items = list.children("text:list-item");
         for row in rows {
             assert_eq!(items.next().unwrap().child("text:p").unwrap().text(), row);
         }
