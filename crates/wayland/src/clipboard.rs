@@ -349,6 +349,8 @@ struct OutgoingWrite {
 struct SourceEntry {
     source: WlDataSource,
     payload: Vec<(String, Arc<[u8]>)>,
+    /// The sync after set_selection, or None once a later selection has superseded local reads.
+    local_read_sync: Option<u64>,
 }
 
 struct CurrentOffer {
@@ -510,9 +512,10 @@ impl State {
             .or_else(|| self.seats.iter().find_map(|(&id, s)| is_focused(s).then_some(id)))
     }
 
+    /// The seat's source only while it can stand in for reading the current offer.
     fn seat_published_source(&self, seat_id: u32) -> Option<&SourceEntry> {
         let source_id = self.seats.get(&seat_id)?.published_source?;
-        self.sources.get(&source_id)
+        self.sources.get(&source_id).filter(|source| source.local_read_sync.is_some())
     }
 
     fn current_formats(&self) -> Vec<String> {
@@ -522,7 +525,7 @@ impl State {
         let Some(seat) = self.seats.get(&seat_id) else {
             return Vec::new();
         };
-        if let Some(entry) = seat.published_source.and_then(|id| self.sources.get(&id)) {
+        if let Some(entry) = self.seat_published_source(seat_id) {
             return entry.payload.iter().map(|(mime, _)| mime.clone()).collect();
         }
         seat.selection.as_ref().filter(|sel| !sel.expired).map(|sel| sel.mimes.clone()).unwrap_or_default()
@@ -729,7 +732,7 @@ fn write_offer(
             payload.push((mime, Arc::from(bytes)));
         }
     }
-    state.sources.insert(source_id, SourceEntry { source: source.clone(), payload });
+    state.sources.insert(source_id, SourceEntry { source: source.clone(), payload, local_read_sync: Some(state.next_sync_id) });
     if let Some(seat) = state.seats.get_mut(&seat_id) {
         seat.published_source = Some(source_id);
     }
@@ -1116,6 +1119,14 @@ impl Dispatch<WlDataDevice, u32> for State {
                     }
                     return;
                 };
+                // The compositor can echo our own selection before the write's sync. After it,
+                // follow the new selection (including a clear) even if cancellation is delayed.
+                // Keep the source alive for send requests and normal seat teardown.
+                if let Some(source) = entry.published_source.and_then(|id| state.sources.get_mut(&id))
+                    && source.local_read_sync.is_some_and(|sync| state.last_sync_done >= sync)
+                {
+                    source.local_read_sync = None;
+                }
                 if let Some(old) = entry.selection.take() {
                     old.offer.destroy();
                 }
@@ -1232,6 +1243,8 @@ mod tests {
             pub(super) send_enter: Arc<AtomicBool>,
             pub(super) switch_to_seat2: Arc<Mutex<Option<OfferItems>>>,
             pub(super) stop_on_get_data_device: Arc<AtomicBool>,
+            pub(super) ignore_new_source: bool,
+            pub(super) offer_destroyed: Option<Sender<()>>,
         }
 
         pub(super) struct ServerState {
@@ -1436,6 +1449,10 @@ mod tests {
                 match request {
                     wl_data_device::Request::SetSelection { source, .. } => {
                         *state.shared.client_set_selection_count.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+                        if state.shared.ignore_new_source && source.is_some() {
+                            // No publication, no cancellation. The server still processes the sync.
+                            return;
+                        }
                         if let Some((old_source, _)) = state.client_source.take() {
                             old_source.cancelled();
                         }
@@ -1508,6 +1525,9 @@ mod tests {
                     }
                     wl_data_offer::Request::Destroy => {
                         state.shared.destroyed.lock().unwrap_or_else(PoisonError::into_inner).push("wl_data_offer");
+                        if let Some(done) = &state.shared.offer_destroyed {
+                            let _ = done.send(());
+                        }
                     }
                     _ => {}
                 }
@@ -1752,6 +1772,39 @@ mod tests {
         assert!(err.contains("wl_data_device_manager"), "{err}");
         stop.store(true, Ordering::SeqCst);
         let _ = server_thread.join();
+    }
+
+    // The old offer's destruction proves the client processed the later selection, not just a sync.
+    #[test]
+    fn an_unconfirmed_copy_does_not_hide_a_later_external_selection() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let (done, destroyed) = mpsc::channel();
+        let shared = server::Shared { ignore_new_source: true, offer_destroyed: Some(done), ..Default::default() };
+        let mime = "text/plain";
+        let marker = "application/x-craft-clipboard-owner";
+        let foreign = b"external".to_vec();
+        *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) = vec![(mime.to_owned(), b"before".to_vec())];
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let clip = WaylandClipboard::start("test-ignored-copy", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+
+        let attempted = clip.write(vec![(mime.to_owned(), b"local".to_vec()), (marker.to_owned(), b"token".to_vec())]);
+        *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) = Some(vec![(mime.to_owned(), foreign.clone())]);
+        let replaced = destroyed.recv_timeout(COMMAND_WAIT);
+        let formats = clip.formats().unwrap();
+        let token = clip.read(marker, 5);
+        let selected = clip.read(mime, 1024);
+        let owns = clip.owns(marker, b"token");
+        drop(clip);
+        stop.store(true, Ordering::SeqCst);
+        server_thread.join().unwrap();
+
+        replaced.expect("the client must have processed the external selection");
+        assert_eq!(
+            (selected, owns, formats, token),
+            (Ok(Some(foreign)), Ok(Some(false)), vec![mime.to_owned()], Ok(None)),
+            "write attempt: {attempted:?}"
+        );
     }
 
     #[test]
