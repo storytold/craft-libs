@@ -127,6 +127,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
   a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
 
+### craft-media: Matroska block addition mappings
+
+- `matroska::MkvWriter` writes a track's block addition mappings: `TrackSpec::block_addition_mappings`, a list of
+  the new `matroska::BlockAdditionMapping` (RFC 9559 `BlockAdditionMapping`: `BlockAddIDType`, and the optional
+  `BlockAddIDValue`, `BlockAddIDName` and `BlockAddIDExtraData`), goes in the track's `TrackEntry` in order.
+  `TrackSpec::new` sets none, and a track without mappings is written byte for byte as before. `MkvWriter::new`
+  refuses a mapping value under 2, a value with type 0 (whose `BlockAddID` is 1, under the value's range) or a
+  name that isn't printable ASCII, which RFC 9559 doesn't allow, and a track with more than one Dolby Vision
+  mapping, which would read back as no configuration.
+- `BlockAdditionMapping::dolby_vision` (with the `isobmff` feature) is the mapping for an
+  `isobmff::DolbyVisionConfig`: its box type as a big-endian integer and its record. A Matroska file keeps a Dolby
+  Vision source's configuration when the writer adds this mapping to the track's `block_addition_mappings`, which
+  `TrackSpec::new` leaves empty, and `Track::dolby_vision` reads back its summary (storytold/craft-libs#7155).
+- **Breaking:** a `matroska::TrackSpec` written as a struct literal adds `block_addition_mappings: Vec::new()`. No
+  app builds one: the main branches of craft-launcher, designcraft, effectcraft, figcraft, filmcraft, lightcraft,
+  pdfcraft, photocraft and vectorcraft use `TrackSpec::new`.
+
 ### craft-media: Matroska integer elements over 8 bytes
 
 - The demuxer reads an integer element over 8 bytes, which EBML does not allow, as absent: the field keeps its default,
