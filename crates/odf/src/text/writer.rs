@@ -47,6 +47,37 @@ pub(super) fn odf_num_format(f: craft_wordmodel::section::NumFormat) -> &'static
     }
 }
 
+/// A PAGE range with just text, and the number of runs before its end. DOCX keeps a symbol
+/// and ordinary text in separate runs. ODF 1.3 §7.3.4 allows only text in `text:page-number`,
+/// so use the first run's style around the whole field, as for a compact result.
+fn page_field(instr: &str, rest: &[Inline]) -> Option<(usize, Inline)> {
+    if !instr.split_whitespace().next()?.eq_ignore_ascii_case("PAGE") {
+        return None;
+    }
+    let Inline::Text(_, fmt) = rest.first()? else { return None };
+    let mut result = String::new();
+    for (n, item) in rest.iter().enumerate() {
+        match item {
+            Inline::Text(t, f) if f.link.is_none() && f.ins.is_none() && f.del.is_none() && f.fmt_change.is_none() => {
+                if result.len().saturating_add(t.len()) > super::limits::MAX_FIELD_RESULT {
+                    return None;
+                }
+                result.push_str(t);
+            }
+            Inline::FieldEnd => {
+                // The field reader collapses XML whitespace and trims the result. Check the
+                // joined runs before consuming any: only ordinary text can use text:s, tabs and breaks.
+                if result.trim() != result || result.contains("  ") || result.contains(char::is_control) {
+                    return None;
+                }
+                return Some((n, Inline::Field { instr: instr.into(), result, fmt: fmt.clone(), locked: false }));
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 pub(super) fn x(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
@@ -472,7 +503,8 @@ impl Writer {
     fn plain_inlines(&mut self, inl: &[Inline], out: &mut String) {
         let mut prev_space = true;
         let last = inl.len().saturating_sub(1);
-        for (idx, i) in inl.iter().enumerate() {
+        let mut items = inl.iter().enumerate();
+        while let Some((idx, i)) = items.next() {
             match i {
                 Inline::Text(t, f) => {
                     let mut body = String::new();
@@ -575,8 +607,15 @@ impl Writer {
                     self.drawing_shape(*kind, (*w, *h), Place::Text(float.as_deref()), (look, path.as_deref()), blocks, out);
                     prev_space = false;
                 }
-                // A field around content: an index's is its element (see `index_at`).
-                Inline::FieldStart(_) | Inline::FieldEnd => {}
+                // Other ranges keep their content in place; `index_at` handles indexes.
+                Inline::FieldStart(instr) => {
+                    if let Some((runs, page)) = page_field(instr, inl.get(idx + 1..).unwrap_or_default()) {
+                        items.nth(runs); // Consume the text and the matching end.
+                        self.plain_inlines(&[page], out);
+                        prev_space = false;
+                    }
+                }
+                Inline::FieldEnd => {}
                 Inline::CommentEnd(id) => out.push_str(&format!("<office:annotation-end office:name=\"{}\"/>", annotation_name(self.prefix, *id))),
                 Inline::Field { instr, result, fmt, locked } => {
                     match self

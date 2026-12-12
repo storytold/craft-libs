@@ -133,6 +133,48 @@ fn fields_round_trip() {
 }
 
 #[test]
+fn a_page_number_with_a_symbol_and_text_stays_one_field() {
+    // A DOCX cache with a symbol and ordinary text comes through as a range, not a single run.
+    let instr = r"PAGE \* ROMAN";
+    let mut p = Paragraph::new();
+    let plain = craft_wordmodel::CharProps::default();
+    p.push_object(InlineObject::FieldStart { instr: instr.into(), locked: false, dirty: false }, &plain);
+    p.push_text("I", &craft_wordmodel::CharProps { sym_font: Some("Marks".into()), ..Default::default() });
+    p.push_text("V", &plain);
+    p.push_object(InlineObject::FieldEnd, &plain);
+    p.push_text(".", &plain);
+    let mut d = Document::new();
+    d.body = vec![para_block(p)];
+    let bytes = export(&d).unwrap();
+    let back = import(&bytes).unwrap();
+    assert_eq!(fields(&back), [(instr.into(), "IV".into())]);
+    assert_eq!(back.body[0].as_para().unwrap().plain_text(), "IV.");
+    // ODF 1.3 §7.3.4: text only, no spans inside the number.
+    assert!(crate::text::tests::content_of(&bytes).contains(">IV</text:page-number>"));
+}
+
+#[test]
+fn a_page_range_keeps_whitespace_that_a_field_would_collapse() {
+    let plain = craft_wordmodel::CharProps::default();
+    let italic = craft_wordmodel::CharProps { italic: Some(true), ..Default::default() };
+    let mut p = Paragraph::new();
+    // Two spaces can straddle a style change. At either edge even a single space is trimmed.
+    for (left, right) in [("1\t", "2"), ("1\n", "2"), ("1 ", " 2"), (" 1", "2"), ("1", "2 ")] {
+        p.push_text("[", &plain);
+        p.push_object(InlineObject::FieldStart { instr: "PAGE".into(), locked: false, dirty: false }, &plain);
+        p.push_text(left, &plain);
+        p.push_text(right, &italic);
+        p.push_object(InlineObject::FieldEnd, &plain);
+        p.push_text("]", &plain);
+    }
+    let expected = p.plain_text();
+    let mut d = Document::new();
+    d.body = vec![para_block(p)];
+    let back = import(&export(&d).unwrap()).unwrap();
+    assert_eq!(back.body[0].as_para().unwrap().plain_text(), expected);
+}
+
+#[test]
 fn a_field_odf_has_no_element_for_keeps_its_result_as_text() {
     let mut d = Document::new();
     d.body = vec![field_para(&[("x ", None), ("SECTIONPAGES", Some("7")), (" y", None)])];
