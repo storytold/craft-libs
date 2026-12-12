@@ -26,9 +26,10 @@ pub fn open<S: ByteSource>(src: S) -> Result<MkvFile> {
 ///
 /// A full index (`opts.index`, without `verify_crc` or an `index_limit`) is taken from the
 /// [`crate::matroska::IndexStore`] registered with [`crate::matroska::set_index_store`] when it
-/// holds this file's, and saved there after a scan (unless the file changed during it). Only a
-/// source with a [`ByteSource::content_version`] (a file on disk) uses the store; see the
-/// `index_store` module for how a file is known and its saved tables are checked.
+/// holds this file's, and saved there after a scan. A file that changed while its index was loaded
+/// is scanned, and one that changed during the scan is not saved. Only a source with a
+/// [`ByteSource::content_version`] (a file on disk) uses the store; see the `index_store` module
+/// for how a file is known and its saved tables are checked.
 pub fn open_with<S: ByteSource>(src: S, opts: &OpenOptions) -> Result<MkvFile> {
     let mut cache = Cache::default();
     open_stored(&src, opts, &mut cache)
@@ -41,29 +42,38 @@ pub(super) fn open_stored<S: ByteSource + ?Sized>(src: &S, opts: &OpenOptions, c
     let Some(store) = stored.then(index_store::index_store).flatten() else {
         return open_impl(src, opts, cache, None).map(|(file, _)| file);
     };
-    let version = src.content_version();
-    let key = version.as_deref().and_then(|version| index_store::key_of(src, version));
-    if let Some(saved) = key.as_deref().and_then(|key| store.load(key)).and_then(|bytes| index_store::decode(&bytes, src.len())) {
+    // The key of the file as it is now, and the content version it is made from.
+    let key_now = || {
+        let version = src.content_version()?;
+        Some((index_store::key_of(src, &version)?, version))
+    };
+    let mut keyed = key_now();
+    if let Some((key, version)) = &keyed
+        && let Some(saved) = store.load(key).and_then(|bytes| index_store::decode(&bytes, src.len()))
+    {
         let mut from_store = Cache::default();
-        // Tables that do not fit the file: scanned as if there were none.
-        if let Ok((file, _)) = open_impl(src, opts, &mut from_store, Some(saved)) {
+        let opened = open_impl(src, opts, &mut from_store, Some(saved));
+        if src.content_version().as_ref() != Some(version) {
+            // Written since the key was made: the saved tables may not be the ones of the bytes it
+            // holds now. The scan's are then kept under a key of the file as it is now.
+            keyed = key_now();
+        } else if let Ok((file, _)) = opened {
             *cache = from_store;
             return Ok(file);
         }
+        // Tables that do not fit the file: scanned as if there were none.
     }
-    // A scan whose tables are saved reads the file anew: the window an earlier pass over this source
-    // kept (a Demuxer opened without an index) may hold bytes of the file before an edit, of
-    // another content version than the one the key was made from.
-    if key.is_some() {
-        cache.forget_window();
-    }
+    // The scan reads the file anew: the window an earlier pass over this source kept (a Demuxer
+    // opened without an index) may hold bytes of the file before an edit, of another content
+    // version than the one the key was made from.
+    cache.forget_window();
     let (file, elements) = open_impl(src, opts, cache, None)?;
     // A file whose content version changed during the scan (written meanwhile) is not saved: its
     // tables may not be the ones of the bytes the key was made from.
-    if let Some(key) = key.as_deref()
+    if let Some((key, version)) = &keyed
         && file.indexed
         && file.index_end.is_none()
-        && src.content_version() == version
+        && src.content_version().as_ref() == Some(version)
     {
         let tracks: Vec<(u64, &[Sample], &[u32])> = file.tracks.iter().map(|t| (t.number, t.samples.as_slice(), t.sync.as_slice())).collect();
         store.save(key, &index_store::encode(&file.clusters, &tracks, &elements, &file.warnings, src.len()));

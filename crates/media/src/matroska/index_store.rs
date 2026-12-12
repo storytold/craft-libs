@@ -23,10 +23,12 @@
 //! [`crate::source::ReadSeekSource`]) does not use the store: it is scanned at every open. An edit
 //! that keeps the length, the first and last 64 KiB and the content version (on Windows, a write
 //! that sets the modification time back) is not seen: an open then gives the tables saved before
-//! it. The content version is read again after a scan, and the tables are saved only when it is
-//! the one the key was made from: the tables of a file written during the scan are not saved. A
-//! scan whose tables are saved reads the file anew, not bytes kept from an earlier pass over the
-//! same source ([`super::Demuxer::build_index`] after an open without an index).
+//! it. The content version is read again before saved tables are used: those of a file written
+//! while they were loaded are not, and the file is scanned as it is then. It is also read again
+//! after a scan, and the tables are saved only when it is the one the key was made from: the
+//! tables of a file written during the scan are not saved. With a store registered, a scan reads
+//! the file anew, not bytes kept from an earlier pass over the same source
+//! ([`super::Demuxer::build_index`] after an open without an index).
 //!
 //! A saved index ends with a checksum of all of it, so one damaged in the store is not used. Saved
 //! tables are also checked before they are used: every count against the bytes that hold it, every

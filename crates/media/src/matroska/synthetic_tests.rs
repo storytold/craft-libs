@@ -636,11 +636,12 @@ fn a_file_edited_during_the_scan_is_not_saved() {
 }
 
 /// A file that is `before` with content version 1 until `edited` is set, then `after` with content
-/// version 2.
+/// version `after_version`.
 struct EditedBetweenReads<'a> {
     before: &'a [u8],
     after: &'a [u8],
-    edited: std::sync::atomic::AtomicBool,
+    after_version: Option<Vec<u8>>,
+    edited: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ByteSource for EditedBetweenReads<'_> {
@@ -652,7 +653,7 @@ impl ByteSource for EditedBetweenReads<'_> {
         bytes.read_at(offset, buf)
     }
     fn content_version(&self) -> Option<Vec<u8>> {
-        Some(vec![if self.edited.load(std::sync::atomic::Ordering::SeqCst) { 2 } else { 1 }])
+        if self.edited.load(std::sync::atomic::Ordering::SeqCst) { self.after_version.clone() } else { Some(vec![1]) }
     }
 }
 
@@ -671,7 +672,7 @@ fn an_index_built_after_an_edit_is_the_edited_files() {
     let scan_before = scanned(&open_with(&before[..], &plain).unwrap());
     let scan_after = scanned(&open_with(&after[..], &plain).unwrap());
     assert_ne!(scan_before, scan_after);
-    let source = EditedBetweenReads { before: &before, after: &after, edited: Default::default() };
+    let source = EditedBetweenReads { before: &before, after: &after, after_version: Some(vec![2]), edited: Default::default() };
     let unindexed = OpenOptions { index: false, verify_crc: false, index_limit: None };
     let mut demuxer = Demuxer::with_options(&source, unindexed).unwrap();
     assert!(!demuxer.file().indexed);
@@ -684,6 +685,79 @@ fn an_index_built_after_an_edit_is_the_edited_files() {
     assert_eq!(scanned(&open_with(&source, &plain).unwrap()), scan_after);
     assert_eq!(store.counts(), (2, 1));
     drop(registered);
+}
+
+/// A [`CountingStore`] during whose load the file is edited: once `edits` is set, the next index it
+/// finds is given back only after `edited` is set.
+struct EditingStore {
+    store: CountingStore,
+    edits: std::sync::atomic::AtomicBool,
+    edited: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl crate::matroska::IndexStore for EditingStore {
+    fn load(&self, key: &str) -> Option<Vec<u8>> {
+        let found = self.store.load(key)?;
+        if self.edits.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.edited.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Some(found)
+    }
+    fn save(&self, key: &str, index: &[u8]) {
+        self.store.save(key, index);
+    }
+}
+
+/// A file edited (one block's timestamp, its content version changing with it) while the store
+/// loads its tables is scanned: the open gives the edited file's sample times, not the saved ones.
+/// So does a Demuxer that builds its index then, though its read window still holds the small file
+/// as it was. The tables go under the edited file's key, or nowhere when the source can no longer
+/// tell its version, and those of the file before the edit stay.
+#[test]
+fn a_file_edited_during_the_load_is_scanned() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let plain = OpenOptions::default();
+    let unindexed = OpenOptions { index: false, verify_crc: false, index_limit: None };
+    for (payload, after_version) in [(40_000, Some(vec![2])), (2_000, Some(vec![2])), (2_000, None)] {
+        let before = spread_clusters(6, payload, 3, 0);
+        let after = spread_clusters(6, payload, 3, 7);
+        assert_eq!(before.len(), after.len());
+        let scan_before = scanned(&open_with(&before[..], &plain).unwrap());
+        let scan_after = scanned(&open_with(&after[..], &plain).unwrap());
+        assert_ne!(scan_before, scan_after);
+        let edited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let source = EditedBetweenReads { before: &before, after: &after, after_version, edited: edited.clone() };
+        let key = store_key(&source).unwrap();
+        let store = std::sync::Arc::new(EditingStore { store: CountingStore::new(key.clone()), edits: Default::default(), edited: edited.clone() });
+        let registered = Registered::new(store.clone());
+        // Scanned and saved, then taken from the store.
+        assert_eq!(scanned(&open_with(&source, &plain).unwrap()), scan_before);
+        assert_eq!(scanned(&open_with(&source, &plain).unwrap()), scan_before);
+        assert_eq!(store.store.counts(), (2, 1));
+        // Edited during the load.
+        store.edits.store(true, SeqCst);
+        assert_eq!(scanned(&open_with(&source, &plain).unwrap()), scan_after);
+        assert!(edited.load(SeqCst));
+        assert_eq!(scanned(&open_with(&source, &plain).unwrap()), scan_after);
+        // The same, as a Demuxer opened before the edit builds its index.
+        edited.store(false, SeqCst);
+        let mut demuxer = Demuxer::with_options(&source, unindexed.clone()).unwrap();
+        store.edits.store(true, SeqCst);
+        demuxer.build_index().unwrap();
+        assert!(edited.load(SeqCst));
+        assert_eq!(scanned(demuxer.file()), scan_after);
+        let mut keys: Vec<String> = [Some(key), store_key(&source)].into_iter().flatten().collect();
+        // Back as it was: the tables saved first.
+        edited.store(false, SeqCst);
+        assert_eq!(scanned(&open_with(&source, &plain).unwrap()), scan_before);
+        assert_eq!(store.store.counts(), (5, 1));
+        let mut kept: Vec<String> = store.store.kept.lock().unwrap().keys().cloned().collect();
+        keys.sort();
+        kept.sort();
+        assert_eq!(kept, keys);
+        drop(registered);
+    }
 }
 
 /// A Cluster at timestamp `ts` with one keyframe of track 1.
