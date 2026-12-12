@@ -1,5 +1,5 @@
 //! One-pass Bayer development, for playback: normalisation, white balance, the [Malvar](super::Method::Malvar) demosaic,
-//! the crop and the caller's colour, a strip of rows at a time, with no full-size image in between. Ported from
+//! the crop and the caller's colour, a strip of rows at a time. Ported from
 //! FilmCraft's DNG decoder (vangel76, filmcraft #1068).
 
 use super::demosaic::{malvar, reflect};
@@ -9,6 +9,12 @@ use crate::raster::{Image, par_rows};
 /// Output rows developed together. Each strip normalises the four mosaic rows around it again.
 const STRIP: usize = 32;
 
+/// Bound the strip before multiplying. A short, wide crop can fit on wasm32 even when 32 full rows would not.
+fn strip_size(width: usize, height: usize) -> Option<(usize, usize)> {
+    let rows = height.min(STRIP);
+    Some((rows, width.checked_mul(rows)?))
+}
+
 /// Most entries in a table of normalised samples.
 const MAX_TABLE: usize = 1 << 21;
 
@@ -16,6 +22,9 @@ const MAX_TABLE: usize = 1 << 21;
 ///
 /// Samples are multiplied by the `gains` of their colour and clipped to 1 before the demosaic. A clipped highlight
 /// thus stays neutral, if no gain is less than 1 (as in [`CameraTransform::wb`](super::color::CameraTransform::wb)).
+/// With OpcodeList1 or OpcodeList2, normalization retains a full active-area float mosaic. OpcodeList1 can also
+/// require a full working copy of the sensor samples. Without those opcodes the mosaic is read a strip at a time.
+///
 /// Nothing is reconstructed. Like any Malvar demosaic, it overshoots at hard edges, also below 0 and above 1.
 ///
 /// `None` for what takes more than one pass (`OpcodeList3`, pixels that aren't square), data that isn't a Bayer mosaic
@@ -37,11 +46,12 @@ pub fn develop_single_pass<T: Copy + Default + Send>(
     {
         return Ok(None);
     }
+    let Some((rows_per_strip, chunk)) = strip_size(crop.width, crop.height) else { return Ok(None) };
     let cfa = cfa.shifted(raw.active_area.x, raw.active_area.y);
     let mosaic = Mosaic::new(raw, gains, &cfa)?;
     let mut out = Image::<T>::new(crop.width, crop.height);
-    par_rows(&mut out.data, crop.width * STRIP, |strip, out| {
-        let y0 = crop.y + strip * STRIP;
+    par_rows(&mut out.data, chunk, |strip, out| {
+        let y0 = crop.y + strip * rows_per_strip;
         let y1 = y0 + out.len() / crop.width;
         let top = y0.saturating_sub(2);
         let mut rows = vec![0f32; ((y1 + 2).min(h) - top) * w];

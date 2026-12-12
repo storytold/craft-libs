@@ -134,3 +134,12 @@ fn hostile_levels_and_samples_stay_finite() {
     let out = develop_single_pass(&r, [f32::MAX, 1.0, f32::MIN_POSITIVE], |rgb| rgb).unwrap().unwrap();
     assert!(out.data.iter().flatten().all(|v| v.is_finite()));
 }
+
+#[test]
+fn strip_size_bounds_short_wide_crops_before_multiplying() {
+    let width = 134_217_728;
+    assert_eq!(strip_size(width, 1), Some((1, width)));
+    assert_eq!(strip_size(usize::MAX, 1), Some((1, usize::MAX)));
+    assert_eq!(strip_size(usize::MAX, 2), None);
+    assert_eq!(strip_size(9, STRIP + 1), Some((STRIP, 9 * STRIP)));
+}
