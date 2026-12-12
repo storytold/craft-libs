@@ -51,7 +51,23 @@ impl Mark {
             Mark::Block(r, round, color) => Mark::Block(rect(r), round * factor, color),
             Mark::Polygon(p, fill, stroke) => Mark::Polygon(points(p), fill, line(stroke)),
             Mark::Path(p, closed, stroke) => Mark::Path(points(p), closed, line(stroke)),
-            Mark::Icon(r, icon, color) => Mark::Icon(rect(r), icon, color),
+            Mark::Icon(r, icon, color) => Mark::Icon(rect(r), icon.scaled(factor), color),
+        }
+    }
+
+    /// The mark moved by `by`.
+    fn moved(self, by: Vec2) -> Self {
+        let points = |points: Vec<Vec2>| points.into_iter().map(|p| p + by).collect();
+        match self {
+            Mark::Line(a, b, stroke) => Mark::Line(a + by, b + by, stroke),
+            Mark::Rule(a, b, stroke) => Mark::Rule(a + by, b + by, stroke),
+            Mark::Ring(centre, radius, stroke) => Mark::Ring(centre + by, radius, stroke),
+            Mark::Frame(r, stroke) => Mark::Frame(r.translate(by), stroke),
+            Mark::Disc(centre, radius, color) => Mark::Disc(centre + by, radius, color),
+            Mark::Block(r, round, color) => Mark::Block(r.translate(by), round, color),
+            Mark::Polygon(p, fill, stroke) => Mark::Polygon(points(p), fill, stroke),
+            Mark::Path(p, closed, stroke) => Mark::Path(points(p), closed, stroke),
+            Mark::Icon(r, icon, color) => Mark::Icon(r.translate(by), icon, color),
         }
     }
 
@@ -90,6 +106,11 @@ impl Art {
             return self;
         }
         Art { marks: self.marks.into_iter().map(|mark| mark.scaled(factor)).collect() }
+    }
+
+    /// The art moved by `by`.
+    pub(crate) fn moved(self, by: Vec2) -> Self {
+        Art { marks: self.marks.into_iter().map(|mark| mark.moved(by)).collect() }
     }
 
     /// The rect the marks cover, around the hotspot at the origin; `None` for art with no marks.

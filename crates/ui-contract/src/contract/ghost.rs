@@ -4,8 +4,7 @@
 //! one. They come from the drag session's data and the cursor record; the layer takes no input. Value readouts beside
 //! the pointer during a gesture paint here too, for the pass that asks.
 
-use crate::primitives::pointer_art::Art;
-use crate::primitives::pointer_art::pointer_art;
+use crate::primitives::pointer_art::{Art, is_compact, pointer_art, sized_art};
 use crate::primitives::{Draw, DrawEnv, PaintRecord, PaintShape, RuleKind, Span, TextRun, outline};
 use crate::runtime::drag::{self, DragPreview, DropMark};
 use crate::runtime::egui::areas;
@@ -115,10 +114,16 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
     // The hand closes while the primary or the middle button is down: a middle-button pan holds the view too.
     let closed = pointer::frame_raw(ctx).buttons.intersects(craft_behavior::Buttons::PRIMARY | craft_behavior::Buttons::MIDDLE);
     let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. } | PaintedCursor::SmallTip { .. });
-    let whole = pointer_art(env, &cursor, closed, false);
+    let compact = is_compact(env, &cursor);
+    // The compact art is fitted to the pixels of the image it goes into: the window's, or on macOS one per point, as winit
+    // makes an `NSImage` as many points wide as the image has pixels.
+    let tool_scale = if tip || compact { cursor::WindowsToolCursorScale::Continuous } else { env.get() };
+    let target = cursor::image_target(ctx, tool_scale).filter(|_| !matches!(cursor, PaintedCursor::Badged { .. }));
     // A brush tip is canvas geometry at the canvas's zoom; any other pointer takes the interface zoom only where it
     // follows it.
-    let whole = if tip { whole } else { whole.scaled(cursor::art_scale(ctx)) };
+    let factor = if tip { 1.0 } else { cursor::art_scale(ctx) };
+    let pixels_per_point = ctx.pixels_per_point();
+    let whole = sized_art(env, &cursor, closed, factor, target.map_or(pixels_per_point, |target| target.scale));
     let confined = cursor::current_region(ctx).filter(|region| tip && !shows_whole(ctx, region, &whole, at));
     let ring = |painter: &egui::Painter| {
         // The ring pass paints the rings alone: a small tip's arms, like a ring's centre cross and badge, stay with the
@@ -133,8 +138,6 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
             None => art.paint(painter, at),
         }
     };
-    let tool_scale = if tip { cursor::WindowsToolCursorScale::Continuous } else { env.get() };
-    let target = cursor::image_target(ctx, tool_scale).filter(|_| !matches!(cursor, PaintedCursor::Badged { .. }));
     if let Some(target) = target {
         if confined.is_none() && cursor::show_image(ctx, &whole, target) {
             return;
@@ -149,8 +152,23 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
             ring(painter);
             pointer_art(env, &cursor, closed, true).paint(painter, at);
         }
+        // A compact pointer lies on the window's pixels, as its image does.
+        None if compact => {
+            let whole = if target.is_some_and(|target| target.scale != pixels_per_point) {
+                sized_art(env, &cursor, closed, factor, pixels_per_point)
+            } else {
+                whole
+            };
+            whole.paint(painter, pixel_center(at, pixels_per_point));
+        }
         None => whole.paint(painter, at),
     }
+}
+
+/// The centre of the device pixel `at` lies in.
+fn pixel_center(at: Pos2, pixels_per_point: f32) -> Pos2 {
+    let center = |v: f32| ((v * pixels_per_point).floor() + 0.5) / pixels_per_point;
+    Pos2::new(center(at.x), center(at.y))
 }
 
 /// Whether `art` at the pointer `at` lies inside `region` with no layer above the region's layer over it.

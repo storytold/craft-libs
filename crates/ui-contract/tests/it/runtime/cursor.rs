@@ -11,6 +11,8 @@ use craft_ui::testing::{Frames, install_spec, trial};
 use egui::{CustomCursorImage, Pos2, Rect, Vec2, ViewportId};
 use std::sync::Arc;
 
+#[path = "cursor_compact_tests.rs"]
+pub(crate) mod cursor_compact_tests;
 #[path = "cursor_hidpi_snap_tests.rs"]
 pub(crate) mod cursor_hidpi_snap_tests;
 
