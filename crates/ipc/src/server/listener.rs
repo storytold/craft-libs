@@ -244,14 +244,6 @@ impl Drop for Slot {
 fn accept_local(stream: Stream, hub: &Arc<Hub>) {
     #[cfg(unix)]
     let mut stream = stream;
-    // macOS and the BSDs hand `accept` a socket with the listener's O_NONBLOCK flag. The
-    // listener is nonblocking so the accept loop can poll, but a connection must block: a
-    // reply larger than the socket buffer (8 KiB on macOS) would otherwise fail with
-    // `WouldBlock` mid-write and the connection would close with the reply cut short.
-    #[cfg(unix)]
-    if stream.set_nonblocking(false).is_err() {
-        return;
-    }
     #[cfg(unix)]
     let _ = stream.set_send_timeout(Some(REFUSE_WRITE));
     let slot = match Slot::admit(hub, true) {
@@ -294,10 +286,6 @@ fn accept_local(stream: Stream, hub: &Arc<Hub>) {
 }
 
 fn accept_tcp(mut stream: std::net::TcpStream, hub: &Arc<Hub>) {
-    // The listener is nonblocking; BSD-derived systems pass that on to the accepted socket.
-    if stream.set_nonblocking(false).is_err() {
-        return;
-    }
     let _ = stream.set_write_timeout(Some(REFUSE_WRITE));
     let slot = match Slot::admit(hub, true) {
         Ok(slot) => slot,
@@ -458,7 +446,7 @@ fn authenticate(
             return Err(());
         }
         let line = match next_line(hub, reader, lines) {
-            Incoming::Again if Instant::now() >= deadline => {
+            Incoming::Again if Instant::now() >= deadline || lines.partial_age().is_some_and(|age| age >= hub.limits.partial_line) => {
                 let _ = write_value(writer, &wire::auth_failure());
                 return Err(());
             }
