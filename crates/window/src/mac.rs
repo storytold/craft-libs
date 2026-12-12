@@ -92,6 +92,8 @@ pub fn default_inset(major: u32) -> MacInset {
 pub struct Cache {
     measured: Option<MacInset>,
     scale: Option<u32>,
+    /// The side of the inset last given, measured or the default.
+    lights_right: bool,
 }
 
 impl Cache {
@@ -119,22 +121,37 @@ impl Cache {
             self.measured = measure();
             self.scale = self.measured.map(|_| key);
         }
-        Some(self.measured.unwrap_or_else(default))
+        let inset = self.measured.unwrap_or_else(default);
+        self.lights_right = inset.lights_right;
+        Some(inset)
     }
 
-    /// Whether the last measurement found the lights at the window's right end ([`MacInset::lights_right`]); false
-    /// before a window was measured.
+    /// Whether the inset last given has the lights at the window's right end ([`MacInset::lights_right`]): the
+    /// measurement's side, or the default's before a window was measured; false before any inset.
     pub fn lights_right(&self) -> bool {
-        self.measured.is_some_and(|inset| inset.lights_right)
+        self.lights_right
     }
 }
 
 /// The inset for the running macOS version before a window exists to measure; [`MacInset::default`] elsewhere.
+/// Its [`MacInset::lights_right`] follows the titlebar's layout direction (a right-to-left system language puts the
+/// lights at the right), which a window in full screen, unmeasurable, still reports.
 #[cfg(all(feature = "appkit", target_os = "macos"))]
 pub fn os_default() -> MacInset {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSUserInterfaceLayoutDirection};
     use objc2_foundation::NSProcessInfo;
+
     let major = NSProcessInfo::processInfo().operatingSystemVersion().majorVersion;
-    default_inset(u32::try_from(major).unwrap_or(0))
+    // Off the main thread AppKit is out of reach: the lights' usual left side.
+    let lights_right = MainThreadMarker::new().is_some_and(|mtm| {
+        let app = NSApplication::sharedApplication(mtm);
+        // Before any window, the app's own layout direction is the closest guess.
+        let direction =
+            app.windows().firstObject().map_or_else(|| app.userInterfaceLayoutDirection(), |window| window.windowTitlebarLayoutDirection());
+        direction == NSUserInterfaceLayoutDirection::RightToLeft
+    });
+    default_inset(u32::try_from(major).unwrap_or(0)).with_lights_right(lights_right)
 }
 
 /// The inset for the running macOS version before a window exists to measure; [`MacInset::default`] elsewhere.
@@ -257,5 +274,24 @@ pub fn set_opacity(title: &str, opacity: f32) -> bool {
     {
         let _ = (title, opacity);
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cache;
+    use crate::policy::MacInset;
+
+    /// The side a frame lays the lights' room out on is the inset's: the default's until a window is measured, then
+    /// the measurement's.
+    #[test]
+    fn the_side_follows_the_inset_given() {
+        let mut cache = Cache::default();
+        let right = MacInset::default().with_lights_right(true);
+        assert_eq!(cache.inset(1.0, false, || right, || None), Some(right));
+        assert!(cache.lights_right(), "the default's side before a measurement");
+        let left = MacInset::default();
+        assert_eq!(cache.inset(1.0, false, || right, || Some(left)), Some(left));
+        assert!(!cache.lights_right(), "the measurement's side once there is one");
     }
 }

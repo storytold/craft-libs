@@ -33,6 +33,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   with `WindowSpec::taskbar(false)`, no longer shows on taskbars that read that state, such as the Xfce and MATE
   panels. The winit pin also brings storytold/winit#73 (CI only).
 
+### craft-window: the macOS default inset knows the lights' side
+
+- `mac::os_default` sets `MacInset::lights_right` from the titlebar's layout direction of the app's first window, or
+  the app's layout direction before it has one. Before, it always put the lights at the left, so an app with a window
+  restored straight into full screen, which `measure` skips, placed a new window's content for left-side lights on a
+  right-to-left system.
+- `mac::Cache::lights_right` is the side of the inset `Cache::inset` last gave, the default's too before a
+  measurement, so `WindowHost::frame` and the title bar keep the lights' room at the same end as `WindowInfo` insets.
+
 ### craft-ui-widgets, craft-ui-patterns: refuse a typed decimal separator
 
 - `NumberField::refuse_typed_decimal` and `Param::refuse_typed_decimal` make a number field ignore a typed ".", "," or

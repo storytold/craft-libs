@@ -499,8 +499,9 @@ impl WindowHost {
         under.into_iter().map(|(viewport, _)| viewport).collect()
     }
 
-    /// Who draws the running viewport's frame, and the caption buttons it shows. An inset frame whose window was
-    /// measured with the traffic lights at the right end says so ([`MacInset::lights_right`](craft_window::policy::MacInset)).
+    /// Who draws the running viewport's frame, and the caption buttons it shows. An inset frame whose lights are at the
+    /// right end, as measured or, before a measurement, as the default has them, says so
+    /// ([`MacInset::lights_right`](craft_window::policy::MacInset)).
     pub fn frame(&self) -> Frame {
         let viewport = pass::current_viewport(&self.ctx);
         let frame = match shared(&self.ctx, |shared| shared.root_frame.clone()) {
