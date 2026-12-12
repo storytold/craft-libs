@@ -7,7 +7,7 @@ use craft_drawingml::read;
 use craft_drawingml::style::{ColorBase, ColorRef};
 use craft_drawingml::theme::read_theme;
 use craft_opc::{LazyPackage, Limits};
-use craft_xml::{Canonical, Doctype, El, Options, value};
+use craft_xml::{Canonical, Doctype, El, Options};
 
 use crate::GuideTheme;
 
@@ -79,12 +79,7 @@ fn palette_color(slot: &El) -> Option<ColorRef> {
             return None;
         }
         if ColorTransform::from_xml(modifier.local(), None).and_then(|op| op.value()).is_some() {
-            let amount = modifier.attr_local("val")?.trim();
-            if amount.ends_with('%') {
-                read::color_transform_amount(modifier)?;
-            } else {
-                value::to_i32(amount)?;
-            }
+            read::checked_color_transform_amount(modifier)?;
         }
     }
     read::color_el(element)

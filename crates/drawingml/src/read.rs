@@ -81,14 +81,33 @@ pub fn color_el(c: &El) -> Option<ColorRef> {
     Some(ColorRef { base, mods })
 }
 
-/// A color transform's explicit amount in file units, or `None` if absent or unreadable.
-pub fn color_transform_amount(modifier: &El) -> Option<i32> {
-    let val = modifier.attr_local("val")?;
-    if modifier.local() != "hueOff" && val.trim().ends_with('%') {
-        pct(modifier, "val").map(|fraction| (fraction * 100_000.0).round() as i32)
-    } else {
-        value::to_i32_lossy(val)
+// Keep the units as a float until a strict caller has had a chance to check
+// the range. A float-to-integer cast alone would saturate on overflow.
+fn transform_percentage_units(modifier: &El) -> Option<f64> {
+    if modifier.local() == "hueOff" {
+        return None;
     }
+    pct(modifier, "val").map(|fraction| (fraction * 100_000.0).round())
+}
+
+/// The tolerant document reader accepts lossy integer conversions.
+pub fn color_transform_amount(modifier: &El) -> Option<i32> {
+    let val = modifier.attr_local("val")?.trim();
+    if val.ends_with('%') { transform_percentage_units(modifier).map(|units| units as i32) } else { value::to_i32_lossy(val) }
+}
+
+/// A transform amount for consumers that require exact integers or percentages
+/// that round to representable file units.
+pub fn checked_color_transform_amount(modifier: &El) -> Option<i32> {
+    let val = modifier.attr_local("val")?.trim();
+    if !val.ends_with('%') {
+        return value::to_i32(val);
+    }
+    let units = transform_percentage_units(modifier)?;
+    if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&units) {
+        return None;
+    }
+    Some(units as i32)
 }
 
 /// The first colour child of a container (`solidFill`, `fgClr`, `lnRef`…).
