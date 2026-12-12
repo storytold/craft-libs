@@ -86,6 +86,26 @@ fn a_draft_that_is_no_colour_says_why_in_its_row_or_its_own_tooltip() {
     }
 }
 
+#[trial]
+fn a_pasted_triple_keeps_its_channel_boundaries() {
+    let start = Rgba([16, 32, 48, 128]);
+    let value = Rc::new(RefCell::new(start));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        HexField::hex("Hex color", Bind::bound(&mut *shown.borrow_mut())).notations(true).show(ui);
+    });
+    fixture.settle().key(Key::Tab, Modifiers::NONE);
+    fixture.frame(vec![Event::Paste("rgb(255 0 0/0)".into())]);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), start, "an unsupported alpha must not become part of the blue channel");
+
+    fixture.key(Key::End, Modifiers::NONE);
+    fixture.frame(vec![Event::Paste("12\t34\u{a0}56".into())]).settle();
+    assert_eq!(*value.borrow(), start, "a triple must not apply as six hex digits");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Rgba([12, 34, 56, 128]), "the whole triple replaces the draft and keeps the original alpha");
+}
+
 /// A paste that is a colour replaces the field's digits wherever the caret is, with or without its `#` and spaces; a
 /// three-digit paste is the shorthand and applies on commit; a paste that is no colour is inserted as text.
 #[trial]

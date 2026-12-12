@@ -141,9 +141,8 @@ impl Codec for HexCodec {
     }
 
     fn filter(&self, c: char) -> bool {
-        c == '#'
-            || c.is_ascii_hexdigit()
-            || (self.notations && matches!(c, 'x' | 'X' | 'r' | 'R' | 'g' | 'G' | '(' | ')' | ',' | ' ' | '.' | '-' | '+'))
+        // Parse written colours intact: dropping characters can turn a triple into hex or `50%` into the byte 50.
+        self.notations || c == '#' || c.is_ascii_hexdigit()
     }
 
     fn caret_on_focus(&self, _text: &str) -> Caret {
