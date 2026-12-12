@@ -45,6 +45,7 @@ const P_DYA_LINE: u16 = 0x6412;
 const P_KEEP: u16 = 0x2405; // keep lines together
 const P_KEEP_FOLLOW: u16 = 0x2406; // keep with next
 const P_PAGE_BREAK_BEFORE: u16 = 0x2407;
+const P_NO_LINE_NUMB: u16 = 0x240C; // sprmPFNoLineNumb
 const P_OUTLVL: u16 = 0x2640;
 // Paragraph borders ([MS-DOC] §2.6.2). The 80 forms carry a Brc80 (palette colour), the
 // newer ones a BrcOperand: cb(1) + Brc(8, with a full COLORREF).
@@ -413,6 +414,12 @@ pub(crate) fn apply_para(p: &mut ParaProps, prl: &Prl) {
                 p.keep_next = Some(true);
             }
         }
+        // Suppress line numbers: off is kept too, as it overrides a style that suppresses them.
+        P_NO_LINE_NUMB => match sprm::toggle(prl) {
+            Toggle::On => p.suppress_line_numbers = Some(true),
+            Toggle::Off => p.suppress_line_numbers = Some(false),
+            _ => {}
+        },
         P_PAGE_BREAK_BEFORE => {
             if matches!(sprm::toggle(prl), Toggle::On) {
                 p.page_break_before = Some(true);
