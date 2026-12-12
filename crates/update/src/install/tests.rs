@@ -1313,3 +1313,14 @@ fn only_a_dismissed_password_prompt_counts_as_a_cancel() {
     assert_ne!(refused, CANCELLED);
     assert!(refused.contains("polkit authentication agent"), "{refused}");
 }
+
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_shared_install_does_not_suggest_retrying_a_permission_failure_one_at_a_time() {
+    let refused = root_outcome(Some(127)).unwrap_err();
+    assert_eq!(linux::shared_outcome(Err(refused.clone()), 2), Err(refused.clone()));
+    assert!(!failed_in_shared_call(&refused));
+    let package_error = root_outcome(Some(1)).unwrap_err();
+    let shared = linux::shared_outcome(Err(package_error), 2).unwrap_err();
+    assert!(failed_in_shared_call(&shared));
+}
