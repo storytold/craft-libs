@@ -13,6 +13,9 @@ use crate::runtime::env::Env;
 use crate::style::Ink;
 use crate::style::UiTokens;
 pub(crate) use art::Art;
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub use art::raster_builds;
 use art::{Mark, Outline};
 use craft_behavior::{CountMark, CursorBadge, OutlineWeight, PaintedCursor, PointerGlyph, RingTone};
 use craft_i18n::Direction;
@@ -249,7 +252,7 @@ const CROSSHAIR_ICON: [f32; 2] = [10.0, 10.0];
 /// separate shapes with the halo between them.
 const ARROW_ICON: [f32; 2] = [10.0, 12.0];
 /// The rotate pointer: radius of its arc, the angle from the arc's middle to each arrowhead's tip in radians, the
-/// segment count of a curved shaft, and the width of a curved shaft in hairlines.
+/// segment count of a curved shaft, and the width of a curved shaft in hairlines, which [`Pen::shaft`] limits.
 const TURN_RADIUS: f32 = 12.0;
 const HALF_SWEEP: f32 = 1.12;
 const ARC_SEGMENTS: usize = 24;
@@ -373,8 +376,8 @@ enum Part {
     Hull(Vec<(Vec2, f32)>),
     /// A straight line of a width with square ends.
     Bar(Vec2, Vec2, f32),
-    /// An open line of a width through the points, with round ends.
-    Curve(Vec<Vec2>, f32),
+    /// An open line of a width through the points, each end round where its flag is set and square where a head covers it.
+    Curve(Vec<Vec2>, f32, [bool; 2]),
 }
 
 impl Part {
@@ -402,7 +405,7 @@ impl Part {
                 let (a, b) = (*a - past, *b + past);
                 vec![vec![a - across, b - across, b + across, a + across]]
             }
-            Part::Curve(points, width) => {
+            Part::Curve(points, width, round) => {
                 let half = width / 2.0 + grow;
                 // The line's side `sign` half widths off: each point moves across the chord between its neighbours.
                 let side = |at: usize, sign: f32| {
@@ -410,7 +413,8 @@ impl Part {
                     points[at] + (after - before).normalized().rot90() * half * sign
                 };
                 let band = (0..points.len()).map(|at| side(at, 1.0)).chain((0..points.len()).rev().map(|at| side(at, -1.0))).collect();
-                let ends = points.first().into_iter().chain(points.last()).map(|&end| hull(&[(end, width / 2.0)], grow));
+                let ends = [points.first(), points.last()].into_iter().zip(round).filter(|(_, round)| **round);
+                let ends = ends.filter_map(|(end, _)| Some(hull(&[(*end?, width / 2.0)], grow)));
                 std::iter::once(band).chain(ends).collect()
             }
         }
@@ -423,10 +427,19 @@ fn bent_arrow(pen: &Pen, centre: Vec2, radius: f32, [from, to]: [f32; 2], both: 
     let at = |angle: f32| centre + Vec2::angled(angle) * radius;
     // The angle whose chord is the head's length.
     let span = 2.0 * (HEAD[0] / (2.0 * radius)).asin();
-    let head = |tip: f32, base: f32| Part::head(pen, at(tip), (at(tip) - at(base)).normalized(), HEAD);
+    let along = |tip: f32, base: f32| (at(tip) - at(base)).normalized();
+    let head = |tip: f32, base: f32| Part::head(pen, at(tip), along(tip, base), HEAD);
     let (start, end) = (if both { from + span } else { from }, to - span);
-    let points = (0..=ARC_SEGMENTS).map(|step| at(egui::lerp(start..=end, step as f32 / ARC_SEGMENTS as f32))).collect();
-    let mut parts = vec![Part::Curve(points, pen.thin * CURVED_SHAFT), head(to, end)];
+    let width = pen.shaft(CURVED_SHAFT, HEAD);
+    // Where the shaft runs into a head, so no seam shows between them: half its width past the base it is still narrower
+    // than the head.
+    let inside = |tip: f32, base: f32| at(base) + along(tip, base) * (width / 2.0);
+    let mut points: Vec<Vec2> = (0..=ARC_SEGMENTS).map(|step| at(egui::lerp(start..=end, step as f32 / ARC_SEGMENTS as f32))).collect();
+    points.push(inside(to, end));
+    if both {
+        points.insert(0, inside(from, start));
+    }
+    let mut parts = vec![Part::Curve(points, width, [!both, false]), head(to, end)];
     if both {
         parts.push(head(from, start));
     }
@@ -434,6 +447,17 @@ fn bent_arrow(pen: &Pen, centre: Vec2, radius: f32, [from, to]: [f32; 2], both: 
 }
 
 impl Pen {
+    /// The width of a shaft of `hairlines` that ends in a head of a length and half width: at most half the head's base, so
+    /// a thick stroke token leaves the head its shape.
+    fn shaft(&self, hairlines: f32, [_, half_width]: [f32; 2]) -> f32 {
+        self.at_most(self.thin * hairlines, half_width)
+    }
+
+    /// `width`, or the widest line within `limit` for one that is over it; whole pixels for a compact pointer.
+    fn at_most(&self, width: f32, limit: f32) -> f32 {
+        if width <= limit { width } else { self.fit.map_or(limit, |fit| fit.widest(limit)) }
+    }
+
     fn push(&self, mark: Mark) {
         self.art.borrow_mut().push(mark);
     }
@@ -658,7 +682,8 @@ pub(crate) fn rotate_view(pen: &Pen) {
 
 /// The magnifier with a plus, or a minus when `out`.
 pub(crate) fn zoom(pen: &Pen, out: bool) {
-    let arm = |axis: Vec2| Part::Bar(-axis * GLYPH_ARM, axis * GLYPH_ARM, pen.thin);
+    // At most half the glyph's side wide, so a thick stroke token leaves the plus and the minus their shapes.
+    let arm = |axis: Vec2| Part::Bar(-axis * GLYPH_ARM, axis * GLYPH_ARM, pen.at_most(pen.thin, GLYPH_ARM));
     let glyph = if out { vec![arm(Vec2::X)] } else { vec![arm(Vec2::X), arm(Vec2::Y)] };
     pen.solid(&[Part::Hull(vec![(Vec2::ZERO, LENS)]), Part::balls(&HANDLE, Vec2::ZERO)], &glyph);
 }
@@ -985,7 +1010,7 @@ pub(crate) fn skew(pen: &Pen, dir: Vec2) {
         let (centre, d) = (perp * SKEW_GAP * sign, u * sign);
         let tip = centre + d * SKEW_REACH;
         // The shaft runs into the head, so no seam shows between them.
-        [Part::Bar(centre - d * SKEW_TAIL, tip - d * HEAD[0] / 2.0, pen.thin), Part::head(pen, tip, d, HEAD)]
+        [Part::Bar(centre - d * SKEW_TAIL, tip - d * HEAD[0] / 2.0, pen.shaft(1.0, HEAD)), Part::head(pen, tip, d, HEAD)]
     };
     let parts: Vec<Part> = [1.0, -1.0].into_iter().flat_map(arrow).collect();
     pen.solid(&parts, &[]);
@@ -995,9 +1020,10 @@ pub(crate) fn skew(pen: &Pen, dir: Vec2) {
 /// resize pointer one direction. Every shaft's halo goes under every shaft, so where two cross neither cuts the other.
 pub(crate) fn double_arrows(pen: &Pen, axes: &[Vec2]) {
     // The shafts run into the heads, so no seam shows between them.
-    let shaft = DOUBLE_REACH - DOUBLE_HEAD[0] / 2.0;
+    let end = DOUBLE_REACH - DOUBLE_HEAD[0] / 2.0;
+    let width = pen.shaft(1.0, DOUBLE_HEAD);
     let head = |d: Vec2| Part::head(pen, d * DOUBLE_REACH, d, DOUBLE_HEAD);
-    let parts: Vec<Part> = axes.iter().flat_map(|&u| [Part::Bar(-u * shaft, u * shaft, pen.thin), head(u), head(-u)]).collect();
+    let parts: Vec<Part> = axes.iter().flat_map(|&u| [Part::Bar(-u * end, u * end, width), head(u), head(-u)]).collect();
     pen.solid(&parts, &[]);
 }
 

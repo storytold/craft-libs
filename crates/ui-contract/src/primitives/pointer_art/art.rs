@@ -3,6 +3,7 @@
 
 use crate::primitives::SvgIcon;
 use crate::runtime::cursor::{CursorArt, CursorBitmap, MAX_SIDE};
+use crate::runtime::egui::memory::Service;
 use craft_svg::tree::draw::tiny_skia;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use std::sync::Arc;
@@ -11,6 +12,11 @@ use std::sync::Arc;
 const FRINGE_PX: f32 = 1.0;
 /// The longest painted raster side before edge rounding, leaving room below `MAX_SIDE`.
 const MAX_PAINT_SIDE: f32 = 512.0;
+/// The middle of a raster pixel, where a painted solid's raster has the hotspot.
+const RASTER_ORIGIN: Pos2 = Pos2::new(0.5, 0.5);
+/// How many painted solids a context keeps rasterized: the halo and the mark of two pointers, so the open and the closed
+/// hand, or one pointer on displays of two densities, are kept together.
+const KEPT_RASTERS: usize = 4;
 
 /// One mark, in points from the hotspot.
 #[derive(Clone, Debug, PartialEq)]
@@ -184,16 +190,15 @@ impl Art {
                     painter.add(if *closed { Shape::closed_line(path(points), *stroke) } else { Shape::line(path(points), *stroke) });
                 }
                 Mark::Solid(shape, cuts, color) => {
-                    if ppp.is_finite() && ppp > 0.0 {
-                        let origin = Pos2::new(0.5, 0.5);
-                        if let Some(coverage) = Coverage::of(shape, cuts, ppp, origin) {
-                            // Place the raster origin on the center of the hotspot's display pixel.
-                            let display_ppp = painter.pixels_per_point();
-                            let hotspot = Pos2::new((at.x * display_ppp).floor() + 0.5, (at.y * display_ppp).floor() + 0.5) / display_ppp;
-                            let mut mesh = coverage.mesh(*color, ppp);
-                            mesh.translate(hotspot - origin / ppp);
-                            painter.add(mesh);
-                        }
+                    if ppp.is_finite()
+                        && ppp > 0.0
+                        && let Some(mut mesh) = Service::<Rasters>::run(painter.ctx(), |rasters| rasters.mesh(shape, cuts, *color, ppp))
+                    {
+                        // Place the raster origin on the center of the hotspot's display pixel.
+                        let display_ppp = painter.pixels_per_point();
+                        let hotspot = Pos2::new((at.x * display_ppp).floor() + 0.5, (at.y * display_ppp).floor() + 0.5) / display_ppp;
+                        mesh.translate(hotspot - RASTER_ORIGIN / ppp);
+                        painter.add(mesh);
                     }
                 }
                 Mark::Icon(rect, icon, color) => icon.paint(painter, rect.translate(at.to_vec2()), *color),
@@ -233,6 +238,59 @@ impl Art {
             .collect();
         Some(CursorBitmap { rgba: Arc::from(rgba), size: [side, side], hotspot: [hot, hot] })
     }
+}
+
+/// The painted solids a context drew last, by shape, cuts, color and raster density, the most recent one last: a pointer
+/// that only moves is not rasterized again.
+#[derive(Default)]
+struct Rasters {
+    kept: Vec<Raster>,
+    /// How many were rasterized so far.
+    #[cfg(feature = "testing")]
+    builds: u64,
+}
+
+/// A painted solid and its mesh, in points from the corner of the raster pixel the hotspot lies in.
+struct Raster {
+    shape: Vec<Outline>,
+    cuts: Vec<Outline>,
+    color: Color32,
+    pixels_per_point: f32,
+    mesh: Mesh,
+}
+
+impl Rasters {
+    /// The mesh of `shape` less `cuts` in `color` at `pixels_per_point`, rasterized when none of the kept ones is of the
+    /// same; the least recent one makes room past [`KEPT_RASTERS`]. `None`, and nothing kept, where [`Coverage::of`] has
+    /// none.
+    fn mesh(&mut self, shape: &[Outline], cuts: &[Outline], color: Color32, pixels_per_point: f32) -> Option<Mesh> {
+        let same = |kept: &Raster| kept.pixels_per_point == pixels_per_point && kept.color == color && kept.shape == shape && kept.cuts == cuts;
+        let raster = match self.kept.iter().position(same) {
+            Some(at) => self.kept.remove(at),
+            None => {
+                #[cfg(feature = "testing")]
+                {
+                    self.builds += 1;
+                }
+                let mesh = Coverage::of(shape, cuts, pixels_per_point, RASTER_ORIGIN)?.mesh(color, pixels_per_point);
+                if self.kept.len() >= KEPT_RASTERS {
+                    self.kept.remove(0);
+                }
+                Raster { shape: shape.to_vec(), cuts: cuts.to_vec(), color, pixels_per_point, mesh }
+            }
+        };
+        let mesh = raster.mesh.clone();
+        self.kept.push(raster);
+        Some(mesh)
+    }
+}
+
+/// How many painted solids `ctx` has rasterized: a pass rasterizes one only when its shape, its color or the raster
+/// density differs from those of every solid the context keeps.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn raster_builds(ctx: &egui::Context) -> u64 {
+    Service::<Rasters>::run(ctx, |rasters| rasters.builds)
 }
 
 /// How much of each raster pixel a shape covers, from 0 to 255, row by row from the pixel at `min`.

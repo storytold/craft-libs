@@ -58,6 +58,14 @@ impl Fit {
         self.hairline / self.pixels
     }
 
+    /// The widest line up to `limit` art points that covers whole pixels where a hairline does: an odd number of them for an
+    /// odd hairline and an even one for an even. `limit` itself where not even one or two fit.
+    pub(crate) fn widest(self, limit: f32) -> f32 {
+        let least = if self.odd() { 1.0 } else { 2.0 };
+        let steps = ((limit * self.pixels - least + WHOLE_SLACK) / 2.0).floor();
+        if steps < 0.0 { limit } else { (steps * 2.0 + least) / self.pixels }
+    }
+
     /// Whether the hairline is an odd number of pixels, so it is centred on a pixel; an even one is centred between two.
     pub(crate) fn odd(self) -> bool {
         self.hairline % 2.0 == 1.0
