@@ -135,8 +135,8 @@ pub struct FrameRow {
     pub mv: [Box<[[i16; 2]]>; 2],
     /// Per 8x8 block: index mb_x * 4 + b8.
     pub ref_idx: [Box<[i8]>; 2],
-    /// Unique id of the referenced picture per 8x8 block (u32::MAX = none).
-    pub ref_id: [Box<[u32]>; 2],
+    /// Unique id of the referenced picture per 8x8 block (u64::MAX = none).
+    pub ref_id: [Box<[u64]>; 2],
     pub intra: Box<[bool]>,
     /// Per macroblock: a field macroblock (fieldDecodingFlagX of Table 8-8 in an MBAFF frame).
     pub field: Box<[bool]>,
@@ -213,7 +213,7 @@ impl Frame {
     /// A gray intra row with no motion, what "non-existing" frames publish.
     #[cfg(not(feature = "threads"))]
     fn gray_row(&self) -> FrameRow {
-        let per_list = |n: usize| -> [Box<[_]>; 2] { [vec![u32::MAX; n].into(), vec![u32::MAX; n].into()] };
+        let per_list = |n: usize| -> [Box<[_]>; 2] { [vec![u64::MAX; n].into(), vec![u64::MAX; n].into()] };
         let (yn, cn) = (self.width * 16, self.cwidth * self.fmt.mbhc());
         let (ym, cm) = (1 << (self.fmt.bit_depth_luma - 1), 1 << (self.fmt.bit_depth_chroma - 1));
         let buf = |n: usize, v: i32| -> RowBuf {
@@ -239,7 +239,7 @@ impl Frame {
     }
 
     /// Build a published row from a contiguous plane set (rows of MB row `r`) and motion data.
-    pub fn make_row<T: Pixel>(planes: &Planes<T>, r: usize, mbs: &[MbState], ref_ids: &dyn Fn(&MbState, usize, i8) -> u32) -> FrameRow {
+    pub fn make_row<T: Pixel>(planes: &Planes<T>, r: usize, mbs: &[MbState], ref_ids: &dyn Fn(&MbState, usize, i8) -> u64) -> FrameRow {
         let w = planes.width;
         let cw = planes.cwidth;
         let mb_w = w / 16;
@@ -251,7 +251,7 @@ impl Frame {
         let row_mbs = &mbs[r * mb_w..(r + 1) * mb_w];
         let mut mv = [vec![[0i16; 2]; mb_w * 16], vec![[0i16; 2]; mb_w * 16]];
         let mut ref_idx = [vec![-1i8; mb_w * 4], vec![-1i8; mb_w * 4]];
-        let mut ref_id = [vec![u32::MAX; mb_w * 4], vec![u32::MAX; mb_w * 4]];
+        let mut ref_id = [vec![u64::MAX; mb_w * 4], vec![u64::MAX; mb_w * 4]];
         let mut intra = vec![true; mb_w];
         let mut field = vec![false; mb_w];
         for (x, st) in row_mbs.iter().enumerate() {
@@ -293,7 +293,7 @@ impl Frame {
         let f = Frame::new(id, poc, mb_w, mb_h, planes.fmt);
         let blank = vec![MbState::default(); mb_w * mb_h];
         for r in 0..mb_h {
-            f.publish(r, Frame::make_row(planes, r, &blank, &|_, _, _| u32::MAX));
+            f.publish(r, Frame::make_row(planes, r, &blank, &|_, _, _| u64::MAX));
         }
         f
     }
@@ -451,9 +451,9 @@ impl Stored {
 
     /// Key of a view of this picture: the frame (or field pair) for `None`, field `parity` (0 top,
     /// 1 bottom) otherwise. Views of different stored pictures get different keys, below the
-    /// `u32::MAX` sentinel; keys only need to be unique among pictures alive at the same time.
-    pub fn view_key(&self, parity: Option<usize>) -> u32 {
-        ((self.id() % (1 << 29)) << 2) | parity.map_or(0, |p| (p as u32 & 1) + 1)
+    /// `u64::MAX` sentinel; keys only need to be unique among pictures alive at the same time.
+    pub fn view_key(&self, parity: Option<usize>) -> u64 {
+        (u64::from(self.id()) << 2) | parity.map_or(0, |p| (p as u64 & 1) + 1)
     }
 
     pub fn bytes(&self) -> u64 {
@@ -534,7 +534,7 @@ pub struct RefPic {
     /// TopFieldOrderCnt and BottomFieldOrderCnt of a frame or field pair (the field's own count
     /// twice for a field).
     pub field_poc: [i32; 2],
-    id: u32,
+    id: u64,
     /// Added to the vertical chroma motion vector: a field referencing a field of the other
     /// parity (Table 8-10, 4:2:0 only).
     pub chroma_dy: i16,
@@ -542,7 +542,7 @@ pub struct RefPic {
 
 impl RefPic {
     /// `key` identifies the referenced frame, field pair or field ([`Stored::view_key`]).
-    pub fn new(src: RefSrc, long_term: bool, poc: i32, field_poc: [i32; 2], key: u32) -> Self {
+    pub fn new(src: RefSrc, long_term: bool, poc: i32, field_poc: [i32; 2], key: u64) -> Self {
         RefPic { src, long_term, poc, field_poc, id: key, chroma_dy: 0 }
     }
 
@@ -560,7 +560,7 @@ impl RefPic {
             RefSrc::Pair(t, b) => RefSrc::Whole(if parity == 0 { t.clone() } else { b.clone() }),
         };
         let poc = self.field_poc[parity & 1];
-        let mut r = RefPic::new(src, self.long_term, poc, [poc; 2], (self.id & !3) | ((parity as u32 & 1) + 1));
+        let mut r = RefPic::new(src, self.long_term, poc, [poc; 2], (self.id & !3) | ((parity as u64 & 1) + 1));
         r.chroma_dy = match (parity, cur) {
             (1, 0) => -2,
             (0, 1) => 2,
@@ -569,7 +569,7 @@ impl RefPic {
         r
     }
 
-    pub fn id(&self) -> u32 {
+    pub fn id(&self) -> u64 {
         self.id
     }
 
@@ -652,6 +652,23 @@ mod row_tests {
         let row = f.row(1);
         assert!(u16::buf(&row.y).iter().all(|&s| s == 512) && u16::buf(&row.cr).iter().all(|&s| s == 256));
         assert_eq!((u16::buf(&row.y).len(), u16::buf(&row.cb).len(), u8::buf(&row.cb).len()), (32 * 16, 16 * 16, 0));
-        assert!(row.intra.iter().all(|&i| i) && row.ref_id[0].iter().all(|&id| id == u32::MAX));
+        assert!(row.intra.iter().all(|&i| i) && row.ref_id[0].iter().all(|&id| id == u64::MAX));
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    /// View keys of pictures far apart in decoding order stay apart (a long-term reference can be
+    /// kept for any number of pictures) and below the sentinel.
+    #[test]
+    fn view_keys_of_distant_pictures_differ() {
+        let stored = |id| Stored::Frame(FrameRef::new(Frame::new(id, 0, 1, 1, PicFormat::default())));
+        let (old, new) = (stored(1), stored(1 + (1 << 29)));
+        for parity in [None, Some(0), Some(1)] {
+            assert_ne!(old.view_key(parity), new.view_key(parity));
+        }
+        assert!(stored(u32::MAX).view_key(Some(1)) < u64::MAX);
     }
 }

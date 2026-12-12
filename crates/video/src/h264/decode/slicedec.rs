@@ -23,7 +23,7 @@ pub struct SliceInfo {
     pub alpha_offset: i32,
     pub beta_offset: i32,
     /// Unique ids of the pictures in RefPicList0/1.
-    pub ref_ids: [Vec<u32>; 2],
+    pub ref_ids: [Vec<u64>; 2],
     /// An MBAFF frame: the reference indices of field macroblocks index field lists.
     pub mbaff: bool,
 }
@@ -33,11 +33,11 @@ impl SliceInfo {
     /// to. A field macroblock of an MBAFF frame indexes a list of fields: entry `ri` is the field
     /// of list entry `ri / 2` of the macroblock's parity for even `ri`, of the other parity for odd
     /// `ri` (8.4.2.1).
-    pub fn ref_id(&self, st: &MbState, l: usize, ri: i8) -> Option<u32> {
+    pub fn ref_id(&self, st: &MbState, l: usize, ri: i8) -> Option<u64> {
         let ri = usize::try_from(ri).ok()?;
         if self.mbaff && st.field {
             let key = *self.ref_ids[l].get(ri >> 1)?;
-            Some((key & !3) | ((u32::from(st.bottom) ^ (ri as u32 & 1)) + 1))
+            Some((key & !3) | ((u64::from(st.bottom) ^ (ri as u64 & 1)) + 1))
         } else {
             self.ref_ids[l].get(ri).copied()
         }
@@ -192,7 +192,7 @@ impl<T: Pixel> PicState<T> {
         while self.rows_published < publish_limit {
             let r = self.rows_published;
             let slices = &self.slices;
-            let ids = |st: &MbState, l: usize, ri: i8| slices.get(st.slice_num as usize).and_then(|s| s.ref_id(st, l, ri)).unwrap_or(u32::MAX);
+            let ids = |st: &MbState, l: usize, ri: i8| slices.get(st.slice_num as usize).and_then(|s| s.ref_id(st, l, ri)).unwrap_or(u64::MAX);
             let row = Frame::make_row(&self.planes, r, &self.mbs, &ids);
             self.frame.publish(r, row);
             self.rows_published += 1;
@@ -892,8 +892,8 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
     /// Co-located motion for 4x4 block `raster` of the current MB (8.4.1.2.1): mvCol (unscaled),
     /// refIdxCol, the key that RefPicList0 must contain for MapColToList0 (8.4.1.2.3), and
     /// vertMvScale.
-    fn colocated(&self, raster: usize) -> ([i16; 2], i8, u32, VertMvScale) {
-        const NONE: ([i16; 2], i8, u32, VertMvScale) = ([0, 0], -1, u32::MAX, VertMvScale::OneToOne);
+    fn colocated(&self, raster: usize) -> ([i16; 2], i8, u64, VertMvScale) {
+        const NONE: ([i16; 2], i8, u64, VertMvScale) = ([0, 0], -1, u64::MAX, VertMvScale::OneToOne);
         let Some(col) = self.refs[1].first() else { return NONE };
         let (bx, by) = (raster & 3, raster >> 2);
         // (xCol, yCol): with direct_8x8_inference_flag the corner 4x4 block of each 8x8 quadrant
@@ -963,7 +963,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
         let parity = if self.mbaff { self.mb_y % 2 } else { usize::from(self.sh.bottom_field) };
         let key = match scale {
             VertMvScale::OneToOne => key,
-            VertMvScale::FrmToFld => (key & !3) | (parity as u32 + 1),
+            VertMvScale::FrmToFld => (key & !3) | (parity as u64 + 1),
             VertMvScale::FldToFrm => key & !3,
         };
         (m.mv[l][mb * 16 + (y_m / 4) * 4 + x_col / 4], m.ref_idx[l][b8], key, scale)
