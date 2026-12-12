@@ -221,13 +221,10 @@ fn the_channel_select_shows_the_key_of_each_entry() {
         assert_eq!(rows.len(), CHANNELS.len());
         for ((row, label), key) in rows.iter().zip(CHANNELS).zip(expected) {
             assert_eq!(fixture.tree().name_of(row.node), Some(label), "the channels are in RGB order");
-            let shown: Vec<_> = fixture
-                .texts()
-                .iter()
-                .filter(|text| row.rect.contains(text.rect.center()))
-                .map(|text| text.text.as_str())
-                .filter(|text| DIALOG_KEYS.contains(text) || HOST_KEYS.contains(text))
-                .collect();
+            // The panel's own texts lie under the open list too: the row's are those painted in the list's clip.
+            let in_row: Vec<_> = fixture.texts().iter().filter(|text| row.rect.contains(text.rect.center())).collect();
+            let clip = in_row.iter().find(|text| text.text == label).expect("the row's label is painted").clip;
+            let shown: Vec<_> = in_row.iter().filter(|text| text.clip == clip && text.text != label).map(|text| text.text.as_str()).collect();
             assert_eq!(shown.as_slice(), key.as_slice(), "the key beside {label} ({context:?}, host keys {}, levels {levels})", keys.is_some());
         }
     }
