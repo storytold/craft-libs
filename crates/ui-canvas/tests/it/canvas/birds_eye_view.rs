@@ -21,8 +21,12 @@ struct Rig {
 }
 impl Rig {
     fn new(zoom: f64, rotation: f64) -> Self {
+        Self::with_navigation(zoom, rotation, NavigationOptions::default())
+    }
+
+    fn with_navigation(zoom: f64, rotation: f64, navigation: NavigationOptions) -> Self {
         let view = Rc::new(Cell::new(None::<CanvasView>));
-        let hand = Rc::new(RefCell::new(HandTool::new(NavigationOptions::default())));
+        let hand = Rc::new(RefCell::new(HandTool::new(navigation)));
         let request = Rc::new(Cell::new(None::<ViewRequest>));
         let (shown_view, shown_hand, asked) = (view.clone(), hand.clone(), request.clone());
         let mut fixture = Fixture::new(move |ui| {
@@ -30,8 +34,12 @@ impl Rig {
             let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(1500.0, 1000.0), zoom).rotation(rotation));
             let mut response = None;
             let request = asked.get();
-            let shown =
-                Canvas::new("Overview document").document(Size::new(3000.0, 2000.0)).view(current).queued(request.as_slice()).show(ui, |ui, body| {
+            let shown = Canvas::new("Overview document")
+                .document(Size::new(3000.0, 2000.0))
+                .view(current)
+                .navigation(navigation)
+                .queued(request.as_slice())
+                .show(ui, |ui, body| {
                     if let Some(pass) = tool_pass(&body.env) {
                         response = Some(ToolHost::new().run(ui, &pass, &mut *shown_hand.borrow_mut()));
                     }
@@ -148,6 +156,65 @@ fn mouse_before_h_and_below_fit_are_plain_pan() {
         rig.fixture.frame(vec![pointer::moved(at + egui::vec2(30.0, 0.0))]);
         assert_eq!(rig.view().zoom, before.zoom);
         rig.fixture.frame(vec![pointer::release(at + egui::vec2(30.0, 0.0))]);
+    }
+}
+
+#[trial]
+fn below_fit_can_show_a_frameless_overview_then_restore_at_the_fitted_displacement() {
+    let mut navigation = NavigationOptions::default();
+    navigation.birds_eye_below_fit = true;
+    for overscroll in [false, true] {
+        navigation.overscroll = overscroll;
+        for rotation in [0.0, 30.0] {
+            for delta in [egui::Vec2::ZERO, egui::vec2(100.0, 25.0)] {
+                let mut rig = Rig::with_navigation(0.05, rotation, navigation);
+                let before = rig.view();
+                let at = before.rect.center() + egui::vec2(33.0, -17.0);
+                rig.press(at, true);
+                let overview = rig.hand.borrow().birds_eye_view().expect("below-Fit overview captured");
+                let fit = overview.fitted();
+                assert!(fit.zoom > before.zoom);
+                assert_eq!(rig.view().zoom, fit.zoom);
+                assert!(!overview.shows_frame());
+                let target = at + delta;
+                rig.fixture.frame_held(vec![pointer::moved(target)]);
+                assert_eq!(rig.view().zoom, fit.zoom);
+                rig.fixture.frame(vec![pointer::release(target)]);
+                assert!(rig.hand.borrow().birds_eye_view().is_none());
+                assert_eq!(rig.view().zoom, before.zoom);
+                assert_eq!(rig.view().rotation, before.rotation);
+                // Canvas centers an entirely visible document with Overscroll off.
+                let expected = if overscroll { fit.to_doc(fit.to_screen(before.center) + delta) } else { before.center };
+                assert!(
+                    (rig.view().center - expected).hypot() < 0.01,
+                    "Overscroll {overscroll}, rotation {rotation}, drag {delta:?} restored {:?} instead of {expected:?}",
+                    rig.view().center
+                );
+            }
+        }
+    }
+}
+
+#[trial]
+fn at_fit_still_pans_normally_with_below_fit_overview_enabled() {
+    let mut above = Rig::new(1.0, 0.0);
+    let at = above.view().rect.center();
+    above.press(at, true);
+    let fit = above.hand.borrow().birds_eye_view().expect("Fit captured from above").fitted();
+    let mut navigation = NavigationOptions::default();
+    navigation.birds_eye_below_fit = true;
+    navigation.overscroll = true;
+    for zoom in [fit.zoom, f64::from(fit.zoom as f32)] {
+        let mut rig = Rig::with_navigation(zoom, 0.0, navigation);
+        let before = rig.view();
+        let at = before.rect.center();
+        rig.press(at, true);
+        assert!(rig.hand.borrow().birds_eye_view().is_none(), "no overview at Fit zoom {zoom}");
+        let target = at + egui::vec2(30.0, 0.0);
+        rig.fixture.frame_held(vec![pointer::moved(target)]);
+        assert_eq!(rig.view().zoom, before.zoom);
+        assert!((rig.view().center.x - (before.center.x - 30.0 / before.zoom)).abs() < 1.0);
+        rig.fixture.frame(vec![pointer::release(target)]);
     }
 }
 
