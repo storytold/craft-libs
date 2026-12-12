@@ -6,7 +6,8 @@ use std::sync::mpsc::channel;
 
 use craft_behavior::EditEvent;
 use craft_print::ui::{
-    Destination, DriverControls, HostedPrint, PrintDialog, PrintFinish, PrintLayout, PrintSection, PrintSheet, Printer, Settings, SheetPage, State,
+    Destination, DriverControls, HostedPrint, PrintDialog, PrintFinish, PrintLayout, PrintMarks, PrintSection, PrintSheet, Printer, Settings,
+    SheetPage, State,
 };
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog as _, dialog_id};
@@ -588,6 +589,108 @@ fn a_sheet_of_pages_places_each_page_inside_the_paper() {
     assert!((number.rect.center() - screen(pos2(550.0, 600.0))).length() < 1.0, "the number is centred on the page: {:?}", number.rect);
     assert!(paper.expand(0.5).contains_rect(number.clip), "the page is cut at the paper's edge: clip {:?}, paper {paper:?}", number.clip);
     assert!(!number.clip.contains(reach), "the overhang past the paper is not shown");
+}
+
+/// The screen rect of the text shape that reads `text` in the last frame.
+fn text_rect(shapes: &[Shape], text: &str) -> Option<Rect> {
+    shapes.iter().find_map(|shape| match shape {
+        Shape::Text(run) if run.galley.text() == text => Some(run.visual_bounding_rect()),
+        _ => None,
+    })
+}
+
+/// With Labels and Description on, the preview shows their text where the printed page has it: the label above the
+/// image box and the description below it, both starting at the box's left edge and clear of the crop marks.
+#[trial]
+fn the_preview_shows_the_label_above_the_image_and_the_description_below() {
+    let mut fixture = page_text_preview(IMAGE_AT + vec2(100.0, 150.0), PrintMarks { corner_crop: true, ..PrintMarks::default() }, LETTER);
+    let image = fixture.by_label("Image box").expect("the image box is in the access tree").rect;
+    let shapes = fixture.frame_shapes();
+    let label = text_rect(&shapes, LABEL).expect("the preview shows the label's text");
+    let description = text_rect(&shapes, DESCRIPTION).expect("the preview shows the description's text");
+    assert!(label.bottom() < image.top(), "the label {label:?} stands above the image box {image:?}");
+    assert!(description.top() > image.bottom(), "the description {description:?} stands below the image box {image:?}");
+    for text in [label, description] {
+        assert!((text.left() - image.left()).abs() < 2.0, "the text {text:?} starts at the image box's left edge {image:?}");
+    }
+    // A screen reader reads the text the preview draws, from where it stands.
+    for (text, drawn) in [(LABEL, label), (DESCRIPTION, description)] {
+        let node = fixture.by_label(text).unwrap_or_else(|| panic!("the text {text:?} is in the access tree"));
+        assert!(node.rect.expand(1.0).contains(drawn.center()), "the node {:?} of {text:?} stands where it is drawn, {drawn:?}", node.rect);
+    }
+}
+
+const LABEL: &str = "Sunset.psd @ 100% (RGB/8)";
+/// Ends in a neutral character, which a right-to-left paragraph would carry to the start of the line.
+const DESCRIPTION: &str = "Taken at the coast.";
+
+/// A settled preview of a sheet whose image box stands at `image_at` with Labels and Description on, besides
+/// `marks`, on paper of `paper` points.
+fn page_text_preview(image_at: Pos2, marks: PrintMarks, paper: Vec2) -> Fixture {
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::default();
+    let printers = vec![Printer::new("Office")];
+    let mut fixture = Fixture::new(move |ui| {
+        let marks = PrintMarks { labels: true, description: true, ..marks };
+        let image = Rect::from_min_size(image_at, IMAGE_SIZE);
+        let sheet =
+            PrintSheet::new(paper, image, picture(ui), "200 × 300 pt".into()).marks(marks).page_text(Some(LABEL.into()), Some(DESCRIPTION.into()));
+        let _ = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields)).sheet(&sheet).ready(true).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.settle();
+    fixture
+}
+
+/// The marks round the image box are drawn the same size at every preview scale, so the label stands as far from the
+/// box when the paper shows small as when it shows large, past the registration cross above the box.
+#[trial]
+fn the_label_keeps_clear_of_the_marks_in_a_small_preview() {
+    let marks = PrintMarks { registration: true, ..PrintMarks::default() };
+    let clearance = |paper: Vec2| {
+        let mut fixture = page_text_preview(IMAGE_AT + vec2(100.0, 150.0), marks, paper);
+        let image = fixture.by_label("Image box").expect("the image box is in the access tree").rect;
+        let label = text_rect(&fixture.frame_shapes(), LABEL).expect("the preview shows the label's text");
+        (image.height(), image.top() - label.bottom())
+    };
+    let (large, large_gap) = clearance(LETTER);
+    // The same image box on paper twice the size shows at half the scale.
+    let (small, small_gap) = clearance(LETTER * 2.0);
+    assert!(small < large * 0.8, "the second preview is smaller: image heights {small} and {large}");
+    assert!((small_gap - large_gap).abs() < 1.0, "the label's clearance {small_gap} in the small preview is the {large_gap} of the large");
+}
+
+/// The page cuts its text at the paper's edge, so the preview does not show a label above an image box at the top of
+/// the paper on the well around the paper.
+#[trial]
+fn the_page_text_is_cut_at_the_paper_edge() {
+    let mut fixture = page_text_preview(pos2(100.0, 0.0), PrintMarks::default(), LETTER);
+    let image = fixture.by_label("Image box").expect("the image box is in the access tree").rect;
+    let _ = fixture.frame_shapes();
+    let label = fixture.texts().iter().find(|run| run.text == LABEL).expect("the label is painted");
+    assert!(label.clip.top() >= image.top() - 0.5, "the label is cut at the paper's top edge {}: clip {:?}", image.top(), label.clip);
+}
+
+/// The page's text is set as the page prints it, whatever the interface's direction: a right-to-left interface lays the
+/// description out as a left-to-right one does, its closing full stop last.
+#[trial]
+fn the_page_text_reads_left_to_right_in_a_right_to_left_interface() {
+    use craft_ui::runtime::env::Direction;
+    let mut fixture = page_text_preview(IMAGE_AT + vec2(100.0, 150.0), PrintMarks::default(), LETTER);
+    let mut glyphs = |direction: Direction| {
+        fixture.direction(direction).settle();
+        let shapes = fixture.frame_shapes();
+        let galley = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text(run) if run.galley.text() == DESCRIPTION => Some(run.galley.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the preview shows the description's text in {direction:?}"));
+        galley.rows.iter().flat_map(|row| row.glyphs.iter().map(|glyph| (glyph.chr, glyph.pos.x.round()))).collect::<Vec<_>>()
+    };
+    let (ltr, rtl) = (glyphs(Direction::Ltr), glyphs(Direction::Rtl));
+    assert_eq!(rtl, ltr, "the description is laid out the same in a right-to-left interface");
 }
 
 /// The paper of a sheet of pages is one white sheet in every theme, so the gaps between its pages are paper, not the
