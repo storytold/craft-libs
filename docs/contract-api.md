@@ -4572,8 +4572,9 @@ The layer stack (15.2): the record of the egui layers shown, their order and the
 
 `PenSource`: the tablet's readings, which the runtime's one pointer feed pairs with each pointer move.
 
-- `craft_ui::runtime::pen::PenSource`: `pub struct PenSource`. A shared handle the app's platform tablet hooks write into and the runtime drains in each pass that carries pointer events.
+- `craft_ui::runtime::pen::PenSource`: `pub struct PenSource`. A shared tablet queue drained on a physical pointer move or button event unless the pass uses an injected pen sample.
   - `pub fn set(&self, sample: Option<PointerSample>)`. Queues one tablet reading in order; `None` says the pen left the tablet.
+  - `pub fn set_with_verified_kind(&self, sample: Option<PointerSample>, kind: Option<PointerKind>)`. Atomically records a reading and its origin, using `PointerKind::Pen` for any supplied sample and `kind` otherwise.
   - `pub fn set_barrel(&self, down: bool)`. Sets whether the barrel button is down.
   - `pub fn current(&self) -> Option<PointerSample>`. The latest reading, if the pen is on the tablet.
 
@@ -4594,7 +4595,7 @@ Background results (14): one result per key in runtime memory, produced by a job
 
 The pointer snapshot, press targets, the shape record and press cancels (8.1, 8.3).
 
-- `craft_ui::runtime::pointer::PointerFrame`: `pub struct PointerFrame { pub pos: Option<Pos2>, pub delta: Vec2, pub buttons: Buttons, pub press: Option<PressStart>, pub press_mods: Option<Mods>, pub release: Option<PointerButton>, pub mods: Mods, pub pick_mods: Mods, pub click_mods: Mods, pub pick_pos: Option<Pos2>, pub multi_tap: Option<craft_behavior::MultiTap>, pub time: f64, pub kind: PointerKind, pub sample: Option<PointerSample>, pub multi_touch: Option<MultiTouch>, pub scroll: Vec2, pub zoom: f32, pub rotation: f32, pub slop: f32, pub target: f32 }`. The pointer input of one pass of one viewport, egui-converted.
+- `craft_ui::runtime::pointer::PointerFrame`: `pub struct PointerFrame { pub pos: Option<Pos2>, pub delta: Vec2, pub buttons: Buttons, pub press: Option<PressStart>, pub press_mods: Option<Mods>, pub release: Option<PointerButton>, pub mods: Mods, pub pick_mods: Mods, pub click_mods: Mods, pub pick_pos: Option<Pos2>, pub multi_tap: Option<craft_behavior::MultiTap>, pub time: f64, pub kind: PointerKind, pub verified_kind: Option<PointerKind>, pub sample: Option<PointerSample>, pub multi_touch: Option<MultiTouch>, pub scroll: Vec2, pub zoom: f32, pub rotation: f32, pub slop: f32, pub target: f32 }`. The pointer input of one pass of one viewport, egui-converted.
 - `craft_ui::runtime::pointer::PressState`: `pub struct PressState { pub buttons: Buttons, pub press: Option<PressStart>, pub release: Option<PointerButton> }`. The press state of a pass: the buttons held, and the primary press and the release the pass brought.
 - `craft_ui::runtime::pointer::active_part`: `pub fn active_part(ctx: &Context, owner: Id) -> Option<PartRef>`. The part of `owner` holding the pointer's hover or an open press in this viewport.
 - `craft_ui::runtime::pointer::follows_pointer`: `pub fn follows_pointer(ctx: &Context, rect: Rect)`. Records that what the running pass shows in `rect` (screen points) follows the pointer: a cursor drawn at the pointer, a readout of the point under it.

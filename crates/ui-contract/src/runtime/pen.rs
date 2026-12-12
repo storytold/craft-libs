@@ -1,7 +1,7 @@
 //! `PenSource`: the tablet's readings, which the runtime's one pointer feed pairs with each pointer move.
 
 use crate::runtime::pass_state;
-use craft_behavior::PointerSample;
+use craft_behavior::{PointerKind, PointerSample};
 use egui::Context;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -13,6 +13,8 @@ const MOST_QUEUED: usize = 4096;
 struct Readings {
     queued: Vec<PointerSample>,
     current: Option<PointerSample>,
+    // Outer None: no producer event yet; inner None: unknown or conflicting events in this batch.
+    verified_kind: Option<Option<PointerKind>>,
     /// The last reading of the last batch drained: the first move of the next batch starts from it.
     before: Option<PointerSample>,
     barrel: bool,
@@ -21,8 +23,8 @@ struct Readings {
     barrel_press: bool,
 }
 
-/// A shared handle the app's platform tablet hooks write into and the runtime drains in each pass that carries pointer
-/// events. Clones share one queue.
+/// A shared tablet queue drained on a physical pointer move or button event unless the pass uses an injected pen sample.
+/// In that case the physical readings stay queued for the next eligible pass. Clones share one queue.
 #[derive(Clone, Default)]
 pub struct PenSource {
     readings: Arc<Mutex<Readings>>,
@@ -36,8 +38,18 @@ impl PenSource {
 
     /// Queues one tablet reading in order; `None` says the pen left the tablet.
     pub fn set(&self, sample: Option<PointerSample>) {
+        self.set_with_verified_kind(sample, sample.map(|_| PointerKind::Pen));
+    }
+
+    /// Atomically records a reading and its origin, using `PointerKind::Pen` for any supplied sample and `kind` otherwise.
+    ///
+    /// A missing reading never establishes Mouse. Use `Some(Mouse)` only for a positively
+    /// identified mouse event; unknown and mixed origins make the batch unknown. A supplied
+    /// pen reading establishes Pen independently of its pressure or orientation values.
+    pub fn set_with_verified_kind(&self, sample: Option<PointerSample>, kind: Option<PointerKind>) {
         let mut readings = self.lock();
         let sample = sample.map(PointerSample::sanitized);
+        let kind = if sample.is_some() { Some(PointerKind::Pen) } else { kind };
         if let Some(sample) = sample {
             if readings.queued.len() >= MOST_QUEUED {
                 readings.queued.remove(0);
@@ -45,6 +57,11 @@ impl PenSource {
             readings.queued.push(sample);
         }
         readings.current = sample;
+        readings.verified_kind = Some(match readings.verified_kind {
+            None => kind,
+            Some(previous) if previous == kind => previous,
+            _ => None,
+        });
     }
 
     /// Sets whether the barrel button is down.
@@ -52,21 +69,38 @@ impl PenSource {
         self.lock().barrel = down;
     }
 
-    /// Takes the readings queued since the last drain, in order, with the last reading of the drain before. A pen
+    /// Reads one locked batch, consuming it only for physical pointer events. Pure legacy injected input keeps its
+    /// numeric view without taking readings or verified origin from the physical pass they describe. A pen
     /// reports pressure 0 while it hovers and as it lifts (X11, macOS), which is no contact: a batch that also holds a
     /// contact reading drops its pressure-0 readings, so a stroke's last moves keep the pressure the pen left with and
     /// a tap its own (#1798).
-    pub(crate) fn drain(&self) -> (Option<PointerSample>, Vec<PointerSample>) {
+    fn snapshot(&self, consume: bool) -> PenPass {
         let mut readings = self.lock();
-        let mut samples = std::mem::take(&mut readings.queued);
+        // The non-consuming path is only for pure legacy injected input; the queue is bounded by MOST_QUEUED.
+        let mut samples = if consume { std::mem::take(&mut readings.queued) } else { readings.queued.clone() };
         if samples.iter().any(|sample| sample.pressure > 0.0) {
             samples.retain(|sample| sample.pressure > 0.0);
         }
         let before = readings.before;
-        if let Some(&last) = samples.last() {
+        if consume && let Some(&last) = samples.last() {
             readings.before = Some(last);
         }
-        (before, samples)
+        // Samples, live state and origin describe one producer batch. Taking them under separate
+        // locks can consume the next producer event's origin without its samples.
+        let latest = readings.current;
+        let contact = samples.last().copied().filter(|sample| sample.pressure > 0.0);
+        let current = match contact {
+            Some(contact) if latest.is_none_or(|latest| latest.pressure <= 0.0) => Some(contact),
+            _ => latest,
+        };
+        PenPass {
+            before,
+            samples,
+            current,
+            verified_kind: if consume { readings.verified_kind.take().flatten() } else { None },
+            barrel: readings.barrel,
+            barrel_press: readings.barrel_press,
+        }
     }
 
     /// The latest reading, if the pen is on the tablet.
@@ -104,8 +138,10 @@ pub(crate) fn source(ctx: &Context) -> Option<PenSource> {
     pass_state::with::<InstalledPen, _>(ctx, |pen| pen.0.clone())
 }
 
-/// What one pass reads of the pen: the readings since the last drain, the current one and the barrel button.
+/// One atomic pen snapshot: queued and current readings, the batch's verified origin and the barrel state.
 pub(crate) struct PenPass {
+    /// Agreed physical origin of the consumed batch; unknown for idle and legacy injected snapshots.
+    pub verified_kind: Option<PointerKind>,
     /// The last reading before the pass's own.
     before: Option<PointerSample>,
     samples: Vec<PointerSample>,
@@ -120,29 +156,42 @@ pub(crate) struct PenPass {
 }
 
 impl PenPass {
-    /// Drains `source` for a pass whose events carry pointer events: its moves take the readings.
+    /// Drains `source` for a physical pointer-event pass: its moves take the readings.
     pub(crate) fn read(source: &PenSource) -> Self {
-        let (before, samples) = source.drain();
-        let latest = source.current();
-        let contact = samples.last().copied().filter(|sample| sample.pressure > 0.0);
-        let current = match contact {
-            Some(contact) if latest.is_none_or(|latest| latest.pressure <= 0.0) => Some(contact),
-            _ => latest,
-        };
-        PenPass { before, samples, current, barrel: source.barrel(), barrel_press: source.barrel_press() }
+        source.snapshot(true)
+    }
+
+    /// The same numeric snapshot as a read, without consuming the physical batch: pure legacy injected pointer input
+    /// keeps its pressure pairing but cannot take the readings or verified origin of the next physical pass.
+    pub(crate) fn peek(source: &PenSource) -> Self {
+        source.snapshot(false)
     }
 
     /// The live state of `source` with no readings, for a pass with no pointer event: the queue stays for the pass
     /// that carries the moves.
     pub(crate) fn live(source: &PenSource) -> Self {
-        PenPass { before: None, samples: Vec::new(), current: source.current(), barrel: source.barrel(), barrel_press: source.barrel_press() }
+        PenPass {
+            before: None,
+            samples: Vec::new(),
+            current: source.current(),
+            verified_kind: None,
+            barrel: source.barrel(),
+            barrel_press: source.barrel_press(),
+        }
     }
 
     /// The pass of an injected step that carries the pen's reading `sample`: the one reading of the pass, on the
     /// tablet, with the barrel button up.
     pub(crate) fn injected(sample: PointerSample) -> Self {
         let sample = sample.sanitized();
-        PenPass { before: None, samples: vec![sample], current: Some(sample), barrel: false, barrel_press: false }
+        PenPass {
+            before: None,
+            samples: vec![sample],
+            current: Some(sample),
+            verified_kind: Some(PointerKind::Pen),
+            barrel: false,
+            barrel_press: false,
+        }
     }
 
     /// Whether the pen reported in the pass or is on the tablet: the pointer is the pen.

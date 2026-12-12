@@ -197,13 +197,13 @@ fn edge_of(edge: ResizeEdge) -> Edge {
 /// gone in the same frame as the hover or a later one. While the procedure holds the pointer over the button, that
 /// leave is the pointer moving onto the button, not away from the window: it moves the pointer onto the button
 /// instead, so the button keeps its hover (photocraft#21947).
-pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: &mut RawInput) {
-    let Some(sink) = PerViewport::<Record>::with(ctx, viewport, |record| record.sink.clone()) else { return };
+pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: &mut RawInput) -> bool {
+    let Some(sink) = PerViewport::<Record>::with(ctx, viewport, |record| record.sink.clone()) else { return false };
     let events = sink.take_events();
     let over = sink.over();
     let client_left = over.is_some() && input.events.iter().any(|event| matches!(event, egui::Event::PointerGone));
     if events.is_empty() && !client_left {
-        return;
+        return false;
     }
     let (buttons, moves) =
         with_exclusive(ctx, viewport, |exclusive| exclusive.done.as_ref().map(|regions| (regions.buttons.clone(), regions.moves.clone())))
@@ -255,8 +255,10 @@ pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: 
     }
     // Before the events winit delivered in the same frame: a pointer that moved on from the button to the client
     // area is the later fact.
+    let pointed = replay.iter().any(|event| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }));
     input.events.splice(0..0, replay);
     ctx.request_repaint_of(viewport);
+    pointed
 }
 
 /// A position outside every window: a release there ends a press without a click.

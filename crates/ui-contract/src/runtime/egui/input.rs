@@ -21,12 +21,15 @@ pub use egui::RawInput;
 pub(crate) struct Arrived {
     pub(crate) event: Event,
     pub(crate) at: Option<f64>,
+    /// A physical pointer event, retained through the held-event and key stages.
+    physical_pointer: bool,
     pub(crate) reported: Option<Arc<crate::runtime::access::text::Report>>,
 }
 
 impl Arrived {
     /// Takes the events out of `input`: they arrived in the running frame.
-    pub(crate) fn take(ctx: &Context, input: &mut RawInput) -> Vec<Arrived> {
+    pub(crate) fn take(ctx: &Context, input: &mut RawInput, physical_pointers: &[bool]) -> Vec<Arrived> {
+        let mut physical_pointers = physical_pointers.iter();
         input
             .events
             .drain(..)
@@ -44,15 +47,33 @@ impl Arrived {
                     }
                     _ => None,
                 };
-                Arrived { event, at: None, reported }
+                let physical_pointer =
+                    matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. }) && physical_pointers.next().copied().unwrap_or(false);
+                Arrived { event, at: None, reported, physical_pointer }
             })
             .collect()
     }
 
+    /// The original pointer record was injected; equality with a physical event is irrelevant.
+    fn injected_pointer(&self) -> bool {
+        matches!(self.event, Event::PointerMoved(_) | Event::PointerButton { .. }) && !self.physical_pointer
+    }
+
     /// Makes `events` egui's input events.
-    pub(crate) fn into_input(events: Vec<Arrived>, input: &mut RawInput) {
+    pub(crate) fn into_input(ctx: &Context, events: Vec<Arrived>, input: &mut RawInput) {
+        let injected_pointed = events.iter().any(Arrived::injected_pointer);
+        PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
+            state.physical_pointed = events.iter().any(|arrived| arrived.physical_pointer);
+            state.injected_pointed = injected_pointed;
+        });
+        super::injected::pointer_delivered(ctx, input.viewport_id, injected_pointed);
         input.events = events.into_iter().map(|arrived| arrived.event).collect();
     }
+}
+
+/// Native caption replay reaches egui after the other input events.
+pub(crate) fn note_physical_pointer(ctx: &Context, viewport: ViewportId) {
+    PerViewport::<RawState>::with(ctx, viewport, |state| state.physical_pointed = true);
 }
 
 /// The events that wait for the next frame, for one viewport: the one-press rule's and those the key stage cuts at a
@@ -89,6 +110,17 @@ impl HeldInput {
     /// The held events the frame `frame`'s input gets: none once that frame took them.
     pub(crate) fn delivered_in(&self, frame: u64) -> Vec<Event> {
         if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }
+    }
+
+    /// Pending ownership survives later passes of the same frame, even though only its first
+    /// pass may take the records. Settlement must not discard their flight on a discard rerun.
+    pub(crate) fn has_injected_pointer(&self) -> bool {
+        self.events.iter().any(Arrived::injected_pointer)
+    }
+
+    /// Discards only buffered automation pointer events for a withdrawn flight.
+    pub(crate) fn discard_injected_pointers(&mut self) {
+        self.events.retain(|arrived| !arrived.injected_pointer());
     }
 
     /// Drops the held text-editing AccessKit requests without a report (a masked field's) whose target node `is_owner`
@@ -401,6 +433,7 @@ pub(crate) struct PointerRead {
     /// The pass's time in seconds.
     pub time: f64,
     pub kind: PointerKind,
+    pub verified_kind: Option<PointerKind>,
     pub sample: Option<PointerSample>,
     /// The window lost focus in this pass.
     pub focus_lost: bool,
@@ -445,6 +478,17 @@ pub(crate) fn button_of(button: egui::PointerButton) -> PointerButton {
     }
 }
 
+/// The verified origin of the pass, independently of the legacy fallback pointer kind.
+/// Touch-channel contacts can be pens too (`TouchForce`), so that channel supplies no verified device kind.
+/// Preserve the host's explicit evidence; injected input still cannot inherit it.
+fn verified_pointer_kind(tablet: Option<&PenPass>, injected_step: bool, injected_pen: Option<PointerSample>) -> Option<PointerKind> {
+    match tablet {
+        _ if injected_step => injected_pen.map(|_| PointerKind::Pen),
+        Some(tablet) => tablet.verified_kind,
+        None => None,
+    }
+}
+
 /// Converts the running pass's pointer input. The pen's readings since the last drain pair with the pass's pointer
 /// moves (`PenPass::paired`); a touch's force pairs with its moves instead. A pen tip pressed with the barrel button
 /// held is the secondary button until it lifts. A touch event without a force keeps its contact's last force
@@ -453,7 +497,9 @@ pub(crate) fn button_of(button: egui::PointerButton) -> PointerButton {
 /// Only a pass whose events carry pointer events drains the pen's queue: a pass without one (another window's, or a
 /// rerun pass, whose events egui hands only to the frame's first pass) leaves the readings for the pass with the moves.
 /// A pass whose injected step carries a pen reading (`injected::pen`) reads it in place of the tablet, which it leaves
-/// alone.
+/// alone. Legacy injected pointer steps keep their numeric tablet snapshot without consuming the physical readings
+/// or verified origin. A mixed pass without an injected pen sample consumes the batch when its physical
+/// pointer events are delivered, rather than leaving that contact for a later mouse move.
 pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let os = crate::runtime::windows::os_of(ctx);
     let synthesized = crate::runtime::windows::synthesized_releases(ctx);
@@ -463,13 +509,20 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let (zoom_modifier, line, zoom_speed) = ctx
         .options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed, options.input_options.scroll_zoom_speed));
     let page = ctx.content_rect().height();
+    let viewport = super::pass::current_viewport(ctx);
+    let (physical_pointed, injected_pointed) = PerViewport::<RawState>::with(ctx, viewport, |state| (state.physical_pointed, state.injected_pointed));
+    // Buffered events retain their origin even after cancellation removes the flight.
+    let injected_input = injected_pointed;
     let tablet = match injected_pen {
         Some(sample) => Some(PenPass::injected(sample)),
-        None => pen.as_ref().map(|source| if pointed { PenPass::read(source) } else { PenPass::live(source) }),
+        None => pen.as_ref().map(|source| match (pointed, physical_pointed) {
+            (true, true) => PenPass::read(source),
+            (true, false) => PenPass::peek(source),
+            (false, _) => PenPass::live(source),
+        }),
     };
     let keys_stirred = crate::runtime::keys::stirred(ctx);
     // Taken out for the pass: `ctx.input` holds the context while the events are read.
-    let viewport = super::pass::current_viewport(ctx);
     let mut touch_force = PerViewport::<TouchForce>::with(ctx, viewport, std::mem::take);
     let (read, barrel_press) = ctx.input(|input| {
         let mut events = Vec::new();
@@ -587,6 +640,9 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
             Some(tablet) if pen_active => (PointerKind::Pen, tablet.current),
             _ => (PointerKind::Mouse, None),
         };
+        // Mouse is the legacy fallback kind, including when a tablet hook is unavailable.
+        // Only an explicit platform fact establishes a mouse for device-specific behavior.
+        let verified_kind = verified_pointer_kind(tablet.as_ref(), injected_input, injected_pen);
         for (nr, &at) in moves.iter().enumerate() {
             let paired = match &tablet {
                 _ if touched => touch_sample,
@@ -622,6 +678,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
             press_mods,
             time: input.time,
             kind,
+            verified_kind,
             sample,
             focus_lost,
             stirred: stirred || keys_stirred,
@@ -1180,6 +1237,10 @@ pub(crate) struct Folded {
 /// The raw-input state of one viewport that `prepare` keeps: the legacy pinch's run and the Control-click remap.
 #[derive(Default)]
 pub(crate) struct RawState {
+    /// Whether the delivered pointer events include physical input, even in an injected pass.
+    physical_pointed: bool,
+    /// Whether the delivered pointer events include injected input, even after its flight is cancelled.
+    injected_pointed: bool,
     /// The input time of the last Ctrl+wheel folded into a pinch step.
     last_pinch: Option<f64>,
     /// The wheel events the running pass's hook folded into pinch steps: [`wheel_read`] reports them as wheel turns

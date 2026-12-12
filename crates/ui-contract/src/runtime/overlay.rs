@@ -883,12 +883,12 @@ pub(crate) fn closed_by_activation(ctx: &Context, id: Id) -> bool {
 /// (`Outside::Absorb`). A secondary or middle press goes on to what it lands on: a right-click on another part closes
 /// the menu and opens that part's menu. The record is for the layers open when the press was made: a layer that appears
 /// in this pass was not, and its dismissal reads none of it (`opening`). Returns whether it removed one.
-pub(crate) fn absorb_presses(ctx: &Context, input: &mut crate::runtime::egui::input::RawInput) -> bool {
-    let zone = with_persist(ctx, input.viewport_id, |persist| persist.absorb_zone.clone());
+pub(crate) fn absorb_presses(ctx: &Context, viewport: ViewportId, events: &mut Vec<crate::runtime::egui::input::Arrived>) -> bool {
+    let zone = with_persist(ctx, viewport, |persist| persist.absorb_zone.clone());
     let Some(zone) = zone else { return false };
-    let before = input.events.len();
+    let before = events.len();
     let mut first = None;
-    input.events.retain(|event| match event {
+    events.retain(|arrived| match &arrived.event {
         egui::Event::PointerButton { pos, button, pressed: true, .. } if !zone.iter().any(|rect| rect.contains(*pos)) => {
             first.get_or_insert(*pos);
             *button != egui::PointerButton::Primary
@@ -896,9 +896,9 @@ pub(crate) fn absorb_presses(ctx: &Context, input: &mut crate::runtime::egui::in
         _ => true,
     });
     if let Some(pos) = first {
-        with_persist(ctx, input.viewport_id, |persist| persist.outside_press = Some(pos));
+        with_persist(ctx, viewport, |persist| persist.outside_press = Some(pos));
     }
-    input.events.len() != before
+    events.len() != before
 }
 
 /// The outside press the input hook recorded for the running pass: the lone point it landed on, for the layers the pass
