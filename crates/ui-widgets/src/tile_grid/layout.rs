@@ -504,8 +504,11 @@ pub fn arrange<K>(aspects: &[f32], groups: &[TileGroup<K>], width: f32, tiling: 
                         sum += sanitized[j];
                         j += 1;
                     }
-                    // A picture is never scaled away: a tile wider than the content keeps a line to draw.
-                    let picture = if j < range.end { (room(j - i) / sum).max(MIN_PICTURE) } else { row_height };
+                    // A picture is never scaled away: a tile wider than the content keeps a line to draw. A group's
+                    // last row keeps the row height rather than stretch to the width, and shrinks to fit the content
+                    // like any other row; only a tile so wide that `MIN_PICTURE` holds it still runs past.
+                    let fit = (room(j - i) / sum).max(MIN_PICTURE);
+                    let picture = if j < range.end { fit } else { row_height.min(fit) };
                     let top = place(&mut out, &mut y, i..j, picture + around.height());
                     let mut x = inset + around.start;
                     for (tile, aspect) in out.tiles[i..j].iter_mut().zip(&sanitized[i..j]) {
