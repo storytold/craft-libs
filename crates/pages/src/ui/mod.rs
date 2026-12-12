@@ -17,6 +17,7 @@
 //! - `sync_views`: [`SyncedViews`].
 //! - `grid`: [`PageGrids`], margins, columns and baseline grid.
 //! - `table`: [`EdgePicker`], [`TableProperties`], [`TableSizePicker`], [`CellSelectionOverlay`].
+//! - `view_rulers`: [`PageViewRulers`], rulers that count from the page under the pointer.
 
 pub mod access;
 pub mod column_bar;
@@ -37,6 +38,7 @@ pub mod table;
 pub mod text_selection;
 pub mod thumbnails;
 pub mod view;
+pub mod view_rulers;
 
 pub use access::{AccessBuilder, AccessDescriber, AccessNode, AccessPosition, BlockRole};
 pub use column_bar::{ColumnBar, ColumnBarOutput};
@@ -66,3 +68,4 @@ pub use view::{
     GoTo, GoToPlace, PICTURE_REACH, PageBody, PageInsets, PageRegion, PageRevision, PageSnap, PageSource, PageView, PageViewOutput, PageViewState,
     PageViewWords, PlacedPage,
 };
+pub use view_rulers::{PageViewRulers, PageViewRulersOutput, RulerOrigin, RulerSpan, ruler_origin};
