@@ -192,6 +192,11 @@ pub(crate) fn adapt_header(props: &mut ContainerProps, env: &crate::runtime::env
     }
 }
 
+/// The dialog's top padding when its header keeps no separate ruled room.
+fn header_padding_y(tokens: &crate::style::UiTokens, pad: Pad) -> f32 {
+    if pad == Pad::Message { tokens.tokens().space.pad.message_y } else { crate::contract::pad_of(tokens, pad) }
+}
+
 /// Paints the band of a dialog's title bar under [`DialogHeaderLook::Band`] behind the header region `ui` fills: the
 /// chrome surface from the dialog's inner edge at the top and the sides, `pad` out from the region, down across the
 /// room the header keeps under the row to the header's rule: one `pad` under [`HEADER`]'s `HeaderRoom::Full`, less on
@@ -203,7 +208,7 @@ fn title_band(ui: &Ui, pad: Pad, room: Option<f32>) {
     }
     let tokens = &env.tokens;
     let colors = &tokens.color;
-    let pad_y = room.unwrap_or(if pad == Pad::Message { tokens.tokens().space.pad.message_y } else { crate::contract::pad_of(tokens, pad) });
+    let pad_y = room.unwrap_or_else(|| header_padding_y(tokens, pad));
     let pad = crate::contract::pad_of(tokens, pad);
     let region = ui.max_rect();
     // Inside the dialog's one-point edge, which stays drawn round the band.
@@ -241,7 +246,8 @@ pub(crate) fn header_in(
     band: Option<Pad>,
 ) {
     let env = crate::runtime::env::Env::of(ui);
-    let flat = band.zip(cx.header_room()).filter(|_| env.get::<DialogHeaderLook>() == DialogHeaderLook::Flat);
+    let flat = band.filter(|_| env.get::<DialogHeaderLook>() == DialogHeaderLook::Flat);
+    let room = cx.header_room();
     let align = match (flat.is_some(), env.get::<DialogTitleAlign>()) {
         (true, _) | (_, DialogTitleAlign::Centre) => TitleAlign::Centre,
         _ => TitleAlign::Start,
@@ -252,7 +258,7 @@ pub(crate) fn header_in(
         _ => TitleActionLook::Plain,
     };
     if let Some(pad) = band {
-        title_band(ui, pad, cx.header_room());
+        title_band(ui, pad, room);
     }
     let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).align(align).action_look(look).bar(true);
     if let Some(icon) = icon {
@@ -263,7 +269,7 @@ pub(crate) fn header_in(
     }
     let row = row.actions(actions.iter().copied());
     let shown = match flat {
-        Some((pad, room)) if !ui.is_sizing_pass() => flat_title(ui, row, pad, room),
+        Some(pad) if !ui.is_sizing_pass() => flat_title(ui, row, pad, room),
         _ => row.show(ui),
     };
     if shown.action == Some(HeaderAction::Close) {
@@ -271,8 +277,8 @@ pub(crate) fn header_in(
     }
 }
 
-/// Shows the title over the dialog's padding while allocating the same space in the header as the ruled title.
-fn flat_title(ui: &mut Ui, row: TitleRow<'_>, pad: Pad, room: f32) -> TitleOutput {
+/// Shows the title over the dialog's padding while keeping the header's existing layout allocation.
+fn flat_title(ui: &mut Ui, row: TitleRow<'_>, pad: Pad, room: Option<f32>) -> TitleOutput {
     let env = crate::runtime::env::Env::of(ui);
     let stroke = env.tokens.stroke.thin;
     let bleed = (crate::contract::pad_of(&env.tokens, pad) - stroke).max(0.0);
@@ -280,7 +286,8 @@ fn flat_title(ui: &mut Ui, row: TitleRow<'_>, pad: Pad, room: f32) -> TitleOutpu
     if !region.is_finite() || !region.is_positive() {
         return row.show(ui);
     }
-    let bounds = region.expand2(egui::vec2(bleed, 0.0)).translate(egui::vec2(0.0, stroke - room));
+    let inset = room.unwrap_or_else(|| header_padding_y(&env.tokens, pad));
+    let bounds = region.expand2(egui::vec2(bleed, 0.0)).translate(egui::vec2(0.0, stroke - inset));
     row.show_at_in_slot(ui, bounds, region.size())
 }
 
