@@ -4147,6 +4147,125 @@ fn a_recovery_remapped_tap_does_not_take_another_holds_release() {
     }
 }
 
+/// Changing only a recovered hold's physical identity must not borrow another record's release.
+#[trial]
+fn recovery_typed_press_does_not_steal_a_physical_release() {
+    for ending in ["typed", "other", "both", "focus"] {
+        let test = KeyRecovery::new();
+        test.system.set_keys_held(Some(&["Y", "Z"]));
+        test.frame(vec![recovery_key(egui::Key::Z, Some(egui::Key::Y), true, false), recovery_key(egui::Key::X, Some(egui::Key::Z), true, false)]);
+        test.release_all();
+        let mut events = vec![recovery_key(egui::Key::Z, None, true, false), Event::Text("z".into())];
+        if ending == "focus" {
+            events.push(Event::WindowFocused(false));
+        }
+        if ending != "typed" {
+            events.push(recovery_key(egui::Key::X, Some(egui::Key::Z), false, false));
+        }
+        if matches!(ending, "typed" | "both") {
+            events.push(recovery_key(egui::Key::Z, None, false, false));
+        }
+        test.frame(events);
+        assert!(test.held.borrow().is_empty(), "{ending}: no stale press starts a hold");
+        assert_eq!(test.seen.borrow().iter().any(|event| matches!(event, Event::Text(_))), ending == "typed");
+        test.seen.borrow_mut().clear();
+        test.frame(vec![recovery_key(egui::Key::X, Some(egui::Key::Z), false, false)]);
+        assert_eq!(
+            test.seen.borrow().iter().filter(|event| matches!(event, Event::Key { pressed: false, .. })).count(),
+            usize::from(ending != "typed"),
+            "the competing record is consumed by its own release"
+        );
+    }
+}
+
+/// A release in a buffered suffix cannot promise ownership when the suffix is replanned with a new down read.
+#[trial]
+fn recovery_tap_requires_a_release_in_its_delivered_prefix() {
+    for buffered in [false, true] {
+        for down in [false, true] {
+            let test = KeyRecovery::new();
+            test.system.set_keys_held(Some(&["Y", "X"]));
+            test.frame(vec![
+                recovery_key(egui::Key::Z, Some(egui::Key::Y), true, false),
+                recovery_key(egui::Key::X, Some(egui::Key::X), true, false),
+            ]);
+            test.release_all();
+            let mut events = vec![recovery_key(egui::Key::Z, Some(egui::Key::Y), true, false), Event::Text("z".into())];
+            if buffered {
+                let at = Pos2::new(20.0, 20.0);
+                events.extend([press(at), release(at), press(at), release(at)]);
+            }
+            events.extend([recovery_key(egui::Key::Y, Some(egui::Key::X), true, false), recovery_key(egui::Key::Y, None, false, false)]);
+            test.frame(events);
+            assert!(!test.held.borrow().contains(&Key::Y), "a buffered promise must not start Y's hold");
+            if down {
+                test.system.set_keys_held(Some(&["X"]));
+            }
+            for _ in 0..3 {
+                test.frame(vec![]);
+            }
+            assert!(test.held.borrow().is_empty(), "{buffered}/{down}: replanning leaves no stranded hold");
+            assert_eq!(test.seen.borrow().iter().any(|event| matches!(event, Event::Text(text) if text == "z")), !buffered);
+        }
+    }
+}
+
+/// A canvas-only hold keeps its shortcut release readable without owning egui's logical Space.
+#[trial]
+fn recovery_canvas_hold_does_not_suppress_the_final_delivered_release() {
+    use craft_ui::contract::Sampler as _;
+    use craft_ui_test_kit::contract::Panel;
+    for (ending, canvas_first) in [("physical", false), ("typed", false), ("focus", false), ("physical", true), ("typed", true)] {
+        let windows = Windows::new();
+        let canvas = RefCell::new(Seen::default());
+        let open = Cell::new(false);
+        let down = Cell::new(false);
+        let held = RefCell::new(Vec::new());
+        let released = Cell::new(false);
+        let frame = |events| {
+            windows.frame(events, vec![], |ui| {
+                let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 180.0));
+                let shown =
+                    Panel::new().arena(true).sense(Sense::HOVER | Sense::DRAG).seen(&canvas).id_salt("recovery canvas").show_at(ui, rect, |_, _| {});
+                if open.get() {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("canvas release modal").show(ui, |_, body| body.keep_view_open(shown.id));
+                }
+                down.set(ui.ctx().input(|input| input.key_down(egui::Key::Space)));
+                *held.borrow_mut() = craft_ui::runtime::keys::held(ui.ctx());
+                released.set(craft_ui::runtime::keys::release(ui.ctx(), Key::Space).is_some());
+            });
+        };
+        frame(vec![]);
+        frame(vec![recovery_key(egui::Key::Space, Some(egui::Key::A), true, false)]);
+        assert!(down.get());
+        open.set(true);
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        frame(vec![moved(Pos2::new(180.0, 150.0))]);
+        frame(vec![recovery_key(egui::Key::Space, Some(egui::Key::Space), true, false)]);
+        assert!(held.borrow().contains(&Key::Space), "the canvas press reaches the key stage");
+        if canvas_first {
+            frame(vec![recovery_key(egui::Key::Space, Some(egui::Key::Space), false, false)]);
+            assert!(released.get(), "the canvas-only release still reaches its shortcut");
+            assert!(down.get(), "ending the canvas-only hold must leave the delivered A hold down");
+        }
+        frame(vec![if ending == "focus" {
+            Event::WindowFocused(false)
+        } else {
+            recovery_key(egui::Key::Space, (ending == "physical").then_some(egui::Key::A), false, false)
+        }]);
+        assert!(!down.get(), "{ending}: the canvas hold cannot keep egui's Space down");
+        if ending != "focus" && !canvas_first {
+            assert!(held.borrow().contains(&Key::Space), "the canvas still holds its shortcut");
+            frame(vec![recovery_key(egui::Key::Space, Some(egui::Key::Space), false, false)]);
+            assert!(released.get(), "the shortcut dispatcher still sees the canvas release");
+        }
+        assert!(held.borrow().is_empty());
+    }
+}
+
 /// Physical holds that share a typed key release that logical key only after its final owner ends.
 #[trial]
 fn recovery_keeps_a_shared_logical_key_down_until_its_final_release() {

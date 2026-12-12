@@ -496,15 +496,16 @@ fn follow_key_reads(before: &[KeyRead], told: &[(ViewportId, craft_keymap::Key, 
 /// the key or that key has an unanswered read. The next real release and any repeat presses of a synthetically released key
 /// are dropped, along with one text event immediately after each dropped press. A press matching a released record starts a
 /// new hold if injected input holds its physical or typed key, this viewport's latest platform read reports that record's
-/// key down, or a release of the incoming press's normalized identity follows in `events` or `held`; its repeat flag is
-/// cleared so the key stage records the hold. Delivered events, buffered events and tap lookahead use the same admission
-/// rules, add fresh holds and consume intervening releases. A focus loss stops tap lookahead. In lookahead, a release already owed
-/// to another hold rejects a remapped tap. An admitted tap keeps its press, text and release even when the
-/// platform reads the key up. If speculative work exhausts the batch budget, the whole plan
-/// uses only down reads and injected holds for admission; tap-only presses may be dropped. Otherwise the press is a stale
-/// repeat, whatever its repeat flag, and keeps the record. A real release or focus loss clears the record. Release ownership matches live held keys and released
-/// records together, with typed matches before physical fallbacks. Modal-blocked presses leave released records intact
-/// and remain in the stream for the modal and sampler stages. New presses use normalized physical-or-typed identity to
+/// key down, or a release of the incoming press's normalized identity follows in the same delivered prefix (or the
+/// same buffered suffix for pending scans); its repeat flag is cleared so the key stage records the hold. Delivered
+/// events, buffered events and tap lookahead use the same admission rules, add fresh holds and consume intervening
+/// releases. A focus loss stops tap lookahead. A release already owed to another hold rejects a remapped tap. An
+/// admitted tap keeps its press, text and release even when the platform reads the key up. If speculative work exhausts
+/// the batch budget, the whole plan uses only down reads and injected holds for admission; tap-only presses may be
+/// dropped. Otherwise the press is a stale repeat, whatever its repeat flag, and keeps the record. A real release or
+/// focus loss clears the record. Release ownership matches live held keys and released records together, with typed
+/// matches before physical fallbacks. Modal-blocked and composition-guarded presses leave released records intact and
+/// remain in the stream for those stages to filter. New presses use normalized physical-or-typed identity to
 /// distinguish holds. A new press adds its held identity to the live holds, and a kept release ends that hold for the events
 /// after it in `events`. Matching for synthetic releases also adds fresh holds and consumes each released hold in order
 /// through `events` and `held`, so successive typed-only releases can end separate holds of the same typed key. A focus loss
@@ -528,6 +529,8 @@ pub(crate) fn let_go_keys(ctx: &Context, viewport: ViewportId, events: &mut Vec<
                     .any(|read| read.viewport == viewport && read.key.to_egui() == key && read.answered && read.seen_down && read.up_reads == 0)
         })
         .collect();
+    let modal = overlay::modal_elsewhere(ctx, viewport);
+    let guarded_keys = ime::guarded_keys(ctx, viewport, &all_events, delivered);
     let plan = PerViewport::<Record>::with(ctx, viewport, |record| {
         raw_input::plan_key_events(
             &all_events,
@@ -535,7 +538,7 @@ pub(crate) fn let_go_keys(ctx: &Context, viewport: ViewportId, events: &mut Vec<
             &pressed,
             &mut record.released_keys,
             |hold| admitted.contains(&hold),
-            overlay::modal_elsewhere(ctx, viewport),
+            |at| modal || guarded_keys.get(at).copied().unwrap_or(false),
         )
     });
     let pending: Vec<_> = all_events

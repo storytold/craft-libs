@@ -823,12 +823,16 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                 resolve_key_release(&stage.pressed, &mut read);
                 let consumed_release =
                     matches!(&read, KeyEvent::Release { input } if input.physical.is_some_and(|key| stage.consumed.contains(&key)));
-                let shared_release = shared_key_release(&stage.pressed, &stage.consumed, &read);
+                let withheld_release = withheld_key_release(&stage.pressed, &stage.egui_held, &read);
                 if matches!(read, KeyEvent::Release { .. }) || matches!(arrived.event, egui::Event::WindowFocused(false)) {
                     let released = released_key(&stage.pressed, &read);
                     note_pressed(&mut stage.pressed, &arrived.event, &read);
                     note_down(&mut stage.down, &read, released);
                     stage.consumed.retain(|key| Some(*key) != released);
+                    stage.egui_held.retain(|key| Some(*key) != released);
+                    if matches!(arrived.event, egui::Event::WindowFocused(false)) {
+                        stage.egui_held.clear();
+                    }
                 }
                 // An Alt hold the modal cut into is no lone Alt. Alt goes up and down here as the platform says, and up
                 // with the focus, so the first modifier change after the modal closes reads no stale hold. The last
@@ -842,7 +846,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                         stage.alt.down = false;
                     }
                 }
-                !shared_release && !consumed_release
+                !withheld_release && !consumed_release
             });
         });
         sampler::note_window_pick(ctx, viewport, events, hole.as_ref());
@@ -1043,7 +1047,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             {
                 batch.releases.push(Released { key, pointer, place: batch.place });
             }
-            let shared_release = shared_key_release(&stage.pressed, &stage.consumed, &read);
+            let withheld_release = withheld_key_release(&stage.pressed, &stage.egui_held, &read);
             let released = released_key(&stage.pressed, &read);
             note_pressed(&mut stage.pressed, &arrived.event, &read);
             // The right Alt key's own release lets go of no other key; a lost focus (read as the same event) lets go of
@@ -1066,7 +1070,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             let arrival =
                 Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
             follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));
-            let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival) && !shared_release;
+            let egui_press = pressed_key(&read);
+            let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival) && !withheld_release;
+            note_egui_hold(&mut stage.egui_held, &stage.pressed, egui_press, kept);
             quiet_text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);
             kept
@@ -1211,15 +1217,35 @@ fn resolve_key_release(pressed: &[(Key, Option<Key>)], event: &mut KeyEvent) {
     }
 }
 
-/// Whether ending this physical hold must leave egui's logical key down for another delivered hold.
-/// Consumed presses own no egui key. Read before removing the release's owner from `pressed`.
-fn shared_key_release(pressed: &[(Key, Option<Key>)], consumed: &[Key], event: &KeyEvent) -> bool {
+/// The physical-or-typed identity of a key press, absent for releases and other input.
+fn pressed_key(event: &KeyEvent) -> Option<Key> {
+    match event {
+        KeyEvent::Press { input, .. } => input.physical.or(input.typed),
+        _ => None,
+    }
+}
+
+/// Follows delivery independently of shortcut consumption. A hidden repeat leaves an earlier delivered hold intact;
+/// a release or focus loss removes the owner when it leaves `pressed`.
+fn note_egui_hold(egui_held: &mut Vec<Key>, pressed: &[(Key, Option<Key>)], key: Option<Key>, kept: bool) {
+    if kept
+        && let Some(key) = key
+        && !egui_held.contains(&key)
+    {
+        egui_held.push(key);
+    }
+    egui_held.retain(|key| pressed.iter().any(|(held, _)| held == key));
+}
+
+/// Whether this release must stay out of egui: its press never reached egui, or another delivered hold still owns
+/// its logical key. Read before removing the release's owner from `pressed`; shortcut release routing still runs.
+fn withheld_key_release(pressed: &[(Key, Option<Key>)], egui_held: &[Key], event: &KeyEvent) -> bool {
     let KeyEvent::Release { input } = event else { return false };
     let Some(at) = released_at(pressed, input) else { return false };
     let (physical, typed) = pressed[at];
     let logical = typed.unwrap_or(physical);
-    !consumed.contains(&physical)
-        && pressed.iter().enumerate().any(|(other, &(key, typed))| other != at && !consumed.contains(&key) && typed.unwrap_or(key) == logical)
+    !egui_held.contains(&physical)
+        || pressed.iter().enumerate().any(|(other, &(key, typed))| other != at && egui_held.contains(&key) && typed.unwrap_or(key) == logical)
 }
 
 /// The held key the release `event` ends, read before `note_pressed` removes it: the key of the press in `pressed` it

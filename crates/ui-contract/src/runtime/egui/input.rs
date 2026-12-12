@@ -1079,14 +1079,15 @@ pub(crate) enum KeyEventAction {
 /// `delivered` is the prefix reaching the key stage now; only that prefix changes the saved released records.
 /// Hypothetical scans share a linear event-visit budget. Exhausting it replans the whole batch using only
 /// down-read and injected-hold admission, so complex tap-only batches can be rejected without stalling input.
-/// Each entry keeps, drops or promotes the original event without copying its payload.
+/// Each entry keeps, drops or promotes the original event without copying its payload. `blocks_press` names presses
+/// a later stage discards; they cannot consume released records or own releases during lookahead.
 pub(crate) fn plan_key_events(
     events: &[&Event],
     delivered: usize,
     live: &[(Key, Option<Key>)],
     released: &mut Vec<(Key, Option<Key>)>,
     admits: impl Fn((Key, Option<Key>)) -> bool,
-    blocked: bool,
+    blocks_press: impl Fn(usize) -> bool,
 ) -> Vec<KeyEventAction> {
     #[derive(Clone)]
     struct Scan {
@@ -1094,12 +1095,13 @@ pub(crate) fn plan_key_events(
         released: Vec<(Key, Option<Key>)>,
         next: usize,
         target: Option<Key>,
-        prior_typed: Option<Key>,
+        prior_hold: Option<(Key, Option<Key>)>,
+        end: usize,
     }
     let initial_released = released.clone();
     let mut allow_taps = true;
     'planning: loop {
-        let mut scan = Scan { live: live.to_vec(), released: initial_released.clone(), next: 0, target: None, prior_typed: None };
+        let mut scan = Scan { live: live.to_vec(), released: initial_released.clone(), next: 0, target: None, prior_hold: None, end: events.len() };
         // A hypothetical tap may need to examine another tap. Keep those continuations on the heap rather than
         // recursing through an arbitrarily long input batch.
         let mut parents = Vec::new();
@@ -1118,7 +1120,7 @@ pub(crate) fn plan_key_events(
                 }
                 work_left -= 1;
             }
-            let event = events.get(scan.next).copied();
+            let event = (scan.next < scan.end).then(|| events.get(scan.next).copied()).flatten();
             let focused_out = event.is_some_and(|event| matches!(event, Event::WindowFocused(false)));
             // Resolve ownership once for both tap lookahead and event consumption: a released record's typed
             // match takes precedence over a hypothetical hold's physical fallback too.
@@ -1126,15 +1128,17 @@ pub(crate) fn plan_key_events(
             let owner = event.and_then(|event| held_key_of(event, &keys));
             let mut steals_release = false;
             // A remapped hypothetical tap cannot take a release already owed to another hold. Check
-            // that ownership using the tap's previous typed identity. A conflict rejects the tap even if
+            // that ownership using the tap's previous physical and typed identities. A conflict rejects the tap even if
             // another release follows; admission must preserve ownership throughout the delivered batch.
             if event.is_some_and(is_key_release)
                 && let Some(target) = scan.target
                 && let Some(at) = scan.live.iter().position(|hold| hold.0 == target)
-                && scan.live[at].1 != scan.prior_typed
+                && Some(scan.live[at]) != scan.prior_hold
             {
                 let mut prior = keys.clone();
-                prior[at].1 = scan.prior_typed;
+                if let Some(hold) = scan.prior_hold {
+                    prior[at] = hold;
+                }
                 if let Some(other) = event.and_then(|event| held_key_of(event, &prior))
                     && other != at
                 {
@@ -1154,7 +1158,7 @@ pub(crate) fn plan_key_events(
             if focused_out {
                 scan.live.clear();
                 scan.released.clear();
-            } else if is_key_event(event) && !(blocked && matches!(event, Event::Key { pressed: true, .. })) {
+            } else if is_key_event(event) && !(matches!(event, Event::Key { pressed: true, .. }) && blocks_press(scan.next)) {
                 let release = is_key_release(event);
                 if let Some(at) = owner {
                     if at < scan.live.len() {
@@ -1172,7 +1176,7 @@ pub(crate) fn plan_key_events(
                             answer
                         } else if let Some(key) = first_press_key(event, &scan.live) {
                             let mut child = scan.clone();
-                            let (_, prior_typed) = child.released.remove(at);
+                            let prior_hold = child.released.remove(at);
                             // Admission must model the exact hold the incoming press creates. Other released
                             // records still participate in ownership before any physical fallback.
                             let typed = match event {
@@ -1182,7 +1186,11 @@ pub(crate) fn plan_key_events(
                             child.live.push((key, typed));
                             child.next += 1;
                             child.target = Some(key);
-                            child.prior_typed = prior_typed;
+                            child.prior_hold = Some(prior_hold);
+                            // A buffered suffix is replanned on delivery, so it cannot promise this prefix a release.
+                            if scan.next < delivered {
+                                child.end = delivered;
+                            }
                             parents.push(scan);
                             scan = child;
                             continue;
@@ -1585,7 +1593,7 @@ pub(crate) mod key_plan_trials {
                         calls.set(calls.get() + 1);
                         key == Key::Z
                     },
-                    false,
+                    |_| false,
                 );
                 assert!(calls.get() < events.len() * 32, "speculative work must grow with batch size, not key combinations: {}", calls.get());
                 assert!(
