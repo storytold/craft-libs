@@ -708,9 +708,9 @@ mod tests {
             let mut m = BlockAdditionMapping::new(0, Vec::new());
             for e in Children::new(mapping) {
                 match e.id {
-                    BLOCK_ADD_ID_VALUE => m.value = Some(uint(e.data)),
+                    BLOCK_ADD_ID_VALUE => m.value = Some(uint(e.data).expect("writer emits a whole BlockAddIDValue")),
                     BLOCK_ADD_ID_NAME => m.name = Some(string(e.data)),
-                    BLOCK_ADD_ID_TYPE => m.id_type = uint(e.data),
+                    BLOCK_ADD_ID_TYPE => m.id_type = uint(e.data).expect("writer emits a whole BlockAddIDType"),
                     BLOCK_ADD_ID_EXTRA_DATA => m.extra_data = e.data.to_vec(),
                     id => panic!("a mapping child the writer has no field for: {id:#X}"),
                 }

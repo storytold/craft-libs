@@ -116,7 +116,7 @@ pub use memo::{MemoKey, MemoProps, Stateless};
 pub use memo_view::{MemoView, Outbox};
 pub use overlay::{Overlay, OverlayUi, Overlays, Popup, PopupHandle, SizeLimits, Trigger};
 pub use pages::Pages;
-pub use paint_ui::PaintUi;
+pub use paint_ui::{ColumnLead, PaintUi};
 pub use props::{Common, Live, Props, Resolved, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 
 impl Common {
