@@ -165,7 +165,7 @@ fn embedded_formula_object_reads_its_mathml() {
     let eqs: Vec<(String, bool)> = paras(&flow)
         .into_iter()
         .flat_map(|p| &p.inlines)
-        .filter_map(|i| if let Inline::Equation { linear, display } = i { Some((linear.clone(), *display)) } else { None })
+        .filter_map(|i| if let Inline::Equation { linear, display, .. } = i { Some((linear.clone(), *display)) } else { None })
         .collect();
     // The base is `mc` (`<msup><mi>mc</mi>…`), so its linear form groups it, as Word writes it (#6228).
     assert_eq!(eqs, vec![("E=〖mc〗^2".to_string(), true)]);
@@ -185,7 +185,7 @@ fn a_trailing_slash_on_the_object_href_still_resolves() {
     let eqs: Vec<(String, bool)> = paras(&flow)
         .into_iter()
         .flat_map(|p| &p.inlines)
-        .filter_map(|i| if let Inline::Equation { linear, display } = i { Some((linear.clone(), *display)) } else { None })
+        .filter_map(|i| if let Inline::Equation { linear, display, .. } = i { Some((linear.clone(), *display)) } else { None })
         .collect();
     assert_eq!(eqs, vec![("x".to_string(), false)]);
 }

@@ -9,7 +9,8 @@ from the [craft-flow](../flow/README.md) model and a craft-wordmodel `Document`.
   definitions; inlines by the CommonMark delimiter algorithm: emphasis and strong, `~~strike~~`,
   code spans, inline, reference and autolinks, images (`data:` URIs become pictures, others their
   alt text), backslash escapes, character references, HTML comments, `<br>` and `<a id>` anchors.
-- Write (`export`): the same constructs; pictures become `![alt](name)`.
+- Write (`export`): the same constructs; pictures become `![alt](name)`, and equations become
+  `$…$` or `$$…$$` from their tree's LaTeX (their linear text when there is no tree).
 
 ```rust
 let doc = craft_markdown::import("# Title\n\nSome *emphasis* and a [link](https://example.com).\n");

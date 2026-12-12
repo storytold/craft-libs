@@ -241,6 +241,9 @@ pub enum Inline {
     Equation {
         linear: String,
         display: bool,
+        /// LaTeX for the equation's tree, when it has one: Markdown writes `$…$` or `$$…$$` from
+        /// it, so fractions and matrices keep their structure instead of flattening to linear text.
+        latex: Option<String>,
     },
     /// Ruby (phonetic guide): `ruby` text (furigana, pinyin…) over `base` text, in the formatting
     /// of the run it sits in (#1681). Formats without ruby write the base text

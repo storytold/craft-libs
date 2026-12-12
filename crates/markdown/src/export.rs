@@ -52,6 +52,26 @@ fn escape_lines(body: String) -> String {
     body.split("\\\n").map(|l| escape_line_start(l.to_string())).collect::<Vec<_>>().join("\\\n")
 }
 
+/// LaTeX for a table cell: GFM splits a row on every `|`, so a bare bar becomes `\vert`. An
+/// already escaped `\|` keeps its meaning (RTF/LaTeX's double bar) and does not split the row.
+fn table_math(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut chars = src.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                out.push(c);
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            }
+            '|' => out.push_str("\\vert "),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn code_span(t: &str) -> String {
     let t = t.replace("\r\n", " ").replace(['\r', '\n'], " ");
     let mut longest = 0;
@@ -88,9 +108,9 @@ fn inlines_md_table(inlines: &[Inline]) -> String {
 fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
     // Split into (text, fmt) pieces with whitespace moved outside emphasis.
     let mut pieces: Vec<(String, Fmt, Option<String>)> = Vec::new();
-    let eq = craft_flow::equations_as_text(inlines);
-    // Markdown keeps no ruby: its base text goes through the text path below.
-    let inlines = craft_flow::ruby_as_text(&eq);
+    // Markdown keeps no ruby: its base text goes through the text path below. Equations stay
+    // equations: their LaTeX is written below, or their linear text when they have no tree.
+    let inlines = craft_flow::ruby_as_text(inlines);
     for i in inlines.iter() {
         match i {
             Inline::Text(t, f) => {
@@ -124,7 +144,16 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
             Inline::Figure(alt) | Inline::Chart(craft_flow::Chart { alt, .. }) => {
                 pieces.push((String::new(), Fmt::default(), Some(format!("![{}]()", escape(alt)))))
             }
-            Inline::Equation { .. } => {}
+            // Math delimiters are Markdown's: a reader that knows math gets the structure back.
+            Inline::Equation { linear, display, latex } => match latex {
+                Some(src) if !src.is_empty() => {
+                    let fence = if *display { "$$" } else { "$" };
+                    let src = if in_table { table_math(src) } else { src.clone() };
+                    pieces.push((String::new(), Fmt::default(), Some(format!("{fence}{src}{fence}"))));
+                }
+                _ if !linear.is_empty() => pieces.push((linear.clone(), Fmt::default(), None)),
+                _ => {}
+            },
             // ASK and SET show nothing (see `model::shows_nothing`).
             Inline::Field { instr, .. } if model::shows_nothing(instr) => {}
             Inline::Field { result, fmt, .. } | Inline::Control { text: result, fmt, .. } => pieces.push((result.clone(), fmt.clone(), None)),
