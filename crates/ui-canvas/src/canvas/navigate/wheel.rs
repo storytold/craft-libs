@@ -7,7 +7,7 @@
 
 use super::{NavigationOptions, WheelScheme};
 use craft_behavior::canvas::zoom;
-use craft_behavior::kurbo::Size;
+use craft_behavior::kurbo::{Rect as DocRect, Size};
 use craft_behavior::{CanvasView, GESTURE_GAP, Wheel, WheelNotch, WheelUnit, ZoomScheme};
 use craft_keymap::{Mods, Platform};
 use egui::{Pos2, Vec2};
@@ -308,13 +308,27 @@ impl WheelNavigation {
         scheme: &ZoomScheme,
         options: &NavigationOptions,
     ) -> bool {
+        Self::apply_in(view, action, pointer, DocRect::new(0.0, 0.0, size.width, size.height), pixels_per_point, scheme, options)
+    }
+
+    /// [`apply`](Self::apply) for a document that covers `document`, which may start anywhere.
+    pub fn apply_in(
+        view: &mut CanvasView,
+        action: WheelAction,
+        pointer: Pos2,
+        document: DocRect,
+        pixels_per_point: f32,
+        scheme: &ZoomScheme,
+        options: &NavigationOptions,
+    ) -> bool {
         let before = *view;
+        let size = document.size();
         match action {
             WheelAction::Zoom(factor) => {
                 let current = zoom::device(view, pixels_per_point);
                 let next = scheme.clamp(current * factor, size);
                 if factor.is_finite() && factor > 0.0 && (next / current - 1.0).abs() > 1e-12 {
-                    let at = Self::factor_anchor(view, pointer, size, options);
+                    let at = Self::factor_anchor(view, pointer, document, options);
                     zoom::about(view, at, next, false, pixels_per_point);
                 }
             }
@@ -334,16 +348,21 @@ impl WheelNavigation {
     /// The screen point [`apply`](Self::apply) keeps still when `action` zooms `view` with the pointer at `pointer`, for
     /// a document of `size` under `options`; `None` for a pan.
     pub fn zoom_anchor(view: &CanvasView, action: WheelAction, pointer: Pos2, size: Size, options: &NavigationOptions) -> Option<Pos2> {
+        Self::zoom_anchor_in(view, action, pointer, DocRect::new(0.0, 0.0, size.width, size.height), options)
+    }
+
+    /// [`zoom_anchor`](Self::zoom_anchor) for a document that covers `document`, which may start anywhere.
+    pub fn zoom_anchor_in(view: &CanvasView, action: WheelAction, pointer: Pos2, document: DocRect, options: &NavigationOptions) -> Option<Pos2> {
         match action {
-            WheelAction::Zoom(_) => Some(Self::factor_anchor(view, pointer, size, options)),
+            WheelAction::Zoom(_) => Some(Self::factor_anchor(view, pointer, document, options)),
             WheelAction::SnapZoom(_) => Some(pointer),
             WheelAction::Pan(_) => None,
         }
     }
 
     /// Where a factor zoom (a wheel notch or a pinch) anchors: the pointer with
-    /// [`NavigationOptions::zoom_at_pointer_off_document`], else [`zoom::wheel_anchor`].
-    fn factor_anchor(view: &CanvasView, pointer: Pos2, size: Size, options: &NavigationOptions) -> Pos2 {
-        if options.zoom_at_pointer_off_document { pointer } else { zoom::wheel_anchor(view, pointer, size) }
+    /// [`NavigationOptions::zoom_at_pointer_off_document`], else [`zoom::wheel_anchor_in`].
+    fn factor_anchor(view: &CanvasView, pointer: Pos2, document: DocRect, options: &NavigationOptions) -> Pos2 {
+        if options.zoom_at_pointer_off_document { pointer } else { zoom::wheel_anchor_in(view, pointer, document) }
     }
 }
