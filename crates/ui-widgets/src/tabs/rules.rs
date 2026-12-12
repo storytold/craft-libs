@@ -93,7 +93,9 @@ impl TextTabLook {
 #[env(style)]
 #[non_exhaustive]
 pub enum TabCloseLook {
-    /// An icon button as tall as the tab's content, which the pointer fills.
+    /// An icon button as tall as the tab's content, which the pointer fills. On a pill panel tab
+    /// ([`PanelTabLook::Pill`] or [`PanelTabLook::PillCaption`]) it keeps to the pill's height
+    /// instead, so its fill stays inside the pill.
     #[default]
     Button,
     /// The × alone, a small icon (`size.icon.sm`) in the muted ink that turns to the text colour under the pointer, with
