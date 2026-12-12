@@ -187,6 +187,8 @@ pub(crate) struct ViewMotion {
     pub(crate) scrolled_in: Option<u64>,
     /// The wheel zoom still owed under `NavigationOptions::eased_wheel_zoom`.
     pub(crate) wheel_zoom: WheelZoomEase,
+    /// The captured middle drag's press time and last applied pointer position in screen space.
+    pub(crate) middle_drag: Option<(f64, Pos2)>,
     /// The owned middle press over content: press-time hits, screen origin and drag slop.
     pub(crate) middle_content: Option<MiddleContent>,
     /// The part of a device pixel the canvas's own pans (the wheel and its ease, the touchpad glide, a middle-button
@@ -198,7 +200,7 @@ pub(crate) struct ViewMotion {
 #[derive(Clone, Debug)]
 pub(crate) struct MiddleContent {
     pub(crate) origin: egui::Pos2,
-    pub(crate) dragging: bool,
+    pub(crate) last_drag_pos: Option<Pos2>,
     pub(crate) hit_owners: Vec<egui::Id>,
 }
 

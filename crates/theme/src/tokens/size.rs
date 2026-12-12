@@ -196,6 +196,8 @@ pub struct RailSizes {
 pub struct BarSizes {
     /// Window title bar.
     pub title: f32,
+    /// A dialog's flat title strip, as high as the close square in its corner.
+    pub dialog_title: f32,
     /// Tab strip.
     pub tab: f32,
     /// Tab strip in its large form: large document tabs.
