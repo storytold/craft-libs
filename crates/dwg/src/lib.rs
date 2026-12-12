@@ -2111,17 +2111,17 @@ mod native {
     /// proxy whose number names no class of the DXF is left out: kept as it is, its number would
     /// name some other class of the DWG, for the same reason.
     ///
-    /// Before 2013 (AC1027) acadrust writes only the classes it knows a pre-2013 DWG needs, and a
-    /// proxy's class is not one of them: the proxy would name a missing class (the ODA refuses
-    /// the file: "No ClassId") or, by its old number, some other class. Such a DWG leaves the
-    /// proxies out instead, as it does other programs' data it can't write (`not_saved` reports
-    /// the entities). So does a DXF whose classes are unknown (`classes` is `None`, a binary
-    /// DXF): its proxies' numbers can't be mapped, and kept as they are they would name the
-    /// wrong classes and the ODA would refuse the file. Returns the proxies left out, by DXF type, for
-    /// what the DWG writer left out ([`super::Unwritten`]).
+    /// A pre-2013 DWG keeps the proxy's class too: acadrust's writer retains every class a
+    /// record names in its legacy class table and renumbers the proxy to the new number
+    /// (`prepare_legacy_classes`), so the mapping by name below is all a legacy version
+    /// needs. A DXF whose classes are unknown (`classes` is `None`, a binary DXF) still
+    /// leaves its proxies out: their numbers can't be mapped, and kept as they are they
+    /// would name the wrong classes (the ODA refuses the file: "No ClassId"). Returns the
+    /// proxies left out, by DXF type, for what the DWG writer left out
+    /// ([`super::Unwritten`]).
     fn proxy_classes(doc: &mut acadrust::CadDocument, classes: Option<&[String]>) -> super::Unwritten {
         let classes = match classes {
-            Some(c) if doc.version >= acadrust::DxfVersion::AC1027 => c,
+            Some(c) => c,
             _ => {
                 let entities: Vec<acadrust::Handle> = doc
                     .entities()
@@ -2285,12 +2285,13 @@ mod native {
         let unwritten = guarded(AssertUnwindSafe(|| {
             super::fail_in_test("convert");
             super::proxy_transport::keep_file_class_numbers(&mut doc, &numbers);
-            // From 2013 the DWG takes the source classes as they are, duplicates and metadata
-            // included; otherwise (before 2013, a binary DXF, classes that can't be written back)
-            // proxies are matched to classes by name or left out.
+            // The DWG takes the source classes as they are, duplicates and metadata
+            // included, at every version: the legacy writer retains every class a proxy
+            // names in its class table (prepare_legacy_classes). Otherwise (a binary DXF,
+            // classes that can't be written back) proxies are matched by name or left out.
             let restored = match source {
-                Some(source) if doc.version >= acadrust::DxfVersion::AC1027 => super::proxy_transport::restore_classes(&mut doc, source),
-                _ => None,
+                Some(source) => super::proxy_transport::restore_classes(&mut doc, source),
+                None => None,
             };
             let proxies = match restored {
                 Some((objects, entities)) => left_out(objects, entities),
@@ -3716,6 +3717,81 @@ mod tests {
         assert!(is_dwg(b"AC1032\0\0\0\0"));
         assert!(!is_dwg(b"  0\r\nSECTION"));
         assert_eq!(version(b"AC1018xxxx").as_deref(), Some("AC1018"));
+    }
+
+    /// Proxies keep their classes in a pre-2013 DWG too: acadrust's writer retains the
+    /// classes a proxy names in its legacy class table and renumbers the proxy to the
+    /// new number, so neither the "No ClassId" refusal nor a wrong-class mapping remains.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn proxies_survive_a_pre_2013_dwg_with_their_classes() {
+        let mut dxf = String::from("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n0\nSECTION\n2\nCLASSES\n");
+        for (name, cpp, entity) in [("CUSTOM", "First", 1), ("CUSTOMOBJ", "Object", 0)] {
+            dxf.push_str(&format!("0\nCLASS\n1\n{name}\n2\n{cpp}\n3\nSynthetic\n90\n1025\n91\n1\n280\n1\n281\n{entity}\n"));
+        }
+        dxf.push_str("0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+        dxf.push_str("0\nACAD_PROXY_ENTITY\n5\n20\n100\nAcDbEntity\n8\n0\n100\nAcDbProxyEntity\n90\n498\n91\n500\n92\n0\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n");
+        dxf.push_str("0\nENDSEC\n0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nCUSTOM_OBJECT\n350\n30\n");
+        dxf.push_str("0\nACAD_PROXY_OBJECT\n5\n30\n330\nC\n100\nAcDbProxyObject\n90\n499\n91\n501\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n0\nENDSEC\n0\nEOF\n");
+        for version in ["AC1018", "AC1021", "AC1024"] {
+            let (dwg, unwritten) = dxf_to_dwg_noted(dxf.as_bytes(), version).unwrap();
+            assert!(unwritten.is_empty(), "{version}: {unwritten:?}");
+            let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+            let class = |id: i32| back.classes.iter().find(|c| i32::from(c.class_number) == id).map(|c| c.dxf_name.clone());
+            let entity_class = back.entities().find_map(|e| match e {
+                acadrust::entities::EntityType::Extended(x) => match &x.data {
+                    acadrust::entities::ExtendedEntityData::Proxy(p) => Some(class(p.class_id)),
+                    _ => None,
+                },
+                _ => None,
+            });
+            assert_eq!(entity_class, Some(Some("CUSTOM".into())), "{version} proxy entity class");
+            let object_class = back.objects.values().find_map(|o| match o {
+                acadrust::objects::ObjectType::ProxyObject(p) => Some(class(p.class_id)),
+                _ => None,
+            });
+            assert_eq!(object_class, Some(Some("CUSTOMOBJ".into())), "{version} proxy object class");
+        }
+    }
+
+    /// Two classes with one DXF name (different C++ classes, as AEC drawings carry) keep
+    /// their own proxies in a pre-2013 DWG: the source classes are restored by number at
+    /// every version, and the legacy class table keeps both duplicates.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn proxies_with_duplicate_class_names_survive_a_pre_2013_dwg() {
+        let mut dxf = String::from("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n0\nSECTION\n2\nCLASSES\n");
+        for (cpp, entity) in [("First", 1), ("Second", 1), ("Object", 0)] {
+            dxf.push_str(&format!("0\nCLASS\n1\nCUSTOM\n2\n{cpp}\n3\nSynthetic\n90\n1025\n91\n1\n280\n1\n281\n{entity}\n"));
+        }
+        dxf.push_str("0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+        for (handle, class) in [("20", 500), ("21", 501)] {
+            dxf.push_str(&format!(
+                "0\nACAD_PROXY_ENTITY\n5\n{handle}\n100\nAcDbEntity\n8\n0\n100\nAcDbProxyEntity\n90\n498\n91\n{class}\n92\n0\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n"
+            ));
+        }
+        dxf.push_str("0\nENDSEC\n0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nCUSTOM_OBJECT\n350\n30\n");
+        dxf.push_str("0\nACAD_PROXY_OBJECT\n5\n30\n330\nC\n100\nAcDbProxyObject\n90\n499\n91\n502\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n0\nENDSEC\n0\nEOF\n");
+        let (dwg, unwritten) = dxf_to_dwg_noted(dxf.as_bytes(), "AC1021").unwrap();
+        assert!(unwritten.is_empty(), "{unwritten:?}");
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        let class = |id: i32| back.classes.iter().find(|c| i32::from(c.class_number) == id).map(|c| c.cpp_class_name.clone());
+        let mut got: Vec<(u64, Option<String>)> = back
+            .entities()
+            .filter_map(|e| match e {
+                acadrust::entities::EntityType::Extended(x) => match &x.data {
+                    acadrust::entities::ExtendedEntityData::Proxy(p) => Some((x.common.handle.value(), class(p.class_id))),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        got.extend(back.objects.iter().filter_map(|(h, o)| match o {
+            acadrust::objects::ObjectType::ProxyObject(p) => Some((h.value(), class(p.class_id))),
+            _ => None,
+        }));
+        got.sort();
+        assert_eq!(got, [(0x20, Some("First".into())), (0x21, Some("Second".into())), (0x30, Some("Object".into()))]);
     }
 
     /// A DXF with ROMANS as `$TEXTSTYLE` gives a DWG whose current text style is ROMANS, not
