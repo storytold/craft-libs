@@ -850,11 +850,19 @@ pub fn builtin(id: &str) -> Option<LutFile> {
 /// A borrowed stage for writing an unbaked Cube file. Rows are in file order.
 /// For a shaper, size is the row count. For a lattice it is the edge length.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct CubeStage<'a> {
     pub size: usize,
     pub data: &'a [[f32; 3]],
     pub domain_min: [f32; 3],
     pub domain_max: [f32; 3],
+}
+
+impl<'a> CubeStage<'a> {
+    /// Borrow a stage with the input domain used to sample its rows.
+    pub const fn new(size: usize, data: &'a [[f32; 3]], domain_min: [f32; 3], domain_max: [f32; 3]) -> Self {
+        Self { size, data, domain_min, domain_max }
+    }
 }
 
 /// FilmCraft's six-decimal Cube export. Supply one or both stages.
@@ -926,8 +934,8 @@ mod tests {
 
     #[test]
     fn combined_tables_round_trip_and_honour_a_single_domain_in_file_order() {
-        let shaper = CubeStage { size: 2, data: &[[0.0; 3], [1.0; 3]], domain_min: [-1.0, 0.0, 0.0], domain_max: [1.0; 3] };
-        let grid = CubeStage { size: 2, data: &[[0.5; 3]; 8], domain_min: [0.0; 3], domain_max: [2.0; 3] };
+        let shaper = CubeStage::new(2, &[[0.0; 3], [1.0; 3]], [-1.0, 0.0, 0.0], [1.0; 3]);
+        let grid = CubeStage::new(2, &[[0.5; 3]; 8], [0.0; 3], [2.0; 3]);
         let text = write_cube_tables("two # stages", Some(shaper), Some(grid));
         let raw = parse_cube_tables(&text).unwrap();
         assert_eq!(raw.domain_min, shaper.domain_min);
