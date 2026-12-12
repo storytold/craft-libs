@@ -737,7 +737,7 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
         Call::Measuring { room, flow } => (None, room, flow),
     };
     let real = place.is_some();
-    let revealed = focus::targets(ctx)[1];
+    let [focused_stop, revealed] = focus::targets(ctx);
     let mut routed = crate::runtime::keys::routed_to(ctx);
     routed.extend_from_slice(moving);
     let now = frame::clock(ctx);
@@ -835,6 +835,9 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
             });
         }
         return None;
+    }
+    if real && focused_stop.is_some_and(|id| settled.record.focus.stop_ids().any(|stop| stop == id)) {
+        crate::runtime::keys::note_replayed_focus(ctx);
     }
     Some(Replay { size, fills, content_fills, content_facts, handed, rect, shift })
 }

@@ -1,7 +1,9 @@
 //! The begin hook's routing: key presses, shortcuts and AccessKit requests to the intents of their owners.
 
 use super::input::chrome_toggle_of;
-use super::{Batch, EscapePress, Item, LeftClip, MenuKey, Node, Nudge, Press, Released, Routed, Shortcuts, Source, Taken, current, scalar, with};
+use super::{
+    Batch, EscapePress, Item, LeftClip, MenuKey, Node, Nudge, Press, QueuedEdit, Released, Routed, Shortcuts, Source, Taken, current, scalar, with,
+};
 use crate::runtime::commands::{self, ClipContent, FirePhase};
 use crate::runtime::egui::input::{Action, ActionKind, Leftover, leftover};
 use crate::runtime::focus::{self, StopRec};
@@ -259,16 +261,13 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         let source = Some(Source { place, shift: false, mods: Mods::NONE });
         routed.entry(focused).or_default().items.push(Item { intent: Intent::Edit(command), horizontal: false, source, reported: None });
     }
-    let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
-    for command in queued {
-        push(&mut routed, focused, Intent::Edit(command), false);
-    }
+    let queued_paste = route_queued_edits(ctx, target.as_ref(), batch.paste.is_some(), &mut routed);
     let over: Vec<bool> = batch.presses.iter().map(held_press).collect();
     let (shortcuts, held) = owned_shortcuts(ctx, target.as_ref(), &batch, &consumed, &taken_texts, &over, &scalar_owned);
     // The app's own widget, focused or the window's canvas, reads its keys from egui.
     let host = target.as_ref().or(canvas.as_ref()).is_some_and(|rec| rec.stop.host);
     withdraw_taken(ctx, host, &batch, &held, &withdrawn_texts, &scalar_owned);
-    let pasted = batch.paste.clone().zip(focused).map(|(content, id)| (id, content));
+    let pasted = batch.paste.clone().zip(focused).map(|(content, id)| (id, content)).or(queued_paste);
     // PLAN: a repeat Tab of a held-over key is not gated; `take_nav` reads `batch.tabs` before this hook runs (owner: focus).
     // One Escape press cancels once: its repeats cancel nothing more, in the layer it closed or in what that uncovered.
     let kept: Vec<&EscapePress> = batch.escapes.iter().filter(|escape| !escape.repeat).collect();
@@ -444,6 +443,43 @@ fn page_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
         && !keys.is_document_editor()
         && matches!(press.key, Key::PageUp | Key::PageDown | Key::Home | Key::End)
         && commands::runs_now(ctx, crate::runtime::egui::pass::current_viewport(ctx), &Chord { mods: press.mods, key: press.key })
+}
+
+/// Routes queued edit commands into `routed` and returns any queued paste snapshot with its destination. Each
+/// queued command keeps its original destination and is dropped if that stop is no longer the focused edit target.
+/// When a queued `EditCommand::Paste` conflicts with a platform paste (or an earlier queued paste in the same pass),
+/// it and the remaining queue suffix are deferred in order to the next pass.
+fn route_queued_edits(
+    ctx: &Context,
+    target: Option<&StopRec>,
+    has_batch_paste: bool,
+    routed: &mut HashMap<Option<Id>, Routed>,
+) -> Option<(Id, ClipContent)> {
+    let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
+    let mut deferred = Vec::new();
+    let mut queued_paste = None;
+    let mut iter = queued.into_iter();
+    while let Some(edit) = iter.next() {
+        let valid = target.is_some_and(|rec| rec.stop.id == edit.target && !rec.stop.host && rec.stop.keys.edits.contains(edit.command));
+        if !valid {
+            continue;
+        }
+        if edit.command == EditCommand::Paste && (has_batch_paste || queued_paste.is_some()) {
+            deferred.push(edit);
+            deferred.extend(iter);
+            break;
+        }
+        push(routed, Some(edit.target), Intent::Edit(edit.command), false);
+        if let Some(content) = edit.paste {
+            queued_paste = Some((edit.target, content));
+        }
+    }
+    if !deferred.is_empty() {
+        let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+        with(ctx, viewport, |stage| stage.queued_edits.extend(deferred));
+        crate::runtime::egui::repaint::request_of(ctx, viewport);
+    }
+    queued_paste
 }
 
 pub(super) fn push(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, intent: Intent, horizontal: bool) {
@@ -945,7 +981,9 @@ fn leave_clip(clip: LeftClip, took: impl Fn(&KeyInput) -> Option<Key>, down: &mu
 /// Asks the focused component of the running viewport to take `command` as `Intent::Edit`: in this pass when no
 /// component has read its intents in it yet (a system menu pick the host dispatches before the UI), else in the next
 /// pass (a pick in the window's own menus or bars, which run in the UI).
-/// `false` when it does not list the command, or is the app's own widget (`Stop::host`), whose edits are the app's. A paste asks the platform for the clipboard text, which arrives as
+/// `false` when it does not list the command, or is the app's own widget (`Stop::host`), whose edits are the app's.
+/// A paste reads the installed host clipboard when it holds text or an image; otherwise (on egui's fallback
+/// clipboard, or when the host read finds no content) it asks the platform for the clipboard text, which arrives as
 /// the paste event that becomes the intent. Focus is read as it is now: a menu pick returns focus in its pass
 /// before its command fires, and the command goes where focus returned.
 pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
@@ -953,15 +991,27 @@ pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
     let Some(id) = focus::focused_rec(ctx).filter(|rec| !rec.stop.host && rec.stop.keys.edits.contains(command)).map(|rec| rec.stop.id) else {
         return false;
     };
-    if command == EditCommand::Paste {
-        crate::runtime::egui::clipboard::request_paste(ctx);
-    } else if with(ctx, viewport, |stage| {
-        if !stage.intents_read {
+    let queued_paste = if command == EditCommand::Paste {
+        // Fall back to `request_paste` when no host clipboard is installed or when the host read finds no text/image.
+        let Some(content) = crate::runtime::egui::clipboard::read_paste(ctx) else {
+            crate::runtime::egui::clipboard::request_paste(ctx);
+            return true;
+        };
+        Some(content)
+    } else {
+        None
+    };
+    if with(ctx, viewport, |stage| {
+        if !stage.intents_read && stage.queued_edits.is_empty() && !(command == EditCommand::Paste && stage.pasted.is_some()) {
             push(&mut stage.routed, Some(id), Intent::Edit(command), false);
+            if let Some(content) = queued_paste {
+                stage.pasted = Some((id, content));
+            }
+            false
         } else {
-            stage.queued_edits.push(command);
+            stage.queued_edits.push(QueuedEdit { target: id, command, paste: queued_paste });
+            true
         }
-        stage.intents_read
     }) {
         crate::runtime::egui::repaint::request_of(ctx, viewport);
     }
@@ -1388,6 +1438,14 @@ fn route_access_at(
             item.reported.clone_from(&request.1);
         }
     }
+}
+
+/// Notes that the focused stop replayed its memoized view this pass without calling `intents_of`, so any
+/// subsequent `queue_edit` in the same pass must defer to the next pass instead of routing into a finished pass.
+pub(crate) fn note_replayed_focus(ctx: &Context) {
+    current(ctx, |stage| {
+        stage.intents_read = true;
+    });
 }
 
 /// The components the running pass's intents are routed to (keys, AccessKit requests, edits): a memoized view that
