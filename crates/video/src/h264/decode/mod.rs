@@ -61,6 +61,7 @@ pub struct ColorInfo {
 
 /// How the samples of a [`Picture`] were coded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PictureStructure {
     /// A coded frame (progressive, or interlaced coded as a frame).
     Frame,

@@ -46,7 +46,8 @@ pub struct DpbEntry<F> {
     pub long_term_frame_idx: u32,
     /// Marking of the frame or complementary field pair as a whole: Short or Long only when both
     /// fields carry that mark (8.2.5, NOTE 2). Frame decoding uses this. It is derived from
-    /// `field_mark`, which decides what stays for reference: change `field_mark` to mark a picture.
+    /// `field_mark`, which decides what stays for reference: code that changes a marking itself writes
+    /// both.
     pub mark: RefMark,
     pub needed_for_output: bool,
     pub non_existing: bool,

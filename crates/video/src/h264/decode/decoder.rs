@@ -389,7 +389,8 @@ impl Decoder {
     }
 
     /// First error reported by a decoding job since the last call (also returned by
-    /// [`Decoder::decode`]); useful after [`Decoder::flush`].
+    /// [`Decoder::decode`]), or an internal error if there was one after it. The error of a picture
+    /// is there before the picture comes out, so none is missed after [`Decoder::flush`].
     pub fn take_error(&mut self) -> Option<Error> {
         self.shared.error.lock().ok().and_then(|mut e| e.take())
     }
@@ -787,13 +788,21 @@ fn run_job_t<T: Pixel>(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, 
             // Nothing will show this picture: publish the remaining rows as they are.
             pic.skip_deblock = true;
         }
+        // before the last row: whoever waits for the picture finds its error
+        if let (Some(e), Ok(mut slot)) = (first_err, shared.error.lock()) {
+            slot.get_or_insert(e);
+        }
         pic.flush_rows(true);
-        (pic, first_err)
+        pic
     }));
-    let (pic, err) = match result {
-        Ok((pic, err)) => (Some(pic), err),
+    let pic = match result {
+        Ok(pic) => Some(pic),
         Err(_) => {
             shared.panics.fetch_add(1, Ordering::Relaxed);
+            // (an error of damaged data must not hide this one)
+            if let Ok(mut slot) = shared.error.lock() {
+                *slot = Some(Error::Invalid("internal error while decoding a picture".into()));
+            }
             // Make sure readers never block on this frame.
             let fallback = Planes::<T>::gray(frame.width, frame.height, frame.fmt);
             let blank = vec![MbState::default(); frame.mb_w * frame.mb_h()];
@@ -802,7 +811,7 @@ fn run_job_t<T: Pixel>(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, 
                     frame.publish(r, Frame::make_row(&fallback, r, &blank, &|_, _, _| u64::MAX));
                 }
             }
-            (None, Some(Error::Invalid("internal error while decoding a picture".into())))
+            None
         }
     };
     if let Ok(mut s) = shared.stats.lock() {
@@ -824,9 +833,6 @@ fn run_job_t<T: Pixel>(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, 
                 s.mb_inter_8x8_transform += 1;
             }
         }
-    }
-    if let (Some(e), Ok(mut slot)) = (err, shared.error.lock()) {
-        slot.get_or_insert(e);
     }
     if let (Some(pic), Ok(mut p)) = (pic, pool.lock())
         && p.len() < 4

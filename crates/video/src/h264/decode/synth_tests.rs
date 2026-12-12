@@ -864,6 +864,84 @@ fn a_frame_num_gap_takes_its_place_in_the_lists_of_a_b_picture() {
     }
 }
 
+/// A picture whose reference marking fails is still "the previous reference picture in decoding
+/// order" of 8.2.1.1 and 7.4.3, so the next picture keeps the order count and the frame_num its
+/// encoder meant: POC 12 after pic_order_cnt_lsb 6 (it would be -4 after the IDR picture's 0), no gap.
+#[test]
+fn a_picture_whose_marking_fails_still_precedes_the_next_one() {
+    let mut seed = 31u32;
+    let mut pcm = || (0..NMB).map(|_| Some(random_mb(&mut seed))).collect::<Vec<_>>();
+    let pics = [
+        Pic { idr: true, frame_num: 0, ref_idc: 3, poc_lsb: Some(0), mbs: pcm(), ..Default::default() },
+        // MMCO 6 without a MaxLongTermFrameIdx
+        Pic { frame_num: 1, ref_idc: 2, poc_lsb: Some(6), mmcos: vec![(6, 0, 0)], mbs: pcm(), ..Default::default() },
+        Pic { frame_num: 2, ref_idc: 2, poc_lsb: Some(12), mbs: pcm(), ..Default::default() },
+    ];
+    let mut dec = Decoder::with_threads(1);
+    dec.decode(&[sps(77, 2, false, PocType::T0), pps(false, false)].concat(), 0).unwrap();
+    let mut out = dec.decode(&slice_nal(&pics[0], false), 0).unwrap();
+    assert!(dec.decode(&slice_nal(&pics[1], false), 1).is_err(), "the marking fails");
+    out.extend(dec.decode(&slice_nal(&pics[2], false), 2).unwrap());
+    out.extend(dec.flush());
+    assert_eq!(out.iter().map(|p| (p.pts, p.poc)).collect::<Vec<_>>(), [(0, 0), (2, 12)]);
+    assert_eq!(dec.stats().frame_num_gaps, 0);
+}
+
+/// A frame holds at most 16 reference indices a list, but num_ref_idx_l1_default_active_minus1 of
+/// its PPS may go up to 31 (7.4.2.2, for field pictures), and only a B slice must override it
+/// (7.4.3): a P frame without an override decodes.
+#[test]
+fn a_p_frame_ignores_the_list_1_default_of_its_pps() {
+    let mut w = BitWriter::new();
+    w.write_ue(0);
+    w.write_ue(0);
+    w.write_bit(false); // entropy_coding_mode
+    w.write_bit(false);
+    w.write_ue(0); // slice groups
+    w.write_ue(0); // num_ref_idx_l0_default_active_minus1
+    w.write_ue(31); // num_ref_idx_l1_default_active_minus1
+    w.write_bit(false); // weighted_pred
+    w.write_bits(0, 2); // weighted_bipred_idc
+    w.write_se(0); // pic_init_qp - 26
+    w.write_se(0);
+    w.write_se(0); // chroma_qp_index_offset
+    w.write_bit(true); // deblocking_filter_control_present
+    w.write_bit(false);
+    w.write_bit(false);
+    w.rbsp_trailing();
+    let (head, ps) = skip_stream(1);
+    let pictures = decode_all(&[head.clone(), ps[0].clone()].concat(), 1);
+    let stream = [head, nal(3, 8, &w.finish()), ps[0].clone()].concat();
+    cross_check_ffmpeg(&stream, &pictures, "synth_l1_default_32");
+    assert!(decode_all(&stream, 1) == pictures);
+}
+
+/// When a damaged picture comes out, its error is there for [`Decoder::take_error`], also with
+/// worker threads: a caller that flushes and then asks misses none.
+#[test]
+fn the_error_of_a_picture_is_there_when_it_comes_out() {
+    let (head, _) = skip_stream(0);
+    let mut w = BitWriter::new();
+    slice_header(&mut w, &Pic { frame_num: 1, ref_idc: 2, mbs: vec![None; NMB], ..Default::default() }, false);
+    w.write_ue(1); // mb_skip_run
+    w.write_ue(31); // no mb_type (Table 7-13)
+    w.rbsp_trailing();
+    // (the next IDR picture sends the damaged one out)
+    let damaged = [nal(2, 1, &w.finish()), head.clone()].concat();
+    let mut dec = Decoder::with_threads(3);
+    for _ in 0..3000 {
+        dec.reset();
+        dec.decode(&head, 0).unwrap();
+        // (a call without data returns the pictures finished so far, without waiting)
+        let mut got = dec.decode(&damaged, 1);
+        while got.as_ref().is_ok_and(|pics| pics.iter().all(|p| p.pts != 1)) {
+            got = dec.decode(&[], 1);
+        }
+        let err = got.err().or_else(|| dec.take_error()).map(|e| e.to_string());
+        assert!(err.as_ref().is_some_and(|e| e.contains("mb_type")), "{err:?}");
+    }
+}
+
 /// An IDR picture followed by `pictures` reference P pictures of P_Skip macroblocks.
 fn skip_stream(pictures: u32) -> (Vec<u8>, Vec<Vec<u8>>) {
     let mut seed = 11u32;
@@ -1152,6 +1230,29 @@ fn a_frame_after_a_lone_field_predicts_from_its_repeated_lines() {
             let f = render_pcm(&field, MB_W, FRAME_MB_H / 2);
             let frame = weave(&f, &f);
             check_interlaced(cabac, &pics, &[frame.clone(), frame], &[if bottom { BottomField } else { TopField }, Frame], None);
+        }
+    }
+}
+
+/// The same for a P field, here the second field after a first field that no one may reference. It
+/// is predicted from that field, of the other parity, so chroma moves as Table 8-10 says for it.
+#[test]
+fn a_p_field_without_a_reference_predicts_from_the_field_of_the_other_parity() {
+    for cabac in [false, true] {
+        for bottom_first in [false, true] {
+            let mut seed = 19;
+            let first = pcm_field(&mut seed);
+            let field = |bottom, poc_lsb, mbs: &Vec<Option<Vec<u8>>>| Pic {
+                field: Some(bottom),
+                poc_lsb: Some(poc_lsb),
+                mbs: mbs.clone(),
+                ..Default::default()
+            };
+            let pics = [field(bottom_first, 0, &first), field(!bottom_first, 1, &vec![None; FIELD_NMB])];
+            let p0 = render_pcm(&first, MB_W, FRAME_MB_H / 2);
+            let p1 = chroma_moved(&p0, if bottom_first { -2 } else { 2 });
+            let frame = if bottom_first { weave(&p1, &p0) } else { weave(&p0, &p1) };
+            check_interlaced(cabac, &pics, &[frame], &[PictureStructure::FieldPair], None);
         }
     }
 }
