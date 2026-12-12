@@ -3500,8 +3500,8 @@ fn a_palette_under_a_menu_of_the_root_hides_until_it_closes() {
 }
 
 /// A palette-level document window (a floating document kept above the main window) stays shown while the root window
-/// shows an app-modal layer, where a dialog may preview on its document, and a menu over its window: it stands as an
-/// ordinary window under the modal, and above the main window again once each closed.
+/// shows an app-modal layer, where a dialog may preview on its document, and a menu over its window: it keeps its level above
+/// the main window under the modal, which is not raised in front of it, and under the menu.
 #[trial]
 fn a_palette_level_document_window_stays_shown_under_a_modal_or_menu_of_the_root() {
     let windows = Windows::new();
@@ -3534,7 +3534,14 @@ fn a_palette_level_document_window_stays_shown_under_a_modal_or_menu_of_the_root
     }
     let under_modal: Vec<Out> = (0..4).map(|_| frame(true, false)).collect();
     assert!(!under_modal.iter().any(hidden), "the document window stays shown under the modal");
-    assert_eq!(under_modal.last().and_then(level), Some(egui::WindowLevel::Normal), "under the modal it is an ordinary window");
+    assert!(under_modal.iter().all(|out| level(out) == on_top), "under the modal of the main window it keeps its level above the main window");
+    assert!(
+        !under_modal
+            .iter()
+            .flat_map(|out| &out.commands)
+            .any(|(id, command)| *id == ViewportId::ROOT && matches!(command, ViewportCommand::WindowLevel(_))),
+        "the main window is not raised in front of the document window"
+    );
     let after: Vec<Out> = (0..3).map(|_| frame(false, false)).collect();
     assert!(!after.iter().any(hidden), "the document window does not hide as the modal closes");
     assert_eq!(after.last().and_then(level), on_top, "it stands above the main window again");

@@ -198,7 +198,7 @@ fn level_of(ctx: &Context, viewport: ViewportId) -> WindowLevel {
 
 /// How `viewport`'s window at `level` stands in the app's current state.
 fn standing(ctx: &Context, viewport: ViewportId, level: WindowLevel) -> Standing {
-    level.standing(viewport, shared(ctx, |shared| shared.app), os_of(ctx))
+    level.standing(viewport, super::is_document(ctx, viewport), shared(ctx, |shared| shared.app), os_of(ctx))
 }
 
 /// Applies `opacity` to the OS window. A faded window is told again in every pass, because the window system's own
