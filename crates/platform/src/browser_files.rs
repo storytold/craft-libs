@@ -58,7 +58,7 @@ pub struct BrowserFiles {
     state: Arc<Mutex<State>>,
     wake: Wake,
     limits: PickLimits,
-    page_save: Option<PageSave>,
+    page_save: Option<IntentSave>,
 }
 
 /// An embedding page's save ([`BrowserFiles::page_saves`]): given the file name, the bytes and whether the user asked
@@ -67,6 +67,13 @@ pub type PageSave = Arc<PageSaveFn>;
 
 /// The callback behind a [`PageSave`].
 pub type PageSaveFn = dyn Fn(&str, &[u8], bool) -> Option<Result<(), String>> + Send + Sync;
+
+/// The page save a service holds: [`PageSaveFn`] and [`IntentSaveFn`] both reduce to it.
+type IntentSave = Arc<IntentSaveFn>;
+
+/// An embedding page's save that is told why the file is written ([`BrowserFiles::page_saves_for`]): the file name,
+/// the bytes and the [`WriteIntent`]. `None` when no page hosts the app, else the page's answer.
+pub type IntentSaveFn = dyn Fn(&str, &[u8], WriteIntent) -> Option<Result<(), String>> + Send + Sync;
 
 /// Tickets of one service, shared with the tasks that answer them.
 #[derive(Default)]
@@ -154,7 +161,21 @@ impl BrowserFiles {
     /// The service whose [`Files::save`] and [`Files::write`] go first to the page embedding the app,
     /// which keeps the document's file. When `save` answers `None`, the browser picker or download handles the save.
     /// Installing this callback makes [`Files::saves_to_page`] true.
+    /// The flag distinguishes Save As from Save. Copy bypasses this hook and downloads in the browser, since a
+    /// page treating it as Save As could move the document to the copy. Use [`BrowserFiles::page_saves_for`] to
+    /// send copies to the page.
     pub fn page_saves(self, save: impl Fn(&str, &[u8], bool) -> Option<Result<(), String>> + Send + Sync + 'static) -> Self {
+        self.page_saves_for(move |name, bytes, intent| match intent {
+            WriteIntent::Save => save(name, bytes, false),
+            WriteIntent::SaveAs => save(name, bytes, true),
+            _ => None,
+        })
+    }
+
+    /// [`BrowserFiles::page_saves`] with the write's intent in place of the Save As flag, so the page can tell a Save,
+    /// a Save As and a copy apart. [`Files::save`] passes [`WriteIntent::SaveAs`] when the request says so and
+    /// [`WriteIntent::Save`] otherwise.
+    pub fn page_saves_for(self, save: impl Fn(&str, &[u8], WriteIntent) -> Option<Result<(), String>> + Send + Sync + 'static) -> Self {
         Self { page_save: Some(Arc::new(save)), ..self }
     }
 
@@ -232,27 +253,32 @@ fn write_name(path: &Path) -> String {
     if base.is_empty() { "document".to_owned() } else { base.to_owned() }
 }
 
+/// The intent a [`Files::save`] goes out with: Save As when the request says so, else Save.
+fn save_intent(request: &PickRequest) -> WriteIntent {
+    if request.save_as { WriteIntent::SaveAs } else { WriteIntent::Save }
+}
+
 /// The pick answer when the embedding page took a save, `None` when no page did.
-pub(crate) fn page_saved(page: Option<&PageSaveFn>, name: &str, bytes: &[u8], save_as: bool) -> Option<Picked> {
-    page_answer(page, name, bytes, save_as).map(|answer| match answer {
+pub(crate) fn page_saved(page: Option<&IntentSaveFn>, name: &str, bytes: &[u8], intent: WriteIntent) -> Option<Picked> {
+    page_answer(page, name, bytes, intent).map(|answer| match answer {
         Ok(()) => Picked::Saved { path: name.into(), file_type: None },
         Err(error) => Picked::Failed(error),
     })
 }
 
-fn page_answer(page: Option<&PageSaveFn>, name: &str, bytes: &[u8], save_as: bool) -> Option<Result<(), String>> {
-    page.and_then(|save| save(name, bytes, save_as))
+fn page_answer(page: Option<&IntentSaveFn>, name: &str, bytes: &[u8], intent: WriteIntent) -> Option<Result<(), String>> {
+    page.and_then(|save| save(name, bytes, intent))
 }
 
 /// A write's route: the embedding page when `page` answers (`Ok(true)`), else `download` (`Ok(false)`).
 pub(crate) fn page_or_download(
-    page: Option<&PageSaveFn>,
+    page: Option<&IntentSaveFn>,
     name: &str,
     bytes: &[u8],
-    save_as: bool,
+    intent: WriteIntent,
     download: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, FileError> {
-    match page_answer(page, name, bytes, save_as) {
+    match page_answer(page, name, bytes, intent) {
         Some(answer) => answer.map(|()| true).map_err(FileError::Other),
         None => download().map(|()| false).map_err(FileError::Other),
     }
@@ -411,7 +437,7 @@ impl Files for BrowserFiles {
     /// `Ok(true)` when the embedding page saved the bytes, `Ok(false)` when they were downloaded.
     fn write(&self, path: &Path, bytes: &[u8], intent: WriteIntent) -> Result<bool, FileError> {
         let name = write_name(path);
-        page_or_download(self.page_save.as_deref(), &name, bytes, intent == WriteIntent::SaveAs, || download(&name, mime_for(&name), bytes))
+        page_or_download(self.page_save.as_deref(), &name, bytes, intent, || download(&name, mime_for(&name), bytes))
     }
 
     fn last_folder(&self, _purpose: &str) -> Option<PathBuf> {
@@ -420,7 +446,7 @@ impl Files for BrowserFiles {
 
     fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
         let name = save_name(&request);
-        if let Some(picked) = page_saved(self.page_save.as_deref(), &name, &bytes, request.save_as) {
+        if let Some(picked) = page_saved(self.page_save.as_deref(), &name, &bytes, save_intent(&request)) {
             return self.answer_now(picked);
         }
         let mime = mime_for(&name);

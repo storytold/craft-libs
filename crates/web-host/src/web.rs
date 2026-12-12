@@ -15,7 +15,7 @@ use wasm_bindgen::{JsCast as _, JsValue};
 use web_sys::js_sys;
 
 use crate::{
-    FontIndex, FontsProblem, Inbox, Incoming, MAX_FONT_INDEX_URL_BYTES, MAX_FONT_INDEXES, Mode, Outgoing, VERSION, check_font_index_len,
+    FontIndex, FontsProblem, Inbox, Incoming, MAX_FONT_INDEX_URL_BYTES, MAX_FONT_INDEXES, Mode, Outgoing, SaveKind, VERSION, check_font_index_len,
     check_font_index_url, cleaned_name, file_name, message_type,
 };
 
@@ -223,6 +223,7 @@ pub enum Message {
     HandoffDone { name: String, app: String },
 }
 
+#[derive(Clone)]
 enum Transport {
     /// The same-origin parent window; only it is heard and answered.
     Parent { window: web_sys::Window, parent: web_sys::Window, origin: String },
@@ -234,6 +235,23 @@ struct Inner {
     app: &'static str,
     transport: Transport,
     dirty: Cell<Option<bool>>,
+    /// Whether the host advertised export support. Shared by the connections made to the same host (same app id and
+    /// the same canvas or parent window and origin), so it does not matter which one listened, and never by another
+    /// host or another canvas: only a `host` message on this connection's own target sets it, and only through the
+    /// first connection whose `host` listener registered (see [`ExportState`]).
+    export: Rc<ExportState>,
+}
+
+/// What the connections to one host share about export support.
+#[derive(Default)]
+struct ExportState {
+    /// Whether the host advertised export support.
+    advertised: Cell<bool>,
+    /// Whether a connection's `host` listener has registered and so applies the `host` messages to `advertised`; a
+    /// failed registration does not take the role. Every listener hears every message, so if each applied it, a
+    /// message dispatched while an earlier one is still being delivered would be overwritten by the earlier one
+    /// reaching the second listener; one applier keeps the flag at the message dispatched last.
+    listening: Cell<bool>,
 }
 
 /// The connection to the page hosting the app. Clones share the one connection.
@@ -244,11 +262,53 @@ thread_local! {
     /// The connection [`Host::connect`] made, for the services that deliver through the page
     /// ([`crate::files::BrowserFiles`]).
     static CONNECTED: RefCell<Option<Host>> = const { RefCell::new(None) };
+    /// The export flag of every host this page connected to, by app id and target, so a reconnect to an earlier host
+    /// finds the flag its messages still update. An entry holds its canvas or windows. It is pruned on the next
+    /// connect once no `Host` and no listener holds its flag, and by `forget_connection` in the tests. Any connection
+    /// that listened, page or parent, stays for the life of the page, because its leaked listener holds the flag. The
+    /// registry therefore grows by one entry per listening canvas, and `connect` scans it linearly; that is accepted
+    /// because a page mounts few canvases.
+    static EXPORT_FLAGS: RefCell<Vec<KnownHost>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A host this page connected to: app id, target, and its export flag.
+type KnownHost = (&'static str, Transport, Rc<ExportState>);
+
+/// The export flag for a connection to `app` at `transport`: the one a connection to the same host already has, or a
+/// new one (no export support until the host advertises it).
+fn export_flag(app: &'static str, transport: &Transport) -> Rc<ExportState> {
+    EXPORT_FLAGS.with(|flags| {
+        let mut flags = flags.borrow_mut();
+        // Drop the entries only the registry holds: no connection and no listener can update them, so a fresh flag
+        // loses nothing, and the canvas they hold can go. Every other entry has a connection or a leaked listener
+        // that still updates its flag, so it stays: a reconnect to that host must find the same flag.
+        flags.retain(|(.., flag)| Rc::strong_count(flag) > 1);
+        if let Some((.., flag)) = flags.iter().find(|(known, target, _)| *known == app && target.same_target(transport)) {
+            return flag.clone();
+        }
+        let flag = Rc::new(ExportState::default());
+        flags.push((app, transport.clone(), flag.clone()));
+        flag
+    })
 }
 
 /// The connection to the hosting page, once [`Host::connect`] found one.
 pub(crate) fn connected() -> Option<Host> {
     CONNECTED.with(|connected| connected.borrow().clone())
+}
+
+impl Transport {
+    /// Whether both reach the same host: the same canvas (a canvas mounted later is another host until its own `host`
+    /// message arrives, so it never inherits another's export support), or the same parent window and origin.
+    fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Page { canvas: a }, Self::Page { canvas: b }) => js_sys::Object::is(a, b),
+            (Self::Parent { window: wa, parent: pa, origin: oa }, Self::Parent { window: wb, parent: pb, origin: ob }) => {
+                js_sys::Object::is(wa, wb) && js_sys::Object::is(pa, pb) && oa == ob
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Host {
@@ -277,7 +337,10 @@ impl Host {
             }
             Mode::Page => Transport::Page { canvas: canvas.clone().into() },
         };
-        let host = Self(Rc::new(Inner { app, transport, dirty: Cell::new(None) }));
+        // Connections to the same host (same app id and target) share one export flag; another host starts without
+        // export support until it advertises it.
+        let export = export_flag(app, &transport);
+        let host = Self(Rc::new(Inner { app, transport, dirty: Cell::new(None), export }));
         CONNECTED.with(|connected| *connected.borrow_mut() = Some(host.clone()));
         Some(host)
     }
@@ -296,38 +359,67 @@ impl Host {
     pub fn listen(&self, handler: impl FnMut(Message) + 'static) {
         let app = self.0.app;
         let inbox = Rc::new(Inbox::new(handler));
+        // Only the first listener of a host applies its `host` messages to the shared export flag. The role is taken
+        // once a listener for `host` messages is registered, so a failed registration leaves it to a later listener.
+        let applies_export = !self.0.export.listening.get();
         match &self.0.transport {
             Transport::Parent { window, parent, origin } => {
                 let (parent, origin, inbox) = (parent.clone(), origin.clone(), inbox.clone());
+                let host = self.clone();
                 let on_message = Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
                     if !same_source(&event, &parent, &origin) {
                         return;
                     }
                     let data = event.data();
                     let Some(kind) = string(&data, "type").and_then(|t| Incoming::parse(app, &t)) else { return };
-                    if let Some(message) = read(kind, &data) {
+                    if let Some(message) = host.receive(kind, &data, applies_export) {
                         inbox.deliver(message);
                     }
                 });
                 if window.add_event_listener_with_callback("message", on_message.as_ref().unchecked_ref()).is_ok() {
                     on_message.forget();
+                    self.0.export.listening.set(true);
                 }
             }
             Transport::Page { canvas } => {
                 for kind in Incoming::ALL {
                     let inbox = inbox.clone();
+                    let host = self.clone();
+                    // Only `host` messages touch the flag, so the applier is the listener of that kind.
+                    let applies_export = applies_export && matches!(kind, Incoming::Host);
                     let on_event = Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |event: web_sys::CustomEvent| {
-                        if let Some(message) = read(kind, &event.detail()) {
+                        if let Some(message) = host.receive(kind, &event.detail(), applies_export) {
                             inbox.deliver(message);
                         }
                     });
                     let name = message_type(app, kind.kind());
                     if canvas.add_event_listener_with_callback(&name, on_event.as_ref().unchecked_ref()).is_ok() {
                         on_event.forget();
+                        if applies_export {
+                            self.0.export.listening.set(true);
+                        }
                     }
                 }
             }
         }
+    }
+
+    fn receive(&self, kind: Incoming, data: &JsValue, applies_export: bool) -> Option<Message> {
+        let message = read(kind, data)?;
+        if applies_export && matches!(message, Message::Host { .. }) {
+            self.0.export.advertised.set(get(data, "export").as_bool() == Some(true));
+        }
+        Some(message)
+    }
+
+    /// Whether the hosting page has advertised, with a `host` message on this connection's own canvas or parent window,
+    /// that it keeps exports separate from the document's file. Connections to the same host (same app id and canvas,
+    /// or parent window and origin) share the answer, so it does not matter which one listened; a new canvas starts
+    /// without it, and a `host` on another canvas never changes it. When this app's connections listen more than once,
+    /// a `host` message dispatched from one of their handlers while another is being delivered still wins; a page
+    /// listener registered earlier on the same target can still reorder them.
+    pub fn supports_export(&self) -> bool {
+        self.0.export.advertised.get()
     }
 
     /// The app is listening: send a document now. `app_version` is the app's own release;
@@ -343,13 +435,28 @@ impl Host {
         crate::note_dirty(&self.0.dirty, dirty, || self.post(Outgoing::Dirty, &[("dirty", dirty.into())], None).is_ok());
     }
 
-    /// Hand the host a file the app would otherwise download: Save, Save As, Export. With an
+    /// Hand the host a file the app would otherwise download: Save or Save As (an export or copy goes through
+    /// [`Host::post_save_kind`] with [`SaveKind::Export`]). With an
     /// `id`, the host answers [`Message::Saved`] once it is stored; without one the save is done
     /// once it is posted. The bytes go as a transferred `ArrayBuffer`.
     pub fn post_save(&self, name: &str, bytes: &[u8], id: Option<&str>, save_as: bool) -> Result<(), String> {
+        self.post_save_kind(name, bytes, id, SaveKind::from_save_as(save_as))
+    }
+
+    /// [`Host::post_save`] that also says whether the file is a copy: the message carries `saveAs` and `export`
+    /// as `kind` sets them ([`SaveKind`]), so the host knows which file the document keeps. Returns an error
+    /// before posting an export unless the host has advertised [`Self::supports_export`].
+    pub fn post_save_kind(&self, name: &str, bytes: &[u8], id: Option<&str>, kind: SaveKind) -> Result<(), String> {
+        if !kind.deliverable(self.supports_export()) {
+            return Err("The host has not advertised export support.".into());
+        }
         let buffer = js_sys::Uint8Array::from(bytes).buffer();
-        let mut fields =
-            vec![("name", JsValue::from(file_name(Some(name), "document"))), ("bytes", buffer.clone().into()), ("saveAs", save_as.into())];
+        let mut fields = vec![
+            ("name", JsValue::from(file_name(Some(name), "document"))),
+            ("bytes", buffer.clone().into()),
+            ("saveAs", kind.save_as().into()),
+            ("export", kind.export().into()),
+        ];
         if let Some(id) = id {
             fields.push(("id", id.into()));
         }
@@ -568,6 +675,7 @@ mod tests {
             app: "pdf-attach-test",
             transport: Transport::Parent { window: window.clone(), parent: window.clone(), origin: origin.clone() },
             dirty: Cell::new(None),
+            export: Rc::new(ExportState::default()),
         }));
         let received = Rc::new(Cell::new(0));
         let counter = received.clone();
@@ -599,6 +707,183 @@ mod tests {
 
     fn obj(fields: &[(&str, JsValue)]) -> JsValue {
         object(&[], fields).expect("an object").into()
+    }
+
+    #[wasm_bindgen_test]
+    fn a_copy_waits_for_the_hosts_export_capability() {
+        forget_connection();
+        let canvas = web_sys::window().unwrap().document().unwrap().create_element("canvas").unwrap();
+        canvas.set_attribute("data-host", "page").unwrap();
+        let host = Host::connect("copy-test", &canvas).unwrap();
+        host.listen(|_| {});
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let messages = received.clone();
+        let save = Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |event: web_sys::CustomEvent| {
+            let message = event.detail();
+            messages.borrow_mut().push((get(&message, "saveAs").as_bool(), get(&message, "export").as_bool()));
+        });
+        canvas.add_event_listener_with_callback("copy-test:save", save.as_ref().unchecked_ref()).unwrap();
+        let announce = |fields: &[(&str, JsValue)]| {
+            let init = web_sys::CustomEventInit::new();
+            init.set_detail(&obj(fields));
+            canvas.dispatch_event(&web_sys::CustomEvent::new_with_event_init_dict("copy-test:host", &init).unwrap()).unwrap();
+        };
+
+        assert!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy).is_none());
+        assert!(host.post_save_kind("copy.pdf", b"copy", None, SaveKind::Export).is_err());
+        host.post_save("original.pdf", b"save", None, false).unwrap();
+        host.post_save("new.pdf", b"save as", None, true).unwrap();
+        announce(&[("export", true.into())]);
+        assert_eq!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy), Some(Ok(())));
+        announce(&[("handoff", true.into())]);
+        assert!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy).is_none());
+        assert_eq!(*received.borrow(), [(Some(false), Some(false)), (Some(true), Some(false)), (Some(false), Some(true))]);
+        canvas.remove_event_listener_with_callback("copy-test:save", save.as_ref().unchecked_ref()).unwrap();
+        CONNECTED.with(|connected| connected.borrow_mut().take());
+    }
+
+    fn forget_connection() {
+        CONNECTED.with(|connected| connected.borrow_mut().take());
+        EXPORT_FLAGS.with(|flags| flags.borrow_mut().clear());
+    }
+
+    fn page_canvas() -> web_sys::Element {
+        let canvas = web_sys::window().unwrap().document().unwrap().create_element("canvas").unwrap();
+        canvas.set_attribute("data-host", "page").unwrap();
+        canvas
+    }
+
+    fn announce_export(canvas: &web_sys::Element, app: &str, export: bool) {
+        let init = web_sys::CustomEventInit::new();
+        init.set_detail(&obj(&[("export", export.into())]));
+        canvas.dispatch_event(&web_sys::CustomEvent::new_with_event_init_dict(&format!("{app}:host"), &init).unwrap()).unwrap();
+    }
+
+    #[wasm_bindgen_test]
+    fn export_support_is_shared_by_every_connection_to_one_host() {
+        forget_connection();
+        let canvas = page_canvas();
+        let first = Host::connect("twice-test", &canvas).unwrap();
+        let second = Host::connect("twice-test", &canvas).unwrap();
+        first.listen(|_| {});
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let messages = received.clone();
+        let save = Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |event: web_sys::CustomEvent| {
+            let message = event.detail();
+            messages.borrow_mut().push((get(&message, "saveAs").as_bool(), get(&message, "export").as_bool()));
+        });
+        canvas.add_event_listener_with_callback("twice-test:save", save.as_ref().unchecked_ref()).unwrap();
+        announce_export(&canvas, "twice-test", true);
+        assert!(second.supports_export(), "the connected host sees what the listening one heard");
+        assert_eq!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy), Some(Ok(())));
+        assert_eq!(*received.borrow(), [(Some(false), Some(true))], "the copy went out as an export, not a Save As");
+        announce_export(&canvas, "twice-test", false);
+        assert!(!second.supports_export());
+        canvas.remove_event_listener_with_callback("twice-test:save", save.as_ref().unchecked_ref()).unwrap();
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn a_host_message_dispatched_during_another_wins_with_two_listeners() {
+        forget_connection();
+        let canvas = page_canvas();
+        let first = Host::connect("nested-test", &canvas).unwrap();
+        let second = Host::connect("nested-test", &canvas).unwrap();
+        let nested = Rc::new(Cell::new(false));
+        let (target, once) = (canvas.clone(), nested.clone());
+        // The first handler answers the outer `export: false` with `export: true` while the outer one is still delivered.
+        first.listen(move |message| {
+            if matches!(message, Message::Host { .. }) && !once.replace(true) {
+                announce_export(&target, "nested-test", true);
+            }
+        });
+        second.listen(|_| {});
+        announce_export(&canvas, "nested-test", false);
+        assert!(nested.get(), "the handler ran and dispatched the nested message");
+        assert!(second.supports_export(), "the host message dispatched last decides, not the one delivered last");
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn another_app_id_starts_without_export_support() {
+        forget_connection();
+        let canvas = page_canvas();
+        let first = Host::connect("host-a-test", &canvas).unwrap();
+        first.listen(|_| {});
+        announce_export(&canvas, "host-a-test", true);
+        assert!(first.supports_export());
+        // Only the app id differs from the first connection: same canvas, same page.
+        let other = Host::connect("host-b-test", &canvas).unwrap();
+        assert!(!other.supports_export(), "another app id is another host");
+        assert!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy).is_none());
+        assert!(first.supports_export(), "the first host keeps what it advertised");
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn a_reconnect_to_an_earlier_host_finds_its_export_support() {
+        forget_connection();
+        let canvas = page_canvas();
+        let a1 = Host::connect("host-a-test", &canvas).unwrap();
+        a1.listen(|_| {});
+        let _b = Host::connect("host-b-test", &canvas).unwrap();
+        let a2 = Host::connect("host-a-test", &canvas).unwrap();
+        announce_export(&canvas, "host-a-test", true);
+        assert!(a2.supports_export(), "A, B, A: the third connection shares A's flag");
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn a_remounted_canvas_gains_export_support_from_its_own_host() {
+        forget_connection();
+        let old = page_canvas();
+        let first = Host::connect("remount-test", &old).unwrap();
+        first.listen(|_| {});
+        announce_export(&old, "remount-test", true);
+        let new = page_canvas();
+        let remounted = Host::connect("remount-test", &new).unwrap();
+        remounted.listen(|_| {});
+        assert!(!remounted.supports_export(), "a canvas whose host never advertised export does not export");
+        assert!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy).is_none());
+        // The old canvas's listener is still alive: its `host` must not change the new connection.
+        announce_export(&old, "remount-test", false);
+        announce_export(&old, "remount-test", true);
+        assert!(!remounted.supports_export(), "a `host` on the old canvas is not the new host");
+        announce_export(&new, "remount-test", true);
+        assert!(remounted.supports_export(), "its own host answered with export");
+        assert!(first.supports_export());
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn a_live_canvas_is_not_evicted_by_later_connections() {
+        forget_connection();
+        let c1 = page_canvas();
+        let first = Host::connect("evict-test", &c1).unwrap();
+        first.listen(|_| {});
+        announce_export(&c1, "evict-test", true);
+        // Many live (listening) hosts: later connections must never evict a live entry.
+        let others: Vec<Host> = (0..20)
+            .map(|_| {
+                let host = Host::connect("evict-test", &page_canvas()).unwrap();
+                host.listen(|_| {});
+                host
+            })
+            .collect();
+        assert!(others.iter().all(|host| !host.supports_export()));
+        let again = Host::connect("evict-test", &c1).unwrap();
+        assert!(again.supports_export(), "the live canvas's listener still updates the flag a reconnect finds");
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn parent_transports_match_by_window_and_origin() {
+        let window = web_sys::window().unwrap();
+        let origin = window.location().origin().unwrap();
+        let parent = |origin: &str| Transport::Parent { window: window.clone(), parent: window.clone(), origin: origin.to_owned() };
+        assert!(parent(&origin).same_target(&parent(&origin)));
+        assert!(!parent(&origin).same_target(&parent("https://other.example")), "another origin is another host");
+        assert!(!parent(&origin).same_target(&Transport::Page { canvas: page_canvas().into() }));
     }
 
     #[wasm_bindgen_test]

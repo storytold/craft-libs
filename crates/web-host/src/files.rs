@@ -1,21 +1,44 @@
-//! The file service of a web build: a deprecated wrapper over the platform browser service whose writes go to the host page or a download.
+//! The file service of a web build: a deprecated wrapper over the platform browser service. Save and Save As go to the host page; a copy goes there only if the host advertised export, and otherwise downloads.
 
 use std::path::{Path, PathBuf};
 
 use craft_host::{FileError, Files, PendingPick, PickId, PickRequest, Picked, Wake, WriteIntent};
 use craft_platform::browser_files::{BrowserFiles as PlatformFiles, PickLimits};
 
+use crate::SaveKind;
+
 /// The hosting page's save, for [`PlatformFiles::page_saves`]: posts `bytes` to the page `Host::connect` connected
 /// (`None` when no page hosts the app). `craft_platform::browser_files::BrowserFiles::new(wake).page_saves(page_save)`
-/// is a web build's file service whose writes go back to the embedding page.
+/// is a web build's file service whose Save and Save As go back to the embedding page. The boolean hook never sees a
+/// copy: the browser downloads every copy, even for an export-capable host, so new code uses [`page_save_for`].
 pub fn page_save(name: &str, bytes: &[u8], save_as: bool) -> Option<Result<(), String>> {
     crate::web::connected().map(|host| host.post_save(name, bytes, None, save_as))
 }
 
+/// [`page_save`] for [`PlatformFiles::page_saves_for`]: the write's intent decides `saveAs` and `export`, so a
+/// [`WriteIntent::Copy`] reaches an export-capable host as a separate file. If the host has not advertised export
+/// support, the hook declines the copy (`None`) so the browser downloads it; Save and Save As go to the connected
+/// page either way. With no page connected, every write returns `None`.
+pub fn page_save_for(name: &str, bytes: &[u8], intent: WriteIntent) -> Option<Result<(), String>> {
+    let kind = save_kind(intent);
+    crate::web::connected().filter(|host| kind.deliverable(host.supports_export())).map(|host| host.post_save_kind(name, bytes, None, kind))
+}
+
+/// The message kind a write intent goes out as.
+pub fn save_kind(intent: WriteIntent) -> SaveKind {
+    match intent {
+        WriteIntent::SaveAs => SaveKind::SaveAs,
+        WriteIntent::Copy => SaveKind::Export,
+        WriteIntent::Save => SaveKind::Save,
+        // `WriteIntent` is non-exhaustive: an intent not known yet leaves the document's file alone.
+        _ => SaveKind::Export,
+    }
+}
+
 /// The [`Files`] service of a web build, kept for apps written against it: a thin wrapper over
 /// [`craft_platform::browser_files::BrowserFiles`], which holds the picks and saves (one store).
-/// Its writes go to the hosting page when one is connected ([`PlatformFiles::page_saves`]), and
-/// download otherwise.
+/// Its Save and Save As go to the hosting page when one is connected ([`PlatformFiles::page_saves_for`]); copies and
+/// other non-Save intents go there only when the host advertised export support, and download otherwise.
 #[deprecated(note = "use craft_platform::browser_files::BrowserFiles; host-page saves go through Files::save")]
 pub struct BrowserFiles {
     inner: PlatformFiles,
@@ -27,7 +50,7 @@ impl BrowserFiles {
     /// waiting to be taken stay under `max_read` bytes.
     pub fn new(wake: Wake, max_read: u64) -> Self {
         let limits = PickLimits { pending_bytes: usize::try_from(max_read).unwrap_or(usize::MAX), ..PickLimits::DEFAULT };
-        let inner = PlatformFiles::new(move || wake.wake()).limits(limits).page_saves(page_save);
+        let inner = PlatformFiles::new(move || wake.wake()).limits(limits).page_saves_for(page_save_for);
         Self { inner }
     }
 }
@@ -77,5 +100,23 @@ impl Files for BrowserFiles {
     /// Whether a hosting page is connected and keeps the document's file.
     fn saves_to_page(&self) -> bool {
         crate::web::connected().is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use craft_host::WriteIntent;
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    use super::save_kind;
+    use crate::SaveKind;
+
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
+
+    #[wasm_bindgen_test]
+    fn a_copy_is_an_export_and_only_save_as_takes_the_file() {
+        assert_eq!(save_kind(WriteIntent::Save), SaveKind::Save);
+        assert_eq!(save_kind(WriteIntent::SaveAs), SaveKind::SaveAs);
+        assert_eq!(save_kind(WriteIntent::Copy), SaveKind::Export);
     }
 }
