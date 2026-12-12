@@ -59,7 +59,8 @@ Interpretation and rasterization use that incremental path. Lowering the ordinar
 warning by itself. Whole-stream fallback decoders still use the ordinary limit.
 
 `interpret_page` guards an app-owned Device. `raster::render` and `render_into` accept explicit
-background, scale, viewport, offset and optional solid-colour replacement. Output is
+background, scale, viewport, offset, optional solid-colour replacement and an optional colour
+to show invisible text in. Output is
 premultiplied RGBA8. Geometry is cropped, rotated and scaled for UserUnit by the backend.
 Dimensions without an explicit viewport floor to at least one pixel per side; callers can
 request rounded-up sizes for partial edge pixels. Output is limited to 8192 pixels per side
