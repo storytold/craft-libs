@@ -311,6 +311,29 @@ Breaking (migrate as shown):
 ### craft-video
 
 - Decode ProRes alpha coded only for the visible lines of a partial bottom row, preserving full-buffer terminal-difference compatibility.
+- Decode H.264 field pictures (PAFF), 4:2:0 and 4:2:2 at 8 to 10 bits, also mixed with frame pictures. A field pair
+  comes out as one woven frame and a single field with its lines repeated; `structure` on `h264::decode::Picture` and
+  `DecodedPicture` says which. MBAFF frames are still `Error::Unsupported`.
+- The order count of an H.264 frame missing from a `frame_num` gap follows 8.2.5.2 with `pic_order_cnt_type` 1 and 2, so
+  a B picture after the gap finds its references.
+- H.264 reference marking that fails part way (an invalid MMCO after valid ones) leaves the stored pictures marked as
+  they were, for frames and second fields alike, so the next picture finds the references it would have found. An
+  MMCO 3 whose picture is missing no longer takes the long-term index away from the picture that has it. An MMCO that
+  would unmark the current picture after its MMCO 6 is an error, and so are different long-term indices for the two
+  fields of a frame.
+- An H.264 P frame decodes when the PPS default for list 1, which P slices do not use, is above 16 (a PPS made for
+  field pictures may go up to 32).
+- `h264::decode::Decoder::take_error` has the error of a damaged picture before the picture comes out, so asking after
+  `flush` no longer misses it now and then.
+- Breaking: `h264::decode::Picture` and `dpb::DpbEntry` have new public fields (`DecodedPicture`'s new `structure` is
+  not breaking: it is `#[non_exhaustive]`), and
+  `Sps::check_supported` no longer refuses `frame_mbs_only_flag` 0. A hardware decoder driven by these headers must
+  refuse field pictures and MBAFF frames itself if it cannot decode them. `dpb::Dpb` has a private field, so it can
+  no longer be built with a struct literal: use `Dpb::new()` or `Dpb::default()`. `DpbEntry::mark` is now derived
+  from `field_mark`: code that changes a marking itself writes both, as `field_mark` decides which pictures stay for
+  reference and the reference lists of frames read `mark`. No app builds any of the three or writes a marking. Only
+  FilmCraft's VA-API decoder (`crates/platform/src/vaapi.rs` and `vaapi/h264.rs`) relies on the old refusal, at its
+  next pin.
 
 ### craft-win32: displays and their colour profiles
 

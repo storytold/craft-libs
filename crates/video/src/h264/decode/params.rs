@@ -527,6 +527,8 @@ impl Sps {
     }
 
     /// The stream decodes to the 8-bit 4:2:0 pictures of [`Decoder::decode`](super::Decoder::decode).
+    /// Interlaced streams (`frame_mbs_only` false) pass: a hardware decoder that uses these headers
+    /// and cannot decode field pictures or MBAFF frames has to refuse them itself.
     pub fn check_supported(&self) -> Result<()> {
         self.check_supported_with_limit(MAX_LUMA_SAMPLES, false)
     }
@@ -536,9 +538,6 @@ impl Sps {
     pub(super) fn check_supported_with_limit(&self, max_luma_samples: u64, wide: bool) -> Result<()> {
         if u64::from(self.width()).saturating_mul(u64::from(self.height())) > max_luma_samples {
             return unsupported("picture dimensions exceed the decoder memory limit");
-        }
-        if !self.frame_mbs_only {
-            return unsupported("interlaced (field / MBAFF) coding");
         }
         if !matches!(self.chroma_array_type(), 1 | 2) {
             return unsupported(format!("chroma_format_idc {} (only 4:2:0 and 4:2:2 are implemented)", self.chroma_format_idc));

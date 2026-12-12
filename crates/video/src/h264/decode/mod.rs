@@ -1,8 +1,8 @@
 //! Clean-room pure-Rust H.264 / AVC decoder, implemented from ITU-T Rec. H.264 (ISO/IEC 14496-10).
 //!
-//! Supported: progressive (frame) coding, 4:2:0 and 4:2:2 at 8 to 10 bits, Baseline / Main / High /
-//! High 10 / High 4:2:2 profiles — CAVLC and CABAC, I/P/B slices, 8x8 transform, custom scaling matrices,
-//! weighted prediction, spatial/temporal direct, multiple slices, long-term references and all MMCOs,
+//! Supported: frame and field pictures (not MBAFF frames), 4:2:0 and 4:2:2 at 8 to 10 bits, Baseline / Main /
+//! High / High 10 / High 4:2:2 profiles — CAVLC and CABAC, I/P/B slices, 8x8 transform, custom scaling
+//! matrices, weighted prediction, spatial/temporal direct, multiple slices, long-term references and all MMCOs,
 //! deblocking.
 //!
 //! [`Decoder::decode`] returns 8-bit 4:2:0 [`Picture`]s. [`Decoder::decode_pictures`] also decodes
@@ -57,6 +57,21 @@ pub struct ColorInfo {
     pub primaries: u8,
     pub transfer: u8,
     pub matrix: u8,
+}
+
+/// How the samples of a [`Picture`] were coded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PictureStructure {
+    /// A coded frame (progressive, or interlaced coded as a frame).
+    Frame,
+    /// Two field pictures, woven line by line.
+    FieldPair,
+    /// A single top field without its second field: every line is repeated once (C.4.5.3 outputs
+    /// the non-paired field), so the picture has full height but half the vertical resolution.
+    TopField,
+    /// As [`PictureStructure::TopField`] for a single bottom field.
+    BottomField,
 }
 
 /// Chroma sampling of a [`DecodedPicture`] (`chroma_format_idc`; 4:4:4 and monochrome are not
@@ -166,6 +181,8 @@ pub struct DecodedPicture {
     pub sar: (u16, u16),
     /// Decoded in draft mode ([`Decoder::set_draft`]), as [`Picture::draft`].
     pub draft: bool,
+    /// Frame, field pair or a single line-repeated field.
+    pub structure: PictureStructure,
 }
 
 /// A decoded, cropped picture in 8-bit planar 4:2:0.
@@ -195,4 +212,6 @@ pub struct Picture {
     /// filter was skipped. Its samples are approximate (not the conforming output); no other
     /// picture is affected.
     pub draft: bool,
+    /// Frame, field pair or a single line-repeated field.
+    pub structure: PictureStructure,
 }
