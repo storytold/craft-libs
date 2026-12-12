@@ -30,13 +30,13 @@ struct Framed {
     center: Point,
 }
 
-/// The Preview panel's content: a zoom bar with the job's progress, the failure of a failed job, and the fill
+/// The Preview panel's content: a zoom bar, a separate row for the job's status, and the fill
 /// result in its own view, under it.
 ///
 /// - The view opens framed on the sampling window ([`frame`](Self::frame)) and keeps its own zoom and pan:
 ///   drag pans, the wheel zooms by `NavigationOptions`, the zoom bar steps. Its editable percentage and popup slider
 ///   clamp to 10–3200 % without an alert; fitting and the canvas wheel retain the canvas's own zoom range.
-/// - While the job is loading the zoom bar shows its progress; a failure shows its message
+/// - The status row immediately below the zoom bar shows the job's loading progress or its failure message
 ///   ("nothing to sample from: the sampling area has no pixels outside the fill area") above the view.
 /// - The pane is an instance of the view commands of its own: the zoom chords act on it while it holds the key
 ///   focus, and on the workspace's canvas otherwise. The canvas takes no tool; its own Hand pans.
