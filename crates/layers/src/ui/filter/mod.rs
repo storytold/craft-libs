@@ -809,7 +809,9 @@ pub struct LayerFilterBar<'a> {
     enabled: bool,
     /// The filter types the type select offers, in [`FilterBy::ALL`] order.
     types: Vec<FilterBy>,
-    /// Whether filtering is on, when the bar draws its switch.
+    /// Draws the on/off switch after the controls, showing and turning `on`. The host decides
+    /// what off means for the panel (usually: list every layer); the criteria are kept.
+    #[prop]
     switch: Option<Bind<'a, bool>>,
 }
 
@@ -876,13 +878,6 @@ impl<'a> LayerFilterBar<'a> {
     /// The bar editing `filter`.
     pub fn new(filter: Bind<'a, LayerFilter>) -> Self {
         Self { filter, blend_modes: &[], focus_name: false, enabled: true, types: FilterBy::ALL.to_vec(), switch: None }
-    }
-
-    /// Draws the on/off switch after the controls, showing and turning `on`. The host decides
-    /// what off means for the panel (usually: list every layer); the criteria are kept.
-    pub fn switch(mut self, on: Bind<'a, bool>) -> Self {
-        self.switch = Some(on);
-        self
     }
 
     /// The filter types the type select offers (default: all of [`FilterBy::ALL`]), listed in the
@@ -1053,9 +1048,16 @@ impl<'a> LayerFilterBar<'a> {
                 let armed = if enabled && live { next.active() } else { current.active() };
                 if on.reborrow().get().is_none() {
                     // Kept bindings live under this row's id. The child proposes the toggle;
-                    // reading and storing session state both belong to the row.
+                    // reading and storing session state both belong to the row. The child carries the
+                    // row binding's reset and check, so a reset gesture and a warning reach the switch.
                     let shown = switch_value.unwrap_or(Mixed::Same(true));
-                    let toggled = switch::FilterSwitch::new(words.switch.clone(), Bind::given(shown), armed).show(ui);
+                    let mut proposal = Bind::given(shown);
+                    if let Some(&reset) = on.reset_value() {
+                        proposal = proposal.reset(reset);
+                    }
+                    let held = on.reborrow();
+                    let proposal = proposal.check_with(held.check_of(), |check, value| check.validity(value));
+                    let toggled = switch::FilterSwitch::new(words.switch.clone(), proposal, armed).show(ui);
                     for event in &toggled.events {
                         if on.reborrow().write(cx, event) {
                             switched = on.reborrow().read(cx).and_then(|value| match value {

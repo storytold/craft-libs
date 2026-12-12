@@ -191,9 +191,34 @@ fn kept_switch_uses_the_same_value_for_its_knob_and_the_controls() {
             assert_eq!(knob_up(track, knob), expected);
             let pixel = fixture.by_label(PIXEL).expect("pixel filter");
             assert_eq!(fixture.tree().is_disabled_key(pixel.node), !expected);
+            // Apart, so two clicks are two toggles and not a double click, which resets.
+            fixture.advance(1.0);
             click(&mut fixture, SWITCH);
         }
     }
+}
+
+#[trial]
+fn kept_switch_resets_to_its_reset_value_by_keyboard() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = LayerFilterBar::new(Bind::given(LayerFilter::default())).switch(Bind::kept().reset(true)).show(ui);
+    });
+    fixture.settle();
+    let switch = fixture.by_label(SWITCH).expect("the switch").node;
+    for _ in 0..8 {
+        if fixture.tree().focused_key() == switch {
+            break;
+        }
+        fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+    }
+    assert_eq!(fixture.tree().focused_key(), switch, "Tab reaches the switch");
+    fixture.key(egui::Key::Space, egui::Modifiers::NONE).settle();
+    let pixel = fixture.by_label(PIXEL).expect("pixel filter");
+    assert!(fixture.tree().is_disabled_key(pixel.node), "switched off");
+    fixture.key(egui::Key::Backspace, egui::Modifiers::NONE).settle();
+    let ((track, _), (knob, _)) = pill(&mut fixture);
+    assert!(knob_up(track, knob), "the reset turns the switch back on");
+    assert!(!fixture.tree().is_disabled_key(pixel.node), "and the controls with it");
 }
 
 #[trial]
