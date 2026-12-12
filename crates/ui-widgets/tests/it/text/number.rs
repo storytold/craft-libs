@@ -1419,6 +1419,48 @@ fn arrow_keys_step_from_a_typed_sum() {
     assert!(rig.frames.texts().iter().any(|text| text.text == "abc"), "the invalid draft stays visible");
 }
 
+/// A whole-number field with a slider waits to decide a draft until the next value step.
+#[trial]
+fn whole_rejection_fields_commit_the_draft_before_value_steps() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::rc::Rc;
+
+    for by_key in [true, false] {
+        for (draft, expected, alert) in [("25", 26.0, None), ("25.5", 51.0, Some(25.5)), ("abc", 50.0, None)] {
+            let value = Rc::new(Cell::new(Some(50.0)));
+            let alerts = Rc::new(RefCell::new(Vec::new()));
+            let (held, reported) = (value.clone(), alerts.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = held.get();
+                let out = NumberField::new("Whole", Bind::bound(&mut now))
+                    .range(0.0..=100.0)
+                    .step(1.0)
+                    .popup_slider(0.0..=100.0)
+                    .whole_only(true)
+                    .reject_fractional_typing(true)
+                    .show(ui);
+                held.set(now);
+                reported.borrow_mut().extend(out.out_of_range);
+            });
+            fixture.host(region_host("en-US")).settle();
+            let field = fixture.by_label("Whole").expect("the whole-number field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(draft).settle();
+            assert_eq!(value.get(), Some(50.0), "the draft waits before a step");
+            if by_key {
+                fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+            } else {
+                fixture.frame(vec![moved(field.rect.center())]);
+                fixture.frame(vec![wheel_lines(1.0)]);
+                fixture.advance(GESTURE_GAP * 2.0).idle(3);
+            }
+            assert_eq!(value.get(), Some(expected), "draft {draft}, arrow {by_key}");
+            assert_eq!(alerts.borrow().iter().map(|a| a.typed).collect::<Vec<_>>(), alert.into_iter().collect::<Vec<_>>());
+        }
+    }
+}
+
 /// A field that keeps typed numbers until it commits (`commit_typed`) applies the typed draft before a wheel notch,
 /// and before a plain Down on a field with presets, as it does before an arrow on a plain field: the step starts
 /// from the typed value, not from the value applied before the typing.
@@ -4536,6 +4578,117 @@ fn numeric_only_named_fields_filter_letters_and_leave_default_name_typing_availa
             fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("metrics").key(Key::Enter, Modifiers::NONE).settle();
             assert_eq!(*value.borrow(), NamedOr::Named(Metrics), "the default field still accepts named presets");
         }
+    }
+}
+
+fn rejected_whole_number_typing(mixed: bool) {
+    use craft_behavior::Mixed;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    {
+        let values = Rc::new(Cell::new(if mixed { [20.0, 80.0] } else { [50.5, 50.5] }));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let alerts = Rc::new(RefCell::new(Vec::new()));
+        let (shown_values, seen, reported) = (values.clone(), events.clone(), alerts.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let before = shown_values.get();
+            let value = if before[0] == before[1] { Mixed::Same(Some(before[0])) } else { Mixed::Mixed };
+            let out = NumberField::new("Whole", Bind::given(value)).round_trip_f32(true).whole_only(true).reject_fractional_typing(true).show(ui);
+            for event in &out.edit.events {
+                if let Some(value) = event.landed().copied().flatten() {
+                    shown_values.set([value, value]);
+                }
+            }
+            seen.borrow_mut().extend(out.edit.events);
+            reported.borrow_mut().extend(out.out_of_range);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Whole").expect("the whole-number field");
+        fixture.click(&field).settle();
+        // Retyping the same spelling opens a real typing run; focus/Enter alone need not parse anything.
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("50.5").settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(values.get(), if mixed { [51.0, 51.0] } else { [50.5, 50.5] }, "mixed input rounds the actual draft, never its placeholder");
+        if mixed {
+            assert!(events.borrow().iter().filter_map(|event| event.value()).all(|value| *value == Some(51.0)));
+        } else {
+            assert!(events.borrow().iter().all(|event| event.value().is_none()), "rejection sends no value edit: {:?}", events.borrow());
+        }
+        let alerts = alerts.borrow();
+        assert_eq!(alerts.len(), 1, "the fractional commit reports once, mixed={mixed}");
+        assert_eq!(alerts[0].typed, 50.5);
+    }
+}
+
+#[trial]
+fn rejected_whole_number_typing_does_not_commit_a_mixed_placeholder() {
+    rejected_whole_number_typing(true);
+}
+
+#[trial]
+fn rejected_whole_number_typing_reports_unchanged_fractions() {
+    rejected_whole_number_typing(false);
+}
+
+#[trial]
+fn rejected_whole_number_typing_checks_fractions_smaller_than_f32_precision() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let value = Rc::new(RefCell::new(Some(25.0)));
+    let alerts = Rc::new(RefCell::new(Vec::new()));
+    let (shown, reported) = (value.clone(), alerts.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Whole", Bind::bound(&mut *shown.borrow_mut()))
+            .round_trip_f32(true)
+            .whole_only(true)
+            .reject_fractional_typing(true)
+            .show(ui);
+        reported.borrow_mut().extend(out.out_of_range);
+    });
+    fixture.host(region_host("en-US")).settle();
+    let field = fixture.by_label("Whole").expect("the whole-number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("50.0000001").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(25.0));
+    let alerts = alerts.borrow();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].typed, 50.0000001);
+}
+
+#[trial]
+fn a_custom_codec_keeps_the_unchanged_f32_spelling() {
+    use craft_behavior::NumberCodec;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let cases = [(0.5, "0.5", "0.6", false, None), (50.0, "50", "51", true, None), (0.5, "0.5", "0.6", true, Some(0.5))];
+    for (start, spelling, different, reject_fractional, expected_alert) in cases {
+        let codec = NumberCodec::default().parse_with(|text| text.strip_prefix("raw:")?.parse().ok());
+        let mut value = Some(start);
+        let alerts = Rc::new(RefCell::new(Vec::new()));
+        let reported = Rc::clone(&alerts);
+        let mut fixture = Fixture::new(move |ui| {
+            let out = NumberField::new("Exact", Bind::bound(&mut value))
+                .look(FieldLook::Inline)
+                .codec(codec.clone())
+                .round_trip_f32(true)
+                .whole_only(reject_fractional)
+                .reject_fractional_typing(reject_fractional)
+                .show(ui);
+            reported.borrow_mut().extend(out.out_of_range);
+        });
+        fixture.host(region_host("en-US")).settle();
+        let field = fixture.by_label("Exact").expect("the f32 field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(spelling).settle();
+        assert!(fixture.focused_stop().is_some());
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert!(fixture.focused_stop().is_none(), "retyping {spelling} finishes without a custom parse");
+        let attempts: Vec<_> = alerts.borrow().iter().map(|alert| alert.typed).collect();
+        assert_eq!(attempts, expected_alert.into_iter().collect::<Vec<_>>(), "alerts for {spelling}, rejecting={reject_fractional}");
+        let field = fixture.by_label("Exact").expect("the committed f32 field");
+        fixture.advance(1.0).click(&field).key(Key::A, Modifiers::COMMAND).type_text(different).key(Key::Enter, Modifiers::NONE).settle();
+        assert!(fixture.focused_stop().is_some(), "different plain text is rejected by the custom parser");
     }
 }
 

@@ -183,6 +183,7 @@ pub(super) struct Ruled<V> {
     pub(super) decimals: Option<usize>,
     /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
     pub(super) whole_only: bool,
+    pub(super) reject_fractional_typing: bool,
     /// A typed decimal separator never reaches the text (`NumberField::refuse_typed_decimal`).
     pub(super) refuse_typed_decimal: bool,
     pub(super) clamp_display: bool,
@@ -213,6 +214,7 @@ impl<V> Clone for Ruled<V> {
             truncate: self.truncate,
             decimals: self.decimals,
             whole_only: self.whole_only,
+            reject_fractional_typing: self.reject_fractional_typing,
             refuse_typed_decimal: self.refuse_typed_decimal,
             clamp_display: self.clamp_display,
             numeric_only: self.numeric_only,
@@ -341,17 +343,37 @@ impl<V: NumberValue> Codec for Ruled<V> {
         }
         // A scaled f32's shortest shown text need not divide back to the same stored f32. Keeping the current
         // spelling is not an edit; range and positive-only checks still apply to the original stored value.
-        if self.round_trip_f32
-            && !self.mixed
-            && !text.trim().is_empty()
-            && text == self.format(start)
-            && let Some(number) = start.number()
-            && (!self.positive_only || number > 0.0)
-            && in_f32_range(number, self.stored_range.as_ref()) == Some(number)
+        let unchanged = start.number().filter(|&number| {
+            self.round_trip_f32
+                && !self.mixed
+                && !text.trim().is_empty()
+                && text == self.format(start)
+                && (!self.positive_only || number > 0.0)
+                && in_f32_range(number, self.stored_range.as_ref()) == Some(number)
+        });
+        let rejects_fraction = self.whole_only && self.reject_fractional_typing && !self.mixed;
+        if !rejects_fraction && let Some(number) = unchanged {
+            return Ok((V::of_number(number), ParseNote::default()));
+        }
+        let text = self.unwritten(text);
+        let shown = self.in_shown_units(start);
+        // Check a rejecting field's input before f32 conversion can round a fractional value to a whole number.
+        let parsed = if rejects_fraction && self.round_trip_f32 {
+            self.inner.clone().round_trip_f32(false).parse_tagged(text, &shown)
+        } else {
+            self.inner.parse_tagged(text, &shown)
+        };
+        // For the unchanged display spelling, the ordinary reader can supply the shown value
+        // when the custom parser refuses it. Put that value through the same fraction check.
+        let (read, mut note) = match parsed {
+            Err(NotAValue) if unchanged.is_some() => (Some(self.inner.reader().read(text, None)?), ParseNote::default()),
+            result => result?,
+        };
+        if let Some(number) = unchanged
+            && !read.is_some_and(|read| read.fract() != 0.0)
         {
             return Ok((V::of_number(number), ParseNote::default()));
         }
-        let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.in_shown_units(start))?;
         match read {
             Some(number) => {
                 if self.positive_only && number <= 0.0 {
@@ -359,6 +381,11 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 }
                 let fraction = self.whole_only && number.fract() != 0.0;
                 note.held = (fraction || number < self.rule.low || number > self.rule.high).then_some(number);
+                // Reject before the text step changes the shown value: a scrub may begin in this same pass.
+                // A mixed field's start is only a text placeholder, never a value to write over every target.
+                if fraction && self.reject_fractional_typing && !self.mixed {
+                    return Ok((start.clone(), note));
+                }
                 let stored = self.held(number) / self.scale;
                 let stored = if self.round_trip_f32 { in_f32_range(stored, self.stored_range.as_ref()).ok_or(NotAValue)? } else { stored };
                 Ok((V::of_number(stored), note))
@@ -378,7 +405,12 @@ impl<V: NumberValue> Codec for Ruled<V> {
             Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
-        !self.snap && !self.defer_plain && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
+        !(self.whole_only && self.reject_fractional_typing)
+            && !self.snap
+            && !self.defer_plain
+            && !self.mixed
+            && is_plain(plain)
+            && matches!(self.inner.parse(text, &None), Ok(Some(_)))
     }
 
     /// A waiting entry stays as typed, so the commit after a Tab or a held press still clamps it and reports the range.

@@ -289,6 +289,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
+    /// In a whole-only field, report a fractional draft but retain the value typing began with.
+    /// Typed drafts apply on commit only, so a following scrub starts from an accepted value.
+    /// This requires a single value: a mixed binding follows the normal `whole_only` rounding and report policy,
+    /// because its text-start placeholder is not a value that can replace the selection.
+    /// An unchanged fractional spelling is reported too when the field keeps f32 round-trip text.
+    #[prop]
+    reject_fractional_typing: bool,
     /// Keep typed numbers in the draft until the field commits. Scrubbing, sliders and steps still edit as they move.
     #[prop]
     commit_typed: bool,
@@ -468,6 +475,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             snap_popup_slider: true,
             popup_slider_escape: PopupSliderEscape::KeepLast,
             snap_typed: false,
+            reject_fractional_typing: false,
             commit_typed: false,
             round_trip_f32: false,
             truncate_typed: false,
@@ -859,6 +867,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             truncate: self.truncate_typed,
             decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
+            reject_fractional_typing: self.reject_fractional_typing,
             refuse_typed_decimal: self.refuse_typed_decimal,
             clamp_display: self.clamp_display,
             numeric_only,
@@ -1219,7 +1228,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let text = placed.text;
         // The look's alignment, face and role were set by `settle`.
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
-        self.options.commit_before_step = self.commit_typed;
+        // Rejection mode also waits to parse the draft until it commits, including valid whole numbers.
+        self.options.commit_before_step = self.commit_typed || (self.whole_only && self.reject_fractional_typing);
         self.options.commit_before_arrow_step = self.step_from_typed;
         self.options.step_parts = STEP_HALVES;
         self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal;
@@ -1348,7 +1358,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { self.decimals() >= decimals_for_step(rule.step / LARGE_STEPS) };
         // A field that commits typed text applies its draft before any step (the text part does it in this pass); a
         // draft that does not parse stays, and no step source changes the value under it, as the keys do not.
-        let refused = self.commit_typed && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
+        let refused = self.options.commit_before_step && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
         // A press on a half steps in the pass it goes down; while it is held the steps due since the last pass
         // repeat, from the press's own start time and the pass's time, so a rerun pass (no time elapsed) steps none.
         for (key, notches) in [(NumberField::STEP_UP, 1), (NumberField::STEP_DOWN, -1)] {

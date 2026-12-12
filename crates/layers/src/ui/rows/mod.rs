@@ -12,7 +12,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::focus::{self, FocusTarget};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, RangeAlert};
 use egui::{Id, Response, Ui};
 
 use super::tree::{LayerProperties, LockKind};
@@ -32,6 +32,8 @@ pub enum LayerPropertyEdit {
     Opacity(EditEvent<f64>),
     /// Fill, 0 to 100, as Opacity.
     Fill(EditEvent<f64>),
+    /// A typed Opacity or Fill value was held to its range. The host shows its range alert.
+    OutOfRange(RangeAlert),
     /// A lock button: the lock `kind` asks to be `on`.
     #[non_exhaustive]
     Lock {
@@ -180,8 +182,9 @@ impl<'a> BlendRows<'a> {
                     .show(ui);
                 events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
                 let caption = words.opacity.clone();
-                let field = percent_field(ui, &caption, props.opacity, editable, percent_tooltip(&caption));
+                let field = percent_field(ui, &caption, props.opacity, editable, percent_tooltip(&caption), props.whole_percentages);
                 events.extend(field.edits.into_iter().map(LayerPropertyEdit::Opacity));
+                events.extend(field.alert.map(LayerPropertyEdit::OutOfRange));
                 opacity = Some((field.id, field.left_by_tab));
             });
             if !locks {
@@ -225,8 +228,9 @@ impl<'a> BlendRows<'a> {
                     });
                 });
                 let caption = words.fill.clone();
-                let field = percent_field(ui, &caption, props.fill, editable, percent_tooltip(&caption));
+                let field = percent_field(ui, &caption, props.fill, editable, percent_tooltip(&caption), props.whole_percentages);
                 events.extend(field.edits.into_iter().map(LayerPropertyEdit::Fill));
+                events.extend(field.alert.map(LayerPropertyEdit::OutOfRange));
                 fill = Some((field.id, field.left_by_tab));
             });
         });
@@ -246,20 +250,26 @@ impl<'a> BlendRows<'a> {
 struct PercentField {
     /// The field's edits of this pass.
     edits: EditEvents<f64>,
+    /// The attempted value and the value retained by the field.
+    alert: Option<RangeAlert>,
     /// The field, for a focus request.
     id: Id,
     /// Tab or Shift+Tab moved the focus off the field in this pass.
     left_by_tab: bool,
 }
 
-/// A 0 to 100 % field with its pop-up slider and a caption that scrubs it. It shows and commits whole percents ("70%"),
-/// as the reference application's Opacity and Fill do: a typed fraction rounds to the nearest whole percent, and a
-/// double-click, which selects a word, selects the whole value (photocraft#19893).
-fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, tooltip: TooltipSpec) -> PercentField {
-    let mut out = PercentField { edits: EditEvents::new(), id: Id::NULL, left_by_tab: false };
+/// A 0 to 100 % field with its pop-up slider and a caption that scrubs it.
+/// Whole-percentage rejection is opt-in; otherwise typed fractions keep the normal commit rounding.
+/// A double-click selects the whole value (photocraft#19893).
+fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, tooltip: TooltipSpec, whole: bool) -> PercentField {
+    let mut out = PercentField { edits: EditEvents::new(), alert: None, id: Id::NULL, left_by_tab: false };
     Field::new(caption.clone()).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
+        // Deferring typed whole percentages keeps rejected fractions out of the host's provisional edits and History.
         let field = NumberField::new(caption.clone(), Bind::given(Some(value)))
             .range(0.0..=100.0)
+            .whole_only(whole)
+            .snap_typed(whole)
+            .reject_fractional_typing(whole)
             .unit_kind(UnitKind::Percent)
             .commit_decimals(0)
             .commit_typed(true)
@@ -269,8 +279,16 @@ fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, toolti
             .enabled(enabled)
             .tooltip(tooltip.clone())
             .show(ui);
+        let mut alert = field.out_of_range;
+        if whole
+            && let Some(alert) = alert.as_mut()
+            && alert.typed.fract() != 0.0
+        {
+            alert.kept = value;
+        }
         out = PercentField {
-            id: field.response.id,
+            alert,
+            id: field.edit.response.id,
             left_by_tab: field.edit.left_by_tab.is_some(),
             edits: field.edit.events.map(|typed| typed.unwrap_or(value)),
         };

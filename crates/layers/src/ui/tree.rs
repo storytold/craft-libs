@@ -592,6 +592,9 @@ pub struct LayerProperties {
     pub opacity: f64,
     /// Fill opacity, 0 to 100.
     pub fill: f64,
+    /// Typed percentages commit as whole numbers. Fractions report a range alert and keep the previous value.
+    /// Typing waits for commit, while scrubs and slider drags keep their live updates. Off by default.
+    pub whole_percentages: bool,
     /// The layer's locks.
     pub locks: LayerLocks,
     /// False for the Background: blend, Opacity and Fill grey out.
@@ -608,6 +611,7 @@ impl LayerProperties {
             group: false,
             opacity: 100.0,
             fill: 100.0,
+            whole_percentages: false,
             locks: LayerLocks::default(),
             editable: true,
             locks_enabled: true,
