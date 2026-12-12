@@ -419,3 +419,16 @@ fn largest_preview_supplies_identity_in_any_order() {
     let (a, b) = (sized("Alpha", 640, 480), sized("Bravo", 640, 480));
     assert_eq!(model(vec![a.clone(), b.clone()]), model(vec![b, a]));
 }
+
+#[test]
+fn geometry_is_checked_before_the_planes_are_decoded() {
+    let mut b = planar(30);
+    // Every bit set needs two bits per sample and overruns the first stream.
+    b[104 + 76] = 0xff;
+    assert!(crate::probe_info(&b).is_ok());
+    assert!(crate::decode(&b).is_err());
+    let b = with_calibration(b, matrix("DarkShieldTop", 1, &[0, 0, 4, 1]));
+    for result in [crate::decode(&b).map(drop), decode_native(&b, &Limits::default()).map(drop)] {
+        assert!(matches!(result, Err(RawError::Corrupt(ref m)) if m.starts_with("X3F active area")), "{result:?}");
+    }
+}

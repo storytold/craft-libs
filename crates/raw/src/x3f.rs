@@ -204,9 +204,13 @@ fn sections(bytes: &[u8]) -> Result<Sections<'_>> {
     Ok(Sections { raw: raw.ok_or_else(bad)?, cam, camera: identity })
 }
 
+fn outside() -> RawError {
+    RawError::Corrupt("X3F active area, crop or shield outside the sensor".into())
+}
+
 fn rectangle([x, y, right, bottom]: [usize; 4], w: usize, h: usize) -> Result<Rect> {
     if x > right || y > bottom || right >= w || bottom >= h {
-        return Err(bad());
+        return Err(outside());
     }
     Ok(Rect::new(x, y, right + 1 - x, bottom + 1 - y))
 }
@@ -278,19 +282,13 @@ fn read(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<(RawImage, [Plane; 
             }
         }
     }
-    let full = mode == Mode::Full;
-    if kind == 6 {
-        entropy::rows(s, &mut planes, full)?
-    } else {
-        entropy::planar(s, &mut planes, split, full)?
-    }
     let cal = cam.map(|c| calibration::read(c, preset)).transpose()?.unwrap_or_default();
     let active = match cal.active {
         Some(a) => rectangle(a, w, h)?,
         None => Rect::new((w - cw) / 2, (h - ch) / 2, cw, ch),
     };
     if cw > active.width || ch > active.height {
-        return Err(bad());
+        return Err(outside());
     }
     let crop = if header == 40 {
         framing(bytes, active, Rect::new(0, 0, cw, ch))?
@@ -301,11 +299,19 @@ fn read(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<(RawImage, [Plane; 
     if !(1..=16).contains(&bits) {
         return Err(bad());
     }
+    // Check metadata geometry on both paths, before decoding the planes,
+    // so a bad rectangle cannot cost a full decode.
+    let shield = cal.shield.map(|area| rectangle(area, w, h)).transpose()?;
+    let full = mode == Mode::Full;
+    if kind == 6 {
+        entropy::rows(s, &mut planes, full)?
+    } else {
+        entropy::planar(s, &mut planes, split, full)?
+    }
     let mut sources = LevelSources { black: LevelSource::Fallback, white: LevelSource::Fallback };
     let pedestal = if kind == 6 { 32768. } else { 0. };
-    // Validate the shield on the header path too. Optical-black medians
-    // already include the storage pedestal. CAMF levels are sensor codes.
-    let shield = cal.shield.map(|area| rectangle(area, w, h)).transpose()?;
+    // Optical-black medians already include the storage pedestal. CAMF
+    // levels are sensor codes.
     let black = if let Some(v) = cal.black {
         sources.black = LevelSource::Metadata;
         BlackLevel::uniform(pedestal + f32::from(v))
