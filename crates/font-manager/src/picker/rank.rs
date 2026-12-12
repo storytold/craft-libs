@@ -324,6 +324,7 @@ impl FamilyInfos {
                     format: Some(info.format),
                     styles: info.styles,
                     recent: false,
+                    emoji: false,
                     shown,
                 };
                 Some((rank, row))
@@ -335,7 +336,16 @@ impl FamilyInfos {
             }
             if let Some(found) = matcher.score(name) {
                 let starred = settings.is_some_and(|s| s.favorites.iter().any(|f| f == name));
-                let row = FamilyRow { family: name.clone(), shown: name.clone(), starred, class: None, format: None, styles: 0, recent: false };
+                let row = FamilyRow {
+                    family: name.clone(),
+                    shown: name.clone(),
+                    starred,
+                    class: None,
+                    format: None,
+                    styles: 0,
+                    recent: false,
+                    emoji: false,
+                };
                 ranked.push((found.rank, row));
             }
         }
@@ -925,6 +935,13 @@ pub(super) struct Listing<'a> {
     pub(super) served: &'a [String],
     /// The host's family sets; those whose key is in the filters and that are enabled narrow the list.
     pub(super) sets: &'a [FamilySet<'a>],
+    /// The emoji families form their own section after the recents (the picker's `emoji_section`).
+    pub(super) emoji: bool,
+}
+
+/// Whether `family` is an emoji family: its name says so (`Noto Color Emoji`, `Segoe UI Emoji`, `Twemoji`).
+fn is_emoji_family(family: &str) -> bool {
+    family.to_ascii_lowercase().contains("emoji")
 }
 
 /// The sets that filter: their key is in `filters.sets` and they are enabled. A key naming a disabled set or no set
@@ -940,8 +957,9 @@ pub(super) struct Language<'a> {
 }
 
 /// The rows the list shows for `listing` and whether Show Similar Fonts had a reference to compare with: recents
-/// first (when the query is empty and no filter is on), then the matching families, the best match first and ties
-/// in the interface language's order. A list that is not `narrowed` has no filters and no recents.
+/// first (when the query is empty and no filter is on), then, in the same case and when `listing.emoji` asks for it,
+/// the emoji families, then the matching families, the best match first and ties in the interface language's order.
+/// A list that is not `narrowed` has no filters, no recents and no emoji section.
 pub(super) fn list(
     catalog: &Arc<Catalog>,
     infos: &FamilyInfos,
@@ -1099,17 +1117,19 @@ fn list_with_read(
         }
     }
     let narrowing = !on.is_empty() || (FontFilters { sets: Vec::new(), ..filters.clone() }).any();
-    if narrowed
-        && matcher.is_empty()
-        && !narrowing
-        && let Some(settings) = settings
-    {
+    let browsing = narrowed && matcher.is_empty() && !narrowing;
+    if browsing && listing.emoji {
+        // Moved, not copied: the emoji families are listed in their section only, in the families' order.
+        let (emoji, others): (Vec<FamilyRow>, Vec<FamilyRow>) = rows.into_iter().partition(|r| is_emoji_family(&r.family));
+        rows = emoji.into_iter().map(|r| FamilyRow { emoji: true, ..r }).chain(others).collect();
+    }
+    if browsing && let Some(settings) = settings {
         let recent: Vec<FamilyRow> = settings
             .recent
             .iter()
             .take(settings.recent_limit)
             .filter_map(|f| rows.iter().find(|r| r.family == *f))
-            .map(|r| FamilyRow { recent: true, ..r.clone() })
+            .map(|r| FamilyRow { recent: true, emoji: false, ..r.clone() })
             .collect();
         rows.splice(0..0, recent);
     }

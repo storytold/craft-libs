@@ -5,6 +5,9 @@
 
 pub(crate) mod banner;
 #[cfg(feature = "suite")]
+#[path = "picker/emoji_section_tests.rs"]
+pub(crate) mod emoji_section_tests;
+#[cfg(feature = "suite")]
 #[path = "picker/empty_text_tests.rs"]
 pub(crate) mod empty_text_tests;
 pub(crate) mod rank;
@@ -654,6 +657,8 @@ pub struct FamilyRow {
     pub styles: usize,
     /// The row is in the Recent group at the top.
     pub recent: bool,
+    /// The row is in the emoji group after the recents (the picker's `emoji_section`).
+    pub emoji: bool,
 }
 
 /// The families `listing` would show, in list order: recents first (when the query is empty and no filter is on),
@@ -670,7 +675,7 @@ pub fn family_rows(
     language: &str,
 ) -> Vec<FamilyRow> {
     let (folder, collator) = (craft_i18n::Folder::new(language), craft_i18n::Collator::new(language));
-    let listing = rank::Listing { query, settings, filters, language, served: &[], sets };
+    let listing = rank::Listing { query, settings, filters, language, served: &[], sets, emoji: false };
     rank::list(catalog, infos, &listing, &rank::Language { folder: &folder, collator: &collator }, true).0
 }
 
@@ -1091,6 +1096,11 @@ pub struct FontPicker<'a> {
     /// Picks the layout of the filter area.
     #[prop]
     filter_layout: FilterLayout,
+    /// Lists the emoji families (a family whose name says "emoji") in their own section after the recents and before
+    /// the other families, set apart by a gap, while nothing is typed and no filter is on. With a search or a filter
+    /// they match like any other family. Off: they keep their place among the families.
+    #[prop]
+    emoji_section: bool,
     /// How the list is laid out: the library picker, or Word's plain font box.
     #[prop]
     kind: FontPickerKind,
@@ -1162,6 +1172,7 @@ impl<'a> FontPicker<'a> {
             sets: &[],
             scripts: &[],
             properties: false,
+            emoji_section: false,
             filter_layout: FilterLayout::default(),
             kind: FontPickerKind::default(),
             name_click: NameClick::default(),
@@ -1416,7 +1427,7 @@ impl<'a> FontPicker<'a> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
         let language = ui_language(&cx.env);
-        let listing = rank::Listing { query: "", settings, filters, language: &language, served: &[], sets: self.sets };
+        let listing = rank::Listing { query: "", settings, filters, language: &language, served: &[], sets: self.sets, emoji: self.emoji_section };
         let (mut rows, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
         if pending {
             return None;

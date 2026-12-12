@@ -53,12 +53,13 @@ enum Heading {
     All,
 }
 
-/// Which gap a gap slot is: the one after a host group (before the next group or the families), or the one between
-/// the recents and the other families.
+/// Which gap a gap slot is: the one after a host group (before the next group or the families), the one between
+/// the recents and the other families, or the one after the emoji families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Gap {
     Host(usize),
     Recents,
+    Emoji,
 }
 
 /// One position of the list: a host group's heading, a host row (`at` in group `group`), a family, one style of an
@@ -197,8 +198,8 @@ impl ItemSource<SlotKey> for Slots<'_> {
 
 /// The `shown` host rows (as `host_rows` lists them) by group, each under its group's heading, with a gap after each
 /// group that has rows; then the family rows with a gap after the recents (headings over the recents and the
-/// families under `layout.sections`), the styles of each expanded family under its row, and the action rows at the
-/// end.
+/// families under `layout.sections`) and a gap after the emoji families, the styles of each expanded family under its
+/// row, and the action rows at the end.
 fn slots(
     catalog: &Catalog,
     host: &[HostFontGroup<'_>],
@@ -208,6 +209,7 @@ fn slots(
     layout: &Layout,
 ) -> Vec<Slot> {
     let recents = rows.iter().take_while(|row| row.recent).count();
+    let emoji = rows.iter().skip(recents).take_while(|row| row.emoji).count();
     let mut slots: Vec<Slot> = Vec::with_capacity(shown.len() + rows.len() + 2);
     let mut last_group: Option<usize> = None;
     for &(group, at) in shown {
@@ -240,6 +242,9 @@ fn slots(
             }
         } else if at == recents && recents > 0 {
             slots.push(Slot::Gap(Gap::Recents));
+        }
+        if emoji > 0 && at == recents + emoji {
+            slots.push(Slot::Gap(Gap::Emoji));
         }
         let open = !row.recent && row.styles > 1 && expanded.contains(&row.family);
         let (family, shown) = (row.family.clone(), row.shown.clone());
@@ -872,7 +877,15 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let infos = infos_of(&cx.response.ctx, cx.id, catalog);
     let language_code = ui_language(&cx.env);
     let (folder, collator) = (cx.env.folder(), cx.env.collator());
-    let listing = Listing { query: &query, settings: settings.as_ref(), filters: &narrowing, language: &language_code, served: picker.served, sets };
+    let listing = Listing {
+        query: &query,
+        settings: settings.as_ref(),
+        filters: &narrowing,
+        language: &language_code,
+        served: picker.served,
+        sets,
+        emoji: picker.emoji_section,
+    };
     let open = popup.is_open(cx);
     // A closed popup lists with the reads already held, so a bound property filter starts no reads for a list nobody
     // sees, and a fading popup keeps its rows.

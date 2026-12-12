@@ -2393,3 +2393,29 @@ fn memoized_picker_updates_when_catalog_scan_finishes() {
     assert!(!present(&fx, &loading), "memoized picker leaves Loading once catalog scan finishes");
     assert!(present(&fx, "Inter"), "memoized picker shows the family name once ready");
 }
+
+/// PhotoCraft #17350: with the emoji section on, the closed field's arrows step through the families in the order the
+/// list shows them, the emoji section first, not in the order without the section.
+#[trial]
+fn with_the_emoji_section_the_closed_fields_arrows_step_in_the_order_the_list_shows() {
+    let faces = [styled_face("Alpha", "Regular", 400), styled_face("Beta Emoji", "Regular", 400), styled_face("Gamma", "Regular", 400)];
+    let catalog = catalog_of(&faces.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let plain = listed(&catalog, &FontFilters::default(), &[]);
+    let after_alpha = plain.iter().position(|family| family == "Alpha").and_then(|at| plain.get(at + 1));
+    assert_eq!(after_alpha.map(String::as_str), Some("Beta Emoji"), "without the section the emoji family follows Alpha: {plain:?}");
+
+    let family = Rc::new(RefCell::new("Alpha".to_owned()));
+    let bound = Rc::clone(&family);
+    let mut settings = FontPickerSettings::default();
+    let mut fx = Fixture::new(move |ui| {
+        let mut family = bound.borrow_mut();
+        FontPicker::new("Font family", Bind::bound(&mut *family), &catalog).settings(Bind::bound(&mut settings)).emoji_section(true).show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    fx.key(Key::Tab, Modifiers::NONE);
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    fx.settle();
+    let stepped = family.borrow().clone();
+    assert!(stepped != "Alpha" && !stepped.contains("Emoji"), "the arrow steps past Alpha to the next family below the emoji section: {stepped}");
+}
