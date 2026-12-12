@@ -684,7 +684,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
     /// The band the group is dragged by and the panel menu button, at the end of the header: the band first. The
     /// button sits at the strip's top, level with the tab labels' caps, as the "…" of the old tab strips did; beside
     /// [`PanelTabLook::Pill`], [`PanelTabLook::PillCaption`], [`PanelTabLook::Block`] and [`PanelTabLook::Underline`]
-    /// tabs, in the strip's middle.
+    /// tabs, and in a titled header beside its centred title and close button, in the strip's middle.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(slot) = cx.header_slot(HeaderEdge::End) else { return };
         let words = cx.words::<DockWords>();
@@ -699,7 +699,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             let side = (slot.width() - width - self.menu_gap(cx.tokens)).max(0.0);
             let end = rest.take_end(side).0;
             let height = side.min(slot.height());
-            let top = if self.tab_look == PanelTabLook::Plain { slot.top() } else { slot.center().y - height / 2.0 };
+            let top = if self.tab_look == PanelTabLook::Plain && !self.titled { slot.top() } else { slot.center().y - height / 2.0 };
             let button = Rect::from_min_size(egui::Pos2::new(end.left(), top), Vec2::new(end.width(), height));
             let _ = cx
                 .header_part(HeaderEdge::End, MENU, button)
