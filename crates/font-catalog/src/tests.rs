@@ -1517,6 +1517,24 @@ fn resolved_fork_postscript_names_are_preserved_while_stale_parent_aliases_drop(
 }
 
 #[test]
+fn compact_id17_style_abbreviates_like_spaced_style() {
+    let check = |id1, id17| {
+        crate::scan::typographic_family_matches(&crate::scan::NameFields {
+            id16: "Neue Haas Grotesk Text Pro",
+            id1,
+            id2: Some("Regular"),
+            id17: Some(id17),
+            id4: None,
+            has_named_instances: false,
+        })
+    };
+    for id17 in ["Bold Italic", "BoldItalic", "bolditalic", "BOLDITALIC"] {
+        assert!(check("NHaasGroteskTXPro-BdIt", id17), "ID 17 {id17:?}");
+        assert!(!check("NHaasGroteskTXPro-BdFork", id17), "ID 17 {id17:?}");
+    }
+}
+
+#[test]
 fn hyphen_tail_digits_missing_id4_and_gdi_contradicting_id4() {
     let check = |id16, id1, id2, id17, id4| {
         crate::scan::typographic_family_matches(&crate::scan::NameFields { id16, id1, id2, id17, id4, has_named_instances: false })
