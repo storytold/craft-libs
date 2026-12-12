@@ -1,4 +1,4 @@
-//! The effect page: one field per entry of the effect's [`EffectSpec`], drawn by kind.
+//! The effect page: fields from the effect's [`EffectSpec`], drawn by kind and grouped into rows.
 
 use craft_behavior::{EditEvent, EditEvents, Mixed, NumberCodec};
 use craft_color_ui::gradient::GradientStops;
@@ -7,7 +7,7 @@ use craft_theme::variant::Tone;
 use craft_theme::{Srgba, TypeRole};
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Checkbox, Swatch};
-use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _, Sizing, WrapWidth, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::layout::RowAlign;
@@ -144,14 +144,10 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
         let shown = input.instance.params.over(&input.spec.defaults);
         let is_heading = |field: &EffectField| matches!(field.kind, FieldKind::Heading);
         let mut runs = input.spec.fields.split(is_heading);
-        for field in runs.next().unwrap_or_default() {
-            field_row(ui, input, field, &shown, &mut out);
-        }
+        field_rows(ui, input, runs.next().unwrap_or_default(), &shown, &mut out);
         for (heading, rows) in input.spec.fields.iter().filter(|field| is_heading(field)).zip(runs) {
             Section::fixed(field_label(input, heading)).strength(HeaderStrength::Caption).id_salt(heading.key.as_ref()).show(ui, |ui, _| {
-                for field in rows {
-                    field_row(ui, input, field, &shown, &mut out);
-                }
+                field_rows(ui, input, rows, &shown, &mut out);
             });
         }
         Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
@@ -164,6 +160,22 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
         });
     });
     out
+}
+
+fn field_rows(ui: &mut Ui, input: &PageInput<'_>, fields: &[EffectField], shown: &StyleParams, out: &mut PageOutput) {
+    let mut fields = fields.iter().peekable();
+    while let Some(field) = fields.next() {
+        if matches!(field.kind, FieldKind::Blend | FieldKind::Choice(_))
+            && let Some(check) = fields.next_if(|next| matches!(next.kind, FieldKind::InlineCheck))
+        {
+            Row::new().id_salt(field.key.as_ref()).fill_width().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
+                field_row(ui, input, field, shown, out, true);
+                field_row(ui, input, check, shown, out, false);
+            });
+        } else {
+            field_row(ui, input, field, shown, out, false);
+        }
+    }
 }
 
 /// The label of `field`: the installed word for a built-in key, else the spec's own.
@@ -187,15 +199,20 @@ fn text_of(value: Option<&StyleValue>) -> Option<&str> {
 }
 
 /// A `Select` over `entries` inside a field named `label`; its edit.
-fn pick(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>]) -> Option<EditResponse<String>> {
-    Field::new(label.clone()).id_salt(salt).show(ui, |ui, _| Select::new(label.clone(), Bind::given(current.to_owned()), entries).show(ui)).inner
+fn pick(ui: &mut Ui, field: Field<'_>, label: &Label, current: &str, entries: &[Entry<String>]) -> Option<EditResponse<String>> {
+    field.show(ui, |ui, _| Select::new(label.clone(), Bind::given(current.to_owned()), entries).show(ui)).inner
 }
 
-fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &StyleParams, out: &mut PageOutput) {
+fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &StyleParams, out: &mut PageOutput, shares_row: bool) {
     let (words, key) = (input.words, field.key.as_ref());
     let label = field_label(input, field);
     let id = input.instance.id;
     let param = |value: StyleValue| StyleOp::Param { id, key: key.to_owned(), value };
+    let select_field = || {
+        let field = Field::new(label.clone()).id_salt(key);
+        // A full-width field would take the whole line before the inline checkbox can be placed.
+        if shares_row { field.sizing(Sizing::Content) } else { field }
+    };
     match &field.kind {
         FieldKind::Slider { min, max, unit } => {
             let mut bind = Bind::given(shown.number(key).unwrap_or(*min));
@@ -264,7 +281,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 entries.push(Entry::new(current.to_owned(), current.to_owned()));
             }
             // The wheel over the dropdown steps the mode without a click first, as Photoshop's does.
-            let picked = with_env(ui, |scope| scope.wheel = Some(WheelScope::Free), |ui| pick(ui, key, &label, current, &entries));
+            let picked = with_env(ui, |scope| scope.wheel = Some(WheelScope::Free), |ui| pick(ui, select_field(), &label, current, &entries));
             if let Some(response) = picked {
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
@@ -276,7 +293,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .iter()
                 .map(|c| Entry::new(c.value.to_string(), words.choice(&c.value).cloned().unwrap_or_else(|| Label::from(c.label.to_string()))))
                 .collect();
-            if let Some(response) = pick(ui, key, &label, current, &entries) {
+            if let Some(response) = pick(ui, select_field(), &label, current, &entries) {
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
         }
@@ -332,7 +349,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             for (value, text) in METHODS.into_iter().zip([&words.smooth, &words.perceptual, &words.linear, &words.classic]) {
                 entries.push(Entry::new(value.to_owned(), text.clone()));
             }
-            if let Some(response) = pick(ui, key, &label, current, &entries) {
+            if let Some(response) = pick(ui, select_field(), &label, current, &entries) {
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
         }
@@ -392,7 +409,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 out.contour_action = field.action;
             }
         }
-        FieldKind::Check => {
+        FieldKind::Check | FieldKind::InlineCheck => {
             let check = Checkbox::new(Bind::given(shown.bool(key).unwrap_or(false))).label(label.clone()).id_salt(key).show(ui);
             push_edit(&mut out.edit, style_edit(&check, input.style, |v| param(StyleValue::Bool(*v))));
         }
@@ -408,7 +425,7 @@ fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s E
     let wrong = |key: &str, ok: fn(&StyleValue) -> bool| params.get(key).is_some_and(|v| !ok(v));
     spec.fields.iter().find(|field| match &field.kind {
         FieldKind::Slider { .. } | FieldKind::Angle => wrong(&field.key, |v| matches!(v, StyleValue::Number(_))),
-        FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
+        FieldKind::Check | FieldKind::InlineCheck => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
         FieldKind::Color => wrong(&field.key, |v| matches!(v, StyleValue::Color(_))),
         FieldKind::Gradient => wrong(&field.key, |v| matches!(v, StyleValue::Gradient(_))),
         FieldKind::Blend | FieldKind::Choice(_) | FieldKind::GradientMethod | FieldKind::Pattern => {
