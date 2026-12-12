@@ -39,7 +39,7 @@ ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] 
 wuff = { version = "0.2.9", default-features = false, features = ["brotli"] }
 
 [dev-dependencies]
-write-fonts = "0.54"
+write-fonts = "0.55"
 
 [lints]
 workspace = true
