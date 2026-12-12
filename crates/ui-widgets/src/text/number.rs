@@ -1128,7 +1128,15 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             ),
             handle: Stateful::new(handle).off(States::new(handle, handle, handle, cx.color(cx.tokens.color.text.disabled))),
             cell: cx.control().number,
-            popup_slider_travel: (cx.tokens.size.length.track - crate::value_drag::track::knob_size(cx, craft_behavior::Axis::X).x).max(0.0),
+            popup_slider_travel: {
+                // Match the default Slider thumb, including the dot used over a picture.
+                let thumb_width = if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture {
+                    cx.tokens.size.handle.md
+                } else {
+                    crate::value_drag::track::knob_size(cx, craft_behavior::Axis::X).x
+                };
+                (cx.tokens.size.length.track - thumb_width).max(0.0)
+            },
             field,
         }
     }

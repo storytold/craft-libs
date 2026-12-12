@@ -368,7 +368,8 @@ fn a_leaf_at_a_degenerate_rect_neither_panics_nor_changes_its_value() {
 /// The wheel over a value control in a scrolling panel (a slider, a number field, a select) scrolls the panel while the
 /// control has no focus; it steps the control once the control has focus, or without focus inside a `WheelScope::Free`
 /// scope (an adjustment dialog). An outer `WheelScope::Gated` scope (a card in the Overview) wins over a
-/// free one inside it. A trackpad steps the control only while it has focus, in a free scope too.
+/// free one inside it. A trackpad steps the control only while it has focus, in a free scope too. Inside a
+/// `WheelScope::Scroll` scope (a develop workspace's settings) neither steps it, focused or not: the panel scrolls.
 #[trial]
 fn the_wheel_steps_a_value_control_when_focused_or_freed_and_otherwise_scrolls_the_panel() {
     use craft_ui::contract::{ContainerProps, Entry, Scroll, ShowContainer as _};
@@ -453,6 +454,10 @@ fn the_wheel_steps_a_value_control_when_focused_or_freed_and_otherwise_scrolls_t
         assert!(value == 0.0 && panel > 0.0, "{control:?} in a free scope: a trackpad scrolls the panel unfocused ({value}, {panel})");
         let (value, panel) = turned(control, &[WheelScope::Free], true, pointer::trackpad);
         assert!(value != 0.0 && panel == 0.0, "{control:?} focused: a trackpad steps it ({value}, {panel})");
+        for turn in [pointer::wheel, pointer::trackpad] {
+            let (value, panel) = turned(control, &[WheelScope::Scroll], true, turn);
+            assert!(value == 0.0 && panel > 0.0, "{control:?} focused in a scroll scope: the panel scrolls and the value stays ({value}, {panel})");
+        }
     }
 }
 
