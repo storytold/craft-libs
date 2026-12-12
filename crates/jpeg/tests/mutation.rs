@@ -1,7 +1,7 @@
 //! Deterministic mutation run over the test images and fuzz seeds: decoding corrupted input never panics and
 //! stays within the caller's limits.
 
-use craft_jpeg::{Bands, Limits, Samples, decode, frame};
+use craft_jpeg::{Bands, Limits, Samples, decode, decode_reduced, frame};
 
 /// Inputs and mutation counts. The 227×149 test images take tens of milliseconds each to decode
 /// in a debug build; the small fuzz seeds (SOF9 with restarts, 12-bit SOF9, SOF10, 12-bit SOF1)
@@ -197,4 +197,46 @@ fn mutated_streams_never_panic_in_bands() {
     }
     eprintln!("{ok} decoded ({sought} also by seeking), {errors} rejected");
     assert!(ok > 50 && errors > 20 && sought > 50, "{ok} decoded ({sought} by seeking), {errors} rejected");
+}
+
+/// `decode_reduced` on the same kind of mutations of streams it reduces in bands: it gives
+/// exactly what its whole-image route gives (samples, damage, errors), whichever route it takes,
+/// at 1/2, 1/4 and 1/8. Pull requests reduce every divisor-th case (`craft_testkit::hostile::divisor`;
+/// each input from its own offset), the nightly run all 480; the cases drawn do not change.
+#[test]
+fn mutated_streams_reduce_as_the_whole_image_route_does() {
+    let divisor = craft_testkit::hostile::divisor();
+    let mut rng = Rng(0x6A09_E667_F3BC_C909);
+    let limits = test_limits();
+    let fixture = |name: &str| std::fs::read(format!("{}/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let inputs = [(fixture("tests/data/testorig.jpg"), 40), (fixture("tests/data/testimgari-huffman.jpg"), 40), (restart_stream(), 400)];
+    let (mut banded, mut damaged, mut errors) = (0, 0, 0);
+    for (offset, (original, cases)) in inputs.iter().enumerate() {
+        for case in 0..*cases {
+            let bytes = mutate(&mut rng, original);
+            if !(case + offset).is_multiple_of(divisor) {
+                continue;
+            }
+            let shrink = 1 + (case % 3) as u8;
+            let reduced = decode_reduced(&bytes, &limits, None, shrink);
+            assert_eq!(reduced, craft_jpeg::decode_reduced_whole_image(&bytes, &limits, None, shrink), "case {case} at 1/{}", 1 << shrink);
+            match reduced {
+                Ok(img) if craft_jpeg::bands::decode_whole(&bytes, &limits, None, shrink).is_some() => {
+                    banded += 1;
+                    damaged += usize::from(img.damaged);
+                }
+                Ok(_) => {}
+                Err(_) => errors += 1,
+            }
+        }
+    }
+    eprintln!("{banded} reduced in bands ({damaged} damaged), {errors} rejected");
+    // The sweep reaches each route: at least this many of the 480 cases, estimated from the ones
+    // run, when at least an eighth of them ran (pull requests run an eighth).
+    if divisor <= 8 {
+        assert!(
+            banded * divisor > 50 && damaged * divisor > 20 && errors * divisor > 20,
+            "{banded} reduced in bands ({damaged} damaged), {errors} rejected, 1/{divisor} of the cases"
+        );
+    }
 }

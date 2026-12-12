@@ -118,28 +118,37 @@ impl Component for ConditionalDemand {
 
 #[trial]
 fn a_nested_body_can_have_different_children_in_its_least_probe() {
-    let saw = Rc::new(RefCell::new(Vec::new()));
-    let found = Rc::clone(&saw);
-    let mut fixture = Fixture::new(move |ui| {
-        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
-            Panel::new().layout(BodyLayout::row()).id_salt("nested").show(ui, |ui, _| {
-                ConditionalDemand { common: Common::new() }.id_salt("a").show(ui);
-                let width = ui.available_rect_before_wrap().width();
-                let unbounded = !width.is_finite();
-                if is_measuring(ui.ctx()) {
-                    found.borrow_mut().push(width);
-                }
-                if unbounded {
-                    Block::new(Vec2::new(200.0, LINE)).show(ui);
-                }
+    // By default (`RowUnitCount::Room`) a window too narrow for both lets the outer row probe the nested body's least.
+    // Under `RowUnitCount::Asked` the window is too narrow for the nested body at the width it asks for (300 beside the
+    // block's 180) and wide enough at its least (210): the outer row narrows it, so it runs in a bounded room too, and in
+    // no room in the row's sweeps that count.
+    for (count, width) in [(None, 200.0), (Some(craft_ui::layout::RowUnitCount::Asked), 420.0)] {
+        let saw = Rc::new(RefCell::new(Vec::new()));
+        let found = Rc::clone(&saw);
+        let mut fixture = Fixture::new(move |ui| {
+            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
+                Panel::new().layout(BodyLayout::row()).id_salt("nested").show(ui, |ui, _| {
+                    ConditionalDemand { common: Common::new() }.id_salt("a").show(ui);
+                    let width = ui.available_rect_before_wrap().width();
+                    let unbounded = !width.is_finite();
+                    if is_measuring(ui.ctx()) {
+                        found.borrow_mut().push(width);
+                    }
+                    if unbounded {
+                        Block::new(Vec2::new(200.0, LINE)).show(ui);
+                    }
+                });
+                Block::new(Vec2::new(180.0, LINE)).show(ui);
             });
-            Block::new(Vec2::new(180.0, LINE)).show(ui);
         });
-    });
-    fixture.room(Vec2::new(200.0, 300.0)).settle();
-    assert!(!craft_ui::testing::shrink_least_runs(fixture.ctx()).is_empty(), "the outer row ran its least probe");
-    let saw = saw.borrow();
-    assert!(saw.iter().any(|width| width.is_finite()) && saw.iter().any(|width| !width.is_finite()), "observed {saw:?}");
+        if let Some(count) = count {
+            fixture.root_value(count);
+        }
+        fixture.room(Vec2::new(width, 300.0)).settle();
+        assert!(!craft_ui::testing::shrink_least_runs(fixture.ctx()).is_empty(), "{count:?}: the outer row ran its least probe");
+        let saw = saw.borrow();
+        assert!(saw.iter().any(|width| width.is_finite()) && saw.iter().any(|width| !width.is_finite()), "{count:?}: observed {saw:?}");
+    }
 }
 
 /// How many ideal measures a `Wrap` answered in measuring runs, without a room and in one.
@@ -408,6 +417,75 @@ fn a_picture_offered_less_room_than_its_least_stays_inside_it() {
     }
 }
 
+// A `Stack` unit of a row given its width holds a square picture above a wider block: the picture shows across the
+// unit, as tall as wide, and what follows the row lies below the shown picture.
+#[trial]
+fn a_square_picture_in_a_stack_unit_of_a_row_pushes_what_follows_below_it() {
+    let (seen, under) = (Rc::new(RefCell::new(Seen::default())), Rc::new(RefCell::new(Seen::default())));
+    let (shown_picture, shown_under) = (Rc::clone(&seen), Rc::clone(&under));
+    let measures = Rc::new(Measures::default());
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
+            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+                Block::new(Vec2::new(80.0, LINE)).show(ui);
+                Panel::new().id_salt("unit").show(ui, |ui, _| {
+                    let picture = Picture { common: Common::new(), least: 60.0, square: true, seen: &shown_picture, measures: &measures };
+                    picture.id_salt("picture").show(ui);
+                    Block::new(Vec2::new(300.0, LINE)).show(ui);
+                });
+            });
+            Probe::new(&shown_under).size(Vec2::new(40.0, LINE)).id_salt("under").show(ui);
+        });
+    });
+    fixture.room(Vec2::new(600.0, 800.0)).settle();
+    let (picture, under) = (seen.borrow().rect, under.borrow().rect);
+    let dump = format!("picture {picture:?}, under {under:?}");
+    assert!(picture.width() > 60.0 + 2.0 * PICTURE_PAD + SLACK, "the picture shows wider than its least, across the unit: {dump}");
+    assert!((picture.width() - 2.0 * PICTURE_PAD - picture.height()).abs() < SLACK, "a square picture's content is as tall as it shows wide: {dump}");
+    assert!(under.top() >= picture.bottom() - SLACK, "what follows the row lies below the shown picture: {dump}");
+}
+
+#[trial]
+fn nested_content_columns_bound_the_picture_sweeps() {
+    fn nested(ui: &mut Ui, depth: usize, sweeps: &Cell<usize>, seen: &Rc<RefCell<Seen>>, measures: &Measures) {
+        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt(depth).show(ui, |ui, _| {
+            Block::new(Vec2::new(8.0, LINE)).show(ui);
+            Panel::new().id_salt("unit").show(ui, |ui, _| {
+                let local = RefCell::new(Seen::default());
+                let picture = Picture { common: Common::new(), least: 60.0, square: true, seen: if depth == 1 { seen } else { &local }, measures };
+                picture.id_salt("picture").show(ui);
+                Block::new(Vec2::new(300.0, LINE)).show(ui);
+                if depth > 1 {
+                    nested(ui, depth - 1, sweeps, seen, measures);
+                } else if is_measuring(ui.ctx()) {
+                    sweeps.set(sweeps.get() + 1);
+                }
+            });
+        });
+    }
+
+    let count = |depth| {
+        let sweeps = Rc::new(Cell::new(0));
+        let picture = Rc::new(RefCell::new(Seen::default()));
+        let under = Rc::new(RefCell::new(Seen::default()));
+        let (counted, shown, below) = (Rc::clone(&sweeps), Rc::clone(&picture), Rc::clone(&under));
+        let measures = Measures::default();
+        let mut fixture = Fixture::new(move |ui| {
+            Panel::new().sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
+                nested(ui, depth, &counted, &shown, &measures);
+                Probe::new(&below).size(Vec2::new(40.0, LINE)).id_salt("under").show(ui);
+            });
+        });
+        fixture.room(Vec2::new(600.0, 2400.0)).settle();
+        assert!(under.borrow().rect.top() >= picture.borrow().rect.bottom() - SLACK, "depth {depth}");
+        sweeps.get()
+    };
+
+    let shallow = count(3);
+    let deep = count(6);
+    assert!(shallow > 0 && deep <= shallow * 3, "three rows swept {shallow} times, six rows swept {deep} times");
+}
+
 #[trial]
 fn a_space_between_child_leaves_room_for_the_siblings_after_it() {
     let (first, last) = (Rc::new(RefCell::new(Seen::default())), Rc::new(RefCell::new(Seen::default())));
@@ -594,6 +672,44 @@ fn a_memoized_view_sits_on_the_rows_line() {
     fixture.room(Vec2::splat(400.0)).settle();
     for _ in 0..3 {
         fixture.settle();
+    }
+}
+
+/// A memoized view that holds the memoized short view.
+#[derive(MemoProps)]
+struct OuterShort {}
+
+fn outer_short(_: &mut OuterShort, ui: &mut Ui) -> Rect {
+    MemoView::new("inner short", Short {}, short).show(ui).unwrap_or(Rect::NOTHING)
+}
+
+/// A memoized view nested in another sits on the row's line once, as the same view shown alone does: only the outer
+/// view is the row's child, so only its room moves down to the line, and the inner view stays at the top of its
+/// content.
+#[trial]
+fn a_memoized_view_nested_in_another_sits_on_the_rows_line_once() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let rects = Cell::new((Rect::NOTHING, Rect::NOTHING));
+        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+            let tall = Block::new(Vec2::new(40.0, 60.0)).show(ui).rect;
+            let inner = MemoView::new("outer short", OuterShort {}, outer_short).show(ui);
+            rects.set((tall, inner.unwrap_or(Rect::NOTHING)));
+        });
+        if !is_measuring(ui.ctx()) && !ui.is_sizing_pass() {
+            shown.borrow_mut().push(rects.get());
+        }
+    });
+    fixture.room(Vec2::new(400.0, 80.0)).settle();
+    for _ in 0..3 {
+        fixture.settle();
+    }
+    let seen = seen.borrow();
+    assert!(seen.len() > 1, "the row showed in several passes: {seen:?}");
+    for (pass, (tall, inner)) in seen.iter().enumerate() {
+        assert!(inner.height() > 0.0, "pass {pass}: the inner view showed: {inner:?}");
+        assert!((inner.center().y - tall.center().y).abs() < SLACK, "pass {pass}: the inner view {inner:?} is off the line of {tall:?}");
     }
 }
 
@@ -814,4 +930,38 @@ fn a_leaf_that_measures_zero_on_one_side_keeps_its_other_side_in_the_body() {
             "{layout:?}: the body takes the {edge:?} leaf's extent and the gap before it, as for a shown leaf {shown:?}: {zero:?}"
         );
     }
+}
+
+/// The widths a body unit of a filling row, beside a block, sees in the measuring runs of a window wide enough for both,
+/// under the app's `RowUnitCount` when `count` names one.
+fn unit_rooms(count: Option<craft_ui::layout::RowUnitCount>) -> Vec<f32> {
+    let saw = Rc::new(RefCell::new(Vec::new()));
+    let found = Rc::clone(&saw);
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
+            Panel::new().layout(BodyLayout::Stack).id_salt("unit").show(ui, |ui, _| {
+                if is_measuring(ui.ctx()) {
+                    found.borrow_mut().push(ui.available_rect_before_wrap().width());
+                }
+                Block::new(Vec2::new(120.0, LINE)).show(ui);
+            });
+            Block::new(Vec2::new(180.0, LINE)).show(ui);
+        });
+    });
+    if let Some(count) = count {
+        fixture.root_value(count);
+    }
+    fixture.room(Vec2::new(800.0, 300.0)).settle();
+    saw.take()
+}
+
+/// By default a row given its width counts a body unit in the room it has left of its line, so what the unit holds
+/// measures as it then runs (a picture at the width it shows, a label beside or above its control as it stands there);
+/// under `RowUnitCount::Asked` it counts the unit in a room unbounded along x, at the width the unit asks for.
+#[trial]
+fn a_row_counts_a_body_unit_in_its_room_unless_the_app_counts_it_at_the_width_it_asks_for() {
+    let room = unit_rooms(None);
+    assert!(!room.is_empty() && room.iter().all(|width| width.is_finite()), "by default the unit is counted in a room: {room:?}");
+    let asked = unit_rooms(Some(craft_ui::layout::RowUnitCount::Asked));
+    assert!(asked.iter().any(|width| !width.is_finite()), "under Asked the unit is counted unbounded: {asked:?}");
 }

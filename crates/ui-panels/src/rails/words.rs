@@ -10,7 +10,9 @@ craft_ui::words! {
         drawer_hint: "toolbarDrawer.hint" = "Drag tools to or from the toolbar.";
         drawer_close: "toolbarDrawer.close" = "Close";
         drawer_restore: "toolbarDrawer.restore" = "Restore Defaults";
-        in_toolbar: "toolbarDrawer.inToolbar" = "In toolbar";
+        on_toolbar: "toolbarDrawer.onToolbar" = "On toolbar";
+        on_toolbar_tip: "toolbarDrawer.onToolbarTip" = "This tool is already on the toolbar. To remove it, drag it from the toolbar into this list.";
+        on_toolbar_grouped_tip: "toolbarDrawer.onToolbarGroupedTip" = "This tool is already on the toolbar, grouped with other tools. To remove it, close this drawer, pick the tool from its group on the toolbar, then reopen the drawer and drag the tool's button into this list.";
         tear_off: "toolRail.tearOff" = "Tear Off Group";
         drawer_menu: "toolbarDrawer.menu" = "Drawer Menu";
     }

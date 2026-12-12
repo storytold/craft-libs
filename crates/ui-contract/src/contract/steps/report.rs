@@ -2,9 +2,10 @@
 
 use super::stops::takes_focus;
 use crate::contract::Validity;
-use crate::contract::cx::{CxCore, Decls};
+use crate::contract::cx::{CxCore, Decls, PartExtras};
 use crate::contract::run::{ErasedPass, TypeFacts};
 use crate::primitives::FaceRecord;
+use crate::primitives::sensing::PartDecl;
 use crate::runtime::access::{self, Access, FaceFacts, Own, Politeness, Role, SetPosition, SubDecl, SubNode, scope};
 use crate::runtime::commands::ResolvedCommand;
 use crate::runtime::env::{Label, Message};
@@ -12,7 +13,8 @@ use crate::runtime::focus::{self};
 use crate::runtime::{inspect, keys, pass_state};
 use crate::style::Flags;
 use craft_behavior::{PartRef, Sense};
-use egui::Id;
+use egui::{Id, Rect};
+use std::collections::{HashMap, HashSet};
 
 /// What step 16 reads that the pass computed before: the part declarations, the sense and the container facts.
 pub(crate) struct ReportIn<'a> {
@@ -72,12 +74,13 @@ pub(crate) fn report(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn
     validity.filter(|(_, shown)| !shown).map(|(text, _)| text)
 }
 
-/// Registers a component bound to a command as where that command is shown, for `commands::shown`. A measuring run
-/// or a layer that shows nothing records nothing (`parted`), and a component the clip cuts is not shown whole.
+/// Records a component bound to a command and its clip, for `commands::shown`. A measuring run
+/// or a layer that shows nothing records nothing (`parted`). The command's registration evaluates
+/// whether the component is wholly inside its clip, including on replay.
 fn register_shown(core: &CxCore<'_>) {
-    let Some(command) = core.command.as_deref().filter(|_| core.parted && core.visible == core.rect) else { return };
+    let Some(command) = core.command.as_deref().filter(|_| core.parted) else { return };
     let label = if *core.resolved.label == *command.label { Label::from(command.label.clone()) } else { Label::from(core.resolved.label.to_owned()) };
-    crate::runtime::commands::note_shown(&core.ctx, core.response.layer_id, core.visible, label, &command.command);
+    crate::runtime::commands::note_shown(&core.ctx, core.response.layer_id, core.rect, label, &command.command, core.clip);
 }
 
 /// The message of a validity that warns or refuses as text, registered with the innermost label scope, and whether
@@ -95,6 +98,32 @@ fn register_validity(p: &dyn ErasedPass<'_>) -> Option<(String, bool)> {
 fn note_command(core: &CxCore<'_>) {
     if inspect::recording(&core.ctx) {
         inspect::note_command(&core.ctx, core.id, core.command.as_deref().map(|command| (*command.command).clone()));
+    }
+}
+
+/// Fills what a node's `access` leaves unset from the pass: each part's open state from its toggle, the access key,
+/// the grid place, and the input's live, expanded and position facts. Its custom actions' labels are resolved.
+fn fill_from_pass(core: &CxCore<'_>, input: &ReportIn<'_>, access: &mut Access) {
+    for node in &mut access.nodes {
+        if let Some(toggle) = core.toggles.iter().find(|toggle| toggle.part == node.part) {
+            node.expanded = Some(toggle.open);
+        }
+    }
+    access.access_key = access.access_key.or(core.resolved.access_key);
+    if access.grid == access::GridPlace::default() {
+        access.grid = core.grid;
+    }
+    for (_, label) in &mut access.custom_actions {
+        *label = core.env.resolve(label);
+    }
+    if access.live.is_none() {
+        access.live = input.live;
+    }
+    if access.expanded.is_none() {
+        access.expanded = input.expanded;
+    }
+    if access.position.is_none() {
+        access.position = input.position;
     }
 }
 
@@ -117,7 +146,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         }
     }
     *core.value_text.borrow_mut() = value_text;
-    let role = access.role.unwrap_or(facts.role);
+    let role = access.role.unwrap_or(facts.role).keyed(core.resolved.automation_key.is_some());
     debug_assert!(access.role.is_none_or(|alt| facts.alt_roles.contains(&alt)), "`Access::role` picks one of `ALT_ROLES`");
     let flags = core.state.flags;
     let resolved = core.resolved;
@@ -152,30 +181,10 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
     }
     // Facts that only a node shows are built after the node check.
     let carried = scope::carried_name(ctx, id);
-    for node in &mut access.nodes {
-        if let Some(toggle) = core.toggles.iter().find(|toggle| toggle.part == node.part) {
-            node.expanded = Some(toggle.open);
-        }
-    }
-    access.access_key = access.access_key.or(core.resolved.access_key);
-    if access.grid == access::GridPlace::default() {
-        access.grid = core.grid;
-    }
+    fill_from_pass(core, input, &mut access);
     let (hint, shortcut) = core.command.as_deref().map_or((None, None), |command| command_facts(ctx, command));
-    for (_, label) in &mut access.custom_actions {
-        *label = core.env.resolve(label);
-    }
     let tooltip_text = resolved.tooltip.map(|tooltip| core.env.resolve(&tooltip.spec().text));
     let tooltip = tooltip_text.as_ref().map(Label::as_str);
-    if access.live.is_none() {
-        access.live = input.live;
-    }
-    if access.expanded.is_none() {
-        access.expanded = input.expanded;
-    }
-    if access.position.is_none() {
-        access.position = input.position;
-    }
     // A member of a roving group that gives no place of its own takes it from the group's owner, which knows the
     // members of the pass only after they all ran; its item facts' place stands until then.
     let group_place = input.group.filter(|_| access.position.is_none());
@@ -199,12 +208,18 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         [toggle] if !popups_by_part => Some(toggle.part),
         _ => None,
     };
+    let live_state = flags.contains(Flags::RECORDING).then(|| core.env.words::<crate::runtime::words::CommonWords>().recording.clone());
     let own = Own {
         id,
         component: facts.name,
+        state: live_state.as_ref().map(Label::as_str),
         role,
-        rect: core.rect,
+        // The part of its rect that its collection's view shows, never grown by what it paints outside its rect
+        // (`paint_outset`, a graph node's ports), so a node's bounds are its card.
+        rect: crate::runtime::egui::areas::out_of_sublayer(ctx, core.response.layer_id, item_share(core, id, core.rect)),
+        clip: crate::runtime::egui::areas::out_of_sublayer(ctx, core.response.layer_id, core.clip),
         label: resolved.label,
+        automation_key: resolved.automation_key.filter(|_| !access.key_moved),
         names_nothing: access.value.is_none() && carried.as_deref() == Some(resolved.label),
         tooltip,
         elided: paint.elided.as_deref(),
@@ -218,7 +233,9 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         enabled: resolved.enabled,
         read_only: resolved.read_only,
         focusable,
-        clickable: resolved.enabled && input.sense.contains(Sense::CLICK),
+        // A component kept enabled for another action (a split button's independent menu) offers no Click while its
+        // bound command is unavailable: the click would run nothing.
+        clickable: resolved.enabled && resolved.command_enabled() && input.sense.contains(Sense::CLICK),
         context_menu: crate::runtime::egui::access::offers_context_menu(ctx, id),
         keeps_name: resolved.keeps_name,
         scrolls: input.scrolls,
@@ -258,7 +275,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         }
     }
     if let Some(facts) = text_facts {
-        crate::runtime::access::text::report_text(ctx, id, &facts, access.unit.as_deref(), access.value.as_deref());
+        crate::runtime::access::text::report_text(ctx, (id, core.clip), &facts, access.unit.as_deref(), access.value.as_deref());
     } else if let Some(editor) = &core.editor {
         crate::runtime::access::text::fold_editor(ctx, editor.widget, id);
     }
@@ -289,45 +306,122 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
     report_parts(core, input.decls, &access.nodes, &paint.faces, parent);
 }
 
+/// The declaration and the painted face of each of a component's parts, by part. For a part declared or painted more
+/// than once, the first in declaration or paint order is kept.
+struct PartIndex<'a> {
+    decls: HashMap<PartRef, (&'a PartDecl, &'a PartExtras)>,
+    faces: HashMap<PartRef, &'a FaceRecord>,
+    /// The entries the index read: one for each declaration and face it holds, and one for each lookup.
+    #[cfg(feature = "testing")]
+    reads: std::cell::Cell<u32>,
+}
+
+impl<'a> PartIndex<'a> {
+    fn new(decls: &'a Decls, faces: &'a [FaceRecord]) -> Self {
+        let mut by_part = HashMap::with_capacity(decls.parts().len());
+        for (decl, extras) in decls {
+            by_part.entry(PartRef { key: decl.key, index: decl.index }).or_insert((decl, extras));
+        }
+        let mut faces_by_part = HashMap::with_capacity(faces.len());
+        for face in faces {
+            faces_by_part.entry(face.part).or_insert(face);
+        }
+        Self {
+            decls: by_part,
+            faces: faces_by_part,
+            #[cfg(feature = "testing")]
+            reads: std::cell::Cell::new((decls.parts().len() + faces.len()) as u32),
+        }
+    }
+
+    fn decl(&self, part: PartRef) -> Option<(&'a PartDecl, &'a PartExtras)> {
+        self.count_read();
+        self.decls.get(&part).copied()
+    }
+
+    fn face(&self, part: PartRef) -> Option<&'a FaceRecord> {
+        self.count_read();
+        self.faces.get(&part).copied()
+    }
+
+    fn count_read(&self) {
+        #[cfg(feature = "testing")]
+        self.reads.set(self.reads.get() + 1);
+    }
+}
+
 /// The sub-nodes of a component's parts: the nodes its `access` declared, each with the face painted for it, then a
 /// node for every other face. `parent` is the node a part attaches to unless it names one (`SubNode::under`).
 pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &[SubNode], faces: &[FaceRecord], parent: Id) {
-    let mut seen = Vec::with_capacity(nodes.len());
+    let index = PartIndex::new(decls, faces);
+    let mut seen = HashSet::with_capacity(nodes.len());
     for node in nodes {
-        seen.push(node.part);
-        report_sub(core, decls, node, faces.iter().find(|face| face.part == node.part), parent);
+        seen.insert(node.part);
+        report_sub(core, &index, node, index.face(node.part), parent);
     }
     for face in faces.iter().filter(|face| !seen.contains(&face.part)) {
-        report_sub(core, decls, &SubNode::new(face.part, face.role), Some(face), parent);
+        report_sub(core, &index, &SubNode::new(face.part, face.role), Some(face), parent);
     }
     for (decl, extras) in decls {
         let part = PartRef { key: decl.key, index: decl.index };
         let Some((role, name)) = &extras.node else { continue };
-        if seen.contains(&part) || faces.iter().any(|face| face.part == part) {
+        if seen.contains(&part) || index.face(part).is_some() {
             continue;
         }
         let mut node = SubNode::new(part, *role);
         node.name = access::Name::Text(name.clone());
-        report_sub(core, decls, &node, None, parent);
+        if let Some(key) = &extras.node_key {
+            node.full_key(key.clone());
+        }
+        report_sub(core, &index, &node, None, parent);
     }
+    #[cfg(feature = "testing")]
+    crate::runtime::measure::count_part_reads(&core.ctx, index.reads.get());
 }
 
-fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&FaceRecord>, parent: Id) {
+/// The share of `rect` that the collection showing the item `id` shows in its view (`ItemFacts::view`), for the item's
+/// node and its parts' nodes: the whole of `rect` outside a collection's run, or where the view shows none of it (a
+/// lead row kept built out of view). The view is the collection's own, not the clip of the code around it, so the
+/// bounds move with the collection and a replay at a moved place reports what a run there does.
+fn item_share(core: &CxCore<'_>, id: Id, rect: Rect) -> Rect {
+    let Some(facts) = core.env.facts_of(id) else { return rect };
+    let shown = rect.intersect(facts.view);
+    if shown.is_positive() { shown } else { rect }
+}
+
+fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &SubNode, face: Option<&FaceRecord>, parent: Id) {
     let key = (node.part.key, node.part.index);
     let result = core.results.get(&key);
-    let declared = decls.iter().find(|(decl, _)| (decl.key, decl.index) == key);
+    let declared = index.decl(node.part);
     let mut node = node.clone();
     node.flags |= result.map_or(Flags::empty(), |result| result.flags);
+    // A key set whole (`SubNode::full_key`) stays; a part name joins the owner's key, and an owner with none gives none.
+    if node.key.is_none() {
+        node.key = node.key_part.as_deref().zip(core.resolved.automation_key).map(|(part, owner)| access::part_key(owner, part));
+    }
+    // An item row's part reports the share of it the view shows.
+    let rect = item_share(core, core.id, result.map_or(core.rect, |result| result.rect));
+    let body = declared.is_some_and(|(decl, _)| decl.body);
+    node.ltr_axis |= body && core.body_document;
+    let rect = if body {
+        crate::primitives::sensing::body_rect_in_root(&core.ctx, core.id, rect)
+    } else {
+        crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, rect)
+    };
+    node.bounds = node.bounds.map(|bounds| crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, bounds));
     let decl = SubDecl {
         owner: core.id,
         component: "",
         node: &node,
-        rect: result.map_or(core.rect, |result| result.rect),
+        rect,
+        clip: crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, core.clip),
         enabled: core.resolved.enabled && node.enabled && face.is_none_or(|face| face.enabled),
         focusable: takes_focus(core.resolved) && node.enabled && declared.is_some_and(|(_, extras)| extras.focusable),
         clickable: core.resolved.enabled
             && node.enabled
             && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CLICK) && !extras.no_access_click),
+        // A part's node offers the context menu only while one would open (`offer_part_context_menu` below).
+        context_menu: false,
         active: core.active == Some(node.part),
         face: face.map(|face| FaceFacts {
             name: &face.name,
@@ -336,6 +430,7 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
             expanded: face.expanded,
             value: face.value.as_deref(),
             color: face.color,
+            orientation: face.orientation,
         }),
         label: core.resolved.label,
         parent: node.under.map_or(parent, |under| access::sub_node_id(core.id, under)),
@@ -357,9 +452,12 @@ pub(crate) fn report_inert(core: &CxCore<'_>, facts: &TypeFacts) {
         &Own {
             id: core.id,
             component: facts.name,
+            state: None,
             role,
             rect: core.rect,
+            clip: core.clip,
             label: "",
+            automation_key: None,
             names_nothing: false,
             tooltip: None,
             elided: None,

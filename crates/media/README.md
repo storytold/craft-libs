@@ -25,8 +25,8 @@ that codec crates use to describe a file and configure a decoder.
 | `mxf` | `craft_media::mxf` | `chrono` |
 | `mpegts` | `craft_media::mpegts` | none |
 | `vmd` | `craft_media::vmd` | none |
-| (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave` | none |
-| `serde` | `Serialize`/`Deserialize` on `Container`, `CodecId`, `CodecParams` and `PcmFormat` | `serde` |
+| (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave`, `craft_media::timing`, `craft_media::dolby_vision` | none |
+| `serde` | `Serialize`/`Deserialize` on `Container`, `CodecId`, `CodecParams`, `PcmFormat` and `DolbyVisionSummary` | `serde` |
 
 `default = ["isobmff"]`, so `bitstream` and `isobmff` build. `matroska` is opt-in: it is about as
 much code as `isobmff`, and most users of MP4/MOV (LightCraft, FigCraft, SoundCraft, EffectCraft)
@@ -85,6 +85,10 @@ Output that differs on valid input:
 - MOV PCM at 65,536 Hz and above, and unsigned 16-bit PCM, is written as `lpcm` (sound
   description v2), and signed 8-bit PCM as `twos`. FilmCraft wrote 0 Hz for the former and
   labeled the signedness wrongly for the latter two. `raw ` under a sound handler reads as PCM.
+- Dolby Vision entries (`dvh1`, `dvhe`, `dva1`, `dvav`, `dav1`) read their base layer's codec
+  configuration, where FilmCraft read `CodecConfig::Unknown`, and a `dvcC`, `dvvC` or `dvwC` box
+  is read into the new `VideoParams::dolby_vision` and written back (see
+  [Dolby Vision](#dolby-vision)).
 - Matroska `BlockDuration` is rounded to the nearest tick; FilmCraft truncated it.
 - A Matroska `TimestampScale` above 2³² is ignored, like a zero scale.
 - `matroska::MkvWriter` writes `MuxingApp` = `craft-media`, and `MuxOptions::default()` has
@@ -189,6 +193,9 @@ Boxes with 64-bit sizes and with size 0 (runs to the end of the file) are suppor
 | `avc1`/`avc3` + `avcC` | `Avc(AvcConfig)`: profile, level, length size, SPS/PPS, extension bytes |
 | `hvc1`/`hev1` + `hvcC` | `Hevc(HevcConfig)`: all header fields plus NAL arrays (`vps()/sps()/pps()`) |
 | `av01` + `av1C` | `Av1(Av1Config)` |
+| `dvh1`/`dvhe` + `hvcC` (Dolby Vision) | `Hevc(HevcConfig)`, as `hvc1`/`hev1` |
+| `dva1`/`dvav` + `avcC` (Dolby Vision) | `Avc(AvcConfig)`, as `avc1`/`avc3` |
+| `dav1` + `av1C` (Dolby Vision) | `Av1(Av1Config)`, as `av01` |
 | `vp09` + `vpcC` | `Vp9(VpcConfig)` |
 | `apch apcn apcs apco ap4h ap4x` | `ProRes { fourcc }` |
 | `jpeg mjpa mjpb` | `Jpeg { fourcc }` |
@@ -218,6 +225,43 @@ transfer-function identifier (`com.apple.rec2020.apple-log` for Apple Log), kept
 curve it names. It is non-empty UTF-8 without NUL of at most 255 bytes; anything else, or a second
 `logs` box, reads as unknown, and the writer refuses an identifier the reader would not accept. Audio entries parse QuickTime sound description v0/v1/v2 into `AudioParams`.
 
+#### Dolby Vision
+
+A Dolby Vision entry (`dvh1`, `dvhe`, `dva1`, `dvav`, `dav1`) is read as the entry it is derived
+from, so its codec is the base layer's (HEVC, H.264 or AV1) and decoders treat it as that codec.
+Its `format` keeps the Dolby Vision type, which a remux writes back.
+
+Any video entry, Dolby Vision or not (an iPhone recording stores Dolby Vision 8.4 under `hvc1`),
+also reads a `dvcC`, `dvvC` or `dvwC` box into `VideoParams::dolby_vision`, a `DolbyVisionConfig`:
+
+- It keeps the box type and the record byte for byte, and the writer puts the same box back right
+  after the codec configuration, before `colr` and the other descriptive boxes, where the iPhone
+  recording has it. A record of 5 to 24 bytes is read. A shorter or longer one, or a second
+  configuration box, reads as `None`.
+- `version_major()`, `version_minor()`, `profile()`, `level()`, `rpu_present()`, `el_present()`,
+  `bl_present()` and `bl_signal_compatibility_id()` decode the record's first five bytes. The
+  bits after the compatibility ID are kept verbatim and not interpreted.
+- `summary()` gives the same fields as a `craft_media::dolby_vision::DolbyVisionSummary`, which
+  also says what the base layer shows as (see [Dolby Vision summary](#dolby-vision-summary)). The
+  accessors above read through it, and `base_layer_compatible()` is the summary's: true when
+  there is a base layer and its compatibility ID is HDR10 (1), SDR (2), HLG (4) or Ultra HD
+  Blu-ray HDR (6). Profile 5 (ID 0) has no such base layer.
+- `DolbyVisionConfig::new` builds a version 1.0 record for a new stream: 24 bytes, zero after the
+  compatibility ID, in `dvcC` up to profile 7, `dvvC` for 8 to 10 and `dvwC` above. Entries built
+  with the `SampleEntry` constructors have no Dolby Vision configuration. An encode that copies a
+  demuxed entry's `VideoParams` must set `dolby_vision` to `None`, or it claims metadata the new
+  stream does not carry.
+
+Sources: the profiles and compatibility IDs are from Dolby's public *Dolby Vision Profiles and
+Levels* (version 1.5, December 2024). The box and sample entry types, and the entry each Dolby
+Vision type is derived from, are from the MP4 registration authority (mp4ra.org). Dolby's
+specification of Dolby Vision in ISO BMFF was not publicly readable, so the fields read are the
+ones confirmed by real files: an iPhone recording's 24-byte `dvvC` (profile 8, level 4, RPU and
+base layer present, compatibility ID 4) and the records ffmpeg writes. ffmpeg puts profiles 4, 5
+and 7 in `dvcC`, 8, 9 and 10 in `dvvC` and 11 and 20 in `dvwC`, and `DolbyVisionConfig::new`
+follows that split. RPU parsing and enhancement layers are not supported. Matroska keeps the same
+record in a block addition mapping, which the Matroska reader reads (see [`matroska`](#matroska)).
+
 #### Robustness
 The parser does not panic on malformed input; every error comes back as an `Error`. Table counts are
 checked against the bytes in their box before anything is allocated. A constant-size `stsz` count is
@@ -225,6 +269,26 @@ clamped to what fits in the file. `trun` counts are checked, and the whole file 
 fragments) is capped at 2²⁶ samples.
 `moov`/`moof` are capped at 1 GiB. Compressed movie headers (`cmov`) are rejected with
 `Error::Unsupported`.
+
+A file cut short (a recording that stopped, a download that did not finish) opens when its `moov` is
+whole: the scan of top-level boxes ends at the box, or the box header, that the file ends inside. Four
+zero bytes after the last box are the QuickTime terminator, not a cut; any other trailer shorter than
+a box header is the start of a header the file ends inside.
+In a fragmented file, a `moof` the file ends inside is left out, since the media data its runs point to
+follows it (`fragment_count` counts only the `moof`s read). When the cut falls in the media data of the
+last `moof`, each track ends at the last of its samples in that `moof` whose bytes are in the file.
+A run there with no per-sample fields (all its samples of the default size) lists only the samples
+whose bytes are in the file, as a constant-size `stsz` count is clamped to what fits in the file; the
+samples it leaves out keep their place, so the runs after them start where they would, and the file
+counts as cut short, also when it ends right after that `moof`.
+Each track of a fragmented file cut short lasts from the decode time of its first sample until the
+last of the samples it holds stops being shown, and at least as long as their summed durations: with
+B-frames, the cut can lose pictures shown before one it holds. The movie lasts as long as its longest
+track. Both hold even where `mdhd` and `mvhd` declare more, as they may for the fragments the cut
+lost. A whole fragmented file lasts as long as the summed durations of its samples, or as long as
+`mdhd` and `mvhd` declare where that is longer; a file that ends exactly where a fragment's media data
+ends cannot be told from a whole one and is read the same way. Samples listed in `moov` (all of a progressive file's) are kept as listed: `read_sample` of
+one the cut lost fails with `Truncated`.
 
 ### Muxing
 
@@ -250,7 +314,8 @@ let bytes = w.finish_faststart()?.into_inner(); // or finish() for moov-at-end
   sync), `stsc`, `stsz` (constant or table), `stco`/`co64`. Consecutive samples of one track share a chunk;
   a PCM chunk ends at 1 MiB.
 - Sample entries come from `SampleEntry` (`avc`, `hevc`, `prores`, `jpeg`, `aac`, `pcm`, or any demuxed
-  entry). Remuxing copies codec config, `colr`, `pasp`, `clap`, `fiel`, `gama` and `btrt`.
+  entry). Remuxing copies codec config, the Dolby Vision configuration, `colr`, `pasp`, `clap`,
+  `fiel`, `gama` and `btrt`.
   PCM is written as `sowt`/`twos` (16-bit) or `raw ` (8-bit) or sound description v2 `lpcm` in MOV, and as
   `ipcm`/`fpcm` + `pcmC` in MP4. A PCM `write_sample` call can hold any whole number of frames, and the
   track timescale must equal the sample rate.
@@ -390,7 +455,28 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
   CodecPrivate, CodecName, `CodecDelay`, `SeekPreRoll`; `VideoInfo` (pixel and display size, crop,
   interlacing, stereo, alpha mode, `pixel_aspect()`, `display_rotation()`), `Color` (matrix,
   range, transfer, primaries, subsampling and siting, MaxCLL/MaxFALL, SMPTE 2086 mastering
-  metadata); `AudioInfo` (rate, output rate, channels, bit depth); `ContentEncoding`s.
+  metadata); `AudioInfo` (rate, output rate, channels, bit depth); `ContentEncoding`s; the Dolby
+  Vision configuration.
+- **Dolby Vision:** `Track::dolby_vision` is a video track's Dolby Vision configuration, as a
+  `craft_media::dolby_vision::DolbyVisionSummary` (see [Dolby Vision summary](#dolby-vision-summary)).
+  It is read from the `BlockAddIDExtraData` of the track's `BlockAdditionMapping` whose
+  `BlockAddIDType` is `dvcC`, `dvvC` or `dvwC` (an unsigned integer, so at most 8 bytes), a record
+  of 5 to 24 bytes as in ISO BMFF. It reads only when the track states one such configuration
+  unambiguously: the track entry and the one mapping that could be a Dolby Vision one are each
+  whole — they state a size and hold every byte they state — as is every child of that mapping,
+  all of which decode and state a size, with its type and record each stated once; a sibling
+  mapping is set aside as not a Dolby Vision one only when it is whole with children that all decode
+  and state a size and a type that is whole and not one, or is cut short after holding 8 bytes — its
+  whole then declares more than an unsigned integer holds (RFC 8794 §7.2). An element cut short, or
+  stating no size (which EBML allows only for a master its schema marks for streaming, RFC 8794
+  §6.2), doesn't say which bytes after it are its own, so what it lacks or takes in could be a
+  second mapping, type or record; a header that doesn't decode hides what follows it for the same
+  reason. Otherwise the track reads as without a Dolby Vision configuration.
+  `MkvWriter` writes no block addition mappings (`TrackSpec` has none), so a file it writes has
+  no Dolby Vision configuration.
+  Sources: RFC 9559 §5.1.4.1.17 for the elements, and the Block Additional Mappings of the
+  Matroska codec specifications (draft-ietf-cellar-codec §6.2.7 to §6.2.9, and matroska.org) for
+  the three types.
 - **Content encodings:** header stripping is undone in every packet and in `read_sample`. zlib,
   bzlib and lzo compression and encryption are reported (`Track::frames_readable() == false`);
   packets are then returned as stored and `read_sample` fails with `Unsupported`.
@@ -470,7 +556,10 @@ reached. `OggFile::read_packet_into` reads a packet into a reused buffer.
 `VorbisTiming` gives each Vorbis packet's start and duration (from the block sizes of the modes that
 `VorbisModes` reads from the setup header), the samples to discard before a negative starting
 position, the offset of a stream that starts after 0, and the end trimming of the final page
-(Vorbis I §4.3.8 and §A.2).
+(Vorbis I §4.3.8 and §A.2). A first page whose granule position lies above the next page's is
+placed to end where that page starts and is reported in `first_damaged`.
+`VorbisTiming::of_with_durations` takes the packet durations from a decoder instead, as
+`OpusTiming::of_with_durations` does.
 
 The muxer side is `PageWriter`, from FilmCraft's `filmcraft-oggmux` by @JordyUSA
 (storytold/filmcraft#4481): it laces the packets of one logical stream into pages (continued
@@ -1076,6 +1165,37 @@ Always built, with no dependencies, so codec crates share them:
 
 All are `#[non_exhaustive]`: new formats and fields are minor changes.
 
+## Dolby Vision summary
+
+`craft_media::dolby_vision` (always built) reads what a Dolby Vision decoder configuration record
+says, whichever container carries it, so stream information can report it without the record or a
+container feature:
+
+- `DolbyVisionSummary::from_record(bytes)` gives the profile, level, the RPU, EL and BL present
+  flags and the base layer's signal compatibility ID from a record of 5 to 24 bytes, the limits
+  both container readers read with; a shorter or longer record gives `None`.
+  `isobmff::DolbyVisionConfig::summary()` gives the summary of a sample entry's record, and
+  `matroska::Track::dolby_vision` is that of a Matroska video track's block addition mapping (see
+  [Matroska](#matroska)). It is `Copy`, with `Serialize`/`Deserialize` behind `serde`;
+  craft-media-source's `VideoStreamInfo::dolby_vision` carries it.
+- `base_layer()` says what the base layer shows as without the Dolby Vision metadata, as a
+  `BaseLayer`: `None` (ID 0, as in profile 5, or no base layer), `Hdr10` (1), `Sdr` (2), `Hlg` (4),
+  `UltraHdBlurayHdr` (6), `Reserved(id)` (3, 5, 7, 15) or `Unlisted(id)` (8 to 14).
+- `base_layer_compatible()` is true only for an HDR10, SDR, HLG or Ultra HD Blu-ray HDR base
+  layer. For a reserved or unlisted base layer it is false because its ID's meaning isn't published,
+  not because the layer is known not to display. craft-media only reports it; refusing a stream,
+  and the words an app refuses it with, are the application's.
+- `BaseLayer::name()` is the base layer's English name ("HDR10 base layer", "SDR base layer",
+  "HLG base layer", "Ultra HD Blu-ray HDR base layer", "no compatible base layer", "reserved base
+  layer" or "unlisted base layer"), which an app uses as its translation key. Each kind has its own
+  name, and every variant is named in craft-media, so an app needs no `_` arm to show one.
+  `BaseLayer::NAMES` lists all seven, the keys a label can ask an app to translate, for its
+  catalogue.
+- `label(translate)` names the configuration the way Dolby numbers it, such as
+  "8.4 (HLG base layer)": the profile, a dot, the compatibility ID, and the base layer's name in
+  brackets as `translate` gives it (`String::from` keeps it English). The caption an app shows it
+  under, such as "Dolby Vision", and the name's translations are the application's.
+
 ## `ByteSource`
 
 `craft_media::ByteSource` (`len`, `read_at(offset, buf)`) is what every demuxer reads from. It is
@@ -1131,6 +1251,12 @@ than the stream's previous packet.
   sequential reader against `open`, Opus timing (end trimming, hostile granules) and the codec parameters of each codec.
 - `tests/roundtrip.rs`: property tests that write random multi-track files (progressive and
   fragmented) and read them back.
+- `tests/fragment_cut.rs`: a fragmented file cut at every length after its `moov` opens and lists
+  exactly the samples whose `moof` and bytes are in the file, also when its last `moof` gives them
+  one default size, and lasts until the last of them stops being shown, also after B-frames the cut
+  lost and even where `mdhd` and `mvhd` declare more; a whole file that ends with the four zero bytes
+  of the QuickTime terminator keeps the durations they declare, while any other trailer shorter than
+  a box header counts as a cut; damage before the end of the file still fails to open, or stays listed.
 - `tests/oracle_demux.rs` and `tests/oracle_mux.rs` compare the demuxer and muxer with ffprobe and
   ffmpeg on generated fixtures in `target/fixtures/isobmff/` (`$CRAFT_MEDIA_FIXTURES_DIR`
   overrides it). Fixtures are never committed. `chapters_are_listed_by_ffprobe` checks that

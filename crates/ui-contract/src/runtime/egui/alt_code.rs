@@ -72,7 +72,9 @@ impl Echo {
 ///
 /// `claimed` tells whether the key stage takes a press as a chord the key target claims (the focused component, or with
 /// nothing focused the window's document canvas) or a capture holds: such an Alt+digit is its owner's, as an app's
-/// shortcut goes before Alt-code entry, and it ends the entry like any other key.
+/// shortcut goes before Alt-code entry, and it ends the entry like any other key. With `AltCodeKeys::Keypad` a keypad
+/// digit starts or extends a code even when a chord claims it or a capture holds it, and only the top-row digits stay
+/// the owner's.
 pub(crate) fn fold(
     entry: &mut AltCodeEntry,
     events: &mut Vec<Event>,
@@ -109,7 +111,9 @@ pub(crate) fn fold(
                 if !*repeat {
                     entry.carrier = None;
                 }
-                match digit(*key).filter(|_| alt_only(modifiers) && starts(keys, *physical_key) && !claimed(&event)) {
+                // Under `Keypad` a claimed chord or a capture keeps only the top-row digits, which start no code there.
+                let code_digit = || alt_only(modifiers) && starts(keys, *physical_key) && (keys == AltCodeKeys::Keypad || !claimed(&event));
+                match digit(*key).filter(|_| code_digit()) {
                     Some(d) => {
                         // A held digit's auto-repeat adds nothing, as on Windows.
                         if !*repeat && entry.code.len() < MAX_DIGITS {

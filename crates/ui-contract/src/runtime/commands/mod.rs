@@ -9,7 +9,7 @@ pub use clipboard::{ClipContent, ClipError, ClipItem, ClipboardHandle};
 pub use craft_behavior::EditCommand;
 pub use craft_keymap::{Binding, CommandDef, CommandKind, CommandRef, CommandScope, Dispatch, ModalRule, Platform, Scope, Trigger, TypingRule};
 pub use library::ChromeCommand;
-pub use library::{EditCommands, NavCommand, QuitCommand, WindowCommand};
+pub use library::{EditCommands, NavCommand, QuitCommand, ToolWindowCommand, WindowCommand};
 pub(crate) use library::{WindowShortcut, yields_default};
 pub use registry::CommandDefError;
 #[doc(hidden)]
@@ -32,14 +32,15 @@ pub use board::note_unfocused_keys_layer;
 #[cfg(feature = "testing")]
 pub(crate) use board::observe_fired;
 pub(crate) use board::publish as publish_for;
-pub(crate) use board::runs_now;
 pub(crate) use board::take as take_for_instance;
+pub use board::take_key_fired;
+pub(crate) use board::{app_runs_now, runs_now};
 pub(crate) use board::{
     begin, binds_scoped, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,
 };
 #[doc(hidden)]
-pub use board::{bound_around, keymap_generation, take_around};
+pub use board::{bound_around, held_down, keymap_generation, publish_around, take_around};
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use board::{chord_text_builds, keymap_builds};
@@ -62,12 +63,13 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-/// Commands an app defines at run time (plug-ins, its tool list), all in the app scope ([`Scope::app`]). They join
-/// the linked command sets: their chords fire them into `FrameOutput.fired`, and surfaces resolve their label, icon,
-/// kind and chord. An id a linked set already defines stays that set's, and its def there adds the app's default
-/// bindings, with [`Dispatch::App`] when the def says the app runs the keys itself: the chord still shows and the key
-/// stage matches nothing, so the app's own key handling runs it. A def that leaves the dispatch at the keymap's adds
-/// its keys and leaves the set's dispatch as the set gave it.
+/// Commands an app defines at run time (plug-ins, its tool list), each in the app scope ([`Scope::app`]) or in a panel
+/// scope. They join the linked command sets: their chords fire them into `FrameOutput.fired`, and surfaces resolve
+/// their label, icon, kind and chord. A panel-scope command fires only while the keyboard is inside a container whose
+/// `command_scope` is that scope. An id a linked set already defines stays that set's, and its def there adds the app's
+/// default bindings, with [`Dispatch::App`] when the def says the app runs the keys itself: the chord still shows and
+/// the key stage matches nothing, so the app's own key handling runs it. A def that leaves the dispatch at the keymap's
+/// adds its keys and leaves the set's dispatch as the set gave it.
 #[derive(Clone)]
 pub struct AppCatalog {
     defs: Arc<[CommandDef]>,
@@ -81,11 +83,12 @@ pub struct AppCatalog {
 
 impl AppCatalog {
     /// A catalog of `defs`; `generation` changes when the app's rows do. Refuses two defs with one id (`Duplicate`) and a
-    /// def in another scope (`NotApp`).
+    /// def in a context scope, one a linked set holds by a momentary key or types in (`NotApp`): no instance carries a
+    /// context scope, so the app could never fire it.
     pub fn new(defs: Vec<CommandDef>, generation: u64) -> Result<Self, CommandDefError> {
         let mut index = HashMap::with_capacity(defs.len());
         for (at, def) in defs.iter().enumerate() {
-            if !def.scope.is_app() {
+            if is_context_scope(&def.scope) {
                 return Err(CommandDefError::NotApp { command: def.command.id.clone() });
             }
             registry::index_id(&mut index, &def.command.key_text(), at)?;
@@ -133,8 +136,8 @@ impl AppCatalog {
         self.generation
     }
 
-    /// The catalog's rows in the order the app gave them, each with its scope (always [`Scope::app`]), kind and
-    /// default bindings, as a shortcuts list reads them.
+    /// The catalog's rows in the order the app gave them, each with its scope (the app scope or a panel scope), kind
+    /// and default bindings, as a shortcuts list reads them.
     pub fn defs(&self) -> &[CommandDef] {
         &self.defs
     }
@@ -144,6 +147,14 @@ impl AppCatalog {
         let at = self.index.get(command.key_text().as_ref()).or_else(|| self.index.get(command.id.as_str()))?;
         self.defs.get(*at)
     }
+}
+
+/// Whether `scope` is a context scope of a linked set: one its momentary commands hold or one it types in.
+fn is_context_scope(scope: &Scope) -> bool {
+    let name = scope.as_str();
+    registry::sets()
+        .iter()
+        .any(|set| set.typing.is_some_and(|typing| typing.name() == name) || (set.holds)().iter().any(|(_, held)| held.name() == name))
 }
 
 /// A typed set of commands, written by `#[derive(CommandSet)]`.
@@ -271,7 +282,7 @@ pub enum FireSource {
 pub enum FirePhase {
     /// The press.
     Press,
-    /// A repeat of a held key, with `RootEnv::shortcuts_repeat` on.
+    /// A repeat of a held key allowed by the receiving viewport's command repeat policy.
     Repeat,
     /// The release of a momentary command's or a tool's key: a momentary command ends here, and a spring-loaded tool
     /// gives back the previous one.
@@ -418,8 +429,21 @@ pub struct ResolvedCommand {
     /// focused component whose edit does nothing now. A key whose app-scope command its state alone disables is
     /// declined (`FrameOutput::declined`); a refused one is not.
     pub(crate) refused: bool,
+    /// The modal rule alone refuses the command, for a component outside the top modal layer: a control in the window
+    /// behind a modal dialog, which the layer blocks. Under [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear)
+    /// the control keeps its look (`steps::env`); it still does not fire.
+    pub(crate) behind_modal: bool,
     #[doc(hidden)]
     pub instance: Option<Id>,
+}
+
+impl ResolvedCommand {
+    /// Whether a control bound to the command shows enabled under the app's `backdrop`: its enabled state, or, under
+    /// [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear), a command the modal rule alone refuses for a
+    /// control in the window behind the modal layer, which stays as it is. Whether the command fires is `enabled`.
+    pub fn shows_enabled(&self, backdrop: crate::style::ModalBackdrop) -> bool {
+        self.enabled || (self.behind_modal && backdrop == crate::style::ModalBackdrop::Clear)
+    }
 }
 
 /// The app's one gate over commands: a dialog is open, a workspace is not ready, a recorder has the keys or an
@@ -553,6 +577,7 @@ pub struct CommandInput {
     pub(crate) gate: Option<CommandGate>,
     pub(crate) catalog: Option<AppCatalog>,
     pub(crate) holds: Option<f64>,
+    pub(crate) shortcut_repeats: Option<(ViewportId, Arc<[String]>)>,
     pub(crate) paste_reads_clipboard: bool,
 }
 
@@ -582,6 +607,18 @@ impl CommandInput {
     #[must_use]
     pub fn holds(mut self, delay: Option<f64>) -> Self {
         self.holds = delay;
+        self
+    }
+
+    /// Overrides the root shortcut-repeat setting for one viewport for the coming frame.
+    ///
+    /// A non-empty list enables repeats of the winning command when its id is listed, even when
+    /// the root setting is off. An empty list disables repeats in that viewport. A viewport with
+    /// no override uses the root setting. Calling this method again replaces the prior viewport
+    /// and list on this input.
+    #[must_use]
+    pub fn shortcut_repeats(mut self, viewport: ViewportId, command_ids: Arc<[String]>) -> Self {
+        self.shortcut_repeats = Some((viewport, command_ids));
         self
     }
 
@@ -782,6 +819,9 @@ struct ShownFact {
     layer: LayerKey,
     rect: egui::Rect,
     label: Label,
+    /// The clip a bound component must lie wholly inside.
+    /// A holder retains its existing unconditional registration.
+    clip: Option<crate::runtime::Clip>,
 }
 
 /// What a [`ShownFact`] shows: a bound component's command, or the commands a container holds.
@@ -792,6 +832,29 @@ enum ShownCommands {
 }
 
 impl ShownFact {
+    /// Whether this registration is shown at its current place.
+    fn is_shown(&self) -> bool {
+        self.clip.is_none_or(|clip| clip.rect().contains_rect(self.rect))
+    }
+
+    /// Keep the visibility condition in the journal even when the
+    /// component is clipped. A replay evaluates it at the new place.
+    fn register(self, ctx: &Context) {
+        crate::runtime::replay::journal(
+            ctx,
+            || self.clone(),
+            |ctx, fact| {
+                if fact.is_shown() {
+                    Facts::register_unjournaled(ctx, fact.clone());
+                }
+            },
+        );
+
+        if self.is_shown() {
+            Facts::register_unjournaled(ctx, self);
+        }
+    }
+
     /// Whether the fact shows `command`.
     fn shows(&self, command: &CommandRef) -> bool {
         match &self.commands {
@@ -801,35 +864,35 @@ impl ShownFact {
     }
 }
 
-/// A replay moves the rect; the rest stays.
+/// A replay moves the rect and its clipping condition.
 impl Shift for ShownFact {
     fn shifted(&self, by: &RecordShift) -> Self {
-        ShownFact { rect: self.rect.shifted(by), ..self.clone() }
+        ShownFact { rect: self.rect.shifted(by), clip: self.clip.shifted(by), ..self.clone() }
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
-        ShownFact { rect: self.rect.snapped(&to.rect, within), ..self.clone() }
+        ShownFact { rect: self.rect.snapped(&to.rect, within), clip: self.clip.snapped(&to.clip, within), ..self.clone() }
     }
 }
 
 /// Registers `commands` as shown for the next pass of the running viewport.
-fn register_shown(ctx: &Context, layer: LayerKey, rect: egui::Rect, label: Label, commands: ShownCommands) {
-    Facts::register(ctx, ShownFact { commands, layer, rect, label });
+fn register_shown(ctx: &Context, layer: LayerKey, rect: egui::Rect, label: Label, commands: ShownCommands, clip: Option<crate::runtime::Clip>) {
+    ShownFact { commands, layer, rect, label, clip }.register(ctx);
 }
 
 /// Records that a container at `rect` holds `commands`, for this pass and viewport. Not [`CommandInput::holds`], which
 /// turns hold bindings on.
 pub fn holds(ctx: &Context, layer: LayerKey, rect: egui::Rect, commands: &Arc<[CommandRef]>, label: Label) {
     if !commands.is_empty() {
-        register_shown(ctx, layer, rect, label, ShownCommands::Held(Arc::clone(commands)));
+        register_shown(ctx, layer, rect, label, ShownCommands::Held(Arc::clone(commands)), None);
     }
 }
 
-/// Records that the bound component of `command` was shown at `rect` in `layer`, with `label`, for this pass and
-/// viewport: the report step calls it for a component wholly inside its clip.
-// PLAN: the caller is the report step (menus-w3); until it lands nothing in this crate calls it.
-pub(crate) fn note_shown(ctx: &Context, layer: LayerKey, rect: egui::Rect, label: Label, command: &Arc<CommandRef>) {
-    register_shown(ctx, layer, rect, label, ShownCommands::Bound(Arc::clone(command)));
+/// Records a bound component and the clip it must lie wholly inside.
+/// A replay reevaluates that condition before registering the command
+/// as shown for the pass and viewport.
+pub(crate) fn note_shown(ctx: &Context, layer: LayerKey, rect: egui::Rect, label: Label, command: &Arc<CommandRef>, clip: egui::Rect) {
+    register_shown(ctx, layer, rect, label, ShownCommands::Bound(Arc::clone(command)), Some(crate::runtime::Clip::new(clip)));
 }
 
 /// How many shown-command registrations the running viewport's last pass made: one per bound component and one per
@@ -860,15 +923,23 @@ pub fn shown_commands(ctx: &Context) -> Vec<Arc<CommandRef>> {
 /// was wholly in view and not under another window.
 pub fn shown(ctx: &Context, command: &CommandRef) -> Option<Shown> {
     let viewport = pass::current_viewport(ctx);
-    let scrim = overlay::top_modal_in(ctx, viewport).and_then(|top| top.cover);
+    let top_cover = overlay::top_modal_in(ctx, viewport).and_then(|top| top.cover);
+    // A fact inside the canvas a stack of modals keeps open is under none of their covers; elsewhere only the top
+    // modal's cover is left out.
+    let clear = crate::runtime::sampler::clear_covers(ctx, viewport);
+    let scrims = |rect: egui::Rect| -> Vec<areas::LayerKey> {
+        let mut scrims: Vec<areas::LayerKey> = top_cover.into_iter().collect();
+        if let Some((_, covers)) = clear.as_ref().filter(|(canvas, _)| canvas.contains_rect(rect)) {
+            scrims.extend(covers.iter().copied());
+        }
+        scrims
+    };
     // The rects over a fact are read outside the facts' record, which `with_last_pass` holds.
     let showing: Vec<ShownFact> = Facts::<ShownFact>::with_last_pass(ctx, |facts| facts.iter().filter(|fact| fact.shows(command)).cloned().collect());
-    showing.into_iter().find(|fact| !areas::rects_over(ctx, fact.layer, scrim).iter().any(|over| over.intersects(fact.rect))).map(|fact| Shown {
-        rect: fact.rect,
-        viewport,
-        label: fact.label,
-        holder: matches!(fact.commands, ShownCommands::Held(_)),
-    })
+    showing
+        .into_iter()
+        .find(|fact| !areas::rects_over(ctx, fact.layer, &scrims(fact.rect)).iter().any(|over| over.intersects(fact.rect)))
+        .map(|fact| Shown { rect: fact.rect, viewport, label: fact.label, holder: matches!(fact.commands, ShownCommands::Held(_)) })
 }
 
 /// Where a command was shown, from [`shown`].
@@ -924,6 +995,6 @@ pub(crate) fn set_modal_open(ctx: &Context, open: bool, viewport: ViewportId, ro
 }
 
 /// An undo or redo a text part or editor had nothing to do for goes to the app command of the same id (11.3).
-pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand) {
-    board::fall_through(ctx, command);
+pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>) {
+    board::fall_through(ctx, command, place);
 }

@@ -11,7 +11,7 @@ use craft_ui::runtime::focus::{FocusTarget, KeyUse, host_canvas, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::keys::{claim_alt_tap, take_alt_tap};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::focus::{named_id, widget};
+use craft_ui::testing::focus::{named_id, take_claimed, widget};
 use craft_ui::testing::input::{key_press, text};
 use craft_ui::testing::pointer::click;
 use craft_ui::testing::{Frames, trial};
@@ -280,6 +280,230 @@ fn an_alt_numpad_code_types_its_character_once() {
     assert!(!option.lone_alt, "macOS has no lone Alt either");
 }
 
+/// Alt+Tab to another window: the Tab goes to the window manager, so the window sees Alt go down, the focus leave and
+/// Alt come up, in either order. That release is no lone Alt, and the next lone Alt still is one.
+#[trial]
+fn an_alt_release_with_a_focus_loss_is_no_lone_alt() {
+    for os in [Os::Windows, Os::Linux] {
+        let mut session = Session::new(os, AltCodePages::new(1252, 437));
+        let lost = || Event::WindowFocused(false);
+        let back = || Event::WindowFocused(true);
+        for leave in [
+            vec![vec![alt(false), lost()], vec![back()]],
+            vec![vec![alt(false), key_release(Key::Tab, Modifiers::NONE), lost()], vec![back()]],
+            vec![vec![lost(), alt(false)], vec![back()]],
+            vec![vec![lost()], vec![alt(false)], vec![back()]],
+            vec![vec![lost()], vec![back(), alt(false)]],
+        ] {
+            let mut frames = vec![vec![alt(true)]];
+            frames.extend(leave.clone());
+            assert_eq!(session.send(frames), typed(""), "{os:?}: {leave:?} switches windows");
+            session.focus();
+            let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+            assert!(lone.lone_alt, "{os:?}: a lone Alt after {leave:?} alerts");
+        }
+    }
+}
+
+/// Alt held while the wheel turns (Alt+wheel zooms a canvas) or a finger touches the window: that release is no lone
+/// Alt, whether the turn or touch shares a frame with Alt's press or release or has frames of its own, and the next
+/// lone Alt still is one.
+#[trial]
+fn an_alt_release_after_a_wheel_turn_or_a_touch_is_no_lone_alt() {
+    let wheel = || Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: ALT,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    let touch = |phase| Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase, pos: AT.center(), force: None };
+    for os in [Os::Windows, Os::Linux] {
+        let mut session = Session::new(os, AltCodePages::new(1252, 437));
+        for during in [
+            vec![vec![alt(true)], vec![wheel()], vec![alt(false)]],
+            vec![vec![alt(true), wheel()], vec![alt(false)]],
+            vec![vec![alt(true)], vec![wheel(), alt(false)]],
+            vec![vec![alt(true)], vec![touch(egui::TouchPhase::Move)], vec![alt(false)]],
+            vec![vec![alt(true)], vec![touch(egui::TouchPhase::End), alt(false)]],
+        ] {
+            let used = session.send(during.clone());
+            assert_eq!(used, typed(""), "{os:?}: Alt with {during:?} is no lone Alt and types nothing");
+            let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+            assert!(lone.lone_alt, "{os:?}: a lone Alt after {during:?} alerts");
+        }
+    }
+}
+
+/// Alt pressed during a drag modifies the drag: its release is no lone Alt, whether the button comes up before Alt,
+/// after it or in Alt's release frame, and whether the button went down before Alt or after it. The next lone Alt
+/// still is one.
+#[trial]
+fn an_alt_pressed_during_a_drag_is_no_lone_alt() {
+    let button = |pressed| Event::PointerButton { pos: AT.center(), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let moved = || Event::PointerMoved(AT.center());
+    for os in [Os::Windows, Os::Linux] {
+        let mut session = Session::new(os, AltCodePages::new(1252, 437));
+        for during in [
+            vec![vec![moved(), button(true)], vec![alt(true)], vec![button(false)], vec![alt(false)]],
+            vec![vec![moved(), button(true)], vec![alt(true)], vec![alt(false)], vec![button(false)]],
+            vec![vec![moved(), button(true)], vec![alt(true)], vec![button(false), alt(false)]],
+            vec![vec![moved(), button(true), alt(true)], vec![button(false)], vec![alt(false)]],
+            vec![vec![alt(true)], vec![moved(), button(true)], vec![button(false)], vec![alt(false)]],
+        ] {
+            let used = session.send(during.clone());
+            assert_eq!(used, typed(""), "{os:?}: Alt with {during:?} is no lone Alt and types nothing");
+            let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+            assert!(lone.lone_alt, "{os:?}: a lone Alt after {during:?} alerts");
+        }
+    }
+}
+
+/// A button let go before Alt goes down in the same frame holds no drag, so that Alt is a lone Alt. A button held when
+/// the window loses the focus, whose release never arrives, holds no drag once the focus is back: the next plain Alt is
+/// a lone Alt, and a new press of the button starts a drag again.
+#[trial]
+fn an_alt_after_the_drag_ends_or_the_focus_leaves_is_a_lone_alt() {
+    let button = |pressed| Event::PointerButton { pos: AT.center(), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let moved = || Event::PointerMoved(AT.center());
+    for os in [Os::Windows, Os::Linux] {
+        let mut session = Session::new(os, AltCodePages::new(1252, 437));
+        let ended = session.send(vec![vec![moved(), button(true)], vec![button(false), alt(true)], vec![alt(false)]]);
+        assert_eq!(ended, Typed { text: String::new(), lone_alt: true }, "{os:?}: Alt pressed as the drag ends is a lone Alt");
+
+        session.send(vec![vec![moved(), button(true)], vec![Event::WindowFocused(false)], vec![Event::WindowFocused(true)]]);
+        let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+        assert!(lone.lone_alt, "{os:?}: a button whose release went to another window holds no drag");
+        let used = session.send(vec![vec![button(true)], vec![alt(true)], vec![button(false)], vec![alt(false)]]);
+        assert!(!used.lone_alt, "{os:?}: a fresh press of the same button after focus recovery modifies a new drag");
+    }
+}
+
+/// Each window follows its own buttons: a button held in another window holds no drag in this one, so a plain Alt here
+/// is a lone Alt, and a button held here still makes this window's Alt no lone Alt.
+#[trial]
+fn a_button_held_in_another_window_holds_no_drag_here() {
+    let other = ViewportId::from_hash_of("alt_code_other_window");
+    let button = |pressed| Event::PointerButton { pos: AT.center(), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let moved = || Event::PointerMoved(AT.center());
+    let mut session = Session::new(Os::Windows, AltCodePages::new(1252, 437));
+    let tool = named_id("child Alt tool");
+    let taps = Cell::new(0);
+    let child_frame = |session: &mut Session, events| {
+        session.frames.frame_in_viewport(other, events, |ui| {
+            taps.set(taps.get() + usize::from(take_alt_tap(ui.ctx(), tool)));
+            claim_alt_tap(ui.ctx(), tool);
+        });
+    };
+    child_frame(&mut session, Vec::new());
+    child_frame(&mut session, vec![moved(), button(true)]);
+    child_frame(&mut session, vec![alt(true)]);
+    child_frame(&mut session, vec![button(false)]);
+    child_frame(&mut session, vec![alt(false)]);
+    assert_eq!(taps.get(), 0, "a button held in the child makes its Alt no lone Alt");
+    child_frame(&mut session, vec![button(true)]);
+    let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+    assert!(lone.lone_alt, "a button held in another window holds no drag here");
+
+    child_frame(&mut session, vec![button(false)]);
+    let used = session.send(vec![vec![moved(), button(true)], vec![alt(true)], vec![alt(false)]]);
+    assert!(!used.lone_alt, "a button held here makes this window's Alt no lone Alt");
+    child_frame(&mut session, vec![alt(true)]);
+    child_frame(&mut session, vec![alt(false)]);
+    assert_eq!(taps.get(), 1, "the root's held button leaves the child's plain Alt lone");
+}
+
+/// Releasing one button leaves the other held, so Alt still modifies the drag.
+#[trial]
+fn an_alt_with_one_of_two_buttons_still_held_is_no_lone_alt() {
+    let button = |button, pressed| Event::PointerButton { pos: AT.center(), button, pressed, modifiers: Modifiers::NONE };
+    let mut session = Session::new(Os::Windows, AltCodePages::new(1252, 437));
+    let used = session.send(vec![
+        vec![button(egui::PointerButton::Primary, true), button(egui::PointerButton::Secondary, true)],
+        vec![button(egui::PointerButton::Primary, false), alt(true)],
+        vec![button(egui::PointerButton::Secondary, false)],
+        vec![alt(false)],
+    ]);
+    assert!(!used.lone_alt, "the secondary button still holds a drag after the primary release");
+}
+
+/// A focus loss under an app modal ends a button hold even when its release goes elsewhere.
+#[trial]
+fn a_button_lost_under_a_modal_holds_no_drag_after_it_closes() {
+    let mut session = Session::new(Os::Windows, AltCodePages::new(1252, 437));
+    session.send(vec![vec![Event::PointerButton {
+        pos: AT.center(),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    }]]);
+    let dialog = ViewportId::from_hash_of("alt_button_dialog");
+    session.frames.frame_in_viewport(dialog, Vec::new(), |_| {});
+    session.frames.app_modal(Some(dialog));
+    session.send(vec![vec![], vec![Event::WindowFocused(false)], vec![Event::WindowFocused(true)]]);
+    session.frames.app_modal(None);
+    session.send(vec![vec![]]);
+    let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+    assert!(lone.lone_alt, "the button lost under the modal holds no drag");
+}
+
+/// Events the key stage holds for the next frame (here behind a Tab) count for the Alt rules only when they arrive: a
+/// button marked stale by a lost focus stays stale until then, so the Alt pressed before its release is a lone Alt.
+#[trial]
+fn a_deferred_button_release_does_not_seed_a_stale_drag() {
+    let mut session = Session::new(Os::Windows, AltCodePages::new(1252, 437));
+    let button = |pressed| Event::PointerButton { pos: AT.center(), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    session.send(vec![vec![button(true)], vec![Event::WindowFocused(false)], vec![Event::WindowFocused(true)]]);
+    let mut show = session.show();
+    take_output(&session.frames.ctx);
+    session.frames.frame(vec![text("x"), key_press(Key::Tab, Modifiers::NONE), alt(true), button(false)], &mut show);
+    assert!(!take_output(&session.frames.ctx).refused, "the Alt behind Tab has not been delivered");
+    let lone = session.send(vec![vec![], vec![alt(false)]]);
+    assert!(lone.lone_alt, "the deferred release cannot make the stale press count before Alt");
+}
+
+/// Alt+Tab away and back with Alt still down: the platform reports Alt held again when the focus returns, before or
+/// after the focus event, or while the window is still away. That hold began in another window, so its release is no
+/// lone Alt, and the next lone Alt still is one.
+#[trial]
+fn an_alt_held_into_a_window_that_gets_the_focus_back_is_no_lone_alt() {
+    let lost = || Event::WindowFocused(false);
+    let back = || Event::WindowFocused(true);
+    for comes_back in [vec![vec![alt(true), back()]], vec![vec![back(), alt(true)]], vec![vec![alt(true)], vec![back()]]] {
+        let mut session = Session::new(Os::Windows, AltCodePages::new(1252, 437));
+        let mut frames = vec![vec![alt(true)], vec![alt(false), lost()]];
+        frames.extend(comes_back.clone());
+        frames.push(vec![alt(false)]);
+        assert!(!session.send(frames).lone_alt, "Alt held back in with {comes_back:?}, then let go: no lone Alt");
+        let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+        assert!(lone.lone_alt, "a lone Alt after coming back with {comes_back:?} alerts");
+    }
+}
+
+/// An app modal in another window drops the held window's input, Alt's release and its focus loss (Alt+Tab) among it.
+/// The Alt hold ends with them, so the first modifier change after the modal closes is no lone Alt, and the next lone
+/// Alt still is one.
+#[trial]
+fn an_alt_hold_a_modal_elsewhere_cuts_into_is_no_lone_alt() {
+    let dialog = ViewportId::from_hash_of("alt_code_dialog");
+    let ctrl = |down| Event::ModifiersChanged(if down { Modifiers::CTRL } else { Modifiers::NONE });
+    let lost = || Event::WindowFocused(false);
+    for under_modal in [vec![alt(false)], vec![alt(false), lost()], vec![lost(), alt(false)], vec![lost()]] {
+        let mut session = Session::new(Os::Windows, AltCodePages::new(1252, 437));
+        assert_eq!(session.send(vec![vec![alt(true)]]), typed(""), "Alt goes down");
+        session.frames.frame_in_viewport(dialog, Vec::new(), |_| {});
+        // The modal blocks the window from the frame after it opens, and lets it go in the frame after it closes.
+        session.frames.app_modal(Some(dialog));
+        let blocked = session.send(vec![vec![], under_modal.clone(), vec![Event::WindowFocused(true)]]);
+        assert!(!blocked.lone_alt, "the modal takes {under_modal:?}");
+        session.frames.app_modal(None);
+        let after = session.send(vec![vec![], vec![ctrl(true)], vec![ctrl(false)]]);
+        assert!(!after.lone_alt, "{under_modal:?} under the modal, then Ctrl: no lone Alt");
+        let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+        assert!(lone.lone_alt, "a lone Alt after {under_modal:?} under the modal alerts");
+    }
+}
+
 /// The press, text and release that winit on Windows reports a composed Alt code's character with: the press has no
 /// physical key, and its key is the one egui names the character by.
 fn composed_on_key(key: Key, composed: &str) -> Vec<Event> {
@@ -544,6 +768,104 @@ fn with_keypad_alt_codes_a_top_row_alt_digit_stays_a_key_press() {
     let option = mac.send(code("0233"));
     assert!(!option.text.contains('é'), "macOS has no Alt codes: {option:?}");
     assert!(!option.lone_alt, "macOS has no lone Alt either");
+}
+
+/// Alt with the digit 2, which the focused canvas of the next trial claims, as a tool that edits text there can.
+const ALT_2: craft_keymap::Chord = craft_keymap::Chord::new(craft_keymap::Mods::ALT, craft_keymap::Key::Num2);
+
+/// An app that keeps Alt codes to the keypad, with a focused canvas that claims Alt+2, on Windows and Linux: the
+/// keypad 2 of a code is a digit of the code and not the claimed chord, so Alt with keypad 0 2 3 3 types é and no
+/// Alt+2 press reaches egui. A top-row Alt+2 is still the canvas's chord and reaches egui.
+#[trial]
+fn with_keypad_alt_codes_a_claimed_keypad_digit_still_types_the_code() {
+    for os in [Os::Windows, Os::Linux] {
+        let canvas = named_id("claimed keypad digit canvas");
+        let reached = Rc::new(RefCell::new(Vec::<Key>::new()));
+        let texts = Rc::new(RefCell::new(Vec::<String>::new()));
+        let mut show = {
+            let (reached, texts) = (Rc::clone(&reached), Rc::clone(&texts));
+            move |ui: &mut egui::Ui| {
+                ui.input(|input| {
+                    for event in &input.events {
+                        match event {
+                            Event::Key { key, pressed: true, modifiers, .. } if modifiers.alt => reached.borrow_mut().push(*key),
+                            Event::Text(text) => texts.borrow_mut().push(text.clone()),
+                            _ => {}
+                        }
+                    }
+                });
+                widget(ui, canvas);
+                host_canvas(ui.ctx(), canvas, KeyUse::CANVAS.with_claims(&[ALT_2]));
+            }
+        };
+        let mut frames = Frames::new();
+        craft_ui::testing::windows::set_os(&frames.ctx, os);
+        frames.root(keypad_root());
+        frames.idle(3, &mut show);
+        request(&frames.ctx, FocusTarget::Id(canvas));
+        frames.idle(1, &mut show);
+        // Plays `sequence`, then a frame with none; returns the Alt presses and the texts that reached egui.
+        let send = |frames: &mut Frames, show: &mut dyn FnMut(&mut egui::Ui), sequence: Vec<Vec<Event>>| {
+            reached.borrow_mut().clear();
+            texts.borrow_mut().clear();
+            for events in sequence {
+                frames.frame(events, &mut *show);
+            }
+            frames.frame(Vec::new(), &mut *show);
+            (reached.take(), texts.take())
+        };
+
+        let (keys, texts) = send(&mut frames, &mut show, code("0233"));
+        assert_eq!(texts, ["é"], "{os:?}: the keypad code types its character, its claimed 2 included");
+        assert!(!keys.contains(&Key::Num2), "{os:?}: the keypad 2 of a code does not run the claimed chord: {keys:?}");
+        let (keys, _) = send(&mut frames, &mut show, top_row_code("2"));
+        assert!(keys.contains(&Key::Num2), "{os:?}: a top-row Alt+2 is still the canvas's chord: {keys:?}");
+    }
+}
+
+/// An app that keeps Alt codes to the keypad, with a capture of Alt+2 (as a dialog holds its Alt+digit keys whatever
+/// has focus) and a focused text field, on Windows and Linux: the keypad 2 of a code is a digit of the code and the
+/// capture does not take it, so Alt with keypad 0 2 3 3 types é in the field. A top-row Alt+2 is still the capture's.
+#[trial]
+fn with_keypad_alt_codes_a_captured_keypad_digit_still_types_the_code() {
+    for os in [Os::Windows, Os::Linux] {
+        let typed = Rc::new(RefCell::new(String::new()));
+        let taken = Rc::new(Cell::new(0_usize));
+        let mut show = {
+            let (typed, taken) = (Rc::clone(&typed), Rc::clone(&taken));
+            move |ui: &mut egui::Ui| {
+                let owner = named_id("captured keypad digit keys");
+                craft_ui::runtime::keys::capture(ui.ctx(), owner, ALT_2);
+                while take_claimed(ui.ctx(), owner, ALT_2) {
+                    taken.set(taken.get() + 1);
+                }
+                Probe::new(&typed).label("Text").id_salt("alt_code_field").show_at(ui, AT);
+            }
+        };
+        let mut frames = Frames::new();
+        craft_ui::testing::windows::set_os(&frames.ctx, os);
+        frames.root(keypad_root());
+        frames.idle(3, &mut show);
+        click(&mut frames, AT.center(), &mut show);
+        frames.idle(1, &mut show);
+        // Plays `sequence`, then a frame with none; returns how often the capture took Alt+2 and the field's text.
+        let send = |frames: &mut Frames, show: &mut dyn FnMut(&mut egui::Ui), sequence: Vec<Vec<Event>>| {
+            taken.set(0);
+            typed.borrow_mut().clear();
+            for events in sequence {
+                frames.frame(events, &mut *show);
+            }
+            frames.frame(Vec::new(), &mut *show);
+            (taken.get(), typed.take())
+        };
+
+        let (count, text) = send(&mut frames, &mut show, code("0233"));
+        assert_eq!(text, "é", "{os:?}: the keypad code types its character, its captured 2 included");
+        assert_eq!(count, 0, "{os:?}: the keypad 2 of a code is not the capture's");
+        let (count, text) = send(&mut frames, &mut show, top_row_code("2"));
+        assert_eq!(count, 1, "{os:?}: a top-row Alt+2 is still the capture's");
+        assert_eq!(text, "", "{os:?}: the captured top-row press types nothing");
+    }
 }
 
 /// A host that composes keypad codes itself, from the platform's own key messages, takes their digits out of the

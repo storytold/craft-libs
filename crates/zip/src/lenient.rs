@@ -23,6 +23,8 @@
 mod bytes;
 #[cfg(any(feature = "lenient-bzip2", feature = "lenient-lzma", feature = "lenient-zstd"))]
 mod decode;
+#[cfg(feature = "lenient-bzip2")]
+pub use decode::{DecompressError, bzip2};
 pub mod file;
 
 use crate::lenient::bytes::Reader;

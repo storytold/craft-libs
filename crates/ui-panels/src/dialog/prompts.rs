@@ -2,7 +2,7 @@
 //! `Prompt`.
 
 use super::host::{DialogResult, FieldRefusal, StackDialog};
-use super::prompt::{Prompt, Reply, buttons};
+use super::prompt::{Prompt, PromptLook, Reply, buttons};
 use super::stack::{DialogId, DialogStack, dialog_id};
 use super::words::DialogWords;
 use crate::choice::Checkbox;
@@ -177,8 +177,7 @@ pub struct StandardPrompt {
     #[prop(boxed)]
     tag: Option<Box<dyn Any + Send>>,
     /// Escape and the close action answer `choice` in place of Cancel, for a prompt with no Cancel button ("Switched
-    /// to CPU"). A choice the prompt has no enabled button for leaves the default: Cancel, else the Alternate, else
-    /// the default button.
+    /// to CPU"). A choice with no enabled button dismisses the prompt and answers Cancel.
     #[prop]
     escape: PromptChoice,
     /// The counted noun of the delete question, as a count word with `{n}` (one and other forms); the default is
@@ -199,6 +198,9 @@ pub struct StandardPrompt {
     #[prop]
     icon: Option<IconId>,
     buttons: Vec<(PromptChoice, Label)>,
+    /// The least width of the prompt's content in place of its look's (`Prompt::box_width`).
+    #[prop]
+    box_width: Option<crate::contract::LeastWidth>,
     details: Option<(Label, Label)>,
     tone: Option<(Tone, Label)>,
     lines: Vec<Label>,
@@ -212,8 +214,19 @@ pub struct StandardPrompt {
     /// takes no click, letter or Enter. Other kinds ignore it.
     #[prop]
     can_apply: bool,
+    /// Lays this prompt out as `PromptLook` says in place of the app's own [`PromptLook`]: one question an app shows
+    /// as one of its form dialogs where its other prompts are message boxes (FilmCraft's Delete Redoable Actions, an
+    /// egui window in production like its form dialogs).
+    #[prop]
+    look: Option<PromptLook>,
     /// Set by `instance`.
     instance: Option<DialogId>,
+    /// The dialog's automation key, which also prefixes its footer button keys.
+    #[prop(into)]
+    automation_key: Option<Arc<str>>,
+    /// The footer button keys `answer_key` names in place of `ok`, `cancel` and `alternate`.
+    // A Vec: ui-panels has no smallvec dependency, and a prompt names one or two keys.
+    answer_keys: Vec<(PromptChoice, &'static str)>,
 }
 
 /// A prompt's title, message and answers.
@@ -244,13 +257,26 @@ impl StandardPrompt {
             note: None,
             icon: None,
             buttons: Vec::new(),
+            box_width: None,
             details: None,
             tone: None,
             lines: Vec::new(),
             alternate_role: None,
             can_apply: true,
+            look: None,
             instance: None,
+            automation_key: None,
+            answer_keys: Vec::new(),
         }
+    }
+
+    /// Keys the footer button of `choice` `<prompt key>.<key>` in place of `ok`, `cancel` or `alternate`, for an app
+    /// whose scripts and tests already name that button; the other buttons keep their keys.
+    #[must_use]
+    pub fn answer_key(mut self, choice: PromptChoice, key: &'static str) -> Self {
+        self.answer_keys.retain(|(named, _)| *named != choice);
+        self.answer_keys.push((choice, key));
+        self
     }
 
     /// Makes this prompt one of several of its kind, for a library feature that asks its own question beside the
@@ -270,7 +296,7 @@ impl StandardPrompt {
         self.chosen = Some(choice);
     }
 
-    /// The choice Escape and the close action answer, when the prompt has a button that takes it; `None` otherwise.
+    /// The choice Escape and the close action answer, when enabled; `None` dismisses and answers Cancel.
     pub fn escape_choice(&self) -> Option<PromptChoice> {
         self.takes(self.escape).then_some(self.escape)
     }
@@ -527,7 +553,18 @@ impl StandardPrompt {
         let (title, message, answers) = self.content(&words, &common, env.format());
         let choices: Vec<PromptChoice> = answers.iter().map(|(choice, _)| *choice).collect();
         let replies: Vec<Reply> = answers.into_iter().map(|(_, reply)| reply).collect();
-        let footer = buttons(&env, replies);
+        let footer: Vec<_> = buttons(&env, replies)
+            .into_iter()
+            .zip(&choices)
+            .map(|(button, choice)| {
+                let named = self.answer_keys.iter().find(|(named, _)| named == choice).map(|(_, key)| *key);
+                button.key(named.unwrap_or(match choice {
+                    PromptChoice::Proceed => "ok",
+                    PromptChoice::Cancel => "cancel",
+                    PromptChoice::Alternate => "alternate",
+                }))
+            })
+            .collect();
         // The reply's own role, not `PromptChoice::role`: a kind's Proceed reply can be Destructive, and the prompt
         // finds the escape answer by its button's role.
         let escape = self
@@ -542,8 +579,16 @@ impl StandardPrompt {
             "the escape answer's role names one button"
         );
         let mut prompt = Prompt::new(title, message).answers(footer);
+        if let Some(width) = self.box_width {
+            prompt = prompt.box_width(width);
+        }
+        if let Some(key) = &self.automation_key {
+            prompt = prompt.automation_key(key.clone());
+        }
         if let Some(role) = escape {
             prompt = prompt.escape(role);
+        } else {
+            prompt = prompt.dismissable();
         }
         for paragraph in &self.paragraphs {
             prompt = prompt.paragraph(paragraph.clone());
@@ -579,8 +624,18 @@ impl StandardPrompt {
         if hosted {
             prompt = prompt.opened(Bind::bound(&mut self.open));
         }
-        let shown = prompt.show(ui);
-        let answer = shown.picked.map(|at| self.answer(choices[at], ticked));
+        let shown = match self.look {
+            Some(look) => crate::runtime::env::with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| prompt.show(ui),
+            ),
+            None => prompt.show(ui),
+        };
+        let choice = shown.picked.map(|at| choices[at]).or_else(|| shown.closed.map(|_| PromptChoice::Cancel));
+        let answer = choice.map(|choice| self.answer(choice, ticked));
         StandardPromptOutput { response: shown.response, closed: shown.closed, answer, skipped: ticked }
     }
 
@@ -595,6 +650,10 @@ impl StackDialog for StandardPrompt {
 
     fn id(&self) -> DialogId {
         self.id
+    }
+
+    fn key(&self) -> Option<&str> {
+        self.automation_key.as_deref()
     }
 
     fn instance(&self) -> Option<DialogId> {
