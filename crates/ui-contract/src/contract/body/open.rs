@@ -2,7 +2,8 @@
 
 use super::BodyHooks;
 use super::placement::opener_of;
-use crate::contract::{BindMut, Container, ContainerProps, Cx, Internal, Mount};
+use super::view::{ContainerPass, ContainerView};
+use crate::contract::{BindMut, Container, ContainerProps, Mount};
 use crate::runtime::memory::{MemoryStage, SaveKey, open_slot as session_open_slot, sub};
 use craft_behavior::{EditEvent, Mixed};
 use egui::{Context, Id};
@@ -21,12 +22,12 @@ fn open_slot<'s>(stage: &'s mut MemoryStage, id: Id, save: Option<&SaveKey>) -> 
 
 /// The open binding that holds a caller's value. A kept binding holds none: the container keeps its open state where
 /// a container with no binding does, in its opener's slot (where the opener's trigger applies) or its own.
-fn caller_open<C: Container>(comp: &mut C) -> Option<BindMut<'_, bool>> {
-    comp.open().filter(|bind| !bind.is_kept())
+fn caller_open(comp: &mut dyn ContainerView) -> Option<BindMut<'_, bool>> {
+    comp.open_binding().filter(|bind| !bind.is_kept())
 }
 
 /// Whether the container is open this pass: its caller's binding, else its opener's state, else its slot.
-pub(super) fn open_now<C: Container>(comp: &mut C, stage: &mut MemoryStage, id: Id, props: &ContainerProps) -> bool {
+pub(super) fn open_now(comp: &mut dyn ContainerView, stage: &mut MemoryStage, id: Id, props: &ContainerProps) -> bool {
     // A popup's layer (`OverlayUi::show_container`) is open while the popup is: the popup's slot is the one owner.
     if let Some(open) = crate::contract::overlay::popup_layer_open(stage.ctx(), id) {
         return open;
@@ -46,6 +47,10 @@ pub(super) fn open_now<C: Container>(comp: &mut C, stage: &mut MemoryStage, id: 
 /// runs with nothing applied twice. A closed one writes what deciding changed (a hold's dwell, its slot's first value)
 /// as its read step would have, outside a sizing pass, and stamps no `Seen`: it is not shown.
 pub(crate) fn unshown<C: Container>(comp: &mut C, ctx: &Context, id: Id, props: &ContainerProps, sizing: bool) -> bool {
+    unshown_in(comp, ctx, id, props, sizing)
+}
+
+fn unshown_in(comp: &mut dyn ContainerView, ctx: &Context, id: Id, props: &ContainerProps, sizing: bool) -> bool {
     if !matches!(props.mount, Mount::Layer(_) | Mount::FullWindow | Mount::Viewport { .. }) {
         return false;
     }
@@ -66,25 +71,26 @@ pub(crate) fn unshown<C: Container>(comp: &mut C, ctx: &Context, id: Id, props: 
 
 impl BodyHooks<'_> {
     /// Writes the open state when it changed since it was read: to the caller's binding, else to the session slot.
-    pub(super) fn write_open<C: Container>(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
+    pub(super) fn write_open(&mut self, pass: &mut dyn ContainerPass<'_>) {
         if self.open == self.open_at_read {
             return;
         }
-        let id = cx.core.id;
+        let (comp, core) = pass.split();
+        let id = core.id;
         // A popup's layer leaves its open state to the popup's slot, which its close (`note_layer_closed`) writes.
-        if crate::contract::overlay::popup_layer_open(&cx.core.ctx, id).is_some() {
+        if crate::contract::overlay::popup_layer_open(&core.ctx, id).is_some() {
             self.open_at_read = self.open;
             return;
         }
-        let opener = opener_of(comp.props(Internal::new())).cloned();
+        let opener = opener_of(comp.container_props()).cloned();
         match caller_open(comp) {
             Some(mut bind) => {
-                let (label, doc_key) = (cx.core.label_arc(), cx.core.resolved.doc_key);
+                let (label, doc_key) = (core.label_arc(), core.resolved.doc_key);
                 bind.apply(&EditEvent::set(Mixed::Same(self.open_at_read), self.open, label, doc_key));
             }
             None => match &opener {
-                Some(opener) => crate::contract::overlay::set_opener_open(&mut *cx.core.memory, opener, self.open),
-                None => open_slot(&mut *cx.core.memory, id, self.save.as_ref()).0 = Some(self.open),
+                Some(opener) => crate::contract::overlay::set_opener_open(&mut *core.memory, opener, self.open),
+                None => open_slot(&mut *core.memory, id, self.save.as_ref()).0 = Some(self.open),
             },
         }
         self.open_at_read = self.open;

@@ -9,6 +9,60 @@ rust-version.workspace = true
 repository.workspace = true
 publish = false
 
+# Files of other crates that the `workspace` test reads: the sources of every crate with a layer map in
+# `design/layers`, and the `[lint]` and `[[exempt]]` paths of `design-lint.toml`. CI selects this crate's tests
+# when one of them changes (craft-common-actions' select-platforms). The test
+# `ci_reads_cover_the_checked_paths` fails when a checked path is missing here.
+[package.metadata.craft]
+reads = [
+    "crates/automation/src",
+    "crates/automation/tests/it",
+    "crates/behavior",
+    "crates/browse/src",
+    "crates/browse/tests/it",
+    "crates/color/src",
+    "crates/color-ui/src/ui",
+    "crates/color-ui/tests/it",
+    "crates/dialogs/src",
+    "crates/dialogs/tests/it",
+    "crates/draw/src",
+    "crates/draw/tests/it",
+    "crates/font-manager/src",
+    "crates/font-manager/tests/it",
+    "crates/imaging/src",
+    "crates/imaging/tests/it",
+    "crates/layers/src",
+    "crates/layers/tests/it",
+    "crates/menu/src",
+    "crates/menu/tests/it",
+    "crates/pages/src",
+    "crates/pages/tests/it",
+    "crates/print/src",
+    "crates/print/tests/it",
+    "crates/review/src",
+    "crates/review/tests/it",
+    "crates/table/src",
+    "crates/table/tests/it",
+    "crates/text/src",
+    "crates/text/tests/it",
+    "crates/theme-editor/src",
+    "crates/theme-store/src",
+    "crates/theme-store/tests/it",
+    "crates/timeline/src",
+    "crates/timeline/tests/it",
+    "crates/ui",
+    "crates/ui-canvas",
+    "crates/ui-contract",
+    "crates/ui-gallery",
+    "crates/ui-macros",
+    "crates/ui-panels",
+    "crates/ui-patterns",
+    "crates/ui-shell",
+    "crates/ui-widgets",
+    "crates/update/src",
+    "crates/update/tests/it",
+]
+
 [dependencies]
 dunce = "1"
 proc-macro2 = { version = "1", features = ["span-locations"] }

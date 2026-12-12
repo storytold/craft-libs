@@ -176,6 +176,7 @@ pub struct CellGrid<'a> {
     common: Common,
     #[container]
     props: ContainerProps,
+    #[collection(natural_height)]
     items: CollectionProps,
     /// Whether the row and column headings show.
     #[style_key]
@@ -382,6 +383,12 @@ impl Collection for CellGrid<'_> {
 
     fn cell_space<'s>(&'s self, space: CellSpace<'s, u32>) -> CellSpace<'s, u32> {
         space.merges(self.model.merges()).selectable(&*self.selectable)
+    }
+
+    /// Its columns at the zoom: under a body sized from its content (a chart's data in a dialog) the sheet is as wide as
+    /// its cells, as it is as tall as its rows with the natural height.
+    fn ideal_width(&self, _: Option<Vec2>, _: f32, _: &StyleCx<'_>) -> f32 {
+        self.model.columns().total() as f32 * self.zoom
     }
 
     fn item_layout(&self, _: &dyn ItemSource<u32>, _: f32, _: &StyleCx<'_>) -> SheetLayout {

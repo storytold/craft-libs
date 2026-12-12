@@ -31,7 +31,7 @@ impl<O> PreviewRequest<O> {
 /// The requests of parameter rows that the host answers: the colour picker, the file dialog, the eyedropper and a
 /// folder listing, the click on a dialog's preview picture (an eyedropper there samples it), a step of its preview
 /// pager, a footer or row button that keeps the dialog open (one action channel: footer and row ids share one
-/// namespace) and the rows an edit changed. A hosted dialog embeds one, feeds it each pass's rows with [`absorb`](HostRequests::absorb)
+/// namespace), the rows an edit changed and the fields a set through automation named. A hosted dialog embeds one, feeds it each pass's rows with [`absorb`](HostRequests::absorb)
 /// and offers the `take_*` methods to its host. A request stays until it is taken; a newer one of the same kind
 /// replaces it. It also keeps the colours a child picker previews in the dialog's colour rows
 /// ([`preview_color`](HostRequests::preview_color)).
@@ -48,6 +48,8 @@ pub struct HostRequests {
     preview_step: Option<PagerStep>,
     /// The keys of the rows an edit changed since the last take, each once.
     edited: Vec<String>,
+    /// The fields a set through automation named since the last take, each once, whether or not the set changed them.
+    named: Vec<String>,
     /// The previewed colour of each colour row a child picker edits, by row key; one entry per key.
     previews: Vec<(String, Srgba)>,
     answers: Vec<HostAnswer>,
@@ -176,6 +178,7 @@ impl HostRequests {
             sampling_ended,
             preview_step,
             edited,
+            named,
             previews,
             answers,
             actions,
@@ -191,6 +194,7 @@ impl HostRequests {
         self.action = action.or(self.action.take());
         self.preview_step = preview_step.or(self.preview_step.take());
         self.request_edited(edited);
+        self.request_named(named);
         for (key, color) in previews {
             self.preview_color(key, Some(color));
         }
@@ -216,14 +220,25 @@ impl HostRequests {
         }
     }
 
+    /// Files the fields a set through automation named; a field not taken yet is kept once.
+    pub fn request_named(&mut self, fields: impl IntoIterator<Item = String>) {
+        for field in fields {
+            if !self.named.contains(&field) {
+                self.named.push(field);
+            }
+        }
+    }
+
     /// Sets `field` of `fields` to `value` through automation, by the shared parameter-field rule
     /// ([`set_param_field`](super::set_param_field)) over `params`, and files what an edit in the row files: the rows
-    /// it changed as edited, and the listing of a files row's new folder. A hosted dialog's `set_json_field` goes
-    /// through here, so its host reads the set as the user's edit and does not write its own value over it.
+    /// it changed as edited, and the listing of a files row's new folder. It also files `field` as named, even when
+    /// `value` equals the value it had. A hosted dialog's `set_json_field` goes through here, so its host reads the
+    /// set as the user's edit and does not write its own value over it.
     pub fn set_field(&mut self, params: &[Param], fields: &mut DialogFields, field: &str, value: Value) -> Result<(), String> {
         let before = fields.clone();
         super::set_param_field(params, fields, field, value)?;
         self.request_set(params, &before, fields);
+        self.request_named([field.to_owned()]);
         Ok(())
     }
 
@@ -240,6 +255,12 @@ impl HostRequests {
     /// The row keys an edit changed since the last take.
     pub fn take_edited(&mut self) -> Vec<String> {
         std::mem::take(&mut self.edited)
+    }
+
+    /// The fields a set through automation named since the last take, in the order first named. Unlike
+    /// [`take_edited`](Self::take_edited), it lists a field the set left at the value it had.
+    pub fn take_named(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.named)
     }
 
     /// Files a step of the preview pager; it replaces one not taken yet.

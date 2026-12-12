@@ -1,7 +1,7 @@
 //! The settings document without a window: rows, applied edits, rebase and row conditions.
 
-use craft_i18n::Folder;
 use craft_i18n::matcher::Matcher;
+use craft_i18n::{Folder, Word};
 use craft_theme::Rgba;
 use craft_ui::patterns::preferences::{
     CustomSettings, PageInfo, PrefValue, PreferencesDraft, PreferencesModel, RowKind, SettingRule, SettingsDocument, SettingsDraft, StandardPage,
@@ -11,6 +11,7 @@ use craft_ui::testing::{Fixture, trial};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use toml::Value;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -304,4 +305,30 @@ fn the_search_finds_a_host_labelled_row_by_its_rules_label() {
         .map(|(row, _)| (row.key, matches!(row.kind, RowKind::CustomRows)))
         .collect();
     assert_eq!(found, [("export.tablet", true)], "the search shows the host-labelled row alone");
+}
+
+#[trial]
+fn search_words_find_a_custom_page_without_creating_rows() {
+    let (i18n, problems) = craft_i18n::I18n::from_owned([("de".into(), String::new(), "@id\ttrial.pressure\tStiftdruck\n".into())], &["de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let lang = i18n.from_code("de").expect("German is available");
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).lang(lang).build();
+    let mut doc = SettingsDocument::new(ExportPrefs::default())
+        .expect("serializes")
+        .pages(vec![PageInfo::new("export", "Export").search_words([Word::keyed("trial.pressure", "Tablet pressure")])])
+        .custom_page("export")
+        .custom_page("other");
+    doc.relabel(&host);
+    let pages = PreferencesModel::pages(&doc);
+    let find = |query| {
+        let matcher = Matcher::new(&Folder::new("de"), query);
+        list_pages(&pages, &matcher).into_iter().map(|listed| &pages[listed.index]).collect::<Vec<_>>()
+    };
+    let listed = find("tablet pressure");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "export");
+    assert!(listed[0].custom && listed[0].groups.is_empty());
+    assert_eq!(find("stiftdruck")[0].id, "export");
+    assert_eq!(find("export")[0].id, "export");
+    assert!(find("unrelated").is_empty());
 }

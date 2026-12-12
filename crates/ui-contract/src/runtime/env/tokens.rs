@@ -4,7 +4,7 @@ use super::root::{ResolvedRoot, RootEnv};
 use crate::runtime::egui::pass;
 use crate::runtime::pass_state;
 use crate::style::UiTokens;
-use craft_theme::{AppId, AppSizes, Appearance, Contrast, Mode, Rgba, SUITE_DEFAULT, Size, TextSize, ThemeDef, ThemeId, builtins};
+use craft_theme::{AccentSeeds, AppId, AppSizes, Appearance, Contrast, Mode, SUITE_DEFAULT, Size, TextSize, ThemeDef, ThemeId, builtins};
 use egui::Context;
 use std::sync::Arc;
 
@@ -112,8 +112,9 @@ fn resolve_inputs(inputs: &TokenInputs) -> Arc<UiTokens> {
             .find_map(|id| themes.iter().find(|theme| theme.id.as_str() == id))
             .unwrap_or(&themes[0]),
     };
-    let accented = inputs.accent.map(|seed| theme.with_accent(seed));
-    Arc::new(UiTokens::of_theme(accented.as_ref().unwrap_or(theme), appearance, inputs.app.as_ref(), &inputs.sizes))
+    let accented = inputs.accent.map(|seeds| theme.with_accents(seeds));
+    let tokens = UiTokens::of_theme(accented.as_ref().unwrap_or(theme), appearance, inputs.app.as_ref(), &inputs.sizes);
+    Arc::new(if inputs.message { tokens.message_box() } else { tokens })
 }
 
 /// What the resolved root tokens depend on. The sizes are compared by identity, as `set_input` does.
@@ -123,13 +124,15 @@ pub(crate) struct TokenInputs {
     pub(super) theme: ThemeId,
     pub(super) theme_def: Option<Arc<ThemeDef>>,
     /// The user's accent over the theme.
-    pub(super) accent: Option<Rgba>,
+    pub(super) accent: Option<AccentSeeds>,
     pub(super) mode: Mode,
     pub(super) contrast: Contrast,
     pub(super) density: Size,
     pub(super) text_size: TextSize,
     /// The app whose `[apps.<id>]` theme pins apply over the chosen theme.
     pub(super) app: Option<AppId>,
+    /// The set is a message box's (`ThemeScope::message_box`).
+    pub(super) message: bool,
 }
 
 impl TokenInputs {
@@ -145,6 +148,7 @@ impl TokenInputs {
             density: root.density,
             text_size: root.text_size,
             app,
+            message: false,
         }
     }
 
@@ -160,6 +164,7 @@ impl TokenInputs {
             && self.density == other.density
             && self.text_size == other.text_size
             && self.app == other.app
+            && self.message == other.message
     }
 
     fn same(&self, other: &TokenInputs) -> bool {
@@ -172,6 +177,7 @@ impl TokenInputs {
             && self.density == other.density
             && self.text_size == other.text_size
             && self.app == other.app
+            && self.message == other.message
     }
 }
 

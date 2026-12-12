@@ -257,6 +257,8 @@ fn walk(bytes: &[u8], start: usize, len: usize, o: Order, depth: usize, budget: 
     for k in 0..n as usize {
         let Some(left) = budget.checked_sub(1) else { return };
         *budget = left;
+        #[cfg(test)]
+        tests::count_record_visit();
         let at = abs_tbl + 2 + k * 10;
         let (Some(tc), Some(rl), Some(ro)) = (u16_at(bytes, at, o), u32_at(bytes, at + 2, o), u32_at(bytes, at + 6, o)) else { return };
         if tc & 0xc000 != 0 {

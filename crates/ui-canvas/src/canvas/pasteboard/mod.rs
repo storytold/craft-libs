@@ -9,7 +9,7 @@ pub(crate) mod stories;
 use super::space::canvas_space;
 use crate::contract::overlay::{Dismiss, LayerRole, Outside};
 use crate::contract::{
-    Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _,
+    Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _,
     Props as _, Rename, Role, Show as _,
 };
 use crate::primitives::{Checker, CheckerArea, PaintShape, PaintSlot, Rule, StrokeColor, StrokeWidth, TextRun, paint_surround};
@@ -90,7 +90,7 @@ pub enum ArtboardEdge {
 }
 
 /// The edge of the active artboard under [`ArtboardEdge::Plain`]: black.
-const PLAIN_ACTIVE: DataColor = DataColor::new(Color32::BLACK);
+const PLAIN_ACTIVE: DataColor = DataColor::new(Color32::from_gray(0));
 /// The edge of another artboard under [`ArtboardEdge::Plain`]: grey 120.
 const PLAIN_OTHER: DataColor = DataColor::new(Color32::from_gray(120));
 
@@ -245,6 +245,8 @@ pub struct Pasteboard<'a> {
     /// The size of each page's name, measured in `parts`; `None` for a page without one and for one whose page is
     /// narrower than the name's readable least.
     name_sizes: Vec<Option<Vec2>>,
+    /// The visible pasteboard pieces, shared by the hit regions and painting.
+    visible_quads: Vec<[Pos2; 4]>,
     /// The page whose name is being renamed, read from the rename's memory in `update`.
     renaming_at: Option<usize>,
     name_clicked: Option<(usize, Mods)>,
@@ -263,6 +265,7 @@ impl<'a> Pasteboard<'a> {
             uncovered: &[],
             shows_outside: false,
             name_sizes: Vec::new(),
+            visible_quads: Vec::new(),
             renaming_at: None,
             name_clicked: None,
             rename: None,
@@ -430,8 +433,9 @@ impl Component for Pasteboard<'_> {
                 .priority(HitPriority::new(HitLevel::Body, 0))
                 .pointer_only("the application's artboard list selects the same page");
         }
-        let visible = Self::quads(&space.view, self.pages, self.uncovered).into_iter().filter(|quad| bounds(quad).intersects(space.view.rect));
-        for (at, quad) in visible.enumerate() {
+        self.visible_quads = Self::quads(&space.view, self.pages, self.uncovered);
+        self.visible_quads.retain(|quad| bounds(quad).intersects(space.view.rect));
+        for (at, quad) in self.visible_quads.iter().enumerate() {
             cx.part(QUAD.at(at as u64), HitShape::Polygon(quad.to_vec()))
                 .sense(Sense::empty())
                 .holds_drafts()
@@ -474,11 +478,11 @@ impl Component for Pasteboard<'_> {
         let (view, style) = (space.view, cx.style);
         let draw = ui.draw();
         let edges = ui.content_painter(cx);
-        // What lies under the pages (their shadows and fills) marks where it starts; it moves into the canvas's picture
+        // What lies under the pages (their shadows, fills and line edges) marks where it starts; it moves into the canvas's picture
         // slot, in show order before the pictures, so every picture lies over it. The surround of plain pages goes
         // with it, so a picture reaching past the page (copies around it, pixels past the canvas) shows over it; the
         // surround between artboards paints over the pictures and hides the document there, except where `uncovered`
-        // leaves it open. The page edges and names, which mark the pages, paint in place over the pictures. Outside a
+        // leaves it open. The artboard edges and names, which mark the boards, paint in place over the pictures. Outside a
         // canvas, or in a space with no slot, everything paints in place.
         let under = space.picture_slot().map(|_| PaintSlot::reserve(&edges.painter));
         let artboards = self.pages.iter().any(|page| page.active.is_some()) && !self.shows_outside;
@@ -487,10 +491,12 @@ impl Component for Pasteboard<'_> {
         let fill = space.pasteboard().fill();
         let look = style.surround.shown(cx.env.canvas_pattern());
         let surround = || {
-            for quad in Self::quads(&view, self.pages, self.uncovered).iter().filter(|quad| bounds(quad).intersects(view.rect)) {
-                match fill {
-                    Some(color) => draw.data_fill(&polygon(quad), color),
-                    None => paint_surround(&edges.painter, CheckerArea::Quad(*quad), &look),
+            if let Some(color) = fill {
+                let pieces: Vec<_> = self.visible_quads.iter().map(|quad| quad.to_vec()).collect();
+                draw.data_fill_tiled(&pieces, color);
+            } else {
+                for &quad in &self.visible_quads {
+                    paint_surround(&edges.painter, CheckerArea::Quad(quad), &look);
                 }
             }
         };
@@ -512,15 +518,20 @@ impl Component for Pasteboard<'_> {
             }
         };
         let shown = |page: &PageFrame| page.name.is_some() || bounds(&view.quad(page.rect)).intersects(view.rect);
-        for page in self.pages.iter().filter(|page| shown(page)) {
-            let quad = view.quad(page.rect);
-            if self.border == PageBorder::DropShadow {
+        // Every shadow paints before any page, and every page before any line edge, so a page's shadow or fill does not
+        // cover a neighboring page that touches or overlaps it.
+        if self.border == PageBorder::DropShadow {
+            for page in self.pages.iter().filter(|page| shown(page)) {
+                let quad = view.quad(page.rect);
                 if aligned {
                     draw.surface_styled(bounds(&quad), &style.shadow);
                 } else {
                     draw.fill(&polygon(&quad.map(|corner| corner + style.shadow_offset)), style.turned_shadow);
                 }
             }
+        }
+        for page in self.pages.iter().filter(|page| shown(page)) {
+            let quad = view.quad(page.rect);
             match page.fill {
                 Some(PageFill::Color(color)) => draw.data_fill(&polygon(&quad), color),
                 Some(PageFill::Checker(checker)) => {
@@ -528,6 +539,12 @@ impl Component for Pasteboard<'_> {
                     edges.painter.add(grid);
                 }
                 None => {}
+            }
+        }
+        // A plain page's edge is part of the page, under what the document draws past it.
+        if self.border == PageBorder::Line {
+            for page in self.pages.iter().filter(|page| shown(page)) {
+                edge(&view.quad(page.rect), style.outline.egui(), style.outline.into(), false);
             }
         }
         if let Some(under) = under {
@@ -540,9 +557,6 @@ impl Component for Pasteboard<'_> {
         }
         for (at, page) in self.pages.iter().enumerate().filter(|(_, page)| shown(page)) {
             let quad = view.quad(page.rect);
-            if self.border == PageBorder::Line {
-                edge(&quad, style.outline.egui(), style.outline.into(), false);
-            }
             if let Some(active) = page.active {
                 match self.artboard_edge {
                     ArtboardEdge::Accent => {
@@ -587,10 +601,12 @@ impl Component for Pasteboard<'_> {
             // Typing needs room beyond a name cut to its page: the field is as wide as the page.
             Some(Rect::from_min_size(rect.min, Vec2::new(rect.width().max(bounds(&space.view.quad(page.rect)).width()), rect.height())))
         });
+        // The layer has no padding: the field fills it and lies over the name's row.
         let layer = Overlay::popover()
             .dismiss(Dismiss::new().outside(Outside::Keep))
             .focus(FocusPolicy::POPUP.initial(Initial::First))
-            .role(LayerRole::InPlaceEditor);
+            .role(LayerRole::InPlaceEditor)
+            .pad(Pad::None);
         let layer = match field.or(state.shown) {
             Some(rect) => layer.placed(rect),
             None => layer,

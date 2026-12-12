@@ -117,12 +117,14 @@ pub struct ChannelRow<K> {
     pub targeted: bool,
     /// The host supports deleting this individual process colour row. Off by default.
     pub allow_color_deletion: bool,
+    /// On a Quick Mask row, disable Save Selection and let the footer's Delete report this row to the host.
+    pub quick_mask_footer: bool,
 }
 
 impl<K> ChannelRow<K> {
     /// A visible, untargeted row.
     pub fn new(key: K, kind: ChannelKind, name: impl Into<String>) -> Self {
-        Self { key, kind, name: name.into(), visible: true, targeted: false, allow_color_deletion: false }
+        Self { key, kind, name: name.into(), visible: true, targeted: false, allow_color_deletion: false, quick_mask_footer: false }
     }
 
     pub(super) fn can_delete_color(&self) -> bool {

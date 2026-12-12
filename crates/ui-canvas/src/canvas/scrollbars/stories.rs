@@ -1,15 +1,15 @@
 //! Stories of the scroll bars.
 
-use super::{CanvasScrollbars, HORIZONTAL, VERTICAL};
-use crate::canvas::Canvas;
-use crate::canvas::testing::canvas_story::{StoryDocument, on_canvas_with, story_view};
+use super::{CanvasScrollbars, HORIZONTAL, ShownBars, VERTICAL};
+use crate::canvas::testing::canvas_story::{StoryDocument, StoryPicture, StoryShape, accent, on_canvas_with, paint_shapes, story_view};
+use crate::canvas::{Canvas, canvas_space};
 use crate::contract::{Show as _, Validity};
-use crate::runtime::env::{Label, Message};
+use crate::runtime::env::{Env, Label, Message};
 use crate::testing::stage;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, Target, story};
-use craft_behavior::kurbo::{Point, Rect as DocRect};
+use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{CanvasView, Mixed};
-use egui::{Rect, Ui, Vec2, vec2};
+use egui::{Color32, Rect, Ui, Vec2, vec2};
 
 /// How far the thumb is dragged, in drag thresholds.
 const DRAG_THRESHOLDS: f32 = 3.0;
@@ -34,6 +34,36 @@ const LAST_CENTRE_X: f64 = 0.0;
 
 fn view_over(ui: &Ui, rect: Rect) -> CanvasView {
     story_view(rect, ui.pixels_per_point(), CENTRE, ZOOM)
+}
+
+fn shown_bars(ui: &mut Ui, data: &mut StoryData, bars: ShownBars, fitted: bool) -> StoryOutput {
+    let room = stage(ui);
+    let initial = if fitted { CanvasView::new(Rect::NOTHING, SHOWN.centre(), 1.0) } else { view_over(ui, room) };
+    let (view, view_at) = data.value_at("view", initial);
+    let given = *view;
+    let shapes = [StoryShape::filled(&DocRect::new(80.0, 80.0, 720.0, 520.0), accent(ui, 0.6))];
+    let picture = StoryPicture::new(800, 600, |p| paint_shapes(&shapes, Color32::TRANSPARENT, p));
+    on_canvas_with(ui, room, Canvas::new("Document").document(Size::new(800.0, 600.0)).view(given), Some(&picture), |ui, at| {
+        if let Some(space) = canvas_space(&Env::of(ui).view()) {
+            *view = space.view;
+        }
+        CanvasScrollbars::new("Scroll bars", view_at.bind(&mut *view), DOCUMENT).bars(bars).show_at(ui, at)
+    })
+}
+
+#[story(CanvasScrollbars<'static>, covers = [Default], drive = Drive::Never)]
+fn bars_overflowing_fitted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    shown_bars(ui, data, ShownBars::Overflowing, true)
+}
+
+#[story(CanvasScrollbars<'static>, covers = [Default], drive = Drive::Custom(drag_thumb))]
+fn bars_overflowing_zoomed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    shown_bars(ui, data, ShownBars::Overflowing, false)
+}
+
+#[story(CanvasScrollbars<'static>, covers = [Default], drive = Drive::Custom(drag_vertical_thumb))]
+fn bars_vertical(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    shown_bars(ui, data, ShownBars::Vertical, false)
 }
 
 fn drag_thumb(fixture: &mut Fixture) {
