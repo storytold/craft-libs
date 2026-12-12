@@ -3,7 +3,8 @@
 //! last column's right); WordCraft's cells each have all four sides.
 
 use crate::text::tests::{NS_T, package};
-use crate::text::{export, import};
+use crate::text::{export, import, parse};
+use craft_flow::{Cell, FBlock};
 use craft_wordmodel::props::{Border, BorderStyle, Borders, CellProps};
 use craft_wordmodel::{Block, Document, Rgb};
 
@@ -345,4 +346,134 @@ fn a_new_left_to_right_table_ignores_a_right_to_left_default() {
     let back = import(&export(&d).unwrap()).unwrap();
     let dirs: Vec<bool> = back.body.iter().filter_map(|b| if let Block::Table(t) = &**b { Some(t.props.bidi_visual) } else { None }).collect();
     assert_eq!(dirs, [true, false], "the file's table keeps the default, the new one its own");
+}
+
+#[test]
+fn table_repeats_expand_rows_and_cells() {
+    // #1342: `table:number-rows-repeated` and `table:number-columns-repeated` are counted, so
+    // repeated populated rows and cells survive and repeated blanks keep later cells in place.
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table>
+            <table:table-column table:number-columns-repeated="4"/>
+            <table:table-row table:number-rows-repeated="2"><table:table-cell table:number-columns-repeated="2"><text:p>R</text:p></table:table-cell><table:table-cell><text:p>End</text:p></table:table-cell></table:table-row>
+            <table:table-row><table:table-cell><text:p>A</text:p></table:table-cell><table:covered-table-cell table:number-columns-repeated="2"/><table:table-cell><text:p>B</text:p></table:table-cell></table:table-row>
+            <table:table-row><table:table-cell table:number-columns-spanned="2" table:number-columns-repeated="2"><text:p>S</text:p></table:table-cell><table:covered-table-cell/><table:covered-table-cell/></table:table-row>
+            </table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    let texts = |r: &[Cell]| r.iter().map(Cell::text).collect::<Vec<_>>();
+    // The row repeated twice, its first cell twice.
+    assert_eq!(t.rows.len(), 4);
+    assert_eq!(texts(&t.rows[0]), ["R", "R", "End"]);
+    assert_eq!(texts(&t.rows[1]), ["R", "R", "End"]);
+    // A covered cell repeated twice keeps B in the fourth column.
+    let cells: Vec<(String, bool)> = t.rows[2].iter().map(|c| (c.text(), c.covered)).collect();
+    assert_eq!(cells, [("A".to_string(), false), (String::new(), true), (String::new(), true), ("B".to_string(), false)]);
+    // A spanning cell repeated twice, its covered columns owed twice.
+    let cells: Vec<(String, u32)> = t.rows[3].iter().map(|c| (c.text(), c.colspan)).collect();
+    assert_eq!(cells, [("S".to_string(), 2), ("S".to_string(), 2)]);
+}
+
+#[test]
+fn table_repeats_stop_at_the_caps() {
+    // Hostile repeat counts are clamped to the document table's own limits.
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table>
+            <table:table-row><table:table-cell table:number-columns-repeated="4000000000"><text:p>x</text:p></table:table-cell></table:table-row>
+            <table:table-row table:number-rows-repeated="4000000000"><table:table-cell><text:p>y</text:p></table:table-cell></table:table-row>
+            </table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    assert_eq!(t.rows.first().map(|r| r.len()), Some(craft_wordmodel::table::MAX_COLS));
+    assert_eq!(t.rows.len(), craft_wordmodel::table::MAX_ROWS);
+}
+
+#[test]
+fn repeated_spanning_cells_respect_the_column_cap() {
+    let max_cols = craft_wordmodel::table::MAX_COLS;
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-row><table:table-cell table:number-columns-spanned="2" table:number-columns-repeated="{max_cols}"><text:p>x</text:p></table:table-cell><table:covered-table-cell table:number-columns-repeated="{max_cols}"/></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    let row = &t.rows[0];
+    let occupied: usize = row.iter().map(|c| c.colspan as usize).sum();
+    assert!(occupied <= max_cols, "{occupied} occupied columns exceed {max_cols}");
+    assert_eq!(row.len(), max_cols / 2 + 1);
+    assert_eq!(occupied, max_cols);
+    assert!(row.last().is_some_and(|c| c.covered));
+}
+
+/// Cells in `blocks`, the tables nested in them counted too.
+fn all_cells(blocks: &[FBlock]) -> usize {
+    blocks
+        .iter()
+        .map(|b| match b {
+            FBlock::Table(t) => t.rows.iter().flatten().map(|c| 1 + all_cells(&c.blocks)).sum(),
+            FBlock::Para(_) => 0,
+        })
+        .sum()
+}
+
+#[test]
+fn nested_repeats_do_not_multiply_into_millions_of_cells() {
+    // A few hundred bytes: a row repeated 32767 times holding a cell repeated 63 times holding a
+    // table that repeats the same way. Every repeat is within the table's own caps; only the
+    // document-wide limit on repeated copies bounds the whole.
+    let inner = r#"<table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell table:number-columns-repeated="63"><text:p>i</text:p></table:table-cell></table:table-row></table:table>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell table:number-columns-repeated="63">{inner}</table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    assert!(all_cells(&f.blocks) <= super::super::limits::MAX_REPEAT_WEIGHT, "the repeats built {} cells", all_cells(&f.blocks));
+    // What fits is still expanded: the innermost table, read first, has its repeats.
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    let Some(FBlock::Table(inner)) = t.rows[0][0].blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no nested table") };
+    assert!(inner.rows.len() > 1 && inner.rows[0].len() > 1);
+}
+
+#[test]
+fn repeats_past_the_budget_are_kept_once() {
+    // Rows and cells with content, repeated beyond what the document's budget pays for, come in
+    // once; the rows after them are still read.
+    let rows = r#"<table:table-row table:number-rows-repeated="32767"><table:table-cell table:number-columns-repeated="63"><text:p>x</text:p></table:table-cell></table:table-row>"#.repeat(4);
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table>{rows}<table:table-row><table:table-cell><text:p>last</text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    assert!(all_cells(&f.blocks) <= super::super::limits::MAX_REPEAT_WEIGHT);
+    assert_eq!(t.rows.last().map(|r| r[0].text()), Some("last".to_string()));
+}
+
+/// Cells in the wordmodel `blocks`, the tables nested in them counted too.
+fn model_cells(blocks: &[std::sync::Arc<Block>]) -> usize {
+    blocks.iter().filter_map(|b| b.as_table()).map(|t| t.rows.iter().flat_map(|r| &r.cells).map(|c| 1 + model_cells(&c.blocks)).sum::<usize>()).sum()
+}
+
+#[test]
+fn repeats_in_headers_and_footers_share_the_documents_budget() {
+    // Many master pages, each with a header and a footer holding the same nested repeated table:
+    // the budget is one for the whole file, not one per header or footer.
+    let inner = r#"<table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell table:number-columns-repeated="63"><text:p>i</text:p></table:table-cell></table:table-row></table:table>"#;
+    let table = format!(
+        r#"<table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell table:number-columns-repeated="63">{inner}</table:table-cell></table:table-row></table:table>"#
+    );
+    let masters: String = (0..20)
+        .map(|i| format!(r#"<style:master-page style:name="M{i}" style:page-layout-name="pm1"><style:header>{table}</style:header><style:footer>{table}</style:footer></style:master-page>"#))
+        .collect();
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm"/></style:page-layout></office:automatic-styles><office:master-styles>{masters}</office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&package(&content, Some(&styles))).unwrap();
+    let total: usize = d.parts.values().map(|p| model_cells(&p.blocks)).sum();
+    assert!(d.parts.len() > 1, "the headers and footers were read");
+    // The budget plus the one copy of each row and cell that is always kept.
+    let limit = super::super::limits::MAX_REPEAT_WEIGHT + 4 * d.parts.len();
+    assert!(total <= limit, "the headers and footers built {total} cells (limit {limit})");
 }

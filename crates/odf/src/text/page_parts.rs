@@ -71,7 +71,8 @@ impl Parts {
 /// [`add`] puts those parts into the document.
 /// `objects`: the package's entry names and manifest media types, for embedded objects.
 /// `spaces_left` is the document's [`MAX_EXTRA_SPACES`] budget, which the body read after them
-/// goes on with.
+/// goes on with; `repeat_left` is likewise what is left of the document's
+/// [`MAX_REPEAT_WEIGHT`] budget for repeated table rows and cells.
 pub(super) fn read(
     xml: &[u8],
     styles: &Styles,
@@ -79,6 +80,7 @@ pub(super) fn read(
     fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     objects: (&[String], &std::collections::HashMap<String, String>),
     spaces_left: &mut usize,
+    repeat_left: &mut usize,
 ) -> Parts {
     let mut found: Vec<(String, Slot, Vec<(Ev, usize)>)> = Vec::new();
     let mut master: Option<String> = None;
@@ -131,12 +133,14 @@ pub(super) fn read(
         reader.in_text = true;
         (reader.entries, reader.manifest) = (objects.0, Some(objects.1));
         reader.spaces_left = *spaces_left;
+        reader.repeat_budget = *repeat_left;
         reader.markup = xml;
         for (ev, end) in evs {
             reader.tag_end = end;
             reader.feed(ev);
         }
         *spaces_left = reader.spaces_left;
+        *repeat_left = reader.repeat_budget;
         out.watermark = out.watermark.take().or(reader.watermark.take());
         out.parts.push((if kind.footer() { PartKind::Footer } else { PartKind::Header }, reader.take_blocks()));
         if let Some(sec) = pages.masters.get_mut(&name) {
