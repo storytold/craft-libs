@@ -41,18 +41,20 @@ const PALETTE_AT: Rect = Rect { min: Pos2::new(200.0, 150.0), max: Pos2::new(600
 const PALETTE_TITLE: &str = "Tools";
 
 /// The palettes' specs: palettes named `PALETTE_TITLE` with `rights`. `least` keeps them no smaller than
-/// `PALETTE_LEAST`; `stepped` lays panel 1's content in a grid, as a toolbar's that never collapses, beside a canvas.
+/// `PALETTE_LEAST`; `stepped` lays panel 1's content in a grid, as a toolbar's that never collapses, beside a canvas;
+/// `sized` floats them at `PALETTE_FLOAT`.
 #[derive(Clone, Copy, PlainData)]
 struct Specs {
     rights: Permissions,
     least: bool,
     stepped: bool,
+    sized: bool,
 }
 
 impl Specs {
     /// Palettes with `rights`.
     fn with(rights: Permissions) -> Tracked<Specs> {
-        Tracked::new(Specs { rights, least: false, stepped: false })
+        Tracked::new(Specs { rights, least: false, stepped: false, sized: false })
     }
 }
 
@@ -62,6 +64,7 @@ impl PanelSpecs<u32> for Specs {
             (true, 1) => PanelSpec::new(PALETTE_TITLE).grid(tools_grid()),
             (true, _) => PanelSpec::new("Canvas"),
             _ if self.least => PanelSpec::new(PALETTE_TITLE).limits(SizeLimits::at_least(PALETTE_LEAST)),
+            _ if self.sized => PanelSpec::new(PALETTE_TITLE).float_size(PALETTE_FLOAT),
             _ => PanelSpec::new(PALETTE_TITLE),
         }
     }
@@ -357,7 +360,7 @@ impl NativeDock {
         let windows = Windows::with(InstallSpec::new(shell, system));
         windows.root_info(info(true, MAIN_AT));
         let workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![2], 0)), vec![palette])));
-        let specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, stepped });
+        let specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, stepped, sized: false });
         NativeDock {
             windows,
             workspace,
@@ -1533,10 +1536,9 @@ fn a_collapsed_native_palette_on_macos_is_resized_by_appkit_in_its_width_only() 
     assert!(least.y == most.y && (least.y - strip.height()).abs() <= 0.5, "the height is fixed to the strip's: {least:?}..{most:?}, {strip:?}");
     assert!(least.x < most.x, "the width resizes: {least:?}..{most:?}");
 
-    // A press and drag at the strip's free side, in its title row, clear of the double arrow at the end it keeps to:
-    // no app grip stands there, so nothing asks the OS for a resize.
-    let end = strip.max.x >= FLOAT_AT.max.x - 1.0 && strip.min.x > FLOAT_AT.min.x + 1.0;
-    let side = Pos2::new(if end { 2.0 } else { strip.width() - 2.0 }, 4.0);
+    // A press and drag at the strip's start side, in its title row, clear of the double arrow at the row's end: no
+    // app grip stands there, so nothing asks the OS for a resize.
+    let side = Pos2::new(2.0, 4.0);
     let mut sent = Vec::new();
     for events in [vec![moved(side)], vec![press(side)], vec![moved(side + Vec2::new(0.0, 1.0))], vec![release(side)], vec![]] {
         sent.extend(follow(&mut dock, &mut at, events));
@@ -1650,9 +1652,8 @@ fn a_click_on_the_double_arrow_of_a_collapsed_native_palette_expands_it() {
     assert!(dock.workspace.layout().floating[0].column.iconic, "the column is collapsed");
     assert!(at.width() < FLOAT_AT.width(), "the OS window shows the strip: {at:?}");
 
-    // The double arrow is the title row's square at the end the strip keeps to: a point just inside its outer corner.
-    let end = at.max.x >= FLOAT_AT.max.x - 1.0 && at.min.x > FLOAT_AT.min.x + 1.0;
-    let arrow = Pos2::new(if end { at.width() - 4.0 } else { 4.0 }, 4.0);
+    // The double arrow is the title row's square at its end: a point just inside its outer corner.
+    let arrow = Pos2::new(at.width() - 4.0, 4.0);
     let mut actions = Vec::new();
     for events in [vec![moved(arrow)], vec![press(arrow)], vec![release(arrow)], vec![], vec![]] {
         actions.extend(frame(&mut dock, &mut at, events));
@@ -2094,7 +2095,7 @@ fn a_native_palette_is_never_sized_below_its_limits() {
             let _ = DockArea::new(
                 "Native dock",
                 Bind::bound(workspace),
-                &Tracked::new(Specs { rights: Permissions::ALL, least: true, stepped: false }),
+                &Tracked::new(Specs { rights: Permissions::ALL, least: true, stepped: false, sized: false }),
                 &mut Least,
                 DockConfig::default().native_windows(true),
             )
@@ -3084,4 +3085,125 @@ fn a_native_palettes_tab_dropped_on_free_room_of_the_main_window_moves_its_windo
         "the pointer is on its title row: {after:?}"
     );
     assert!((after.size() - before.size()).length() < 1.0, "the window keeps its size: {before:?} -> {after:?}");
+}
+
+/// A native palette's tab dragged out of its window and released over the desktop, away from the main window, floats
+/// the palette where it was let go: its OS window lands under the pointer, outside the main window, at its own size.
+/// The tear-off used to read the pointer in the main window's points and fit the window into the main window, at the
+/// in-app float size.
+#[trial]
+fn a_native_palettes_tab_released_outside_the_main_window_floats_it_under_the_pointer() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Windows, Arc::clone(&system));
+    let palette = dock.palette.expect("the palette has its window");
+    let before = window_rect(&dock, palette);
+    let tab = node_rect(dock.palette_tree.as_ref().expect("the palette's tree"), PALETTE_TITLE, Role::TAB).expect("the palette's tab").center();
+    let start = before.min + tab.to_vec2();
+    let drop_at = Pos2::new(before.center().x, before.max.y + 200.0);
+    assert!(!MAIN_AT.contains(drop_at) && !before.contains(drop_at), "the drop lands on the desktop, outside both windows");
+    let local = |desktop: Pos2| desktop - before.min.to_vec2();
+    system.set_pointer(Some([start.x, start.y]));
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    for events in [vec![moved(tab)], vec![press(tab)]] {
+        dock.frame(events);
+    }
+    let step = (drop_at - start) / 4.0;
+    let mut at = start;
+    for _ in 0..4 {
+        at += step;
+        system.set_pointer(Some([at.x, at.y]));
+        dock.frame(vec![moved(local(at))]);
+    }
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    for events in [vec![release(local(drop_at))], vec![], vec![], vec![], vec![]] {
+        dock.frame(events);
+    }
+    assert!(dock.workspace.layout().floating.iter().any(|window| window.contains(&1)), "the palette still floats");
+    let after = window_rect(&dock, palette);
+    assert!(
+        after.x_range().contains(drop_at.x) && (after.min.y..=after.min.y + ROW_AT.y * 2.0).contains(&drop_at.y),
+        "the pointer is on its title row: {after:?}"
+    );
+    assert!(!MAIN_AT.intersects(after), "the window stays outside the main window: {after:?}");
+    assert!((after.size() - before.size()).length() < 1.0, "the window keeps its size: {before:?} -> {after:?}");
+}
+
+/// The float size a sized palette ([`Specs`]) has of its own, unlike its window's.
+const PALETTE_FLOAT: Vec2 = Vec2::new(240.0, 160.0);
+
+/// Drags the tab of `dock`'s palette from its window to the desktop below it, clear of the main window, and releases
+/// it there: the release point in desktop points and the rect the dock floats the palette at.
+fn tear_palette_off_to_the_desktop(dock: &mut NativeDock, system: &FakeSystem) -> (Pos2, Rect) {
+    let before = window_rect(dock, dock.palette.expect("the palette has its window"));
+    let tab = node_rect(dock.palette_tree.as_ref().expect("the palette's tree"), PALETTE_TITLE, Role::TAB).expect("the palette's tab").center();
+    let start = before.min + tab.to_vec2();
+    let drop_at = Pos2::new(before.center().x, before.max.y + 200.0);
+    assert!(!MAIN_AT.contains(drop_at) && !before.contains(drop_at), "the drop lands on the desktop, outside both windows");
+    let local = |desktop: Pos2| desktop - before.min.to_vec2();
+    system.set_pointer(Some([start.x, start.y]));
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    for events in [vec![moved(tab)], vec![press(tab)]] {
+        dock.frame(events);
+    }
+    let step = (drop_at - start) / 4.0;
+    let mut at = start;
+    for _ in 0..4 {
+        at += step;
+        system.set_pointer(Some([at.x, at.y]));
+        dock.frame(vec![moved(local(at))]);
+    }
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    let mut actions = Vec::new();
+    for events in [vec![release(local(drop_at))], vec![], vec![]] {
+        actions.extend(dock.frame(events).0);
+    }
+    let rect = actions
+        .iter()
+        .find_map(|action| if let Action::Float { panel: 1, rect, .. } = action { Some(*rect) } else { None })
+        .expect("the release floats the palette");
+    (drop_at, rect)
+}
+
+/// A minimized native palette's tab torn off to the desktop floats the palette expanded, as a float opens: its window
+/// has room for the body below its title row and tab strip, not only the strip's height the minimized group had.
+#[trial]
+fn a_minimized_native_palettes_tab_torn_off_floats_it_with_room_for_its_body() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Windows, Arc::clone(&system));
+    Arc::make_mut(&mut dock.workspace).apply(Action::set_minimized(1, true), false, |_| Permissions::ALL).expect("the group minimizes");
+    // The OS follows the window's size commands, and the window reports where it is.
+    let mut at = FLOAT_AT;
+    for _ in 0..3 {
+        for command in dock.frame(vec![]).1 {
+            if let ViewportCommand::InnerSize(size) = command {
+                at = Rect::from_min_size(at.min, size);
+            }
+        }
+        dock.windows.child_info(info(true, at));
+    }
+    let strips = window_rect(&dock, dock.palette.expect("the palette has its window"));
+    assert!(strips.height() < FLOAT_AT.height() / 4.0, "the minimized window shrinks to its title row and strip: {strips:?}");
+    let (_, float) = tear_palette_off_to_the_desktop(&mut dock, &system);
+    assert!(float.height() > strips.height() + 1.0, "the torn-off window has room for its body: {float:?}, minimized {strips:?}");
+    assert!(float.height() <= FLOAT_AT.height() + 1.0, "and is no taller than the expanded window: {float:?}");
+}
+
+/// A native palette with a float size of its own, torn off to the desktop, floats at that size and not its window's.
+#[trial]
+fn a_native_palettes_tab_torn_off_floats_it_at_its_own_float_size() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Windows, Arc::clone(&system));
+    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, stepped: false, sized: true });
+    dock.frame(vec![]);
+    let window = window_rect(&dock, dock.palette.expect("the palette has its window"));
+    assert!((window.size() - PALETTE_FLOAT).length() > 1.0, "the window's size is not the palette's float size: {window:?}");
+    let (drop_at, float) = tear_palette_off_to_the_desktop(&mut dock, &system);
+    assert!((float.size() - PALETTE_FLOAT).length() < 1.0, "the palette floats at its own size: {float:?}");
+    // The float's rect is in the main window's points, as the floating layout's; the release point is the desktop's.
+    let desktop = float.translate(MAIN_AT.min.to_vec2());
+    assert!(
+        desktop.x_range().contains(drop_at.x) && (desktop.min.y..=desktop.min.y + ROW_AT.y * 2.0).contains(&drop_at.y),
+        "the pointer is on its title row: {desktop:?}"
+    );
+    assert!(!MAIN_AT.intersects(desktop), "outside the main window: {desktop:?}");
 }

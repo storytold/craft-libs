@@ -1291,7 +1291,7 @@ impl Component for HeaderText<'_> {
         ui.draw().text(text, &run);
         if let Some((descending, side, gap)) = mark {
             let slot = Flow::new(rest.span(gap, side), rtl);
-            let id = IconId::new(if descending { "sort_descending" } else { "sort_ascending" });
+            let id = IconId::new(if descending { "arrow_down" } else { "arrow_up" });
             ui.draw().icon(slot.align(Vec2::splat(side), Align::Min, Align::Center), &IconSpec::svg(id));
         }
         self.paint_remove(ui, cx);

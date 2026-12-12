@@ -280,13 +280,19 @@ pub fn wrapped_canvas(view: &CanvasView, document: Size, canvas: ScreenRect) -> 
 /// Fill Screen: centre the document and zoom until it covers `view.rect`; one axis may extend
 /// past the canvas.
 pub fn fill(view: &mut CanvasView, size: Size, pixels_per_point: f32, scheme: &ZoomScheme) {
+    fill_rect(view, Rect::new(0.0, 0.0, size.width, size.height), pixels_per_point, scheme);
+}
+
+/// [`fill`] for a document that covers `document`, which may start anywhere.
+pub fn fill_rect(view: &mut CanvasView, document: Rect, pixels_per_point: f32, scheme: &ZoomScheme) {
+    let size = document.size();
     let (shown_w, shown_h, sin, cos) = shown_extent(view, size);
     let (rw, rh) = (f64::from(view.rect.width()), f64::from(view.rect.height()));
     // The canvas rectangle's extent along the document's axes, which the document must cover.
     let (ex, ey) = (rw * cos + rh * sin, rw * sin + rh * cos);
     let device = scheme.clamp((ex / shown_w).max(ey / shown_h) * f64::from(pixels_per_point), size);
     view.zoom = CanvasView::points_per_unit(device, pixels_per_point);
-    view.center = Point::new(size.width / 2.0, size.height / 2.0);
+    view.center = document.center();
 }
 
 /// Set the zoom to `device_zoom` (clamped by the caller) keeping the document point under
@@ -313,12 +319,17 @@ pub fn anchor(view: &mut CanvasView, screen: Pos2, doc: Point, device_zoom: f64,
 /// the window after a few notches; Photoshop keeps it in view). Clamped in document space, so a
 /// turned or mirrored view behaves the same.
 pub fn wheel_anchor(view: &CanvasView, screen: Pos2, size: Size) -> Pos2 {
+    wheel_anchor_in(view, screen, Rect::new(0.0, 0.0, size.width, size.height))
+}
+
+/// [`wheel_anchor`] for a document that covers `document`, which may start anywhere.
+pub fn wheel_anchor_in(view: &CanvasView, screen: Pos2, document: Rect) -> Pos2 {
     let d = view.to_doc(screen);
-    let usable = |v: f64| v.is_finite() && v > 0.0;
-    if !usable(size.width) || !usable(size.height) || !d.x.is_finite() || !d.y.is_finite() {
+    let usable = document.is_finite() && document.x0 < document.x1 && document.y0 < document.y1;
+    if !usable || !d.x.is_finite() || !d.y.is_finite() {
         return screen;
     }
-    let nearest = Point::new(d.x.clamp(0.0, size.width), d.y.clamp(0.0, size.height));
+    let nearest = Point::new(d.x.clamp(document.x0, document.x1), d.y.clamp(document.y0, document.y1));
     if nearest == d { screen } else { view.to_screen(nearest) }
 }
 

@@ -613,6 +613,8 @@ pub(crate) struct RowOptions {
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
     pub(crate) popup_slider: bool,
+    /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
+    pub(crate) step_from_typed: bool,
     randomize: bool,
     eyedropper: bool,
     eyedropper_armed: bool,
@@ -702,6 +704,8 @@ pub(crate) struct RowOptions {
     step_arrows: Option<StepArrows>,
     /// A number row takes whole numbers only ([`Param::whole_only`]).
     whole_only: bool,
+    /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
+    refuse_typed_decimal: bool,
     numeric_only: bool,
     clamp_display: bool,
     alert_decimals: Option<usize>,
@@ -782,6 +786,11 @@ impl RowOptions {
     /// Whether a number row takes whole numbers only.
     pub(crate) fn whole_only(&self) -> bool {
         self.whole_only
+    }
+
+    /// Whether a number row ignores a typed decimal separator.
+    pub(crate) fn refuses_typed_decimal(&self) -> bool {
+        self.refuse_typed_decimal
     }
 
     /// Whether a number row writes every decimal of its step, zeros included.
@@ -1381,6 +1390,22 @@ impl Param {
         self
     }
 
+    /// A number row (and a range row with a popup slider) ignores a typed ".", "," or the Arabic decimal separator
+    /// (`NumberField::refuse_typed_decimal`).
+    /// A pasted fraction keeps its separator, so with [`Param::whole_only`] it still rounds on commit with the range
+    /// alert. Not implied by `whole_only`: a whole-only row without this takes the typed separator and rounds it. It
+    /// applies to a plain number row, one shown in a shared unit ([`Param::number_in_units`]), a row with a unit
+    /// menu of its own ([`Param::number_with_units`], through `UnitSelect::refuse_typed_decimal`) and a range row with a
+    /// popup slider; a range row without a popup slider (a `SliderField`) does not take it. A unit-menu row refuses the
+    /// typed separator but still ignores [`Param::whole_only`], so a pasted fraction there is not rounded, and a popup
+    /// range row does not wire `whole_only` either, so the rounding of a pasted fraction above holds for plain and
+    /// shared-unit number rows only.
+    #[must_use]
+    pub fn refuse_typed_decimal(mut self) -> Self {
+        self.options.get_or_insert_default().refuse_typed_decimal = true;
+        self
+    }
+
     /// For a [`ParamKind::Number`] row: in an app whose fields write their step's decimals
     /// ([`NumberPrecision::Stepped`](crate::text::NumberPrecision::Stepped)), the row writes each of them, zeros
     /// included ("0.0 dB" by tenths), where a form's number rows otherwise trim their trailing zeros ("0 dB").
@@ -1595,6 +1620,15 @@ impl Param {
     #[must_use]
     pub fn popup_slider(mut self) -> Self {
         self.options.get_or_insert_default().popup_slider = true;
+        self
+    }
+
+    /// On a [`popup_slider`](Param::popup_slider) row, Up and Down pressed over typed, uncommitted text step from the
+    /// typed number (from blank for an empty field, from the applied value for text that is no number), and the whole
+    /// text is selected after each step, as `NumberField::step_from_typed`; other rows are unchanged.
+    #[must_use]
+    pub fn step_from_typed(mut self) -> Self {
+        self.options.get_or_insert_default().step_from_typed = true;
         self
     }
 
