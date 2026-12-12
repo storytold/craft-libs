@@ -1,9 +1,10 @@
 //! `contract::tooltip`: the one step-16 function that shows every tooltip (3.4, 15.5).
 //!
 //! A tooltip shows after one delay while the pointer rests on the component, or on keyboard focus after the same
-//! delay, and at once while a neighbour's tooltip was hiding a moment ago. A press, a menu that owns keys and a
-//! running drag hide it. A press on the component keeps its tooltip hidden until the pointer leaves it, so what the
-//! press opens (a popover under a swatch) is not covered.
+//! delay, and at once while a neighbour's tooltip was hiding a moment ago. A press, a menu that owns keys, a popup the
+//! component opened and a running drag hide it. A press on the component, or on one of its parts for the component's
+//! own tooltip, keeps its tooltip hidden until the pointer leaves it, so what the press opens (a popover under a
+//! swatch, a select's list) is not covered.
 //!
 //! A component with no tooltip shows its own label as the tooltip when its type declares `Component::SHOWS_LABEL`
 //! false (or an instance does, through `Component::shows_label`): no text paints that name, inside a field or not. A
@@ -263,6 +264,14 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         Some(part) => Some(spec_text(&core.ctx, &core.env, part.spec, core.resolved.enabled)),
         None => text_of(core, shows_label, canvas_control, implies, message, cut.as_ref().map(|cut| cut.text.as_str())),
     };
+    // A part's tooltip is dismissed by a press on that part. The component's own tooltip is dismissed by a press on the
+    // component or on any of its parts: a select's face is a part, and the press on it opens the list.
+    let pressed = match subject {
+        Some(part) => member_pressed
+            .or_else(|| core.results.get(&(part.key, part.index)).map(|result| result.press.phase.is_press()))
+            .unwrap_or_else(|| core.press.phase.is_press()),
+        None => core.press.phase.is_press() || core.results.values().any(|result| result.press.phase.is_press()),
+    };
     let call = TipCall {
         ctx: &core.ctx,
         owner: core.memory.owner(),
@@ -275,9 +284,10 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         spec,
         at_pointer: false,
         wants_input: hovered,
-        pressed: member_pressed
-            .or_else(|| subject.and_then(|part| core.results.get(&(part.key, part.index))).map(|result| result.press.phase.is_press()))
-            .unwrap_or_else(|| core.press.phase.is_press()),
+        pressed,
+        // A list, menu or panel the component opened hangs where its tooltip would, so none of its tooltips shows over it,
+        // however it was opened.
+        opened: core.state.flags.contains(Flags::OPEN),
         subject,
         describes: subject.is_none().then_some(core.id),
     };
@@ -305,6 +315,7 @@ pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
         at_pointer: false,
         wants_input: response.hovered() || response.has_focus(),
         pressed: crate::runtime::egui::response::is_pressed(response),
+        opened: false,
         subject: None,
         describes: Some(response.id),
     };
@@ -334,6 +345,7 @@ pub fn at_pointer(ui: &Ui, owner: egui::Id, tip: Option<&Tooltip>, at: Option<eg
         at_pointer: true,
         wants_input: at.is_some(),
         pressed,
+        opened: false,
         subject: None,
         describes: Some(owner),
     };
@@ -361,14 +373,31 @@ struct TipCall<'a> {
     /// The pointer rests on the subject or the keyboard is on it.
     wants_input: bool,
     pressed: bool,
+    /// A popup or container the owner opened shows: the tooltip hides while it does.
+    opened: bool,
     subject: Option<PartRef>,
     /// The node the tooltip describes; `None` for a part's tooltip.
     describes: Option<egui::Id>,
 }
 
 fn show_tip(call: TipCall<'_>) {
-    let TipCall { ctx, owner, id, env, layer: rect_layer, rect, text: build, rich, spec, at_pointer, wants_input, pressed, subject, describes } =
-        call;
+    let TipCall {
+        ctx,
+        owner,
+        id,
+        env,
+        layer: rect_layer,
+        rect,
+        text: build,
+        rich,
+        spec,
+        at_pointer,
+        wants_input,
+        pressed,
+        opened,
+        subject,
+        describes,
+    } = call;
     // The host turned tooltips off: none shows, and one that was showing goes as it does when the pointer leaves.
     let wants_input = wants_input && env.tooltips;
     let state_id = sub(id, "tip_state");
@@ -395,7 +424,8 @@ fn show_tip(call: TipCall<'_>) {
     } else if pressed && !at_pointer {
         state.dismissed = true;
     }
-    let suppressed = pressed || state.dismissed || overlay_blocks(ctx, screen.center()) || pointer::press_captured(ctx) || drag::running(ctx);
+    let suppressed =
+        pressed || opened || state.dismissed || overlay_blocks(ctx, screen.center()) || pointer::press_captured(ctx) || drag::running(ctx);
     if wants {
         state.since.get_or_insert(now);
     } else {

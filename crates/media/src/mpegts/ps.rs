@@ -156,6 +156,24 @@ fn packet_len(b: &[u8]) -> Option<usize> {
     }
 }
 
+/// Where the next pack header or PES start code lies, searching from `from`; `None` when there is
+/// none before the end of the file. This is how bytes that are not a packet are skipped: garbage,
+/// or the zero bytes ffmpeg's VCD writer ends some packs with. `scan` and `read` skip them the same
+/// way, so `read` finds every packet of a unit that `scan` put in it.
+fn resync<S: ByteSource + ?Sized>(win: &mut Win<'_, S>, from: u64) -> Result<Option<u64>> {
+    let mut p = from;
+    loop {
+        let w = win.get(p, 1 << 16)?;
+        if w.len() < 4 {
+            return Ok(None);
+        }
+        if let Some(i) = w.windows(4).position(|x| x[0] == 0 && x[1] == 0 && x[2] == 1 && (x[3] == 0xBA || (0xBD..=0xEF).contains(&x[3]))) {
+            return Ok(Some(p + i as u64));
+        }
+        p += (w.len() - 3) as u64;
+    }
+}
+
 pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, mpeg1: bool) -> Result<File> {
     let len = src.len();
     let mut win = Win::new(src);
@@ -174,18 +192,7 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, mpeg1: bool) -> Result<File>
         let Some(plen) = packet_len(head) else {
             // resynchronise on the next pack header or PES start code
             resyncs += 1;
-            let mut p = pos + 1;
-            let found = loop {
-                let w = win.get(p, 1 << 16)?;
-                if w.len() < 4 {
-                    break None;
-                }
-                if let Some(i) = w.windows(4).position(|x| x[0] == 0 && x[1] == 0 && x[2] == 1 && (x[3] == 0xBA || (0xBD..=0xEF).contains(&x[3]))) {
-                    break Some(p + i as u64);
-                }
-                p += (w.len() - 3) as u64;
-            };
-            match found {
+            match resync(&mut win, pos + 1)? {
                 Some(f) => {
                     pos = f;
                     continue;
@@ -299,8 +306,14 @@ pub(crate) fn read<S: ByteSource + ?Sized>(src: &S, st: &Stream, u: &Unit, out: 
     while out.len() < need && pos + 4 <= len {
         let head = win.get(pos, 32)?;
         let Some(plen) = packet_len(head) else {
-            // corrupt: stop at what we have
-            return Ok(());
+            // not a packet: skip it as `scan` did, or stop at what we have at the end of the file
+            match resync(&mut win, pos + 1)? {
+                Some(p) => {
+                    pos = p;
+                    continue;
+                }
+                None => return Ok(()),
+            }
         };
         if head[3] == stream_id {
             let pkt = win.get(pos, plen)?;

@@ -97,7 +97,8 @@ pub(super) struct Sections<'a> {
 
 impl Sections<'_> {
     pub(super) fn show(&mut self, ui: &mut Ui, section: PdfSection) {
-        match section {
+        // Every group of the section lines its controls up at one edge.
+        FieldGroup::new(section.title(self.words).clone()).show(ui, |ui, _| match section {
             PdfSection::General => self.general(ui),
             PdfSection::Compression => self.compression(ui),
             PdfSection::Marks => self.marks_and_bleeds(ui),
@@ -105,7 +106,7 @@ impl Sections<'_> {
             PdfSection::Advanced => self.advanced(ui),
             PdfSection::Security => self.security(ui),
             PdfSection::Summary => self.summary(ui),
-        }
+        });
     }
 
     fn general(&mut self, ui: &mut Ui) {
@@ -285,14 +286,13 @@ impl Sections<'_> {
         let work = &mut *self.work;
         group(ui, "fonts", &words.fonts, |ui| {
             let advanced = &mut work.advanced;
-            number_row(
-                ui,
-                "subset",
-                &words.subset_below,
-                &mut advanced.font_subset_percent,
-                NumberSetup { kind: UnitKind::Percent, range: PERCENT, enabled: subset_on },
-            );
-            note(ui, &words.of_characters);
+            field(ui, "subset", &words.subset_below, subset_on, |ui| {
+                Row::new().show(ui, |ui, _| {
+                    let subset = &mut advanced.font_subset_percent;
+                    number(ui, &words.subset_below, subset, UnitKind::Percent, &PERCENT);
+                    note(ui, &words.of_characters);
+                });
+            });
             flag(ui, "outline", &words.outline_text, &mut advanced.outline_text, true);
         });
         group(ui, "overprint", &words.overprint_flattener, |ui| {
@@ -477,10 +477,10 @@ fn resample_rows(ui: &mut Ui, words: &PdfExportWords, downsample: &mut Downsampl
     }
 }
 
-/// A titled group of rows: a section under a quiet heading whose body is one field group.
+/// A titled group of rows: a section under a quiet heading whose body is a field group in the page's label column.
 fn group(ui: &mut Ui, id: &'static str, title: &Label, mut rows: impl FnMut(&mut Ui)) {
     Section::fixed(title.clone()).strength(HeaderStrength::Caption).id_salt(id).show(ui, |ui, _| {
-        FieldGroup::new(title.clone()).show(ui, |ui, _| rows(ui));
+        FieldGroup::new(title.clone()).joined(true).show(ui, |ui, _| rows(ui));
     });
 }
 
@@ -618,12 +618,15 @@ struct NumberSetup {
 /// A number of `setup.kind` in a field.
 fn number_row(ui: &mut Ui, id: &'static str, label: &Label, value: &mut f64, setup: NumberSetup) {
     let NumberSetup { kind, range, enabled } = setup;
-    field(ui, id, label, enabled, |ui| {
-        let number = NumberField::new(label.clone(), Bind::given(Some(*value))).unit_kind(kind).range(range.clone()).show(ui);
-        if let Some(typed) = number.edit.value().cloned().flatten() {
-            *value = typed;
-        }
-    });
+    field(ui, id, label, enabled, |ui| number(ui, label, value, kind, &range));
+}
+
+/// The field of a number of `kind`, without its row.
+fn number(ui: &mut Ui, label: &Label, value: &mut f64, kind: UnitKind, range: &RangeInclusive<f64>) {
+    let number = NumberField::new(label.clone(), Bind::given(Some(*value))).unit_kind(kind).range(range.clone()).show(ui);
+    if let Some(typed) = number.edit.value().cloned().flatten() {
+        *value = typed;
+    }
 }
 
 /// A length stored in points and shown in `unit`: a length kind, else points.

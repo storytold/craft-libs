@@ -681,6 +681,12 @@ impl ListRow<'_> {
     pub fn disclosure_part() -> PartRef {
         show::DISCLOSURE.into()
     }
+
+    /// The row part its leading icon is: a host tells a menu asked for on an icon that stands in for a thumbnail
+    /// (`ContextMenuRequest::part`) from one asked for on the row by it.
+    pub fn icon_part() -> PartRef {
+        show::ICON.into()
+    }
 }
 
 impl<'a> ListRow<'a> {
@@ -1095,7 +1101,10 @@ impl<'a> ListRow<'a> {
             !self.trailing.iter().any(|held| matches!(&held.item, TrailingItem::Part { part: have, .. } if *have == part)),
             "trailing part {part:?} is already in the row"
         );
-        self.trailing.push(Trailing { item: TrailingItem::Part { part, face, name: name.into(), enabled: true, revealed: false }, optional: false });
+        self.trailing.push(Trailing {
+            item: TrailingItem::Part { part, face, name: name.into(), enabled: true, revealed: false, on: false },
+            optional: false,
+        });
         self
     }
 
@@ -1199,6 +1208,20 @@ impl<'a> ListRow<'a> {
                 && *held == part
             {
                 *value = enabled;
+            }
+        }
+        self
+    }
+
+    /// Sets whether the trailing `part` added earlier shows a state that holds (a layer's lock): its icon rests in the
+    /// row's full ink rather than the faint ink of a rail action, so it does not read as disabled.
+    #[must_use]
+    pub fn part_on(mut self, part: TrailingPart, on: bool) -> Self {
+        for trailing in &mut self.trailing {
+            if let TrailingItem::Part { part: held, on: value, .. } = &mut trailing.item
+                && *held == part
+            {
+                *value = on;
             }
         }
         self

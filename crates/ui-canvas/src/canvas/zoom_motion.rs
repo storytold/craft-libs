@@ -11,7 +11,7 @@ use crate::runtime::frame;
 use crate::runtime::memory::{global, with_session};
 use crate::runtime::motion::{MotionSpec, spec};
 use craft_behavior::canvas::zoom;
-use craft_behavior::kurbo::{Point, Size};
+use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{CanvasView, ZoomScheme};
 use egui::{Context, Id, Pos2, Rect, Vec2};
 
@@ -489,6 +489,12 @@ impl ZoomDrag {
     /// `out` steps the zoom out about the press point; a scrub has nothing left to do. A rectangle narrower or shorter than `least` points is too small to zoom to:
     /// the view stays.
     pub fn release(self, view: &mut CanvasView, out: bool, size: Size, pixels_per_point: f32, least: f32, scheme: &ZoomScheme) {
+        self.release_in(view, out, DocRect::new(0.0, 0.0, size.width, size.height), pixels_per_point, least, scheme);
+    }
+
+    /// [`release`](Self::release) for a document that covers `document`, which may start anywhere.
+    pub fn release_in(self, view: &mut CanvasView, out: bool, document: DocRect, pixels_per_point: f32, least: f32, scheme: &ZoomScheme) {
+        let size = document.size();
         let Some(corner) = self.corner else { return };
         let rect = Rect::from_two_pos(self.anchor, corner);
         if rect.width() < least || rect.height() < least || rect.width() <= 0.0 || rect.height() <= 0.0 {
@@ -502,7 +508,7 @@ impl ZoomDrag {
         }
         let on_document = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].into_iter().all(|at| {
             let at = view.to_doc(at);
-            (0.0..=size.width).contains(&at.x) && (0.0..=size.height).contains(&at.y)
+            (document.x0..=document.x1).contains(&at.x) && (document.y0..=document.y1).contains(&at.y)
         });
         // The ratio of two screen lengths scales the zoom in any unit.
         let (across, down) = (view.rect.width() / rect.width(), view.rect.height() / rect.height());

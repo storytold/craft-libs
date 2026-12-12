@@ -1349,6 +1349,97 @@ fn unsaved_dialog_exposes_its_stable_automation_key() {
     fixture.settle();
     assert_eq!(fixture.tree().find_key("unsaved").len(), 1);
 }
+
+/// Horizontal title drag used to save a position without resizing the dialog.
+const OPENING_MOVE: Vec2 = Vec2::new(20.0, 0.0);
+
+/// A resizable dialog with no size of its own, whose content is taller than its window, opens at the share of the
+/// window's height every dialog is capped at. The user may resize it past that, and it reopens at the size it was left
+/// at.
+#[trial]
+fn a_resizable_dialog_opens_within_the_cap_of_every_dialog_and_resizes_past_it() {
+    let fixture_of = |open: &Rc<Cell<bool>>, resizable: bool| {
+        let mut fixture = dialog_fixture(
+            open,
+            move |dialog| {
+                let dialog = dialog.buttons([FooterButton::new("OK", DialogRole::Accept)]);
+                if resizable { dialog.resizable(true).remember(crate::contract::SaveKey::new("trial.dialog-cap")) } else { dialog }
+            },
+            |ui| {
+                for line in 0..60 {
+                    Text::new(format!("Line {line}")).show(ui);
+                }
+            },
+        );
+        fixture.window(TALL_WIDE).settle();
+        fixture
+    };
+    let dialog = |fixture: &Fixture| fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog is shown").rect;
+    let plain = dialog(&fixture_of(&Rc::new(Cell::new(true)), false));
+    let open = Rc::new(Cell::new(true));
+    let mut fixture = fixture_of(&open, true);
+    let window = fixture.ctx().content_rect();
+    let opened = dialog(&fixture);
+    assert!((opened.height() - plain.height()).abs() < HALF_POINT, "it opens as tall as a dialog of one size: {opened:?}, {plain:?}");
+    assert!(opened.top() > window.top() && opened.bottom() < window.bottom(), "the window shows above and below it: {opened:?} in {window:?}");
+
+    let title =
+        fixture.by_role(Role::HEADING).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Options")).expect("the title band");
+    fixture.drag(&title, OPENING_MOVE).settle();
+    reopen(&mut fixture, &open);
+    let moved = dialog(&fixture);
+    assert!((moved.height() - opened.height()).abs() < HALF_POINT, "a saved position alone keeps the cap: {opened:?} -> {moved:?}");
+    assert!(moved.left() > opened.left(), "the saved move took effect: {opened:?} -> {moved:?}");
+
+    fixture.drag_at(moved.center_bottom() - Vec2::new(0.0, 1.0), PAST_THE_EDGE).settle();
+    let resized = dialog(&fixture);
+    assert!(resized.height() > opened.height() + HALF_POINT, "its bottom edge resizes it past the cap: {opened:?} -> {resized:?}");
+    reopen(&mut fixture, &open);
+    assert_eq!(dialog(&fixture), resized, "it reopens at the size the user left it at");
+}
+
+/// Caller positions set through either public path bypass the opening cap. Returning to a centered placement
+/// restores the cap, regardless of which path previously supplied a position.
+#[trial]
+fn a_resizable_dialog_its_caller_places_opens_from_its_content() {
+    let dialog_of = |placement: u8| {
+        let open = Rc::new(Cell::new(true));
+        let mut fixture = dialog_fixture(
+            &open,
+            move |dialog| {
+                let dialog = dialog.buttons([FooterButton::new("OK", DialogRole::Accept)]).resizable(true);
+                let pos = Pos2::new(10.0, 10.0);
+                match placement {
+                    1 => dialog.first_place(pos, egui::Align2::LEFT_TOP),
+                    2 => dialog.overlay(|mut overlay| {
+                        overlay.place = crate::contract::overlay::Place::Float(crate::contract::overlay::FloatPlace::at(pos));
+                        overlay
+                    }),
+                    3 => dialog.first_place(pos, egui::Align2::LEFT_TOP).overlay(|mut overlay| {
+                        overlay.place = crate::contract::overlay::Place::Float(crate::contract::overlay::FloatPlace::centred());
+                        overlay
+                    }),
+                    _ => dialog,
+                }
+            },
+            |ui| {
+                for line in 0..60 {
+                    Text::new(format!("Line {line}")).show(ui);
+                }
+            },
+        );
+        fixture.window(TALL_WIDE).settle();
+        fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog is shown").rect
+    };
+    let centered = dialog_of(0);
+    for placement in [1, 2] {
+        let placed = dialog_of(placement);
+        assert!(placed.height() > centered.height() + HALF_POINT, "placement {placement} opens taller than a centered one: {placed:?}, {centered:?}");
+    }
+    let reset = dialog_of(3);
+    assert!((reset.height() - centered.height()).abs() < HALF_POINT, "centering restores the cap: {reset:?}, {centered:?}");
+}
+
 /// The default size of the dialog in the trial below.
 const OPTIONS_SIZE: Vec2 = Vec2::new(700.0, 400.0);
 
