@@ -94,8 +94,43 @@ pub fn prepare_frame(width: u32, height: u32, mut pixels: Vec<u8>, speed: i32) -
     if pixels.len() != expected {
         return Err(Error::FrameLength { index: 0, actual: pixels.len(), expected });
     }
-    let frame = gif::Frame::from_rgba_speed(width, height, &mut pixels, speed);
+    let frame = match quantize_with_clear(width, height, &pixels, speed) {
+        Some(frame) => frame,
+        None => gif::Frame::from_rgba_speed(width, height, &mut pixels, speed),
+    };
     Ok(PreparedFrame { width, height, frame })
+}
+
+/// The palette index kept for clear pixels when the opaque ones need quantizing.
+const CLEAR: u8 = 255;
+
+/// Quantize a frame that has clear pixels and more opaque colours than fit beside them.
+///
+/// `gif` trains its quantizer on the clear pixels too and then takes the entry nearest to clear;
+/// with only a few clear pixels that entry is an opaque colour, and every pixel mapped to it turns
+/// clear. Here the opaque pixels get their own 255 colours and the last index stays clear. `None`
+/// when the frame has no clear pixel or fits in 256 colours, which `gif` writes exactly.
+fn quantize_with_clear(width: u16, height: u16, pixels: &[u8], speed: i32) -> Option<gif::Frame<'static>> {
+    if !pixels.as_chunks::<4>().0.iter().any(|px| px[3] == 0) {
+        return None;
+    }
+    let mut colours = std::collections::BTreeSet::new();
+    let opaque_colours = usize::from(CLEAR);
+    if !pixels.as_chunks::<4>().0.iter().filter(|px| px[3] != 0).any(|px| colours.insert([px[0], px[1], px[2]]) && colours.len() > opaque_colours) {
+        return None;
+    }
+    let opaque: Vec<u8> = pixels.as_chunks::<4>().0.iter().filter(|px| px[3] != 0).flat_map(|px| [px[0], px[1], px[2], 0xFF]).collect();
+    let nq = color_quant::NeuQuant::new(speed, opaque_colours, &opaque);
+    let mut palette = nq.color_map_rgb();
+    palette.resize(opaque_colours * 3, 0);
+    palette.extend_from_slice(&[0, 0, 0]);
+    let indices: Vec<u8> = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|px| if px[3] == 0 { CLEAR } else { u8::try_from(nq.index_of(&[px[0], px[1], px[2], 0xFF])).unwrap_or(CLEAR - 1) })
+        .collect();
+    Some(gif::Frame::from_palette_pixels(width, height, indices, palette, Some(CLEAR)))
 }
 
 fn rgba_len(width: u16, height: u16) -> Result<usize, Error> {
@@ -339,5 +374,43 @@ mod tests {
         assert_eq!(info.frames[0].transparent, Some(1));
         assert!(super::encode_indexed(2, 2, &[], &[0; 4], None, false).is_err());
         assert!(super::encode_indexed(2, 2, &palette, &[0; 3], None, false).is_err());
+    }
+
+    #[test]
+    fn a_few_clear_pixels_keep_opaque_black_visible_past_256_colours() {
+        // A strip of many colours over mostly opaque black, with four clear corners: the clear
+        // index must not be one the opaque pixels share, at any speed.
+        let (w, h, strip) = (256u32, 64u32, 4u32);
+        let mut pixels = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let clear = (x == 0 || x == w - 1) && (y == 0 || y == h - 1);
+                let px = if clear {
+                    [0, 0, 0, 0]
+                } else if y < strip {
+                    [x as u8, (y * 255 / strip) as u8, ((x ^ y) & 255) as u8, 255]
+                } else {
+                    [0, 0, 0, 255]
+                };
+                pixels.extend_from_slice(&px);
+            }
+        }
+        for speed in [1, 10, 30] {
+            let mut writer = super::AnimationWriter::new(Vec::new(), w, h, Options::default()).unwrap();
+            writer.write_prepared_frame(prepare_frame(w, h, pixels.clone(), speed).unwrap(), 1).unwrap();
+            let bytes = writer.finish().unwrap();
+            let mut opts = gif::DecodeOptions::new();
+            opts.set_color_output(gif::ColorOutput::RGBA);
+            let mut dec = opts.read_info(bytes.as_slice()).unwrap();
+            let frame = dec.read_next_frame().unwrap().unwrap();
+            let changed = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(frame.buffer.as_chunks::<4>().0.iter())
+                .filter(|(src, out)| (src[3] == 0) != (out[3] == 0))
+                .count();
+            assert_eq!(changed, 0, "pixels that turned clear or opaque at speed {speed}");
+        }
     }
 }
