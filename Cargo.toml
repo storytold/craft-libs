@@ -86,6 +86,7 @@ craft-cloud = { path = "crates/cloud" }
 craft-cloud-local = { path = "crates/cloud-local" }
 craft-cloud-ui = { path = "crates/cloud-ui" }
 craft-color = { path = "crates/color" }
+craft-fill-blend = { path = "crates/fill-blend" }
 craft-scopes = { path = "crates/scopes" }
 craft-color-ui = { path = "crates/color-ui" }
 craft-color-transform = { path = "crates/color-transform" }

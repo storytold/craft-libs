@@ -1784,6 +1784,7 @@ dependencies = [
  "craft-figma-rest",
  "craft-file-formats",
  "craft-file-import",
+ "craft-fill-blend",
  "craft-flags",
  "craft-flow",
  "craft-font-catalog",
@@ -2799,6 +2800,10 @@ dependencies = [
  "kurbo",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "craft-fill-blend"
+version = "0.1.0"
 
 [[package]]
 name = "craft-flags"

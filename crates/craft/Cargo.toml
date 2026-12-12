@@ -245,6 +245,7 @@ craft-embroidery = { workspace = true, optional = true }
 craft-raster3d = { workspace = true, optional = true }
 craft-media-catalog = { workspace = true, optional = true }
 craft-tablet = { workspace = true, optional = true }
+craft-fill-blend = { workspace = true, optional = true }
 craft-crop-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
@@ -534,6 +535,8 @@ file-formats-svg = ["file-formats", "craft-file-formats/svg"]
 file-formats-xcf = ["file-formats", "craft-file-formats/xcf"]
 
 file-import = ["dep:craft-file-import"]
+
+fill-blend = ["dep:craft-fill-blend"]
 
 flags = ["dep:craft-flags"]
 
