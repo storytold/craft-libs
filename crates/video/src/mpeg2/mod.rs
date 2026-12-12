@@ -334,6 +334,23 @@ impl AccessUnitInfo {
     }
 }
 
+/// How a track stores field pictures in its access units, which [`presentation_order`] takes from
+/// the caller instead of guessing it from the headers.
+///
+/// An MXF caller reads it from the picture descriptor's `FrameLayout` and the edit rate: an index
+/// entry that is one frame (layouts 0 full frame, 3 mixed fields and 4 segmented frame, and 1
+/// separate fields at the frame rate) is [`FieldPacking::FramePerUnit`]; an index entry that is one
+/// field (layout 2 single field, or 1 at twice the frame rate) is [`FieldPacking::FieldPerUnit`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FieldPacking {
+    /// Each access unit holds one frame picture or one field picture; the two fields of a frame
+    /// are two access units in a row.
+    FieldPerUnit,
+    /// Each access unit holds one frame picture or both field pictures of one frame.
+    FramePerUnit,
+}
+
 /// Presentation positions of MPEG-2 access units in stored order, from the picture headers:
 /// a picture's `temporal_reference` counts display order within its GOP, and GOPs present in
 /// the order their first pictures are stored. A GOP opens at its GOP header, or, in a stream
@@ -358,11 +375,16 @@ impl AccessUnitInfo {
 /// has no such extension, and its head must reach the first slice's start code. `None` when a
 /// head has no picture header or stops short of this; read more of each picture and call again.
 /// `None` too when an extension of the first picture does not parse: the picture may be a field.
-pub fn presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>) -> Option<Vec<i64>> {
+///
+/// `packing` says how the track stores fields; the function does not infer it. `None` when the
+/// heads contradict it: under [`FieldPacking::FieldPerUnit`], an access unit with more than one
+/// picture, or a field picture not followed by the field that completes its frame; under
+/// [`FieldPacking::FramePerUnit`], a head whose second picture is not the other field of the
+/// first. A head may end after the first field of a pair.
+pub fn presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>, packing: FieldPacking) -> Option<Vec<i64>> {
     let mut pictures: Vec<StoredPicture> = Vec::new();
-    // Field pictures, and how many of them complete the one stored just before.
-    let (mut fields, mut seconds) = (0usize, 0usize);
-    let mut whole_pairs = false;
+    // FieldPerUnit: the picture stored last is a first field, and the next access unit must complete it.
+    let mut open_field = false;
     for h in heads {
         let h = h.as_ref();
         let au = scan_access_unit(h);
@@ -380,19 +402,41 @@ pub fn presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>) ->
             gop_header: au.gop.is_some(),
             second_field: false,
         };
-        if structure != 3 {
-            fields += 1;
-            whole_pairs |= au.pictures.len() > 1;
-            p.second_field = pictures.last().is_some_and(|first| p.completes(first));
-            seconds += usize::from(p.second_field);
+        match packing {
+            FieldPacking::FieldPerUnit => {
+                if au.pictures.len() > 1 {
+                    return None;
+                }
+                if open_field {
+                    if structure == 3 || !p.completes(pictures.last()?) {
+                        return None;
+                    }
+                    p.second_field = true;
+                    open_field = false;
+                } else {
+                    open_field = structure != 3;
+                }
+            }
+            FieldPacking::FramePerUnit => {
+                if let Some((second, second_extension)) = au.pictures.get(1) {
+                    // a head cut inside the second field's headers does not yet say its structure
+                    let partner = StoredPicture {
+                        reference: second.temporal_reference as i64,
+                        coding_type: second.coding_type,
+                        structure: second_extension.map_or(3 - structure, |e| e.picture_structure),
+                        gop_header: false,
+                        second_field: false,
+                    };
+                    if structure == 3 || au.pictures.len() > 2 || !partner.completes(&p) {
+                        return None;
+                    }
+                }
+            }
         }
         pictures.push(p);
     }
-    // A track stores its fields one per access unit or in whole pairs, and a head may end before a
-    // pair's second field. Stored one by one, about every other field completes the one before; in
-    // whole pairs that is a coincidence (two GOPs meeting on the same reference).
-    if whole_pairs || seconds * 4 < fields {
-        pictures.iter_mut().for_each(|p| p.second_field = false);
+    if open_field {
+        return None;
     }
 
     let mut keys: Vec<(i64, i64)> = Vec::with_capacity(pictures.len());
