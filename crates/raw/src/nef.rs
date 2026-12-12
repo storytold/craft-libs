@@ -61,6 +61,61 @@ fn nrw_black(mn: Option<&makernote::MakerNote>, bits: u32) -> Option<f32> {
     (u64::from(v) < (1u64 << bits.min(16)) / 4).then_some(v as f32)
 }
 
+/// The 0205 record starts with four big-endian unity words and six zero bytes under
+/// an XOR mask with constant second difference modulo 256. Recover its three parameters
+/// from the first three bytes, then check the remaining eleven before trusting the gains.
+/// See docs/nef-legacy-gains.md for the file measurements and independent checks.
+fn unmask_0205(payload: &[u8]) -> Option<[u8; 8]> {
+    const PREFIX: [u8; 14] = [1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+    let mut block: [u8; 22] = payload.get(..22)?.try_into().ok()?;
+    let mut mask = block[0] ^ PREFIX[0];
+    let second = block[1] ^ PREFIX[1];
+    let mut step = second.wrapping_sub(mask);
+    let delta = (block[2] ^ PREFIX[2]).wrapping_sub(second).wrapping_sub(step);
+    for byte in &mut block {
+        *byte ^= mask;
+        mask = mask.wrapping_add(step);
+        step = step.wrapping_add(delta);
+    }
+    block.strip_prefix(&PREFIX)?.try_into().ok()
+}
+
+/// Older maker notes store big-endian gains inside opaque records even in a little-endian
+/// IFD. Match only measured layouts. Other versions and the NRW use of 0x0014 are unrelated.
+fn legacy_wb(ifd: &Ifd) -> Option<[f32; 3]> {
+    let [r, g, g2, b] = if let Some(craft_tiff::Value::Undefined(data)) = ifd.value(0x0097) {
+        let words = |bytes: &[u8]| -> Option<[u16; 4]> {
+            let bytes = bytes.get(..8)?;
+            Some(std::array::from_fn(|i| u16::from_be_bytes([bytes[2 * i], bytes[2 * i + 1]])))
+        };
+        match (data.get(..4)?, data.len()) {
+            (b"0100", 156) => {
+                let [r, b, g, g2] = words(&data[72..])?;
+                [r, g, g2, b]
+            }
+            (b"0102", 264) => words(&data[10..])?,
+            (b"0103", 140) => {
+                let [r, g, b, g2] = words(&data[20..])?;
+                [r, g, g2, b]
+            }
+            (b"0205", 284) => words(&unmask_0205(&data[4..])?)?,
+            _ => return None,
+        }
+    } else {
+        let craft_tiff::Value::Undefined(data) = ifd.value(NRW_DATA)? else { return None };
+        if data.len() != 2560 || data[..12] != [0; 12] || data[12..14] != [2, 0] {
+            return None;
+        }
+        // Coolpix stores a pair of Q8 gains, with no green words.
+        [u16::from_be_bytes([data[14], data[15]]), 256, 256, u16::from_be_bytes([data[16], data[17]])]
+    };
+    if g == 0 || g != g2 {
+        return None;
+    }
+    let (red, blue) = (f32::from(r) / f32::from(g), f32::from(b) / f32::from(g));
+    (red > 0.1 && red < 10.0 && blue > 0.1 && blue < 10.0).then_some([red, 1.0, blue])
+}
+
 /// Nikon CropArea is `[left, top, width, height]` in sensor pixels (maker-note tag documentation).
 /// Keep the active area/CFA origin unchanged: the default crop is applied after demosaicing.
 fn default_crop(mn: Option<&makernote::MakerNote>, w: usize, h: usize) -> Rect {
@@ -331,7 +386,8 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         .as_ref()
         .and_then(|m| m.ifd.f64s(WB_RB_LEVELS))
         .filter(|v| v.len() >= 2 && v[0] > 0.1 && v[1] > 0.1 && v[0] < 10.0 && v[1] < 10.0)
-        .map(|v| [v[0] as f32, 1.0, v[1] as f32]);
+        .map(|v| [v[0] as f32, 1.0, v[1] as f32])
+        .or_else(|| legacy_wb(&mn.as_ref()?.ifd));
     // the converted CYGM data is already balanced
     let wb = if cygm { Some([1.0; 3]) } else { wb };
     let (cfa, assumed_cfa) = match (raw.u64s(t::CFA_REPEAT_PATTERN_DIM).as_deref(), raw.bytes(t::CFA_PATTERN_EP)) {
@@ -786,6 +842,73 @@ mod tests {
         }
         ifd0.add_sub_ifd(raw);
         TiffWriter::new(order, false).write(&[ifd0]).unwrap()
+    }
+
+    fn check_wb(note: IfdBuilder, expected: Option<[f32; 3]>) {
+        let file = nef_in(ByteOrder::Little, 1, 12, vec![vec![0; 32]], 4, 4, 4, Some(note));
+        for mode in [Mode::Header, Mode::Full] {
+            assert_eq!(decode(&file, mode, &Limits::default()).unwrap().wb_multipliers, expected);
+        }
+    }
+
+    fn balance_note(tag: u16, bytes: Vec<u8>) -> IfdBuilder {
+        let mut note = IfdBuilder::new();
+        note.set(tag, Value::Undefined(bytes));
+        note
+    }
+
+    fn balance_record(version: &[u8; 4], size: usize, offset: usize, words: [u16; 4]) -> Vec<u8> {
+        let mut record = vec![0; size];
+        record[..4].copy_from_slice(version);
+        for (pair, value) in record[offset..].as_chunks_mut::<2>().0.iter_mut().zip(words) {
+            pair.copy_from_slice(&value.to_be_bytes());
+        }
+        record
+    }
+
+    #[test]
+    fn legacy_wb_permutations_are_big_endian_even_in_little_endian_notes() {
+        for record in [
+            balance_record(b"0100", 156, 72, [512, 384, 256, 256]),
+            balance_record(b"0102", 264, 10, [512, 256, 256, 384]),
+            balance_record(b"0103", 140, 20, [512, 256, 384, 256]),
+        ] {
+            check_wb(balance_note(0x97, record), Some([2.0, 1.0, 1.5]));
+        }
+        let record = balance_record(&[0; 4], 2560, 12, [512, 512, 384, 509]);
+        check_wb(balance_note(0x14, record), Some([2.0, 1.0, 1.5]));
+    }
+
+    #[test]
+    fn legacy_wb_mask_is_per_record_and_verified() {
+        for (start, step, acceleration) in [(245, 231, 43), (93, 7, 177)] {
+            let mut record = balance_record(b"0205", 284, 18, [540, 270, 270, 405]);
+            record[4..12].copy_from_slice(&[1, 0, 1, 0, 1, 0, 1, 0]);
+            for (i, byte) in record[4..].iter_mut().enumerate() {
+                *byte ^= (start + step * i + acceleration * i * i.saturating_sub(1) / 2) as u8;
+            }
+            check_wb(balance_note(0x97, record.clone()), Some([2.0, 1.0, 1.5]));
+            record[15] ^= 1;
+            check_wb(balance_note(0x97, record), None);
+        }
+    }
+
+    #[test]
+    fn legacy_wb_rejects_unrecognized_or_invalid_data_and_defers_to_rationals() {
+        for record in [
+            balance_record(b"0103", 139, 20, [512, 256, 384, 256]),
+            balance_record(b"0203", 140, 20, [512, 256, 384, 256]),
+            balance_record(b"0103", 140, 20, [512, 0, 384, 0]),
+            balance_record(b"0103", 140, 20, [512, 256, 384, 4]),
+            balance_record(b"0103", 140, 20, [512, 256, u16::MAX, 256]),
+            vec![],
+        ] {
+            check_wb(balance_note(0x97, record), None);
+        }
+        check_wb(balance_note(0x14, balance_record(b"NRW ", 2560, 12, [512, 512, 384, 509])), None);
+        let mut note = balance_note(0x97, balance_record(b"0103", 140, 20, [512, 256, 384, 256]));
+        note.set(WB_RB_LEVELS, Value::Rational(vec![(7, 4), (5, 4)]));
+        check_wb(note, Some([1.75, 1.0, 1.25]));
     }
 
     #[test]
