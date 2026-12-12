@@ -5,7 +5,7 @@ use super::model::{PrefValue, PreferencesModel, RowKind, RowSpec};
 use super::page::PreferencesLayout;
 use crate::buttons::Button;
 use crate::choice::{Checkbox, Segmented, Swatch, SwatchFace};
-use crate::contract::{Bind, Entry, FieldLayout, Props, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
+use crate::contract::{Bind, Entry, Props, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
 use crate::display::{Shade, Text};
 use crate::form::{Field, Help};
 use crate::layout_components::{Row, Stack};
@@ -250,8 +250,14 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
     match &row.kind {
         Kind::Bool(value) => {
             let mut next = None;
-            field().layout(FieldLayout::After).show(ui, |ui, _| {
-                next = hinted(keyed(Checkbox::new(Bind::given(*value)), control_key), row).show(ui).events.landed().cloned();
+            Stack::new().id_salt(key).enabled(row.enabled).show(ui, |ui, _| {
+                let checkbox = Checkbox::new(Bind::given(*value)).label(label.clone());
+                let checkbox = match &row.help {
+                    Some(help) => checkbox.description(help.as_str()),
+                    None => checkbox,
+                };
+                next = hinted(keyed(checkbox, control_key), row).show(ui).events.landed().cloned();
+                help_line(ui, &row.help);
             });
             record(next.map(PrefValue::Bool));
         }
