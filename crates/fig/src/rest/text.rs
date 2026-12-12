@@ -251,6 +251,11 @@ pub(super) fn char_styles(o: &mut Obj, td: &Kv, scale: f64, size: Option<f64>, w
     for e in td.get("styleOverrideTable").map(Kv::list).unwrap_or_default() {
         let Some(sid) = num(e, "styleID") else { continue };
         let mut s = text_style(&View::of_scaled(e, scale), size);
+        // Axis values belong to a font: a run that picks another font and gives none of its own
+        // uses that font's named instance, not the text's axis values.
+        if e.get("fontName").is_some() && !s.contains_key("fontVariations") {
+            s.insert("fontVariations".into(), Value::Object(Obj::new()));
+        }
         if let Some(fills) = e.get("fillPaints") {
             s.insert("fills".into(), Value::Array(fills.list().iter().filter_map(|p| paint(p, warn)).collect()));
         }
@@ -258,6 +263,30 @@ pub(super) fn char_styles(o: &mut Obj, td: &Kv, scale: f64, size: Option<f64>, w
     }
     o.insert("characterStyleOverrides".into(), json!(ids));
     o.insert("styleOverrideTable".into(), Value::Object(table));
+}
+
+/// A text's variable font axis values (`FontVariation[]`: `axisTag`, `axisName`, `value`) as
+/// `{tag: value}`, the key FigCraft's REST reader takes. `axisTag` is the axis's OpenType tag, its
+/// four characters packed big-endian (`wght` is 0x77676874); a tag that doesn't unpack to four
+/// printable ASCII characters, and a value that isn't finite, are left out. A present but empty list
+/// gives an empty object: the text uses no axis values of its own.
+fn font_variations(axes: &Kv) -> Obj {
+    let mut out = Obj::new();
+    for a in axes.list().iter().take(64) {
+        let tag =
+            a.get("axisTag").and_then(Kv::f64).filter(|t| t.is_finite() && *t >= 0.0 && *t <= f64::from(u32::MAX)).and_then(|t| axis_tag(t as u32));
+        let value = a.get("value").and_then(Kv::f64).filter(|x| x.is_finite());
+        if let (Some(tag), Some(value)) = (tag, value) {
+            out.insert(tag, json!(value));
+        }
+    }
+    out
+}
+
+/// The OpenType tag packed big-endian in `t`, when its four bytes are printable ASCII.
+fn axis_tag(t: u32) -> Option<String> {
+    let bytes = t.to_be_bytes();
+    bytes.iter().all(|b| (0x20..0x7f).contains(b)).then(|| bytes.iter().map(|b| char::from(*b)).collect())
 }
 
 /// The REST TypeStyle fields a node (or text override entry) sets. `size`: the font size that
@@ -271,6 +300,9 @@ fn text_style(v: &View, size: Option<f64>) -> Obj {
                 s.insert(to.into(), if from == "style" { json!(craft_figma_rest::style_name(x)) } else { json!(x) });
             }
         }
+    }
+    if let Some(axes) = v.get("fontVariations") {
+        s.insert("fontVariations".into(), Value::Object(font_variations(axes)));
     }
     copy_len(&mut s, v, "fontSize", "fontSize");
     copy_len(&mut s, v, "paragraphSpacing", "paragraphSpacing");
@@ -325,3 +357,6 @@ fn text_style(v: &View, size: Option<f64>) -> Obj {
     }
     s
 }
+
+#[cfg(test)]
+mod variations_tests;
