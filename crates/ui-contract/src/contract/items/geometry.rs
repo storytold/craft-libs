@@ -1,7 +1,7 @@
 //! Where rows sit: the rows' rect and scroll range, which rows a pass builds, and rows on the screen.
 
 use super::{ItemsHooks, ROW};
-use crate::contract::{Collection, Cx, PartsCx};
+use crate::contract::{Collection, CollectionProps, Cx, PartsCx};
 use craft_behavior::{Flow, HitLevel, HitPriority, ItemLayout, ScrollPos, SelectionModel};
 use egui::{Context, Id, Pos2, Rect};
 
@@ -88,12 +88,19 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// The content extent and the lead room of `layout`: the room is the first row's height when the props ask for it
     /// and the rows scroll.
-    pub(super) fn take_extent(&mut self, layout: &C::ItemLayout, lead_room: bool) {
+    pub(super) fn take_extent(&mut self, layout: &C::ItemLayout, props: &CollectionProps) {
         let size = layout.content_size();
         self.content = egui::Vec2::new(size.x as f32, size.y as f32);
-        let first = (lead_room && self.scrolls && !self.in_view && !self.source.is_empty() && layout.shown(0))
-            .then(|| layout.rect(0, ScrollPos::default()).height());
-        self.lead_room = first.unwrap_or(0.0).max(0.0);
+        self.lead_room = 0.0;
+        if (props.lead_room || props.trailing_room) && self.scrolls && !self.in_view && !self.source.is_empty() && layout.shown(0) {
+            let row = layout.rect(0, ScrollPos::default()).height().max(0.0);
+            if props.lead_room {
+                self.lead_room = row;
+            }
+            if props.trailing_room {
+                self.content.y += 2.0 * row;
+            }
+        }
     }
 
     /// How far the rows scroll sideways in a view `view` wide: nowhere in a view's body, as `max_offset`.

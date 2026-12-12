@@ -365,6 +365,8 @@ pub struct CollectionProps {
     /// The scroll range of a collection that scrolls its own rows begins with empty room before the first row, as tall
     /// as the first row: room a drop past the first row lands in (a timeline's new track above its top video track).
     pub lead_room: bool,
+    /// Leave two rows of scrollable space after the last item for starting a marquee.
+    pub trailing_room: bool,
 }
 
 type Payload = Arc<dyn Any + Send + Sync>;
@@ -483,6 +485,7 @@ impl CollectionProps {
             scroll_anchor: ScrollAnchor::Start,
             content_align: ContentAlign::Start,
             lead_room: false,
+            trailing_room: false,
         }
     }
 

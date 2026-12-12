@@ -147,6 +147,7 @@ where
         .tree(true)
         .select(SelectMode::Multi)
         .marquee(true)
+        .trailing_room(true)
         .selection(selection)
         .sort(sort)
         .rename(true)
