@@ -1130,9 +1130,18 @@ fn open_mkv<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
     let rate = probe.sample_rate();
     // `CodecDelay` (AAC priming, Opus pre-skip) is decoded audio that is not presented.
     let skip = rescale_round(t.codec_delay_ns, 1_000_000_000, u64::from(rate));
-    if matches!(probe.codec(), CodecId::Ac3 | CodecId::Eac3)
-        && let Some(timing) = ac3_mkv::index(src, t, rate, track_duration_tag(&file.tags, t.uid))
-    {
+    // The syncframe index is built once, here: a source that fails to read (one still loading
+    // returns `WouldBlock`) fails the open, rather than leaving the file timed by its rounded
+    // timestamps for good.
+    let ac3_timing = if matches!(probe.codec(), CodecId::Ac3 | CodecId::Eac3) {
+        match ac3_mkv::index(src, t, rate, track_duration_tag(&file.tags, t.uid)) {
+            Ok(timing) => timing,
+            Err(e) => return Some(Err(e)),
+        }
+    } else {
+        None
+    };
+    if let Some(timing) = ac3_timing {
         let frames = Some(timing.frames.saturating_sub(skip));
         // Padding can exhaust a programme. Dependent substreams alone never form one.
         let has_primary = timing.has_primary;

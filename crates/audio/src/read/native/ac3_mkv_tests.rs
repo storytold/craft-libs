@@ -104,16 +104,16 @@ fn a_rounded_duration_tag_preserves_the_last_samples() -> TestResult {
     let t = &mut indexed.tracks[0];
     assert_eq!(t.samples.last().ok_or("final sample")?.duration, 0);
     let src = super::Src::Slice(&file);
-    let timed = |ms| super::ac3_mkv::index(&src, t, 44100, Some(ms * 1_000_000)).map(|v| v.frames);
-    assert_eq!(timed(383u64), Some(16896));
-    assert_eq!(timed(380), Some(16758));
-    assert_eq!(timed(10), Some(16896));
+    let timed = |ms| super::ac3_mkv::index(&src, t, 44100, Some(ms * 1_000_000)).map(|v| v.map(|v| v.frames));
+    assert_eq!(timed(383u64)?, Some(16896));
+    assert_eq!(timed(380)?, Some(16758));
+    assert_eq!(timed(10)?, Some(16896));
     // A tag can name a finer end than a timestamp tick.
-    assert_eq!(super::ac3_mkv::index(&src, t, 44100, Some(380_250_000)).map(|v| v.frames), Some(16769));
+    assert_eq!(super::ac3_mkv::index(&src, t, 44100, Some(380_250_000))?.map(|v| v.frames), Some(16769));
     // Even a precise trim within the tick that represents the full track counts.
-    assert_eq!(super::ac3_mkv::index(&src, t, 44100, Some(382_750_000)).map(|v| v.frames), Some(16879));
+    assert_eq!(super::ac3_mkv::index(&src, t, 44100, Some(382_750_000))?.map(|v| v.frames), Some(16879));
     t.samples.last_mut().ok_or("last header")?.size = 7;
-    assert!(super::ac3_mkv::index(&src, t, 44100, None).is_none());
+    assert!(super::ac3_mkv::index(&src, t, 44100, None)?.is_none());
     Ok(())
 }
 
@@ -197,7 +197,7 @@ fn final_padding_and_a_presented_duration_trim_once() -> TestResult {
     };
     let frames = |bytes: &[u8], tag: Option<u64>| -> Result<Option<u64>, Box<dyn std::error::Error>> {
         let indexed = craft_media::matroska::open(bytes)?;
-        Ok(super::ac3_mkv::index(&super::Src::Slice(bytes), &indexed.tracks[0], 48_000, tag).map(|t| t.frames))
+        Ok(super::ac3_mkv::index(&super::Src::Slice(bytes), &indexed.tracks[0], 48_000, tag)?.map(|t| t.frames))
     };
     let plain = file(0, None)?;
     assert_eq!(frames(&plain, None)?, Some(4512));
@@ -213,5 +213,53 @@ fn final_padding_and_a_presented_duration_trim_once() -> TestResult {
     let delayed = file(4_333_333, None)?;
     assert_eq!(frames(&delayed, Some(89_666_667))?, Some(4512));
     assert_eq!(frames(&delayed, Some(88_666_667))?, Some(4464));
+    Ok(())
+}
+
+/// A source still loading fails a read once with `WouldBlock`. The syncframe count is
+/// built once at open, so that error must reach the caller rather than leave the file
+/// timed by its rounded block timestamps for the rest of the session.
+#[test]
+fn a_source_not_loaded_yet_fails_the_open_instead_of_rounding_the_length() -> TestResult {
+    use craft_media::ByteSource;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Loading {
+        bytes: Vec<u8>,
+        at: u64,
+        pending: AtomicBool,
+    }
+    impl ByteSource for Loading {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            // Only the 8-byte header reads of the final packet: the lookahead reads whole packets.
+            if offset == self.at && buf.len() == 8 && self.pending.swap(false, Ordering::SeqCst) {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            self.bytes.as_slice().read_at(offset, buf)
+        }
+    }
+    let mut enc = Encoder::new(Config { codec: Codec::Ac3, sample_rate: 44100, bitrate_kbps: 192, mode: CodingMode::Mono, lfe: false })?;
+    let packets = enc.push(&[&vec![0.1; 18_000]])?;
+    let mut spec = TrackSpec::new(TrackKind::Audio, "A_AC3");
+    spec.audio = Some((44100., 1, None));
+    let mut writer = MkvWriter::new(Cursor::new(Vec::new()), vec![spec], MuxOptions::default())?;
+    for i in 0..11 {
+        writer.write_frame(0, i * 1536 * 1_000_000_000 / 44100, true, &packets[0].data, None)?;
+    }
+    let bytes = writer.finish()?.into_inner();
+    let indexed = craft_media::matroska::open(&bytes[..])?;
+    let at = indexed.tracks[0].samples.last().ok_or("final sample")?.offset;
+    let src = Loading { bytes: bytes.clone(), at, pending: AtomicBool::new(true) };
+    let index = super::ac3_mkv::index(&super::Src::Slice(&src.bytes), &indexed.tracks[0], 44100, None);
+    assert_eq!(index?.map(|t| t.frames), Some(16896));
+    let failed = super::ac3_mkv::index(&super::Src::Shared(std::sync::Arc::new(src)), &indexed.tracks[0], 44100, None);
+    assert!(matches!(&failed, Err(crate::AudioError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock), "{:?}", failed.err());
+    let opened = Decoder::open(Loading { bytes: bytes.clone(), at, pending: AtomicBool::new(true) }, Some("mka"), &DecodeOptions::default());
+    assert!(matches!(&opened, Err(crate::AudioError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock), "{:?}", opened.err());
+    // Once loaded, the same file opens at its syncframe length.
+    let reader = Decoder::open(Loading { bytes, at, pending: AtomicBool::new(false) }, Some("mka"), &DecodeOptions::default())?;
+    assert_eq!(reader.info().frames, 16896);
     Ok(())
 }
