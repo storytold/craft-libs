@@ -265,3 +265,17 @@ fn degenerate_frames_give_none_or_finite_results() {
         assert!(lines.iter().flatten().all(|p| p.x.is_finite() && p.y.is_finite()), "{w} x {h} by {step}");
     }
 }
+
+/// A new crop frame drawn with ⇧ is a square of the drag's longer side, and with ⇧⌥ one of the
+/// longer half extent around the press. Only the marquee takes the shorter side (photocraft#16790).
+#[test]
+fn a_shift_drawn_crop_frame_squares_from_the_longer_side() {
+    use craft_behavior::geometry::crop::drawn;
+    use craft_keymap::Mods;
+    let (anchor, cur) = (Point::new(100.0, 100.0), Point::new(300.0, 150.0));
+    assert_eq!(drawn(anchor, cur, None, Mods::SHIFT), Rect::new(100.0, 100.0, 300.0, 300.0));
+    let both = Mods { shift: true, ..Mods::ALT };
+    assert_eq!(drawn(anchor, cur, None, both), Rect::new(-100.0, -100.0, 300.0, 300.0));
+    // Up and to the left: the square grows from the anchor towards the pointer.
+    assert_eq!(drawn(anchor, Point::new(50.0, -100.0), None, Mods::SHIFT), Rect::new(-100.0, -100.0, 100.0, 100.0));
+}

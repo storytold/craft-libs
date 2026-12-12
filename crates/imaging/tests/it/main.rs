@@ -27,6 +27,7 @@ pub(crate) mod layer_style_plus_copy;
 pub(crate) mod layer_style_range_alerts;
 pub(crate) mod liquify;
 pub(crate) mod live_preview;
+pub(crate) mod marquee_shift_shorter_side;
 pub(crate) mod perspective_warp;
 pub(crate) mod pin_warp;
 pub(crate) mod raw_develop;
