@@ -298,6 +298,7 @@ fn add_custom_styles(doc: &mut Document, named: &[super::styles::NamedStyle], od
                 tabs
             }),
             contextual_spacing: look.contextual,
+            suppress_line_numbers: look.number_lines.map(|n| !n),
             bidi: look.rtl.filter(|r| *r),
             // The document's nine levels; ODF's tenth is the last of them.
             outline_level: def.outline.map(|o| o.clamp(1, 9) - 1),
@@ -358,6 +359,9 @@ fn apply_look(doc: &mut Document, kind: model::Kind, look: &super::styles::ParaL
     p.keep_next = look.keep_next.then_some(true);
     if look.contextual.is_some() {
         p.contextual_spacing = look.contextual;
+    }
+    if look.number_lines.is_some() {
+        p.suppress_line_numbers = look.number_lines.map(|n| !n);
     }
 }
 

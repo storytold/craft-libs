@@ -311,6 +311,9 @@ struct StyleInfo {
     declared_auto: bool,
     /// `style:contextual-spacing` of a paragraph style.
     contextual: Option<bool>,
+    /// `text:number-lines` of a paragraph style: `Some(false)` leaves its lines out of line
+    /// numbering.
+    number_lines: Option<bool>,
     /// `style:writing-mode` of a paragraph style: right to left or not.
     rtl: Option<bool>,
     /// A drop cap (§17.9 `style:drop-cap`): lines it spans and its distance from the text.
@@ -451,6 +454,8 @@ pub(super) struct ParaLook {
     pub(super) tabs: Option<Vec<TabStop>>,
     /// No spacing between paragraphs of one style (`style:contextual-spacing`).
     pub(super) contextual: Option<bool>,
+    /// Whether its lines are numbered when the document numbers lines (`text:number-lines`).
+    pub(super) number_lines: Option<bool>,
     /// Right to left (`style:writing-mode`).
     pub(super) rtl: Option<bool>,
     /// A drop cap: lines it spans (2–10) and its distance from the text, points.
@@ -991,6 +996,12 @@ fn paragraph_properties(a: &Attrs, s: &mut StyleInfo) {
     }
     if let Some(c) = get(a, "style:contextual-spacing") {
         s.contextual = Some(c.trim() == "true");
+    }
+    // ODF 1.3 §20.316: lines of the paragraph count in line numbering unless this is false.
+    match get(a, "text:number-lines").map(str::trim) {
+        Some("false") => s.number_lines = Some(false),
+        Some("true") => s.number_lines = Some(true),
+        _ => {}
     }
     // `page` (the page's direction) is left to the section.
     match get(a, "style:writing-mode").map(str::trim) {
@@ -1637,7 +1648,8 @@ impl Styles {
                 let align = chain.iter().find_map(|(_, s)| s.align);
                 let keep_next = chain.iter().find_map(|(_, s)| s.keep_next).unwrap_or(false);
                 let contextual = chain.iter().find_map(|(_, s)| s.contextual);
-                (kind, ParaLook { kind, align, keep_next, fmt, spacing, contextual, ..Default::default() })
+                let number_lines = chain.iter().find_map(|(_, s)| s.number_lines);
+                (kind, ParaLook { kind, align, keep_next, fmt, spacing, contextual, number_lines, ..Default::default() })
             })
             .collect()
     }
@@ -1723,6 +1735,7 @@ impl Styles {
             borders: s.para_borders.filter(|b| b.takes_room()),
             shading: s.para_shading.flatten(),
             contextual: s.contextual,
+            number_lines: s.number_lines,
             rtl: s.rtl,
             ..Default::default()
         };
@@ -1790,6 +1803,7 @@ impl Styles {
         let borders = own().find_map(|(_, s)| s.para_borders).filter(|b| b.takes_room());
         let shading = own().find_map(|(_, s)| s.para_shading).flatten();
         let contextual = own().find_map(|(_, s)| s.contextual);
+        let number_lines = own().find_map(|(_, s)| s.number_lines);
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
         let keep_lines = own().find_map(|(_, s)| s.keep_lines);
@@ -1814,6 +1828,7 @@ impl Styles {
             shading,
             named,
             contextual,
+            number_lines,
             rtl,
             tab_origin,
             drop_cap,

@@ -943,6 +943,9 @@ impl Body<'_> {
         if let Some(c) = look.contextual {
             p.extra.get_or_insert_with(Default::default).contextual_spacing = Some(c);
         }
+        if let Some(n) = look.number_lines {
+            p.extra.get_or_insert_with(Default::default).suppress_line_numbers = Some(!n);
+        }
         if look.rtl == Some(true) {
             p.extra.get_or_insert_with(Default::default).bidi = Some(true);
         }
