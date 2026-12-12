@@ -52,8 +52,17 @@ pub fn write(path: &Path, records: &[StepRecord]) -> io::Result<()> {
     write_custom(&RealFs, RenameRetry::platform(), path, records)
 }
 
+/// Atomically writes a caller's JSON report using the same replacement policy as step reports.
+pub fn write_json(path: &Path, value: &Value) -> io::Result<()> {
+    write_json_custom(&RealFs, RenameRetry::platform(), path, value)
+}
+
 fn write_custom(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, records: &[StepRecord]) -> io::Result<()> {
-    let mut bytes = serde_json::to_vec_pretty(&to_json(records)).map_err(io::Error::other)?;
+    write_json_custom(fs, retry, path, &to_json(records))
+}
+
+fn write_json_custom(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, value: &Value) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     bytes.push(b'\n');
     craft_atomic::atomic_write_custom(fs, retry, path, &bytes)
 }
