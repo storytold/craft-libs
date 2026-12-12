@@ -55,14 +55,26 @@ pub(crate) fn shown(units: &Units, unit: DocUnit, points: f64) -> f64 {
 /// the type bar's 0.01 pt minimum needs (PhotoCraft #12053).
 const MIN_FRACTION_DECIMALS: usize = 2;
 
+/// The most decimals [`fraction_decimals`] asks for, the most a number field writes.
+const MAX_FRACTION_DECIMALS: usize = 12;
+
 /// The decimals a field over `range` (points) writes at most, when the two ends of that range are not whole numbers
-/// in `unit`: the unit's own decimals at least, and [`MIN_FRACTION_DECIMALS`] at least. A field at its unit's own
-/// decimals rounds such an end away, so the value it keeps shows as a number outside its own range (measured at
-/// 0.01 pt: the field painted 0). `None` when both ends are whole, which leaves the field at its unit's display;
-/// there the unit's decimals can be 0, which is what tells a range message its whole ends are whole.
+/// in `unit`: the unit's own decimals at least, [`MIN_FRACTION_DECIMALS`] at least, and enough that the range's
+/// smallest nonzero end does not write as 0 (0.01 pt is about 0.00014 in). A field at its unit's own decimals rounds
+/// such an end away, so the value it keeps shows as a number outside its own range (measured at 0.01 pt: the field
+/// painted 0). `None` when both ends are whole, which leaves the field at its unit's display; there the unit's
+/// decimals can be 0, which is what tells a range message its whole ends are whole.
 pub(crate) fn fraction_decimals(units: &Units, unit: DocUnit, range: RangeInclusive<f64>) -> Option<usize> {
-    if [*range.start(), *range.end()].iter().all(|points| shown(units, unit, *points).fract() == 0.0) {
+    let ends = [shown(units, unit, *range.start()), shown(units, unit, *range.end())];
+    if ends.iter().all(|end| end.fract() == 0.0) {
         return None;
     }
-    Some(MIN_FRACTION_DECIMALS.max(*unit.kind.decimals().end()))
+    let visible = ends
+        .iter()
+        .map(|end| end.abs())
+        .filter(|end| *end > 0.0)
+        .map(|end| (0..=MAX_FRACTION_DECIMALS).find(|&d| (end * 10f64.powi(d as i32)).round() != 0.0).unwrap_or(MAX_FRACTION_DECIMALS))
+        .max()
+        .unwrap_or(0);
+    Some(MIN_FRACTION_DECIMALS.max(*unit.kind.decimals().end()).max(visible))
 }
