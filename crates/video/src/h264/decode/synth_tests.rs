@@ -1412,6 +1412,59 @@ fn field_pictures_use_the_8x8_field_scan_and_contexts() {
     check_field_scan(true, true, "synth_field_scan8_cabac");
 }
 
+/// Damaged field pictures never panic. libx264 codes no field pictures, so the hostile sweep over
+/// its streams (tests/it/h264_decode/fuzz_hostile.rs) does not reach this code; this one covers
+/// intra fields with residual, P fields (skipped, and moved in CAVLC), a B field pair, a frame and
+/// field pairs with MMCOs, 4x4 blocks in CAVLC and 8x8 blocks in CABAC.
+#[test]
+fn hostile_field_pictures_never_panic() {
+    for cabac in [false, true] {
+        let mut stream = scan_sps(cabac, true);
+        stream.extend(scan_pps(cabac, cabac));
+        let pos: Vec<usize> = (0..4 * SCAN_NMB).map(|i| i % 16).collect();
+        stream.extend(scan_picture(cabac, cabac, Some(false), true, &pos[..if cabac { 4 } else { 1 } * SCAN_NMB]));
+        stream.extend(scan_picture(cabac, cabac, Some(true), false, &pos[..if cabac { 4 } else { 1 } * SCAN_NMB]));
+        let skip = Pic { interlaced: true, ref_idc: 2, mbs: vec![None; FIELD_NMB], ..Default::default() };
+        let field = |frame_num, bottom, lsb| Pic { frame_num, field: Some(bottom), poc_lsb: Some(lsb), ..skip.clone() };
+        let first = field(1, false, 6);
+        stream.extend(if cabac { slice_nal(&first, true) } else { mv_field_nal(&first, [5, -3]) });
+        // the second field makes its frame long-term, the first field of the next frame drops one
+        stream.extend(slice_nal(&Pic { mmcos: vec![(4, 2, 0), (6, 0, 1)], ..field(1, true, 7) }, cabac));
+        if cabac {
+            stream.extend(slice_nal(&Pic { ref_idc: 0, b: true, ..field(2, false, 2) }, true));
+            stream.extend(slice_nal(&Pic { ref_idc: 0, b: true, ..field(2, true, 3) }, true));
+        }
+        stream.extend(slice_nal(&Pic { frame_num: 2, poc_lsb: Some(8), mbs: vec![None; 2 * FIELD_NMB], ..skip.clone() }, cabac));
+        stream.extend(slice_nal(&Pic { mmcos: vec![(1, 2, 0), (3, 1, 0)], ..field(3, true, 10) }, cabac));
+        stream.extend(slice_nal(&Pic { mmcos: vec![(5, 0, 0)], ..field(3, false, 11) }, cabac));
+        let threads = if cabac { 3 } else { 1 };
+        let intact = std::cell::Cell::new(0);
+        decode_by_nal(&stream, threads, |e| assert!(e.is_none(), "{e:?}"), &intact);
+        assert_eq!(intact.get(), if cabac { 6 } else { 5 });
+        craft_media_testkit::hostile::hammer(if cabac { "h264 fields cabac" } else { "h264 fields cavlc" }, &stream, 2000, move |d| {
+            // a job reports a panic as an error, and an error hides the ones after it until it is taken
+            let check = |e: Option<String>| assert!(!e.is_some_and(|e| e.contains("internal error")));
+            decode_by_nal(d, threads, check, &std::cell::Cell::new(0));
+        });
+    }
+}
+
+/// Decode `stream` NAL unit by NAL unit, passing every error to `check` and counting the pictures.
+fn decode_by_nal(stream: &[u8], threads: usize, check: impl Fn(Option<String>), pictures: &std::cell::Cell<usize>) {
+    let mut dec = Decoder::with_threads(threads);
+    dec.set_max_picture_luma_samples(1 << 18);
+    let mut starts: Vec<usize> = stream.windows(4).enumerate().filter(|(_, w)| *w == [0, 0, 0, 1]).map(|(i, _)| i).collect();
+    starts.push(stream.len());
+    for w in starts.windows(2) {
+        let out = dec.decode(&stream[w[0]..w[1]], 0);
+        check(out.as_ref().err().map(|e| e.to_string()));
+        pictures.set(pictures.get() + out.map_or(0, |o| o.len()));
+        check(dec.take_error().map(|e| e.to_string()));
+    }
+    pictures.set(pictures.get() + dec.flush().len());
+    check(dec.take_error().map(|e| e.to_string()));
+}
+
 /// Draft mode switched on between the two fields of a non-reference pair: the output pair says
 /// draft, since its second field skipped deblocking.
 #[test]
