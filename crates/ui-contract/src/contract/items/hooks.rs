@@ -8,21 +8,22 @@ use super::{Held, ITEM_NODE, ItemsHooks, LastLayout, Lead, LeftEnd, Placement, R
 use super::{request, rows};
 use crate::contract::ValueOf;
 use crate::contract::collection::{
-    CollectionEvent, CollectionProps, ColumnLayout, DropAt, Gestures, HoverLead, ItemsOut, PendingDrop, Rename, RowState, ShownRow,
+    BarZoom, CollectionEvent, CollectionProps, ColumnLayout, DropAt, Gestures, HoverLead, ItemsOut, PendingDrop, Rename, RowState, ShownRow,
 };
-use crate::contract::cx::{BodyCx, CxCore, Pointer as _};
+use crate::contract::cx::{BodyCx, CxCore, Pointer as _, THUMB_END, THUMB_START};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
 use crate::contract::steps::ShapeKind;
 use crate::contract::{Bind, Collection, Cx, Internal, ItemCx, ItemOutput as _, Meta as _, PartsCx, Props, Show as _, Sizing};
 use crate::primitives::{AutoScrollMark, HiddenContent, ScrollBar, SurfaceSlot};
 use crate::runtime::access::{self, Role};
-use crate::runtime::egui::{alloc, areas, child, response};
+use crate::runtime::egui::{alloc, areas, child, pass, response};
 use crate::runtime::env::WheelScope;
 use crate::runtime::env::{AppValues, ArenaId, Env, ItemFacts, ThemeScope};
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::{focus, keys, layout_memory, lazy, overlay, wheel};
 use crate::style::auto_scroll_mark_look;
-use crate::style::{ComponentStyle as _, StyleCx, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_thickness, surface_style};
+use crate::style::{ComponentStyle as _, StyleCx, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_look_at, surface_style};
+use crate::style::{ScrollBarKind, ScrollBarLook, ScrollBarRest, ScrollBarSize, ZoomEnds};
 use craft_behavior::{
     Axis, Buttons, CancelReason, EditEvent, Intent, ItemLayout, MiddleButton, MiddleScroll, Mixed, MoveMods, NavMove, PointerButton, PressPhase,
     Proposal, ScrollPos, ScrollSpan, SelectionModel, Sense, WheelRoom, WheelTaker,
@@ -102,6 +103,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let overflow = comp.items().overflow;
         self.capped = comp.items().max_rows.is_some();
         self.scrolls = scrolls_rows(comp.items(), env);
+        self.bar_zooms = comp.items().docked_bar && comp.items().bar_zooms;
         self.own_wheel = crate::contract::Component::sense(comp).intersects(Sense::WHEELS);
         // A collection in the body of a view (a canvas's node graph) leaves the wheel to the view, which pans or zooms
         // what the collection shows.
@@ -248,7 +250,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     ) -> Option<Rc<dyn std::any::Any>> {
         let view = self.below_header(content);
         self.place_from_end(view.height());
-        let clear = self.clear_of_bar(view, scroll_bar_thickness(mcx.tokens), rtl);
+        let clear = self.clear_of_bar(view, bar_look(mcx.tokens, mcx.env, comp.items().docked_bar).thickness, rtl);
         let offset = ScrollPos { x: self.offset_x, y: self.in_range(self.offset, view.height()) };
         let mut layout = self.layout.take()?;
         Arc::make_mut(&mut layout).set_view(view.size(), offset);
@@ -278,13 +280,14 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             return;
         }
         let view = self.below_header(pcx.content_rect);
-        let track = bar_track(view, scroll_bar_thickness(pcx.tokens), pcx.flow.is_rtl());
+        let look = bar_look(pcx.tokens, pcx.env, comp.items().docked_bar);
+        let track = bar_track(view, look.thickness, pcx.flow.is_rtl());
         self.offset = self.in_range(self.offset, view.height());
         let span = ScrollSpan::new(
             self.min_offset(view.height())..self.max_offset(view.height()) + f64::from(view.height()),
             self.offset..self.offset + f64::from(view.height()),
         );
-        pcx.scroll(SCROLL, track, Axis::Y, span);
+        pcx.scroll_with(SCROLL, track, Axis::Y, zoomable(span, self.bar_zooms), look.min_thumb);
     }
 
     fn sensed(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
@@ -314,7 +317,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.xf = comp.props(Internal::new()).transform.map(|zoom| areas::body_map(rect.min, zoom.scale, zoom.offset));
         let before = self.offset;
         let (offset, unpaged) = scroll_rows(cx.core, rect, self.scrolls, self.offset, (self.min_offset(view), self.max_offset(view)));
-        self.offset = offset;
+        self.offset = self.bar_zoom(cx.core, rect, offset).unwrap_or(offset);
         let swallowed = self.scrolls && middle_scroll(cx.core, comp.items(), &mut self.offset);
         // A move of the bar, a page key, a reveal or the middle button leaves the end.
         self.follows_end &= self.offset == before;
@@ -496,7 +499,12 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let (parent, clip) = (ui.layer_id(), rect.intersect(ui.clip_rect()));
         // The collection's rect in the rows' space, where the rows' `Ui`s and clips lie: through a transform, its body
         // layer's.
-        let rows_rect = transform.map_or(rect, |transform| areas::body_transform(rect.min, transform.scale, transform.offset).inverse() * rect);
+        let in_rows =
+            |shown: Rect| transform.map_or(shown, |transform| areas::body_transform(rect.min, transform.scale, transform.offset).inverse() * shown);
+        let rows_rect = in_rows(rect);
+        // A docked bar's gutter cuts the rows, so the bar takes the presses on it.
+        let docked = bar_look(&env.tokens, env.view(), true).thickness;
+        let shown_rect = if comp.items().docked_bar { in_rows(self.clear_of_bar(rect, docked, rtl)) } else { rows_rect };
         let forward = areas::Forward { root: id, sense: response::to_egui(cx.core.root_sense), rect: cx.core.rect.intersect(ui.clip_rect()) };
         let placed = known.placed.clone();
         let pixels = crate::runtime::egui::scale::pixels_per_point(&ctx);
@@ -639,7 +647,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 drop(icx);
                 item = Props::id(item, item_id);
                 // A scrolled row slides under the frozen rows: it never paints into their band.
-                let below_frozen = Rect::from_min_max(Pos2::new(rows_rect.min.x, rows_rect.min.y + layout.frozen_band(at)), rows_rect.max);
+                let below_frozen = Rect::from_min_max(Pos2::new(shown_rect.min.x, shown_rect.min.y + layout.frozen_band(at)), shown_rect.max);
                 let clip = below_frozen.intersect(ui.clip_rect());
                 let row_ui = match &members_ui {
                     Some(_) => None,
@@ -863,6 +871,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             offset: ScrollPos { x: self.offset_x, y: self.offset },
             range: (self.min_offset(rect.height()), self.max_offset(rect.height())),
             bar: self.shows_bar(rect),
+            docked: comp.items().docked_bar,
+            zooms: self.bar_zooms,
             rtl,
             surface: own,
         };
@@ -945,6 +955,116 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
 }
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
+    /// A drag of an end of the scroll bar's thumb zooms the rows (`CollectionProps::bar_zooms`): reports how much taller
+    /// than at the press they are to be, and gives the offset that keeps the edge of the view at the thumb's other end
+    /// on the rows it was on. What the rows grew to is read from them, as the app keeps their heights within bounds.
+    /// `scrolled` is the offset this pass's other scrolling gives.
+    fn bar_zoom(&mut self, core: &mut CxCore<'_>, rect: Rect, scrolled: f64) -> Option<f64> {
+        if !self.bar_zooms {
+            return None;
+        }
+        let view = f64::from(rect.height());
+        let (least, most) = (self.min_offset(rect.height()), self.max_offset(rect.height()));
+        let extent = most - least + view;
+        let held = [(true, THUMB_START), (false, THUMB_END)].into_iter().find_map(|(at_start, index)| {
+            Some((at_start, core.part_if_declared(SCROLL.at(index))?.press)).filter(|(_, press)| press.phase.is_press())
+        });
+        let Some((at_start, press)) = held else { return self.settle_zoom(core, rect.height(), scrolled) };
+        let quiet = core.memory.is_peek() || crate::runtime::measure::active(&core.ctx);
+        let id = core.id;
+        if press.phase.start().is_some_and(|start| start.button != PointerButton::Primary) {
+            return None;
+        }
+        let slot = core.memory.press::<HeldZoom>(id);
+        if matches!(press.phase, PressPhase::Down { .. }) {
+            let edge = if at_start { self.offset + view } else { self.offset };
+            *slot = Some(HeldZoom { extent, edge: self.zoom_edge(edge, rect.size()), at_start, offset: self.offset, from_end: 0.0, ended: None });
+        }
+        let held = slot.clone()?;
+        // The app puts the heights the drag ended with in place after this pass.
+        let ends = matches!(press.phase, PressPhase::Release { .. } | PressPhase::Cancel { .. });
+        // The thumb's end follows the pointer, so the view is to show that much less of the rows.
+        let factor = |from: Pos2, to: Pos2| {
+            let inward = f64::from(if at_start { to.y - from.y } else { from.y - to.y });
+            let shown = view - inward * held.extent / view.max(1.0);
+            (view / shown.max(1.0)) as f32
+        };
+        let event = match press.phase {
+            PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => Some(BarZoom::Update(factor(start.origin, pos))),
+            PressPhase::Release { start, pos, click: false, .. } => Some(BarZoom::Commit(factor(start.origin, pos))),
+            PressPhase::Cancel { .. } => Some(BarZoom::Cancel),
+            _ => None,
+        };
+        if let Some(event) = event.filter(|_| !quiet) {
+            self.events.push(CollectionEvent::BarZoom(event));
+        }
+        let (offset, from_end) = self.zoomed_offset(&held, rect.height());
+        let ended = ends.then(|| frame_nr(&core.ctx));
+        *core.memory.press::<HeldZoom>(id) = Some(HeldZoom { offset, from_end, ended, ..held });
+        Some(offset)
+    }
+
+    /// The offset of the rows in the frame after a zoom of the bar ended, whose rows have the heights it ended with: the
+    /// held edge stays on its row through them too. None once that frame is over or anything else scrolled the rows.
+    fn settle_zoom(&mut self, core: &mut CxCore<'_>, view: f32, scrolled: f64) -> Option<f64> {
+        let (id, frame) = (core.id, frame_nr(&core.ctx));
+        let slot = core.memory.press::<HeldZoom>(id);
+        let held = slot.take()?;
+        let settles = held.ended.is_some_and(|ended| frame <= ended + 1);
+        // A bound pane keeps its offset from its start or from its end, which the new heights move; maybe in whole
+        // points.
+        let (least, most) = (self.min_offset(view), self.max_offset(view));
+        let near = |offset: f64| (offset.clamp(least, most) - self.offset).abs() < 1.0;
+        let stays = scrolled == self.offset && (near(held.offset) || near(most - held.from_end));
+        if !settles || !stays {
+            return None;
+        }
+        let (offset, from_end) = self.zoomed_offset(&held, view);
+        *slot = Some(HeldZoom { offset, from_end, ..held });
+        Some(offset)
+    }
+
+    /// The offset that keeps the edge a zoom holds where it was in a view `view` high, and how far that is from the
+    /// end. A pane at its end leaves it for that.
+    fn zoomed_offset(&self, held: &HeldZoom, view: f32) -> (f64, f64) {
+        let edge = self.zoom_edge_at(held.edge);
+        let (least, most) = (self.min_offset(view), self.max_offset(view));
+        let offset = if held.at_start { edge - f64::from(view) } else { edge }.clamp(least, most);
+        (offset, most - offset)
+    }
+
+    /// What lies at `edge` of the rows' coordinates, in a view of `size`.
+    fn zoom_edge(&self, edge: f64, size: Vec2) -> ZoomEdge {
+        let lead = f64::from(self.lead_room);
+        if edge < 0.0 {
+            return if lead > 0.0 { ZoomEdge::Lead(-edge / lead) } else { ZoomEdge::Before(-edge) };
+        }
+        let row = self.layout.as_ref().and_then(|layout| {
+            let mut near = Vec::new();
+            layout.visible(ScrollPos { x: 0.0, y: edge }, size, &mut near);
+            // Where two rows meet, the edge is on the second.
+            let mut spans = near.into_iter().filter(|&at| layout.shown(at)).map(|at| (at, layout.rect(at, ScrollPos::default()).y_range()));
+            spans.rfind(|(_, span)| f64::from(span.min) <= edge && edge <= f64::from(span.max) && span.span() > 0.0)
+        });
+        match row {
+            Some((at, span)) => ZoomEdge::Row(at, (edge - f64::from(span.min)) / f64::from(span.span())),
+            None => ZoomEdge::After(edge - f64::from(self.content.y)),
+        }
+    }
+
+    /// Where `edge` lies in the rows' coordinates now.
+    fn zoom_edge_at(&self, edge: ZoomEdge) -> f64 {
+        match edge {
+            ZoomEdge::Lead(share) => -share * f64::from(self.lead_room),
+            ZoomEdge::Before(by) => -by,
+            ZoomEdge::Row(at, share) => self.layout.as_ref().filter(|layout| at < self.source.len() && layout.shown(at)).map_or(0.0, |layout| {
+                let span = layout.rect(at, ScrollPos::default()).y_range();
+                f64::from(span.min) + share * f64::from(span.span())
+            }),
+            ZoomEdge::After(by) => f64::from(self.content.y) + by,
+        }
+    }
+
     /// After the rows of the real run were built in the rows rect `rect`, at the offset the run read: the anchor rule
     /// (`lazy::follow`) moves the offset by how far a change of the heights of rows before the anchor's row moved it,
     /// and the pass runs again. A bound offset is the app's and keeps no anchor.
@@ -1086,16 +1206,76 @@ struct RowsFrame {
     range: (f64, f64),
     /// The scroll bar shows (`ItemsHooks::shows_bar`).
     bar: bool,
+    /// The bar is docked (`CollectionProps::docked_bar`).
+    docked: bool,
+    /// The ends of the bar's thumb zoom the rows (`CollectionProps::bar_zooms`).
+    zooms: bool,
     rtl: bool,
     /// The surface the collection paints, else the one it sits on.
     surface: Option<SurfaceKind>,
+}
+
+/// The rows at the press of an end of a bar that zooms them (`ItemsHooks::bar_zoom`).
+#[derive(Clone, Default)]
+struct HeldZoom {
+    /// How tall the scroll range's content was.
+    extent: f64,
+    /// What lay at the edge of the view that stays where it is.
+    edge: ZoomEdge,
+    /// That is the view's end, as the thumb's start is dragged.
+    at_start: bool,
+    /// The rows' offset it gave last, and how far that was from the end.
+    offset: f64,
+    from_end: f64,
+    /// The frame the press ended in.
+    ended: Option<u64>,
+}
+
+/// The number of the frame under way in the viewport being shown.
+fn frame_nr(ctx: &Context) -> u64 {
+    pass::frame_nr(ctx, pass::current_viewport(ctx))
+}
+
+/// A place among the rows that stays on what it is on as they grow.
+#[derive(Clone, Copy)]
+enum ZoomEdge {
+    /// This share of the lead room before the first row.
+    Lead(f64),
+    /// This far before the first row.
+    Before(f64),
+    /// In this row, this share of its height down.
+    Row(usize, f64),
+    /// This far after the last row.
+    After(f64),
+}
+
+impl Default for ZoomEdge {
+    fn default() -> Self {
+        ZoomEdge::Before(0.0)
+    }
+}
+
+/// `span` of a collection's scroll bar, whose thumb's ends are dragged too when it `zooms` the rows.
+fn zoomable(span: ScrollSpan, zooms: bool) -> ScrollSpan {
+    let length = span.content.end - span.content.start;
+    if zooms { span.resize_ends(0.0..=length) } else { span }
+}
+
+/// The look of a collection's scroll bar, `docked` or floating.
+fn bar_look(tokens: &UiTokens, env: crate::runtime::env::EnvView<'_>, docked: bool) -> ScrollBarLook {
+    let rest = env.get::<ScrollBarRest>();
+    if docked {
+        scroll_bar_look_at(tokens, ScrollBarKind::Docked, rest, env.get::<ScrollBarSize>()).zoom_ends(tokens, env.get::<ZoomEnds>())
+    } else {
+        scroll_bar_look(tokens, rest)
+    }
 }
 
 /// The scroll fades of a collection whose rows scroll, its scroll bar while the rows run past their rect, and the
 /// middle-button latch's mark.
 fn paint_scroll_bar(ui: &Ui, env: &Env, core: &mut CxCore<'_>, frame: &RowsFrame) {
     let RowsFrame { rect, content, offset, range: (least, most), rtl, .. } = *frame;
-    let look = scroll_bar_look(&env.tokens, env.get::<crate::style::ScrollBarRest>());
+    let look = bar_look(&env.tokens, env.view(), frame.docked);
     // The rows blend into the surface they sit on.
     let background = surface_style(&env.tokens, SurfaceKind::under(frame.surface, env.surface)).fill;
     let mut hidden = HiddenContent::new(Vec2::new(content.x, 0.0), Vec2::new(rect.width(), 0.0), Vec2::new(offset.x as f32, 0.0), rtl);
@@ -1114,7 +1294,7 @@ fn paint_scroll_bar(ui: &Ui, env: &Env, core: &mut CxCore<'_>, frame: &RowsFrame
         let track = bar_track(rect, look.thickness, rtl);
         let span = ScrollSpan::new(least..most + f64::from(rect.height()), offset.y..offset.y + f64::from(rect.height()));
         let state = core.scroll_bar_state(SCROLL);
-        ui.painter().extend(ScrollBar::shapes(&look, track, Axis::Y, rtl, &span, &state));
+        ui.painter().extend(ScrollBar::shapes(&look, track, Axis::Y, rtl, &zoomable(span, frame.zooms), &state));
     }
     let id = core.id;
     middle_mark(ui, env, core.memory.session::<MiddleScroll>(sub(id, "middle")), rect);

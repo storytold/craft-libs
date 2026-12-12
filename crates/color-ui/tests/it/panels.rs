@@ -1817,6 +1817,41 @@ fn swatches_panel_reports_each_edit_and_leaves_the_library() {
 }
 
 #[trial]
+fn an_opted_in_panel_reports_one_edit_for_a_drag_of_two_swatches() {
+    use craft_ui::contract::SelectMode;
+
+    let entry = |name: &str, color| SwatchEntry::new(name.to_owned(), SwatchColor::Rgb(color));
+    let groups = vec![
+        SwatchGroup { name: "Basics".into(), entries: vec![entry("Red", [1.0, 0.0, 0.0]), entry("Blue", [0.0, 0.0, 1.0])] },
+        SwatchGroup { name: "Other".into(), entries: vec![entry("Green", [0.0, 1.0, 0.0])] },
+    ];
+    let shown = groups.clone();
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let seen = edits.clone();
+    let mut state = SwatchesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = SwatchesPanel::new(&shown, Bind::bound(&mut state), RED).select(SelectMode::Multi).bulk_reorders(2).show(ui);
+        seen.borrow_mut().extend(out.edits);
+    });
+    fixture.room(Vec2::new(320.0, 400.0)).settle();
+
+    let red = fixture.by_label("Red, #ff0000").expect("the Red swatch");
+    let blue = fixture.by_label("Blue, #0000ff").expect("the Blue swatch");
+    let target = fixture.by_label("Other").expect("the destination group").center();
+    fixture.click(&red).hold(Modifiers::COMMAND).click(&blue).hold(Modifiers::NONE).settle();
+    fixture.drag(&red, target - red.center()).settle();
+
+    let reported = edits.borrow();
+    assert!(matches!(&reported[..], [SwatchEdit::Reorder(_)]), "one bulk edit from the drag: {reported:?}");
+    let mut result = SwatchLibrary::new(groups);
+    assert!(result.apply(&reported[0]));
+    assert!(result.groups[0].entries.is_empty());
+    let names: Vec<_> = result.groups[1].entries.iter().map(|swatch| swatch.name.as_str()).collect();
+    let moved = names.windows(2).find(|pair| *pair == ["Red", "Blue"]);
+    assert!(moved.is_some(), "the swatches stay together in the destination group: {names:?}");
+}
+
+#[trial]
 fn a_mixed_swatches_selection_rejects_reorder_and_deletes_each_entry_once() {
     use craft_ui::contract::SelectMode;
 
@@ -2281,6 +2316,38 @@ fn the_info_panel_shows_the_rulers_measure_while_it_has_one() {
     for value in ["45.0°", "200.00", "141.42"] {
         assert!(fixture.by_label(value).is_some(), "the protractor's {value} shows");
     }
+}
+
+/// While a transform box is open its scale, angle and skew take the CMYK half's place, beside the RGB names that keep
+/// no values; without it the colour values come back.
+#[trial]
+fn the_info_panel_shows_a_transforms_scale_angle_and_skew_in_place_of_cmyk() {
+    use craft_color_ui::ui::{InfoColor, InfoMeasure, InfoPanel, InfoReadings};
+
+    let painted = |measure: Option<InfoMeasure>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let color = InfoColor::from_parts([10, 200, 30], [1, 22, 33, 44]);
+            let readings = InfoReadings::new().color(Some(color)).measure(measure.clone()).document(Some([640, 480]));
+            let _ = InfoPanel::new("Info", &readings).show(ui);
+        });
+        fixture.room(COLOR_ROOM).settle();
+        fixture.texts().iter().map(|run| (run.text.trim_end_matches(':').to_owned(), run.rect)).collect::<Vec<_>>()
+    };
+    let find = |runs: &[(String, egui::Rect)], text: &str| runs.iter().find(|(run, _)| run == text).map(|(_, rect)| *rect);
+
+    let runs = painted(Some(InfoMeasure::transform(["109.4%", "108.3%"], "10.9°", "-2.5°")));
+    let values: Vec<_> =
+        ["109.4%", "108.3%", "10.9°", "-2.5°"].iter().map(|text| find(&runs, text).unwrap_or_else(|| panic!("{text} shows"))).collect();
+    let r = find(&runs, "R").expect("the RGB names stay");
+    assert!(values.iter().all(|value| value.left() > r.right()), "the transform sits right of the RGB names: {values:?} {r:?}");
+    assert!(values[2].top() >= values[0].bottom(), "the angle sits below the scale: {values:?}");
+    assert!(runs.iter().filter(|(text, _)| text == "H").count() >= 2, "the scale's H and the skew's H both show");
+    for hidden in ["10", "200", "30", "1%", "22%", "33%", "44%"] {
+        assert!(find(&runs, hidden).is_none(), "{hidden} gives way to the transform");
+    }
+    let idle = painted(None);
+    assert!(find(&idle, "22%").is_some() && find(&idle, "200").is_some(), "without a transform the colour values come back");
+    assert!(find(&idle, "10.9°").is_none(), "without a transform no angle shows");
 }
 
 /// A click on a harmony wheel's marker reports that marker, as the disc under it does.
