@@ -1,11 +1,11 @@
 //! Color transforms for the Craft apps.
 //!
+//! - Camera log curves and their normalised signal domains ([`log`]).
 //! - [`Mat3`], CIE [`Xy`] chromaticities and RGB spaces defined by primaries and a white point
 //!   ([`RgbSpace`]), with Bradford chromatic adaptation ([`bradford`]).
 //! - White balance by correlated color temperature and tint ([`cct`]).
 //! - OkLab and OkLCh ([`oklab`]).
 //! - Monotone tone curves and 1D lookup tables ([`curve`]).
-//! - Camera log curves and their normalised signal domains ([`log`]).
 //! - PQ tone mapping with the reference EETF of Report ITU-R BT.2408 Annex 5 ([`tonemap`]).
 //! - HLG to SDR with the BT.2100 HLG OOTF at an SDR display's system gamma, and its reference
 //!   values; the OOTF of any display and its inverse ([`hlg`]).

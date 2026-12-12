@@ -37,11 +37,6 @@ Parts of it started in other Craft apps:
   by less than 2e-6. A pixel with NaN or infinite channels, and a display peak that is NaN, not
   above 0 or above 10 000 cd/m², now give finite values.
 
-- `log` contains [FilmCraft's camera log curves](https://github.com/storytold/filmcraft/blob/7fb9700f4e04fdb334c4006a14fac9f21000737a/crates/color/src/log.rs)
-  and their published reference tests. The formulas use `f64`, with scene-linear 0.18 at
-  18% grey. The conversion helpers take `craft_color::Range` and preserve the distinction
-  between full-scale code values and IRE. The module cites the source for each formula.
-
 License: MIT OR Apache-2.0.
 
 ## Contents
@@ -55,7 +50,6 @@ License: MIT OR Apache-2.0.
 | `oklab` | OkLab from linear sRGB with the published matrices, from XYZ, and for any `RgbSpace` (`OkLab::for_space`, with `f32` matrices; `oklab::lms_matrices` gives the same matrices in `f64`); OkLCh. | B. Ottosson, "A perceptual color space for image processing" (2020) |
 | `curve::MonotoneCurve` | A tone curve through points that does not overshoot between them. It saves as its list of points. `knots` gives each point with its tangent for evaluation in a shader. | Fritsch and Carlson, "Monotone Piecewise Cubic Interpolation", SIAM J. Numer. Anal. 17 (1980) |
 | `curve::Lut1` | A 1D lookup table over 0..1 with linear interpolation. | |
-| `log::LogCurve` | Encode and decode S-Log3, V-Log, Canon Log 2/3, LogC3/C4, Apple Log, D-Log and F-Log/F-Log2. | Manufacturer specifications cited in `log.rs` |
 | `tonemap::Eetf` | The reference EETF from a mastering display to a target display, with the black lift, on PQ values or nits. When the target peak is below a third of the source range in PQ, where the Annex's knee would be negative, the knee is 0 and the spline starts with a slope of 3 × maxLum. When minLum is above 0.25, where the Annex's lift minLum × (1 − E2)⁴ would make the output fall near black and raise the peak above the target peak, the lift is minLum × (1 − E2 / r)ᵏ with r = max(T, min(1, 2 − 4 minLum)) and k = min(4, r / minLum), where T is the smaller of maxLum and 1. This equals the Annex's lift up to minLum 0.25, keeps the output rising, changes continuously with the target black, and from minLum 0.5 reaches 0 at the top of the output. A target black above the source peak reads as the source peak. Both rules are the crate's own. | Report ITU-R BT.2408-8, Annex 5 |
 | `tonemap::ToneMap` | The EETF applied to linear RGB by max(R, G, B) as a ratio, with 1.0 at the 203-nit reference white. | Report ITU-R BT.2408-8, Annex 5 (the maxRGB option) |
 | `hlg::hlg_system_gamma` | The HLG system gamma of a display, 1.2 · 1.111^log2(peak / 1000): 1.2 at the 1000 cd/m² reference display, ≈ 0.846 at the 100 cd/m² SDR display (`hlg::SDR_PEAK_NITS`). | Report ITU-R BT.2390 (the extended form of BT.2100's system gamma) |
@@ -83,6 +77,15 @@ License: MIT OR Apache-2.0.
   `Ootf::apply_inverse` read a NaN channel as 0 and an infinite one as the largest finite value,
   and their results are finite. `Ootf::inverse_exponent` is finite for any peak.
   `hlg_to_sdr` clamps the signal to 0..1, NaN to 0, so its result is finite and not below 0.
+
+## Camera log curves
+
+The `log` module contains [FilmCraft's camera log curves](https://github.com/storytold/filmcraft/blob/7fb9700f4e04fdb334c4006a14fac9f21000737a/crates/color/src/log.rs)
+and their reference tests. `LogCurve` encodes and decodes S-Log3, V-Log, Canon Log 2 and 3,
+LogC3 and C4, Apple Log, D-Log, F-Log and F-Log2. The formulas use `f64`, with scene-linear
+0.18 at 18% grey. The conversion helpers take `craft_color::Range` and convert between
+decoder-normalised values and each curve's domain, either full-scale code values or IRE.
+The module cites the manufacturer specifications alongside the formulas.
 
 ## Tests
 
