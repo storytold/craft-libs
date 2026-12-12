@@ -25,6 +25,13 @@ pub(super) const CASES: &[Case] = &[
     Case::new("press-removal", ANY, removal_cancels_a_press),
 ];
 
+/// Whether a click path left the component as it found it: no node state changed and no layer opened. The paths of one
+/// part share a fixture while this holds; a path that moved something starts the next in a fresh fixture, so
+/// a path never sees another's effect.
+fn left_as_found(fixture: &Fixture, before: &HashMap<NodeKey, String>, layers: usize) -> bool {
+    signature(fixture.tree()) == *before && crate::runtime::overlay::open_entries(fixture.ctx()).len() == layers
+}
+
 /// Enter, Space, AccessKit `Click` and a primary click each give exactly one click on a component that reports
 /// clicks and carries no value (value types are checked by the values case).
 fn each_activation_clicks_once(subject: &Subject) -> Result<(), String> {
@@ -37,13 +44,19 @@ fn each_activation_clicks_once(subject: &Subject) -> Result<(), String> {
         if !matches!(plan, Plan::Activate) || !fixture.tree().declares_key(root.node, Declared::Click) {
             continue;
         }
+        // The variants share one fixture while each leaves the component as it found it ([`left_as_found`]).
+        let mut shared: Option<Fixture> = None;
         for variant in variants(plan, subject.probe) {
-            let mut fixture = input_fixture(story);
+            let mut fixture = shared.take().unwrap_or_else(|| input_fixture(story));
+            let (before, layers) = (signature(fixture.tree()), crate::runtime::overlay::open_entries(fixture.ctx()).len());
             fixture.take_outputs();
             run(&mut fixture, plan, variant);
             let clicks = fixture.take_outputs().iter().filter(|output| output.activated()).count();
             if clicks != 1 {
                 return Err(format!("{}: {} gave {clicks} clicks", story.name, variant_name(plan, variant)));
+            }
+            if left_as_found(&fixture, &before, layers) {
+                shared = Some(fixture);
             }
         }
     }
@@ -82,12 +95,15 @@ fn each_part_activates_once(subject: &Subject) -> Result<(), String> {
                 (2, "Enter", keys[0].1 && declares(Declared::Focus)),
                 (3, "Space", keys[1].1 && declares(Declared::Focus)),
             ];
+            // The paths of a part share one fixture while each leaves the component as it found it ([`left_as_found`]).
+            let mut shared: Option<Fixture> = None;
             for (path, name, _) in paths.into_iter().filter(|(_, _, has)| *has) {
-                let mut fixture = input_fixture(story);
+                let mut fixture = shared.take().unwrap_or_else(|| input_fixture(story));
                 let Some(target) = fixture.root_id().and_then(|id| fixture.part(id, part)) else { continue };
                 if fixture.tree().data_of(target.node).is_some_and(|node| node.is_disabled()) {
                     continue;
                 }
+                let (before, layers) = (signature(fixture.tree()), crate::runtime::overlay::open_entries(fixture.ctx()).len());
                 fixture.take_outputs();
                 match path {
                     0 => {
@@ -106,6 +122,9 @@ fn each_part_activates_once(subject: &Subject) -> Result<(), String> {
                 let clicks = fixture.take_outputs().iter().filter(|output| output.activated()).count();
                 if clicks != 1 {
                     return Err(format!("{}: {name} on the part {part:?} gave {clicks} clicks", story.name));
+                }
+                if left_as_found(&fixture, &before, layers) {
+                    shared = Some(fixture);
                 }
             }
         }
@@ -127,9 +146,11 @@ fn signature(tree: &AccessTree) -> HashMap<NodeKey, String> {
         .collect()
 }
 
-/// Every action a node declares changes something: a click, an edit, a node state or the focus. A repeated set of
+/// Every action a node declares changes something: a click, an edit, a collection event, a node state or the focus. A repeated set of
 /// nodes runs on a fixed sample under the gate's fraction ([`nodes::sampled_actions`]).
 fn declared_actions_are_handled(subject: &Subject) -> Result<(), String> {
+    // The sets of nodes read so far, so that under the sampling gate a set of one role shown by every story is read once.
+    let mut seen = Vec::new();
     for story in subject.stories.iter().filter(|story| !story.covers.contains(&Required::Invalid)) {
         let fixture = &subject.base(story).fixture;
         let actions = [
@@ -144,7 +165,7 @@ fn declared_actions_are_handled(subject: &Subject) -> Result<(), String> {
             .filter(|key| tree.data_of(*key).is_some_and(|node| !node.is_disabled()))
             .flat_map(|key| actions.iter().filter(move |(declared, _)| tree.declares_key(key, *declared)).map(move |(declared, _)| (key, *declared)))
             .collect();
-        let nodes = nodes::sampled_actions(tree, declared)
+        let nodes = nodes::sampled_actions(tree, declared, &mut seen)
             .into_iter()
             .filter_map(|(key, declared)| actions.iter().find(|(known, _)| *known == declared).map(|(_, kind)| (key, *kind)));
         for (key, kind) in nodes {
@@ -155,7 +176,8 @@ fn declared_actions_are_handled(subject: &Subject) -> Result<(), String> {
             fixture.access(kind, &target);
             fixture.settle();
             let outputs = fixture.take_outputs();
-            let acted = outputs.iter().any(|output| output.activated() || !output.edits.is_empty())
+            // An event a collection reports is the app's to act on, as a click is: an item's part reports its click so.
+            let acted = outputs.iter().any(|output| output.activated() || !output.edits.is_empty() || !output.collection.is_empty())
                 || signature(fixture.tree()) != before
                 || fixture.focused() != focus;
             if !acted {
@@ -201,15 +223,26 @@ fn every_intent_has_a_declared_action(subject: &Subject) -> Result<(), String> {
         _ => None,
     };
     for story in subject.stories.iter().filter(|story| !story.covers.contains(&Required::Invalid)) {
-        for &(key, _, step) in keys.iter().filter(|(_, kept, _)| *kept) {
+        // Up and Down take the intents Right and Left do through the same code, so the sampled run leaves them out.
+        let sampled = nodes::samples_repeats();
+        for &(key, _, step) in keys.iter().filter(|(key, kept, _)| *kept && !(sampled && matches!(key, Key::ArrowUp | Key::ArrowDown))) {
             let mut fixture = input_fixture(story);
             fixture.key(Key::Tab, Modifiers::NONE);
             fixture.settle();
             let (before, was_open) = (fixture.data().snapshot(), any_expanded(fixture.tree()));
-            let declares_before = |declared| {
+            let declared_before: Vec<Declared> = {
                 let tree = fixture.tree();
-                tree.keys().into_iter().any(|node| tree.declares_key(node, declared))
+                let mut found = Vec::new();
+                for node in tree.keys() {
+                    for declared in [Declared::Expand, Declared::Collapse, Declared::Click, Declared::Increment, Declared::Decrement] {
+                        if !found.contains(&declared) && tree.declares_key(node, declared) {
+                            found.push(declared);
+                        }
+                    }
+                }
+                found
             };
+            let declares_before = |declared| declared_before.contains(&declared);
             let (can_expand, can_collapse) = (declares_before(Declared::Expand), declares_before(Declared::Collapse));
             let can_click = declares_before(Declared::Click);
             let steps_before = (declares_before(Declared::Increment), declares_before(Declared::Decrement));

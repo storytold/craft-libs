@@ -13,6 +13,9 @@ pub enum PenMode {
     /// The Curvature Pen: clicks add smooth anchors the curve flows through; handles follow
     /// [`curvature_handles`](crate::geometry::curvature::curvature_handles).
     Curvature,
+    /// Every press adds a corner anchor and a drag pulls no handle; closing, Enter, Escape, Backspace, Delete and the
+    /// draft look are the Pen's. The host sets it on the tool; [`PathMode::resolve`] never yields it.
+    Corners,
 }
 
 /// The host's path tool, the input of [`PathMode::resolve`]. The Path Selection and Freeform Pen tools are the

@@ -121,3 +121,44 @@ fn revoking_process_channel_delete_during_a_drag_blocks_the_drop() {
     fixture.idle(3);
     assert!(deleted(&events).is_empty(), "the current row revokes delete before the drop");
 }
+
+#[trial]
+fn quick_mask_footer_only_switches_save_and_delete_when_the_host_allows_it() {
+    const MASK: u8 = 3;
+    for (opted_in, in_mask) in [(false, true), (true, false), (true, true)] {
+        let mut row = if in_mask {
+            ChannelRow::new(MASK, ChannelKind::QuickMask(Default::default()), "Quick Mask")
+        } else {
+            ChannelRow::new(RGB, ChannelKind::Composite, "RGB")
+        };
+        row.targeted = true;
+        row.quick_mask_footer = opted_in;
+        let events = Events::default();
+        let reported = Rc::clone(&events);
+        let mut fixture = Fixture::new(move |ui| {
+            reported.borrow_mut().extend(ChannelsPanel::new(std::slice::from_ref(&row)).show(ui).events);
+        });
+        fixture.room(Vec2::new(900.0, 700.0)).idle(6);
+        for label in ["Load channel as selection", "Save selection as channel", "Create new channel", "Delete current channel"] {
+            let button = fixture.by_label(label).expect("the Channels footer contains all four buttons");
+            fixture.click(&button).idle(2);
+        }
+        let buttons: Vec<_> = events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                ChannelsEvent::Footer { button, .. } => Some(*button),
+                _ => None,
+            })
+            .collect();
+        let tail = if opted_in && in_mask {
+            [ChannelsFooterButton::New, ChannelsFooterButton::Delete]
+        } else {
+            [ChannelsFooterButton::SaveSelection, ChannelsFooterButton::New]
+        };
+        assert_eq!(buttons, [ChannelsFooterButton::LoadSelection, tail[0], tail[1]]);
+        if opted_in && in_mask {
+            assert_eq!(deleted(&events), [MASK]);
+        }
+    }
+}

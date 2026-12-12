@@ -131,7 +131,7 @@ impl<'a> RawScopeStrip<'a> {
         let env = Env::of(ui);
         let words = env.words::<RawDevelopWords>();
         let title = env.words::<ScopeWords>().histogram.clone();
-        let shown = Stack::new().show(ui, |ui, root| {
+        let shown = Stack::new().fill_width().show(ui, |ui, root| {
             let section = section(&title, "scope", true)
                 .actions(floating.is_some().then_some(HeaderAction::Float))
                 .show(ui, |ui, cx| zone_panel(ui, cx, &mut *state, frame, &mut settings, has_selection));

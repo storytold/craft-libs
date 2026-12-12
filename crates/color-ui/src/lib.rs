@@ -23,6 +23,9 @@ pub use gray::GrayModel;
 pub use mode::AreaMode;
 pub use web::{not_web_safe, web_safe};
 
+#[cfg(feature = "ui")]
+pub use ui::{PanelSession, SystemPanel};
+
 #[cfg(all(test, feature = "screen-testing"))]
 extern crate self as craft_color_ui;
 #[cfg(all(test, feature = "screen-testing"))]

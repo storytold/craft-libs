@@ -20,7 +20,8 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 # `lenient`: DEFLATE for the raw-bytes reader.
 miniz_oxide = { workspace = true, optional = true }
 # `lenient` entry methods beyond stored and DEFLATE. All pure Rust and wasm32-safe.
-bzip2-rs = { version = "0.1", optional = true } # MIT OR Apache-2.0
+# A direct path preserves the bounded slice adapter for Git consumers, unlike a root patch.
+bzip2-rs = { path = "../../vendor/bzip2-rs", version = "=0.1.2", optional = true } # MIT OR Apache-2.0
 lzma-rs = { version = "0.3", optional = true } # MIT
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"], optional = true } # MIT
 # `serde`: `Serialize` on the `lenient` listing types, for apps that report listings as JSON.
