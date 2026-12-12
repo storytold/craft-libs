@@ -4,30 +4,11 @@
 
 use craft_media::bitstream::BitWriter;
 
-use super::dct::{fdct, idct};
-use super::tables::{self, CBPY, DC_SIZE_CHROMA, DC_SIZE_LUMA, ESCAPE, MCBPC_INTER, MCBPC_INTRA, MVD, Tcoef, ZIGZAG};
-
-/// An 8-bit sample plane, `w` samples a row.
-#[derive(Clone, Debug)]
-pub(super) struct Plane {
-    pub w: usize,
-    pub h: usize,
-    pub data: Vec<u8>,
-}
-
-impl Plane {
-    pub fn new(w: usize, h: usize) -> Plane {
-        Plane { w, h, data: vec![0; w * h] }
-    }
-
-    /// The sample at `(x, y)`, coordinates clamped to the plane.
-    #[inline]
-    fn at(&self, x: i32, y: i32) -> i32 {
-        let x = x.clamp(0, self.w as i32 - 1) as usize;
-        let y = y.clamp(0, self.h as i32 - 1) as usize;
-        i32::from(self.data[y * self.w + x])
-    }
-}
+use crate::mpeg4::common::dct::{fdct, idct};
+use crate::mpeg4::common::dequant_h263;
+use crate::mpeg4::common::mc::{Plane, chroma_mv_1mv, median, predict_halfpel as predict};
+use crate::mpeg4::common::motion_search;
+use crate::mpeg4::common::tables::{self, CBPY, DC_SIZE_CHROMA, DC_SIZE_LUMA, ESCAPE, MCBPC_INTER, MCBPC_INTRA, MVD, Tcoef, ZIGZAG};
 
 /// A picture at macroblock-aligned size.
 #[derive(Clone, Debug)]
@@ -39,7 +20,7 @@ pub(super) struct Frame {
 
 impl Frame {
     pub fn new(mb_w: usize, mb_h: usize) -> Frame {
-        Frame { y: Plane::new(mb_w * 16, mb_h * 16), u: Plane::new(mb_w * 8, mb_h * 8), v: Plane::new(mb_w * 8, mb_h * 8) }
+        Frame { y: Plane::new(mb_w * 16, mb_h * 16, 0), u: Plane::new(mb_w * 8, mb_h * 8, 0), v: Plane::new(mb_w * 8, mb_h * 8, 0) }
     }
 }
 
@@ -88,11 +69,7 @@ pub(super) fn dc_scaler(qp: i32, luma: bool) -> i32 {
 /// The second inverse quantisation method (H.263 style, §7.4.2.2), saturated to [-2048, 2047].
 #[inline]
 fn dequant(level: i32, qp: i32) -> i32 {
-    if level == 0 {
-        return 0;
-    }
-    let mag = qp * (2 * level.abs() + 1) - if qp & 1 == 0 { 1 } else { 0 };
-    (if level < 0 { -mag } else { mag }).clamp(-2048, 2047)
+    dequant_h263(level, qp)
 }
 
 /// The largest level the fixed-length escape carries.
@@ -147,44 +124,11 @@ impl DcStore {
     }
 }
 
-/// Motion-compensated prediction of a `size`×`size` block at `(x, y)` with a half-sample vector
-/// (§7.6.2), samples outside the plane taken from its edge.
-fn predict(plane: &Plane, x: i32, y: i32, mv: (i32, i32), size: usize, rounding: bool, out: &mut [u8]) {
-    let (ix, iy) = (x + (mv.0 >> 1), y + (mv.1 >> 1));
-    let (hx, hy) = (mv.0 & 1, mv.1 & 1);
-    let r = i32::from(rounding);
-    for j in 0..size {
-        for i in 0..size {
-            let (sx, sy) = (ix + i as i32, iy + j as i32);
-            let a = plane.at(sx, sy);
-            let v = match (hx, hy) {
-                (0, 0) => a,
-                (1, 0) => (a + plane.at(sx + 1, sy) + 1 - r) >> 1,
-                (0, _) => (a + plane.at(sx, sy + 1) + 1 - r) >> 1,
-                _ => (a + plane.at(sx + 1, sy) + plane.at(sx, sy + 1) + plane.at(sx + 1, sy + 1) + 2 - r) >> 2,
-            };
-            out[j * size + i] = v as u8;
-        }
-    }
-}
-
 /// The chrominance vector of a 16×16 luminance vector: halved, with every fraction to a half
 /// sample (§7.6.2.2).
 #[inline]
 fn chroma_mv(mv: (i32, i32)) -> (i32, i32) {
-    ((mv.0 >> 1) | (mv.0 & 1), (mv.1 >> 1) | (mv.1 & 1))
-}
-
-/// The median of three.
-#[inline]
-fn median(a: i32, b: i32, c: i32) -> i32 {
-    a.max(b).min(a.min(b).max(c))
-}
-
-/// Bits of a motion vector difference at `fcode` 1 (an estimate for the motion search).
-fn mvd_bits(d: i32) -> u32 {
-    let a = d.unsigned_abs().min(32) as usize;
-    u32::from(MVD[a].1) + u32::from(a != 0)
+    chroma_mv_1mv(mv, false)
 }
 
 /// The largest vector component the search tries, in half samples (`fcode` 2 covers it).
@@ -321,41 +265,7 @@ impl PictureCoder<'_> {
     /// Motion search: the best of the predictor, the neighbours' vectors and zero, a small
     /// diamond search in whole samples, then the eight half-sample positions around it.
     fn search(&self, r: &Frame, mx: usize, my: usize, pred: (i32, i32), cands: &[(i32, i32)]) -> ((i32, i32), u32) {
-        let lambda = self.qp as u32;
-        let cost = |mv: (i32, i32)| -> Option<(u32, u32)> {
-            if !self.mv_ok(mx, my, mv) {
-                return None;
-            }
-            let sad = self.sad(r, mx, my, mv);
-            Some((sad + lambda * (mvd_bits(mv.0 - pred.0) + mvd_bits(mv.1 - pred.1)), sad))
-        };
-        let mut best = ((0, 0), cost((0, 0)).unwrap_or((u32::MAX, u32::MAX)));
-        for &c in cands {
-            let c = (c.0 & !1, c.1 & !1);
-            if let Some(k) = cost(c).filter(|k| k.0 < best.1.0) {
-                best = (c, k);
-            }
-        }
-        for _ in 0..32 {
-            let centre = best.0;
-            for d in [(2, 0), (-2, 0), (0, 2), (0, -2)] {
-                let mv = (centre.0 + d.0, centre.1 + d.1);
-                if let Some(k) = cost(mv).filter(|k| k.0 < best.1.0) {
-                    best = (mv, k);
-                }
-            }
-            if best.0 == centre {
-                break;
-            }
-        }
-        let centre = best.0;
-        for d in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
-            let mv = (centre.0 + d.0, centre.1 + d.1);
-            if let Some(k) = cost(mv).filter(|k| k.0 < best.1.0) {
-                best = (mv, k);
-            }
-        }
-        (best.0, best.1.1)
+        motion_search(pred, cands, self.qp as u32, |mv| self.mv_ok(mx, my, mv), |mv| self.sad(r, mx, my, mv))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -432,7 +342,7 @@ impl PictureCoder<'_> {
 }
 
 /// The plane and top-left sample of block `b` (0–3 luminance in raster order, 4 Cb, 5 Cr).
-fn block_origin(f: &Frame, b: usize, mx: usize, my: usize) -> (&Plane, usize, usize) {
+pub(super) fn block_origin(f: &Frame, b: usize, mx: usize, my: usize) -> (&Plane, usize, usize) {
     match b {
         0..=3 => (&f.y, mx * 16 + (b & 1) * 8, my * 16 + (b >> 1) * 8),
         4 => (&f.u, mx * 8, my * 8),
@@ -440,7 +350,7 @@ fn block_origin(f: &Frame, b: usize, mx: usize, my: usize) -> (&Plane, usize, us
     }
 }
 
-fn block_origin_mut(f: &mut Frame, b: usize, mx: usize, my: usize) -> (&mut Plane, usize, usize) {
+pub(super) fn block_origin_mut(f: &mut Frame, b: usize, mx: usize, my: usize) -> (&mut Plane, usize, usize) {
     match b {
         0..=3 => (&mut f.y, mx * 16 + (b & 1) * 8, my * 16 + (b >> 1) * 8),
         4 => (&mut f.u, mx * 8, my * 8),
