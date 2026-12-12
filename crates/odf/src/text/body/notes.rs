@@ -1,7 +1,7 @@
 //! Notes, comments and fields (ODF 1.3 §6.3, §14.1, §7): read as containers of their own while the
 //! paragraph they are in is put aside.
 
-use super::{Attrs, Body, FBlock, FComment, Fmt, Frame, Inline, MAX_COMMENTS, MAX_INFO_CHARS, Para, get, length, model};
+use super::{Attrs, Body, FBlock, FComment, Fmt, Frame, FramePlacement, Inline, MAX_COMMENTS, MAX_INFO_CHARS, Para, get, length, model};
 
 /// Make every comment range in `blocks` close: an end before its comment (or of no comment) is
 /// dropped, and a comment whose end never comes covers nothing. Replies have no range.
@@ -80,7 +80,7 @@ pub(in crate::text) struct OpenNote {
     pub(in crate::text) comment: Option<CommentInfo>,
     /// Set for a text box: the frame it is in, put aside with its placement while its content is
     /// read (a frame inside it is a frame of its own).
-    pub(in crate::text) text_box: Option<(Option<Frame>, Option<craft_wordmodel::para::Float>, model::BoxLook)>,
+    pub(in crate::text) text_box: Option<(Option<Frame>, Option<FramePlacement>, model::BoxLook)>,
     pub(in crate::text) para: Option<Para>,
     pub(in crate::text) fmt: Vec<Fmt>,
     pub(in crate::text) xml_space_end: bool,
@@ -153,7 +153,7 @@ impl Body<'_> {
                 if let Some(name) = self.frame_name.take().filter(|n| !n.is_empty()) {
                     self.frame_look.chain = Some(Box::new(model::Chain { name, next }));
                 }
-                let frame = (self.frame.take(), self.frame_float.take(), std::mem::take(&mut self.frame_look));
+                let frame = (self.frame.take(), self.frame_placement.take(), std::mem::take(&mut self.frame_look));
                 self.start_note(a);
                 if let Some(n) = &mut self.note {
                     n.text_box = Some(frame);
@@ -262,9 +262,9 @@ impl Body<'_> {
         self.lists = n.lists;
         self.item_used = n.item_used;
         self.list_id = n.list_id;
-        if let Some((frame, float, look)) = n.text_box {
+        if let Some((frame, placement, look)) = n.text_box {
             // Back in the frame, which holds the box's content until it ends.
-            (self.frame, self.frame_float, self.frame_look) = (frame, float, look);
+            (self.frame, self.frame_placement, self.frame_look) = (frame, placement, look);
             self.frame_box = Some(blocks);
             return;
         }

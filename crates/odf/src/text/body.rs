@@ -18,7 +18,7 @@ mod notes;
 mod tables;
 mod tracked;
 
-use drawing::{OpenGroup, read_formula};
+use drawing::{FramePlacement, LinkedOutline, OpenGroup, read_formula};
 use indexes::{OpenIndex, is_index};
 use notes::{OpenField, OpenNote, balance_comments};
 use tables::TableB;
@@ -175,7 +175,7 @@ pub(super) struct Body<'a> {
     /// The text field being read.
     field: Option<OpenField>,
     /// Where the frame being read floats.
-    frame_float: Option<craft_wordmodel::para::Float>,
+    frame_placement: Option<FramePlacement>,
     /// The content of the text box in the frame being read.
     frame_box: Option<Vec<FBlock>>,
     /// The look of the frame being read, should it hold a text box.
@@ -202,6 +202,7 @@ pub(super) struct Body<'a> {
     member_rot: Option<f32>,
     /// The depth of the `draw:g` group being read: its shapes are placed by it, not anchored.
     group_at: Option<usize>,
+    linked_outline: Option<LinkedOutline>,
     /// The table of contents or other index being read.
     index: Option<OpenIndex>,
     /// The group being read (its anchor, style and members so far), and where its member being
@@ -307,7 +308,7 @@ impl<'a> Body<'a> {
             active_ins: Vec::new(),
             active_fmt: Vec::new(),
             field: None,
-            frame_float: None,
+            frame_placement: None,
             frame_box: None,
             frame_look: model::BoxLook::default(),
             frame_clip: None,
@@ -320,6 +321,7 @@ impl<'a> Body<'a> {
             shape_geometry: None,
             member_rot: None,
             group_at: None,
+            linked_outline: None,
             index: None,
             group: None,
             member_at: None,
@@ -747,7 +749,7 @@ impl<'a> Body<'a> {
             }
             Ev::Start(q, a) => {
                 if self.depth < MAX_XML_DEPTH {
-                    self.start(&q, &a);
+                    self.start(&q, a);
                 } else {
                     self.depth += 1;
                 }
@@ -1186,7 +1188,8 @@ impl Body<'_> {
         }
     }
 
-    fn start(&mut self, q: &str, a: &Attrs) {
+    fn start(&mut self, q: &str, attrs: Attrs) {
+        let a = &attrs;
         self.depth += 1;
         if q == "office:text" {
             self.in_text = true;
@@ -1278,18 +1281,7 @@ impl Body<'_> {
             }
             // A group of shapes and pictures (§10.3.15): read as one object. Groups in it are walked,
             // their members its own.
-            "g" if q == "draw:g" && self.group_at.is_none() => {
-                self.group_at = Some(self.depth);
-                if self.frame.is_none() && self.note.is_none() && self.del.is_none() && !self.in_tc {
-                    self.group = Some(OpenGroup {
-                        anchor: get(a, "text:anchor-type").map(String::from),
-                        page: get(a, "text:anchor-page-number").map(String::from),
-                        z: crate::text::frames::z_of(a),
-                        style: get(a, "draw:style-name").map(String::from),
-                        members: Vec::new(),
-                    });
-                }
-            }
+            "g" if q == "draw:g" => self.start_group(a),
             // Connectors, captions and measures, and shapes where none is read (in a note, a
             // comment, a shape's text, a group in a text box or deleted text), are left out with
             // their text.
@@ -1382,13 +1374,12 @@ impl Body<'_> {
                 let h = get(a, "svg:height").and_then(length);
                 self.frame = Some((w, h, None, String::new(), None, None, None));
                 self.frame_unread = None;
-                let g = get(a, "draw:style-name").map(|s| self.styles.graphic(s)).unwrap_or_default();
-                self.frame_float = Some(super::frames::place(a, w.unwrap_or(0.0), h.unwrap_or(0.0), &g, self.text_size()));
-                self.member_start(a, w.unwrap_or(0.0), h.unwrap_or(0.0), None);
+                let g = self.styles.frame_graphic(get(a, "draw:style-name"));
                 // Without a height, a text box in it grows to its text (`fo:min-height` below).
                 self.frame_look = g.look(h.is_none(), &self.styles.defs);
                 self.frame_name = get(a, "draw:name").map(|n| n.chars().take(256).collect());
                 self.frame_clip = g.clip;
+                self.frame_placement = Some(FramePlacement::Frame { attrs, graphic: Box::new(g), contour: None });
             }
             "image" | "object" | "object-ole" | "desc" | "title" | "contour-polygon" => self.frame_part(q, a),
             // A columned section (ODF 1.3 §5.4) is a continuous section with its columns.
@@ -1572,8 +1563,8 @@ impl Body<'_> {
             "desc" | "title" if self.frame.is_some() => self.in_desc = true,
             // The outline a frame's tight or through wrapping follows.
             "contour-polygon" if self.frame.is_some() => {
-                if let Some(f) = &mut self.frame_float {
-                    f.wrap_polygon = super::frames::contour_polygon(a);
+                if let Some(FramePlacement::Frame { contour, .. }) = &mut self.frame_placement {
+                    *contour = super::frames::contour_polygon(a);
                 }
             }
             _ => {}
@@ -1971,6 +1962,7 @@ impl Body<'_> {
             "frame" => self.end_frame(),
             name if q.starts_with("text:") && is_index(name) && self.index.as_ref().is_some_and(|ix| ix.depth == self.depth + 1) => self.end_index(),
             "index-title" if q.starts_with("text:") => self.index_title(true),
+            "g" if q == "draw:g" && self.linked_outline.as_ref().is_some_and(|p| p.depth == self.depth + 1) => self.linked_outline = None,
             "g" if self.group_at == Some(self.depth + 1) => {
                 self.group_at = None;
                 self.end_group();

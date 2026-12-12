@@ -402,10 +402,23 @@ fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize
             // straight line.
             // A frame (a border with a hole), which the other formats have no shape for, is the
             // freeform it draws: its outline and, wound the other way, its hole.
-            let frame = (*kind == ShapeKind::Frame).then(|| std::sync::Arc::new(frame_freeform(extra.corner, *w, *h)));
+            let frame = match kind {
+                ShapeKind::Frame => Some(frame_freeform(extra.corner, *w, *h)),
+                ShapeKind::Snip1Rect => {
+                    let pts = craft_wordmodel::wrap::shape_outline(*kind, *w, *h, extra.corner)?.into_iter().map(|(x, y)| [x * w, y * h]).collect();
+                    Some(craft_wordmodel::freeform::Freeform {
+                        w: *w,
+                        h: *h,
+                        paths: vec![craft_wordmodel::freeform::FreePath { pts, closed: true }],
+                        ..Default::default()
+                    })
+                }
+                _ => None,
+            }
+            .map(std::sync::Arc::new);
             let kind = match kind {
                 ShapeKind::StraightConnector | ShapeKind::ElbowConnector | ShapeKind::CurvedConnector if !opts.boxes => ShapeKind::Line,
-                ShapeKind::Frame => ShapeKind::Freeform,
+                ShapeKind::Frame | ShapeKind::Snip1Rect => ShapeKind::Freeform,
                 k => *k,
             };
             let inner = FlowOpts { notes: false, comments: false, boxes: false, ..opts };
@@ -419,6 +432,7 @@ fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize
                 inset: part.and_then(|p| p.body.inset.is_some().then(|| p.body.insets_pt())),
                 auto_fit: part.is_some_and(|p| p.body.auto_fit),
                 vert: part.map(|p| p.body.vert).unwrap_or_default(),
+                anchor: part.map(|p| p.body.anchor).unwrap_or_default(),
                 // Kept only while it is still the freeform it was read as.
                 geometry: extra.odf_geometry.clone().filter(|_| (kind == ShapeKind::Freeform && freeform.is_some()) || kind == ShapeKind::Rectangle),
                 conn: (opts.boxes && (extra.id != 0 || extra.start.is_some() || extra.end.is_some()))
@@ -1000,7 +1014,8 @@ fn kept_index(doc: &Document, bl: &Blocks, i: usize) -> Option<(usize, std::sync
     let p = bl.get(i)?.as_para()?;
     let (n, run, xml) = k.index(p)?;
     let paras: Vec<&Paragraph> = bl.get(i..i + n)?.iter().filter_map(|b| b.as_para()).collect();
-    (paras.len() == *n && craft_wordmodel::kept::run_fingerprint(paras.into_iter()) == *run).then(|| (*n, xml.clone()))
+    (paras.len() == *n && paras.iter().all(|p| k.stories_as_read(doc, p)) && craft_wordmodel::kept::run_fingerprint(paras.into_iter()) == *run)
+        .then(|| (*n, xml.clone()))
 }
 
 /// Where the text of each level's last numbered paragraph starts, points.
@@ -1308,7 +1323,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
     let extra = extra.or_else(|| t.props.bidi_visual.then(|| super::types::TableExtra { rtl: true, ..Default::default() }));
     // Kept whole for formats that ask for it: its header rows count even without the rest.
     let extra = extra.map(Box::new);
-    let kept = (tracked.paras && depth == 0).then(|| doc.kept.of("odt").and_then(|k| k.table(t)).cloned()).flatten();
+    let kept = (tracked.paras && depth == 0).then(|| doc.kept.of("odt").and_then(|k| k.table_as_read(doc, t)).cloned()).flatten();
     let wrap = (tracked.paras && depth == 0).then(|| doc.kept.of("odt").and_then(|k| k.table_wrap(t)).cloned().map(Box::new)).flatten();
     FTable { rows, widths: t.grid.clone(), borderless, extra, kept, wrap }
 }
@@ -1333,7 +1348,7 @@ pub fn from_doc_with(doc: &Document, opts: FlowOpts) -> Flow {
 
 /// `blocks` of `doc` (a header, footer or note) as flow blocks, keeping what `opts` asks for.
 pub fn part_flow(doc: &Document, blocks: &Blocks, opts: FlowOpts) -> Vec<FBlock> {
-    flow_blocks(doc, blocks, 0, opts, &mut DrawingLinks::default())
+    craft_wordmodel::kept::while_writing(doc, || flow_blocks(doc, blocks, 0, opts, &mut DrawingLinks::default()))
 }
 
 fn flow_of(doc: &Document, tracked: FlowOpts) -> Flow {

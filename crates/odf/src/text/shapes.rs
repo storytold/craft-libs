@@ -125,7 +125,7 @@ pub(super) fn element_of(kind: ShapeKind) -> (&'static str, Option<&'static str>
         ShapeKind::Star => custom("star5"),
         ShapeKind::Heart => custom("heart"),
         // A frame reaches the writer as the freeform it draws (see `model::from_doc`).
-        ShapeKind::Freeform | ShapeKind::Frame => ("draw:path", None),
+        ShapeKind::Snip1Rect | ShapeKind::Freeform | ShapeKind::Frame => ("draw:path", None),
         ShapeKind::Rectangle | ShapeKind::TextBox => ("draw:rect", None),
     }
 }

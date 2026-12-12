@@ -12,7 +12,7 @@ use craft_wordmodel::fill::Fill;
 use craft_wordmodel::line_dash::LineDash;
 use craft_wordmodel::para::{Anchor, Float, FloatAlign, ShapeKind, Wrap, WrapText};
 use craft_wordmodel::props::BorderStyle;
-use craft_wordmodel::props::Rgb;
+use craft_wordmodel::props::{Rgb, VAlign};
 
 /// Largest offset or distance read, points (22 inches).
 const MAX_LEN: f32 = 1584.0;
@@ -74,6 +74,7 @@ pub(super) struct Graphic {
     /// Which way a text box's text runs (§20.404 `style:writing-mode`; LibreOffice's upward
     /// `bt-lr` is its own `loext:writing-mode`).
     vert: Option<craft_wordmodel::props::TextVert>,
+    pub(super) text_align: Option<VAlign>,
     /// The anchor and position a style gives frames that state none (§20.299 `text:anchor-type`,
     /// `svg:x`, `svg:y` in `style:graphic-properties`: LibreOffice's label and Graphics styles).
     anchor: Option<String>,
@@ -175,6 +176,12 @@ impl Graphic {
                     TextDirection::Horizontal => TextVert::Horz,
                 }
             }),
+            text_align: get(a, "draw:textarea-vertical-align").and_then(|v| match v.trim() {
+                "top" => Some(VAlign::Top),
+                "middle" => Some(VAlign::Center),
+                "bottom" => Some(VAlign::Bottom),
+                _ => None,
+            }),
             contour_mode: s("style:wrap-contour-mode"),
             anchor: s("text:anchor-type"),
             x: s("svg:x"),
@@ -217,6 +224,7 @@ impl Graphic {
         self.clip = self.clip.or(parent.clip);
         self.wrap_contour = self.wrap_contour.or(parent.wrap_contour);
         self.vert = self.vert.or(parent.vert);
+        self.text_align = self.text_align.or(parent.text_align);
         fill(&mut self.contour_mode, &parent.contour_mode);
         fill(&mut self.anchor, &parent.anchor);
         fill(&mut self.x, &parent.x);
@@ -282,7 +290,8 @@ impl Graphic {
             auto_fit: self.grow == Some(true),
             conn: None,
             chain: None,
-            vert: Default::default(),
+            vert: self.vert.unwrap_or_default(),
+            anchor: self.text_align.unwrap_or_default(),
             geometry: None,
         }
     }
@@ -311,6 +320,7 @@ impl Graphic {
             conn: None,
             chain: None,
             vert: self.vert.unwrap_or_default(),
+            anchor: self.text_align.unwrap_or_default(),
             geometry: None,
         }
     }
@@ -508,7 +518,7 @@ pub(crate) fn stacking(doc: &craft_wordmodel::Document) -> Result<Stacking, Stri
 /// its descent to its ascent (a serif face's, as LibreOffice's templates use): `middle` centred
 /// on it (measured in LibreOffice), `top` at its top, `bottom` at its bottom. Placement relative
 /// to the line stays on the baseline.
-fn inline_raise(g: &Graphic, y: Option<f32>, h: f32, size: f32) -> f32 {
+pub(super) fn inline_raise(g: &Graphic, y: Option<f32>, h: f32, size: f32) -> f32 {
     if !h.is_finite() || g.vrel.as_deref() == Some("line") {
         return 0.0;
     }

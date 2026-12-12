@@ -138,6 +138,7 @@ impl Writer<'_> {
             ShapeKind::ArrowDown => "downArrow",
             ShapeKind::Star => "star5",
             ShapeKind::Heart => "heart",
+            ShapeKind::Snip1Rect => "snip1Rect",
             ShapeKind::Frame => "frame",
         };
         match geom {
@@ -145,7 +146,7 @@ impl Writer<'_> {
             None => {
                 w.open("a:prstGeom", &[("prst", prst)]);
                 let adj = match kind {
-                    ShapeKind::RoundedRectangle => Some("adj"),
+                    ShapeKind::RoundedRectangle | ShapeKind::Snip1Rect => Some("adj"),
                     ShapeKind::Frame => Some("adj1"),
                     _ => None,
                 };

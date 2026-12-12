@@ -1124,6 +1124,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     // The file's master pages are written as read: what was kept may start them.
     w.kept_pages = kept.is_some_and(|k| k.pages_as_read(doc));
     w.accents.clone_from(&accents);
+    w.linked_frames = doc.text_box_chains().into_iter().flatten().map(|id| format!("Frame{id}")).collect();
     w.conn_kinds = conn_kinds(&flow.blocks);
     w.sources = doc.sources.iter().map(|s| (s.tag.clone(), s.clone())).collect();
     w.custom_props = doc.custom_props.iter().filter(|p| p.kind != "raw").map(|p| p.name.clone()).collect();
@@ -1248,6 +1249,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     hw.reserved = std::sync::Arc::clone(&w.reserved);
     hw.read_names = std::sync::Arc::clone(&w.read_names);
     hw.stacking = w.stacking;
+    hw.linked_frames = std::mem::take(&mut w.linked_frames);
     hw.accents = accents;
     hw.variables.clone_from(&w.variables);
     let parts: Vec<PageParts> = pages.iter().map(|(_, sec)| page_parts(doc, sec, &mut hw)).collect();

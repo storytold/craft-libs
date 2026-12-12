@@ -184,3 +184,22 @@ fn nested_picture_soft_edges_survive_repeated_saves() {
         check_box(&craft_docx::read(&bytes).unwrap());
     }
 }
+
+#[test]
+fn snipped_text_box_keeps_its_corner_and_story_through_save() {
+    let xml = INLINE_XML.replacen(
+        r#"<a:prstGeom prst="rect"><a:avLst/>"#,
+        r#"<a:prstGeom prst="snip1Rect"><a:avLst><a:gd name="adj" fmla="val 25000"/></a:avLst>"#,
+        1,
+    );
+    let doc = craft_docx::read(&package(&xml)).unwrap();
+    let reopened = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+    for doc in [&doc, &reopened] {
+        let objects = &doc.body[0].as_para().unwrap().objects;
+        let [InlineObject::Shape { kind: ShapeKind::Snip1Rect, extra, story: Some(story), .. }] = objects.as_slice() else {
+            panic!("lost the preset or its text box");
+        };
+        assert_eq!(extra.corner, Some(25000));
+        assert!(doc.parts[story].blocks[0].as_para().unwrap().text.contains("Parent"));
+    }
+}

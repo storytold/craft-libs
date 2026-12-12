@@ -90,6 +90,36 @@ fn a_flow_survives_a_document() {
 }
 
 #[test]
+fn empty_linked_outlines_keep_their_stories() {
+    use craft_flow::{BoxLook, Chain};
+    use craft_wordmodel::freeform::{FreePath, Freeform};
+    use craft_wordmodel::para::{InlineObject, ShapeKind};
+
+    let path = FreePath { pts: vec![[0.0, 0.0], [8.0, 0.0], [10.0, 2.0], [10.0, 8.0], [0.0, 8.0]], closed: true };
+    let outline = std::sync::Arc::new(Freeform { w: 10.0, h: 8.0, paths: vec![path], ..Default::default() });
+    let shape = |chain: Option<Chain>| Inline::Shape {
+        kind: ShapeKind::Freeform,
+        w: outline.w,
+        h: outline.h,
+        path: Some(outline.clone()),
+        blocks: Vec::new(),
+        look: BoxLook { chain: chain.map(Box::new), ..Default::default() },
+        float: None,
+        link: None,
+    };
+    let source = shape(Some(Chain { name: "source".into(), next: Some("target".into()) }));
+    let target = shape(Some(Chain { name: "target".into(), next: None }));
+    let doc = to_doc(&Flow { blocks: vec![FBlock::Para(para(Kind::Normal, vec![source, target, shape(None)]))], ..Default::default() });
+    let objects = &doc.body[0].as_para().unwrap().objects;
+    let [InlineObject::Shape { story: Some(from), .. }, InlineObject::Shape { story: Some(to), .. }, InlineObject::Shape { story: None, .. }] =
+        objects.as_slice()
+    else {
+        panic!("only the linked outlines should have stories")
+    };
+    assert_eq!(doc.parts[from].body.next, Some(*to));
+}
+
+#[test]
 fn pictures_are_sniffed_and_sized_from_their_headers() {
     assert_eq!(craft_flow::sniff_image(PNG), Some("png"));
     assert_eq!(craft_flow::image_px(PNG), Some((1, 1)));

@@ -11,7 +11,7 @@ mod tables;
 mod tracked;
 
 use drawing::Place;
-pub(super) use drawing::WATERMARK_NAME;
+pub(super) use drawing::{LINKED_OUTLINE, WATERMARK_NAME};
 use indexes::index_at;
 pub(super) use indexes::{IndexKind, index_instr};
 use notes::annotation_name;
@@ -323,6 +323,8 @@ pub(super) struct Writer {
     /// The names SET fields give values (the document's variables, §7.4.2): REF to one is a
     /// `text:variable-get`.
     pub(super) variables: std::collections::BTreeSet<String>,
+    /// Story-based frame names participating in text overflow chains.
+    pub(super) linked_frames: std::collections::HashSet<String>,
     /// The kinds of the shapes with drawing ids, which connectors' glue points depend on.
     pub(super) conn_kinds: HashMap<u32, craft_wordmodel::para::ShapeKind>,
     /// Ruby was written: its automatic ruby style is.
@@ -714,6 +716,15 @@ impl Writer {
         p.group.as_ref().and_then(|g| g.id).is_none_or(|(id, _)| self.groups_whole.contains(&id))
     }
 
+    /// Whole-container markup can only reuse the original frame names when the groups in its
+    /// paragraphs can also reuse them.
+    fn groups_whole_in(&self, blocks: &[FBlock], depth: usize) -> bool {
+        blocks.iter().all(|b| match b {
+            FBlock::Para(p) => self.group_whole(p),
+            FBlock::Table(t) => depth < model::MAX_DEPTH && t.rows.iter().flatten().all(|c| self.groups_whole_in(&c.blocks, depth + 1)),
+        })
+    }
+
     /// Markup kept as read (a paragraph's or a table's), with the definitions it names; false
     /// when one of them can't be written as read (see `super::kept::needed`).
     pub(in crate::text) fn kept_markup(&mut self, xml: &str, out: &mut String) -> bool {
@@ -846,7 +857,7 @@ impl Writer {
         let ix = p.index.as_deref()?;
         // Its paragraphs' groups whole (one tied to a paragraph since edited writes it anew).
         let run = blocks.get(i..i + ix.1.max(1)).unwrap_or(&[]);
-        if !run.iter().all(|b| !matches!(b, FBlock::Para(q) if !self.group_whole(q))) {
+        if !self.groups_whole_in(run, 0) {
             return None;
         }
         if !(self.master.is_none() || self.kept_pages) {
