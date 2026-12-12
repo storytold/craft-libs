@@ -28,6 +28,18 @@ const EXIF_HEADER: &[u8] = b"Exif\0\0";
 const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const ICC_HEADER: &[u8] = b"ICC_PROFILE\0";
 const PHOTOSHOP_HEADER: &[u8] = b"Photoshop 3.0\0";
+/// Resource bytes per APP13 segment when a block needs several, with the identifier again on
+/// every segment. That is the shape `scan_metadata` rejoins; it is NOT how Photoshop splits a
+/// large block, whose continuation segments repeat neither the identifier nor `8BIM` (exiv2
+/// bug #533). The size also keeps every segment inside `add_app_segment`'s 65533-byte cap even
+/// with the identifier in front.
+const PHOTOSHOP_APP13_CHUNK: usize = 2048;
+/// The largest resource block the encoder writes. [`scan_metadata`] stops appending APP13
+/// payloads at 16 MiB (its `photoshop.len() < 1 << 24` guard), so a larger block would be
+/// read back silently truncated. Like the "metadata too large for its one segment is left
+/// out" rule for EXIF/XMP, the writer leaves such a block out whole rather than writing
+/// something the reader cannot return intact.
+const PHOTOSHOP_APP13_MAX: usize = 1 << 24;
 
 #[derive(Default, Debug)]
 pub(crate) struct JpegMeta {
@@ -206,7 +218,8 @@ fn progressive_frame_coefficients(sof: &[u8]) -> Option<u64> {
 pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
     let mut m = JpegMeta::default();
     let mut icc_parts: Vec<(u8, u8, &[u8])> = Vec::new();
-    // Photoshop splits a large resource block over consecutive APP13 segments.
+    // One resource block can be spread over consecutive APP13 segments, each carrying the
+    // identifier; join them back.
     let mut photoshop: Vec<u8> = Vec::new();
     let mut jfif_dpi = None;
     // The first frame header and the number of components in the first scan.
@@ -1069,6 +1082,25 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     {
         enc.add_icc_profile(icc).map_err(e)?;
     }
+    // Photoshop image resources, the exact shape `scan_metadata` rejoins: identifier, then the
+    // `8BIM` block, split over segments with the identifier on each one — not Photoshop's own
+    // continuation format, whose follow-up segments repeat neither identifier nor `8BIM`
+    // (exiv2 bug #533). The block also carries IPTC, thumbnails and EXIF/XMP copies, so with
+    // `embed_metadata` off only the document-content resources (Color Samplers) are written;
+    // with it on, ResolutionInfo is made to agree with `img.meta.dpi`. Never written when
+    // empty, and never past the bound `scan_metadata` could not read back whole (see
+    // `PHOTOSHOP_APP13_MAX`).
+    if let Some(resources) = img.meta.photoshop_resources.as_deref().filter(|r| !r.is_empty()) {
+        let resources = photoshop_resources_with_dpi(resources, img.meta.dpi, opts.embed_metadata);
+        if !resources.is_empty() && resources.len() <= PHOTOSHOP_APP13_MAX {
+            for chunk in resources.chunks(PHOTOSHOP_APP13_CHUNK) {
+                let mut seg = Vec::with_capacity(PHOTOSHOP_HEADER.len() + chunk.len());
+                seg.extend_from_slice(PHOTOSHOP_HEADER);
+                seg.extend_from_slice(chunk);
+                enc.add_app_segment(13, seg).map_err(e)?;
+            }
+        }
+    }
     enc.encode(img.data(), w16, h16, ct).map_err(e)?;
     if img.layout() == ChannelLayout::Cmyk {
         strip_jfif_app0(&mut out);
@@ -1120,6 +1152,67 @@ fn strip_jfif_app0(bytes: &mut Vec<u8>) {
 /// Return whether both resolution values are finite and within the supported metadata range.
 fn usable_dpi(dpi: Option<(f32, f32)>) -> bool {
     dpi.is_some_and(|(x, y)| x.is_finite() && y.is_finite() && (1.0..=1_000_000.0).contains(&x) && (1.0..=1_000_000.0).contains(&y))
+}
+
+/// Photoshop's ResolutionInfo image resource id.
+const PHOTOSHOP_RESOLUTION_INFO: u16 = 0x03ED;
+/// Photoshop resources that are document content (Color Samplers), written even without
+/// `embed_metadata`.
+const PHOTOSHOP_DOCUMENT_RESOURCES: [u16; 2] = [1038, 1073];
+
+/// The Photoshop resource block with its ResolutionInfo (1005) made to agree with `dpi`.
+/// `scan_metadata` reads 1005 before XMP, EXIF and JFIF, so a stale one would override the
+/// resolution the rest of the file records. The values are rewritten in place (units kept);
+/// with no usable `dpi`, or one a 16.16 fixed value cannot hold, the resource is dropped.
+/// Anything that does not parse as `8BIM` resources is copied through unchanged.
+///
+/// With `embed_metadata` false only the resources that are document content, not metadata,
+/// are kept (the Color Sampler resources 1073 and 1038); everything
+/// else (IPTC, thumbnails, EXIF/XMP copies, ResolutionInfo, unparsed rest) is left out.
+fn photoshop_resources_with_dpi(resources: &[u8], dpi: Option<(f32, f32)>, embed_metadata: bool) -> Vec<u8> {
+    let fixed = |v: f32| (f64::from(v) * 65536.0).round() as u32;
+    let dpi = dpi.filter(|&(x, y)| usable_dpi(Some((x, y))) && x < 65535.0 && y < 65535.0);
+    let mut out = Vec::with_capacity(resources.len());
+    let mut i = 0usize;
+    while i < resources.len() {
+        let parsed = (|| {
+            let header = resources.get(i..i.checked_add(6)?)?;
+            let name_len = usize::from(*resources.get(i.checked_add(6)?)?);
+            let size_at = i.checked_add(6)?.checked_add((name_len + 1).next_multiple_of(2))?;
+            let size = usize::try_from(u32::from_be_bytes(resources.get(size_at..size_at.checked_add(4)?)?.try_into().ok()?)).ok()?;
+            let data = size_at.checked_add(4)?;
+            let end = data.checked_add(size)?;
+            resources.get(data..end)?;
+            Some((header, data, size, end))
+        })();
+        let Some((header, data, size, end)) = parsed else {
+            if embed_metadata {
+                out.extend_from_slice(&resources[i..]);
+            }
+            return out;
+        };
+        let next = end.saturating_add(size % 2).min(resources.len());
+        let id = u16::from_be_bytes([header[4], header[5]]);
+        if !embed_metadata {
+            if &header[..4] == b"8BIM" && PHOTOSHOP_DOCUMENT_RESOURCES.contains(&id) {
+                out.extend_from_slice(&resources[i..next]);
+            }
+        } else if &header[..4] == b"8BIM" && id == PHOTOSHOP_RESOLUTION_INFO {
+            if let Some((x, y)) = dpi
+                && size >= 16
+            {
+                let mut res = resources[i..next].to_vec();
+                let at = data - i;
+                res[at..at + 4].copy_from_slice(&fixed(x).to_be_bytes());
+                res[at + 8..at + 12].copy_from_slice(&fixed(y).to_be_bytes());
+                out.extend_from_slice(&res);
+            }
+        } else {
+            out.extend_from_slice(&resources[i..next]);
+        }
+        i = next;
+    }
+    out
 }
 
 /// The most data one APP segment holds (its 16-bit length counts its own two bytes).
