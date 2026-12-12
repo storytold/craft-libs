@@ -286,15 +286,11 @@ impl SliceHeader {
         let redundant_pic_cnt = if pps.redundant_pic_cnt_present { r.read_ue()? } else { 0 };
         let direct_spatial_mv_pred = if slice_type.is_b() { r.read_flag()? } else { false };
         let mut num_ref_idx_active = [pps.num_ref_idx_l0_default_active, pps.num_ref_idx_l1_default_active];
-        if !slice_type.is_intra() {
-            if r.read_flag()? {
-                num_ref_idx_active[0] = r.read_ue_plus(1)?;
-                if slice_type.is_b() {
-                    num_ref_idx_active[1] = r.read_ue_plus(1)?;
-                }
+        if !slice_type.is_intra() && r.read_flag()? {
+            num_ref_idx_active[0] = r.read_ue_plus(1)?;
+            if slice_type.is_b() {
+                num_ref_idx_active[1] = r.read_ue_plus(1)?;
             }
-            let max = if field_pic { 32 } else { 16 };
-            ensure!(num_ref_idx_active[0] <= max && num_ref_idx_active[1] <= max, "num_ref_idx_active out of range");
         }
         if !slice_type.is_b() {
             num_ref_idx_active[1] = 0;
@@ -302,6 +298,10 @@ impl SliceHeader {
         if slice_type.is_intra() {
             num_ref_idx_active[0] = 0;
         }
+        // checked after the lists a slice does not use are cleared: a P frame of an interlaced
+        // stream keeps a PPS default for list 1 of up to 32
+        let max = if field_pic { 32 } else { 16 };
+        ensure!(num_ref_idx_active[0] <= max && num_ref_idx_active[1] <= max, "num_ref_idx_active out of range");
         ensure!(nal.nal_unit_type != 20 && nal.nal_unit_type != 21, "MVC slices are not supported");
         let ref_pic_list_mod = Self::parse_ref_pic_list_mods(&mut r, slice_type)?;
         let mut pred_weight_table = None;
