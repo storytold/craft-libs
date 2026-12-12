@@ -408,8 +408,9 @@ fn flgs_bytes(ix: &Index, c: &Chunk) -> Option<[u8; 4]> {
     ix.data(c).get(..4)?.try_into().ok()
 }
 
-/// Whether group `g` holds an object (a list other than a group), in it or in a group inside it,
-/// or a group past the depth limit, whose chunks were not read. Its own chunks (`spnd`, flags)
+/// Whether group `g` holds an object or a linked group, in it or in a list inside it, or a list past
+/// the depth limit, whose chunks were not read. Lists are judged as [`Ctx::objects`] walks them: an
+/// `lgob` list is skipped and other lists are looked through. Its own chunks (`spnd`, flags)
 /// are not objects, and neither is a guideline whose `loda` record and line read without damage. A record
 /// in a data stream (version 16 on) is not read for this, and its object counts. The second value
 /// says whether it holds such a guideline. Each chunk is looked at once.
@@ -429,12 +430,15 @@ fn holds_objects(ix: &Index, p: &Profile, limits: &crate::Limits, g: &Chunk) -> 
             return (true, guidelines);
         }
         for child in ix.children(c).iter().filter(|child| child.id == crate::riff::LIST) {
-            if child.is_list(b"grp ") {
-                stack.push(child);
-            } else if child.is_list(b"obj ") && guideline(child) {
+            if child.is_list(b"obj ") {
+                if !guideline(child) {
+                    return (true, guidelines);
+                }
                 guidelines = true;
-            } else {
+            } else if child.is_list(b"lnkg") {
                 return (true, guidelines);
+            } else if !child.is_list(b"lgob") {
+                stack.push(child);
             }
         }
     }
