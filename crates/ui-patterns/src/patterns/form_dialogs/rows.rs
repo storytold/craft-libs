@@ -361,7 +361,8 @@ impl<'a> ParamRows<'a> {
                     _ => None,
                 };
                 pass.begin(&filled, state, cx.keep::<Memo>().clone());
-                pass.access_keys = !read_only && params.iter().any(|param| param.access().is_some());
+                let scope = Env::of(ui);
+                pass.access_keys = !read_only && scope.enabled && !scope.read_only && params.iter().any(|param| param.access().is_some());
                 if !read_only {
                     pass.blend_keys(cx, params);
                 }
@@ -376,7 +377,7 @@ impl<'a> ParamRows<'a> {
                 // dialog, whatever has the focus; on macOS Option types a character. The capture holds the chord, so
                 // the focused field types nothing and the menu bar opens no menu.
                 let os = crate::runtime::windows::os_of(ui.ctx());
-                if !read_only && !ui.is_sizing_pass() && !os.is_mac() && crate::runtime::overlay::drawing_top_modal(ui.ctx()) {
+                if pass.access_keys && !ui.is_sizing_pass() && !os.is_mac() && crate::runtime::overlay::drawing_top_modal(ui.ctx()) {
                     pass.access_keys(ui.ctx(), cx.id.with("access-keys"), &name);
                 }
                 if escaped {
@@ -521,7 +522,7 @@ struct Pass<'p> {
 struct Keyed {
     /// The letter, upper case.
     letter: char,
-    key: String,
+    param: Param,
     /// The row's place among the shown rows.
     at: usize,
     /// The first stop the row's control registered.
@@ -1027,12 +1028,13 @@ impl<'p> Pass<'p> {
             if stops.focused && self.focused_row.is_none() {
                 self.focused_row = Some(at);
             }
-            if let Some((letter, _)) = param.access().filter(|_| line.enabled) {
+            let scope = Env::of(ui);
+            if let Some((letter, _)) = param.access().filter(|_| line.enabled && scope.enabled && !scope.read_only) {
                 let check = match param.kind {
                     ParamKind::Bool { default } => Some(default),
                     _ => None,
                 };
-                self.keyed.push(Keyed { letter: letter.to_ascii_uppercase(), key: line.key.to_owned(), at, first: stops.first, check });
+                self.keyed.push(Keyed { letter: letter.to_ascii_uppercase(), param: param.clone(), at, first: stops.first, check });
             }
         } else {
             param.with_draft_owner(ui, |ui| self.show_row(ui, &line));
@@ -1059,30 +1061,35 @@ impl<'p> Pass<'p> {
     /// first enabled row with the letter after the focused row, else to the first with it, and toggles a Bool row's
     /// value.
     fn access_keys(&mut self, ctx: &egui::Context, owner: Id, name: &Arc<str>) {
+        self.keyed.sort_unstable_by_key(|row| row.at);
         let mut letters: Vec<char> = self.keyed.iter().map(|row| row.letter).collect();
         letters.sort_unstable();
         letters.dedup();
-        for letter in letters {
-            let Some(key) = Key::from_char(letter) else { continue };
-            let chord = Chord::new(Mods::ALT, key);
+        let bindings: Vec<_> =
+            letters.into_iter().filter_map(|letter| Key::from_char(letter).map(|key| (Chord::new(Mods::ALT, key), letter))).collect();
+        let chords: Vec<_> = bindings.iter().map(|(chord, _)| *chord).collect();
+        for &chord in &chords {
             crate::runtime::keys::capture(ctx, owner, chord);
-            while crate::runtime::keys::take_claimed(ctx, owner, chord) {
-                let rows = || self.keyed.iter().enumerate().filter(|(_, row)| row.letter == letter);
-                let after = |(_, row): &(usize, &Keyed)| self.focused_row.is_none_or(|focused| row.at > focused);
-                let Some(at) = rows().find(after).or_else(|| rows().next()).map(|(at, _)| at) else { continue };
-                if let Some(default) = self.keyed[at].check {
-                    let key = self.keyed[at].key.clone();
-                    let before = self.work.clone();
-                    let on = self.work.bool(&key).unwrap_or(default);
-                    self.work.set(&key, FieldValue::Bool(!on));
-                    self.events.push(EditEvent::set(Mixed::Same(before), self.work.clone(), name.clone(), None));
-                }
-                if let Some(target) = self.keyed[at].first {
-                    crate::runtime::focus::request(ctx, target);
-                }
-                // A second press in the pass goes on from the row this one reached.
-                self.focused_row = Some(self.keyed[at].at);
+        }
+        while let Some(chord) = crate::runtime::keys::take_first_claimed(ctx, owner, &chords) {
+            let Some(letter) = bindings.iter().find_map(|(key, letter)| (*key == chord).then_some(*letter)) else { continue };
+            let eligible = || self.keyed.iter().filter(|row| row.letter == letter && row.param.visible(&self.work) && row.param.enabled(&self.work));
+            let Some(row) = eligible().find(|row| self.focused_row.is_none_or(|focused| row.at > focused)).or_else(|| eligible().next()) else {
+                continue;
+            };
+            if let Some(default) = row.check {
+                let key = &row.param.key;
+                let before = self.work.clone();
+                let on = self.work.bool(key).unwrap_or(default);
+                self.work.set(key, FieldValue::Bool(!on));
+                row.param.changed(before.get(key), &mut self.work);
+                self.events.push(EditEvent::set(Mixed::Same(before), self.work.clone(), name.clone(), None));
             }
+            if let Some(target) = row.first {
+                crate::runtime::focus::request(ctx, target);
+            }
+            // Another press in the pass goes on from the row this one reached.
+            self.focused_row = Some(row.at);
         }
     }
 

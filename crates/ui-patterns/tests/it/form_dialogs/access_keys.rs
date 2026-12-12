@@ -2,6 +2,7 @@
 //! control and toggles a check box, rows that share a letter take it in turn, and the label underlines the letter
 //! while Alt is held (storytold/photocraft#18168).
 
+use craft_host::target::Os;
 use craft_ui::contract::Bind;
 use craft_ui::dialog::DialogHost;
 use craft_ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
@@ -31,12 +32,23 @@ fn rows() -> Vec<Param> {
 
 /// A host showing the form, opened with `fields`.
 fn open(fields: DialogFields) -> (Rc<RefCell<DialogHost>>, Fixture) {
+    open_rows(fields, rows(), Os::Windows, false)
+}
+
+fn open_rows(fields: DialogFields, params: Vec<Param>, os: Os, read_only: bool) -> (Rc<RefCell<DialogHost>>, Fixture) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let shown = Rc::clone(&host);
-    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let mut fixture = Fixture::new(move |ui| {
+        if read_only {
+            craft_ui::runtime::env::with_env(ui, |scope| scope.read_only = Some(true), |ui| shown.borrow_mut().run(ui));
+        } else {
+            shown.borrow_mut().run(ui);
+        }
+    });
+    fixture.os(os);
     fixture.room(Vec2::new(900.0, 700.0));
-    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "keyed", fields, |fields| {
-        ParamDialog::new("keyed", "Keyed", rows()).values(Bind::bound(fields))
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "keyed", fields, move |fields| {
+        ParamDialog::new("keyed", "Keyed", params.clone()).values(Bind::bound(fields))
     }));
     fixture.settle();
     (host, fixture)
@@ -126,4 +138,53 @@ fn labels_underline_their_letters_only_while_alt_is_held() {
     assert!(shown.iter().any(|(letter, text)| text.as_str() == "Mode" && letter.as_str() == "M"), "the Mode caption underlines its M: {shown:?}");
     fixture.hold(Modifiers::NONE);
     assert!(underlined(&fixture.frame_shapes()).is_empty(), "releasing Alt drops the underlines");
+}
+
+#[trial]
+fn access_keys_do_not_edit_inherited_read_only_or_macos_forms() {
+    for (os, read_only) in [(Os::Windows, true), (Os::Mac, false)] {
+        let (host, mut fixture) = open_rows(DialogFields::new(), rows(), os, read_only);
+        alt(&mut fixture, Key::P, "p");
+        assert_eq!(field(&host, "clip"), Some(json!(false)), "{os:?}, read_only={read_only}");
+    }
+}
+
+#[trial]
+fn access_keys_follow_input_order_recheck_rows_and_run_change_rules() {
+    use craft_ui::testing::input::key_press;
+    let params = vec![
+        Param::new("a", "A", ParamKind::bool(true)).access_key('A').on_change(|fields| fields.set("dependent", false)),
+        Param::new("b", "B", ParamKind::bool(false)).enabled_when("a", true).access_key('B'),
+        Param::new("dependent", "Dependent", ParamKind::bool(true)),
+    ];
+    let (host, mut fixture) = open_rows(DialogFields::new(), params.clone(), Os::Windows, false);
+    fixture.frame(vec![key_press(Key::A, Modifiers::ALT), key_press(Key::B, Modifiers::ALT)]).settle();
+    assert_eq!(field(&host, "a"), Some(json!(false)));
+    assert_eq!(field(&host, "b"), Some(json!(false)), "A disabled B before its press");
+    assert_eq!(field(&host, "dependent"), Some(json!(false)), "the A change rule ran");
+
+    let (host, mut fixture) = open_rows(DialogFields::new(), params, Os::Windows, false);
+    fixture.frame(vec![key_press(Key::B, Modifiers::ALT), key_press(Key::A, Modifiers::ALT)]).settle();
+    assert_eq!(field(&host, "a"), Some(json!(false)));
+    assert_eq!(field(&host, "b"), Some(json!(true)), "B was still enabled at its earlier press");
+    assert!(focused(&fixture, "A"), "the last eligible press chooses focus");
+}
+
+#[trial]
+fn a_nested_checkbox_sharing_an_access_key_wraps_to_its_radio_row() {
+    let radio = ParamKind::radio(vec![("first".into(), "First choice".into()), ("second".into(), "Second choice".into())], Some("first".into()));
+    let params = vec![
+        Param::new("name", "Name", ParamKind::text("Layer")),
+        Param::new("choice", "Choice", radio).access_key('C'),
+        Param::new("child", "Child", ParamKind::bool(false)).under_option("first").access_key('C'),
+    ];
+    let (host, mut fixture) = open_rows(DialogFields::new(), params, Os::Windows, false);
+    alt(&mut fixture, Key::C, "c");
+    assert!(focused(&fixture, "First choice"), "the outer row precedes its nested controls");
+    alt(&mut fixture, Key::C, "c");
+    assert!(focused(&fixture, "Child"));
+    assert_eq!(field(&host, "child"), Some(json!(true)));
+    alt(&mut fixture, Key::C, "c");
+    assert!(focused(&fixture, "First choice"), "a nested child wraps to the outer row");
+    assert_eq!(field(&host, "child"), Some(json!(true)), "wrapping does not toggle the child a second time");
 }
