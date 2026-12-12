@@ -20,6 +20,9 @@ jobs:
     uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@main
     with:
       pdf-test-fonts: true
+      # Enable CRAFT_SONAR_BUILD_CACHE after reserving room for the instrumented dependency cache
+      # (1.4 GB in the benchmark) alongside the Workspace gate. Only main saves the cache.
+      build-cache: ${{ vars.CRAFT_SONAR_BUILD_CACHE == 'true' }}
       # The codec and format code behind features that are off by default. Without these the
       # coverage build never compiles it, and new code there reads as untested.
       cargo-features: >-

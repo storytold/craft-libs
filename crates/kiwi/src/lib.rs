@@ -39,6 +39,32 @@ fn err<T>(msg: impl Into<String>) -> Result<T, KiwiError> {
     Err(KiwiError(msg.into()))
 }
 
+// Each comparison of two message field ids in the duplicate checks on this thread.
+#[cfg(test)]
+std::thread_local! {
+    static ID_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A message field id in a definition's duplicate check.
+#[derive(Clone, Copy)]
+struct FieldId(u32);
+
+impl PartialEq for FieldId {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(test)]
+        ID_COMPARISONS.with(|n| n.set(n.get().saturating_add(1)));
+        self.0 == other.0
+    }
+}
+
+impl Eq for FieldId {}
+
+impl std::hash::Hash for FieldId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Enum,
@@ -270,7 +296,7 @@ impl Schema {
                 let ty = r.var_int()?;
                 let array = r.byte()? & 1 != 0;
                 let value = r.var_uint()?;
-                if kind == Kind::Message && !ids.insert(value) {
+                if kind == Kind::Message && !ids.insert(FieldId(value)) {
                     return err(format!("schema: duplicate field id {value} in {name}"));
                 }
                 raw_types.push(ty);
@@ -662,7 +688,7 @@ impl Schema {
                             if value == 0 {
                                 return err(format!("schema text: field id 0 in {name}"));
                             }
-                            if !ids.insert(value) {
+                            if !ids.insert(FieldId(value)) {
                                 return err(format!("schema text: duplicate field id {value} in {name}"));
                             }
                         }

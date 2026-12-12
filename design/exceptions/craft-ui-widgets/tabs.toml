@@ -1,0 +1,17 @@
+config_version = 1
+
+[[exception]]
+name = "document-tabs-trailing-slot"
+kind = "marker"
+rule = "contract/allocate"
+path = "crates/ui-widgets/src/tabs/document.rs"
+reason = "The document tabs are a plain `show`, not a component: a slot as wide as last pass's trailing area keeps its room, so the area follows the last tab while every tab shows."
+count = 1
+
+[[exception]]
+name = "content-entry-frame-literal"
+kind = "marker"
+rule = "api/non-exhaustive"
+path = "crates/ui-widgets/src/tabs/content_entry.rs"
+reason = "ContentEntryFrame is already public with constructible fields; marking it non_exhaustive would break external struct literals, so it stays as is until a breaking release."
+count = 1

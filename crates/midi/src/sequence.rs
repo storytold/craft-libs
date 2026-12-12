@@ -54,6 +54,17 @@ pub struct CtrlEvent {
     pub value: i32,
 }
 
+/// A source SMF SysEx packet. `status` distinguishes F0 from F7 continuation/escape events.
+/// `data` is the exact length-delimited payload, including a terminating F7 when present.
+/// Packets are retained separately: joining them would lose their timing and escape semantics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct SysExEvent {
+    pub tick: i64,
+    pub status: u8,
+    pub data: Vec<u8>,
+}
+
 /// The MIDI content of a region or track.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -62,6 +73,9 @@ pub struct Sequence {
     pub notes: Vec<Note>,
     /// Controller events, sorted by tick after [`Sequence::sort`].
     pub ctrls: Vec<CtrlEvent>,
+    /// SysEx packets, stably sorted by tick. Absent in older serialized sequences.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    pub sysex: Vec<SysExEvent>,
 }
 
 fn kind_key(k: CtrlKind) -> (u8, u8) {
@@ -75,22 +89,19 @@ fn kind_key(k: CtrlKind) -> (u8, u8) {
 }
 
 impl Sequence {
-    /// Sorts notes by `(start, pitch, channel, length, velocity)` and controller events by tick
+    /// Sorts notes by `(start, pitch, channel, length, velocity)` and controller/SysEx events by tick
     /// (stable, so same-tick events keep their order).
     pub fn sort(&mut self) {
         self.notes.sort_by_key(|a| (a.start, a.pitch, a.channel, a.length, a.velocity));
         self.ctrls.sort_by_key(|c| c.tick);
+        self.sysex.sort_by_key(|e| e.tick);
     }
 
-    /// The last tick covered by any note end or controller event (0 when empty).
+    /// The last tick covered by any note end, controller or SysEx packet (0 when empty).
     pub fn end_tick(&self) -> i64 {
         let n = self.notes.iter().map(Note::end).max();
         let c = self.ctrls.iter().map(|c| c.tick).max();
-        match (n, c) {
-            (Some(a), Some(b)) => a.max(b),
-            (Some(a), None) | (None, Some(a)) => a,
-            (None, None) => 0,
-        }
+        n.into_iter().chain(c).chain(self.sysex.iter().map(|e| e.tick)).max().unwrap_or(0)
     }
 
     /// Notes whose start lies in the half-open range `[start, end)`.
@@ -125,6 +136,8 @@ impl Sequence {
             match last_at.entry((c.channel, kind_key(c.kind))) {
                 Entry::Occupied(mut e) => {
                     let (tick, idx) = *e.get();
+                    #[cfg(test)]
+                    tests::KEPT_LOOKED_AT.with(|n| n.set(n.get() + 1));
                     match kept.get_mut(idx) {
                         Some(slot) if tick == c.tick => *slot = c,
                         _ => {
@@ -142,5 +155,43 @@ impl Sequence {
         self.ctrls = kept;
         self.sort();
         before - (self.notes.len() + self.ctrls.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        /// How many kept controller events [`Sequence::remove_duplicates`] has looked at on this
+        /// thread to find a same-tick repeat.
+        pub(super) static KEPT_LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Every channel x controller number at one tick, twice, so `channels * 256` distinct keys
+    /// share the tick. Returns how many kept events were looked at and how many events were read.
+    fn looked_at_for_one_dense_tick(channels: usize) -> (usize, usize) {
+        let keys: Vec<(u8, u8)> = (0..=255u8).take(channels).flat_map(|ch| (0..=255u8).map(move |cc| (ch, cc))).collect();
+        let ctrls: Vec<CtrlEvent> = [0, 1]
+            .iter()
+            .flat_map(|&pass| keys.iter().map(move |&(channel, cc)| CtrlEvent { tick: 7, channel, kind: CtrlKind::Cc(cc), value: pass }))
+            .collect();
+        let events = ctrls.len();
+        let mut seq = Sequence { notes: Vec::new(), ctrls, ..Default::default() };
+        KEPT_LOOKED_AT.with(|n| n.set(0));
+        assert_eq!(seq.remove_duplicates(), keys.len(), "{channels} channels: removed");
+        assert_eq!(seq.ctrls.len(), keys.len(), "{channels} channels: kept");
+        (KEPT_LOOKED_AT.with(|n| n.get()), events)
+    }
+
+    /// A same-tick repeat is found by looking at one kept event, not by rescanning the events
+    /// the tick already holds: each repeat looks at exactly one, at a small and at the full
+    /// 65,536-key group. A rescan would look at about a billion at the full size.
+    #[test]
+    fn a_dense_tick_looks_at_one_kept_event_per_repeat() {
+        for channels in [16, 256] {
+            let (looked_at, events) = looked_at_for_one_dense_tick(channels);
+            assert_eq!(looked_at, events / 2, "{channels} channels: kept events looked at for {events} events");
+        }
     }
 }

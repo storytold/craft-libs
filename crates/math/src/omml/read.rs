@@ -1,6 +1,6 @@
 //! OMML into the tree.
 
-use craft_xml::El;
+use craft_xml::{El, value};
 
 use super::{measure_twips, on_off};
 use crate::math::{
@@ -15,7 +15,7 @@ pub fn read_omath(e: &El, jc: MathJc) -> Math {
 }
 
 /// A colour every math run shares, taken off the runs: it is the equation's own colour, as
-/// [`write_equation`] spreads it (#1467). The source OMML
+/// `write_equation` spreads it (#1467). The source OMML
 /// is kept: the writer replaces it only when the colour changes.
 pub fn lift_color(math: &mut Math) -> Option<Rgb> {
     let (mut shared, mut uniform) = (None, true);
@@ -321,8 +321,37 @@ fn run(r: &El) -> Option<MRun> {
             out.brk = Some(aln.min(255) as u8);
         }
     }
-    wrpr(r.child("w:rPr"), &mut out);
+    let word = r.child("w:rPr");
+    if word.is_none()
+        && let Some(pr) = r.child("a:rPr")
+    {
+        drawingml_rpr(pr, &mut out);
+    } else {
+        wrpr(word, &mut out);
+    }
     Some(out)
+}
+
+/// DrawingML sizes are in hundredths of a point. Weight and typeface belong to normal text;
+/// math letters take their style from `m:rPr`.
+fn drawingml_rpr(pr: &El, out: &mut MRun) {
+    if let Some(sz) = pr.attr("sz").and_then(value::to_u32).filter(|sz| (100..=400_000).contains(sz)) {
+        out.size = Some(sz as f32 / 100.0);
+    }
+    out.color = pr.child("a:solidFill").and_then(|f| f.child("a:srgbClr")).and_then(|c| c.attr("val")).and_then(Rgb::parse);
+    if out.nor {
+        out.font = pr.child("a:latin").and_then(|f| f.attr("typeface")).filter(|f| !f.is_empty()).map(str::to_owned);
+        let bold = pr.attr("b").and_then(value::to_bool);
+        let italic = pr.attr("i").and_then(value::to_bool);
+        if bold.is_some() || italic.is_some() {
+            out.sty = Some(match (bold.unwrap_or(false), italic.unwrap_or(false)) {
+                (true, true) => MSty::BoldItalic,
+                (true, false) => MSty::Bold,
+                (false, true) => MSty::Italic,
+                (false, false) => MSty::Plain,
+            });
+        }
+    }
 }
 
 /// The run formatting a math run takes from `w:rPr`: size, colour, normal-text font and weight.

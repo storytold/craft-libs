@@ -1,5 +1,7 @@
 //! EBML / Matroska element IDs (RFC 8794, RFC 9559). IDs keep their VINT marker bits.
 #![allow(dead_code)]
+// Each constant is the ID of the element it names; the specs above define them.
+#![allow(missing_docs)]
 
 // EBML header + global elements
 pub const EBML: u32 = 0x1A45_DFA3;
@@ -91,6 +93,13 @@ pub const CODEC_PRIVATE: u32 = 0x63A2;
 pub const CODEC_NAME: u32 = 0x25_8688;
 pub const CODEC_DELAY: u32 = 0x56AA;
 pub const SEEK_PRE_ROLL: u32 = 0x56BB;
+pub const BLOCK_ADDITION_MAPPING: u32 = 0x41E4;
+
+// BlockAdditionMapping
+pub const BLOCK_ADD_ID_VALUE: u32 = 0x41F0;
+pub const BLOCK_ADD_ID_NAME: u32 = 0x41A4;
+pub const BLOCK_ADD_ID_TYPE: u32 = 0x41E7;
+pub const BLOCK_ADD_ID_EXTRA_DATA: u32 = 0x41ED;
 
 // Video
 pub const VIDEO: u32 = 0xE0;
