@@ -40,6 +40,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   menu is cut at its end.
 - The preview banner takes the menu's width instead of widening the menu to its sample.
 
+### craft-color-ui, craft-ui-widgets: CMYK and Grayscale percents with two decimals
+
+- `InkDecimals` sets how many decimals the C, M, Y, K and Gray channels show and take, app-wide.
+  `InkDecimals::Hundredths` shows up to two, without trailing zeros ("75", "74.6", "74.61"), and keeps a typed 12.34 in
+  the Color panel, the Color Picker dialog and the picker's two layouts. The default, `InkDecimals::Whole`, keeps whole
+  percents. An app opts in with `root.values.set(InkDecimals::Hundredths)`. The keys, the wheel and slider drags keep
+  their whole steps, and the RGB, HSB, Lab, OKLCH and opacity channels keep their own decimals.
+- `ChannelRule::in_scope(ui, model, channel)` gives a channel row an app builds itself the scope's choice, and
+  `ChannelRule::typed_decimals` sets the decimals of one row.
+- `SliderField::commit_typed` keeps typed numbers in the field until it commits. With `typed_decimals`, the slider's
+  accessible value text has the decimals the field shows ("36.1231"), where it was rounded to the step ("36"). A field
+  with a `number_codec`, `field_decimals`, `lengths` or `round_trip_f32` keeps the slider text it had.
+- `NumberField::whole_steps` and `SliderField::whole_steps` keep the number field's keys, step buttons and wheel on whole
+  steps where its decimals are finer than the step: Alt takes the plain step instead of a tenth, and a wheel notch lands
+  where the same arrow key does.
+
 ### craft-ui-patterns: pictures before a choice row's options
 
 - `Param::option_pictures(aspect, paint)` draws a picture before the label of every option of a choice row, in the open
