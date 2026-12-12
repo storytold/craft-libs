@@ -69,6 +69,7 @@ Grouped by gallery level, then shape, then name.
 | `IconButton` | Leaf | `craft_ui_widgets::buttons::icon_button` | A square button showing only an icon |
 | `Kbd` | Leaf | `craft_ui_widgets::display::kbd` | A key chord |
 | `LevelMeter` | Leaf | `craft_ui_widgets::meter` | One bar of an audio level meter |
+| `LightWheel` | Leaf | `craft_ui_widgets::value_drag::light_wheel` | A circular control for a light's angle and altitude in degrees |
 | `Link` | Leaf | `craft_ui_widgets::buttons::link` | A link: drawn in the accent colour in a type role (body by default) and underlined, so colour is not its only cue (`LinkLook::Plain` drops the underline of a link standing alone) |
 | `LinkedFields` | Leaf | `craft_ui_widgets::text::linked` | `N` number fields joined by a link toggle |
 | `NumberField` | Leaf | `craft_ui_widgets::text::number` | A number field: a text part over [`NumberCodec`]; empty text is `None` |
