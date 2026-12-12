@@ -48,6 +48,9 @@ fn lin_to_srgb(v: f64) -> f64 {
     if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
 }
 
+/// Maximum number of transform children read from a colour element.
+pub const MAX_COLOR_TRANSFORMS: usize = 32;
+
 /// A colour element (`srgbClr`, `schemeClr`, …) with its transforms.
 pub fn color_el(c: &El) -> Option<ColorRef> {
     let base = match c.local() {
@@ -63,19 +66,48 @@ pub fn color_el(c: &El) -> Option<ColorRef> {
         },
         "prstClr" => ColorBase::Preset { name: c.attr_local("val").unwrap_or("black").to_string() },
         "scrgbClr" => {
-            let f = |n: &str| lin_to_srgb(c.attr_local(n).and_then(value::to_f64).unwrap_or(0.0) / 100_000.0);
+            let f = |n: &str| lin_to_srgb(pct(c, n).unwrap_or(0.0));
             ColorBase::Rgb { rgb: Rgba::from_f64(f("r"), f("g"), f("b"), 1.0) }
         }
         "hslClr" => {
-            let h = c.attr_local("hue").and_then(value::to_f64).unwrap_or(0.0) / 60_000.0;
-            let s = c.attr_local("sat").and_then(value::to_f64).unwrap_or(0.0) / 100_000.0;
-            let l = c.attr_local("lum").and_then(value::to_f64).unwrap_or(0.0) / 100_000.0;
+            let h = ang(c, "hue").unwrap_or(0.0);
+            let s = pct(c, "sat").unwrap_or(0.0);
+            let l = pct(c, "lum").unwrap_or(0.0);
             ColorBase::Rgb { rgb: Rgba::from_hsl(h, s, l, 255) }
         }
         _ => return None,
     };
-    let mods = c.elements().take(32).filter_map(|m| ColorTransform::from_xml(m.local(), m.attr_local("val").and_then(value::to_i32_lossy))).collect();
+    let mods = c.elements().take(MAX_COLOR_TRANSFORMS).filter_map(|m| ColorTransform::from_xml(m.local(), color_transform_amount(m))).collect();
     Some(ColorRef { base, mods })
+}
+
+// Keep the units as a float until a strict caller has had a chance to check
+// the range. A float-to-integer cast alone would saturate on overflow.
+fn transform_percentage_units(modifier: &El) -> Option<f64> {
+    if modifier.local() == "hueOff" {
+        return None;
+    }
+    pct(modifier, "val").map(|fraction| (fraction * 100_000.0).round())
+}
+
+/// The tolerant document reader accepts lossy integer conversions.
+pub fn color_transform_amount(modifier: &El) -> Option<i32> {
+    let val = modifier.attr_local("val")?.trim();
+    if val.ends_with('%') { transform_percentage_units(modifier).map(|units| units as i32) } else { value::to_i32_lossy(val) }
+}
+
+/// A transform amount for consumers that require exact integers or percentages
+/// that round to representable file units.
+pub fn checked_color_transform_amount(modifier: &El) -> Option<i32> {
+    let val = modifier.attr_local("val")?.trim();
+    if !val.ends_with('%') {
+        return value::to_i32(val);
+    }
+    let units = transform_percentage_units(modifier)?;
+    if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&units) {
+        return None;
+    }
+    Some(units as i32)
 }
 
 /// The first colour child of a container (`solidFill`, `fgClr`, `lnRef`…).
