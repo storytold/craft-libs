@@ -209,6 +209,9 @@ pub struct NotesEditor<'a> {
     /// Flagged character ranges painted with the environment's flag mark and each flag's tone.
     #[prop]
     flags: &'a [NotesFlag],
+    /// Overrides the paint shape of flags by their index in [`Self::flags`].
+    /// Missing entries and [`None`] use the environment's [`FlagMark`]. This leaves context targeting unchanged.
+    #[prop]
     flag_marks: &'a [Option<FlagMark>],
     /// Hides the caret's flag in paint only when requested.
     #[prop]
@@ -239,13 +242,6 @@ impl<'a> NotesEditor<'a> {
             context: None,
         }
         .label(label)
-    }
-
-    /// Overrides the paint shape of flags by their index in [`Self::flags`].
-    /// Missing entries and [`None`] use the environment's [`FlagMark`]. This leaves context targeting unchanged.
-    pub fn flag_marks(mut self, marks: &'a [Option<FlagMark>]) -> Self {
-        self.flag_marks = marks;
-        self
     }
 }
 impl NotesEditor<'_> {
