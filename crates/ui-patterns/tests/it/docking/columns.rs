@@ -1248,3 +1248,73 @@ fn a_host_body_panel_keeps_the_width_the_layout_gives_it() {
     assert!(!hosted.contains_rect(button), "the button {button:?} sticks out of the group {hosted:?}");
     assert!((hosted.width() - limits.width()).abs() <= 0.5, "the group {hosted:?} keeps the layout's width {limits:?}");
 }
+
+/// The wide panel is a later tab or a later group in the same floating window.
+fn non_anchor_window(stacked: bool) -> Layout<u32> {
+    let mut layout = narrow_window();
+    layout.floating[0].column.groups =
+        if stacked { vec![Group::new(vec![1], 0), Group::new(vec![WIDE], 0)] } else { vec![Group::new(vec![1, WIDE], 1)] };
+    layout
+}
+
+/// Every tab and group shares its floating window's width floor, even when the content-sized panel is not the
+/// anchor. The floor follows changes in its content and wins over a narrower maximum on the anchor.
+#[trial]
+fn a_non_anchor_panels_content_sizes_its_floating_window() {
+    for stacked in [false, true] {
+        let layout = || non_anchor_window(stacked);
+        let (narrow, cut) = wide_group(layout(), LimitsOnly);
+        assert!(!narrow.contains_rect(cut), "without the option the button {cut:?} sticks out of {narrow:?}");
+        let (hosted, _) = wide_group(layout(), HostedFromContent);
+        assert!((hosted.width() - narrow.width()).abs() <= 0.5, "a hosted panel keeps the saved width");
+        let buttons = Rc::new(Cell::new(1));
+        let mut fixture = wide_area(layout(), FromContent, WideBody { buttons: Rc::clone(&buttons), kept: false });
+        let (before, shown) = wide_shown(&fixture);
+        assert!(before.contains_rect(shown[0]), "the non-anchor button {:?} fits {before:?}", shown[0]);
+        buttons.set(3);
+        fixture.frame(Vec::new()).settle();
+        let (after, shown) = wide_shown(&fixture);
+        assert!(after.width() > before.width(), "the window widens with its non-anchor panel");
+        assert!(shown.iter().all(|button| after.contains_rect(*button)), "all buttons {shown:?} fit {after:?}");
+        buttons.set(1);
+        fixture.frame(Vec::new()).settle();
+        assert!(wide_shown(&fixture).0.width() < after.width(), "the window narrows with its content");
+        let (capped, button) = wide_group(layout(), CappedAnchor);
+        assert!(capped.contains_rect(button), "the anchor's maximum gives way to the content floor");
+    }
+}
+
+#[derive(PlainData)]
+struct CappedAnchor;
+
+impl PanelSpecs<u32> for CappedAnchor {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        let spec = wide_spec(panel, true);
+        if *panel == 1 { spec.limits(SizeLimits::new(Vec2::ZERO, Vec2::new(40.0, SizeLimits::BOUND))) } else { spec }
+    }
+}
+
+#[derive(PlainData)]
+struct SteppedFromContent;
+
+impl PanelSpecs<u32> for SteppedFromContent {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        let spec = wide_spec(panel, true);
+        if *panel == WIDE { spec.grid(grid()) } else { spec }
+    }
+}
+
+/// A floating column with steps keeps their width even when a later panel measures wider content.
+#[trial]
+fn a_non_anchor_panels_content_does_not_widen_a_stepped_window() {
+    let mut layout = non_anchor_window(false);
+    layout.floating[0].column.steps = Some(1);
+    let buttons = Rc::new(Cell::new(1));
+    let mut fixture = wide_area(layout, SteppedFromContent, WideBody { buttons: Rc::clone(&buttons), kept: false });
+    let (before, shown) = wide_shown(&fixture);
+    assert!(!before.contains_rect(shown[0]), "the steps stay narrower than the content");
+    buttons.set(3);
+    fixture.frame(Vec::new()).settle();
+    let (after, _) = wide_shown(&fixture);
+    assert!((after.width() - before.width()).abs() <= 0.5, "the steps keep their width as content grows");
+}

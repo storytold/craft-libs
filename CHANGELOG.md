@@ -10,7 +10,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   with the panel shown, padding included. `DockArea` measures it in each pass that runs the panel's group and applies
   it to the splits, dock columns and floating windows that hold the panel from the next pass, on top of
   `PanelSpec::limits`. A minimized group, a group the host's `group_view` shows and a `host_body` panel are not
-  measured, and a stepped column (a panel with a `PanelSpec::grid`) keeps the widths of its steps.
+  measured, and a stepped column (one with steps and a valid `PanelSpec::grid`) keeps the widths of its steps.
 
 ### X11 tool windows stay off the taskbar
 

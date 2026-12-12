@@ -241,8 +241,9 @@ pub struct PanelSpec {
     /// with. The area measures the group once more in each pass that runs it as a dock group with the panel in front (a
     /// pass that replays a kept view keeps the width measured before), and applies the width from the next pass. It
     /// does not measure a minimized group, a group the host's `group_view` shows, or a `host_body` panel, whose
-    /// measuring run takes the size it last took. A stepped column (a panel with a [`grid`](Self::grid)) takes the
-    /// widths of its steps and not the limits, so the measured width does not change it either.
+    /// measuring run takes the size it last took. A stepped column (one with steps and a valid panel
+    /// [`grid`](Self::grid)) takes the widths of its steps and not the limits, so the measured width does not change it
+    /// either.
     pub least_width_from_content: bool,
     /// How the panel's group sizes itself in a dock column until the user resizes it, and under
     /// [`FlyoutHeight::Docked`] the least height of its flyout. `None` shares the column's free height with the
