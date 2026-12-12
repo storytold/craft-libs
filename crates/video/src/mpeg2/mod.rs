@@ -325,13 +325,12 @@ impl AccessUnitInfo {
     pub fn is_disposable(&self) -> bool {
         !self.pictures.is_empty() && self.pictures.iter().all(|p| p.0.coding_type == PictureType::B)
     }
-    /// Whether this access unit opens a clean closed GOP, from its GOP header: `Some(true)` only
-    /// when `closed_gop` is set and `broken_link` is not. The leading B pictures of such a GOP
-    /// predict only from its first I picture, so they decode without the previous GOP. A broken
-    /// link means their forward reference is gone even in a closed GOP. `None` without a GOP
-    /// header.
-    pub fn opens_clean_closed_gop(&self) -> Option<bool> {
-        self.gop.as_ref().map(|g| g.closed_gop && !g.broken_link)
+    /// Whether this access unit opens a closed GOP, from its GOP header. The leading B pictures of
+    /// a closed GOP predict only from its first I picture, so they decode without the previous GOP;
+    /// that holds when `broken_link` is set too, since the flag only warns that a forward reference
+    /// may be missing and a closed GOP has none. `None` without a GOP header.
+    pub fn opens_closed_gop(&self) -> Option<bool> {
+        self.gop.as_ref().map(|g| g.closed_gop)
     }
 }
 
