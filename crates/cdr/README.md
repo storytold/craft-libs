@@ -24,6 +24,7 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Ellipses, arcs and pies | ellipses, and paths for arcs and pies |
 | Polygons and stars (a base side copied for each side) | paths |
 | Uniform fills: CMYK, CMY, RGB, gray, registration, library colors | colors, spot colors with their tints |
+| Linear and radial fountain fills (version 15 on): the colors and their stops, the angle, the center's offsets and the scales | a `Gradient` on the shape (`Shape::gradient`): stops by offset and the line or ellipse they run along, in the shape's own space; `Shape::fill` holds the color of its first stop (R86 to R88) |
 | The fill's winding flag | the nonzero fill rule, or even-odd |
 | Outlines: width, caps, joins, dashes, the no-outline and behind-the-fill flags, and from version 13 a library color named in their property list | outlines |
 | Uniform transparency (version 13 on) and its merge mode | the shape's opacity and blend mode |
@@ -44,8 +45,9 @@ unsupported-objects warning; a text object whose list holds no `txsm` chunk is l
 warning.
 
 Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
-linked groups (blends, contours, brush strokes), B-spline curves, fountain, pattern, texture and
-PostScript fills, outline arrowheads, lenses, transparency other than uniform transparency of
+linked groups (blends, contours, brush strokes), B-spline curves, pattern, texture and
+PostScript fills, fountain fills of other kinds (conical, square), that sweep the hue, or of versions
+before 15, fountain fills on text and bitmaps (they read as no fill), outline arrowheads, lenses, transparency other than uniform transparency of
 version 13 and later, merge modes without a VectorCraft blend mode, and groups that a bitmap or a
 text object would clip are not read; the drawing's
 `warnings` name each kind it held. Its `left_out` counts the text, bitmaps, linked groups and
