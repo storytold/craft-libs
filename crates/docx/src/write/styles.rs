@@ -235,7 +235,12 @@ pub(super) fn numbering_xml(doc: &Document) -> Vec<u8> {
     w.open("w:numbering", &ns_refs);
     let mut nsids: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for a in &doc.numbering.abstracts {
-        w.open("w:abstractNum", &[("w:abstractNumId", &a.id.to_string())]);
+        let id = a.id.to_string();
+        let mut attrs = vec![("w:abstractNumId", id.as_str())];
+        if a.restart_after_section_break {
+            attrs.push(("w15:restartNumberingAfterBreak", "1"));
+        }
+        w.open("w:abstractNum", &attrs);
         // CT_AbstractNum order: nsid, multiLevelType, tmpl, name… A copied definition repeats
         // its source's nsid; only the first keeps it, so Word doesn't take them for one list.
         if let Some(n) = a.nsid.as_deref().filter(|n| nsids.insert(n)) {

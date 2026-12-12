@@ -1,7 +1,7 @@
 //! `PaintChip`'s menu mark, the arrow after the well that is part of the chip, its swatch size, its ring and the
 //! mark of a mixed paint.
 
-use craft_behavior::Mixed;
+use craft_behavior::{EditEvent, Mixed};
 use craft_color_ui::ui::{GradientPreview, Paint, PaintChip, PaintChipSize};
 use craft_theme::Srgba;
 use craft_ui::buttons::PopupMark;
@@ -61,31 +61,80 @@ fn a_click_on_the_menu_mark_opens_the_popover() {
     assert!(!fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the popover's kind switch shows");
 }
 
-/// Three swatch chips a tight gap apart fit across a one-column tool rail's cell, `size.rail.button` less a tight gap.
+/// A host that stores only the chip's sRGB paint can echo each preview without interrupting the drag.
+#[trial]
+fn a_solid_paint_drag_survives_srgb_host_echoes() {
+    let color = Rc::new(Cell::new(Srgba::BLACK));
+    let updates = Rc::new(Cell::new(0));
+    let (host, seen) = (Rc::clone(&color), Rc::clone(&updates));
+    let (committed, canceled) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+    let (commit_seen, cancel_seen) = (Rc::clone(&committed), Rc::clone(&canceled));
+    let mut fixture = Fixture::new(move |ui| {
+        let out = PaintChip::new("Fill", Bind::given(Paint::Solid(host.get())), Srgba::BLACK).show(ui);
+        for event in &out.edit.events {
+            match event {
+                EditEvent::Commit { .. } => commit_seen.set(true),
+                EditEvent::Cancel { reason, .. } => cancel_seen.set(Some(*reason)),
+                _ => {}
+            }
+            if let Some(Paint::Solid(next)) = event.landed()
+                && *next != host.get()
+            {
+                host.set(*next);
+                if matches!(event, EditEvent::Update { .. }) {
+                    seen.set(seen.get() + 1);
+                }
+            }
+        }
+    });
+    fixture.room(egui::vec2(600.0, 700.0));
+    fixture.settle();
+    let chip = fixture.by_label("Fill").expect("the paint chip");
+    fixture.click(&chip).idle(4);
+    let area = fixture.by_label("Saturation and brightness").expect("the colour field").rect;
+    let start = area.min + area.size() * 0.2;
+    fixture.drag_at_pausing(start, area.size() * 0.6, |_| {
+        assert!(updates.get() > 1, "the host received multiple colour changes before release");
+    });
+    assert_eq!(canceled.get(), None, "the drag is not canceled");
+    assert!(committed.get(), "the drag reaches its commit");
+}
+
+/// Three swatch chips a tight gap apart share one line under a one-column tool rail's tools, at either density, and fit
+/// across its cell.
 #[trial]
 fn three_swatch_chips_a_tight_gap_apart_fit_a_rail_cell() {
-    use craft_ui::contract::{Gap, ShowContainer as _};
+    use craft_ui::contract::{Gap, ShowContainer as _, Tracked};
+    use craft_ui::docking::{DockGrid, DockSizes};
     use craft_ui::layout_components::Row;
+    use craft_ui::rails::{LastUsed, RailDensity, RailTool, ToolRail, ToolSlot};
     use craft_ui::runtime::env::Env;
-    let cell = Rc::new(Cell::new(0.0_f32));
-    let seen = Rc::clone(&cell);
-    let mut fixture = Fixture::new(move |ui| {
-        let env = Env::of(ui);
-        let tokens = env.tokens.tokens();
-        seen.set(tokens.size.rail.button - tokens.space.gap.tight);
-        Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-            for label in ["Color", "Gradient", "None"] {
-                let mut paint = Paint::None;
-                let _ = PaintChip::new(label, Bind::bound(&mut paint), Srgba::BLACK).chip_size(PaintChipSize::Swatch).show(ui);
-            }
+    let sizes = DockSizes::of(Fixture::new(|_| {}).ctx());
+    for density in [RailDensity::Regular, RailDensity::Dense] {
+        let width = DockGrid::rail(1).density(density).resolved(&sizes).width(1);
+        let cell = Rc::new(Cell::new(0.0_f32));
+        let seen = Rc::clone(&cell);
+        let slots = Tracked::new(vec![ToolSlot::new(0, vec![RailTool::new(0_u8, "tool.move")])]);
+        let last = Tracked::new(LastUsed::default());
+        let mut fixture = Fixture::new(move |ui| {
+            seen.set(width - 2.0 * Env::of(ui).tokens.tokens().space.pad.control);
+            ToolRail::new("Tools", &slots, &0, &last).density(density).footer_scrolls().show_rail(ui, |ui, _| {
+                Row::new().gap(Gap::Tight).wrap(true).show(ui, |ui, _| {
+                    for label in ["Color", "Gradient", "None"] {
+                        let mut paint = Paint::None;
+                        let _ = PaintChip::new(label, Bind::bound(&mut paint), Srgba::BLACK).chip_size(PaintChipSize::Swatch).show(ui);
+                    }
+                });
+            });
         });
-    });
-    fixture.settle();
-    let chips: Vec<Rect> = fixture.by_role(Role::COLOR_WELL).iter().map(|n| n.rect).collect();
-    assert_eq!(chips.len(), 3, "three chips: {chips:?}");
-    let span = chips[2].right() - chips[0].left();
-    assert!(span <= cell.get() + 0.01, "the row {span} fits the cell {}: {chips:?}", cell.get());
-    assert!(chips.windows(2).all(|w| w[0].right() <= w[1].left()), "apart: {chips:?}");
+        fixture.room(egui::vec2(width, 800.0)).settle();
+        let chips: Vec<Rect> = fixture.by_role(Role::COLOR_WELL).iter().map(|n| n.rect).collect();
+        assert_eq!(chips.len(), 3, "{density:?}: three chips: {chips:?}");
+        assert!(chips.iter().all(|c| (c.top() - chips[0].top()).abs() < 0.01), "{density:?}: one line: {chips:?}");
+        let span = chips[2].right() - chips[0].left();
+        assert!(span <= cell.get() + 0.01, "{density:?}: the row {span} fits the cell {}: {chips:?}", cell.get());
+        assert!(chips.windows(2).all(|w| w[0].right() <= w[1].left()), "{density:?}: apart: {chips:?}");
+    }
 }
 
 /// A display-only chip offers no click or focus, opens nothing on a click and reports no click, and keeps its name and

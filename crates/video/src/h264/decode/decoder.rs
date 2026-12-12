@@ -9,11 +9,12 @@
 use crate::h264::decode::dpb::{Dpb, Output, OutputMeta, RefMark};
 use crate::h264::decode::error::{Error, Result, ensure, invalid, unsupported};
 use crate::h264::decode::params::{Pps, Sps};
-use crate::h264::decode::picture::{Frame, FrameRef, MbKind, MbState, Planes, RefPic};
+use crate::h264::decode::picture::{Frame, FrameRef, MbKind, MbState, Planes, RefPic, chroma_crop};
+use crate::h264::decode::pixel::{PicFormat, Pixel};
 use crate::h264::decode::slice::{NalHeader, Poc, PocState, SliceHeader, SliceType, is_new_picture, nal_type};
 use crate::h264::decode::slicedec::{PicState, SliceDecoder};
 use crate::h264::decode::transform::LevelScale;
-use crate::h264::decode::{ColorInfo, Picture};
+use crate::h264::decode::{ChromaFormat, ColorInfo, DecodedPicture, Picture};
 use craft_media::bitstream::{BitReader, annexb_nals, length_prefixed_nals, unescape_rbsp};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,8 +82,10 @@ pub struct DecodeStats {
 struct Shared {
     error: Mutex<Option<Error>>,
     stats: Mutex<DecodeStats>,
-    /// Recycled picture buffers.
-    pool: Mutex<Vec<PicState>>,
+    /// Recycled picture buffers of 8-bit pictures.
+    pool: Mutex<Vec<PicState<u8>>>,
+    /// Recycled picture buffers of pictures with samples above 8 bits (`u16`).
+    pool_wide: Mutex<Vec<PicState<u16>>>,
     /// Set by [`Decoder::reset`]: jobs still running stop at the next macroblock row.
     cancel: Arc<AtomicBool>,
 }
@@ -119,6 +122,9 @@ pub struct Decoder {
     max_luma_samples: u64,
     /// Draft mode: skip deblocking of non-reference pictures ([`Decoder::set_draft`]).
     draft: bool,
+    /// The current call is [`Decoder::decode_pictures`]: every format it handles is decoded, not
+    /// only 8-bit 4:2:0.
+    any_format: bool,
 }
 
 impl Default for Decoder {
@@ -183,6 +189,7 @@ impl Decoder {
             threads: workers,
             max_luma_samples: super::params::MAX_LUMA_SAMPLES,
             draft: false,
+            any_format: false,
         }
     }
 
@@ -212,7 +219,8 @@ impl Decoder {
     pub fn reset(&mut self) {
         self.shared.cancel.store(true, Ordering::Relaxed);
         let pool = self.shared.pool.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
-        self.shared = Arc::new(Shared { pool: Mutex::new(pool), ..Shared::default() });
+        let pool_wide = self.shared.pool_wide.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
+        self.shared = Arc::new(Shared { pool: Mutex::new(pool), pool_wide: Mutex::new(pool_wide), ..Shared::default() });
         self.spss.fill(None);
         self.ppss.fill(None);
         self.nal_length_size = None;
@@ -282,7 +290,33 @@ impl Decoder {
     /// configuration; a byte stream with several complete access units is accepted too). Returns
     /// pictures that became ready for output, in output order; `pts` travels with the picture of
     /// this access unit through reordering.
+    ///
+    /// Only 8-bit 4:2:0 streams decode here; others fail as [`Error::Unsupported`]
+    /// ([`Decoder::decode_pictures`] decodes 4:2:2 and higher bit depths too). Do not mix the two
+    /// entry points on one stream: a picture of another format that an earlier
+    /// `decode_pictures` call left queued (in the reorder buffer or the output queue) is dropped
+    /// here without an error.
     pub fn decode(&mut self, data: &[u8], pts: i64) -> Result<Vec<Picture>> {
+        self.any_format = false;
+        self.decode_with(data, pts, make_picture)
+    }
+
+    /// [`Decoder::decode`] for any format the decoder handles: 4:2:0 and 4:2:2 (High 10, High
+    /// 4:2:2 and the 8-bit profiles), 8 to 10 bits. 8-bit pictures (luma and chroma) have
+    /// [`Plane::U8`](super::Plane::U8) planes, others [`Plane::U16`](super::Plane::U16).
+    pub fn decode_pictures(&mut self, data: &[u8], pts: i64) -> Result<Vec<DecodedPicture>> {
+        self.any_format = true;
+        self.decode_with(data, pts, |o| Some(make_decoded_picture(o)))
+    }
+
+    /// Output all remaining pictures (end of stream) as [`DecodedPicture`]s, see
+    /// [`Decoder::decode_pictures`].
+    pub fn flush_pictures(&mut self) -> Vec<DecodedPicture> {
+        self.flush_with(|o| Some(make_decoded_picture(o)))
+    }
+
+    /// Decode `data` and convert the pictures ready for output with `out` (`None` leaves one out).
+    fn decode_with<P>(&mut self, data: &[u8], pts: i64, out: impl Fn(&Output<FrameRef>) -> Option<P>) -> Result<Vec<P>> {
         let nals = match self.nal_length_size {
             Some(n) => length_prefixed_nals(data, n)?,
             None => annexb_nals(data),
@@ -309,18 +343,25 @@ impl Decoder {
                 break;
             }
             let Some(o) = self.pop_out() else { break };
-            pics.push(make_picture(&o));
+            pics.extend(out(&o));
         }
         Ok(pics)
     }
 
-    /// Output all remaining pictures (end of stream).
+    /// Output all remaining pictures (end of stream). Pictures that are not 8-bit 4:2:0 (decoded
+    /// by [`Decoder::decode_pictures`]) are left out without an error; use
+    /// [`Decoder::flush_pictures`] for streams that may hold them.
     pub fn flush(&mut self) -> Vec<Picture> {
+        self.flush_with(make_picture)
+    }
+
+    /// Output all remaining pictures, converted with `out` while later ones still decode.
+    fn flush_with<P>(&mut self, out: impl Fn(&Output<FrameRef>) -> Option<P>) -> Vec<P> {
         let _ = self.submit_pending();
         let mut outs = Vec::new();
         self.dpb.flush(&mut outs);
         self.emit(outs);
-        let pics = std::iter::from_fn(|| self.pop_out()).map(|o| make_picture(&o)).collect();
+        let pics: Vec<P> = std::iter::from_fn(|| self.pop_out()).filter_map(|o| out(&o)).collect();
         while let Some(f) = self.in_flight.pop_front() {
             f.wait_complete();
         }
@@ -394,7 +435,7 @@ impl Decoder {
             // Before the header fields that depend on the SPS: they are validated for the streams
             // we decode (a 10-bit slice may have a QP below 0), so a stream we cannot decode must
             // fail as unsupported here, not as invalid there (#626).
-            sps.check_supported_with_limit(self.max_luma_samples)?;
+            sps.check_supported_with_limit(self.max_luma_samples, self.any_format)?;
             found = Some((pps.clone(), sps.clone()));
             Ok((&**pps, &**sps))
         })?;
@@ -488,7 +529,7 @@ impl Decoder {
             shift_x: u32::from(chroma != 3),
             shift_y: u32::from(chroma == 1),
             chroma_planes: if chroma == 0 { 0 } else { 2 },
-            bytes_per_sample: 1,
+            bytes_per_sample: pic_format(sps).sample_bytes(),
         };
         // Pictures already held count at their own size, not the incoming SPS's: after a
         // resolution change, larger pictures of the old size can still be in the DPB or waiting
@@ -516,10 +557,11 @@ impl Decoder {
         if self.call_pictures > MAX_PICTURES_PER_CALL {
             return Err(Error::Invalid("too many pictures in one chunk".into()));
         }
-        // Activate SPS; a resolution change flushes the DPB.
+        // Activate SPS; a change of resolution or sample format flushes the DPB.
+        let fmt = pic_format(sps);
         let changed = match &self.active_sps {
             None => true,
-            Some(a) => a.width() != sps.width() || a.height() != sps.height() || a.max_dpb_frames() != sps.max_dpb_frames(),
+            Some(a) => a.width() != sps.width() || a.height() != sps.height() || a.max_dpb_frames() != sps.max_dpb_frames() || pic_format(a) != fmt,
         };
         if changed && self.active_sps.is_some() {
             let mut outs = Vec::new();
@@ -553,18 +595,12 @@ impl Decoder {
                 let mut make = |_fnum: u32| {
                     let id = *next_id;
                     *next_id += 1;
-                    let planes = match &last {
-                        Some(f) if f.mb_w == mb_w && f.mb_h() == mb_h => {
-                            let mut p = Planes::new(mb_w * 16, mb_h * 16);
-                            let (y, u, v) = f.copy_cropped((0, 0, mb_w * 16, mb_h * 16));
-                            p.y = y;
-                            p.cb = u;
-                            p.cr = v;
-                            p
-                        }
-                        _ => Planes::gray(mb_w * 16, mb_h * 16),
+                    let frame = if fmt.wide() {
+                        gap_frame::<u16>(id, last.as_ref(), (mb_w, mb_h), fmt)
+                    } else {
+                        gap_frame::<u8>(id, last.as_ref(), (mb_w, mb_h), fmt)
                     };
-                    (Arc::new(Frame::from_planes(id, 0, &planes)), 0, meta.clone())
+                    (Arc::new(frame), 0, meta.clone())
                 };
                 let mut upd = |fnum: u32| poc_state.update_gap_frame(fnum, sps);
                 self.shared.stats.lock().map(|mut s| s.frame_num_gaps += 1).ok();
@@ -577,7 +613,7 @@ impl Decoder {
         let frame_poc = if sh.has_mmco5() { 0 } else { poc.frame() };
         let id = self.next_id;
         self.next_id += 1;
-        let frame = Arc::new(Frame::new(id, frame_poc, mb_w, mb_h));
+        let frame = Arc::new(Frame::new(id, frame_poc, mb_w, mb_h, fmt));
         self.pending = Some(PendingPic { frame, sps: sps.clone(), first: sh.clone(), poc, pts, key: sh.idr, slices: Vec::new() });
         Ok(())
     }
@@ -638,13 +674,54 @@ impl Decoder {
     }
 }
 
+/// The sample layout of the pictures of `sps`.
+fn pic_format(sps: &Sps) -> PicFormat {
+    PicFormat {
+        c422: sps.chroma_array_type() == 2,
+        bit_depth_luma: sps.bit_depth_luma.clamp(8, 14) as u8,
+        bit_depth_chroma: sps.bit_depth_chroma.clamp(8, 14) as u8,
+    }
+}
+
+/// A "non-existing" frame for a frame_num gap (8.2.5.2): never used by conforming streams; a copy
+/// of the latest decoded frame `last` (gray without one of the same size and format) conceals.
+fn gap_frame<T: Pixel>(id: u32, last: Option<&FrameRef>, (mb_w, mb_h): (usize, usize), fmt: PicFormat) -> Frame {
+    let planes = match last {
+        Some(f) if (f.mb_w, f.mb_h()) == (mb_w, mb_h) && f.fmt == fmt => {
+            let mut p = Planes::<T>::new(mb_w * 16, mb_h * 16, fmt);
+            let (y, u, v) = f.copy_cropped((0, 0, mb_w * 16, mb_h * 16));
+            p.y = y;
+            p.cb = u;
+            p.cr = v;
+            p
+        }
+        _ => Planes::gray(mb_w * 16, mb_h * 16, fmt),
+    };
+    Frame::from_planes(id, 0, &planes)
+}
+
 /// Decode all slices of one picture and publish its rows.
 fn run_job(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, draft: bool) {
+    // Buffers of the other sample type cannot be reused: free them when the stream switches type.
+    if frame.fmt.wide() {
+        if let Ok(mut p) = shared.pool.lock() {
+            p.clear();
+        }
+        run_job_t::<u16>(frame, slices, shared, draft, &shared.pool_wide);
+    } else {
+        if let Ok(mut p) = shared.pool_wide.lock() {
+            p.clear();
+        }
+        run_job_t::<u8>(frame, slices, shared, draft, &shared.pool);
+    }
+}
+
+fn run_job_t<T: Pixel>(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, draft: bool, pool: &Mutex<Vec<PicState<T>>>) {
     // The picture state is set up inside the guard too: a panic there must not escape the job.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let reuse = shared.pool.lock().ok().and_then(|mut p| p.pop());
+        let reuse = pool.lock().ok().and_then(|mut p| p.pop());
         let mut pic = match reuse {
-            Some(mut p) if p.mb_w == frame.mb_w && p.mb_h == frame.mb_h() => {
+            Some(mut p) if p.mb_w == frame.mb_w && p.mb_h == frame.mb_h() && p.planes.fmt == frame.fmt => {
                 p.reset(frame.clone());
                 p
             }
@@ -672,7 +749,7 @@ fn run_job(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, draft: bool)
         Ok((pic, err)) => (Some(pic), err),
         Err(_) => {
             // Make sure readers never block on this frame.
-            let fallback = Planes::gray(frame.width, frame.height);
+            let fallback = Planes::<T>::gray(frame.width, frame.height, frame.fmt);
             let blank = vec![MbState::default(); frame.mb_w * frame.mb_h()];
             for r in 0..frame.mb_h() {
                 if !frame.is_published(r) {
@@ -705,14 +782,14 @@ fn run_job(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, draft: bool)
     if let (Some(e), Ok(mut slot)) = (err, shared.error.lock()) {
         slot.get_or_insert(e);
     }
-    if let (Some(pic), Ok(mut p)) = (pic, shared.pool.lock())
+    if let (Some(pic), Ok(mut p)) = (pic, pool.lock())
         && p.len() < 4
     {
         p.push(pic);
     }
 }
 
-fn decode_slice(s: &SliceJob, pic: &mut PicState) -> Result<()> {
+fn decode_slice<T: Pixel>(s: &SliceJob, pic: &mut PicState<T>) -> Result<()> {
     let mut sd = SliceDecoder::new(&s.sh, &s.pps, &s.sps, pic, &s.refs, &s.ls)?;
     if s.pps.entropy_coding_mode {
         sd.decode_cabac(&s.rbsp)
@@ -738,12 +815,17 @@ fn output_meta(sps: &Sps, pts: i64, key: bool) -> OutputMeta {
     }
 }
 
-fn make_picture(o: &Output<FrameRef>) -> Picture {
+/// The output picture of `o` for [`Decoder::decode`]: `None` for a picture that is not 8-bit
+/// 4:2:0.
+fn make_picture(o: &Output<FrameRef>) -> Option<Picture> {
+    if o.frame.fmt != PicFormat::default() {
+        return None;
+    }
     let (cx, cy, cw, ch) = o.meta.crop;
     let (cx, cy, cw, ch) = (cx as usize, cy as usize, cw as usize, ch as usize);
-    let (y, u, v) = o.frame.copy_cropped((cx, cy, cw, ch));
+    let (y, u, v) = o.frame.copy_cropped::<u8>((cx, cy, cw, ch));
     let (ccw, cch) = (cw.div_ceil(2), ch.div_ceil(2));
-    Picture {
+    Some(Picture {
         width: cw as u32,
         height: ch as u32,
         chroma_width: ccw as u32,
@@ -752,6 +834,46 @@ fn make_picture(o: &Output<FrameRef>) -> Picture {
         u,
         v,
         y_stride: cw,
+        uv_stride: ccw,
+        pts: o.meta.pts,
+        poc: o.poc,
+        key: o.meta.key,
+        color: ColorInfo {
+            full_range: o.meta.full_range,
+            primaries: o.meta.colour_primaries,
+            transfer: o.meta.transfer_characteristics,
+            matrix: o.meta.matrix_coefficients,
+        },
+        sar: o.meta.sar,
+        draft: o.meta.draft,
+    })
+}
+
+/// The output picture of `o` for [`Decoder::decode_pictures`].
+fn make_decoded_picture(o: &Output<FrameRef>) -> DecodedPicture {
+    let fmt = o.frame.fmt;
+    let (cx, cy, cw, ch) = o.meta.crop;
+    let crop = (cx as usize, cy as usize, cw as usize, ch as usize);
+    let (y, u, v) = if fmt.wide() {
+        let (y, u, v) = o.frame.copy_cropped::<u16>(crop);
+        (u16::into_plane(y), u16::into_plane(u), u16::into_plane(v))
+    } else {
+        let (y, u, v) = o.frame.copy_cropped::<u8>(crop);
+        (u8::into_plane(y), u8::into_plane(u), u8::into_plane(v))
+    };
+    let (_, _, ccw, cch) = chroma_crop(crop, fmt);
+    DecodedPicture {
+        width: cw,
+        height: ch,
+        chroma_width: ccw as u32,
+        chroma_height: cch as u32,
+        chroma: if fmt.c422 { ChromaFormat::C422 } else { ChromaFormat::C420 },
+        bit_depth: u32::from(fmt.bit_depth_luma),
+        bit_depth_chroma: u32::from(fmt.bit_depth_chroma),
+        y,
+        u,
+        v,
+        y_stride: crop.2,
         uv_stride: ccw,
         pts: o.meta.pts,
         poc: o.poc,

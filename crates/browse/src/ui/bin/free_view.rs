@@ -2,11 +2,11 @@
 
 use craft_ui::contract::{CollectionEvent, ListDrag, Props as _, SelectMode, ShowCollection as _, request_rename};
 use craft_ui::primitives::textures::TextureKey;
-use craft_ui::tile_grid::TilePartEvent;
+use craft_ui::tile_grid::{CaptionPlace, TilePartEvent};
 use egui::Ui;
 
 use super::icon::{ASPECT, Cards, TileFacts, entries_of, stamp_of, tile_of};
-use super::list::{drop_items, open_event, rename_event};
+use super::list::{drop_items, open_event, open_how_of, rename_event};
 use super::{BinEvent, BinModel, ViewIn, ViewOut};
 use crate::ui::freebin::{FreeBin, FreeformCard};
 
@@ -28,33 +28,85 @@ where
     K: TextureKey,
     M: BinModel<K> + ?Sized,
 {
-    let ViewIn { id, model, state, selection, thumbnails, words, collator, rename, hover_scrub, scrub, moving, .. } = input;
+    let ViewIn {
+        id,
+        model,
+        state,
+        selection,
+        thumbnails,
+        words,
+        collator,
+        rename,
+        hover_scrub,
+        scrub,
+        moving,
+        open_how,
+        payload,
+        grid,
+        card_size,
+        placement,
+        drag_selection,
+        prefix,
+        item_key,
+        reveal,
+        ..
+    } = input;
     let (entries, _) = entries_of(model, state, collator);
     let searching = !state.search.trim().is_empty();
-    let shown = Cards::new(model, entries);
+    let mut shown = Cards::new(model, entries);
+    // Cards paint in display order: a stack's first card comes after the rest, so it lies on top with its count.
+    if !searching {
+        let mut order: Vec<usize> = (0..shown.keys.len()).collect();
+        order.sort_by_key(|at| stack_led_by(cards, &shown.keys[*at]).is_some());
+        shown = Cards {
+            keys: order.iter().map(|at| shown.keys[*at].clone()).collect(),
+            names: order.iter().map(|at| shown.names[*at].clone()).collect(),
+        };
+    }
     let mods = craft_ui::runtime::pointer::mods(ui.ctx());
     if let Some(key) = rename {
         request_rename(ui.ctx(), id, &key);
     }
     let drop_into = |key: &K| model.is_bin(key);
-    let facts = TileFacts { model, thumbnails, hover_scrub, scrub: scrub.as_ref() };
+    let facts = TileFacts {
+        model,
+        thumbnails,
+        hover_scrub,
+        scrub: scrub.as_ref(),
+        words,
+        env: craft_ui::runtime::env::Env::of(ui),
+        zoom: state.settings.zoom as f32,
+    };
     let empty = if searching { words.no_matches.clone() } else { words.empty.clone() };
     let bin = FreeBin::<K>::new(words.freeform_view.clone(), cards)
         .id(id)
         .select(SelectMode::Multi)
         .selection(selection)
         .zoom(state.settings.zoom as f32)
+        .placement(placement)
+        .drag_selection(drag_selection)
         .aspect(ASPECT)
         .flow_all(searching)
+        .caption(CaptionPlace::BelowInline)
         .drop_into(drop_into)
         .rename(true)
         .deletable(true)
         .rows_stamp(stamp_of(state.shown.as_ref(), &state.search, state.settings.icon_sort.as_ref()))
         .empty(empty);
     let bin = if let Some(step) = snap { bin.snap(step) } else { bin };
+    let bin = if let Some(step) = grid { bin.grid(step) } else { bin };
+    let bin = if let Some(side) = card_size { bin.card_size(side) } else { bin };
+    let bin = if let Some(payload) = payload { bin.carry(payload) } else { bin };
+    let bin = if let Some(key) = reveal { bin.reveal(key) } else { bin };
+    let bin = if let Some(key) = super::key(prefix, "freeform") { bin.automation_key(key) } else { bin };
     let bin = if let Some(live) = moving { bin.moving(live) } else { bin };
     let out = bin.show_items(ui, &shown, &mut |key, _| {
         let tile = tile_of(&facts, key);
+        let tile = if let (Some(prefix), Some(item_key)) = (prefix, item_key) {
+            tile.automation_key(super::key(Some(prefix), &item_key(key)).unwrap())
+        } else {
+            tile
+        };
         match stack_led_by(cards, key) {
             Some(count) => tile.stack(count),
             None => tile,
@@ -68,7 +120,11 @@ where
     for event in out.response.events {
         match event {
             CollectionEvent::Selection { change, .. } => events.push(BinEvent::Selection(change)),
-            CollectionEvent::Activate(key) => events.push(open_event(model, key, mods.cmd, mods.shift || mods.alt)),
+            CollectionEvent::Activate(key) => {
+                events.push(open_event(model, key, open_how.map_or_else(|| open_how_of(mods.cmd, mods.shift || mods.alt), |rule| rule(mods))))
+            }
+            CollectionEvent::EmptyContextMenu { at, .. } => events.push(BinEvent::BackgroundMenu(at)),
+            CollectionEvent::EmptyActivated { .. } => events.push(BinEvent::BackgroundActivate),
             CollectionEvent::ContextMenu(request) => events.push(BinEvent::ContextMenu(request)),
             CollectionEvent::Delete(keys) => events.push(BinEvent::Remove(keys)),
             CollectionEvent::Dropped { at, payload, .. } => {
@@ -96,5 +152,5 @@ where
     {
         events.push(BinEvent::Drop { items, into: None });
     }
-    ViewOut { response: out.response.response, events, moving }
+    ViewOut { response: out.response.response, events, moving, menu: out.response.menu }
 }

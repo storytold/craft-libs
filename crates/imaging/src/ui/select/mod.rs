@@ -39,8 +39,8 @@
 //!
 //! A press inside the selection drags it instead of drawing: the outline with a plain press and the operation New,
 //! the selected pixels with Cmd (Cmd+Alt a copy). On a floating piece Cmd drags the piece and a plain press of a drag
-//! tool the outline (the app drops the piece first). Click-driven tools (the Polygonal Lasso) need Cmd for any of it,
-//! and never while an outline is open. A dragged selection snaps by its bounds ([`SelectionProbe::bounds`]). A Cmd press outside the selection is
+//! tool the outline (the app drops the piece first). Click-driven tools (the Polygonal Lasso) need Cmd on a floating
+//! piece, and drag nothing while an outline is open. A dragged selection snaps by its bounds ([`SelectionProbe::bounds`]). A Cmd press outside the selection is
 //! [`ToolAction::Ignored`](craft_ui::canvas::ToolAction) so the app's Move tool takes it.
 //!
 //! [`CanvasTool`]: craft_ui::canvas::CanvasTool
@@ -97,7 +97,8 @@ pub enum SelectionShape {
     /// The ellipse inscribed in a rectangle on whole pixels: the Elliptical Marquee.
     Ellipse(Rect),
     /// A closed polygon of 3 or more points (the last joins the first): the Lasso, the Polygonal Lasso and the
-    /// Magnetic Lasso.
+    /// Magnetic Lasso. The Polygonal Lasso also commits a line of 2 points closed with Enter or a double-click: it
+    /// selects nothing.
     Polygon(Vec<Point>),
 }
 

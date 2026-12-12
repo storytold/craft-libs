@@ -8,6 +8,7 @@ use super::words::ListWords;
 use crate::runtime::env::Label;
 use crate::style::DataColor;
 use craft_behavior::{ColumnKey, IconId};
+use craft_theme::variant::Tone;
 
 /// The state a toggle cell shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -30,7 +31,7 @@ impl ToggleState {
 }
 
 /// How a toggle cell draws its state.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum ToggleFace {
     /// An icon while on; the off icon shows under the pointer, or always with `always_visible`.
@@ -78,16 +79,24 @@ pub struct ToggleCell {
     pub tooltip: Option<Label>,
     /// A fill under the icon (a layer's label colour).
     pub fill: Option<DataColor>,
+    /// The tone the on icon reads in: `Neutral` (the default) draws it in the row's glyph ink; a status tone marks an
+    /// on cell in that tone's ink (a favourite's star in `Warn`). No effect on a check face or a filled cell.
+    pub on_tone: Tone,
     /// The off icon shows in every row, not only under the pointer. No effect on a check face.
     pub always_visible: bool,
     /// The off icon never shows, also under the pointer: an off cell stays empty (a hidden layer's eye box). Wins
     /// over `always_visible`. No effect on a check face.
     pub empty_off: bool,
+    /// An off cell draws an empty square box, also under the pointer, so it still reads as a control (a hidden
+    /// layer's eye box). Implies `empty_off`. No effect on a check face.
+    pub off_box: bool,
     /// A screen reader announces a check box instead of a toggle button: for a setting the row carries rather than
     /// an action on the row.
     pub check_box: bool,
     /// A press on the row's own area shows on the cell: the row's click acts on what the cell shows.
     pub row_press: bool,
+    /// The cell's whole key, which [`key`](Self::key) sets.
+    pub(super) key: Option<std::sync::Arc<str>>,
 }
 
 impl ToggleCell {
@@ -101,11 +110,21 @@ impl ToggleCell {
             name: CellName::Given(name.into()),
             tooltip: None,
             fill: None,
+            on_tone: Tone::Neutral,
             always_visible: false,
             empty_off: false,
+            off_box: false,
             check_box: false,
             row_press: false,
+            key: None,
         }
+    }
+
+    /// Keys the cell's node with `key` as it is, in place of the `<row key>.<column part>` its row gives it.
+    #[must_use]
+    pub fn key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// An eye cell, named "Visibility {row}" unless [`name`](Self::name) says otherwise.
@@ -159,6 +178,13 @@ impl ToggleCell {
         self
     }
 
+    /// Draws the on icon in `tone`'s ink: a status tone marks an on cell (a favourite's star in `Warn`).
+    #[must_use]
+    pub fn on_tone(mut self, tone: Tone) -> Self {
+        self.on_tone = tone;
+        self
+    }
+
     /// The off icon shows in every row.
     #[must_use]
     pub fn always_visible(mut self) -> Self {
@@ -173,6 +199,14 @@ impl ToggleCell {
         self
     }
 
+    /// An off cell draws an empty square box and never its off icon, also under the pointer.
+    #[must_use]
+    pub fn off_box(mut self) -> Self {
+        self.empty_off = true;
+        self.off_box = true;
+        self
+    }
+
     /// A press on the row's own area shows on the cell, for a row whose click turns on what the cell shows.
     #[must_use]
     pub fn row_press(mut self) -> Self {
@@ -182,6 +216,7 @@ impl ToggleCell {
 
     /// Whether an off cell draws its off icon, under the pointer when `hovered`.
     pub(super) fn shows_off(&self, hovered: bool) -> bool {
-        !self.empty_off && (self.always_visible || hovered)
+        // `off_box` implies `empty_off` also when a caller sets the field itself, not through the builder.
+        !self.empty_off && !self.off_box && (self.always_visible || hovered)
     }
 }

@@ -56,8 +56,17 @@ pub(crate) fn iter(grpprl: &[u8]) -> impl Iterator<Item = Prl<'_>> {
         }?;
         let operand = after.get(..len)?;
         rest = &after[len.min(after.len())..];
+        #[cfg(test)]
+        DECODED.with(|n| n.set(n.get() + 1));
         Some(Prl { op, operand })
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The Prls [`iter`] has decoded on this thread: the reader's work, which a trial can bound
+    /// where wall time would depend on the machine's load.
+    pub(crate) static DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A ToggleOperand value: 0 = off, 1 = on, 0x80 = leave unchanged, 0x81 = invert.

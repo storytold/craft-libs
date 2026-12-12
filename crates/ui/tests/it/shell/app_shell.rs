@@ -12,7 +12,8 @@ use egui::{Event, Pos2, Ui, pos2};
 use std::cell::{Cell, RefCell};
 
 const CENTER: Pos2 = pos2(400.0, 300.0);
-const TOP_STRIP: Pos2 = pos2(400.0, 1.0);
+/// Inside the start strip, away from the top one: Full Screen reveals from the start and end edges only.
+const START_STRIP: Pos2 = pos2(1.0, 300.0);
 
 /// One window of a shell with a revealing slot on the top, start and end edges and a status bar that never
 /// reveals, driven by the pointer and keys as a user would.
@@ -91,10 +92,10 @@ impl Window {
 #[trial]
 fn a_held_button_freezes_the_edge_reveal() {
     let mut window = Window::new(ScreenMode::FullScreen, Direction::Ltr);
-    window.pass(vec![moved(TOP_STRIP)]);
-    window.pass(vec![press(TOP_STRIP)]);
+    window.pass(vec![moved(START_STRIP)]);
+    window.pass(vec![press(START_STRIP)]);
     window.pass(vec![moved(CENTER)]);
-    assert_eq!(window.slots(), ["title"], "frozen: the reveal does not end while the button is held");
+    assert_eq!(window.slots(), ["tools"], "frozen: the reveal does not end while the button is held");
     window.pass(vec![release(CENTER)]);
     window.pass(Vec::new());
     assert!(window.slots().is_empty(), "the reveal ends once the button is up and the pointer is away");
@@ -102,6 +103,6 @@ fn a_held_button_freezes_the_edge_reveal() {
     let mut window = Window::new(ScreenMode::FullScreen, Direction::Ltr);
     window.pass(vec![moved(CENTER)]);
     window.pass(vec![press(CENTER)]);
-    window.pass(vec![moved(TOP_STRIP)]);
+    window.pass(vec![moved(START_STRIP)]);
     assert!(window.slots().is_empty(), "frozen: the reveal does not start while the button is held");
 }

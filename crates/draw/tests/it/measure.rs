@@ -49,6 +49,109 @@ fn apart_overlapping_diagonal_and_inside() {
     assert!(run(Rect::new(f64::NAN, 0.0, 1.0, 1.0), canvas).0.is_empty());
 }
 
+/// A box that overlaps the first one without enclosing it (photocraft#19834): the like-edge distances run through
+/// the first box's centre, not the middle of the overlap, and no dotted extension joins them to the second box,
+/// though the centre lies outside its span on both axes.
+#[trial]
+fn overlapping_boxes_measure_through_the_first_boxs_centre() {
+    let (a, b) = (Rect::new(600.0, 400.0, 750.0, 520.0), Rect::new(700.0, 480.0, 900.0, 680.0));
+    let centre = a.center();
+    assert!(a.intersect(b).area() > 0.0 && centre.x < b.x0 && centre.y < b.y0);
+    let (lines, measures) = box_distances(a, b, |len, _| format!("{len}"));
+    assert!(lines.is_empty(), "no extension lines: {lines:?}");
+    // Ends along the measured axis, low first, for the lines through the centre on that axis.
+    let spans = |horizontal: bool| {
+        let mut s: Vec<_> = measures
+            .iter()
+            .filter(|m| if horizontal { m.a.y == centre.y && m.b.y == centre.y } else { m.a.x == centre.x && m.b.x == centre.x })
+            .map(|m| if horizontal { (m.a.x.min(m.b.x), m.a.x.max(m.b.x)) } else { (m.a.y.min(m.b.y), m.a.y.max(m.b.y)) })
+            .collect();
+        s.sort_by(|p, q| p.0.total_cmp(&q.0));
+        s
+    };
+    // Every distance runs through the centre, between like edges of the two boxes.
+    assert_eq!(spans(true), vec![(a.x0, b.x0), (a.x1, b.x1)]);
+    assert_eq!(spans(false), vec![(a.y0, b.y0), (a.y1, b.y1)]);
+    assert_eq!(measures.len(), 4);
+    for m in &measures {
+        assert_eq!(m.label.as_deref(), Some(format!("{}", m.a.distance(m.b)).as_str()));
+    }
+}
+
+/// A second box that lies within the first one (the selection encloses the hovered layer, photocraft#19834 leaves it
+/// unmeasured) keeps its lines through the middle of the overlap, its own centre, not the first box's centre.
+#[trial]
+fn a_box_within_the_first_one_measures_through_its_own_centre() {
+    let (a, b) = (Rect::new(0.0, 0.0, 400.0, 300.0), Rect::new(40.0, 40.0, 90.0, 80.0));
+    let (lines, measures) = box_distances(a, b, |len, _| format!("{len}"));
+    assert!(lines.is_empty(), "no extension lines: {lines:?}");
+    assert_eq!(measures.len(), 4);
+    let centre = b.center();
+    assert_ne!(centre, a.center());
+    // Level distances run at `b`'s centre y, upright ones at its centre x.
+    assert!(measures.iter().all(|m| if m.a.y == m.b.y { m.a.y == centre.y } else { m.a.x == centre.x && m.b.x == centre.x }), "{measures:?}");
+}
+
+/// A box beside the first on one axis, its span on the other within the first box's (photocraft#19835): only the gap
+/// is measured, through the shared span. Above and centred, the second box's first edge continues to the first box's far
+/// edge and its near edge back to the first box's first edge; off-centre or on another side, both edges continue to the
+/// far edge as before.
+/// A touching box or one whose span sticks out keeps its like-edge distances.
+#[trial]
+fn one_axis_neighbour_measures_only_the_gap() {
+    let run = |a: Rect, b: Rect| {
+        let (lines, measures) = box_distances(a, b, |len, _| format!("{len}"));
+        assert!(lines.iter().all(|l| l.extension && l.dotted));
+        (
+            measures.into_iter().map(|m| (m.a, m.b, m.label.unwrap_or_default())).collect::<Vec<_>>(),
+            lines.into_iter().map(|l| (l.a, l.b)).collect::<Vec<_>>(),
+        )
+    };
+    let p = Point::new;
+    let selected = Rect::new(600.0, 400.0, 750.0, 520.0);
+    // The measured case: F above B, F's x range inside B's.
+    let (m, e) = run(selected, Rect::new(650.0, 150.0, 700.0, 250.0));
+    assert_eq!(m, vec![(p(675.0, 250.0), p(675.0, 400.0), "150".into())]);
+    assert_eq!(e, vec![(p(650.0, 250.0), p(650.0, 520.0)), (p(650.0, 250.0), p(600.0, 250.0))]);
+    // Left of B and centred on its y range (not measured): both edges continued to B's far edge as before, nothing back.
+    let (m, e) = run(selected, Rect::new(450.0, 430.0, 500.0, 490.0));
+    assert_eq!(m, vec![(p(500.0, 460.0), p(600.0, 460.0), "100".into())]);
+    assert_eq!(e, vec![(p(500.0, 430.0), p(750.0, 430.0)), (p(500.0, 490.0), p(750.0, 490.0))]);
+    // Below B and centred on its x range (not measured): the same rule.
+    let (_, e) = run(selected, Rect::new(650.0, 600.0, 700.0, 650.0));
+    assert_eq!(e, vec![(p(650.0, 600.0), p(650.0, 400.0)), (p(700.0, 600.0), p(700.0, 400.0))]);
+    // Below B, sharing B's left edge (off-centre): that edge has no distance, so only the right edge continues.
+    let (m, e) = run(selected, Rect::new(600.0, 600.0, 700.0, 650.0));
+    assert_eq!(m.len(), 1);
+    assert_eq!(e, vec![(p(700.0, 600.0), p(700.0, 400.0))]);
+    // Left of B's centre (not measured): one gap, both edges continued to B's far edge as before, nothing back.
+    let (m, e) = run(selected, Rect::new(610.0, 150.0, 660.0, 250.0));
+    assert_eq!(m, vec![(p(635.0, 250.0), p(635.0, 400.0), "150".into())]);
+    assert_eq!(e, vec![(p(610.0, 250.0), p(610.0, 520.0)), (p(660.0, 250.0), p(660.0, 520.0))]);
+    // As wide as B (not measured): the gap without extensions, as before.
+    let (m, e) = run(selected, Rect::new(600.0, 150.0, 750.0, 250.0));
+    assert_eq!(m.len(), 1);
+    assert!(e.is_empty());
+    // Corners given the other way round: the same lines.
+    assert_eq!(run(selected, Rect::new(700.0, 250.0, 650.0, 150.0)), run(selected, Rect::new(650.0, 150.0, 700.0, 250.0)));
+    // A zero-width neighbour: the gap runs on its span.
+    let (m, e) = run(selected, Rect::new(620.0, 150.0, 620.0, 250.0));
+    assert_eq!(m, vec![(p(620.0, 250.0), p(620.0, 400.0), "150".into())]);
+    assert_eq!(e, vec![(p(620.0, 250.0), p(620.0, 520.0))]);
+    // Zero-width on B's left or right edge: its one edge still continues.
+    for x in [600.0, 750.0] {
+        let (m, e) = run(selected, Rect::new(x, 150.0, x, 250.0));
+        assert_eq!(m.len(), 1);
+        assert_eq!(e, vec![(p(x, 250.0), p(x, 520.0))]);
+    }
+    // Touching B's top: no gap to measure, so the like-edge distances stay.
+    let (m, _) = run(selected, Rect::new(650.0, 300.0, 700.0, 400.0));
+    assert_eq!(m.len(), 2);
+    // Wider than B on x: like-edge distances as before.
+    let (m, _) = run(selected, Rect::new(550.0, 150.0, 700.0, 250.0));
+    assert_eq!(m.len(), 3);
+}
+
 /// The tool for the fixture: it builds a pass over the shared line for every call and applies the events the pass
 /// reported, as the app would.
 struct Driven {
@@ -297,6 +400,72 @@ fn a_drag_on_the_line_moves_the_whole_ruler_and_the_ends_are_hit_in_squares() {
     ruler.drag(line.end + kurbo::Vec2::new(0.8 * r, 0.8 * r), to, egui::Modifiers::NONE);
     let after = (*ruler.line.borrow()).expect("a line");
     assert!(near(after.end, to) && near(after.start, line.start), "the end goes to the pointer, alone: {after:?}");
+}
+
+/// With the command key held a press on the ruler's line or an end is the canvas tool's, as off the ruler (the app's
+/// temporary Move tool takes it); a grab begun without the key keeps moving the ruler when the key comes down.
+#[trial]
+fn a_command_press_on_the_ruler_goes_to_the_tool() {
+    let by = kurbo::Vec2::new(20.0, 30.0);
+    let mut ruler = shown(None);
+    let middle = ruler.middle();
+    let line = plain(middle);
+    for from in [middle, line.end] {
+        *ruler.line.borrow_mut() = Some(line);
+        ruler.drag(from, from + by, egui::Modifiers::COMMAND);
+        let after = (*ruler.line.borrow()).expect("a line");
+        assert!(near(after.start, from) && near(after.end, from + by), "the tool drew a new line from the press at {from:?}: {after:?}");
+    }
+
+    let mut ruler = shown(Some(line));
+    let (a, b) = (ruler.screen(middle), ruler.screen(middle + by));
+    ruler.fixture.press_at(a);
+    ruler.fixture.fixture().hold(egui::Modifiers::COMMAND);
+    ruler.fixture.move_to(a.lerp(b, 0.5));
+    ruler.fixture.move_to(b);
+    ruler.fixture.release_at(b);
+    ruler.fixture.fixture().hold(egui::Modifiers::NONE);
+    let moved = (*ruler.line.borrow()).expect("a line");
+    assert!(near(moved.start, line.start + by) && near(moved.end, line.end + by), "the grab begun without the key moved the ruler: {moved:?}");
+}
+
+/// A ruler drag that Escape cancelled leaves no grab behind: the next command press on the ruler is the tool's.
+#[trial]
+fn a_command_press_after_an_escaped_ruler_drag_goes_to_the_tool() {
+    let by = kurbo::Vec2::new(20.0, 30.0);
+    let mut ruler = shown(None);
+    let middle = ruler.middle();
+    let line = plain(middle);
+    *ruler.line.borrow_mut() = Some(line);
+    let (a, b) = (ruler.screen(middle), ruler.screen(middle + by));
+    ruler.fixture.press_at(a).move_to(a.lerp(b, 0.5)).move_to(b);
+    ruler.fixture.escape();
+    ruler.fixture.release_at(b);
+    let kept = (*ruler.line.borrow()).expect("a line");
+    assert!(near(kept.start, line.start) && near(kept.end, line.end), "Escape put the ruler back: {kept:?}");
+
+    ruler.drag(middle, middle + by, egui::Modifiers::COMMAND);
+    let after = (*ruler.line.borrow()).expect("a line");
+    assert!(near(after.start, middle) && near(after.end, middle + by), "the tool drew a new line from the press: {after:?}");
+}
+
+/// An end with keyboard focus keeps it while the command key is held and let go: the arrows then still move that end
+/// alone, not the whole ruler as the tool's nudge would.
+#[trial]
+fn a_focused_end_keeps_its_focus_through_the_command_key() {
+    let mut ruler = shown(None);
+    let line = plain(ruler.middle());
+    *ruler.line.borrow_mut() = Some(line);
+    let end = ruler.screen(line.end);
+    ruler.fixture.press_at(end).release_at(end);
+    for mods in [egui::Modifiers::COMMAND, egui::Modifiers::NONE] {
+        ruler.fixture.fixture().hold(mods);
+        ruler.fixture.fixture().frame(Vec::new());
+        ruler.fixture.fixture().frame(Vec::new());
+    }
+    ruler.fixture.fixture().key(egui::Key::ArrowRight, egui::Modifiers::NONE);
+    let after = (*ruler.line.borrow()).expect("a line");
+    assert!(near(after.start, line.start) && after.end.x > line.end.x, "the arrow moved the focused end alone: {after:?}");
 }
 
 #[trial]

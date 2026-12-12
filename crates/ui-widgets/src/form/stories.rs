@@ -5,11 +5,12 @@ use super::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use crate::buttons::{IconButton, Link};
 use crate::choice::Swatch;
 use crate::contract::{
-    CaptionInk, FieldLayout, GlyphColon, GlyphLabel, LabelGap, LabelKind, LabelScheme, LinkLabelInk, Props as _, Show as _, ShowContainer as _,
-    SideLabel, Validity,
+    CaptionInk, Entry, FieldLayout, FormControls, GlyphColon, GlyphLabel, LabelGap, LabelKind, LabelScheme, LinkLabelInk, Props as _, Show as _,
+    ShowContainer as _, SideLabel, Validity,
 };
 use crate::display::Text;
 use crate::layout_components::{Row, Stack};
+use crate::pickers::Select;
 use crate::runtime::env::{Message, with_env};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use crate::text::{HexField, NumberField, TextField};
@@ -113,6 +114,48 @@ fn field_caption_ink(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     StoryOutput::default()
 }
 
+/// Trailing controls: each field pins a button to its row's end, so the buttons stand in one column however wide
+/// each field's control is.
+#[story(Field<'static>, covers = [], drive = Drive::Never)]
+fn field_trailing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    use crate::buttons::IconButton;
+    FieldGroup::new("Transform").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        for (label, key) in [("Scale", "scale"), ("Rotation", "rotation")] {
+            Field::new(label)
+                .id_salt(key)
+                .trailing(move |ui, _| {
+                    IconButton::new(IconId::new("list")).label("Options").show(ui);
+                })
+                .show(ui, |ui, _| NumberField::new(label, data.bind(key, Some(SIZE))).show(ui));
+        }
+    });
+    StoryOutput::default()
+}
+
+/// A lead slot: the animated rows show a glyph-sized button before their label, and every label of their group keeps
+/// one column whether or not its row has one; the group with no lead reserves no slot.
+#[story(Field<'static>, covers = [], drive = Drive::Never, title = "Lead slot before the label")]
+fn field_leading(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    use crate::buttons::IconButton;
+    FieldGroup::new("Transform").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        for (label, key, lead) in [("Scale", "scale", true), ("Tracking", "tracking", false), ("Rotation", "rotation", true)] {
+            let field = Field::new(label).id_salt(key);
+            let field = if lead {
+                field.leading(move |ui, _| {
+                    IconButton::new(IconId::new("list")).label("Animate").show(ui);
+                })
+            } else {
+                field
+            };
+            field.show(ui, |ui, _| NumberField::new(label, data.bind(key, Some(SIZE))).show(ui));
+        }
+    });
+    FieldGroup::new("Layout").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        Field::new("Opacity").id_salt("opacity").show(ui, |ui, _| NumberField::new("Opacity", data.bind("opacity", Some(SIZE))).show(ui));
+    });
+    StoryOutput::default()
+}
+
 /// A glyph label: the icon shows, the text only names the control.
 #[story(Field<'static>, covers = [], drive = Drive::Never)]
 fn field_icon_label(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -154,6 +197,47 @@ fn field_with_cross_field_error(ui: &mut Ui, data: &mut StoryData) -> StoryOutpu
     out.map(StoryOutput::from).unwrap_or_default()
 }
 
+/// A form of an app that sets `UncaptionedRows::Start` at its root: the check box row starts at the row's start under
+/// the "Timecode" caption, not in the control column.
+#[story(FieldGroup, covers = [], drive = Drive::Never, title = "Uncaptioned rows at the start")]
+fn field_group_uncaptioned_start(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::contract::UncaptionedRows::Start);
+        },
+        |ui| {
+            FieldGroup::new("Frame hold").show(ui, |ui, _| {
+                crate::choice::Checkbox::new(data.bind("hold", true)).label("Hold On").show(ui);
+                Field::new("Timecode").show(ui, |ui, _| NumberField::new("Timecode", data.bind("frame", Some(23.0))).show(ui));
+                crate::choice::Checkbox::new(data.bind("filters", false)).label("Hold Filters").show(ui);
+            });
+        },
+    );
+    StoryOutput::default()
+}
+
+/// A form of an app that sets `FormControls::Fill` at its root: the select and the text field fill the width their
+/// captions leave and end at one edge; the number field keeps its own width.
+#[story(FieldGroup, covers = [], drive = Drive::Never, title = "Form controls that fill")]
+fn field_group_controls_fill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let formats = [Entry::new(0u8, "H.264"), Entry::new(1, "HEVC"), Entry::new(2, "ProRes")];
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(FormControls::Fill);
+        },
+        |ui| {
+            FieldGroup::new("Export").show(ui, |ui, _| {
+                Field::new("File Name").show(ui, |ui, _| TextField::new("File Name", data.bind("name", String::from("Main Edit"))).show(ui));
+                Field::new("Format").show(ui, |ui, _| Select::new("Format", data.bind("format", 0u8), &formats).show(ui));
+                Field::new("Quality").show(ui, |ui, _| NumberField::new("Quality", data.bind("quality", Some(80.0))).show(ui));
+            });
+        },
+    );
+    StoryOutput::default()
+}
+
 #[story(FieldGroup, covers = [Default], drive = Drive::Never)]
 fn field_group(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let rows = [("Width", "width"), ("Corner radius", "radius"), ("Maximum number of layers", "layers")];
@@ -185,7 +269,9 @@ fn field_glyph_captions_with_colons(ui: &mut Ui, data: &mut StoryData) -> StoryO
                     Field::new(name).side(side).show(ui, |ui, _| NumberField::new(name, data.bind(key, Some(value))).show(ui));
                 }
                 Field::new("Opacity").show(ui, |ui, _| NumberField::new("Opacity", data.bind("opacity", Some(100.0))).show(ui));
-                Field::new("Hex color").side(HexField::hash_label()).show(ui, |ui, _| HexField::hex("Hex color", data.bind("hex", BLUE)).show(ui));
+                Field::new("Hex color")
+                    .side(HexField::hash_label_in(ui))
+                    .show(ui, |ui, _| HexField::hex("Hex color", data.bind("hex", BLUE)).show(ui));
             })
         },
     )

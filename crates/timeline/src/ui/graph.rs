@@ -1,8 +1,11 @@
 //! `GraphEditor`: keyframed values (or their speed) as curves over time (N1.08), a leaf with a content painter for the
 //! plot and parts for the keys, the handles and the bottom bar.
 
+pub(crate) mod scale;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+
+pub use scale::GraphScale;
 
 use craft_behavior::kurbo;
 use craft_behavior::{
@@ -10,6 +13,7 @@ use craft_behavior::{
     Selection, SelectionChange, Sense,
 };
 use craft_keymap::{Chord, Key, Mods};
+use craft_theme::PlotHeight;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::Remember as _;
 use craft_ui::contract::{
@@ -22,9 +26,11 @@ use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, Flags, FocusLook, Resolve as _, State, StateMix, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 use std::ops::Deref;
+use std::sync::Arc;
 
 use super::DragEvent;
-use super::keyframes::{KeyframeId, KeyframeInterpolation};
+use super::clips::context_menu;
+use super::keyframes::{KeyframeId, KeyframeInterpolation, held_menu};
 use super::ruler::{ruler_ladder, ruler_ticks};
 use super::view::{TimeAxis, time_axis};
 use crate::time::Tick;
@@ -94,7 +100,7 @@ pub enum GraphMode {
 }
 
 /// A key on a curve, with its Bezier handles in graph units (time, value) when it has them.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct GraphKey {
     /// The keyframe's identity.
@@ -109,12 +115,22 @@ pub struct GraphKey {
     pub in_handle: Option<(Tick, f64)>,
     /// The outgoing Bezier handle as an absolute (time, value) point; `None` without one.
     pub out_handle: Option<(Tick, f64)>,
+    /// The tail of the key's automation key after `keyframe.`, which the host names (FilmCraft: the key's media ticks
+    /// and its curve's dimension); without one, the curve's id and the key's id.
+    pub key: Option<Arc<str>>,
 }
 
 impl GraphKey {
     /// A key `id` at `time` with `value`, with no handles.
     pub fn new(id: KeyframeId, time: Tick, value: f64, interpolation: KeyframeInterpolation) -> Self {
-        Self { id, time, value, interpolation, in_handle: None, out_handle: None }
+        Self { id, time, value, interpolation, in_handle: None, out_handle: None, key: None }
+    }
+
+    /// Keys the key's part `<graph key>.keyframe.<tail>`.
+    #[must_use]
+    pub fn key(mut self, tail: impl Into<Arc<str>>) -> Self {
+        self.key = Some(tail.into());
+        self
     }
 
     /// The key with its incoming and outgoing handles.
@@ -140,12 +156,21 @@ pub struct GraphCurve {
     pub samples: Vec<(Tick, f64)>,
     /// The curve's keyframes, in time order.
     pub keys: Vec<GraphKey>,
+    /// The decimals the curve's values read with (a dragged key's readout); `None`: one past the value grid's.
+    pub decimals: Option<u8>,
 }
 
 impl GraphCurve {
     /// A curve `id` named `name` through `samples`, with `keys` on it.
     pub fn new(id: u64, name: impl Into<String>, samples: Vec<(Tick, f64)>, keys: Vec<GraphKey>) -> Self {
-        Self { id, name: name.into(), color: None, samples, keys }
+        Self { id, name: name.into(), color: None, samples, keys, decimals: None }
+    }
+
+    /// The curve's values read with `decimals` places, the property's own precision.
+    #[must_use]
+    pub fn decimals(mut self, decimals: u8) -> Self {
+        self.decimals = Some(decimals);
+        self
     }
 
     /// The curve drawn in `color`.
@@ -187,6 +212,9 @@ impl Default for GraphRange {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct GraphKeyMove {
+    /// The id of the curve whose key the move started on: the pressed key's curve, or for an arrow key the curve of
+    /// the first selected key.
+    pub curve: u64,
     /// The shift in time.
     pub delta_time: Tick,
     /// The shift in value, in the curve's own units.
@@ -217,6 +245,48 @@ pub struct HandleMove {
     pub value: f64,
     /// The two handles of the key move independently (Alt held).
     pub broken: bool,
+    /// The handle's reach as a share of its segment, clamped to 0.01 to 1.
+    pub influence: f64,
+}
+
+/// How a [`GraphEditor`] is laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GraphLayout {
+    /// The plot with its bottom bar.
+    #[default]
+    Full,
+    /// No bottom bar and a fixed mode: a key drag moves the value only, a handle drag keeps its value and sets the
+    /// influence, and the wheel does not zoom. A property row's graph: the range widens to hold the curves and keeps
+    /// that height while shown, the plot draws no grid or value labels (the row's list cell names the range), and its
+    /// keys are dots.
+    Inline,
+}
+
+/// The inks of a [`GraphEditor`]'s curves, app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum GraphInks {
+    /// The dimensions in red, green, blue and yellow, as a motion editor's axes; a speed curve as the first.
+    #[default]
+    Axes,
+    /// The dimensions in blue, green, red and yellow, a speed curve in yellow, and the playhead in the focus line's
+    /// ink, as a video editor's property graphs draw them (FilmCraft's). The other inks draw the playhead in the accent.
+    Video,
+}
+
+/// Where a [`GraphEditor`] draws the keys a drag moves, app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum GraphKeyDrag {
+    /// The keys stand where the app's curves put them: a host that applies each update moves them as the drag runs.
+    #[default]
+    Host,
+    /// While a key drag runs, the editor draws the dragged curve's selected keys where the drag puts them, and the key
+    /// pressed reads its value beside it; the app's curves take the move when it commits (FilmCraft's).
+    Preview,
 }
 
 /// A bottom-bar button, or a key on the plot.
@@ -385,8 +455,11 @@ impl Button {
 enum Hold {
     #[default]
     Idle,
+    /// A key drag: the key pressed and the move so far, which the plot draws until the app's curves take it.
     Keys {
         range: (f64, f64),
+        key: KeyframeId,
+        moved: GraphKeyMove,
     },
     Handle {
         time: Tick,
@@ -413,15 +486,21 @@ pub struct GraphEditorStyle {
     marquee_fill: StyleColor,
     marquee_edge: StyleColor,
     bar_fill: StyleColor,
-    red: StyleColor,
-    green: StyleColor,
-    blue: StyleColor,
-    yellow: StyleColor,
+    /// The inks of the dimensions in order (`GraphInks`).
+    dimensions: [StyleColor; 4],
+    /// The ink of a speed curve (`GraphInks`).
+    speed: StyleColor,
     label: TextLook,
+    /// A dragged key's value readout, in the scrubbable value's ink.
+    readout: TextLook,
+    /// Whether the editor draws a drag's keys where it puts them (`GraphKeyDrag::Preview`).
+    preview: bool,
     /// The height of the bottom bar and the side of its buttons.
     button: f32,
     /// The plot's height where the editor is shown in a flow rather than over a given rect.
     plot: f32,
+    /// The control height, which an inline plot's height counts in ([`inline_plot`]).
+    control: f32,
     /// The side of a key's square, and the diameter of a handle's dot.
     key_side: f32,
     /// A key's and a handle's pointer reach.
@@ -436,10 +515,19 @@ pub struct GraphEditorStyle {
     dash_gap: f32,
 }
 
+/// The inks of a graph's dimensions in order, by the app's [`GraphInks`]: its curves' and its scale's legend's.
+fn dimension_inks(cx: &StyleCx<'_>) -> [StyleColor; 4] {
+    let c = &cx.tokens.color;
+    match cx.env::<GraphInks>() {
+        GraphInks::Video => [cx.color(c.data.blue), cx.color(c.data.green), cx.color(c.data.red), cx.color(c.data.yellow)],
+        _ => [cx.color(c.data.red), cx.color(c.data.green), cx.color(c.data.blue), cx.color(c.data.yellow)],
+    }
+}
+
 impl GraphEditorStyle {
-    /// The colour of the `index`-th dimension: red, green, blue, yellow, again.
+    /// The colour of the `index`-th dimension, in the order `GraphInks` sets, again.
     fn dimension(&self, index: usize) -> Color32 {
-        [self.red, self.green, self.blue, self.yellow][index % 4].egui()
+        self.dimensions[index % 4].egui()
     }
 }
 
@@ -480,6 +568,10 @@ pub struct GraphEditor<'a> {
     /// The playhead time, drawn as a vertical line.
     #[prop]
     playhead: Tick,
+    /// How the editor is laid out.
+    #[style_key]
+    #[prop]
+    layout: GraphLayout,
     picked: Option<SelectionChange<KeyframeId>>,
     keys: Option<DragEvent<GraphKeyMove>>,
     handle: Option<DragEvent<HandleMove>>,
@@ -487,6 +579,9 @@ pub struct GraphEditor<'a> {
     shown: Selection<KeyframeId>,
     frozen: Option<(f64, f64)>,
     sweep: Option<Rect>,
+    context: Option<KeyframeId>,
+    /// The key drag under way: the key pressed and the move so far.
+    dragged: Option<(KeyframeId, GraphKeyMove)>,
 }
 
 impl<'a> GraphEditor<'a> {
@@ -501,6 +596,7 @@ impl<'a> GraphEditor<'a> {
             selection,
             reference: &[],
             playhead: Tick::ZERO,
+            layout: GraphLayout::Full,
             picked: None,
             keys: None,
             handle: None,
@@ -508,13 +604,18 @@ impl<'a> GraphEditor<'a> {
             shown: Selection::default(),
             frozen: None,
             sweep: None,
+            context: None,
+            dragged: None,
         }
         .label(label)
         .ltr_axis()
     }
 
     /// The plot and the bar inside `rect`.
-    fn split(rect: Rect, style: &GraphEditorStyle) -> (Rect, Rect) {
+    fn split(&self, rect: Rect, style: &GraphEditorStyle) -> (Rect, Rect) {
+        if self.layout == GraphLayout::Inline {
+            return (rect, Rect::NOTHING);
+        }
         let bar = Rect::from_min_max(Pos2::new(rect.left(), (rect.bottom() - style.button).max(rect.top())), rect.max);
         (Rect::from_min_max(rect.min, Pos2::new(rect.right(), bar.top())), bar)
     }
@@ -545,8 +646,11 @@ impl<'a> GraphEditor<'a> {
 
     /// The keys: a click picks, a drag moves the selected keys.
     fn press_keys(&mut self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, frame: &Frame, left: f32, shown_range: (f64, f64)) {
-        let keys: Vec<(usize, KeyframeId)> = self.keys_in_order().map(|(n, key)| (n, key.id)).collect();
-        for (n, id) in keys {
+        let keys: Vec<(usize, u64, KeyframeId)> = self.keys_of_curves().map(|(n, curve, key)| (n, curve.id, key.id)).collect();
+        for (n, curve, id) in keys {
+            if context_menu(cx, KEY.at(n as u64)).is_some() {
+                self.context = Some(id);
+            }
             let Some(result) = cx.part_if_declared(KEY.at(n as u64)) else { continue };
             let press = result.press;
             if !primary(&press) {
@@ -558,14 +662,22 @@ impl<'a> GraphEditor<'a> {
                     if !self.selection.contains(&id) {
                         self.picked = Some(if additive { SelectionChange::Toggle(id) } else { SelectionChange::Set(vec![id]) });
                     }
-                    *cx.press_slot::<Hold>() = Some(Hold::Keys { range: shown_range });
-                    self.keys = Some(DragEvent::Begin(GraphKeyMove::default()));
+                    let moved = GraphKeyMove { curve, ..GraphKeyMove::default() };
+                    *cx.press_slot::<Hold>() = Some(Hold::Keys { range: shown_range, key: id, moved });
+                    self.keys = Some(DragEvent::Begin(moved));
                 }
                 PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, click: false, .. } => {
-                    let (time_ok, value_ok) = axes(press.mods.shift, pos.x - start.origin.x, pos.y - start.origin.y);
+                    let (time_ok, value_ok) = if self.layout == GraphLayout::Inline {
+                        (false, true)
+                    } else {
+                        axes(press.mods.shift, pos.x - start.origin.x, pos.y - start.origin.y)
+                    };
                     let delta_time = if time_ok { axis.tick_at(pos.x, left) - axis.tick_at(start.origin.x, left) } else { Tick::ZERO };
                     let delta_value = if value_ok { frame.value_at(pos.y) - frame.value_at(start.origin.y) } else { 0.0 };
-                    let moved = GraphKeyMove { delta_time, delta_value };
+                    let moved = GraphKeyMove { curve, delta_time, delta_value };
+                    if let Some(Hold::Keys { moved: held, .. }) = cx.press_slot::<Hold>().as_mut() {
+                        *held = moved;
+                    }
                     self.keys =
                         Some(if matches!(press.phase, PressPhase::Release { .. }) { DragEvent::Commit(moved) } else { DragEvent::Update(moved) });
                 }
@@ -579,15 +691,61 @@ impl<'a> GraphEditor<'a> {
         }
     }
 
+    /// The plot itself: a click on empty graph clears, a drag sweeps a box.
+    fn press_plot(&mut self, cx: &mut Cx<'_, Self>, hold: &Hold, axis: &TimeAxis, frame: &Frame, left: f32) {
+        let press = cx.part(PLOT).press;
+        if primary(&press) {
+            match press.phase {
+                PressPhase::DragStart { start, .. } => {
+                    *cx.press_slot::<Hold>() = Some(Hold::Marquee(MarqueeSelect::begin(start.origin, press.mods, self.selection.items.clone())));
+                }
+                PressPhase::Drag { pos, .. } | PressPhase::Release { pos, click: false, .. } => {
+                    if let Hold::Marquee(mut marquee) = hold.clone() {
+                        marquee.update(pos);
+                        let centres: Vec<(KeyframeId, Rect)> = self
+                            .keys_in_order()
+                            .map(|(_, key)| (key.id, Rect::from_center_size(Pos2::new(axis.x_of(key.time, left), frame.y_of(key.value)), Vec2::ZERO)))
+                            .collect();
+                        let items = marquee.selection(centres);
+                        self.sweep = matches!(press.phase, PressPhase::Drag { .. }).then(|| marquee.rect());
+                        if items != self.selection.items {
+                            self.picked = Some(if items.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(items) });
+                        }
+                        *cx.press_slot::<Hold>() = Some(Hold::Marquee(marquee));
+                    }
+                }
+                PressPhase::Cancel { .. } => {
+                    if let Hold::Marquee(marquee) = hold.clone() {
+                        let base = marquee.cancel();
+                        if base != self.selection.items {
+                            self.picked = Some(if base.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(base) });
+                        }
+                    }
+                }
+                PressPhase::Release { click: true, .. } if !(press.mods.shift || press.mods.cmd) && !self.selection.items.is_empty() => {
+                    self.picked = Some(SelectionChange::Clear);
+                }
+                _ => {}
+            }
+        }
+        if let Some(change) = &self.picked {
+            self.shown = applied(self.selection, change);
+        }
+    }
+
     /// The handles: a drag moves one, or with Alt breaks the pair.
     fn press_handles(&mut self, cx: &mut Cx<'_, Self>, hold: &Hold, axis: &TimeAxis, frame: &Frame, left: f32, shown_range: (f64, f64)) {
-        let handles: Vec<(usize, u64, KeyframeId, (Tick, f64))> = self
-            .keys_in_order()
-            .flat_map(|(n, key)| {
-                [(0, key.in_handle), (1, key.out_handle)].into_iter().filter_map(move |(side, handle)| handle.map(|handle| (n, side, key.id, handle)))
+        let handles: Vec<_> = self
+            .keys_of_curves()
+            .flat_map(|(n, curve, key)| {
+                let previous = curve.keys.iter().filter(|other| other.time < key.time).max_by_key(|other| other.time);
+                let next = curve.keys.iter().filter(|other| other.time > key.time).min_by_key(|other| other.time);
+                [(0, key.in_handle, previous), (1, key.out_handle, next)]
+                    .into_iter()
+                    .filter_map(move |(side, handle, neighbour)| handle.map(|handle| (n, side, key.id, key.time, neighbour.map(|k| k.time), handle)))
             })
             .collect();
-        for (n, side, id, (time, value)) in handles {
+        for (n, side, id, key_time, neighbour, (time, value)) in handles {
             let Some(result) = cx.part_if_declared(HANDLE.at(handle_index(n, side))) else { continue };
             let press = result.press;
             if !primary(&press) {
@@ -597,14 +755,45 @@ impl<'a> GraphEditor<'a> {
                 Hold::Handle { time, value, broken, .. } => (*time, *value, *broken),
                 _ => (time, value, press.mods.alt),
             };
-            let at = |dt: Tick, dv: f64| HandleMove { key: id, side: side_of(side), time: grab_time + dt, value: grab_value + dv, broken };
+            let at = |dt: Tick, dv: f64| {
+                let proposed = grab_time + dt;
+                let (time, influence) = if let Some(neighbour) = neighbour {
+                    let segment = (neighbour - key_time).seconds().abs();
+                    if segment > 0.0 {
+                        let direction = if side == 0 { -1.0 } else { 1.0 };
+                        let share = ((proposed - key_time).seconds() * direction / segment).clamp(0.01, 1.0);
+                        let time = if self.layout == GraphLayout::Inline {
+                            key_time + Tick::from_seconds_f64(direction * share * segment)
+                        } else {
+                            proposed
+                        };
+                        (time, share)
+                    } else {
+                        (proposed, 1.0)
+                    }
+                } else {
+                    (proposed, 1.0)
+                };
+                HandleMove {
+                    key: id,
+                    side: side_of(side),
+                    time,
+                    value: if self.layout == GraphLayout::Inline { grab_value } else { grab_value + dv },
+                    broken,
+                    influence,
+                }
+            };
             match press.phase {
                 PressPhase::DragStart { .. } => {
                     *cx.press_slot::<Hold>() = Some(Hold::Handle { time, value, broken: press.mods.alt, range: shown_range });
-                    self.handle = Some(DragEvent::Begin(HandleMove { key: id, side: side_of(side), time, value, broken: press.mods.alt }));
+                    self.handle = Some(DragEvent::Begin(at(Tick::ZERO, 0.0)));
                 }
                 PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, click: false, .. } => {
-                    let (time_ok, value_ok) = axes(press.mods.shift, pos.x - start.origin.x, pos.y - start.origin.y);
+                    let (time_ok, value_ok) = if self.layout == GraphLayout::Inline {
+                        (true, false)
+                    } else {
+                        axes(press.mods.shift, pos.x - start.origin.x, pos.y - start.origin.y)
+                    };
                     let dt = if time_ok { axis.tick_at(pos.x, left) - axis.tick_at(start.origin.x, left) } else { Tick::ZERO };
                     let dv = if value_ok { frame.value_at(pos.y) - frame.value_at(start.origin.y) } else { 0.0 };
                     self.handle = Some(if matches!(press.phase, PressPhase::Release { .. }) {
@@ -619,11 +808,25 @@ impl<'a> GraphEditor<'a> {
         }
     }
 
+    fn inline_range(&self, range: &GraphRange) -> GraphRange {
+        let auto = auto_range(self.curves, range.mode);
+        GraphRange { low: range.low.min(auto.0), high: range.high.max(auto.1), ..*range }
+    }
+
     /// The value range the plot shows: the frozen one while a drag runs, else the fitted one with auto-zoom, else the
     /// range's own.
     fn shown_range(&self, range: Option<&GraphRange>) -> (f64, f64) {
         let range = range.copied().unwrap_or_default();
-        self.frozen.unwrap_or_else(|| if range.auto_zoom { auto_range(self.curves, range.mode) } else { (range.low, range.high) })
+        self.frozen.unwrap_or_else(|| {
+            if self.layout == GraphLayout::Inline {
+                let next = self.inline_range(&range);
+                (next.low, next.high)
+            } else if range.auto_zoom {
+                auto_range(self.curves, range.mode)
+            } else {
+                (range.low, range.high)
+            }
+        })
     }
 
     /// The curves' keys in drawing order.
@@ -702,6 +905,12 @@ fn applied(selection: &Selection<KeyframeId>, change: &SelectionChange<KeyframeI
     next
 }
 
+/// How tall a graph under a property row is: a value graph a standard plot, a speed graph, one curve read against zero,
+/// a short one. The one plot-height measure the histograms use, so the graph and its [`GraphScale`] stand as high.
+pub(crate) fn inline_plot(mode: GraphMode) -> PlotHeight {
+    if mode == GraphMode::Speed { PlotHeight::Short } else { PlotHeight::Standard }
+}
+
 impl Component for GraphEditor<'_> {
     const DISABLED: DisabledLook = DisabledLook::Faded;
     const ROLE: Role = Role::GROUP;
@@ -722,17 +931,24 @@ impl Component for GraphEditor<'_> {
                 Stateful::new(normal).on(States::new(selected, selected, selected, selected))
             },
             handle: cx.color(c.data.yellow),
-            playhead: cx.color(c.accent.solid),
+            playhead: match cx.env::<GraphInks>() {
+                GraphInks::Video => cx.color(c.line.focus),
+                _ => cx.color(c.accent.solid),
+            },
             marquee_fill: cx.color(c.accent.soft),
             marquee_edge: cx.color(c.accent.border),
             bar_fill: cx.color(c.surface.panel),
-            red: cx.color(c.data.red),
-            green: cx.color(c.data.green),
-            blue: cx.color(c.data.blue),
-            yellow: cx.color(c.data.yellow),
+            dimensions: dimension_inks(cx),
+            speed: match cx.env::<GraphInks>() {
+                GraphInks::Video => cx.color(c.data.yellow),
+                _ => cx.color(c.data.red),
+            },
             label: TextLook::new(VALUE_ROLE, Stateful::new(cx.color(c.text.faint))),
+            readout: TextLook::new(VALUE_ROLE, Stateful::new(cx.color(c.accent.text))),
+            preview: cx.env::<GraphKeyDrag>() == GraphKeyDrag::Preview,
             button: cx.control().height,
             plot: tokens.size.plot.height,
+            control: cx.control().height,
             key_side: tokens.size.handle.sm,
             hit: tokens.size.hit.target,
             gap: tokens.space.gap.inline,
@@ -747,13 +963,18 @@ impl Component for GraphEditor<'_> {
         Some(Axis::X)
     }
 
-    /// As wide as its room, a plot high over the bottom bar.
+    /// As wide as its room, a plot high over the bottom bar. Under a property row the plot is as high as
+    /// `inline_plot` says for its mode.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(0.0, cx.style.plot + cx.style.button)
+        let height = match self.layout {
+            GraphLayout::Full => cx.style.plot + cx.style.button,
+            GraphLayout::Inline => cx.style.control * inline_plot(cx.value().map_or(GraphMode::Value, |range| range.mode)).controls(),
+        };
+        Vec2::new(0.0, height)
     }
 
     fn sense(&self) -> Sense {
-        Sense::FOCUS | Sense::WHEEL_ZOOM
+        if self.layout == GraphLayout::Inline { Sense::FOCUS } else { Sense::FOCUS | Sense::WHEEL_ZOOM }
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, GraphRange>> {
@@ -763,7 +984,7 @@ impl Component for GraphEditor<'_> {
     /// The plot, the keys and handles above it, and the bottom bar's buttons as one roving group.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
-        let (plot, bar) = Self::split(rect, cx.style);
+        let (plot, bar) = self.split(rect, cx.style);
         let frame = Frame::new(plot, self.shown_range(cx.value()));
         let hit = cx.style.hit;
         let selection = self.selection;
@@ -774,7 +995,7 @@ impl Component for GraphEditor<'_> {
                 continue;
             }
             cx.part(KEY.at(n as u64), Rect::from_center_size(centre, Vec2::splat(hit)))
-                .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+                .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Handle, 0))
                 .cursor(CursorIcon::Grab)
                 .pointer_only("the arrow keys move the selected keys");
@@ -790,77 +1011,58 @@ impl Component for GraphEditor<'_> {
                 }
             }
         }
-        let names: Vec<String> = {
-            let words = cx.words::<GraphEditorWords>();
-            Button::ALL.iter().map(|button| button.name(&words).to_owned()).collect()
-        };
-        for (at, _, cell) in Self::bar_cells(bar, cx.style) {
-            cx.part(BAR.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(Label::from(names[at].clone()));
+        if self.layout == GraphLayout::Full {
+            let names: Vec<String> = {
+                let words = cx.words::<GraphEditorWords>();
+                Button::ALL.iter().map(|button| button.name(&words).to_owned()).collect()
+            };
+            for (at, _, cell) in Self::bar_cells(bar, cx.style) {
+                cx.part(BAR.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().deletes().tooltip(Label::from(names[at].clone()));
+            }
+            cx.roving(Roving::new(NavShape::Flat));
         }
-        cx.roving(Roving::new(NavShape::Flat));
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
-        let (plot, _) = Self::split(cx.rect, cx.style);
+        let (plot, _) = self.split(cx.rect, cx.style);
         let range_now = cx.value().copied().unwrap_or_default();
         let hold = cx.press_slot::<Hold>().clone().unwrap_or_default();
         self.frozen = match &hold {
-            Hold::Keys { range } | Hold::Handle { range, .. } => Some(*range),
+            Hold::Keys { range, .. } | Hold::Handle { range, .. } => Some(*range),
             _ => None,
         };
         let shown_range = self.shown_range(Some(&range_now));
+        if self.layout == GraphLayout::Inline {
+            let next = self.inline_range(&range_now);
+            if next != range_now {
+                cx.set(next);
+            }
+        }
         let frame = Frame::new(plot, shown_range);
         let left = plot.left();
         let step = nice_step((shown_range.1 - shown_range.0) / GRID_LINES);
         self.shown = self.selection.clone();
 
         self.press_keys(cx, &axis, &frame, left, shown_range);
+        self.dragged = match cx.press_slot::<Hold>().as_ref() {
+            Some(Hold::Keys { key, moved, .. }) if !matches!(self.keys, Some(DragEvent::Cancel)) => Some((*key, *moved)),
+            _ => None,
+        };
+        // The drag ends on its commit or cancel: the pass that commits still shows the keys where the drag left them
+        // (the host's curves take the move from the next pass), and no later pass holds them.
+        if matches!(self.keys, Some(DragEvent::Commit(_) | DragEvent::Cancel)) && matches!(cx.press_slot::<Hold>().as_ref(), Some(Hold::Keys { .. }))
+        {
+            *cx.press_slot::<Hold>() = None;
+        }
 
         self.press_handles(cx, &hold, &axis, &frame, left, shown_range);
 
-        // The plot itself: a click on empty graph clears, a drag sweeps a box.
-        let press = cx.part(PLOT).press;
-        if primary(&press) {
-            match press.phase {
-                PressPhase::DragStart { start, .. } => {
-                    *cx.press_slot::<Hold>() = Some(Hold::Marquee(MarqueeSelect::begin(start.origin, press.mods, self.selection.items.clone())));
-                }
-                PressPhase::Drag { pos, .. } | PressPhase::Release { pos, click: false, .. } => {
-                    if let Hold::Marquee(mut marquee) = hold.clone() {
-                        marquee.update(pos);
-                        let centres: Vec<(KeyframeId, Rect)> = self
-                            .keys_in_order()
-                            .map(|(_, key)| (key.id, Rect::from_center_size(Pos2::new(axis.x_of(key.time, left), frame.y_of(key.value)), Vec2::ZERO)))
-                            .collect();
-                        let items = marquee.selection(centres);
-                        self.sweep = matches!(press.phase, PressPhase::Drag { .. }).then(|| marquee.rect());
-                        if items != self.selection.items {
-                            self.picked = Some(if items.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(items) });
-                        }
-                        *cx.press_slot::<Hold>() = Some(Hold::Marquee(marquee));
-                    }
-                }
-                PressPhase::Cancel { .. } => {
-                    if let Hold::Marquee(marquee) = hold.clone() {
-                        let base = marquee.cancel();
-                        if base != self.selection.items {
-                            self.picked = Some(if base.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(base) });
-                        }
-                    }
-                }
-                PressPhase::Release { click: true, .. } if !(press.mods.shift || press.mods.cmd) && !self.selection.items.is_empty() => {
-                    self.picked = Some(SelectionChange::Clear);
-                }
-                _ => {}
-            }
-        }
-        if let Some(change) = &self.picked {
-            self.shown = applied(self.selection, change);
-        }
+        self.press_plot(cx, &hold, &axis, &frame, left);
 
         // Ctrl/Cmd+wheel (and a pinch) zooms the value range about its middle and ends auto-zoom.
-        if let Some(wheel) = cx.take_wheel()
+        if self.layout == GraphLayout::Full
+            && let Some(wheel) = cx.take_wheel()
             && wheel.zoom != 1.0
             && wheel.zoom.is_finite()
             && wheel.zoom > 0.0
@@ -874,16 +1076,18 @@ impl Component for GraphEditor<'_> {
         }
 
         // The bottom bar.
-        for (at, button) in Button::ALL.into_iter().enumerate() {
-            if cx.part_activated(BAR.at(at as u64)).is_none() {
-                continue;
-            }
-            let next = button.pressed(&range_now, self.curves, &self.shown);
-            if next != range_now {
-                cx.set(next);
-            }
-            if let Some(action) = button.action() {
-                self.actions.push(action);
+        if self.layout == GraphLayout::Full {
+            for (at, button) in Button::ALL.into_iter().enumerate() {
+                if cx.part_activated(BAR.at(at as u64)).is_none() {
+                    continue;
+                }
+                let next = button.pressed(&range_now, self.curves, &self.shown);
+                if next != range_now {
+                    cx.set(next);
+                }
+                if let Some(action) = button.action() {
+                    self.actions.push(action);
+                }
             }
         }
 
@@ -892,7 +1096,10 @@ impl Component for GraphEditor<'_> {
             && !self.shown.items.is_empty()
         {
             let delta_time = if direction.x == 0.0 { Tick::ZERO } else { Tick(axis.frame().0 * if direction.x < 0.0 { -1 } else { 1 }) };
-            self.keys = Some(DragEvent::Set(GraphKeyMove { delta_time, delta_value: -f64::from(direction.y) * step }));
+            let curve = self.keys_of_curves().find(|(_, _, key)| self.shown.contains(&key.id)).map(|(_, curve, _)| curve.id);
+            if let Some(curve) = curve {
+                self.keys = Some(DragEvent::Set(GraphKeyMove { curve, delta_time, delta_value: -f64::from(direction.y) * step }));
+            }
         }
         for (chord, action) in
             [(EASY_EASE_OUT, GraphAction::EasyEaseOut), (EASY_EASE_IN, GraphAction::EasyEaseIn), (EASY_EASE, GraphAction::EasyEase)]
@@ -910,7 +1117,7 @@ impl Component for GraphEditor<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
-        let (plot, bar) = Self::split(cx.rect, style);
+        let (plot, bar) = self.split(cx.rect, style);
         let draw = ui.draw();
         draw.fill(&PaintShape::Rect(plot, CornerRadius::ZERO), style.well);
         let Some(axis) = time_axis(&cx.env) else { return };
@@ -935,13 +1142,16 @@ impl Component for GraphEditor<'_> {
         let color = cx.resolve(&style.label.color);
         let mut labels = Vec::new();
         let mut line = (shown_range.0 / step).ceil() * step;
-        while line <= shown_range.1 && labels.len() < craft_ui::primitives::MAX_LINES {
+        let gridded = self.layout == GraphLayout::Full;
+        while gridded && line <= shown_range.1 && labels.len() < craft_ui::primitives::MAX_LINES {
             let y = frame.y_of(line);
             grid.y.major.push(f64::from(y));
             labels.push((y, numbers.number(line, decimals..=decimals)));
             line += step;
         }
-        painter.grid_lines(&grid, &GridInk::new());
+        if gridded {
+            painter.grid_lines(&grid, &GridInk::new());
+        }
         for (y, text) in labels {
             let layout = draw.layout(&TextRun::new(text).role(style.label.role).color(color), f32::INFINITY);
             // A label sits on its line, kept inside the plot: the top line's would stand above it.
@@ -972,26 +1182,48 @@ impl Component for GraphEditor<'_> {
         for curve in self.curves {
             let ink = curve.color.unwrap_or_else(|| {
                 next_color += 1;
-                style.dimension(next_color - 1)
+                if range.mode == GraphMode::Speed { style.speed.egui() } else { style.dimension(next_color - 1) }
             });
             let points: Vec<Pos2> = curve.samples.iter().map(|&(time, value)| Pos2::new(x_of(time), frame.y_of(value))).collect();
             painter.outline_in(&[PaintShape::Path(points)], ink);
             for key in &curve.keys {
-                let centre = Pos2::new(x_of(key.time), frame.y_of(key.value));
+                let on = self.shown.contains(&key.id);
+                // While a key drag runs, the selected keys of the dragged curve stand where the drag puts them (the
+                // app's curves take the move when it commits), and the key pressed reads its value beside it.
+                let (shift_time, shift_value, pressed) = match self.dragged {
+                    Some((pressed, moved)) if style.preview && on && moved.curve == curve.id => {
+                        (moved.delta_time, moved.delta_value, pressed == key.id)
+                    }
+                    _ => (Tick::ZERO, 0.0, false),
+                };
+                let centre = Pos2::new(x_of(key.time + shift_time), frame.y_of(key.value + shift_value));
                 if !plot.expand(style.hit).contains(centre) {
                     continue;
                 }
-                let on = self.shown.contains(&key.id);
+                if pressed {
+                    let decimals = curve.decimals.map_or(decimals + 1, usize::from);
+                    let text = numbers.number(key.value + shift_value, decimals..=decimals);
+                    let layout = draw.layout(&TextRun::new(text).role(style.readout.role).color(cx.resolve(&style.readout.color)), f32::INFINITY);
+                    let corner = centre + Vec2::new(style.key_side, -style.key_side - layout.size().y);
+                    draw.galley(corner, &layout);
+                }
                 if on {
                     for handle in [key.in_handle, key.out_handle].into_iter().flatten() {
-                        let end = Pos2::new(x_of(handle.0), frame.y_of(handle.1));
+                        let end = Pos2::new(x_of(handle.0 + shift_time), frame.y_of(handle.1 + shift_value));
                         draw.stroke(&PaintShape::Path(vec![centre, end]), StrokeWidth::Thin, style.handle);
                         draw.fill(&PaintShape::Circle(end, style.key_side / 2.0), style.handle);
                     }
                 }
-                let square = PaintShape::Rect(Rect::from_center_size(centre, Vec2::splat(style.key_side)), CornerRadius::ZERO);
-                draw.fill(&square, style.key.resolve(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, if on { 1.0 } else { 0.0 })));
-                painter.outline_in(&[square], ink);
+                // An inline graph's keys are dots in the key ink; a full editor's are squares edged in the curve's.
+                let mark = if self.layout == GraphLayout::Inline {
+                    PaintShape::Circle(centre, style.key_side / 2.0)
+                } else {
+                    PaintShape::Rect(Rect::from_center_size(centre, Vec2::splat(style.key_side)), CornerRadius::ZERO)
+                };
+                draw.fill(&mark, style.key.resolve(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, if on { 1.0 } else { 0.0 })));
+                if self.layout == GraphLayout::Full {
+                    painter.outline_in(&[mark], ink);
+                }
             }
         }
         if let Some(sweep) = self.sweep {
@@ -1003,19 +1235,21 @@ impl Component for GraphEditor<'_> {
         draw.stroke(&PaintShape::Path(vec![Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())]), StrokeWidth::Thin, style.playhead);
 
         // The bottom bar, over whatever the curves drew past the plot.
-        draw.fill(&PaintShape::Rect(bar, CornerRadius::ZERO), style.bar_fill);
-        draw.edge_rule(RuleKind::Divider, bar, RectSide::Top);
-        let cells = Self::bar_cells(bar, style);
-        for x in Self::bar_rules(&cells) {
-            draw.rule(RuleKind::Divider, Pos2::new(x, bar.top() + style.gap), Pos2::new(x, bar.bottom() - style.gap));
-        }
-        let words = cx.words::<GraphEditorWords>();
-        for (at, button, _) in cells {
-            let icon = IconSpec::svg(IconId::new(button.icon()));
-            let name = Label::from(button.name(&words).to_owned());
-            match button.on(&range) {
-                Some(on) => ui.face(BAR.at(at as u64), ToggleButton::new(name, Bind::given(on)).icon(icon).icon_only()),
-                None => ui.face(BAR.at(at as u64), IconButton::new(icon).label(name)),
+        if self.layout == GraphLayout::Full {
+            draw.fill(&PaintShape::Rect(bar, CornerRadius::ZERO), style.bar_fill);
+            draw.edge_rule(RuleKind::Divider, bar, RectSide::Top);
+            let cells = Self::bar_cells(bar, style);
+            for x in Self::bar_rules(&cells) {
+                draw.rule(RuleKind::Divider, Pos2::new(x, bar.top() + style.gap), Pos2::new(x, bar.bottom() - style.gap));
+            }
+            let words = cx.words::<GraphEditorWords>();
+            for (at, button, _) in cells {
+                let icon = IconSpec::svg(IconId::new(button.icon()));
+                let name = Label::from(button.name(&words).to_owned());
+                match button.on(&range) {
+                    Some(on) => ui.face(BAR.at(at as u64), ToggleButton::new(name, Bind::given(on)).icon(icon).icon_only()),
+                    None => ui.face(BAR.at(at as u64), IconButton::new(icon).label(name)),
+                }
             }
         }
     }
@@ -1023,16 +1257,21 @@ impl Component for GraphEditor<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         access.value(self.shown.items.len().to_string());
         let words = cx.words::<GraphEditorWords>();
-        for (at, button) in Button::ALL.into_iter().enumerate() {
-            if cx.part_if_declared(BAR.at(at as u64)).is_some() {
-                access.node(BAR.at(at as u64), Role::BUTTON).name = Name::Text(button.name(&words).to_owned());
+        if self.layout == GraphLayout::Full {
+            for (at, button) in Button::ALL.into_iter().enumerate() {
+                if cx.part_if_declared(BAR.at(at as u64)).is_some() {
+                    access.node(BAR.at(at as u64), Role::BUTTON).name = Name::Text(button.name(&words).to_owned());
+                }
             }
         }
         let Some(axis) = time_axis(&cx.env) else { return };
         for (n, curve, key) in self.keys_of_curves() {
             let name = format!("{} {}", curve.name, format_time(key.time, &axis.format));
             if cx.part_if_declared(KEY.at(n as u64)).is_some() {
-                access.node(KEY.at(n as u64), Role::GRAPHICS_OBJECT).name = Name::Text(name.clone());
+                let node = access.node(KEY.at(n as u64), Role::GRAPHICS_OBJECT);
+                node.name = Name::Text(name.clone());
+                let tail = key.key.as_deref().map_or_else(|| format!("{}.{}", curve.id, key.id.get()), str::to_owned);
+                node.automation_key(&format!("keyframe.{tail}"));
             }
             for (side, handle_word) in [(0, &words.handle_in), (1, &words.handle_out)] {
                 if cx.part_if_declared(HANDLE.at(handle_index(n, side))).is_some() {
@@ -1043,13 +1282,16 @@ impl Component for GraphEditor<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> GraphEditorOutput {
+    fn finish(self, mut cx: Cx<'_, Self>) -> GraphEditorOutput {
+        let context_held = held_menu(&mut cx, self.context);
         GraphEditorOutput {
             range: cx.edit_response(),
             selection: self.picked,
             keys_moved: self.keys,
             handle_moved: self.handle,
             actions: self.actions,
+            context: self.context,
+            context_held,
         }
     }
 }
@@ -1109,7 +1351,8 @@ pub fn nice_step(raw: f64) -> f64 {
 }
 
 /// The value range that shows `curves` (samples, keys and handles) with an 8 % margin each side: 0…100 without
-/// values, at least 0 at the bottom for `mode` Speed, a flat range one unit high.
+/// values, at least 0 at the bottom for `mode` Speed, a flat range one unit high (a value graph's centred on its value,
+/// so a flat curve stands mid-graph, not on an edge).
 // effectcraft: crates/ui-egui/src/panels/graph.rs:328 `auto_range`.
 pub fn auto_range(curves: &[GraphCurve], mode: GraphMode) -> (f64, f64) {
     let mut values = curves.iter().flat_map(|curve| {
@@ -1122,7 +1365,8 @@ pub fn auto_range(curves: &[GraphCurve], mode: GraphMode) -> (f64, f64) {
         low = low.min(0.0);
     }
     if (high - low).abs() < 1e-9 {
-        high = low + 1.0;
+        // A speed graph keeps its 0 at the bottom; a value graph's flat curve stands mid-graph.
+        (low, high) = if mode == GraphMode::Speed { (low, low + 1.0) } else { (low - 0.5, high + 0.5) };
     }
     let margin = (high - low) * AUTO_MARGIN;
     (low - margin, high + margin)
@@ -1142,6 +1386,11 @@ pub struct GraphEditorOutput {
     pub handle_moved: Option<DragEvent<HandleMove>>,
     /// This pass's actions, in order.
     pub actions: Vec<GraphAction>,
+    /// A secondary click on a key, in both layouts.
+    pub context: Option<KeyframeId>,
+    /// The key whose menu is open: [`context`](Self::context) in the pass it asks, then every pass while a menu hung
+    /// from the editor's response (`Menu::context`) stays open; `None` once it closes.
+    pub context_held: Option<KeyframeId>,
 }
 
 impl Deref for GraphEditorOutput {
