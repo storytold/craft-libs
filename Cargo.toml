@@ -351,6 +351,14 @@ eframe = { git = "https://github.com/storytold/egui.git", rev = "131f0f905fe8836
 # this winit rev adds. Move the two pins together; craft::egui_fork::{WINIT_GIT, WINIT_REV} must equal this entry.
 winit ={ git = "https://github.com/storytold/winit.git", rev = "60d49bec0ab21a0f085dd0f89587771d42fdeda4" }
 
+# Keep file/line info for panics and backtraces while cutting dev target and artifact size.
+[profile.dev]
+debug = "line-tables-only"
+
+# Strip debug info from third-party/dependency crates in dev builds to reduce link time and disk usage.
+[profile.dev.package."*"]
+debug = false
+
 # symphonia's FLAC decoder restores LPC samples as `residual + (prediction as i32)`. In a valid
 # 32-bit stream the prediction can leave the i32 range while the sum does not, so a debug build
 # panics where a release build wraps to the right sample. Apps that decode 32-bit FLAC through
