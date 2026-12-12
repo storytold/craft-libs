@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use craft_color_ui::ui::{LutChoice, LutPicker};
 use craft_host::{AppInfo, Host, ScriptedFiles};
-use craft_ui::contract::{Bind, Show};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::contract::{Bind, Role, Show};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::vec2;
 
 /// A mouse click on a row reaches the picker as a set, not a commit: the click must still ask for the file, and
@@ -57,6 +57,13 @@ fn load_prompt_is_the_empty_face_and_a_selected_lut_can_be_cleared() {
 
     let select = fixture.by_label("3D LUT File").expect("the select");
     fixture.click(&select).settle();
+    let list = fixture.by_role(Role::LIST_BOX).first().expect("the reopened list").center();
+    fixture.frame(vec![pointer::moved(list)]);
+    for _ in 0..3 {
+        fixture.frame(vec![pointer::wheel(-120.0)]);
+    }
+    fixture.settle();
+    assert_eq!(*value.borrow(), LutChoice::Builtin("warm"), "scrolling the open list keeps the selected LUT");
     let clear = fixture.by_label("None").expect("the open list can clear the choice");
     fixture.click(&clear).settle();
     assert_eq!(*value.borrow(), LutChoice::None);
