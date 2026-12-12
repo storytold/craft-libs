@@ -424,3 +424,108 @@ fn code_lengths_are_limited_to_16() {
     assert_eq!(values.len(), 17);
     assert!(Huffman::new(&counts, &values).is_ok());
 }
+
+/// Hand-built SOF3 scan. Two-bit codes 00, 01 and 10 denote categories 0, 16 and 1.
+fn category_16_scan(width: u8, fields: &[(u32, u32)]) -> Vec<u8> {
+    let mut out = vec![0xff, 0xd8, 0xff, 0xc3, 0, 11, 16, 0, 1, 0, width, 1, 1, 0x11, 0];
+    out.extend_from_slice(&[0xff, 0xc4, 0, 22, 0, 0, 3]);
+    out.extend([0; 14]);
+    out.extend_from_slice(&[0, 16, 1, 0xff, 0xda, 0, 8, 1, 1, 0, 1, 0, 0]);
+    let mut bits = BitWriter { out, acc: 0, n: 0 };
+    for &(value, len) in fields {
+        bits.put(value, len);
+    }
+    bits.flush();
+    bits.out.extend_from_slice(&[0xff, 0xd9]);
+    bits.out
+}
+
+#[test]
+fn category_16_prefers_standard_even_when_payload_would_decode() {
+    let standard = category_16_scan(2, &[(1, 2), (0, 2)]);
+    assert_eq!(decode(&standard, 2).unwrap().data, [0, 0]);
+    // The 01 prefix of 0x7fff gives another category 16 under T.81. A payload would give [0, 0].
+    let ambiguous = category_16_scan(2, &[(1, 2), (0x7fff, 16), (0, 2)]);
+    assert_eq!(decode(&ambiguous, 2).unwrap().data, [0, 32768]);
+    assert_eq!(crate::ljpeg_lines::decode(&ambiguous, 2).unwrap().samples, [0, 32768]);
+}
+
+#[test]
+fn category_16_payloads_restore_alignment_and_sign() {
+    // 0, -32768, +65535, 0. Without the payloads, 0x7fff starts with 01 then the invalid code 11.
+    let scan = category_16_scan(4, &[(0, 2), (1, 2), (0x7fff, 16), (1, 2), (0xffff, 16), (0, 2)]);
+    let expected = [32768, 0, 65535, 65535];
+    assert_eq!(decode(&scan, 4).unwrap().data, expected);
+    assert_eq!(crate::ljpeg_lines::decode(&scan, 4).unwrap().samples, expected);
+}
+
+#[test]
+fn category_16_retry_rejects_truncated_payload() {
+    // The invalid prefix 11 triggers a retry, but only six real payload bits precede EOI.
+    let scan = category_16_scan(2, &[(1, 2), (3, 2)]);
+    assert!(decode(&scan, 2).is_err());
+    assert!(crate::ljpeg_lines::decode(&scan, 2).is_err());
+}
+
+#[test]
+fn category_16_retry_checks_padding_at_restarts_and_eoi() {
+    // Two identical three-pixel rows, each starting from the initial predictor.
+    let mut scan = category_16_scan(3, &[(1, 2), (0x7fff, 16), (0, 4)]);
+    scan[8] = 2; // SOF3 height
+    let start = parse_header(&scan).unwrap().scan_start;
+    let second = scan[start..].to_vec();
+    scan.truncate(scan.len() - 2);
+    scan.extend([0xff, 0xd0]);
+    scan.extend(second);
+    scan.splice(2..2, [0xff, 0xdd, 0, 4, 0, 3]);
+    assert_eq!(decode(&scan, 6).unwrap().data, [0; 6]);
+    let mut flipped = scan.clone();
+    let rst = flipped.windows(2).position(|w| w == [0xff, 0xd0]).unwrap();
+    flipped[rst + 1] ^= 1; // RST0 becomes RST1.
+    assert!(matches!(decode(&flipped, 6), Err(RawError::Corrupt(m)) if m == "lossless JPEG: invalid Huffman code"));
+    assert!(matches!(crate::ljpeg_lines::decode(&flipped, 6), Err(crate::ljpeg_lines::Error::Malformed("lossless JPEG: bad Huffman code"))));
+    let end = scan.len() - 3;
+    scan[end] &= !1;
+    assert!(decode(&scan, 6).is_err());
+}
+
+#[test]
+fn category_16_retry_rejects_extra_bytes_after_partial_padding() {
+    let mut scan = category_16_scan(3, &[(1, 2), (0x7fff, 16), (0, 4)]);
+    // Two fill bits already complete the byte. Another stuffed byte is excess data.
+    let end = scan.len() - 2;
+    scan.splice(end..end, [0xff, 0]);
+    assert!(decode(&scan, 3).is_err());
+    assert!(crate::ljpeg_lines::decode(&scan, 3).is_err());
+}
+
+#[test]
+fn category_16_retry_rejects_impossible_signed_payload() {
+    // Flipping the low bit of 0x7fff changes -32768 to -32769. From the
+    // initial predictor this would produce -1, silently wrapping to 65535.
+    let scan = category_16_scan(3, &[(1, 2), (0x7ffe, 16), (0, 4)]);
+    assert!(decode(&scan, 3).is_err());
+    assert!(crate::ljpeg_lines::decode(&scan, 3).is_err());
+}
+
+#[test]
+fn category_16_line_retry_after_entropy_exhaustion() {
+    // Canonical codes 0, 10, 110, 1110. Reading the second difference
+    // without its payload loses alignment and eventually consumes fill.
+    let mut out = vec![0xff, 0xd8, 0xff, 0xc3, 0, 11, 16, 0, 1, 0, 48, 1, 1, 0x11, 0];
+    out.extend([0xff, 0xc4, 0, 23, 0, 1, 1, 1, 1]);
+    out.extend([0; 12]);
+    out.extend([14, 16, 0, 1, 0xff, 0xda, 0, 8, 1, 1, 0, 1, 0, 0]);
+    let mut bits = BitWriter { out, acc: 0, n: 0 };
+    bits.put(1216, 15);
+    bits.put(2, 2);
+    bits.put(47934, 16);
+    for _ in 0..46 {
+        bits.put(6, 3);
+    }
+    bits.flush();
+    bits.out.extend([0xff, 0xd9]);
+    let full = decode(&bits.out, 48).unwrap();
+    assert_eq!(&full.data[..2], &[17601, 65535]);
+    assert_eq!(crate::ljpeg_lines::decode(&bits.out, 48).unwrap().samples, full.data);
+}
