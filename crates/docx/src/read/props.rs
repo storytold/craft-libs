@@ -318,7 +318,15 @@ impl PropCtx {
                     }
                 }
                 "w:spacing" => c.spacing = tw(k, "w:val").map(|v| v.clamp(-1584.0, 1584.0)),
-                "w:w" => c.scale = k.attr("w:val").and_then(|v| measure(v.trim_end_matches('%'), 1.0)).map(|v| v.clamp(1.0, 600.0)),
+                // Word draws a scale outside ST_TextScale's 1–600 % (0, 601) at 100 %: as if unset.
+                // Checked in f64, so 600.00001 % isn't rounded into range by `f32`.
+                "w:w" => {
+                    c.scale = k
+                        .attr("w:val")
+                        .and_then(|v| v.trim().trim_end_matches('%').parse::<f64>().ok())
+                        .filter(|v| (1.0..=600.0).contains(v))
+                        .map(|v| v as f32)
+                }
                 "w:kern" => c.kern = k.attr("w:val").and_then(|v| measure(v, 2.0)).map(|v| v.clamp(0.0, 1638.0)),
                 "w:position" => c.position = k.attr("w:val").and_then(|v| measure(v, 2.0)).map(|v| v.clamp(-1584.0, 1584.0)),
                 "w:sz" => c.size = k.attr("w:val").and_then(|v| measure(v, 2.0)).filter(|v| *v > 0.0).map(|v| v.clamp(1.0, 1638.0)),
