@@ -848,11 +848,37 @@ fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> 
         timing::transition(&mut w, x, o, t);
     }
     if !s.animations.is_empty() {
-        timing::timing(&mut w, x, &s.animations, &s.shapes, &ids);
+        // Each effect sound's relationship, made before the timing names it; an effect sound is
+        // embedded (`r:embed`), so a linked one plays silently.
+        let mut sounds = std::collections::HashMap::new();
+        for m in s.animations.iter().filter_map(|a| a.sound) {
+            if let std::collections::hash_map::Entry::Vacant(e) = sounds.entry(m)
+                && x.media(m).is_some_and(|i| !i.data.is_empty())
+                && let Some(r) = x.media_rel(o, m, "audio")
+            {
+                e.insert((r, x.media(m).map(|i| i.name.clone()).unwrap_or_default()));
+            }
+        }
+        timing::timing(&mut w, &s.animations, &s.shapes, &|id| ids.get(id), &|m| sounds.get(&m).cloned());
     }
     slide_ext_list(&mut w, s.raw_ext.as_deref(), comment_rel);
     w.close();
     w.into_bytes()
+}
+
+/// The `p:timing` markup for `anims`; see [`crate::anim::timing_markup`].
+pub(crate) fn timing_markup(
+    anims: &[crate::Animation],
+    shapes: &[crate::Shape],
+    spid: &dyn Fn(crate::ShapeId) -> Option<u32>,
+    sound: &dyn Fn(MediaId) -> Option<String>,
+) -> Option<String> {
+    let mut w = Writer::new();
+    timing::timing(&mut w, anims, shapes, spid, &|m| sound(m).map(|r| (r, String::new())));
+    let xml = w.finish();
+    // The namespaces the slide part would declare.
+    let decl = format!(r#"<p:timing xmlns:p="{NS_P}" xmlns:a="{NS_A}" xmlns:r="{NS_R}""#);
+    xml.strip_prefix("<p:timing").map(|rest| decl + rest)
 }
 
 fn notes_xml(x: &mut Exp, o: &mut Out, notes: &TextBody) -> Vec<u8> {
