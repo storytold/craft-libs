@@ -94,10 +94,10 @@ pub fn evaluate(
     if cancelled() {
         return Ok(None);
     }
-    let image = plan.evaluate(inputs, limits)?;
-    let image = match (normal, image) {
-        (Some(n), Some(im)) if !cancelled() => n.evaluate(&im, limits)?,
-        (_, value) => value,
+    let Some(gray) = plan.evaluate_cancellable(inputs, limits, cancelled)? else { return Ok(None) };
+    let image = match normal {
+        Some(normal) => normal.evaluate_cancellable(&gray, limits, cancelled)?,
+        None => Some(gray),
     };
     Ok(image.filter(|_| !cancelled()).map(|im| (im, Route::Cpu)))
 }
@@ -556,6 +556,33 @@ mod tests {
     use super::*;
     use craft_gpu::WorkerKind;
     use craft_texture::{Kind, filters::Precision};
+
+    #[test]
+    fn cpu_routing_stops_inside_a_gray_pass_and_inside_a_terminal_normal() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let limits = Limits::default();
+        let source = Image::from_unorm8(4096, 8, Kind::Gray, (0..4096 * 8).map(|n| n as u8).collect(), &limits).unwrap();
+        let warp = GrayFilter::Warp { source: 0, map: 0, uv_step: [0.125, 0.0], repeat: [true; 2], precision: Precision::U16 };
+        let normal = NormalOutput { strength: 1.0, repeat: [true; 2], green_down: false, height_in_alpha: true, precision: Precision::U8 };
+        let plan = FilterPlan::new(1, &[warp], 1).unwrap();
+        let gray_polls = AtomicUsize::new(0);
+        evaluate(&plan, &[&source], None, None, &limits, &|| {
+            gray_polls.fetch_add(1, Ordering::Relaxed);
+            false
+        })
+        .unwrap()
+        .unwrap();
+        for (terminal, stop) in [(None, 8), (Some(normal), gray_polls.load(Ordering::Relaxed) + 8)] {
+            let polls = AtomicUsize::new(0);
+            let cancelled = || polls.fetch_add(1, Ordering::Relaxed) >= stop;
+            assert!(evaluate(&plan, &[&source], None, terminal, &limits, &cancelled).unwrap().is_none());
+            let (image, route) = evaluate(&plan, &[&source], None, terminal, &limits, &|| false).unwrap().unwrap();
+            assert!(matches!(route, Route::Cpu));
+            let expected = plan.evaluate(&[&source], &limits).unwrap().unwrap();
+            let expected = terminal.map_or_else(|| expected.clone(), |n| n.evaluate(&expected, &limits).unwrap().unwrap());
+            assert_eq!(image, expected);
+        }
+    }
 
     #[test]
     fn warps_follow_map_grids_across_scratch_reuse_and_upload_each_source_once() {

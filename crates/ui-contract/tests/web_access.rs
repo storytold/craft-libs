@@ -370,3 +370,80 @@ fn reversed_parent_edges_move_the_original_dom_elements() {
     frames.ctx.on_exit();
     canvas.remove();
 }
+
+#[wasm_bindgen_test]
+fn password_drafts_survive_repaints_and_clear_on_blur() {
+    let (canvas, mut frames) = mirror();
+    let mut password = String::from("old");
+    let render = |frames: &mut Frames, password: &mut String| {
+        frames.frame(vec![], |ui| {
+            ui.add(egui::TextEdit::singleline(password).password(true));
+        });
+    };
+    render(&mut frames, &mut password);
+    let root = canvas.next_element_sibling().unwrap();
+    let input = root.query_selector("input[type=password]").unwrap().unwrap().dyn_into::<web_sys::HtmlInputElement>().unwrap();
+    assert!(input.value().is_empty());
+    input.focus().unwrap();
+    for c in ['a', 'b'] {
+        input.set_value(&format!("{}{c}", input.value()));
+        let event = web_sys::Event::new("input").unwrap();
+        event.init_event_with_bubbles("input", true);
+        input.dispatch_event(&event).unwrap();
+        render(&mut frames, &mut password);
+        render(&mut frames, &mut password);
+        assert_eq!(input.value(), password);
+    }
+    assert_eq!(password, "ab");
+    input.blur().unwrap();
+    assert!(input.value().is_empty());
+    render(&mut frames, &mut password);
+    assert_eq!(password, "ab");
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn mirror_keys_reach_the_app_while_browser_editing_and_tab_stay_native() {
+    let (canvas, mut frames) = mirror();
+    let mut text = String::new();
+    let mut events = Vec::new();
+    let mut dialog = true;
+    let mut render = |frames: &mut Frames| {
+        frames.frame(vec![], |ui| {
+            ui.text_edit_singleline(&mut text);
+            ui.input_mut(|i| {
+                events.extend(i.events.iter().filter_map(|e| match e {
+                    egui::Event::Key { key, pressed, modifiers, .. } => Some((*key, *pressed, modifiers.command)),
+                    _ => None,
+                }));
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                    dialog = false;
+                }
+            });
+        });
+    };
+    render(&mut frames);
+    let input = canvas.next_element_sibling().unwrap().query_selector("input").unwrap().unwrap();
+    input.dyn_ref::<web_sys::HtmlElement>().unwrap().focus().unwrap();
+    for (name, ctrl, owned) in [("a", false, false), ("a", true, false), ("Tab", false, false), ("s", true, true), ("Escape", false, true)] {
+        for kind in ["keydown", "keyup"] {
+            let init = web_sys::KeyboardEventInit::new();
+            init.set_key(name);
+            init.set_ctrl_key(ctrl);
+            init.set_bubbles(true);
+            init.set_cancelable(true);
+            let event = web_sys::KeyboardEvent::new_with_keyboard_event_init_dict(kind, &init).unwrap();
+            input.dispatch_event(&event).unwrap();
+            assert_eq!(event.default_prevented(), owned);
+            render(&mut frames);
+        }
+    }
+    assert!(!dialog);
+    assert_eq!(
+        events,
+        [(egui::Key::S, true, true), (egui::Key::S, false, true), (egui::Key::Escape, true, false), (egui::Key::Escape, false, false)]
+    );
+    frames.ctx.on_exit();
+    canvas.remove();
+}

@@ -25,7 +25,7 @@ impl Bridge {
     pub(super) fn input(&self, raw: &mut RawInput) {
         HOSTS.with_borrow(|hosts| {
             if let Some(host) = hosts.get(&self.0) {
-                raw.events.extend(host.inbox.borrow_mut().drain(..).map(egui::Event::AccessKitActionRequest));
+                raw.events.append(&mut host.inbox.borrow_mut());
             }
         });
     }
@@ -84,7 +84,7 @@ struct Mirror {
     parents: HashMap<NodeId, NodeId>,
     tree_root: Option<NodeId>,
     focus: Option<NodeId>,
-    inbox: Rc<RefCell<Vec<ActionRequest>>>,
+    inbox: Rc<RefCell<Vec<egui::Event>>>,
     editors: Rc<RefCell<HashMap<NodeId, EditorRuns>>>,
     listeners: Vec<(&'static str, Listener)>,
     _lifetime: DomLifetime,
@@ -132,7 +132,9 @@ impl Mirror {
             listeners: Vec::new(),
             _lifetime: DomLifetime { observer, _callback: callback },
         };
-        for event_name in ["click", "focusin", "input", "keydown", "select", "selectionchange"] {
+        let forwarded = Rc::new(RefCell::new(HashSet::new()));
+        for event_name in ["click", "focusin", "focusout", "input", "keydown", "keyup", "select", "selectionchange"] {
+            let forwarded = forwarded.clone();
             let queue = host.inbox.clone();
             let editors = host.editors.clone();
             let ctx = ctx.clone();
@@ -140,7 +142,20 @@ impl Mirror {
                 let Some(target) = event.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
                 let Ok(Some(element)) = target.closest("[data-craft-node]") else { return };
                 let Some(node) = element.get_attribute("data-craft-node").and_then(|n| n.parse::<u64>().ok()) else { return };
+                if event_name == "focusout" {
+                    clear_password(&element);
+                    return;
+                }
                 if element.closest("[inert]").ok().flatten().is_some() || element.get_attribute("aria-disabled").as_deref() == Some("true") {
+                    return;
+                }
+                if let Some(key_event) = event.dyn_ref::<KeyboardEvent>()
+                    && let Some(key) = shortcut(key_event, &element, &mut forwarded.borrow_mut())
+                {
+                    queue.borrow_mut().push(key);
+                    event.prevent_default();
+                    event.stop_propagation();
+                    ctx.request_repaint();
                     return;
                 }
                 let activate =
@@ -195,7 +210,12 @@ impl Mirror {
                     event.prevent_default();
                 }
                 event.stop_propagation();
-                queue.borrow_mut().push(ActionRequest { action, target_tree: TreeId::ROOT, target_node: NodeId(node), data });
+                queue.borrow_mut().push(egui::Event::AccessKitActionRequest(ActionRequest {
+                    action,
+                    target_tree: TreeId::ROOT,
+                    target_node: NodeId(node),
+                    data,
+                }));
                 ctx.request_repaint();
             }) as Box<dyn FnMut(Event)>);
             host.root.add_event_listener_with_callback(event_name, handler.as_ref().unchecked_ref()).ok()?;
@@ -229,6 +249,7 @@ impl Mirror {
                     let Ok(el) = self.doc.create_element(tag) else { continue };
                     replaced.push(*id);
                     if let Some((_, old)) = self.nodes.get(id) {
+                        clear_password(old);
                         old.remove();
                     }
                     let _ = el.set_attribute("id", &self.dom_id(*id));
@@ -288,6 +309,7 @@ impl Mirror {
                 && !self.parents.contains_key(&id)
                 && let Some((node, el)) = self.nodes.remove(&id)
             {
+                clear_password(&el);
                 el.remove();
                 self.editors.borrow_mut().remove(&id);
                 for child in node.children() {
@@ -389,7 +411,10 @@ impl Mirror {
         if let Some(input) = input
             && let Some(el) = e.dyn_ref::<HtmlInputElement>()
         {
-            el.set_type(input);
+            if el.type_() != input {
+                el.set_value("");
+                el.set_type(input);
+            }
             el.set_disabled(n.is_disabled());
             el.set_read_only(n.is_read_only());
             for (name, value) in [("min", n.min_numeric_value()), ("max", n.max_numeric_value())] {
@@ -397,6 +422,10 @@ impl Mirror {
             }
             let step = n.numeric_value_step().map(|v| v.to_string());
             attr(e, "step", step.as_deref().or_else(|| matches!(input, "range" | "number").then_some("any")));
+            // AccessKit exposes only a mask. The focused native input owns the user's draft.
+            if input == "password" {
+                return;
+            }
             let value = if matches!(input, "range" | "number") {
                 n.numeric_value().map(|value| value.to_string()).unwrap_or_default()
             } else {
@@ -417,6 +446,62 @@ impl Mirror {
         }
     }
 }
+fn clear_password(element: &Element) {
+    if let Some(input) = element.dyn_ref::<HtmlInputElement>()
+        && input.type_() == "password"
+    {
+        input.set_value("");
+    }
+}
+
+fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<egui::Key>) -> Option<egui::Event> {
+    use egui::Key;
+    let key = Key::from_name(&event.key())?;
+    let pressed = event.type_() == "keydown";
+    let modifiers = egui::Modifiers {
+        alt: event.alt_key(),
+        ctrl: event.ctrl_key(),
+        shift: event.shift_key(),
+        mac_cmd: event.meta_key(),
+        command: event.ctrl_key() || event.meta_key(),
+    };
+    if pressed {
+        let editing = element.dyn_ref::<HtmlInputElement>().is_some() || element.dyn_ref::<HtmlTextAreaElement>().is_some();
+        let editing_key = matches!(
+            key,
+            Key::A
+                | Key::C
+                | Key::V
+                | Key::X
+                | Key::Y
+                | Key::Z
+                | Key::Insert
+                | Key::Delete
+                | Key::Backspace
+                | Key::ArrowLeft
+                | Key::ArrowRight
+                | Key::ArrowUp
+                | Key::ArrowDown
+                | Key::Home
+                | Key::End
+                | Key::PageUp
+                | Key::PageDown
+        );
+        let function_key = event.key().strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=35).contains(&n)));
+        if event.is_composing()
+            || event.get_modifier_state("AltGraph")
+            || key == Key::Tab
+            || !(key == Key::Escape || function_key || modifiers.command && !(editing && editing_key))
+        {
+            return None;
+        }
+        forwarded.insert(key);
+    } else if !forwarded.remove(&key) {
+        return None;
+    }
+    Some(egui::Event::Key { key, physical_key: None, pressed, repeat: event.repeat(), modifiers })
+}
+
 // The offscreen DOM has no geometry. Update the cached geometry before comparing the
 // semantic data so moving controls keep their elements, text and selection untouched.
 fn same_dom_content(old: &mut Node, node: &Node) -> bool {
@@ -523,6 +608,11 @@ impl Drop for Mirror {
     fn drop(&mut self) {
         for (name, handler) in &self.listeners {
             let _ = self.root.remove_event_listener_with_callback(name, handler.as_ref().unchecked_ref());
+        }
+        for (node, element) in self.nodes.values() {
+            if node.role() == Role::PasswordInput {
+                clear_password(element);
+            }
         }
         self.root.remove();
     }

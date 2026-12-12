@@ -1,6 +1,9 @@
 //! Forward-only package events for applications that can consume graph records as they arrive.
-use quick_xml::Reader;
 pub use quick_xml::events::Event;
+use quick_xml::{
+    NsReader,
+    name::{QName, ResolveResult},
+};
 use std::io::{self, BufRead, Read};
 
 #[derive(Clone, Copy, Debug)]
@@ -104,10 +107,23 @@ fn validate_declaration(text: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn validate_name(name: QName<'_>, binding: ResolveResult<'_>) -> io::Result<()> {
+    let name = std::str::from_utf8(name.as_ref()).map_err(invalid)?;
+    let mut parts = name.split(':');
+    if !parts.next().is_some_and(craft_xml::is_name)
+        || parts.next().is_some_and(|local| !craft_xml::is_name(local))
+        || parts.next().is_some()
+        || matches!(binding, ResolveResult::Unknown(_))
+    {
+        return Err(invalid("invalid or unbound qualified XML name"));
+    }
+    Ok(())
+}
+
 /// Visit the original, borrowed events in order. The reader retains one bounded event and the open
 /// element names. The visitor can copy, index or spool its own records, or return an error to stop.
 pub fn visit<R: BufRead>(source: R, limits: Limits, mut visitor: impl FnMut(Event<'_>) -> io::Result<()>) -> io::Result<()> {
-    let mut xml = Reader::from_reader(Input { inner: source, total: limits.bytes, event: limits.event_bytes });
+    let mut xml = NsReader::from_reader(Input { inner: source, total: limits.bytes, event: limits.event_bytes });
     xml.config_mut().check_comments = true;
     let mut data = Vec::new();
     let mut depth = 0u32;
@@ -125,20 +141,24 @@ pub fn visit<R: BufRead>(source: R, limits: Limits, mut visitor: impl FnMut(Even
         match &event {
             Event::Start(e) | Event::Empty(e) => {
                 let name = e.name();
-                if !craft_xml::is_name(std::str::from_utf8(name.as_ref()).map_err(invalid)?) {
-                    return Err(invalid("invalid XML element name"));
-                }
+                validate_name(name, xml.resolver().resolve_element(name).0)?;
                 if depth == 0 {
                     if seen || e.local_name().as_ref() != b"package" {
                         return Err(invalid("expected one SBS package root"));
                     }
                     seen = true;
                 }
+                let mut expanded = std::collections::HashSet::new();
                 for attr in e.attributes() {
                     let attr = attr.map_err(invalid)?;
-                    if !craft_xml::is_name(std::str::from_utf8(attr.key.as_ref()).map_err(invalid)?) {
-                        return Err(invalid("invalid XML attribute name"));
+                    let (namespace, local) = xml.resolver().resolve_attribute(attr.key);
+                    if attr.key.as_namespace_binding().is_none()
+                        && let ResolveResult::Bound(uri) = &namespace
+                        && !expanded.insert((uri.0, local.into_inner()))
+                    {
+                        return Err(invalid("duplicate expanded XML attribute name"));
                     }
+                    validate_name(attr.key, namespace)?;
                     if attr.value.contains(&b'<') {
                         return Err(invalid("literal '<' in XML attribute value"));
                     }
@@ -193,6 +213,32 @@ mod tests {
         })
         .unwrap();
         assert_eq!(len, expected.len());
+    }
+
+    #[test]
+    fn namespace_bindings_are_scoped_and_checked_before_visiting() {
+        for (xml, visited_before_error) in [
+            ("<p:package xmlns:p='urn:test' xml:lang='en'><p:a xmlns:p='urn:inner'/><p:b/></p:package>", None),
+            ("<package xmlns='urn:sbs'><a x='ok'/></package>", None),
+            ("<p:package/>", Some(0)),
+            ("<package p:a='x'/>", Some(0)),
+            ("<package><a xmlns:p='urn:t'/><p:b/></package>", Some(2)),
+            ("<package xmlns:p='urn:t' xmlns:q='urn:t' p:a='x' q:a='y'/>", Some(0)),
+        ] {
+            let valid = visited_before_error.is_none();
+            assert_eq!(PackageDocument::parse(xml.as_bytes()).is_ok(), valid, "{xml}");
+            let mut visited = 0;
+            let streamed = visit(xml.as_bytes(), Limits::default(), |event| {
+                if matches!(event, Event::Start(_) | Event::Empty(_)) {
+                    visited += 1;
+                }
+                Ok(())
+            });
+            assert_eq!(streamed.is_ok(), valid, "{xml}");
+            if let Some(expected) = visited_before_error {
+                assert_eq!(visited, expected, "{xml}");
+            }
+        }
     }
 
     #[test]

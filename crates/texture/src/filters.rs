@@ -205,7 +205,20 @@ impl FilterPlan {
 
     /// Run the same schedule on the CPU, or decline an incompatible input layout.
     pub fn evaluate(&self, inputs: &[&Image], limits: &Limits) -> Result<Option<Image>, ImageError> {
-        if inputs.len() != self.inputs || inputs.iter().any(|im| !im.is_gray() || !im.integer_sampling() || !im.is_normalized()) {
+        self.evaluate_cancellable(inputs, limits, &|| false)
+    }
+
+    /// Stop between passes and within each output plane when the caller supersedes this cook.
+    pub fn evaluate_cancellable(
+        &self,
+        inputs: &[&Image],
+        limits: &Limits,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Option<Image>, ImageError> {
+        if cancelled()
+            || inputs.len() != self.inputs
+            || inputs.iter().any(|im| !im.is_gray() || !im.integer_sampling() || !im.normalized_while(cancelled))
+        {
             return Ok(None);
         }
         let mut planes: Vec<Option<Image>> = inputs.iter().map(|im| Some((**im).clone())).collect();
@@ -214,7 +227,7 @@ impl FilterPlan {
             let [a, b] = pass.sources;
             let (Some(a), Some(b)) = (&planes[a], &planes[b]) else { return Ok(None) };
             let Some([w, h]) = pass.filter.output_extent([a.width(), a.height()], [b.width(), b.height()]) else { return Ok(None) };
-            let im = Image::try_generate(w, h, Kind::Gray, limits, |x, y| {
+            let Some(im) = render_plane(w, h, Kind::Gray, limits, cancelled, |x, y| {
                 let at = |im: &Image| im.get(i64::from(x), i64::from(y), false)[0];
                 let value = match pass.filter {
                     GrayFilter::Warp { uv_step, repeat, .. } => {
@@ -225,11 +238,56 @@ impl FilterPlan {
                     GrayFilter::Blend { opacity, .. } => at(b).mul_add(1.0 - opacity, at(a) * opacity),
                 };
                 [pass.filter.precision().store(value); 4]
-            })?;
-            planes[pass.destination] = Some(im.with_integer_sampling(true));
+            })?
+            else {
+                return Ok(None);
+            };
+            planes[pass.destination] = Some(im);
         }
         Ok(planes[self.output].take())
     }
+}
+
+/// Generate whole rows in parallel when enabled, checking cancellation within wide rows too.
+fn render_plane(
+    w: u32,
+    h: u32,
+    kind: Kind,
+    limits: &Limits,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    pixel: impl Fn(u32, u32) -> [f32; 4] + Sync,
+) -> Result<Option<Image>, ImageError> {
+    if cancelled() {
+        return Ok(None);
+    }
+    let len = limits.check(w, h, kind)?;
+    let channels = kind.channels();
+    let stride = w as usize * channels;
+    let mut data = Vec::new();
+    data.try_reserve_exact(len).map_err(|_| ImageError::OutOfMemory(w, h))?;
+    data.resize(len, 0.0);
+    let row = |(y, output): (usize, &mut [f32])| {
+        for (block, span) in output.chunks_mut(1024 * channels).enumerate() {
+            if cancelled() {
+                return Err(());
+            }
+            for (x, dst) in span.chunks_exact_mut(channels).enumerate() {
+                dst.copy_from_slice(&pixel((1024 * block + x) as u32, y as u32)[..channels]);
+            }
+        }
+        Ok(())
+    };
+    #[cfg(feature = "parallel")]
+    let completed = {
+        use rayon::prelude::*;
+        data.par_chunks_mut(stride).enumerate().try_for_each(row)
+    };
+    #[cfg(not(feature = "parallel"))]
+    let completed = data.chunks_mut(stride).enumerate().try_for_each(row);
+    if completed.is_err() || cancelled() {
+        return Ok(None);
+    }
+    Ok(Some(Image::from_data(w, h, kind, data, limits)?.with_integer_sampling(true)))
 }
 
 #[cfg(test)]
@@ -309,15 +367,19 @@ pub struct NormalOutput {
 impl NormalOutput {
     /// CPU reference for an optional terminal normal pass.
     pub fn evaluate(self, height: &Image, limits: &Limits) -> Result<Option<Image>, ImageError> {
+        self.evaluate_cancellable(height, limits, &|| false)
+    }
+
+    /// Compute the terminal normal with the same cancellation points as the gray passes.
+    pub fn evaluate_cancellable(self, height: &Image, limits: &Limits, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<Option<Image>, ImageError> {
         if !self.strength.is_finite() || !height.is_gray() {
             return Ok(None);
         }
-        Image::try_generate(height.width(), height.height(), Kind::Color, limits, |x, y| {
+        render_plane(height.width(), height.height(), Kind::Color, limits, cancelled, |x, y| {
             let (x, y) = (i64::from(x), i64::from(y));
             let h = height.get(x, y, false)[0];
             self.stored(h, height.get_axes(x - 1, y, self.repeat)[0], height.get_axes(x, y - 1, self.repeat)[0])
         })
-        .map(|im| Some(im.with_integer_sampling(true)))
     }
     /// Encode a normal from the center, left and upper height samples with the host's exact rounding.
     pub fn stored(self, h: f32, left: f32, above: f32) -> [f32; 4] {

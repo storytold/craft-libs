@@ -26,6 +26,7 @@ pub(super) struct Backing {
     samples: Samples,
     floats: OnceLock<Arc<Vec<f32>>>,
     statistics: [OnceLock<Statistics>; 2],
+    normalized: OnceLock<bool>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -43,7 +44,7 @@ pub struct Statistics {
 
 impl Backing {
     fn new(samples: Samples) -> Arc<Self> {
-        Arc::new(Self { samples, floats: OnceLock::new(), statistics: Default::default() })
+        Arc::new(Self { samples, floats: OnceLock::new(), statistics: Default::default(), normalized: OnceLock::new() })
     }
 
     pub(super) fn float(data: Arc<Vec<f32>>) -> Arc<Self> {
@@ -81,7 +82,18 @@ impl Backing {
         }
 
         match &self.samples {
-            Samples::Float(v) => read(v, i, kind, |v| v),
+            Samples::Float(v) => match kind {
+                Kind::Gray => {
+                    let value = v[i];
+                    [value, value, value, 1.0]
+                }
+                Kind::Color => {
+                    // One contiguous RGBA load. A checked range also keeps the float scan
+                    // vectorizable without a panic edge in each iteration.
+                    let rgba = v.get(i * 4..i * 4 + 4).unwrap_or(&[0.0, 0.0, 0.0, 1.0]);
+                    [rgba[0], rgba[1], rgba[2], rgba[3]]
+                }
+            },
             Samples::U8(v) => read(v, i, kind, |v| f32::from(v) / f32::from(u8::MAX)),
             Samples::U16(v) => read(v, i, kind, |v| f32::from(v) / f32::from(u16::MAX)),
         }
@@ -265,9 +277,30 @@ impl Image {
         !matches!(self.data.samples, Samples::Float(_)) || self.statistics().portable_unorm
     }
 
+    pub(super) fn normalized_while(&self, cancelled: &(dyn Fn() -> bool + Sync)) -> bool {
+        let Samples::Float(values) = &self.data.samples else { return true };
+        if let Some(known) = self.data.normalized.get() {
+            return *known;
+        }
+        if let Some(stats) = self.data.statistics[usize::from(!self.is_gray())].get() {
+            return stats.normalized;
+        }
+        for block in values.chunks(4096) {
+            if cancelled() {
+                return false;
+            }
+            if !block.iter().all(|v| (0.0..=1.0).contains(v)) {
+                let _ = self.data.normalized.set(false);
+                return false;
+            }
+        }
+        let _ = self.data.normalized.set(true);
+        true
+    }
+
     /// Whether every stored channel is finite and inside the unit interval.
     pub fn is_normalized(&self) -> bool {
-        !matches!(self.data.samples, Samples::Float(_)) || self.statistics().normalized
+        !matches!(self.data.samples, Samples::Float(_)) || self.data.normalized.get().copied().unwrap_or_else(|| self.statistics().normalized)
     }
 }
 
@@ -385,6 +418,16 @@ mod tests {
         assert_eq!(mapped.data(), [0.25, 1.25]);
         assert!(!mapped.integer_sampling() && packed.integer_sampling());
         assert_eq!(packed.storage_bytes(), before);
+    }
+
+    #[test]
+    fn an_interrupted_normalization_scan_can_retry_and_reuse_its_completed_answer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let image = Image::gray(256, 64, |x, _| x as f32 / 255.0);
+        let calls = AtomicUsize::new(0);
+        assert!(!image.normalized_while(&|| calls.fetch_add(1, Ordering::Relaxed) > 0));
+        assert!(image.normalized_while(&|| false));
+        assert!(image.normalized_while(&|| panic!("a completed scan was repeated")));
     }
 
     #[test]
