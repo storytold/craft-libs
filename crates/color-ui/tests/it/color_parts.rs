@@ -387,6 +387,7 @@ struct HudRig {
     closed: Rc<RefCell<Vec<CloseReason>>>,
     /// The hue the host keeps, when it keeps one.
     hue: Rc<Cell<Option<f32>>>,
+    reported_hue: Rc<Cell<f32>>,
 }
 
 impl HudRig {
@@ -401,11 +402,25 @@ impl HudRig {
 
     /// A rig as [`HudRig::keeping_hue`], whose HUD shows disabled unless `enabled`.
     fn with(start: Srgba, hue: Option<f32>, enabled: bool) -> Self {
+        Self::with_picker(start, hue, enabled, false, false)
+    }
+
+    fn with_edge_crossing(start: Srgba, edge_crossing: bool) -> Self {
+        Self::with_host(start, edge_crossing, false)
+    }
+
+    fn with_host(start: Srgba, edge_crossing: bool, commit_only: bool) -> Self {
+        Self::with_picker(start, None, true, edge_crossing, commit_only)
+    }
+
+    fn with_picker(start: Srgba, hue: Option<f32>, enabled: bool, edge_crossing: bool, commit_only: bool) -> Self {
         let (held, color) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(start)));
         let (events, closed) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
         let (h, c, e, x) = (held.clone(), color.clone(), events.clone(), closed.clone());
         let hue = Rc::new(Cell::new(hue));
         let kept = hue.clone();
+        let reported_hue = Rc::new(Cell::new(0.0));
+        let reported = reported_hue.clone();
         let mut fixture = Fixture::new(move |ui| {
             if !enabled {
                 ui.disable();
@@ -414,13 +429,17 @@ impl HudRig {
             if let Some(hue) = kept.get() {
                 hud = hud.hue(hue);
             }
+            let hud = if edge_crossing { hud.with_edge_crossing() } else { hud };
             let out = hud.show(ui);
+            reported.set(out.hue);
             if kept.get().is_some() {
                 kept.set(Some(out.hue));
             }
             for event in out.events {
-                if let EditEvent::Update { value, .. } = &event {
-                    c.set(*value);
+                match &event {
+                    EditEvent::Update { value, .. } if !commit_only => c.set(*value),
+                    EditEvent::Commit { after, .. } => c.set(*after),
+                    _ => {}
                 }
                 e.borrow_mut().push(event);
             }
@@ -430,7 +449,7 @@ impl HudRig {
         });
         fixture.room(vec2(600.0, 400.0));
         fixture.settle();
-        HudRig { fixture, held, color, events, closed, hue }
+        HudRig { fixture, held, color, events, closed, hue, reported_hue }
     }
 
     fn count(&self, which: impl Fn(&EditEvent<Srgba>) -> bool) -> usize {
@@ -447,6 +466,124 @@ impl HudRig {
         let values = HsbModel.from_srgb(self.color.get()).values;
         [values[0], values[1], values[2]]
     }
+}
+
+#[trial]
+fn color_hud_keeps_earlier_picks_when_the_host_applies_only_the_commit() {
+    let start = Srgba::rgb(0.4, 0.6, 0.8);
+    let mut rig = HudRig::with_host(start, true, true);
+    let area = rig.fixture.by_label(AreaMode::Hue.name()).expect("the area").rect;
+    let strip = rig.fixture.by_label("Hue").expect("the strip").rect;
+
+    rig.move_to(strip.center());
+    let hue = rig
+        .events
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            EditEvent::Update { value, .. } => Some(HsbModel.from_srgb(*value).values[0]),
+            _ => None,
+        })
+        .expect("the strip proposes a hue");
+    assert!(!within(hue, HsbModel.from_srgb(start).values[0]), "the strip changes the starting hue");
+
+    rig.move_to(area.center());
+    assert_eq!(rig.color.get(), start, "the host waits for the commit");
+    rig.held.set(false);
+    rig.fixture.idle(2);
+
+    assert_eq!(rig.count(|event| matches!(event, EditEvent::Commit { .. })), 1);
+    let [committed_hue, saturation, brightness] = rig.hsb();
+    assert!(within(committed_hue, hue), "the square keeps the strip's earlier hue: {committed_hue} vs {hue}");
+    assert!(
+        (saturation - 50.0).abs() < 3.0 && (brightness - 50.0).abs() < 3.0,
+        "the square supplies saturation and brightness: {saturation}, {brightness}"
+    );
+}
+
+#[trial]
+fn color_hud_retires_only_unrepresentable_hue_on_pointer_loss_in_a_frame() {
+    let black = Srgba::rgb(0.0, 0.0, 0.0);
+    let black_hue = HsbModel.from_srgb(black).values[0];
+    for pointer_loss in [true, false] {
+        let mut rig = HudRig::with_edge_crossing(black, true);
+        let square = rig.fixture.by_label(AreaMode::Hue.name()).expect("the area").rect.center();
+        let strip = rig.fixture.by_label("Hue").expect("the strip").rect.center();
+        let boundary = || {
+            if pointer_loss {
+                Event::PointerGone
+            } else {
+                Event::PointerButton { pos: strip, button: egui::PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE }
+            }
+        };
+        // Enter the strip without first crossing the square, so the first hue pick still represents black.
+        rig.fixture.frame(vec![Event::PointerGone]);
+        rig.fixture.frame(vec![Event::PointerMoved(strip), boundary(), Event::PointerMoved(square)]);
+        let [hue, saturation, brightness] = rig.hsb();
+        assert!(within(hue, black_hue), "the following square pick must use black's hue after pointer loss={pointer_loss}: {hue}");
+        assert!((saturation - 50.0).abs() < 3.0 && (brightness - 50.0).abs() < 3.0, "the square move still picks: {saturation}, {brightness}");
+
+        // The same strip point now picks a hue that the nonblack, saturated colour can represent.
+        rig.fixture.frame(vec![Event::PointerMoved(strip), boundary(), Event::PointerMoved(square)]);
+        let [hue, saturation, brightness] = rig.hsb();
+        assert!((hue - 180.0).abs() < 3.0, "the strip's representable hue survives pointer loss={pointer_loss}: {hue}");
+        assert!((saturation - 50.0).abs() < 3.0 && (brightness - 50.0).abs() < 3.0, "the following square still picks: {saturation}, {brightness}");
+    }
+}
+
+/// A hue sampled over black remains visible while held still, even without a host-supplied hue.
+#[trial]
+fn color_hud_idle_previews_the_hue_sampled_over_black() {
+    let black = Srgba::rgb(0.0, 0.0, 0.0);
+    let mut rig = HudRig::with_edge_crossing(black, true);
+    let area = rig.fixture.by_label(AreaMode::Hue.name()).expect("the area").rect;
+    let strip = rig.fixture.by_label("Hue").expect("the strip").rect.center();
+
+    rig.fixture.frame(vec![Event::PointerGone]);
+    rig.fixture.frame(vec![Event::PointerMoved(strip)]);
+    let picked_hue = rig.reported_hue.get();
+    assert!((picked_hue - 180.0).abs() < 3.0, "the strip picks cyan: {picked_hue}");
+    assert_eq!(rig.color.get(), black, "the hue cannot change black");
+    let event_count = rig.events.borrow().len();
+
+    let shapes = rig.fixture.frame_shapes();
+    assert!(within(rig.reported_hue.get(), picked_hue), "the idle pass reports the same hue");
+    assert!(
+        shapes.iter().any(|shape| match shape {
+            egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|vertex| {
+                vertex.pos.distance(area.right_top()) < 3.0 && vertex.color.r() < 5 && vertex.color.g() > 240 && vertex.color.b() > 240
+            }),
+            _ => false,
+        }),
+        "the saturated corner of the square previews cyan"
+    );
+    assert_eq!(rig.events.borrow().len(), event_count, "an idle preview does not edit the color");
+
+    rig.fixture.frame(vec![Event::PointerGone]);
+    assert!(within(rig.reported_hue.get(), 0.0), "losing the pointer clears the sampled hue");
+    rig.fixture.frame(vec![Event::PointerMoved(strip)]);
+    assert!(within(rig.reported_hue.get(), picked_hue));
+    rig.color.set(Srgba::rgb(0.5, 0.5, 0.5));
+    rig.fixture.idle(1);
+    assert!(within(rig.reported_hue.get(), 0.0), "a different host color clears the sampled hue");
+}
+
+/// After a pointer gap, an opt-in HUD honors the same host-kept hue as the default picker.
+#[trial]
+fn color_hud_edge_crossing_preserves_the_host_kept_hue_after_pointer_loss() {
+    let black = Srgba::rgb(0.0, 0.0, 0.0);
+    let mut rig = HudRig::with_picker(black, Some(247.0), true, true, false);
+    let square = rig.fixture.by_label(AreaMode::Hue.name()).expect("the area").rect.center();
+    let strip = rig.fixture.by_label("Hue").expect("the strip").rect.center();
+
+    // First pick a hue on black with no previous square sample, then resume in the square.
+    rig.fixture.frame(vec![Event::PointerGone]);
+    rig.fixture.frame(vec![Event::PointerMoved(strip), Event::PointerGone, Event::PointerMoved(square)]);
+
+    let [hue, saturation, brightness] = rig.hsb();
+    assert!(within(hue, 180.0), "the picked hue is retained by the opt-in host: {hue}");
+    assert!(within(saturation, 50.0) && within(brightness, 50.0), "the new square pick is applied: {saturation}, {brightness}");
 }
 
 /// The HUD maps the host's pointer through its own parts: the start colour's point sits under `at`, the pointer resting
