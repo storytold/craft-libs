@@ -64,6 +64,10 @@ const SENDER_PARTS: [&str; 18] = [
 /// when that can't be read, as a reader shows a fixed date without a value as today's (then it
 /// is written as its text).
 pub(super) fn locked(el: &str, instr: &str, result: &str) -> Option<String> {
+    if el.starts_with("<text:expression ") {
+        // ODF expressions have no fixed form. A locked Word field only keeps its shown text.
+        return None;
+    }
     let code = instr.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
     let attr = match code.as_str() {
         "DATE" => "text:date-value",
@@ -110,6 +114,19 @@ pub(super) fn instr_of(local: &str, a: &Attrs, picture: impl Fn(&str) -> Option<
             .filter(|n| !n.is_empty() && n.len() <= MAX_REF_NAME && !n.contains(|c: char| c.is_whitespace() || c == '"' || c == '\\'))
     };
     match local {
+        "expression" => {
+            // Preserve plain numeric expressions as Word formula fields with their visible cache.
+            // A styled or nonnumeric expression still comes through as its shown text.
+            if get(a, "office:value-type") != Some("float")
+                || get(a, "style:data-style-name").is_some()
+                || get(a, "text:display").is_some_and(|display| display != "value")
+            {
+                return None;
+            }
+            let formula = get(a, "text:formula")?.trim();
+            let expr = formula.strip_prefix("of:=").or_else(|| formula.strip_prefix("ooow:"))?;
+            super::cell_formula::numeric_expression(expr).map(|expr| format!("= {expr}"))
+        }
         // A variable's value (§7.4.5, §7.4.6): what a SET gave its name.
         "variable-get" | "variable-set" => Some(format!("REF {}", name("text:name")?)),
         // A document property's value (§7.5.6 `text:user-defined`, a `meta:user-defined`) or a
@@ -191,6 +208,18 @@ pub(super) fn instr_of(local: &str, a: &Attrs, picture: impl Fn(&str) -> Option<
 /// The ODF field element for Word field code `instr` around `result` (already escaped), or
 /// `None` when ODF has none for it.
 pub(super) fn element(instr: &str, result: &str, data_style: Option<&str>) -> Option<String> {
+    if let Some(expr) = instr.trim_start().strip_prefix('=') {
+        let expr = super::cell_formula::numeric_expression(expr)?;
+        let value = result.trim();
+        if !value.parse::<f64>().is_ok_and(f64::is_finite) {
+            return None;
+        }
+        return Some(format!(
+            "<text:expression xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" text:formula=\"of:={}\" office:value-type=\"float\" office:value=\"{}\">{result}</text:expression>",
+            x(expr),
+            x(value)
+        ));
+    }
     let mut words = instr.split_whitespace();
     let code = words.next()?.to_ascii_uppercase();
     match code.as_str() {
