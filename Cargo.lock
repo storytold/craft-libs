@@ -3870,6 +3870,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-picture-crop"
+version = "0.1.0"
+
+[[package]]
 name = "craft-pkcs7"
 version = "0.1.0"
 dependencies = [
