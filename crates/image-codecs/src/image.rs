@@ -198,7 +198,7 @@ pub enum DecodeWarning {
     /// The image opened on the full `display_window` stage; the data region sits at `origin`.
     DisplayWindowStage { stage: (u32, u32), origin: (i32, i32) },
     /// The image data ends early (truncated or damaged file); the decoder filled in the rest
-    /// (a baseline JPEG's missing rows come out grey).
+    /// (a baseline JPEG's missing rows come out grey, a PNG's black, or transparent with alpha).
     Truncated { format: Format },
     /// Deep image data (per-pixel sample lists) was composited into the flat image; the samples
     /// themselves (Z and other deep channels) are not part of the flat result.

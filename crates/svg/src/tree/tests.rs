@@ -547,6 +547,30 @@ mod invalid_image_accounting {
     }
 
     #[test]
+    fn a_png_cut_inside_its_image_data_is_counted_invalid() {
+        use craft_image_codecs::{ChannelLayout, DecodeWarning, EncodeOptions, Format, Image, SampleType, decode_as_with, encode};
+        // Noise, so the compressed rows run well past the cut.
+        let mut image = Image::new(32, 32, ChannelLayout::Rgba, SampleType::U8).unwrap();
+        let mut x = 1u32;
+        for b in image.data_mut() {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            *b = (x >> 16) as u8;
+        }
+        let valid = encode(&image, Format::Png, &EncodeOptions::default()).unwrap();
+        let idat = valid.windows(4).position(|b| b == b"IDAT").unwrap();
+        let len = u32::from_be_bytes(valid[idat - 4..idat].try_into().unwrap()) as usize;
+        let cut = valid[..idat + 4 + len / 2].to_vec();
+        // craft-image-codecs draws its top rows; resvg would omit it.
+        let decoded = decode_as_with(Format::Png, &cut, &craft_image_codecs::DecodeOptions::default()).unwrap();
+        assert_eq!(decoded.warnings, [DecodeWarning::Truncated { format: Format::Png }]);
+        let limits = Limits { embedded_raster_pixels: 1 << 20, ..shallow() };
+        let resolver = ImageResolver::new(limits);
+        assert!(raster_image(&resolver.used, &limits, Arc::new(cut), SvgRaster::Png).is_none());
+        let report = resolver.usage();
+        assert_eq!((report.invalid_raster_images, report.raster_limit_images), (1, 0));
+    }
+
+    #[test]
     fn failed_decode_releases_input_but_preserves_spent_budget() {
         let valid = png();
         let idat = valid.windows(4).position(|b| b == b"IDAT").unwrap();
