@@ -497,14 +497,14 @@ fn follow_key_reads(before: &[KeyRead], told: &[(ViewportId, craft_keymap::Key, 
 /// key are dropped, along with one text event immediately after each dropped press. A press matching a released record
 /// starts a new hold if injected input holds its physical or typed key, this viewport's latest platform read reports
 /// that record's key down, or a release of the same held identity follows in `events` or `held`; its repeat flag is
-/// cleared so the key stage records the hold. The lookahead consumes intervening releases from its working holds and
-/// returns false at a focus loss. A tap keeps its press, text and release even when the platform reads the key up.
-/// Otherwise the press is a stale repeat, whatever its repeat flag, and keeps the record. A real release or focus loss
+/// cleared so the key stage records the hold. The lookahead adds fresh holds, consumes intervening releases from its
+/// working holds and returns false at a focus loss. A tap keeps its press, text and release even when the platform
+/// reads the key up. Otherwise the press is a stale repeat, whatever its repeat flag, and keeps the record. A real release or focus loss
 /// clears the record. Releases and presses match live held keys and released records together, with typed matches
 /// before physical fallbacks, so a live hold keeps its release and repeats. A new press adds its held identity to the
 /// live holds, and a kept release ends that hold for the events after it in `events`. Matching for synthetic releases
-/// also consumes each released hold in order through `events` and `held`, so successive typed-only releases can end
-/// separate holds of the same typed key.
+/// also adds fresh holds and consumes each released hold in order through `events` and `held`, so successive typed-only
+/// releases can end separate holds of the same typed key.
 /// A focus loss in `events` or `held` prevents synthetic releases and new released records, since the key stage lets
 /// every held key go when the focus loss arrives. Returns whether it changes an event or adds or removes one.
 pub(crate) fn let_go_keys(ctx: &Context, viewport: ViewportId, events: &mut Vec<raw_input::Arrived>, held: &[egui::Event]) -> bool {
@@ -585,19 +585,24 @@ pub(crate) fn let_go_keys(ctx: &Context, viewport: ViewportId, events: &mut Vec<
             Some(hold)
         })
         .collect();
-    // Each event matches the remaining holds, with indices into `pressed` kept as releases remove their holds.
+    // Each event matches the remaining holds, including fresh presses. Only original holds index `pressed`.
     let mut remaining = pressed.clone();
-    let mut indices: Vec<_> = (0..pressed.len()).collect();
+    let mut indices: Vec<_> = (0..pressed.len()).map(Some).collect();
     let matched: Vec<(usize, bool)> = all()
         .filter_map(|event| {
+            if let Some(hold) = raw_input::first_press_hold(event, &remaining) {
+                remaining.push(hold);
+                indices.push(None);
+                return None;
+            }
             let at = raw_input::held_key_of(event, &remaining)?;
-            let index = indices.get(at).copied()?;
+            let index = indices.get(at).copied().flatten();
             let release = raw_input::is_key_release(event);
             if release {
                 remaining.remove(at);
                 indices.remove(at);
             }
-            Some((index, release))
+            index.map(|index| (index, release))
         })
         .collect();
     let holding = !first_presses.is_empty() || (0..pressed.len()).any(|at| !matched.contains(&(at, true)));

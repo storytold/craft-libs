@@ -1068,8 +1068,8 @@ pub(crate) fn is_key_release(event: &Event) -> bool {
 }
 
 /// Whether a release in `events` ends the hold at `target` in `held`. Each intervening release consumes its matched
-/// hold, so a later typed-only release matches the holds that remain, as in the key stage. A focus loss stops the
-/// lookahead and returns false.
+/// hold and each fresh press adds its hold, so a later typed-only release matches the holds that remain, as in the
+/// key stage. A focus loss stops the lookahead and returns false.
 pub(crate) fn key_release_follows<'a>(events: impl IntoIterator<Item = &'a Event>, held: &[(Key, Option<Key>)], mut target: usize) -> bool {
     let mut remaining = held.to_vec();
     for event in events {
@@ -1077,6 +1077,9 @@ pub(crate) fn key_release_follows<'a>(events: impl IntoIterator<Item = &'a Event
             return false;
         }
         if !is_key_release(event) {
+            if let Some(hold) = first_press_hold(event, &remaining) {
+                remaining.push(hold);
+            }
             continue;
         }
         let Some(at) = held_key_of(event, &remaining) else { continue };
@@ -1106,12 +1109,13 @@ pub(crate) fn first_press_key(event: &Event, live: &[(Key, Option<Key>)]) -> Opt
 }
 
 /// The held identity of a press that matches no hold in `live`: its [`first_press_key`] and its typed key as
-/// craft-keymap has it. A matching live hold makes the press a repeat, whatever its repeat flag. Released records
+/// craft-keymap has it. Explicit repeats add no hold, as in the key stage; a matching live hold also makes the
+/// press a repeat, whatever its repeat flag. Released records
 /// need an injected hold, a current platform down read or a later release in the same input before this identity
 /// starts a new hold.
 pub(crate) fn first_press_hold(event: &Event, live: &[(Key, Option<Key>)]) -> Option<(Key, Option<Key>)> {
     let held = first_press_key(event, live)?;
-    let Event::Key { key, .. } = *event else { return None };
+    let Event::Key { key, repeat: false, .. } = *event else { return None };
     Some((held, craft_keymap::Key::from_egui(key).map(craft_keymap::Key::to_egui)))
 }
 

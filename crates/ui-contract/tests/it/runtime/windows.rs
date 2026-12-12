@@ -3898,6 +3898,124 @@ fn a_first_press_adds_its_live_hold_for_a_later_typed_only_release() {
     assert!(!down.get(), "the typed-only release ends the new hold in egui");
 }
 
+/// Fresh holds in a release lookahead take typed-only releases before a released physical fallback.
+/// Consuming the fresh hold permits a subsequent release to finish a tap; focus loss stops the lookahead.
+#[trial]
+fn fresh_holds_in_release_lookahead_keep_stale_presses_out() {
+    for (tap, focus_loss, buffered) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true)] {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+        let held = Cell::new((false, false));
+        let down = Cell::new((false, false));
+        let texts = RefCell::new(Vec::new());
+        let presses = Cell::new(0);
+        let frame = |events: Vec<Event>| {
+            windows.frame(events, vec![], |ui| {
+                let keys = craft_ui::runtime::keys::held(ui.ctx());
+                held.set((keys.contains(&Key::Y), keys.contains(&Key::Z)));
+                ui.ctx().input(|input| {
+                    down.set((input.key_down(egui::Key::Y), input.key_down(egui::Key::Z)));
+                    for event in &input.raw.events {
+                        match event {
+                            Event::Text(text) => texts.borrow_mut().push(text.clone()),
+                            Event::Key { physical_key: Some(egui::Key::Y), pressed: true, .. } => presses.set(presses.get() + 1),
+                            _ => {}
+                        }
+                    }
+                });
+            });
+        };
+        let key = |key, physical_key, pressed| Event::Key { key, physical_key, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(vec![]);
+        system.set_keys_held(Some(&["Y"]));
+        frame(vec![key(egui::Key::Z, Some(egui::Key::Y), true)]);
+        frame(vec![]);
+        system.set_keys_held(Some(&[]));
+        frame(vec![]);
+        frame(vec![]);
+        assert_eq!(held.get(), (false, false));
+        let mut events = vec![
+            key(egui::Key::Z, Some(egui::Key::Y), true),
+            Event::Text("z".into()),
+            key(egui::Key::Y, Some(egui::Key::Z), true),
+            Event::Text("y".into()),
+            key(egui::Key::Y, None, false),
+        ];
+        if buffered {
+            let at = Pos2::new(20.0, 20.0);
+            events.splice(2..2, [press(at), release(at), press(at), release(at)]);
+        }
+        if focus_loss {
+            events.push(Event::WindowFocused(false));
+        }
+        if tap || focus_loss {
+            events.push(key(egui::Key::Z, None, false));
+        }
+        frame(events);
+        if buffered {
+            for _ in 0..3 {
+                frame(vec![]);
+            }
+        }
+        assert_eq!(presses.get(), if tap { 2 } else { 1 }, "tap={tap}, focus_loss={focus_loss}, buffered={buffered}");
+        assert_eq!(*texts.borrow(), if tap { vec!["z", "y"] } else { vec!["y"] });
+        assert_eq!(held.get(), (false, false), "every admitted hold ends in the same input");
+        assert_eq!(down.get(), (false, false), "both typed keys end released in egui");
+    }
+}
+
+/// A fresh remapped hold takes its typed-only release without postponing the original hold's missed release.
+/// Releasing the fresh hold first also leaves a later typed release with the original hold.
+#[trial]
+fn fresh_holds_in_pending_releases_leave_missed_releases_recoverable() {
+    for (release_original, buffered) in [(false, false), (true, false), (false, true), (true, true)] {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+        let held = Cell::new((false, false));
+        let down = Cell::new((false, false));
+        let releases = Cell::new(0);
+        let frame = |events: Vec<Event>| {
+            windows.frame(events, vec![], |ui| {
+                let keys = craft_ui::runtime::keys::held(ui.ctx());
+                held.set((keys.contains(&Key::Y), keys.contains(&Key::Z)));
+                ui.ctx().input(|input| {
+                    down.set((input.key_down(egui::Key::Y), input.key_down(egui::Key::Z)));
+                    releases.set(releases.get() + input.raw.events.iter().filter(|event| matches!(event, Event::Key { pressed: false, .. })).count());
+                    assert!(!input.key_down(egui::Key::Z) || held.get().0);
+                });
+            });
+        };
+        let key = |key, physical_key, pressed| Event::Key { key, physical_key, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(vec![]);
+        system.set_keys_held(Some(&["Y"]));
+        frame(vec![key(egui::Key::Z, Some(egui::Key::Y), true)]);
+        frame(vec![]);
+        system.set_keys_held(Some(&[]));
+        frame(vec![]);
+        let mut events = vec![key(egui::Key::Y, Some(egui::Key::Z), true), key(egui::Key::Y, None, false)];
+        if release_original {
+            events.push(key(egui::Key::Z, None, false));
+        }
+        if buffered {
+            let at = Pos2::new(20.0, 20.0);
+            events.splice(0..0, [press(at), release(at), press(at), release(at)]);
+        }
+        frame(events);
+        assert_eq!(held.get(), (release_original && buffered, false), "only an original hold with a buffered real release waits");
+        if buffered {
+            for _ in 0..3 {
+                frame(vec![]);
+            }
+        }
+        assert_eq!(held.get(), (false, false), "release_original={release_original}, buffered={buffered}");
+        assert_eq!(down.get(), (false, false), "both typed keys end released in egui");
+        assert_eq!(releases.get(), 2, "each hold receives exactly one release");
+        frame(vec![]);
+        assert_eq!(held.get(), (false, false));
+        assert_eq!(releases.get(), 2);
+    }
+}
+
 /// A keypad Enter release matches the typed Enter the key stage holds, and a new keypad press starts its reads over.
 /// A missed keypad release clears both holds after two up reads, and its late real release adds no second release.
 #[trial]
