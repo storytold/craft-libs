@@ -115,9 +115,10 @@ pub enum TitleActionLook {
     /// Outlined squares: an icon button whose edge shows at rest.
     Framed,
     /// A row across the top edge of the surface it heads (a dialog's flat title strip, `DialogHeaderLook::Flat`),
-    /// `size.bar.dialog_title` high: the title stands the dialog's padding in from the start edge, and the actions are
-    /// unframed squares of the row's height flush with the end edge. The close square draws its x in two
-    /// `stroke.medium` strokes and takes `caption.dialog_close` under the pointer, rounded at the surface's corner.
+    /// `size.bar.dialog_title` high: the title stands the dialog's padding less a tight gap in from the start edge,
+    /// and the actions are unframed squares of the row's height flush with the end edge. The close square draws its
+    /// x in two `stroke.medium` strokes across a `size.icon.glyph_sm` square and takes `caption.dialog_close` under
+    /// the pointer, rounded at the surface's corner.
     Corner,
 }
 
@@ -255,8 +256,10 @@ struct CornerLook {
     /// The title's distance from the start edge when the row is given no padding tier (`TitleRow::corner_pad`):
     /// the dialog's padding, so it lines up with the body.
     indent: f32,
-    /// The length of each stroke of the close x, drawn corner to corner: `size.icon.md`.
+    /// The side of an action's icon other than close: `size.icon.md`.
     glyph: f32,
+    /// The side of the square the close x's strokes cross from corner to corner: `size.icon.glyph_sm`.
+    cross: f32,
     /// The glyph at rest, on the row's surface.
     ink: StyleColor,
     /// The glyph of a disabled row.
@@ -501,9 +504,11 @@ impl<'a> TitleRow<'a> {
         Placed { icon, handle, title: band.rect(), note: None, subtitle, drop: 0.0 }
     }
 
-    /// The title's distance from the start edge in a corner row: its padding tier's, else the dialog padding.
+    /// The title's distance from the start edge in a corner row: its padding tier's, else the dialog padding, less a
+    /// tight gap, so the title's capitals line up with the body's edge.
     fn corner_indent(&self, cx: &MeasureCx<'_, Self>) -> f32 {
-        self.corner_pad.map_or(cx.style.corner.indent, |pad| crate::contract::pad_of(cx.tokens, pad))
+        let pad = self.corner_pad.map_or(cx.style.corner.indent, |pad| crate::contract::pad_of(cx.tokens, pad));
+        (pad - cx.tokens.space.gap.tight).max(0.0)
     }
 
     /// Paints the action square `at` of a corner row: its glyph on the row's surface and, for the close action under
@@ -539,8 +544,8 @@ impl<'a> TitleRow<'a> {
             (false, false) => look.disabled,
         };
         if action == HeaderAction::Close {
-            // Two `stroke.medium` strokes `size.icon.md` long, crossing at the square's centre.
-            let half = look.glyph.min(part.rect.height()) / (2.0 * std::f32::consts::SQRT_2);
+            // Two `stroke.medium` strokes corner to corner across a `size.icon.glyph_sm` square at the part's centre.
+            let half = look.cross.min(part.rect.height()) / 2.0;
             let c = part.rect.center();
             for (a, b) in [(Vec2::new(-half, -half), Vec2::new(half, half)), (Vec2::new(-half, half), Vec2::new(half, -half))] {
                 ui.draw().stroke(&PaintShape::Path(vec![c + a, c + b]), StrokeWidth::Medium, ink);
@@ -610,6 +615,7 @@ impl Component for TitleRow<'_> {
             corner: CornerLook {
                 indent: cx.tokens.space.pad.dialog,
                 glyph: cx.tokens.size.icon.md,
+                cross: cx.tokens.size.icon.glyph_sm,
                 ink: cx.color(text.normal),
                 disabled: cx.color(text.disabled),
                 fill: cx.color(cx.tokens.color.caption.dialog_close),

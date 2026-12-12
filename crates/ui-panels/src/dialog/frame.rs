@@ -177,9 +177,9 @@ pub enum DialogHeaderLook {
     /// under it and the row gap before the body: FilmCraft's.
     Band,
     /// A flat title strip: the title row across the dialog's top edge, `size.bar.dialog_title` high, on a strip of
-    /// the title surface (`surface.title`), with no rule, its title the dialog's padding in from the start edge and centred on the close
-    /// x, which stands unframed in a square in the top end corner that turns red under the pointer
-    /// (`caption.dialog_close`, `TitleActionLook::Corner`): PhotoCraft's.
+    /// the title surface (`surface.title`), with no rule, its title the dialog's padding less a tight gap in from the
+    /// start edge and centred on the close x, which stands unframed in a square in the top end corner that turns red
+    /// under the pointer (`caption.dialog_close`, `TitleActionLook::Corner`): PhotoCraft's.
     Flat,
 }
 
