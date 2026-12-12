@@ -133,7 +133,15 @@ fn table_plateau_edges(curve: &Curve) -> Option<(f32, f32)> {
     let lo = values.iter().position(|v| *v != first)?.checked_sub(1)?;
     let hi = values.iter().rposition(|v| *v != last)? + 1;
     let end = values.len() - 1;
-    (lo < hi && (lo > 0 || hi < end)).then(|| (lo as f32 / end as f32, hi as f32 / end as f32))
+    (lo < hi && (lo > 0 || hi < end)).then(|| {
+        let (lo, hi, end) = (lo as f32, hi as f32, end as f32);
+        let (start_edge, end_edge) = (lo / end, hi / end);
+        // The table evaluator multiplies by the interval count. If rounding goes
+        // past the flat samples, the adjacent float on the inside keeps their value.
+        let start_edge = if start_edge * end > lo { start_edge.next_down() } else { start_edge };
+        let end_edge = if end_edge * end < hi { end_edge.next_up() } else { end_edge };
+        (start_edge, end_edge)
+    })
 }
 
 /// Stages that map the float PCS of `pcs` to device RGB, by inverting the stages `forward`
