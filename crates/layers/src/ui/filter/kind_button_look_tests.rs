@@ -101,6 +101,9 @@ fn filter_slots_touch_and_release_outside_cancels_for_kind_and_smart_objects() {
             assert!((right.left() - left.right()).abs() < 0.1, "adjacent filter slots touch");
             assert_eq!(left.size(), right.size(), "slots retain one pitch");
         }
+        for slot in &slots {
+            assert!(slot.width() >= 24.0 && slot.height() >= 24.0, "a touching slot is at least the 24 x 24 minimum target: {slot:?}");
+        }
         let first = slots.first().expect("at least one slot");
         let outside = Pos2::new(700.0, 500.0);
         fixture.frame(vec![moved(first.center())]).settle();
