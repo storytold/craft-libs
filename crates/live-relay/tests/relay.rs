@@ -231,6 +231,35 @@ fn successive_restarts_allocate_distinct_replicas() {
 }
 
 #[test]
+fn concurrent_construction_never_repeats_a_generation() {
+    // A generation seeds every session and replica id the relay grants, so two
+    // relays built at once must never share one. Concurrent constructors used
+    // to add a freshly sampled clock to a counter and could collide.
+    let constructors = 16;
+    let rounds = 128;
+    let handles: Vec<_> = (0..constructors)
+        .map(|_| {
+            std::thread::spawn(move || {
+                let mut sessions = Vec::with_capacity(rounds);
+                for _ in 0..rounds {
+                    let relay = Relay::new(doc());
+                    sessions.push(join(&relay, "Anna", Role::Edit).session);
+                }
+                sessions
+            })
+        })
+        .collect();
+
+    let mut seen = std::collections::HashSet::new();
+    for handle in handles {
+        for session in handle.join().expect("constructor thread") {
+            assert!(seen.insert(session.clone()), "generation reused across concurrent constructors: {session}");
+        }
+    }
+    assert_eq!(seen.len(), constructors * rounds);
+}
+
+#[test]
 fn another_document_is_absent() {
     let relay = Relay::new(doc());
     let other = DocumentId::new("deck:file-2");
