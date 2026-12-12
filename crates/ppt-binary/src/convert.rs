@@ -530,7 +530,6 @@ impl<'a> Ctx<'a> {
     /// The text of a notes page's notes placeholder.
     fn notes(&mut self, n: &Listed<'a>, styles: &StyleSheet, scheme: Scheme) -> TextBody {
         let drawing = draw::shapes(&n.rec, &mut self.drawing_records);
-        self.drawings_cut |= drawing.cut;
         // Notes masters aren't imported, so there are no master shapes to inherit from.
         let scope =
             Scope { scheme, styles, outline: &n.outline, numbering: &[], used_outline: Default::default(), master: false, masters: [None; 2] };
@@ -542,11 +541,14 @@ impl<'a> Ctx<'a> {
                 None => block.text_type == ty::NOTES,
             };
             if is_notes {
+                // A shape is kept only when read whole, so the notes are all here: shapes the
+                // limits left out after them would not have been imported, and are not reported.
                 let mut body = self.text_body(&block, &scope, &raw.props);
                 body.body = BodyProps::default();
                 return body;
             }
         }
+        self.drawings_cut |= drawing.cut;
         TextBody::default()
     }
 

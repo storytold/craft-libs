@@ -86,6 +86,20 @@ fn a_compressed_metafile_without_a_size_is_no_picture() {
     assert_eq!(work.left, 1000);
 }
 
+/// A metafile whose header gives no saved size (0) is read to the end of its record, as the `.ppt`
+/// reader read every metafile.
+#[test]
+fn a_metafile_without_a_saved_size_reads_to_its_end() {
+    let wmf = [7u8; 100];
+    for deflate in [true, false] {
+        let mut blip = metafile(rt::BLIP_WMF, 0x216, wmf.len(), &wmf, deflate);
+        // Clear cbSave: the record header (8) and the UID (16) come before the metafile header.
+        blip[8 + 16 + 28..8 + 16 + 32].fill(0);
+        let p = picture(&parse(&Rec::at(&blip, 0).unwrap()).unwrap(), usize::MAX, &mut Decode::new(1 << 20));
+        assert!(p.is_some_and(|p| p.data.ends_with(&wmf)), "deflated: {deflate}");
+    }
+}
+
 #[test]
 fn decodes_png_and_deflated_metafiles() {
     let png = atom(rt::BLIP_PNG, 0x6E0, &[&[0u8; 17][..], b"\x89PNG..."].concat());
@@ -120,6 +134,37 @@ fn a_dib_becomes_a_bmp_the_image_crate_reads() {
     let img = image::load_from_memory_with_format(&p.data, image::ImageFormat::Bmp).unwrap().to_rgba8();
     assert_eq!(img.dimensions(), (1, 1));
     assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
+}
+
+/// Charging nothing always succeeds: a zero-size bitmap isn't over any budget.
+#[test]
+fn a_charge_of_nothing_is_never_refused() {
+    assert!(Decode::new(0).charge(0, "bitmap"));
+    assert!(Decode::new(5).charge(0, "bitmap"));
+}
+
+/// The PNG encoder writes the end chunk only as it is dropped, and drops an error writing it: a
+/// budget that holds a PNG all but some of its end chunk keeps the BMP, never a PNG without its end.
+#[test]
+fn a_png_the_budget_cuts_short_is_not_kept() {
+    // 1×1, 24-bit: 4 bytes of decoded pixels.
+    let mut dib = vec![0u8; 40];
+    dib[0] = 40;
+    dib[4] = 1;
+    dib[8] = 1;
+    dib[12] = 1;
+    dib[14] = 24;
+    dib.extend_from_slice(&[0, 0, 255, 0]);
+    let (bmp, pixels) = (14 + dib.len(), 4);
+    let Some(crate::dib::Dib::Png(png)) = crate::dib::to_png(&dib, usize::MAX, &mut Decode::new(1 << 20)) else { panic!("not a PNG") };
+    // IEND: an empty chunk of 12 bytes.
+    assert!(png.ends_with(b"IEND\xAE\x42\x60\x82"));
+    for short in [1, 4, 12] {
+        let mut work = Decode::new(bmp + pixels + png.len() - short);
+        assert!(matches!(crate::dib::to_png(&dib, usize::MAX, &mut work), Some(crate::dib::Dib::Bmp(_))), "{short} bytes short");
+        // The PNG bytes written before the budget refused more were charged, not handed back.
+        assert!(work.left < png.len() - short, "{short} bytes short: {} left", work.left);
+    }
 }
 
 /// Every copy a DIB makes is charged before it is made: its whole BMP file (14 bytes more than
