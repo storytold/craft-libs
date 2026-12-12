@@ -318,6 +318,10 @@ struct Flight {
 }
 
 impl Flight {
+    fn has_not_run(&self, pass_nr: u64) -> bool {
+        if self.step.has_pointer() { self.pointer_pass.is_none() } else { self.pass >= pass_nr }
+    }
+
     fn in_pass(&self, nr: u64) -> bool {
         if self.step.has_pointer() { self.pointer_pass == Some(nr) } else { self.pass == nr }
     }
@@ -415,12 +419,21 @@ fn withdraw_flight(injected: &mut Injected, viewport: ViewportId, events: &mut V
 /// held again, and the rest of its request goes with it. Once a step's pass has run, the rest of that request still
 /// runs (a click's own release, when its press opened a menu). Anything dropped counts as withdrawn; a node action
 /// dropped because its node is gone also names the node ([`take_gone`]).
-fn retarget(injected: &mut Injected, viewport: ViewportId, pass_nr: u64, focused: Option<Id>, tree: Option<&AccessTree>, events: &mut Vec<Event>) {
-    let Some(lane) = injected.lanes.get_mut(&viewport) else { return };
+fn retarget(
+    injected: &mut Injected,
+    viewport: ViewportId,
+    pass_nr: u64,
+    focused: Option<Id>,
+    tree: Option<&AccessTree>,
+    events: &mut Vec<Event>,
+) -> bool {
+    let Some(lane) = injected.lanes.get_mut(&viewport) else { return false };
+    let mut discard_held_pointer = false;
     let mut gone = None;
     let mut stale: Vec<u64> = Vec::new();
-    let unrun = lane.flight.as_ref().is_some_and(|flight| flight.pass >= pass_nr);
+    let unrun = lane.flight.as_ref().is_some_and(|flight| flight.has_not_run(pass_nr));
     if unrun && let Some(flight) = lane.flight.take_if(|flight| flight.step.stale(tree)) {
+        discard_held_pointer = flight.step.has_pointer();
         gone = flight.step.gone_node(tree).map(str::to_owned);
         remove_event_run(events, &flight.step.events);
         injected.held.insert(viewport, flight.before);
@@ -444,6 +457,7 @@ fn retarget(injected: &mut Injected, viewport: ViewportId, pass_nr: u64, focused
         injected.withdrawn = true;
         injected.gone = gone.or(injected.gone.take());
     }
+    discard_held_pointer
 }
 
 /// Removes one contiguous run equal to `step` from `events` (the integration preserves events of a pass it
@@ -469,11 +483,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
     let blurred = input.events.iter().any(|event| matches!(event, Event::WindowFocused(false)));
     let held = crate::runtime::frame::held_for(ctx, viewport, frame);
     let held_pointer = crate::runtime::frame::held_injected_pointer(ctx, viewport);
-    let retargets = |lane: &Lane| lane.withdrawn || lane.flight.as_ref().is_some_and(|flight| flight.pass >= pass_nr && flight.focus != focused);
+    let retargets = |lane: &Lane| lane.withdrawn || lane.flight.as_ref().is_some_and(|flight| flight.has_not_run(pass_nr) && flight.focus != focused);
     // A target change reads the kept tree for the nodes its node actions address.
     let changed = Service::<Injected>::run(ctx, |injected| injected.lanes.get(&viewport).is_some_and(retargets));
     let tree = changed.then(|| super::access::kept_tree(ctx, viewport)).flatten();
     let mut wake = None;
+    let mut discard_held_pointer = false;
     let follow = Service::<Injected>::run(ctx, |injected| {
         let rerun = injected.hooked.get(&viewport).is_some_and(|&(hooked, passes)| hooked == frame && passes < pass_nr);
         if !rerun {
@@ -499,7 +514,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
             if let Some(lane) = injected.lanes.get_mut(&viewport) {
                 lane.withdrawn = false;
             }
-            retarget(injected, viewport, pass_nr, focused, tree.as_ref(), &mut input.events);
+            discard_held_pointer = retarget(injected, viewport, pass_nr, focused, tree.as_ref(), &mut input.events);
         }
         let Some(lane) = injected.lanes.get_mut(&viewport) else { return false };
         if let Some(flight) = &mut lane.flight {
@@ -552,6 +567,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
         }
         false
     });
+    if discard_held_pointer {
+        crate::runtime::frame::discard_held_injected_pointers(ctx, viewport);
+    }
     if let Some(seconds) = wake {
         repaint::request_after(ctx, viewport, seconds);
     }

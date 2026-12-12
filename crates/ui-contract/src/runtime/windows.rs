@@ -478,9 +478,9 @@ fn size_changed(before: egui::Vec2, now: egui::Vec2) -> bool {
 /// touch contact, which egui makes from a touch or a pen on a touch screen or a pen tablet, is not released while the
 /// contact is down: the system's mouse button state does not include it. Reads only the raw input, the system's
 /// pointer, button and modifier state, the injected holds and the viewport's record. Returns whether it added an event.
-pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
+pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> (bool, bool) {
     let viewport = input.viewport_id;
-    replay_caption_events(ctx, viewport, input);
+    let caption_pointed = replay_caption_events(ctx, viewport, input);
     let located = locate_wheel(ctx, input);
     let base = base_shell(ctx);
     let undecorated = base.caps.contains(Caps::OS_RESIZES_UNDECORATED) && window_info(ctx, viewport, &base).chrome == WindowChrome::Integrated;
@@ -572,7 +572,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
             repaint::request_of(ctx, ViewportId::ROOT);
         }
     }
-    released || located
+    (released || located, caption_pointed)
 }
 
 /// The buttons whose releases the input hook added to the running viewport's events in this pass.

@@ -840,6 +840,10 @@ pub(crate) fn held_injected_pointer(ctx: &Context, viewport: ViewportId) -> bool
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.has_injected_pointer())
 }
 
+pub(crate) fn discard_held_injected_pointers(ctx: &Context, viewport: ViewportId) {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.discard_injected_pointers());
+}
+
 /// Drops the reportless text-editing AccessKit requests `viewport` holds for its next frame whose target is the node of
 /// `owner` or one of its text runs.
 pub(crate) fn discard_held_text_edits(ctx: &Context, viewport: ViewportId, owner: egui::Id) {
@@ -915,7 +919,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     let absorbed = overlay::absorb_presses(ctx, viewport, &mut events);
     Arrived::into_input(ctx, events, input);
     // H4: release after an OS resize.
-    let released = windows::input_hook(ctx, input);
+    let (released, caption_pointed) = windows::input_hook(ctx, input);
+    if caption_pointed {
+        crate::runtime::egui::input::note_physical_pointer(ctx, viewport);
+    }
     if injected || held_back || stripped || absorbed || released {
         raw_input::request_repaint_of(ctx, viewport);
     }

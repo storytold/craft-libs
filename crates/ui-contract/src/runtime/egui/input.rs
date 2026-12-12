@@ -71,6 +71,11 @@ impl Arrived {
     }
 }
 
+/// Native caption replay reaches egui after the other input events.
+pub(crate) fn note_physical_pointer(ctx: &Context, viewport: ViewportId) {
+    PerViewport::<RawState>::with(ctx, viewport, |state| state.physical_pointed = true);
+}
+
 /// The events that wait for the next frame, for one viewport: the one-press rule's and those the key stage cuts at a
 /// focus move (`keys::input_hook`), each with the time it arrived at.
 #[derive(Default)]
@@ -111,6 +116,11 @@ impl HeldInput {
     /// pass may take the records. Settlement must not discard their flight on a discard rerun.
     pub(crate) fn has_injected_pointer(&self) -> bool {
         self.events.iter().any(Arrived::injected_pointer)
+    }
+
+    /// Discards only buffered automation pointer events for a withdrawn flight.
+    pub(crate) fn discard_injected_pointers(&mut self) {
+        self.events.retain(|arrived| !arrived.injected_pointer());
     }
 
     /// Drops the held text-editing AccessKit requests without a report (a masked field's) whose target node `is_owner`
@@ -501,13 +511,13 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let page = ctx.content_rect().height();
     let viewport = super::pass::current_viewport(ctx);
     let (physical_pointed, injected_pointed) = PerViewport::<RawState>::with(ctx, viewport, |state| (state.physical_pointed, state.injected_pointed));
-    // Cancellation can remove the flight before H0 delivers its already buffered events.
-    let injected_input = injected_pointed || super::injected::in_pass(ctx);
+    // Buffered events retain their origin even after cancellation removes the flight.
+    let injected_input = injected_pointed;
     let tablet = match injected_pen {
         Some(sample) => Some(PenPass::injected(sample)),
-        None => pen.as_ref().map(|source| match (pointed, injected_input && !physical_pointed) {
-            (true, false) => PenPass::read(source),
-            (true, true) => PenPass::peek(source),
+        None => pen.as_ref().map(|source| match (pointed, physical_pointed) {
+            (true, true) => PenPass::read(source),
+            (true, false) => PenPass::peek(source),
             (false, _) => PenPass::live(source),
         }),
     };

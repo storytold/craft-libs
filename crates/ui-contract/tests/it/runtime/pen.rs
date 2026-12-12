@@ -813,3 +813,44 @@ fn a_cancelled_held_move_does_not_deliver_the_replacement_pen_sample() {
         assert_eq!(&*delivered.borrow(), &[(Some(PointerKind::Pen), Some(0.9))], "the replacement sample arrives with its own move");
     }
 }
+
+#[trial]
+fn silent_key_hold_keeps_a_physical_mouse_origin() {
+    use craft_keymap::Key;
+    use craft_ui::runtime::windows::WindowHost;
+
+    let source = PenSource::default();
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+    frames.idle(2, |_| {});
+    WindowHost::of(&frames.ctx).inject_hold(ViewportId::ROOT, Key::A);
+    source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+    frames.frame(vec![moved(Pos2::new(30.0, 10.0))], |ui| {
+        assert!(WindowHost::of(ui.ctx()).injected_pass());
+        with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, Some(PointerKind::Mouse)));
+    });
+}
+
+#[trial]
+fn withdrawing_an_undelivered_pointer_move_removes_it_from_the_next_frame() {
+    use craft_keymap::Mods;
+    use craft_ui::runtime::windows::WindowHost;
+
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec()).unwrap();
+    frames.idle(2, |_| {});
+    WindowHost::of(&frames.ctx).inject_move(ViewportId::ROOT, Pos2::new(20.0, 10.0), Mods::NONE, 0.0);
+    frames.frame(vec![pointer::press(Pos2::new(10.0, 10.0))], |ui| {
+        assert!(!WindowHost::of(ui.ctx()).injected_idle_at_pass_end());
+    });
+
+    WindowHost::of(&frames.ctx).withdraw_injected(ViewportId::ROOT);
+    frames.frame(vec![], |ui| {
+        let host = WindowHost::of(ui.ctx());
+        assert!(host.take_injected_withdrawn());
+        assert!(!host.injected_pass());
+        with_pass_pointer(ui.ctx(), |pass| {
+            assert!(!pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. })));
+        });
+    });
+}

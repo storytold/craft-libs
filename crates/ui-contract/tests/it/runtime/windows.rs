@@ -107,6 +107,33 @@ fn a_press_is_released_after_an_os_resize_of_an_undecorated_window() {
     }
 }
 
+#[trial]
+fn a_resize_repair_release_leaves_the_next_physical_origin_queued() {
+    use craft_behavior::PointerKind;
+    use craft_ui::runtime::pen::PenSource;
+    use craft_ui::runtime::pointer::with_pass_pointer;
+
+    let os = Os::Windows;
+    let shell = ShellInfo::default().os(os).caps(Caps::native(os)).window(WindowInfo::new(WindowKind::Main).chrome(WindowChrome::Integrated));
+    let source = PenSource::default();
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(NoWindows)).pen(source.clone()));
+    let sized = |width: f32| ViewportInfo { inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 600.0))), ..ViewportInfo::default() };
+    let at = Pos2::new(20.0, 20.0);
+    windows.root_info(sized(800.0));
+    windows.frame(vec![moved(at)], vec![], |_| {});
+    windows.frame(vec![press(at)], vec![], |_| {});
+
+    source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+    windows.root_info(sized(812.0));
+    windows.frame(vec![], vec![], |ui| {
+        assert!(!ui.ctx().input(|input| input.pointer.any_down()));
+        with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, None));
+    });
+    windows.frame(vec![moved(Pos2::new(30.0, 20.0))], vec![], |ui| {
+        with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, Some(PointerKind::Mouse)));
+    });
+}
+
 /// A move or resize handed to the OS releases its press even without a button snapshot, so the next plain Alt is a tap.
 #[trial]
 fn an_alt_after_an_os_move_or_resize_handoff_is_a_tap() {
