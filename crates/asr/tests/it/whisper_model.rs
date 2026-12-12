@@ -1,4 +1,4 @@
-//! Whisper end-to-end on real speech, when the weights are on this machine.
+//! Whisper and Parakeet end-to-end on real speech, when the weights are on this machine.
 //!
 //! Never downloads. Looks for the model in `$CRAFT_ASR_MODELS_DIR/<id>/`, then
 //! `<repo>/target/models/<id>/` (put a model there by hand, or point `CRAFT_ASR_MODELS_DIR` at
@@ -141,4 +141,37 @@ fn streaming_and_whole_file_transcription_agree() {
     );
     assert!(apart.rate() < 0.05, "streaming and whole-file transcripts differ by {:.1}%", apart.rate() * 100.0);
     assert!((edits as f64) < 0.25 * words as f64, "streaming WER {edits}/{words}");
+}
+
+#[test]
+fn parakeet_transcribes_speech_with_word_times() {
+    let Some(dir) = model_dir(craft_asr::PARAKEET_TDT_V3_ID) else {
+        skip("parakeet-tdt-0.6b-v3 weights not found (see the test's module docs)", REQUIRED_VAR);
+        return;
+    };
+    let samples = samples();
+    if samples.is_empty() {
+        skip("no speech samples in target/fixtures/speech", REQUIRED_VAR);
+        return;
+    }
+    let m = craft_asr::transcribe::parakeet::Parakeet::load(&dir, craft_asr::PARAKEET_TDT_V3_ID).unwrap();
+    let opts = Options { diarize: false, ..Default::default() };
+    let mut total = WordErrorCounts::default();
+    for (p, reference) in samples.iter().take(8) {
+        let audio = read_f32(p);
+        let t = m.transcribe(&audio, &opts, &mut |_, _| true).unwrap();
+        let hyp = t.text();
+        let counts = word_error_counts(reference, &hyp);
+        total.edits += counts.edits;
+        total.reference_words += counts.reference_words;
+        let end = craft_asr::transcribe::sample_tick(audio.len() as i64);
+        t.check().unwrap();
+        assert!(t.words.iter().all(|x| x.start < x.end && x.end <= end), "{}", p.display());
+        assert_eq!(t.language, "en");
+    }
+    let words = total.reference_words;
+    assert!(words > 0, "the speech samples' reference texts have no words, so the WER would read 0%");
+    let wer = total.rate();
+    eprintln!("parakeet-tdt-0.6b-v3 WER {:.1}% over {words} words", wer * 100.0);
+    assert!(wer < 0.15, "WER {wer}");
 }

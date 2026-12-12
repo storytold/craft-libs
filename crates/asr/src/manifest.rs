@@ -15,6 +15,11 @@
 //! revision; the digests were measured from that revision. The model is Apache-2.0, and the
 //! architecture is described in Radford et al., *Robust Speech Recognition via Large-Scale Weak
 //! Supervision* ([arXiv:2212.04356](https://arxiv.org/abs/2212.04356)).
+//!
+//! The `parakeet_tdt_v3` manifest describes `nvidia/parakeet-tdt-0.6b-v3` at a pinned Hugging Face
+//! revision; the digests were measured from that revision. The model is CC-BY-4.0 (NVIDIA),
+//! implementing FastConformer (Rekesh et al., 2023) with Token-and-Duration Transducer decoding
+//! (Xu et al., 2023).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -24,13 +29,18 @@ use sha2::{Digest, Sha256};
 
 /// The provenance sidecar's file name inside a model directory.
 pub const SIDECAR: &str = "manifest.json";
-/// The id of the model this crate ships a manifest for.
+/// The id of the Whisper model this crate ships a manifest for.
 pub const WHISPER_TINY_ID: &str = "whisper-tiny";
 /// The `openai/whisper-tiny` revision the sizes and hashes below belong to.
 pub const WHISPER_TINY_REVISION: &str = "169d4a4341b33bc18d8881c4b69c2e104e1cc0af";
-/// The largest file a manifest entry may claim (1 GiB): a hand-edited manifest must not ask for
-/// an allocation or a download the disk cannot hold.
-pub const MAX_FILE_BYTES: u64 = 1 << 30;
+/// The id of the Parakeet model this crate ships a manifest for.
+pub const PARAKEET_TDT_V3_ID: &str = "parakeet-tdt-0.6b-v3";
+/// The `nvidia/parakeet-tdt-0.6b-v3` revision the sizes and hashes below belong to.
+pub const PARAKEET_TDT_V3_REVISION: &str = "541d1f99c6b0c3cd0b11a95167540bb8edefd82b";
+/// The largest file a manifest entry may claim (4 GiB): enough for large speech models such as
+/// Parakeet TDT 0.6B v3 (2.51 GB), while still keeping a hand-edited manifest from asking for an
+/// allocation or a download the disk cannot hold.
+pub const MAX_FILE_BYTES: u64 = 4 << 30;
 /// The most files one model may list: enough for weights, config and tokenizer, far short of a
 /// directory listing.
 pub const MAX_FILES: usize = 64;
@@ -68,7 +78,8 @@ pub fn model_url_allowed(url: &str) -> bool {
 /// Why a manifest cannot be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ManifestError {
-    /// The id is empty or contains anything but letters, digits, `-` and `_`.
+    /// The id is empty, unsafe as a directory name (leading/trailing `.`, `..`, Windows device
+    /// name), or contains anything but ASCII letters, digits, `-`, `_` and `.`.
     InvalidId(String),
     /// A required string is empty.
     EmptyField { field: &'static str },
@@ -183,7 +194,14 @@ impl ModelManifest {
     /// Every field is usable: the id is plain, strings are bounded, each entry names one safe
     /// file with a plausible size and digest, URLs stay on the model host, and no name repeats.
     pub fn validate(&self) -> Result<(), ManifestError> {
-        if self.id.is_empty() || !self.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        let id = self.id.as_str();
+        let valid_id = !id.is_empty()
+            && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            && !id.starts_with('.')
+            && !id.ends_with('.')
+            && !id.contains("..")
+            && !RESERVED_DEVICE_NAMES.iter().any(|device| id.split('.').next().unwrap_or(id).eq_ignore_ascii_case(device));
+        if !valid_id {
             return Err(ManifestError::InvalidId(self.id.clone()));
         }
         if self.id.chars().count() > MAX_FIELD_CHARS {
@@ -252,6 +270,28 @@ pub fn whisper_tiny() -> ModelManifest {
             file("model.safetensors", 151_061_672, "7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395"),
             file("config.json", 1_983, "ffdccec4f3211f4c63310f2b7098f309fe70f3952cedc5e4d11e43f5b2379b98"),
             file("tokenizer.json", 2_480_466, "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566"),
+        ],
+    }
+}
+
+/// The manifest of NVIDIA Parakeet TDT 0.6B v3: `nvidia/parakeet-tdt-0.6b-v3`, CC-BY-4.0,
+/// 25 European languages, 2.51 GB of weights. The digests were measured from the pinned revision in
+/// [`PARAKEET_TDT_V3_REVISION`].
+pub fn parakeet_tdt_v3() -> ModelManifest {
+    let base = format!("https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3/resolve/{PARAKEET_TDT_V3_REVISION}");
+    let file =
+        |name: &str, bytes: u64, sha256: &str| ModelFile { name: name.to_string(), bytes, sha256: sha256.to_string(), url: format!("{base}/{name}") };
+    ModelManifest {
+        id: PARAKEET_TDT_V3_ID.to_string(),
+        name: "Parakeet TDT 0.6B v3 (25 European languages)".to_string(),
+        repo: "nvidia/parakeet-tdt-0.6b-v3".to_string(),
+        revision: PARAKEET_TDT_V3_REVISION.to_string(),
+        license: "CC-BY-4.0".to_string(),
+        source_url: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3".to_string(),
+        files: vec![
+            file("config.json", 1_153, "e747b85e1bdfd300c8b8ac63bac8dd5221f8fe9bc275b48d06c735fcd6971b6e"),
+            file("tokenizer.json", 1_159_960, "bd321b096832a3f270bd3b2a88823957920f1a5c5ada71114a26ea729d0cbe91"),
+            file("model.safetensors", 2_508_311_120, "3a2026366188c8c68598edbbff92f8d11590a08e0ae2e6775544e7b07d6a5e11"),
         ],
     }
 }
@@ -613,6 +653,22 @@ mod tests {
     }
 
     #[test]
+    fn the_parakeet_manifest_is_well_formed_and_matches_its_evidence() {
+        let manifest = parakeet_tdt_v3();
+        assert_eq!(manifest.validate(), Ok(()));
+        assert_eq!(manifest.id, PARAKEET_TDT_V3_ID);
+        assert_eq!(manifest.license, "CC-BY-4.0");
+        assert_eq!(manifest.revision, PARAKEET_TDT_V3_REVISION);
+        assert_eq!(manifest.total_bytes(), 2_509_472_233);
+        let weights = manifest.file("model.safetensors").expect("weights entry");
+        assert_eq!(weights.bytes, 2_508_311_120);
+        assert_eq!(weights.sha256, "3a2026366188c8c68598edbbff92f8d11590a08e0ae2e6775544e7b07d6a5e11");
+        assert!(weights.url.ends_with("/model.safetensors") && weights.url.contains(PARAKEET_TDT_V3_REVISION));
+        assert_eq!(manifest.file("config.json").map(|file| file.bytes), Some(1_153));
+        assert_eq!(manifest.file("tokenizer.json").map(|file| file.bytes), Some(1_159_960));
+    }
+
+    #[test]
     fn hashing_matches_known_digests() {
         assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
         let d = dir("hash");
@@ -696,6 +752,12 @@ mod tests {
             assert!(manifest.files[0].safe_name().is_none(), "{name}");
         }
         let mut manifest = tiny_manifest(&[("a.bin", b"x")]);
+        manifest.id = "parakeet-tdt-0.6b-v3".into();
+        assert_eq!(manifest.validate(), Ok(()), "internal version dots are allowed in a model id");
+        for bad_id in ["", ".hidden", "trail.", "a..b", "../escape", "a/b", "CON", "nul.1"] {
+            manifest.id = bad_id.into();
+            assert!(matches!(manifest.validate(), Err(ManifestError::InvalidId(_))), "bad id `{bad_id}` was accepted");
+        }
         manifest.id = "a".repeat(MAX_FIELD_CHARS);
         assert_eq!(manifest.validate(), Ok(()), "an id at the documented limit is accepted");
         manifest.id = "a".repeat(MAX_FIELD_CHARS + 1);

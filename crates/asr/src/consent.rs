@@ -197,6 +197,16 @@ mod tests {
         assert_eq!(current.as_deref(), Ok("fc06432289886a107df551d09a6fe31cf4500855bffa8616013ce51758da01cc"));
     }
 
+    #[test]
+    fn the_parakeet_manifest_and_catalogue_entry_share_one_consent() {
+        let shipped = crate::parakeet_tdt_v3();
+        let catalogue = crate::transcribe::models::find(crate::PARAKEET_TDT_V3_ID).expect("catalogue entry").manifest();
+        assert_eq!(fingerprint(&shipped), fingerprint(&catalogue));
+        let mut consent = Consent::new();
+        consent.accept(&shipped).expect("parakeet manifest is accepted");
+        assert!(consent.permits(&catalogue));
+    }
+
     fn manifest() -> ModelManifest {
         ModelManifest {
             id: "test-model".into(),
