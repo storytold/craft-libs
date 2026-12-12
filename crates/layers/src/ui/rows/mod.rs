@@ -8,6 +8,7 @@ use craft_theme::ControlSize;
 use craft_ui::buttons::ToggleButton;
 use craft_ui::contract::{Bind, Entry, Gap, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec};
 use craft_ui::form::Field;
+use craft_ui::layout::ColumnGroup;
 use craft_ui::layout_components::{Grid, Row};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
@@ -185,40 +186,43 @@ impl<'a> BlendRows<'a> {
             if !locks {
                 return;
             }
-            // The lock buttons' side label: it names the group, and each button keeps its own name.
-            Field::new(words.lock.clone()).sizing(Sizing::Content).show(ui, |ui, _| {
-                // Small buttons that touch, as Photoshop's: the five fit beside Fill in a panel's width.
-                Row::new().gap(Gap::None).show(ui, |ui, _| {
-                    let names = [&words.lock_transparency, &words.lock_pixels, &words.lock_position, &words.lock_artboard, &words.lock_all];
-                    let icons = ["grid", "brush", "move", "scan", "lock"];
-                    for ((kind, name), icon) in LockKind::ALL.into_iter().zip(names).zip(icons) {
-                        let held = props.locks;
-                        let included = kind != LockKind::All && held.all;
-                        let unavailable = live && !props.locks_enabled;
-                        let reason = if unavailable {
-                            Some(&words.locks_unavailable)
-                        } else if included {
-                            Some(&words.all_included)
-                        } else if kind == LockKind::Transparency && held.pixels {
-                            Some(&words.transparency_included)
-                        } else {
-                            None
-                        };
-                        let disabled_reason = reason.unwrap_or(if live { &words.unavailable } else { &no_layer });
-                        let name = name.clone();
-                        let button = ToggleButton::new(name.clone(), Bind::given(held.get(kind) || included))
-                            .icon(IconId::new(icon))
-                            .icon_only()
-                            .size(ControlSize::Sm)
-                            .enabled(live && lock_buttons_enabled && reason.is_none())
-                            .tooltip(TooltipSpec::new(name).disabled_text(disabled_reason.clone()));
-                        // Where the document takes no locks a screen reader hears why, not only the tooltip.
-                        let button = if unavailable { button.description(words.locks_unavailable.as_str()) } else { button };
-                        let button = button.show(ui);
-                        if let Some(on) = button.value() {
-                            events.push(LayerPropertyEdit::Lock { kind, on: *on });
-                        }
-                    }
+            // Measure the lock strip with its own caption, independently of the Grid's field labels.
+            Row::new().show(ui, |ui, _| {
+                ColumnGroup::barrier(ui, |ui| {
+                    Field::new(words.lock.clone()).sizing(Sizing::Content).show(ui, |ui, _| {
+                        Row::new().gap(Gap::None).show(ui, |ui, _| {
+                            let names = [&words.lock_transparency, &words.lock_pixels, &words.lock_position, &words.lock_artboard, &words.lock_all];
+                            let icons = ["grid", "brush", "move", "scan", "lock"];
+                            for ((kind, name), icon) in LockKind::ALL.into_iter().zip(names).zip(icons) {
+                                let held = props.locks;
+                                let included = kind != LockKind::All && held.all;
+                                let unavailable = live && !props.locks_enabled;
+                                let reason = if unavailable {
+                                    Some(&words.locks_unavailable)
+                                } else if included {
+                                    Some(&words.all_included)
+                                } else if kind == LockKind::Transparency && held.pixels {
+                                    Some(&words.transparency_included)
+                                } else {
+                                    None
+                                };
+                                let disabled_reason = reason.unwrap_or(if live { &words.unavailable } else { &no_layer });
+                                let name = name.clone();
+                                let button = ToggleButton::new(name.clone(), Bind::given(held.get(kind) || included))
+                                    .icon(IconId::new(icon))
+                                    .icon_only()
+                                    .size(ControlSize::Sm)
+                                    .enabled(live && lock_buttons_enabled && reason.is_none())
+                                    .tooltip(TooltipSpec::new(name).disabled_text(disabled_reason.clone()));
+                                // Where the document takes no locks a screen reader hears why, not only the tooltip.
+                                let button = if unavailable { button.description(words.locks_unavailable.as_str()) } else { button };
+                                let button = button.show(ui);
+                                if let Some(on) = button.value() {
+                                    events.push(LayerPropertyEdit::Lock { kind, on: *on });
+                                }
+                            }
+                        });
+                    });
                 });
             });
             let caption = words.fill.clone();

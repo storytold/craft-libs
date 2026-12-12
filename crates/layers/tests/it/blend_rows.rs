@@ -6,7 +6,7 @@ use std::rc::Rc;
 use craft_behavior::EditEvent;
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::rows::{BlendRows, LayerPropertyEdit};
-use craft_layers::ui::tree::{LayerProperties, LayerTree as _};
+use craft_layers::ui::tree::{LayerProperties, LayerTree as _, LockKind};
 use craft_ui::contract::Role;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::testing::pointer::moved;
@@ -243,18 +243,21 @@ fn tab_with_a_held_button_over_fill_still_selects_its_value() {
 }
 
 /// The lock row's edits after one click on Lock all, with the document taking locks or not.
-fn lock_all_click(locks_enabled: bool) -> (Vec<craft_layers::ui::rows::LayerPropertyEdit>, bool) {
+fn lock_all_click(width: f32, locks_enabled: bool) -> (Vec<LayerPropertyEdit>, bool) {
     let modes = FakeLayers::sample().blend_modes(false, "normal");
     let mut properties = LayerProperties::new("normal");
     properties.locks_enabled = locks_enabled;
     let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = std::rc::Rc::clone(&events);
     let mut fixture = Fixture::new(move |ui| {
-        ui.set_width(320.0);
+        ui.set_width(width);
         seen.borrow_mut().extend(BlendRows::new(Some(&properties), &modes).show(ui).events);
     });
     fixture.settle();
     let lock_all = fixture.by_label("Lock all").expect("the Lock all button");
+    let fill = fixture.by_label("Fill").expect("the Fill field");
+    assert!(lock_all.rect.is_positive(), "{width} pt dock has an empty Lock all hit target: {:?}", lock_all.rect);
+    assert!(!lock_all.rect.intersects(fill.rect), "{width} pt dock overlaps Lock all {:?} and Fill {:?}", lock_all.rect, fill.rect);
     let described = fixture.tree().description_of(lock_all.node).is_some_and(|text| text.contains("not available in this color mode"));
     let disabled = fixture.tree().is_disabled_key(lock_all.node) && described;
     fixture.click(&lock_all).settle();
@@ -264,9 +267,14 @@ fn lock_all_click(locks_enabled: bool) -> (Vec<craft_layers::ui::rows::LayerProp
 
 #[trial]
 fn locks_grey_out_and_send_nothing_where_the_document_takes_none() {
-    let (edits, disabled) = lock_all_click(true);
-    assert!(!disabled && !edits.is_empty(), "with locks enabled a click on Lock all asks for it: {edits:?}");
-    let (edits, disabled) = lock_all_click(false);
-    assert!(disabled, "Lock all is reported disabled, its description saying why");
-    assert!(edits.is_empty(), "a click on a disabled lock sends nothing: {edits:?}");
+    for width in [320.0, 190.0] {
+        let (edits, disabled) = lock_all_click(width, true);
+        assert!(
+            !disabled && matches!(edits.as_slice(), [LayerPropertyEdit::Lock { kind: LockKind::All, on: true, .. }]),
+            "{width} pt dock: clicking enabled Lock all sends exactly one Lock all request: {edits:?}"
+        );
+        let (edits, disabled) = lock_all_click(width, false);
+        assert!(disabled, "{width} pt dock reports Lock all disabled and describes why");
+        assert!(edits.is_empty(), "{width} pt dock sends nothing on a disabled lock: {edits:?}");
+    }
 }
