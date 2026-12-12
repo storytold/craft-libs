@@ -4,6 +4,7 @@ use crate::{Ifd, Result, TiffError, tags};
 use serde::{Deserialize, Serialize};
 
 /// How pixel data is split into chunks.
+/// `rows_per_strip` is as the file declares it: it may exceed the image height (2³² − 1 means one strip).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Layout {
     Strips { rows_per_strip: u32 },
@@ -72,7 +73,7 @@ impl ImageInfo {
         } else {
             let offs = ifd.u64s(tags::STRIP_OFFSETS).ok_or(TiffError::MissingTag(tags::STRIP_OFFSETS))?;
             let cnts = ifd.u64s(tags::STRIP_BYTE_COUNTS).unwrap_or_default();
-            let rps = ifd.u32(tags::ROWS_PER_STRIP).unwrap_or(height).clamp(1, height);
+            let rps = ifd.u32(tags::ROWS_PER_STRIP).unwrap_or(height).max(1);
             (Layout::Strips { rows_per_strip: rps }, offs, cnts)
         };
         Ok(ImageInfo {
@@ -113,7 +114,7 @@ impl ImageInfo {
     /// Nominal chunk dimensions.
     pub fn chunk_size(&self) -> (u32, u32) {
         match self.layout {
-            Layout::Strips { rows_per_strip } => (self.width, rows_per_strip),
+            Layout::Strips { rows_per_strip } => (self.width, rows_per_strip.min(self.height)),
             Layout::Tiles { tile_width, tile_height } => (tile_width, tile_height),
         }
     }
