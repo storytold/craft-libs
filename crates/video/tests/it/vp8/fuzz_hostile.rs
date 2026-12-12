@@ -1,13 +1,11 @@
 //! Hostile-input robustness: truncation, header-region sweeps and random mutation of small
 //! ffmpeg-generated VP8 streams (frame by frame) must never panic or run away. Skips without ffmpeg.
 
-use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use craft_video::vp8::Decoder;
+
+use crate::fuzz_panics::Sweeps;
 
 struct Rng(u64);
 impl Rng {
@@ -60,50 +58,18 @@ fn make(ff: &std::path::Path, name: &str, args: &str, pix: &str) -> Option<Vec<V
     Some(ivf_frames(&std::fs::read(p).ok()?))
 }
 
-static PANICS: AtomicUsize = AtomicUsize::new(0);
-
-thread_local! {
-    static IN_FUZZ_RUN: Cell<bool> = const { Cell::new(false) };
-}
-
-fn with_panic_accounting(f: impl FnOnce()) {
-    let previous = Arc::new(std::panic::take_hook());
-    let counted_hook = Arc::clone(&previous);
-    std::panic::set_hook(Box::new(move |info| {
-        if IN_FUZZ_RUN.with(Cell::get) {
-            PANICS.fetch_add(1, Ordering::SeqCst);
-        }
-        counted_hook(info);
-    }));
-    let result = catch_unwind(AssertUnwindSafe(f));
-    let restored_hook = Arc::clone(&previous);
-    std::panic::set_hook(Box::new(move |info| restored_hook(info)));
-    if let Err(payload) = result {
-        std::panic::resume_unwind(payload);
-    }
-}
-
-fn count_fuzz_run_panics(f: impl FnOnce()) -> std::thread::Result<()> {
-    IN_FUZZ_RUN.with(|active| active.set(true));
-    let result = catch_unwind(AssertUnwindSafe(f));
-    IN_FUZZ_RUN.with(|active| active.set(false));
-    result
-}
-
-fn assert_no_fuzz_panics(res: std::thread::Result<()>, before: usize, label: &str) {
-    assert!(res.is_ok() && PANICS.load(Ordering::SeqCst) == before, "panic: {label}");
-}
+/// A panic the decoder catches is counted, so it still fails the test.
+static SWEEPS: Sweeps = Sweeps::new();
 
 fn run_all(frames: &[Vec<u8>], label: &str) {
     craft_media_testkit::set_progress(label);
-    let before = PANICS.load(Ordering::SeqCst);
-    let res = count_fuzz_run_panics(|| {
+    let clean = SWEEPS.run(|| {
         let mut dec = Decoder::new();
         for (i, f) in frames.iter().enumerate() {
             let _ = dec.decode(f, i as i64);
         }
     });
-    assert_no_fuzz_panics(res, before, label);
+    assert!(clean, "panic: {label}");
 }
 
 /// Random-mutation rounds per seed (raise with FILMCRAFT_FUZZ_ITERS for a long hunt).
@@ -116,7 +82,7 @@ const DEADLINE_SECS: u64 = 600;
 
 #[test]
 fn hostile_streams_never_panic() {
-    with_panic_accounting(|| craft_media_testkit::with_deadline(DEADLINE_SECS, sweep));
+    craft_media_testkit::with_deadline(DEADLINE_SECS, sweep);
 }
 
 fn sweep() {

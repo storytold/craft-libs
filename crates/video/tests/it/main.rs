@@ -1,5 +1,17 @@
 //! Integration tests grouped by codec, retaining each former binary's feature gate.
 
+#[cfg(any(
+    feature = "av1-decode",
+    feature = "h264-decode",
+    feature = "hevc-decode",
+    feature = "mpeg2-decode",
+    feature = "prores",
+    feature = "vp8-decode",
+    feature = "vp9-decode"
+))]
+#[path = "fuzz_panics.rs"]
+mod fuzz_panics;
+
 #[cfg(feature = "vmd-decode")]
 #[path = "vmd/main.rs"]
 mod vmd;
