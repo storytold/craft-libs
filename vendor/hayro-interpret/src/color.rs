@@ -212,7 +212,13 @@ impl ColorSpaceType {
                         cache.get_or_insert_with(hash128(&content), || {
                             cache.count_icc_profile_read();
                             let decoded = icc_stream.decoded().ok()?;
-                            Some(ICCProfile::new(&decoded, num_components).map(|icc| {
+                            // Matte patch (pdfcraft #7291): an ICC `/Lab` space's `/Range`.
+                            let lab_range = if num_components == 3 {
+                                icc_lab_range(dict)
+                            } else {
+                                None
+                            };
+                            Some(ICCProfile::new(&decoded, num_components, lab_range).map(|icc| {
                                 // TODO: For SVG and PNG we can assume that the output color space is
                                 // sRGB. If we ever implement PDF-to-PDF, we probably want to
                                 // let the user pass the native color type and don't make this optimization
@@ -395,7 +401,11 @@ impl ColorSpace {
             ColorSpaceType::DeviceCmyk => smallvec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0), (0.0, 1.0)],
             ColorSpaceType::DeviceGray => smallvec![(0.0, 1.0)],
             ColorSpaceType::DeviceRgb => smallvec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0)],
-            ColorSpaceType::ICCBased(i) => smallvec![(0.0, 1.0); i.0.number_components],
+            // Matte patch (pdfcraft #7291): an ICC `/Lab` space's own `/Range`.
+            ColorSpaceType::ICCBased(i) => match i.0.lab_range {
+                Some(range) => SmallVec::from_slice(&range),
+                None => smallvec![(0.0, 1.0); i.0.number_components],
+            },
             ColorSpaceType::CalGray(_) => smallvec![(0.0, 1.0)],
             ColorSpaceType::CalRgb(_) => smallvec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0)],
             ColorSpaceType::Lab(l) => smallvec![
@@ -449,6 +459,74 @@ impl ColorSpace {
     /// Whether this is `DeviceRGB`, whose 8-bit samples are their own RGB values.
     pub(crate) fn is_device_rgb(&self) -> bool {
         matches!(self.0.as_ref(), ColorSpaceType::DeviceRgb)
+    }
+
+    /// Matte patch (pdfcraft #7291): whether this is a `/Separation` or `/DeviceN` space, whose
+    /// components go through a tint transform, on a plate too.
+    pub(crate) fn is_tinted(&self) -> bool {
+        match self.0.as_ref() {
+            ColorSpaceType::Separation(_) | ColorSpaceType::DeviceN(_) => true,
+            ColorSpaceType::Plate(p) => p.inner.is_tinted(),
+            _ => false,
+        }
+    }
+
+    /// Matte patch (pdfcraft #7291): whether an image in this space decoded through `decode_arr` holds
+    /// an ICC `/Lab` profile's unit encoding (L\* / 100, (a\* + 128) / 255, (b\* + 128) / 255),
+    /// which [`unit_lab_to_physical`] takes to the physical L\*a\*b\* `convert_f32` takes. The
+    /// decoded values are in the space's units: physical when the profile's `/Range` is, and
+    /// otherwise physical only when the image's `/Decode` gives a\* or b\* below zero, which the
+    /// unit encoding (a\* = -128 at 0) never does. A `/Decode` reaching past 1, such as
+    /// `[0 2 0 2 0 2]`, is still the unit encoding, extended.
+    pub(crate) fn decodes_unit_lab(&self, decode_arr: &[(f32, f32)]) -> bool {
+        let icc = match self.0.as_ref() {
+            ColorSpaceType::ICCBased(icc) => icc,
+            // A plate converts its samples through the space it wraps.
+            ColorSpaceType::Plate(p) => return p.inner.decodes_unit_lab(decode_arr),
+            _ => return false,
+        };
+        let profile_is_unit = icc.0.lab_range.is_none_or(|r| is_unit_lab_range(&r));
+        let decode_is_physical = decode_arr
+            .iter()
+            .skip(1)
+            .take(2)
+            .any(|&(lo, hi)| lo < 0.0 || hi < 0.0);
+        icc.is_lab() && profile_is_unit && !decode_is_physical
+    }
+
+    // Matte patch (pdfcraft #7291).
+    /// The decoded components `data` of an image in this space, decoded through `decode_arr`,
+    /// brought into the units `convert_f32` takes, and the range of each of those units. Only
+    /// an ICC `/Lab` space's can differ: see [`Self::decodes_unit_lab`].
+    pub(crate) fn to_converter_units(
+        &self,
+        data: &mut [f32],
+        bits_per_component: f32,
+        decode_arr: &[(f32, f32)],
+    ) -> SmallVec<[(f32, f32); 4]> {
+        let icc = match self.0.as_ref() {
+            ColorSpaceType::ICCBased(icc) => icc,
+            // A plate converts its samples through the space it wraps.
+            ColorSpaceType::Plate(p) => {
+                return p.inner.to_converter_units(data, bits_per_component, decode_arr);
+            }
+            _ => return self.default_decode_arr(bits_per_component),
+        };
+        if !icc.is_lab() {
+            return self.default_decode_arr(bits_per_component);
+        }
+        if self.decodes_unit_lab(decode_arr) {
+            for (k, value) in data.iter_mut().enumerate() {
+                *value = unit_lab_to_physical(k, *value);
+            }
+            return SmallVec::from_slice(&ICC_LAB_RANGE);
+        }
+        SmallVec::from_slice(
+            &icc.0
+                .lab_range
+                .filter(|r| !is_unit_lab_range(r))
+                .unwrap_or(ICC_LAB_RANGE),
+        )
     }
 
     /// Get the number of components of the color space.
@@ -618,6 +696,30 @@ impl<'r, 'a> DefaultColorSpaces<'r, 'a> {
 }
 
 impl ToRgb for ColorSpace {
+    fn convert_sample(&self, input: &[f32], output: &mut [u8], manual_scale: bool) -> Option<()> {
+        if self.supports_u8() {
+            let converted = input
+                .iter()
+                .copied()
+                .map(f32_to_u8)
+                .collect::<SmallVec<[u8; 4]>>();
+            if self.convert_u8(&converted, output).is_some() {
+                return Some(());
+            }
+        }
+        // Matte patch (pdfcraft #7291): an ICC `/Lab` colour off the byte path (a `/Range` that is
+        // part of the unit encoding) is still in that encoding, as the bytes would read it, while
+        // `ICCProfile::convert_f32` takes physical L\*a\*b\*.
+        if self.decodes_unit_lab(&[]) {
+            let mut physical = SmallVec::<[f32; 4]>::from_slice(input);
+            for (k, value) in physical.iter_mut().enumerate() {
+                *value = unit_lab_to_physical(k, *value);
+            }
+            return self.convert_f32(&physical, output, manual_scale);
+        }
+        self.convert_f32(input, output, manual_scale)
+    }
+
     fn convert_f32(&self, input: &[f32], output: &mut [u8], manual_scale: bool) -> Option<()> {
         match self.0.as_ref() {
             ColorSpaceType::DeviceCmyk => {
@@ -1403,12 +1505,45 @@ impl ToRgb for DeviceN {
     }
 }
 
+/// Matte patch (pdfcraft #7291): the physical L\*a\*b\* component ranges `ICCProfile::convert_f32`
+/// takes.
+const ICC_LAB_RANGE: [(f32, f32); 3] = [(0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0)];
+
+/// Matte patch (pdfcraft #7291): component `k` of an ICC `/Lab` colour (its place in a run of
+/// L\*a\*b\* triples) in the unit encoding, taken to physical L\*a\*b\*.
+pub(crate) fn unit_lab_to_physical(k: usize, value: f32) -> f32 {
+    if k.is_multiple_of(3) {
+        value * 100.0
+    } else {
+        value * 255.0 - 128.0
+    }
+}
+
+fn is_unit_lab_range(ranges: &[(f32, f32)]) -> bool {
+    ranges.len() >= 3
+        && ranges[..3].iter().all(|&(lo, hi)| {
+            lo.is_finite() && hi.is_finite() && lo.min(hi) >= 0.0 && lo.max(hi) <= 1.0
+        })
+}
+
+/// Matte patch (pdfcraft #7291): an ICC-based space's `/Range`, as three ordered, finite pairs.
+fn icc_lab_range(dict: &Dict<'_>) -> Option<[(f32, f32); 3]> {
+    let [l0, l1, a0, a1, b0, b1] = dict.get::<[f32; 6]>(RANGE)?;
+    let pairs = [(l0, l1), (a0, a1), (b0, b1)];
+    pairs
+        .iter()
+        .all(|&(lo, hi)| lo.is_finite() && hi.is_finite() && lo <= hi)
+        .then_some(pairs)
+}
+
 struct ICCColorRepr {
     src_profile: ColorProfile,
     src_layout: Layout,
     number_components: usize,
     is_srgb: bool,
     is_lab: bool,
+    /// Matte patch (pdfcraft #7291): a `/Lab` profile's `/Range`, when its space gives one.
+    lab_range: Option<[(f32, f32); 3]>,
     transform_u8: Arc<Transform8BitExecutor>,
     transform_f32: OnceLock<Arc<TransformF32Executor>>,
     /// PdfCraft patch (36): a digest of the profile's bytes, to tell a colour in a
@@ -1429,7 +1564,11 @@ impl Debug for ICCProfile {
 }
 
 impl ICCProfile {
-    fn new(profile: &[u8], number_components: usize) -> Option<Self> {
+    fn new(
+        profile: &[u8],
+        number_components: usize,
+        lab_range: Option<[(f32, f32); 3]>,
+    ) -> Option<Self> {
         let src_profile = ColorProfile::new_from_slice(profile).ok()?;
 
         const SRGB_MARKER: &[u8] = b"sRGB";
@@ -1444,6 +1583,7 @@ impl ICCProfile {
             src_profile,
             is_srgb,
             is_lab,
+            lab_range,
             number_components,
             hash128(profile),
         )
@@ -1453,6 +1593,7 @@ impl ICCProfile {
         src_profile: ColorProfile,
         is_srgb: bool,
         is_lab: bool,
+        lab_range: Option<[(f32, f32); 3]>,
         number_components: usize,
         digest: u128,
     ) -> Option<Self> {
@@ -1484,6 +1625,7 @@ impl ICCProfile {
             number_components,
             is_srgb,
             is_lab,
+            lab_range: if is_lab { lab_range } else { None },
             transform_u8,
             transform_f32: OnceLock::new(),
             digest,
@@ -1594,7 +1736,10 @@ impl ToRgb for ICCProfile {
     }
 
     fn supports_u8(&self) -> bool {
-        true
+        // Matte patch (pdfcraft #7291): bytes are the whole unit encoding, not a physical
+        // `/Range`'s or a part of the unit one's (such as L\* `[0 .5]`), which the bytes would
+        // stretch to the whole.
+        self.0.lab_range.is_none_or(|r| r == [(0.0, 1.0); 3])
     }
 
     fn convert_u8(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
@@ -2748,7 +2893,7 @@ impl ToRgb for PlateSpace {
 pub(crate) const CMYK_PROFILE: &[u8] = include_bytes!("../assets/CGATS001Compat-v2-micro.icc");
 
 static CMYK_TRANSFORM: LazyLock<ICCProfile> =
-    LazyLock::new(|| ICCProfile::new(CMYK_PROFILE, 4).unwrap());
+    LazyLock::new(|| ICCProfile::new(CMYK_PROFILE, 4, None).unwrap());
 
 pub(crate) trait ToRgb {
     fn convert_sample(&self, input: &[f32], output: &mut [u8], manual_scale: bool) -> Option<()> {

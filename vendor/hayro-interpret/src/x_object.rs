@@ -2,7 +2,7 @@ use crate::cache::{Cache, DecodedImageCache, DecodedImageKey};
 use crate::cmyk_group::{CmykGroup, blends_in_device_cmyk, names_a_blending_space};
 use crate::color::{
     CmykSimulation, ColorComponents, ColorSpace, DefaultColorSpaces, DeviceFamily, InkSpace,
-    InkUse, Plate, ToRgb,
+    InkUse, Plate, ToRgb, unit_lab_to_physical,
 };
 use crate::context::Context;
 use crate::device::Device;
@@ -25,6 +25,7 @@ use hayro_syntax::page::Resources;
 use kurbo::{Affine, Rect, Shape};
 use smallvec::{SmallVec, smallvec};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::iter;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -1225,8 +1226,38 @@ fn decode_raster(
 
     let one_bit = ctx.dict_bpc == Some(1) || ctx.bits_per_component == 1;
 
+    // PdfCraft patch (73): whether the mask, decoded below or kept failed by the decoded-image
+    // cache, was left out for the page's allowance or a decoder's limit: only those report
+    // `ContentTruncated` there (`decode_context`).
+    let left_out = Arc::new(AtomicBool::new(false));
+    let sink: WarningSinkFn = {
+        let (left_out, sink) = (left_out.clone(), obj.warning_sink.clone());
+        Arc::new(move |warning| {
+            if matches!(warning, InterpreterWarning::ContentTruncated) {
+                left_out.store(true, Ordering::Relaxed);
+            }
+            sink(warning);
+        })
+    };
+    let obj = &obj.reporting_to(&sink);
+
+    // Matte patch (pdfcraft #7291): a `/Matte` is removed from the image's own components, before they
+    // are converted, when the conversion isn't the identity: "If a colour conversion is
+    // required, inversion of the preblending shall precede the colour conversion" (ISO
+    // 32000-1 §11.6.5.3). A nonlinear one (a CalGray gamma, an ICC profile) doesn't commute
+    // with it, so removing it from the converted RGB changed the colours (pdfcraft#7251).
+    // DeviceGray and DeviceRGB convert to themselves, and an Indexed image's samples are not
+    // colours, so those keep the removal from the RGB below.
+    let matte_in_source = !ctx.color_space.is_device_gray()
+        && !ctx.color_space.is_device_rgb()
+        && !ctx.color_space.is_indexed()
+        && matte_of(obj, &ctx.color_space).is_some();
+    // The mask, once the matte was removed from the components with it.
+    let mut matte_alpha = None;
+
     let mut rgb_moved = false;
     let image_data = if ctx.bits_per_component == 8
+        && !matte_in_source
         && ctx.color_space.supports_u8()
         && obj.transfer_function.is_none()
         && (is_default_decode || is_inverted_default_decode)
@@ -1295,17 +1326,19 @@ fn decode_raster(
         )?;
 
         // PdfCraft patch (28): an image with few possible pixel values converts each of them once.
-        let mut rgb_data = if let Some(rgb) = rgb_via_lookup(
-            &components,
-            ctx.width,
-            height,
-            ctx.scale_factors,
-            &ctx.color_space,
-            ctx.bits_per_component,
-            &ctx.decode_arr,
-            obj.interpolate,
-            one_bit,
-        ) {
+        // Matte patch (pdfcraft #7291): not one whose matte is removed per pixel first.
+        let mut rgb_data = if !matte_in_source
+            && let Some(rgb) = rgb_via_lookup(
+                &components,
+                ctx.width,
+                height,
+                ctx.scale_factors,
+                &ctx.color_space,
+                ctx.bits_per_component,
+                &ctx.decode_arr,
+                obj.interpolate,
+                one_bit,
+            ) {
             height = rgb.height;
             Some(rgb)
         } else {
@@ -1316,18 +1349,59 @@ fn decode_raster(
                 &ctx.decode_arr,
             )?;
 
+            // Matte patch (pdfcraft #7291): the decoded components in the units `convert_f32` takes,
+            // and each component's range there: an ICC `/Lab` image's can be the profile's unit
+            // encoding while `ICCProfile::convert_f32` takes physical L\*a\*b\*.
+            let ranges = ctx.color_space.to_converter_units(
+                &mut f32_data,
+                ctx.bits_per_component as f32,
+                &ctx.decode_arr,
+            );
+
             fix_image_length(&mut f32_data, ctx.width, &mut height, 0.0, &ctx.color_space)?;
 
-            get_rgb_data(
-                &f32_data,
-                ctx.width,
-                height,
-                ctx.scale_factors,
-                &ctx.color_space,
-                obj.interpolate,
-                // PdfCraft patch (#1700): 1 bit per component, so a minified draw averages it.
-                one_bit,
-            )
+            // Matte patch (pdfcraft #7291): the `/Matte`, in the same units, removed from the decoded
+            // components.
+            if matte_in_source
+                && let Some((alpha, mut matte)) =
+                    resolve_matte(obj, &ctx.color_space, target_dimension)
+                && alpha.width == ctx.width
+                && alpha.height == height
+            {
+                let _ = ctx.color_space.to_converter_units(
+                    &mut matte,
+                    ctx.bits_per_component as f32,
+                    &ctx.decode_arr,
+                );
+                unpremultiply_components(&mut f32_data, &alpha.data, &matte, &ranges);
+                matte_alpha = Some(alpha);
+            }
+
+            // Matte patch (pdfcraft #7291): a tint transform that gives the wrong number of components
+            // shifts no other pixel, and a colour is converted once however many pixels have
+            // it (patch 28), as the lookup table did before the matte took the image off it.
+            if matte_in_source && ctx.color_space.is_tinted() {
+                get_rgb_data_converted_once(
+                    &f32_data,
+                    ctx.width,
+                    height,
+                    ctx.scale_factors,
+                    &ctx.color_space,
+                    obj.interpolate,
+                    one_bit,
+                )
+            } else {
+                get_rgb_data(
+                    &f32_data,
+                    ctx.width,
+                    height,
+                    ctx.scale_factors,
+                    &ctx.color_space,
+                    obj.interpolate,
+                    // PdfCraft patch (#1700): 1 bit per component, so a minified draw averages it.
+                    one_bit,
+                )
+            }
         };
 
         if let Some(transfer_function) = &obj.transfer_function
@@ -1362,25 +1436,15 @@ fn decode_raster(
 
     let mut image = image_data?;
 
-    // PdfCraft patch (73): whether the mask, decoded below or kept failed by the decoded-image
-    // cache, was left out for the page's allowance or a decoder's limit: only those report
-    // `ContentTruncated` there (`decode_context`).
-    let left_out = Arc::new(AtomicBool::new(false));
-    let sink: WarningSinkFn = {
-        let (left_out, sink) = (left_out.clone(), obj.warning_sink.clone());
-        Arc::new(move |warning| {
-            if matches!(warning, InterpreterWarning::ContentTruncated) {
-                left_out.store(true, Ordering::Relaxed);
-            }
-            sink(warning);
-        })
-    };
-    let obj = &obj.reporting_to(&sink);
-    let alpha = if let Some((alpha, matte_rgb)) =
-        resolve_matte(obj, &ctx.color_space, target_dimension)
+    let alpha = if let Some(alpha) = matte_alpha {
+        Some(alpha)
+    } else if !matte_in_source
+        && let Some((alpha, matte)) = resolve_matte(obj, &ctx.color_space, target_dimension)
         && alpha.width == ctx.width
         && alpha.height == height
     {
+        let mut matte_rgb = [0_u8; 3];
+        ctx.color_space.convert_f32(&matte, &mut matte_rgb, false);
         unpremultiply(&mut image, &alpha.data, &matte_rgb);
 
         Some(alpha)
@@ -1664,24 +1728,54 @@ fn resolve_matte(
     obj: &ImageXObject<'_>,
     color_space: &ColorSpace,
     target_dimension: Option<(u32, u32)>,
-) -> Option<(LumaData, [u8; 3])> {
-    let dict = obj.stream.dict();
-    let s_mask = dict.get::<Stream<'_>>(SMASK)?;
+) -> Option<(LumaData, ColorComponents)> {
+    let (s_mask, matte) = matte_of(obj, color_space)?;
+
+    let mask_obj = ImageXObject::new(&s_mask, |_| None, &obj.warning_sink, None, &obj.cache, obj.decoded_cache.as_ref(), true, None, None)?;
+    let alpha = decode_mask(&mask_obj, target_dimension)?.luma;
+
+    Some((alpha, matte))
+}
+
+/// The image's soft mask and the `/Matte` it gives, in the image's colour space, when it has
+/// one with a component for each of the space's. Matte patch (pdfcraft #7291): split out of
+/// [`resolve_matte`], so whether there is one is known before the mask is decoded.
+fn matte_of<'a>(
+    obj: &ImageXObject<'a>,
+    color_space: &ColorSpace,
+) -> Option<(Stream<'a>, ColorComponents)> {
+    let s_mask = obj.stream.dict().get::<Stream<'_>>(SMASK)?;
     let matte = s_mask.dict().get::<ColorComponents>(MATTE)?;
 
     if matte.len() != color_space.num_components() as usize {
         return None;
     }
 
-    // In theory, matte needs to be applied in the image's original color space,
-    // but we always do it in RGB for now.
-    let mut matte_rgb = [0_u8; 3];
-    color_space.convert_f32(&matte, &mut matte_rgb, false);
+    Some((s_mask, matte))
+}
 
-    let mask_obj = ImageXObject::new(&s_mask, |_| None, &obj.warning_sink, None, &obj.cache, obj.decoded_cache.as_ref(), true, None, None)?;
-    let alpha = decode_mask(&mask_obj, target_dimension)?.luma;
-
-    Some((alpha, matte_rgb))
+/// Matte patch (pdfcraft #7291): the preblending with `matte` removed from decoded components `data`,
+/// before they are converted (ISO 32000-1 §11.6.5.3): `c = m + (c′ − m) / α`, each component
+/// kept within its range of `ranges`. A pixel with no alpha stays as it is: it isn't drawn.
+fn unpremultiply_components(data: &mut [f32], alpha: &[u8], matte: &[f32], ranges: &[(f32, f32)]) {
+    let n = matte.len();
+    if n == 0 {
+        return;
+    }
+    for (pixel, &a) in data.chunks_exact_mut(n).zip(alpha) {
+        if a == 0 {
+            continue;
+        }
+        let inv_alpha = 255.0 / a as f32;
+        for ((c, &m), &(lo, hi)) in pixel.iter_mut().zip(matte).zip(ranges) {
+            let value = m + (*c - m) * inv_alpha;
+            // A NaN component (a NaN matte) is left as decoded; `max` and `min`, unlike
+            // `clamp`, can't panic on a range the file made NaN.
+            if value.is_finite() {
+                *c = value.max(lo.min(hi)).min(lo.max(hi));
+            }
+        }
+    }
 }
 
 fn unpremultiply(image: &mut ImageData, alpha: &[u8], matte_rgb: &[u8]) {
@@ -1727,6 +1821,72 @@ fn get_rgb_data(
 
     let mut output = vec![0; width as usize * height as usize * 3];
     cs.convert_f32(decoded, &mut output, false);
+
+    Some(RgbData {
+        data: output,
+        width,
+        height,
+        interpolate,
+        one_bit,
+        scale_factors,
+    })
+}
+
+/// Matte patch (pdfcraft #7291): `decoded` converted to RGB with each pixel on its own, so a tint
+/// transform that gives the wrong number of components shifts no other pixel (patch 28's table
+/// converts each entry on its own), and each colour converted once however many pixels have it,
+/// as that table did before the matte took the image off it.
+fn get_rgb_data_converted_once(
+    decoded: &[f32],
+    width: u32,
+    height: u32,
+    scale_factors: (f32, f32),
+    cs: &ColorSpace,
+    interpolate: bool,
+    one_bit: bool,
+) -> Option<RgbData> {
+    // To prevent a panic when calling the `chunks` method.
+    let n = usize::from(cs.num_components());
+    if n == 0 {
+        return None;
+    }
+
+    let mut output = vec![0; width as usize * height as usize * 3];
+    // At most this many colours are kept, so the memory stays bounded. When that many are, a new
+    // colour replaces one kept colour picked pseudo-randomly, not all of them, so a colour that
+    // repeats later in the image is still converted about once, and colours that recur in each
+    // row stay kept even when a row has more colours than the cache.
+    const MAX_KEPT: usize = 4096;
+    let mut converted: HashMap<Vec<u32>, [u8; 3]> = HashMap::new();
+    let mut kept: Vec<Vec<u32>> = Vec::new();
+    // xorshift64 with a fixed seed, so an image always draws with the same conversions.
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut key = Vec::with_capacity(n);
+    for (pixel, rgb) in decoded.chunks_exact(n).zip(output.chunks_exact_mut(3)) {
+        key.clear();
+        key.extend(pixel.iter().map(|component| component.to_bits()));
+        if let Some(colour) = converted.get(key.as_slice()) {
+            rgb.copy_from_slice(colour);
+            continue;
+        }
+        // A failed conversion leaves black, as in `get_rgb_data`.
+        let mut colour = [0_u8; 3];
+        let _ = cs.convert_f32(pixel, &mut colour, false);
+        if kept.len() < MAX_KEPT {
+            kept.push(key.clone());
+        } else {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let slot = (state % MAX_KEPT as u64) as usize;
+            if let Some(entry) = kept.get_mut(slot) {
+                let dropped = core::mem::replace(entry, key.clone());
+                converted.remove(&dropped);
+            }
+        }
+        converted.insert(key.clone(), colour);
+        rgb.copy_from_slice(&colour);
+    }
 
     Some(RgbData {
         data: output,
@@ -1919,6 +2079,9 @@ fn rgb_via_lookup(
             table_input.push(decode_sample(sample, bits_per_component, *range));
         }
     }
+    // Matte patch (pdfcraft #7291): in the units `convert_f32` takes, as the direct path brings them.
+    let unit_lab = cs.decodes_unit_lab(decode);
+    let _ = cs.to_converter_units(&mut table_input, f32::from(bits_per_component), decode);
     let mut table = vec![0; entries * 3];
     convert_each(cs, &table_input, n, &mut table);
 
@@ -1935,7 +2098,12 @@ fn rgb_via_lookup(
     if whole < pixels {
         let tail: Vec<f32> = (whole * n..total)
             .map(|i| match (components.get(i), decode.get(i % n)) {
-                (Some(s), Some(range)) if i < used => decode_sample(*s, bits_per_component, *range),
+                (Some(s), Some(range)) if i < used => {
+                    let value = decode_sample(*s, bits_per_component, *range);
+                    // Matte patch (pdfcraft #7291): as the table's entries; padding stays 0, as the
+                    // direct path pads after converting the units.
+                    if unit_lab { unit_lab_to_physical(i % n, value) } else { value }
+                }
                 _ => 0.0,
             })
             .collect();
@@ -1990,5 +2158,280 @@ mod tests {
 
         assert_eq!(get_components(&[0x41], 1, 1, &color_space, 16), Some(vec![0x4100]));
         assert_eq!(get_components(&[0x01, 0x02, 0x03], 2, 1, &color_space, 16), Some(vec![0x0102, 0x0300]));
+    }
+
+    /// Matte patch (pdfcraft #7291) tests: a soft mask's `/Matte` is removed in the image's own colour
+    /// space, before the colours are converted, and an ICC `/Lab` image's components reach the
+    /// converter in the units it takes on every path.
+    mod matte_source_space {
+        use super::super::{ImageData, ImageXObject, decode_raster};
+        use crate::color::{ColorSpace, Ink, Plate};
+        use crate::cache::Cache;
+        use crate::interpret::WarningSinkFn;
+        use hayro_syntax::Pdf;
+        use hayro_syntax::object::{Object, ObjectIdentifier, Stream};
+        use std::sync::Arc;
+
+        /// A PDF whose objects, from 1, are `objects`, then its catalog and an empty page tree.
+        fn pdf(objects: &[Vec<u8>]) -> Pdf {
+            let catalog = objects.len() + 1;
+            let mut objects = objects.to_vec();
+            objects.push(format!("<< /Type /Catalog /Pages {} 0 R >>", catalog + 1).into_bytes());
+            objects.push(b"<< /Type /Pages /Count 0 /Kids [] >>".to_vec());
+            let mut out = b"%PDF-1.7\n".to_vec();
+            let mut offsets = Vec::new();
+            for (i, body) in objects.iter().enumerate() {
+                offsets.push(out.len());
+                out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+                out.extend_from_slice(body);
+                out.extend_from_slice(b"\nendobj\n");
+            }
+            let xref = out.len();
+            out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+            for offset in offsets {
+                out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+            }
+            out.extend_from_slice(format!("trailer\n<< /Size {} /Root {catalog} 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+            Pdf::new(out).expect("synthetic pdf")
+        }
+
+        /// A stream object with the entries `dict` and the content `data`.
+        fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+            let mut out = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+            out.extend_from_slice(data);
+            out.extend_from_slice(b"\nendstream");
+            out
+        }
+
+        /// The RGB that object 1 of `objects`, an image, decodes to.
+        fn decode(objects: &[Vec<u8>]) -> Vec<u8> {
+            let pdf = pdf(objects);
+            let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(1, 0)).expect("image");
+            let sink: WarningSinkFn = Arc::new(|_| {});
+            let cache = Cache::new();
+            let image = ImageXObject::new(&stream, |_| None, &sink, None, &cache, None, false, None, None).expect("image object");
+            match decode_raster(&image, None).expect("decoded").image {
+                ImageData::Rgb(rgb) => rgb.data,
+                ImageData::Luma(luma) => luma.data.iter().flat_map(|&v| [v; 3]).collect(),
+            }
+        }
+
+        /// A `width` × 1 image in `space` with the samples `data` and the extra entries
+        /// `extra`; with a 1 × 1 soft mask of `alpha` and `/Matte [matte]` when `matte` is
+        /// given. `more` are objects from 3 on.
+        fn image(space: &str, bpc: u8, width: u32, extra: &str, data: &[u8], mask: Option<(u8, &str)>, more: &[Vec<u8>]) -> Vec<u8> {
+            let common = format!("/Type /XObject /Subtype /Image /Width {width} /Height 1");
+            let smask = if mask.is_some() { "/SMask 2 0 R" } else { "" };
+            let (alpha, matte) = mask.unwrap_or((255, ""));
+            let mut objects = vec![
+                stream(&format!("{common} /BitsPerComponent {bpc} /ColorSpace {space} {extra} {smask}"), data),
+                stream(&format!("{common} /BitsPerComponent 8 /ColorSpace /DeviceGray /Matte [{matte}]"), &vec![alpha; width as usize]),
+            ];
+            objects.extend_from_slice(more);
+            decode(&objects)
+        }
+
+        fn close(a: &[u8], b: &[u8]) -> bool {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 2)
+        }
+
+        /// An s15Fixed16Number (ICC.1 §4.6).
+        fn s15f16(value: f64) -> [u8; 4] {
+            ((value * 65536.0).round() as i32).to_be_bytes()
+        }
+
+        /// An ICC v2 Lab input profile (ICC.1:2001-04 §6) whose `A2B0` lookup (`lut8Type`,
+        /// §6.5.7) is the identity: the device colour is CIELAB itself.
+        fn lab_profile() -> Vec<u8> {
+            let mut lut = [b"mft1".as_slice(), &[0; 4], &[3, 3, 2, 0]].concat();
+            for value in [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] {
+                lut.extend_from_slice(&s15f16(value));
+            }
+            for _ in 0..3 {
+                lut.extend(0..=255_u8);
+            }
+            // Two grid points per component, the last varying fastest.
+            for point in 0..8 {
+                for shift in [2, 1, 0] {
+                    lut.push(if (point >> shift) & 1 == 1 { 255 } else { 0 });
+                }
+            }
+            for _ in 0..3 {
+                lut.extend(0..=255_u8);
+            }
+            let white = [s15f16(0.9642), s15f16(1.0), s15f16(0.8249)].concat();
+            let wtpt = [b"XYZ ".as_slice(), &[0; 4], &white].concat();
+            let tags = [(*b"wtpt", wtpt), (*b"A2B0", lut)];
+
+            let start = 128 + 4 + 12 * tags.len();
+            let (mut table, mut data) = (Vec::new(), Vec::new());
+            for (signature, tag) in &tags {
+                table.extend_from_slice(signature);
+                table.extend_from_slice(&((start + data.len()) as u32).to_be_bytes());
+                table.extend_from_slice(&(tag.len() as u32).to_be_bytes());
+                data.extend_from_slice(tag);
+                data.resize(data.len().next_multiple_of(4), 0);
+            }
+            let mut header = vec![0_u8; 128];
+            header[0..4].copy_from_slice(&((start + data.len()) as u32).to_be_bytes());
+            header[8..12].copy_from_slice(&[2, 0x10, 0, 0]);
+            header[12..16].copy_from_slice(b"scnr");
+            header[16..20].copy_from_slice(b"Lab ");
+            header[20..24].copy_from_slice(b"Lab ");
+            header[36..40].copy_from_slice(b"acsp");
+            header[68..80].copy_from_slice(&white);
+            [header, (tags.len() as u32).to_be_bytes().to_vec(), table, data].concat()
+        }
+
+        /// The issue's fixture (pdfcraft#7251): CalGray with `/Gamma 4`, white at half alpha,
+        /// and the same white preblended with a black matte, 128 = 0 + 128/255 × (255 − 0).
+        /// Both are white once the preblending is removed; removing it after the gamma left the
+        /// preblended one dark.
+        #[test]
+        fn a_matte_is_removed_before_a_calgray_image_is_converted() {
+            let space = "[/CalGray << /WhitePoint [.9505 1 1.089] /Gamma 4 >>]";
+            let straight = image(space, 8, 1, "", &[255], Some((128, "")), &[]);
+            let preblended = image(space, 8, 1, "", &[128], Some((128, "0")), &[]);
+            assert!(close(&preblended, &straight), "preblended {preblended:?}, straight {straight:?}");
+        }
+
+        /// An extended unit `/Decode` (`[0 2 0 2 0 2]`) still gives an ICC `/Lab` image's
+        /// components in the profile's unit encoding: sample s draws as sample 2s does under
+        /// the default `/Decode`, and that is the colour L\* 50 a\* 0 b\* 0 (a mid grey), not
+        /// the near black of taking the unit values for physical L\*a\*b\*.
+        #[test]
+        fn an_extended_unit_lab_decode_draws_as_the_default_decode() {
+            let profile = [stream("/N 3", &lab_profile())];
+            let space = "[/ICCBased 3 0 R]";
+            // 16 bits a component, so both take the same (non-byte) path.
+            let sample = |v: u16| [v.to_be_bytes(), 32896_u16.to_be_bytes(), 32896_u16.to_be_bytes()].concat();
+            let default = image(space, 16, 1, "", &sample(32768), None, &profile);
+            let extended = image(space, 16, 1, "/Decode [0 2 0 2 0 2]", &[16384_u16.to_be_bytes(), 16448_u16.to_be_bytes(), 16448_u16.to_be_bytes()].concat(), None, &profile);
+            assert!(default.iter().all(|&c| (100..140).contains(&c)), "default /Decode: {default:?}");
+            assert!(close(&extended, &default), "extended {extended:?}, default {default:?}");
+        }
+
+        /// An ICC `/Lab` image converted through patch 28's table (more pixels than its 4096
+        /// entries) draws the colours one converted pixel by pixel (no more pixels than
+        /// entries) does: the table's entries reach the converter in the same units.
+        #[test]
+        fn icc_lab_images_on_either_side_of_the_lookup_threshold_draw_alike() {
+            let profile = [stream("/N 3", &lab_profile())];
+            let space = "[/ICCBased 3 0 R]";
+            // 4 bits a component, samples 8 8 8: two pixels a 12-bit row of three bytes.
+            let row = |width: usize| [0x88_u8, 0x88, 0x88].repeat(width.div_ceil(2));
+            let direct = image(space, 4, 4096, "", &row(4096), None, &profile);
+            let looked_up = image(space, 4, 4098, "", &row(4098), None, &profile);
+            let (direct, looked_up) = (&direct[..3], &looked_up[..3]);
+            assert!(direct.iter().all(|&c| c > 64), "direct: {direct:?}");
+            assert!(close(looked_up, direct), "looked up {looked_up:?}, direct {direct:?}");
+        }
+
+        /// An ICC `/Lab` space whose `/Range` is only part of the unit encoding keeps its 8-bit
+        /// samples off the byte path, which would stretch them over the whole encoding: the
+        /// largest L\* sample under `/Range [0 .5 0 1 0 1]` draws as L\* 50 does under the
+        /// whole range.
+        #[test]
+        fn a_part_unit_lab_range_maps_8_bit_samples_through_it() {
+            let space = "[/ICCBased 3 0 R]";
+            let half_l = image(space, 8, 1, "", &[255, 128, 128], None, &[stream("/N 3 /Range [0 .5 0 1 0 1]", &lab_profile())]);
+            let whole = image(space, 16, 1, "", &[32768_u16.to_be_bytes(), 32896_u16.to_be_bytes(), 32896_u16.to_be_bytes()].concat(), None, &[stream("/N 3", &lab_profile())]);
+            assert!(close(&half_l, &whole), "part range {half_l:?}, whole range {whole:?}");
+        }
+
+        /// A single colour in an ICC `/Lab` space whose `/Range` is part of the unit encoding
+        /// is still in that encoding, as an image sample is: the colour `.5 .502 .502` under
+        /// `/Range [0 .5 0 1 0 1]` draws as the largest L\* sample of an image in that space.
+        #[test]
+        fn a_part_unit_lab_range_draws_a_single_colour_as_an_image_sample() {
+            let profile = stream("/N 3 /Range [0 .5 0 1 0 1]", &lab_profile());
+            let pdf = pdf(&[b"[/ICCBased 2 0 R]".to_vec(), profile.clone()]);
+            let object = pdf.xref().get::<Object<'_>>(ObjectIdentifier::new(1, 0)).expect("space");
+            let space = ColorSpace::new(object, &Cache::new()).expect("ICC space");
+            let [r, g, b, _] = space.to_rgba(&[0.5, 128.0 / 255.0, 128.0 / 255.0], 1.0, false).to_rgba8();
+            let sample = image("[/ICCBased 3 0 R]", 8, 1, "", &[255, 128, 128], None, &[profile]);
+            assert!(close(&[r, g, b], &sample), "colour {:?}, image {sample:?}", [r, g, b]);
+        }
+
+        /// A matted spot-colour image whose first 4096 colours fill the converted-once cache
+        /// still converts a colour repeated after them once, not once per pixel.
+        #[test]
+        fn a_colour_repeated_after_the_cache_fills_is_converted_once() {
+            let (distinct, repeated) = (4096_usize, 20000_usize);
+            let width = distinct + repeated;
+            let space = "[/Separation /Spot /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>]";
+            let mut samples: Vec<u8> = (0..distinct as u16).flat_map(u16::to_be_bytes).collect();
+            samples.extend(4096_u16.to_be_bytes().repeat(repeated));
+            let before = crate::color::tint_transform_runs();
+            let _ = image(space, 16, width as u32, "", &samples, Some((255, "0")), &[]);
+            let runs = crate::color::tint_transform_runs() - before;
+            assert!(runs < (distinct + repeated / 2) as u64, "{runs} tint transform runs for {} colours", distinct + 1);
+        }
+
+        /// A matted spot-colour image whose rows each repeat one more colour than the
+        /// converted-once cache keeps still converts most colours once, not once per row.
+        #[test]
+        fn colours_recurring_in_rows_longer_than_the_cache_stay_kept() {
+            let (row, rows) = (4097_usize, 50_usize);
+            let space = "[/Separation /Spot /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>]";
+            let samples: Vec<u8> = (0..rows).flat_map(|_| (0..row as u16).flat_map(u16::to_be_bytes)).collect();
+            let before = crate::color::tint_transform_runs();
+            let _ = image(space, 16, (row * rows) as u32, "", &samples, Some((255, "0")), &[]);
+            let runs = crate::color::tint_transform_runs() - before;
+            assert!(runs < (2 * row) as u64, "{runs} tint transform runs for {rows} rows of {row} colours");
+        }
+
+        /// The RGB (film) object 1 of `objects` decodes to on the black plate.
+        fn decode_on_plate(objects: &[Vec<u8>], spots_as_process: bool) -> Vec<u8> {
+            let pdf = pdf(objects);
+            let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(1, 0)).expect("image");
+            let sink: WarningSinkFn = Arc::new(|_| {});
+            let cache = Cache::new();
+            let image = ImageXObject::new(&stream, |_| None, &sink, None, &cache, None, false, None, None).expect("image object");
+            let plate = Plate { ink: Ink::Black, overprint: false, simulation: None, spots_as_process };
+            match decode_raster(&image.for_plate(&plate), None).expect("decoded").image {
+                ImageData::Rgb(rgb) => rgb.data,
+                ImageData::Luma(luma) => luma.data.iter().flat_map(|&v| [v; 3]).collect(),
+            }
+        }
+
+        /// An 8-bit ICC `/Lab` image on a plate with an opaque soft mask and a `/Matte` draws as
+        /// it does without the matte: the plate's components reach the space it wraps in the
+        /// physical L\*a\*b\* it takes.
+        #[test]
+        fn an_opaque_matte_leaves_an_icc_lab_image_on_a_plate_as_it_was() {
+            let profile = stream("/N 3", &lab_profile());
+            let common = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8";
+            let sample = [128_u8, 128, 128];
+            let plain = decode_on_plate(&[stream(&format!("{common} /ColorSpace [/ICCBased 3 0 R]"), &sample), stream("/N 1", b"x"), profile.clone()], false);
+            let matted = decode_on_plate(
+                &[
+                    stream(&format!("{common} /ColorSpace [/ICCBased 3 0 R] /SMask 2 0 R"), &sample),
+                    stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Matte [0 0 0]", &[255]),
+                    profile,
+                ],
+                false,
+            );
+            assert!(plain[0] < 250, "a mid grey puts some black on the plate: {plain:?}");
+            assert!(close(&matted, &plain), "matted {matted:?}, plain {plain:?}");
+        }
+
+        /// A matted spot-colour image on a plate still runs its tint transform once per colour,
+        /// not once per pixel.
+        #[test]
+        fn a_matted_spot_colour_image_on_a_plate_converts_each_colour_once() {
+            let width = 5000;
+            let space = "[/Separation /Spot /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>]";
+            let common = format!("/Type /XObject /Subtype /Image /Width {width} /Height 1 /BitsPerComponent 8");
+            let objects = [
+                stream(&format!("{common} /ColorSpace {space} /SMask 2 0 R"), &vec![200; width]),
+                stream(&format!("{common} /ColorSpace /DeviceGray /Matte [0]"), &vec![255; width]),
+            ];
+            let before = crate::color::tint_transform_runs();
+            let film = decode_on_plate(&objects, true);
+            let runs = crate::color::tint_transform_runs() - before;
+            assert!(film[0] < 250, "the spot colour puts black on the plate: {:?}", &film[..3]);
+            assert!(runs < width as u64 / 100, "{runs} tint transform runs for one colour");
+        }
     }
 }
