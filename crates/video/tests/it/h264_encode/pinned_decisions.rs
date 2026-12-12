@@ -47,15 +47,16 @@ fn cfg(profile: Profile, preset: Preset, rate: RateControl) -> EncoderConfig {
 
 /// Pinned on this crate's encoder. FilmCraft's copy, which these tests come from, pinned
 /// 0x6223db8241eb7da1, 0x721d6e683f965bf1, 0x777291d54c75c320 and 0x72ff5e78a3f0e46e; this encoder
-/// gives exactly those with the 16x16 search's extra start candidates (skip, zero and co-located
+/// gave exactly those with the 16x16 search's extra start candidates (skip, zero and co-located
 /// vectors) left out and FilmCraft's writer name in the SEI (whose size the bitrate modes count).
+/// The two bitrate cases have changed since, with the one-pass rate control's spread over the GOP (#5350).
 #[test]
 fn coded_slices_are_pinned() {
     let cases = [
         ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x1641_6fcb_1180_8977u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x4d7f_6862_4134_8043),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x5f57_bd75_8e1d_4b9d),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x6dae_85ee_6ec3_7bf7),
-        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x47a8_004e_fb1a_6a17),
+        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xe30b_a686_1859_cba6),
     ];
     let got: Vec<u64> = cases.iter().map(|(_, c, _)| slices_hash(c.clone(), 20)).collect();
     for ((name, _, _), got) in cases.iter().zip(&got) {
@@ -70,9 +71,9 @@ fn coded_slices_are_pinned() {
 fn filmcraft_writer_keeps_shared_search_decisions_pinned() {
     let cases = [
         ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x6223_db82_41eb_7da1u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x721d_6e68_3f96_5bf1),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xabf4_9fc1_425b_3add),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x7772_91d5_4c75_c320),
-        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x72ff_5e78_a3f0_e46e),
+        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x267e_bfd0_47bf_c063),
     ];
     let got: Vec<u64> = cases
         .iter()
