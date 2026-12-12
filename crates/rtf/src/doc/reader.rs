@@ -517,6 +517,7 @@ impl Reader {
             c.borders = d.borders.any_visible().then_some(d.borders);
             c.header = self.row_header;
             c.valign = d.valign;
+            c.direction = d.direction;
             match d.vmerge {
                 1 => c.rowspan = 2,
                 2 => c.covered = true,
