@@ -14,6 +14,7 @@ use crate::{MediaId, Xfrm, emu_to_pt};
 use craft_xml::{El, Local, value};
 
 use crate::part::Source;
+use crate::xmlx;
 
 pub fn pt(e: &El, name: &str) -> Option<f64> {
     e.attr_local(name).and_then(value::to_i64_lossy).map(emu_to_pt)
@@ -443,6 +444,33 @@ fn spacing(e: &El) -> Option<Spacing> {
     e.child(Local("spcPts")).map(|p| Spacing::Pts(p.attr_local("val").and_then(value::to_f64).unwrap_or(0.0).clamp(0.0, 1_000_000.0) / 100.0))
 }
 
+/// The `a:ext` children of `parent`'s `a:extLst` that a reader doesn't model, as text that can
+/// be written back (see [`Source::keep_listed`]: a prefix the `a:extLst` itself declares stays
+/// declared). Extensions whose URI is in `skip` (the ones the reader models), that have no URI
+/// or that hold a relationship id (meaningless once written into another part) are left out,
+/// and at most [`xmlx::MAX_KEPT_EXTS`] extensions and [`xmlx::MAX_KEPT_EXT_BYTES`] bytes are
+/// kept, from the first [`xmlx::MAX_SCANNED_EXTS`]. `None` when nothing is kept.
+pub fn kept_exts(src: &dyn Source, parent: &El, skip: &[&str]) -> Option<String> {
+    let list = parent.child(Local("extLst"))?;
+    let list_ns: Vec<(String, String)> = list.attrs.iter().filter(|(k, _)| k == "xmlns" || k.starts_with("xmlns:")).cloned().collect();
+    let mut out = String::new();
+    let mut count = 0;
+    for e in list.children(Local("ext")).take(xmlx::MAX_SCANNED_EXTS) {
+        if count == xmlx::MAX_KEPT_EXTS {
+            break;
+        }
+        if e.attr_local("uri").is_none_or(|u| skip.contains(&u)) || xmlx::has_rel_refs(e) {
+            continue;
+        }
+        let kept = src.keep_listed(e, &list_ns);
+        if out.len().saturating_add(kept.len()) <= xmlx::MAX_KEPT_EXT_BYTES {
+            out.push_str(&kept);
+            count += 1;
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// `a:pPr` / `a:lvlNpPr` → (level, paragraph props, default run props).
 pub fn ppr(src: &mut dyn Source, p: &El) -> (Option<u8>, ParaProps, Option<RunProps>) {
     let mut pp = ParaProps {
@@ -456,6 +484,7 @@ pub fn ppr(src: &mut dyn Source, p: &El) -> (Option<u8>, ParaProps, Option<RunPr
         latin_line_break: p.attr_local("latinLnBrk").and_then(value::to_bool),
         hanging_punct: p.attr_local("hangingPunct").and_then(value::to_bool),
         default_tab: pt(p, "defTabSz"),
+        raw_ext: kept_exts(src, p, &[]),
         ..Default::default()
     };
     let lvl = p.attr_local("lvl").and_then(value::to_u32_lossy).map(|l| l.min(8) as u8);
@@ -590,6 +619,7 @@ pub fn rpr(src: &mut dyn Source, r: &El) -> RunProps {
         kern: r.attr_local("kern").and_then(value::to_f64).map(|k| (k / 100.0).clamp(0.0, 4000.0)),
         no_proof: r.attr_local("noProof").and_then(value::to_bool),
         normalize_height: r.attr_local("normalizeH").and_then(value::to_bool),
+        raw_ext: kept_exts(src, r, &[]).map(std::sync::Arc::from),
         ..Default::default()
     };
     for e in r.elements() {
@@ -748,6 +778,70 @@ pub fn paragraph(src: &mut dyn Source, p: &El) -> Paragraph {
 mod tests {
     use super::*;
     use crate::xmlx::parse;
+
+    const EXT: &str = r#"<a:ext uri="{11111111-2222-3333-4444-555555555555}"><t:data xmlns:t="urn:test" v="1"/></a:ext>"#;
+
+    fn kept(x: &str) -> Option<String> {
+        kept_exts(&crate::part::NoSource, &parse(x.as_bytes()).unwrap(), &[])
+    }
+
+    #[test]
+    fn paragraph_and_run_properties_keep_extensions_they_do_not_model() {
+        let p = parse(
+            format!(r#"<a:pPr xmlns:a="a" algn="ctr"><a:defRPr b="1"><a:extLst>{EXT}</a:extLst></a:defRPr><a:extLst>{EXT}</a:extLst></a:pPr>"#)
+                .as_bytes(),
+        )
+        .unwrap();
+        let (_, pp, def) = ppr(&mut crate::part::NoSource, &p);
+        assert!(pp.raw_ext.as_deref().is_some_and(|r| r.contains("urn:test")), "{pp:?}");
+        assert!(def.and_then(|d| d.raw_ext).is_some_and(|r| r.contains("urn:test")));
+    }
+
+    #[test]
+    fn an_extension_with_a_relationship_id_or_no_uri_is_not_kept() {
+        let x = r#"<a:rPr xmlns:a="a" xmlns:r="r"><a:extLst><a:ext uri="{1}"><t:p xmlns:t="t" r:embed="rId4"/></a:ext><a:ext><t:q xmlns:t="t"/></a:ext></a:extLst></a:rPr>"#;
+        assert_eq!(kept(x), None);
+    }
+
+    #[test]
+    fn kept_extensions_stop_at_the_byte_cap_and_skip_the_uris_the_reader_models() {
+        let big = format!(r#"<a:ext uri="{{2}}"><t:d xmlns:t="t" v="{}"/></a:ext>"#, "x".repeat(xmlx::MAX_KEPT_EXT_BYTES));
+        let r = kept(&format!(r#"<a:rPr xmlns:a="a"><a:extLst>{EXT}{big}</a:extLst></a:rPr>"#)).unwrap();
+        assert!(r.contains("urn:test") && r.len() <= xmlx::MAX_KEPT_EXT_BYTES, "{}", r.len());
+        let d = parse(format!(r#"<a:rPr xmlns:a="a"><a:extLst>{EXT}</a:extLst></a:rPr>"#).as_bytes()).unwrap();
+        assert_eq!(kept_exts(&crate::part::NoSource, &d, &["{11111111-2222-3333-4444-555555555555}"]), None);
+    }
+
+    #[test]
+    fn skipped_extensions_do_not_count_against_the_kept_extension_cap() {
+        let rel = r#"<a:ext uri="{1}"><t:p xmlns:t="t" r:embed="rId4"/></a:ext>"#;
+        let x = format!(r#"<a:rPr xmlns:a="a" xmlns:r="r"><a:extLst>{rel}{}</a:extLst></a:rPr>"#, EXT.repeat(xmlx::MAX_KEPT_EXTS + 1));
+        assert_eq!(kept(&x).unwrap().matches("<a:ext ").count(), xmlx::MAX_KEPT_EXTS);
+    }
+
+    #[test]
+    fn a_default_namespace_declared_on_the_extension_list_stays_declared() {
+        let x = r#"<a:rPr xmlns:a="a"><a:extLst xmlns="urn:payload"><a:ext uri="{3}"><data v="1"/></a:ext></a:extLst></a:rPr>"#;
+        let ext = parse(kept(x).unwrap().as_bytes()).unwrap();
+        assert_eq!(ext.attrs.iter().find(|(k, _)| k == "xmlns").map(|(_, v)| v.as_str()), Some("urn:payload"));
+        let own = r#"<a:rPr xmlns:a="a"><a:extLst xmlns="urn:payload"><a:ext uri="{3}"><data xmlns="urn:own" v="1"/></a:ext></a:extLst></a:rPr>"#;
+        assert!(!kept(own).unwrap().contains("urn:payload"));
+    }
+
+    #[test]
+    fn the_runs_one_text_splits_into_share_one_copy_of_its_kept_extensions() {
+        // A hostile run with a large extension and many line breaks must not copy the extension
+        // into every piece.
+        let x = format!(
+            r#"<a:p xmlns:a="a"><a:r><a:rPr><a:extLst>{EXT}</a:extLst></a:rPr><a:t>{}</a:t></a:r></a:p>"#,
+            "x
+"
+            .repeat(100)
+        );
+        let para = paragraph(&mut crate::part::NoSource, &parse(x.as_bytes()).unwrap());
+        let exts: Vec<_> = para.runs.iter().filter_map(|r| r.props.raw_ext.as_ref()).collect();
+        assert!(exts.len() > 100 && exts.windows(2).all(|w| std::sync::Arc::ptr_eq(w[0], w[1])), "{}", exts.len());
+    }
 
     #[test]
     fn nested_math_text_is_taken_once() {

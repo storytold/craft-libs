@@ -38,6 +38,8 @@ pub use anim::{AnimClass, AnimStart, Animation, Transition};
 
 /// Extension URI of the PowerPoint 2010 section list in `presentation.xml`.
 pub(crate) const SECTION_EXT_URI: &str = "{521415D9-36F7-43E2-AB2F-B90AF26B5E84}";
+/// The `p:cNvPr` extension that marks a shape decorative (`adec:decorative`).
+pub(crate) const DECORATIVE_EXT_URI: &str = "{C183D7F6-B498-43B3-948B-1728B52AA6E4}";
 
 /// Why a package could not be read or written.
 #[derive(Debug, thiserror::Error)]

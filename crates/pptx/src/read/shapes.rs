@@ -135,6 +135,11 @@ fn is_locked(l: &El) -> bool {
     set.iter().all(|a| l.attr_local(a).and_then(value::to_bool) == Some(true))
 }
 
+/// `p:cNvPr` extensions the reader models or deliberately doesn't keep: the decorative flag
+/// (read into [`Shape::decorative`]) and the shape's creation id, which names one particular
+/// object and would be duplicated by every copy of the shape.
+const CNVPR_OWN_EXTS: [&str; 2] = [crate::DECORATIVE_EXT_URI, "{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}"];
+
 /// Common non-visual properties (`p:nvSpPr`, `p:nvPicPr`…).
 fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
     let c = nv.and_then(|n| n.child(Local("cNvPr")));
@@ -147,6 +152,7 @@ fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
         s.click = c.child(Local("hlinkClick")).and_then(|h| dml::hyperlink(&mut Src(imp, part), h));
         s.hover = c.child(Local("hlinkHover")).and_then(|h| dml::hyperlink(&mut Src(imp, part), h));
         s.decorative = c.find(Local("decorative")).and_then(|d| d.attr_local("val").and_then(value::to_bool)).unwrap_or(false);
+        s.raw_ext = dml::kept_exts(&Src(imp, part), c, &CNVPR_OWN_EXTS);
     }
     if let Some(nv) = nv {
         for e in nv.elements() {
@@ -779,6 +785,7 @@ fn table(imp: &mut Imp, part: &Part, tbl: &El) -> Table {
         t.band_row = pr.attr_local("bandRow").and_then(value::to_bool).unwrap_or(false);
         t.band_col = pr.attr_local("bandCol").and_then(value::to_bool).unwrap_or(false);
         t.rtl = pr.attr_local("rtl").and_then(value::to_bool);
+        t.raw_ext = dml::kept_exts(&Src(imp, part), pr, &[]);
         if let Some(id) = pr.child(Local("tableStyleId")).map(|e| e.deep_text()) {
             // A style the file defines is drawn from its definition (by its GUID).
             // DeckCraft's own styles (written with GUIDs derived from their ids) map back to them.
