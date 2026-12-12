@@ -163,6 +163,33 @@ pub(crate) enum Transport {
     Pipe(PipeTransport),
 }
 
+/// Windows frame replies need a total transfer budget as well as a bound
+/// on how long a stalled reader can occupy a connection.
+#[cfg(any(windows, test))]
+struct PipeWriteBudget {
+    total: Duration,
+    idle: Duration,
+}
+
+#[cfg(any(windows, test))]
+impl PipeWriteBudget {
+    fn new(idle: Duration, server: bool, len: usize) -> Self {
+        // MAX_LINE counts content only. A full-size control reply also has
+        // a trailing newline. Only a frame payload can be larger.
+        let extra = if server && len > wire::MAX_LINE + 1 {
+            const BYTES_PER_SECOND: u32 = 64 * 1024 * 1024;
+            (Duration::from_secs(len as u64) / BYTES_PER_SECOND).min(Duration::from_secs(4))
+        } else {
+            Duration::ZERO
+        };
+        Self { total: idle.saturating_add(extra), idle }
+    }
+
+    fn remaining(&self, elapsed: Duration, stalled: Duration) -> Duration {
+        self.total.saturating_sub(elapsed).min(self.idle.saturating_sub(stalled))
+    }
+}
+
 /// Windows named pipes have no socket-style timeouts. Poll their nonblocking I/O so
 /// authentication and frame requests retain the same bounded waits as other transports.
 #[cfg(windows)]
@@ -233,15 +260,21 @@ impl Write for PipeTransport {
     }
 
     fn write_all(&mut self, mut buf: &[u8]) -> std::io::Result<()> {
-        // A slow reader must not get a fresh timeout for every chunk.
+        // Progress resets the idle timer only. Interrupted writes reset neither.
+        let budget = self.send_timeout.get().map(|limit| PipeWriteBudget::new(limit, self.stream.is_server(), buf.len()));
         let start = Instant::now();
+        let mut progress = start;
         while !buf.is_empty() {
-            let remaining = self.send_timeout.get().map(|limit| limit.saturating_sub(start.elapsed()));
+            let now = Instant::now();
+            let remaining = budget.as_ref().map(|limit| limit.remaining(now - start, now - progress));
             if remaining == Some(Duration::ZERO) {
                 return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "named pipe write timed out"));
             }
             match self.write_chunk(buf, remaining) {
-                Ok(n) => buf = &buf[n..],
+                Ok(n) => {
+                    buf = &buf[n..];
+                    progress = Instant::now();
+                }
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(err) => return Err(err),
             }
@@ -593,6 +626,28 @@ fn protocol_bound(data: Option<&Map<String, Value>>, key: &str) -> Result<u32, L
         return Err(LinkError::Invalid(format!("protocol_unsupported is missing {key}")));
     };
     u32::try_from(value).map_err(|_| LinkError::Invalid(format!("{key} does not fit in u32")))
+}
+
+#[cfg(test)]
+#[test]
+fn pipe_write_budget_extends_only_large_replies_and_bounds_stalls() {
+    let base = Duration::from_secs(2);
+    let zero = Duration::ZERO;
+    let cap = wire::FRAME_PAYLOAD_MAX as usize;
+    for (server, len) in [(false, cap), (true, wire::MAX_LINE), (true, wire::MAX_LINE + 1)] {
+        assert_eq!(PipeWriteBudget::new(base, server, len).remaining(base, zero), zero);
+    }
+
+    let half = PipeWriteBudget::new(base, true, 32 * 1024 * 1024);
+    assert_eq!(half.remaining(base, zero), Duration::from_millis(500));
+
+    let full = PipeWriteBudget::new(base, true, cap);
+    assert_eq!(full.remaining(zero, zero), base);
+    assert_eq!(full.remaining(base, base), zero);
+    assert_eq!(full.remaining(base, zero), base);
+    assert_eq!(full.remaining(Duration::from_secs(5), zero), Duration::from_secs(1));
+    assert_eq!(full.remaining(Duration::from_secs(6), zero), zero);
+    assert_eq!(PipeWriteBudget::new(base, true, cap * 2).remaining(Duration::from_secs(6), zero), zero);
 }
 
 #[cfg(all(test, unix))]
