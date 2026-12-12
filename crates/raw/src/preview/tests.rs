@@ -1077,3 +1077,21 @@ fn rawc_large_undefined_preview() {
     b.extend(&gray);
     assert_eq!(embedded_jpeg_preview(&b).as_deref().map(<[u8]>::len), Some(gray.len()));
 }
+
+#[test]
+fn rawc_jpeg_pointer_after_value_budget() {
+    // IFD0 spends the whole value budget, so the reader drops IFD1's
+    // JPEG pointer. A grey JPEG is also invisible to the byte scan.
+    let gray = sized_jpeg(640, 480, 1, 4096);
+    let mut b = b"II*\0\x10\0\0\0IIIICwaR".to_vec();
+    b.extend([1u16, 37500, 7].into_iter().flat_map(u16::to_le_bytes));
+    b.extend([1 << 20, 64 + gray.len() as u32, 34].into_iter().flat_map(u32::to_le_bytes));
+    b.extend([2u16, 0x201, 4].into_iter().flat_map(u16::to_le_bytes));
+    b.extend([1u32, 64].into_iter().flat_map(u32::to_le_bytes));
+    b.extend([0x202u16, 4].into_iter().flat_map(u16::to_le_bytes));
+    b.extend([1, gray.len() as u32, 0].into_iter().flat_map(u32::to_le_bytes));
+    assert_eq!(b.len(), 64);
+    b.extend(&gray);
+    b.resize(b.len() + (1 << 20), 0);
+    assert_eq!(embedded_jpeg_preview(&b).as_deref().map(<[u8]>::len), Some(gray.len()));
+}

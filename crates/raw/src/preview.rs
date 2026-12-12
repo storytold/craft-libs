@@ -480,21 +480,41 @@ fn preview_covering(bytes: &[u8], min_edge: Option<u32>, jpeg_only: bool) -> Opt
     for ifd in tiff.all_ifds() {
         candidates(bytes, ifd, 0, &mut found, &mut budget);
         // IIQ bounds TIFF value copies because the MakerNote can wrap the
-        // entire sensor. Inspect undefined JPEG spans even if omitted by that
-        // budget. bound_candidates deduplicates before walking JPEG headers.
+        // entire sensor. Inspect undefined JPEG spans and the JPEG pointer
+        // pair even if omitted by that budget. bound_candidates
+        // deduplicates before walking JPEG headers.
         if is_iiq
             && let Ok(dir) =
                 craft_tiff::directory_entries(bytes, ifd.offset, tiff.order, tiff.bigtiff, craft_tiff::ParseOptions::default().max_entries)
         {
+            let (mut jpeg_at, mut jpeg_len) = (None, None);
             for pos in dir.positions() {
-                if let Some(e) = craft_tiff::entry_span(bytes, pos, tiff.order, tiff.bigtiff, 0)
-                    && e.field_type == craft_tiff::FieldType::Undefined
+                let Some(e) = craft_tiff::entry_span(bytes, pos, tiff.order, tiff.bigtiff, 0) else { continue };
+                if e.field_type == craft_tiff::FieldType::Undefined
                     && e.len > 1024
                     && let Some(span) = file_span(bytes, e.start, e.len, &mut budget)
                     && span.starts_with(&[0xff, 0xd8])
                 {
                     found.push(span);
                 }
+                // One integer each, at most eight bytes inside the entry.
+                if matches!(e.tag, t::JPEG_INTERCHANGE_FORMAT | t::JPEG_INTERCHANGE_FORMAT_LENGTH)
+                    && e.count == 1
+                    && e.len <= 8
+                    && let Some(raw) = usize::try_from(e.start).ok().and_then(|at| bytes.get(at..at.checked_add(e.len as usize)?))
+                {
+                    let value = craft_tiff::decode_value(tiff.order, e.field_type, raw).get_u64(0);
+                    if e.tag == t::JPEG_INTERCHANGE_FORMAT {
+                        jpeg_at = value;
+                    } else {
+                        jpeg_len = value;
+                    }
+                }
+            }
+            if let (Some(off), Some(len)) = (jpeg_at, jpeg_len)
+                && let Some(span) = file_span(bytes, off, len, &mut budget)
+            {
+                found.push(span);
             }
         }
     }
