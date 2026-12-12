@@ -43,13 +43,32 @@ craft-winprint-gdi = { git = "https://github.com/storytold/winprint.rs", rev = "
 # of it (storytold/craft-libs#7230).
 log = "0.4"
 
-[lints]
-workspace = true
+# Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` can't be lifted for one
+# crate. Spooling PostScript as raw bytes needs `StartDocPrinterW` and `WritePrinter`, which the
+# safe wrappers in `winprint` and `winsafe` do not expose, so this crate copies the workspace
+# lints with `unsafe_code = "deny"`, and allows it only on the functions that make those calls
+# (AGENTS.md), as `crates/font-os-windows` does. Keep these tables in step with
+# `[workspace.lints]` in the root Cargo.toml.
+[lints.rust]
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures)"] }
+
+[lints.cargo]
+unused_workspace_dependencies = "allow"
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
 
 [target.'cfg(windows)'.dependencies]
 # The print-only copy of embedded fonts needs PDF object editing.
 craft-pdf = { workspace = true, features = ["content"] }
 craft-jpeg = { workspace = true }
+# The PostScript transport (src/postscript.rs): OpenPrinterW, GetPrinterDriverW,
+# StartDocPrinterW and WritePrinter for the spooler's RAW datatype (MIT OR Apache-2.0).
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Printing"] }
 # Printing without starting anything (storytold/pdfcraft#1107): the printer list (EnumPrinters)
 # and the job (Windows.Data.Pdf drawn with Direct2D into the XPS print API, options as a
 # PrintTicket) are safe wrappers over Win32 and WinRT (BSD-3-Clause). Its default `pdfium`
