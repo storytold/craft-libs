@@ -8,6 +8,7 @@ use crate::display::Text;
 use crate::form::Field;
 use crate::pickers::{Anchor9, ReferencePoint, Select};
 use crate::runtime::env::{ColumnSize, Label, UnitKind};
+use crate::runtime::focus::Initial;
 use crate::sections::Section;
 use craft_behavior::PixelSize;
 use craft_theme::variant::Tone;
@@ -186,7 +187,7 @@ impl<'a> CanvasSize<'a> {
             title,
             open,
             values,
-            held,
+            (held, Initial::FirstField),
             |ui, state| {
                 let size = state.size.original();
                 let has_background = state.has_background;

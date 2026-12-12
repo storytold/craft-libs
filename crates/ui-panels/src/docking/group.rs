@@ -19,7 +19,7 @@ use crate::layout_components::Row;
 use crate::menu::{GroupItem, Menu, PanelMenu, PanelRow};
 use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{self, CommandSet as _, CommandState, Commands as _};
-use crate::runtime::env::Label;
+use crate::runtime::env::{EnvValue, Label};
 use crate::runtime::focus::{self, FocusRequest, FocusTarget};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{Remember as _, sub};
@@ -27,7 +27,7 @@ use crate::sections::FooterBar;
 use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use crate::tabs::{PanelTabLook, Tab, TabKind, TabStrip, TornOff};
 use craft_behavior::{CursorIcon, CursorPriority, DockSide, IconId, Metrics, PartKey, PressPhase, Sense, keyed};
-use craft_theme::{ControlSize, GripMark, GripShape, Tokens};
+use craft_theme::{ControlSize, Tokens};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 use std::borrow::Cow;
 use std::fmt::Debug;
@@ -47,27 +47,45 @@ pub struct GroupGripStyle {
     marks: GripMarks,
 }
 
+/// Whether the dock's grips show their marks. An app sets it once at its root (`RootEnv::values`); this is how an app
+/// hides the grip marks. Every app that shows them shows the same marks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DockGripMarks {
+    /// Each grip shows a row of upright ticks in the theme's `line.grip`.
+    #[default]
+    Shown,
+    /// No marks. The grip strips stay, with their drag, their focus ring and the height they have when the marks are
+    /// zero high; a toolbar's grip and a floating panel's edge keep their hit areas.
+    Hidden,
+}
+
+/// How many ticks a grip's row has, at every display scale.
+const GRIP_TICK_COUNT: u16 = 11;
+/// How tall a grip tick is, in points.
+const GRIP_TICK_LENGTH: f32 = 5.0;
+/// How wide a grip tick is, in points.
+const GRIP_TICK_WIDTH: f32 = 1.0;
+/// The space between two grip ticks, in points.
+const GRIP_TICK_GAP: f32 = 1.0;
+
 /// The row of marks a dock grip shows, centred on the grip, in the theme's `line.grip` (photocraft#16406: the
-/// references' 0.83 of the panel was almost invisible on our darker panels). Its shape is the theme's `shape.grip`
-/// (photocraft#16426): ticks, dots or one level bar, how many, how large and how far apart; by default eleven upright ticks, a thin
-/// stroke wide, five points tall and a thin stroke apart. The marks keep their ink under the pointer. A toolbar's grip
-/// under its column bar and the grip above each icon group of a collapsed column paint the same marks, unless the app
-/// separates icon groups by a rule (`IconGroupSeparator::Rule`), where the groups have no grip strips.
+/// references' 0.83 of the panel was almost invisible on our darker panels): upright ticks, [`GRIP_TICK_COUNT`] of
+/// them, the same in every app and theme. The marks keep their ink under the pointer. A toolbar's grip under its column
+/// bar and the grip above each icon group of a collapsed column paint the same marks, unless the app separates icon
+/// groups by a rule (`IconGroupSeparator::Rule`), where the groups have no grip strips, or hides them
+/// ([`DockGripMarks::Hidden`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct GripMarks {
     ink: StyleColor,
-    shape: GripShape,
+    look: DockGripMarks,
 }
 
 impl GripMarks {
-    /// The marks in the tokens of `cx`.
+    /// The marks in the tokens and environment of `cx`.
     pub(super) fn style(cx: &StyleCx<'_>) -> Self {
-        GripMarks { ink: cx.color(cx.tokens.color.line.grip), shape: cx.tokens.shape.grip }
-    }
-
-    /// How tall the row is, in points.
-    pub(super) fn height(&self) -> f32 {
-        marks_height(self.shape)
+        GripMarks { ink: cx.color(cx.tokens.color.line.grip), look: cx.env::<DockGripMarks>() }
     }
 
     /// Paints the row in the grip strip `strip`: centred across it, and [`GRIP_ABOVE`] below its middle, so the strip
@@ -78,22 +96,19 @@ impl GripMarks {
 
     /// Paints the row centred on `centre`.
     fn paint(&self, ui: &PaintUi<'_>, centre: Pos2) {
-        let GripShape { mark, count, length, width, gap } = self.shape;
-        if mark == GripMark::Bar {
-            let bar = Rect::from_center_size(centre, Vec2::new(length, width));
-            ui.draw().fill(&PaintShape::Rect(bar, egui::CornerRadius::ZERO), self.ink);
+        if self.look == DockGripMarks::Hidden {
             return;
         }
-        let look = RuleLook { color: self.ink.egui(), width: RuleWidth::Points(width) };
-        ui.draw().grip_ticks(&look, centre, count.max(1), gap, self.height());
+        let look = RuleLook { color: self.ink.egui(), width: RuleWidth::Points(GRIP_TICK_WIDTH) };
+        ui.draw().grip_ticks(&look, centre, GRIP_TICK_COUNT, GRIP_TICK_GAP, GRIP_TICK_LENGTH);
     }
 }
 
-/// How tall a grip's row of `shape` is, in points: a tick's length, a dot's side, or the bar's thickness.
-fn marks_height(shape: GripShape) -> f32 {
-    match shape.mark {
-        GripMark::Ticks => shape.length,
-        GripMark::Dots | GripMark::Bar => shape.width,
+/// How tall a grip's row of marks is, in points; none when they are hidden.
+fn marks_height(look: DockGripMarks) -> f32 {
+    match look {
+        DockGripMarks::Shown => GRIP_TICK_LENGTH,
+        DockGripMarks::Hidden => 0.0,
     }
 }
 
@@ -102,10 +117,10 @@ fn marks_height(shape: GripShape) -> f32 {
 pub(super) const GRIP_ABOVE: f32 = 2.0;
 
 /// The height of a grip strip (above an icon group, under a tool rail's column bar): at least the least hit size, and
-/// tall enough that the theme's marks keep `space.gap.tight` below them and that plus [`GRIP_ABOVE`] above them, so
+/// tall enough that the marks keep `space.gap.tight` below them and that plus [`GRIP_ABOVE`] above them, so
 /// they never touch the strip's edge (photocraft#16426).
-pub(crate) fn grip_strip(tokens: &Tokens) -> f32 {
-    let marks = marks_height(tokens.shape.grip);
+pub(crate) fn grip_strip(cx: &StyleCx<'_>) -> f32 {
+    let (tokens, marks) = (cx.tokens, marks_height(cx.env::<DockGripMarks>()));
     tokens.size.hit.target.max(marks + 2.0 * tokens.space.gap.tight) + GRIP_ABOVE
 }
 
@@ -223,7 +238,8 @@ impl<P: Clone + Send + Sync + 'static> Component for GroupGrip<P> {
 const GRIP: PartKey = PartKey::new("grip");
 
 /// The width of the band a group is dragged by: an icon's room with the panel padding on each side. The strip keeps it
-/// free at its end, so long tab names shrink before the band narrows, as in the old dock headers.
+/// free at its end, so long tab names shrink before the band narrows, as in the old dock headers; beside
+/// [`PanelTabLook::Underline`] tabs the band narrows first (`DockGroup::tabs_keep`).
 fn grip_width(tokens: &Tokens) -> f32 {
     tokens.size.icon.lg + 2.0 * tokens.space.pad.regular
 }
@@ -581,9 +597,26 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         IconButton::new(self.panel_menu_icon.clone()).size(ControlSize::Sm).glyphs(self.panel_menu_glyphs).popup(PopupKind::Menu).label(name)
     }
 
+    /// Whether the drag band runs on over the gap before the panel menu button: under [`PanelTabLook::Underline`], whose
+    /// band narrows to that gap alone, so a cut title reaches up to the button.
+    fn band_takes_gap(&self) -> bool {
+        self.tab_look == PanelTabLook::Underline && self.shows_menu_button()
+    }
+
+    /// The drag band's width, and the least it narrows to.
+    fn band_widths(&self, tokens: &Tokens) -> (f32, f32) {
+        let gap = tokens.space.gap.item;
+        if self.band_takes_gap() { (grip_width(tokens) + gap, gap) } else { (grip_width(tokens), grip_least(tokens)) }
+    }
+
+    /// The gap between the drag band and the panel menu button.
+    fn menu_gap(&self, tokens: &Tokens) -> f32 {
+        if self.band_takes_gap() { 0.0 } else { tokens.space.gap.item }
+    }
+
     /// The room the panel menu button takes past the drag band, with the gap before it; none when it does not show.
     fn menu_room(&self, cx: &MeasureCx<'_, Self>) -> f32 {
-        if self.shows_menu_button() { cx.tokens.space.gap.item + cx.face(self.menu_face(cx.words::<DockWords>().panel_menu.clone())).x } else { 0.0 }
+        if self.shows_menu_button() { self.menu_gap(cx.tokens) + cx.face(self.menu_face(cx.words::<DockWords>().panel_menu.clone())).x } else { 0.0 }
     }
 
     /// The least room the strip takes to show the shown tab's first letters: the tab as the strip builds it (icon,
@@ -607,6 +640,24 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         }
         let size = cx.face(face);
         if tabs.len() > 1 { size.x + size.y } else { size.x }
+    }
+
+    /// The room the header keeps for the tabs before the drag band narrows: the shown tab's least room. Under
+    /// [`PanelTabLook::Underline`], whose shown tab is cut with the rest, every tab's whole title, so the band is at
+    /// its least before any title is cut. Beside items after the tabs ([`HeaderPlace::End`]) it stays the least room:
+    /// those items fill the room the tabs leave, so a room that counts both would follow from itself.
+    fn tabs_keep(&self, cx: &MeasureCx<'_, Self>) -> f32 {
+        let items_follow = self.extra.is_some() && matches!(self.place, HeaderPlace::End { .. });
+        if self.tab_look != PanelTabLook::Underline || items_follow {
+            return self.shown_tab_least(cx);
+        }
+        let panels = self.panels.as_slice();
+        let env = crate::runtime::env::Env::of(cx.ui);
+        let (tabs, marks) = (strip_tabs(panels, self.closable), tab_marks(cx.ui.ctx(), panels));
+        let whole =
+            panel_strip(Label::default(), self.tab_look).ideal_width(cx.ui, tabs.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &[], &env)));
+        // A whole point up, so no rounding of the line leaves the strip a hair short of the titles.
+        whole.ceil()
     }
 
     /// Starts a drag of the whole group: its drop region shows the group's name.
@@ -639,13 +690,13 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let words = cx.words::<DockWords>();
         let flow = craft_behavior::Flow::new(slot, cx.flow.is_rtl());
         // The band takes what the slot leaves past the panel menu button, which a narrowed header takes from the band.
-        let width = (slot.width() - self.menu_room(cx)).clamp(0.0, grip_width(cx.tokens));
+        let width = (slot.width() - self.menu_room(cx)).clamp(0.0, self.band_widths(cx.tokens).0);
         let (band, rest) = flow.take_start(width);
         let sense = if self.movable { Sense::CLICK | Sense::DRAG | Sense::FOCUS } else { Sense::CLICK | Sense::FOCUS };
         let _ = cx.header_part(HeaderEdge::End, GRIP, band).sense(sense).focusable();
         if self.shows_menu_button() {
             // An icon button is square: its side is the slot's room past the band and the gap.
-            let side = (slot.width() - width - cx.tokens.space.gap.item).max(0.0);
+            let side = (slot.width() - width - self.menu_gap(cx.tokens)).max(0.0);
             let end = rest.take_end(side).0;
             let height = side.min(slot.height());
             let top = if self.tab_look == PanelTabLook::Plain { slot.top() } else { slot.center().y - height / 2.0 };
@@ -833,17 +884,18 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
     }
 
     /// The drag band, then the panel menu button when it shows, at the header's end edge. In a header too narrow for
-    /// them, the host's items and the shown tab's least room, the band narrows to an icon's room, so the shown tab stays
-    /// visible. The host's items count with the width the header last handed forward for them; before it has, they
+    /// them, the host's items and the tabs' room (`tabs_keep`), the band narrows to its least (`band_widths`), so the shown
+    /// tab stays visible. The host's items count with the width the header last handed forward for them; before it has, they
     /// count as none.
     fn header_parts(&self, cx: &MeasureCx<'_, Self>) -> HeaderParts {
         let button = self.menu_room(cx);
-        let parts = HeaderParts::NONE.end(grip_width(cx.tokens) + button);
+        let (band, least) = self.band_widths(cx.tokens);
+        let parts = HeaderParts::NONE.end(band + button);
         if self.titled {
             return parts;
         }
         let host = self.extra.as_ref().and_then(|_| layout_memory::width(cx.ui.ctx(), host_items_key(sub(cx.id, "body")))).unwrap_or(0.0);
-        parts.end_narrows(grip_least(cx.tokens) + button, host + self.shown_tab_least(cx))
+        parts.end_narrows(least + button, host + self.tabs_keep(cx))
     }
 
     fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
@@ -969,6 +1021,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     return None;
                 }
                 let row = TabRow {
+                    id: cx.id,
                     anchor: self.anchor.clone(),
                     panels: self.panels.clone(),
                     marks,
@@ -1071,6 +1124,8 @@ pub(crate) fn strip_surface(look: PanelTabLook) -> SurfaceKind {
 /// outbox for what the user did.
 #[derive(MemoProps)]
 struct TabRow<'a, P> {
+    /// The group identity, independent of the scroll owner of the memoized tab row.
+    id: Id,
     /// The group's anchor panel, which names its drop spots.
     #[memo_props(hash = "a dock's panels are plain values it keys by their hash")]
     anchor: P,
@@ -1115,7 +1170,8 @@ struct StripTab<'t> {
     document: bool,
 }
 
-/// The tabs of a group's strip: the panels' tabs, then every panel's documents in panel order.
+/// The tabs of a group's strip: the panels' tabs, less that of a panel alone in its group that hides it, then every
+/// panel's documents in panel order.
 fn strip_tabs(panels: &[PanelTitle], closable: bool) -> Vec<StripTab<'_>> {
     let documents = panels.iter().flat_map(|panel| {
         panel.documents.iter().map(move |document| StripTab {
@@ -1127,8 +1183,10 @@ fn strip_tabs(panels: &[PanelTitle], closable: bool) -> Vec<StripTab<'_>> {
             document: true,
         })
     });
+    let alone = panels.len() == 1;
     panels
         .iter()
+        .filter(|panel| !(alone && panel.hide_lone_tab))
         .map(|panel| StripTab {
             key: panel.key,
             title: &panel.title,
@@ -1207,6 +1265,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
     let documents: Vec<PanelKey> = tabs.iter().filter(|tab| tab.document).map(|tab| tab.key).collect();
     // A press on a panel tab leaves key focus where it is, as in Photoshop: the document's keys keep working.
     let mut strip = panel_strip(name, row.look)
+        .id(row.id.with("tab strip"))
         .keeps_focus()
         .shown(shown_tab(panels, active))
         .tear_off()

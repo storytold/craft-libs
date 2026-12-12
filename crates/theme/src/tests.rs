@@ -143,6 +143,37 @@ fn materialcraft_hover_and_pressed_accents_follow_its_teal() {
     }
 }
 
+/// VectorCraft's Classic themes select text in a field with a fill that stands out from the field (at least 1.5:1
+/// against it, where the shared derivation gives about 1.3:1) and keeps the selected text readable on it. Other apps
+/// keep the theme's own selection.
+#[test]
+fn vectorcraft_classic_text_selection_stands_out_from_the_field() {
+    for id in ["craft.artcraft", "craft.pro", "craft.pro-light-gray"] {
+        let theme = builtins().iter().find(|theme| theme.id.as_str() == id).unwrap();
+        let app = theme.apps.keys().find(|app| app.as_str() == "vectorcraft").unwrap();
+        let other = theme.apps.keys().find(|app| app.as_str() == "photocraft").unwrap();
+        let modes = match theme.variants {
+            Variants::Both => vec![Mode::Light, Mode::Dark],
+            Variants::LightOnly => vec![Mode::Light],
+            Variants::DarkOnly => vec![Mode::Dark],
+        };
+        for mode in modes {
+            for contrast in [Contrast::Standard, Contrast::High] {
+                let appearance = Appearance { mode, contrast, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+                let tokens = resolve(theme, appearance, Some(app)).tokens;
+                let field = tokens.color(ColorToken::SurfaceSunken);
+                let shown = over(tokens.color(ColorToken::StateTextSelection), field);
+                let apart = contrast_ratio(shown, field);
+                assert!(apart >= 1.5, "{id} {mode:?} {contrast:?}: the selection against the field: {apart:.2}, field={field:?}, shown={shown:?}");
+                let ink = contrast_ratio(tokens.color(ColorToken::StateTextSelectionInk), shown);
+                assert!(ink >= text_contrast_min(contrast), "{id} {mode:?} {contrast:?}: selected text: {ink:.2}");
+                let (plain, others) = (resolve(theme, appearance, None).tokens, resolve(theme, appearance, Some(other)).tokens);
+                assert_eq!(others.color(ColorToken::StateTextSelection), plain.color(ColorToken::StateTextSelection), "{id} {mode:?}");
+            }
+        }
+    }
+}
+
 /// FilmCraft's dark Studio draws its info tone in its own blue accent family, as its production event glyphs were, not
 /// in the theme's lavender info seed; its info ink stays readable on the panel and its solid carries text.
 #[test]
@@ -198,6 +229,45 @@ fn filmcraft_blocks_leave_its_plain_sliders_a_round_knob() {
             let appearance =
                 Appearance { mode, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
             assert_eq!(resolve(theme, appearance, Some(app)).tokens.shape.knob, KnobShape::Round, "{id} {mode:?}");
+        }
+    }
+}
+
+/// PhotoCraft's themes draw a painted pointer's marks and a tool's icon in the handles' fill, as tool pointers were
+/// drawn before `overlay.cursor` followed the overlay stroke, in each mode, contrast and under a user's accent, and the
+/// colour passes its contrast pair on the halo.
+#[test]
+fn photocraft_paints_its_pointers_in_the_handle_fill() {
+    let app = AppId::parse("photocraft").unwrap();
+    let ids = [
+        "craft.pro",
+        "craft.artcraft",
+        "craft.pro-light-gray",
+        "craft.studio",
+        "craft.classic",
+        "craft.solarized-dark",
+        "craft.adwaita",
+        "craft.breeze",
+        "craft.soft",
+    ];
+    for id in ids {
+        let theme = builtins().iter().find(|theme| theme.id.as_str() == id).unwrap();
+        let modes = match theme.variants {
+            Variants::Both => vec![Mode::Light, Mode::Dark],
+            Variants::LightOnly => vec![Mode::Light],
+            Variants::DarkOnly => vec![Mode::Dark],
+        };
+        for mode in modes {
+            for contrast in [Contrast::Standard, Contrast::High] {
+                let appearance = Appearance { mode, contrast, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+                for def in [theme.clone(), theme.with_accent(Rgba::rgb(0x12, 0x80, 0x30))] {
+                    let r = resolve(&def, appearance, Some(&app));
+                    let overlay = r.tokens.color.overlay;
+                    assert_eq!(overlay.cursor, overlay.handle_fill, "{id} {mode:?} {contrast:?}: the pointer is drawn in the handle fill");
+                    let missed: Vec<_> = r.warnings.iter().filter(|w| w.fg == ColorToken::OverlayCursor).collect();
+                    assert!(missed.is_empty(), "{id} {mode:?} {contrast:?}: {missed:?}");
+                }
+            }
         }
     }
 }

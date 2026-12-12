@@ -527,11 +527,11 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
 
     /// With no outline open, over the selection: the Lasso's cursors there ([`cursor_over`]: the move cursor, the
     /// scissors with Cmd and Cmd+Shift, the copy badge with Cmd+Alt), also under the precise cursor. With an outline
-    /// open, where a click closes it and while Cmd is held: the close badge. Otherwise the width circle under the
-    /// canvas's precise cursor (`width * zoom`, at least the slop), else the arrow on the pointer with the lasso icon
-    /// beside it and the operation's badge: the Lasso's icon during a freehand segment, the Polygonal Lasso's in
-    /// straight-segment mode. With no outline open, Cmd outside the selection shows the Move tool's cursor
-    /// (`cmd_move_cursor`).
+    /// open, where a click closes it and while Cmd is held: the close badge. Otherwise the width circle with a centre
+    /// mark under the canvas's precise cursor (`width * zoom`, at least the slop; four dots round the hotspot at the
+    /// minimum width), else the arrow on the pointer with the lasso icon beside it and the operation's badge: the
+    /// Lasso's icon during a freehand segment, the Polygonal Lasso's in straight-segment mode. With no outline open,
+    /// Cmd outside the selection shows the Move tool's cursor (`cmd_move_cursor`).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
         if tool.outline.is_none()
@@ -553,8 +553,13 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
             && let Some(place) = Place::of(cx)
         {
             let (min, max) = MagneticSettings::WIDTH_RANGE;
-            let radius = (f64::from(tool.settings.width.clamp(min, max)) * place.zoom()) as f32;
-            return PaintedCursor::circle(radius.max(cx.slop)).into();
+            let width = tool.settings.width.clamp(min, max);
+            // The width shows rounded in the options bar, so a fractional width that reads 1 takes the dots too.
+            if width.round() <= min {
+                return PaintedCursor::FourDots.into();
+            }
+            let radius = (f64::from(width) * place.zoom()) as f32;
+            return PaintedCursor::circle(radius.max(cx.slop)).marked(true, None).into();
         }
         // With no outline open, a Cmd press outside the selection goes to the Move tool, so its cursor shows.
         if tool.outline.is_none()

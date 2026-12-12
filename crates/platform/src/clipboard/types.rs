@@ -26,6 +26,8 @@ pub const URI_LIST: &str = "text/uri-list";
 /// `x-special/gnome-copied-files`: files copied in GNOME Files, a first line of `copy` or `cut`
 /// and then one `file://` URI per line. Read as copied files when no `text/uri-list` names any.
 pub const GNOME_COPIED_FILES: &str = "x-special/gnome-copied-files";
+/// `application/vnd.portal.filetransfer`: XDG FileTransfer portal key offered across Flatpak sandboxes.
+pub const PORTAL_FILE_TRANSFER: &str = "application/vnd.portal.filetransfer";
 /// Any bitmap the clipboard holds (`image/png`, `image/bmp`, a TIFF on macOS…). A read returns it
 /// as an [`RGBA8`] flavor, never PNG (a [`PNG`] read takes only encoded bytes the clipboard holds);
 /// [`ClipboardBackend::read_image`](crate::clipboard::ClipboardBackend::read_image)

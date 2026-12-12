@@ -26,7 +26,8 @@ const MESSAGE_DECIMALS: usize = 2;
 ///   next Enter applies it.
 /// - With [`ZoomField::colon_ratio`] on, typing also takes `:`, and the ratio `a:b` is read as `a/b` is.
 /// - With [`ZoomField::clamp_out_of_range`] on, an entry outside the zoom range, zero and negative ones included,
-///   applies the nearest end and reports [`InvalidZoom`] with the "A number between" message.
+///   applies the nearest end when it is committed and reports [`InvalidZoom`] with the "A number between" message.
+///   While it is typed it stays a draft, so the `0` of `0.25` keeps the view.
 #[derive(crate::contract::Pattern)]
 pub struct ZoomField {
     label: Label,

@@ -12,7 +12,7 @@ use super::track::{self, Pick, Press, Scale, SliderScale, ThumbRing, TrackFace, 
 use super::words::ValueDragWords;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, Outcome, PaintUi, PartsCx,
-    Pointer as _, Remember as _, Role, Styled as _, WordSetCx as _,
+    Pointer as _, Props, Remember as _, Role, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{DataWidth, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::access::Name;
@@ -976,9 +976,7 @@ pub struct ThumbRow<'a, const N: usize> {
     /// Each thumb's value in the caller's words beside its tip, and as its AccessKit value text.
     #[prop]
     value_texts: Option<[Label; N]>,
-    /// Paints a groove above the thumbs with `face`, a component shown as the look of the track (a colour gradient);
-    /// the thumbs point up at it.
-    #[prop]
+    /// The groove above the thumbs ([`ThumbRow::track_face`]).
     track_face: Option<TrackFace<'a>>,
     /// The press, key or value step behind this pass's edit: the thumbs `thumb_events` names.
     pressed: Option<Press>,
@@ -1023,6 +1021,16 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
             track_face: None,
             pressed: None,
         }
+    }
+
+    /// Paints a groove above the thumbs with `face`, a component shown as the look of the track (a colour gradient);
+    /// the thumbs point up at it. A face paints left to right in either direction, so the row keeps its axis's
+    /// left-to-right order under a right-to-left interface ([`Props::ltr_axis`]) and each thumb stays under the colour
+    /// of its value.
+    #[must_use]
+    pub fn track_face(mut self, face: TrackFace<'a>) -> Self {
+        self.track_face = Some(face);
+        self.ltr_axis()
     }
 
     /// What the values of this row may be.

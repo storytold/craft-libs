@@ -222,8 +222,9 @@ pub fn pack(parts: &[Part<'_>], area: Rect, options: &Options) -> Option<Outcome
 }
 
 const MAX_CELLS: usize = 8_000_000;
-/// Total mask cells, inflated cells and dilation writes allowed across one pack attempt, split
-/// evenly between parts so preparation does not depend on input order.
+/// Total mask cells, inflated cells, dilation writes and outline-marking steps (the columns and
+/// rows each flattened outline segment walks) allowed across one pack attempt, split evenly
+/// between parts so preparation does not depend on input order.
 const MAX_PREP_CELLS: usize = 64_000_000;
 /// Column checks allowed in the placement search of one pack attempt.
 const MAX_SEARCH_STEPS: usize = 500_000_000;
@@ -284,7 +285,7 @@ fn prepare(part: &Part<'_>, angles: &[f64], cell: f64, radius: usize, budget: &m
         for path in &rotated {
             draw(&mut pixmap, &paint, path, rb, cell, transform);
         }
-        let Some(solid) = solid(&pixmap) else {
+        let Some(solid) = solid(&pixmap, &rotated, rb, cell, budget)? else {
             continue;
         };
         let rim = radius.saturating_mul(2);
@@ -380,24 +381,159 @@ fn push(builder: &mut PathBuilder, el: PathEl, rb: Rect) {
     }
 }
 
-fn solid(pixmap: &Pixmap) -> Option<Solid> {
+/// How far, in cells, a control point may lie outside the part's bounds before its path is left
+/// out of the outline marking. Flattening a curve with a control point far away takes ever more
+/// subdivisions (and overflows kurbo's buffers at the extreme), and such a curve is malformed.
+const MAX_REACH: f64 = MAX_CELLS as f64;
+
+/// Whether every point of `path` is finite and within `MAX_REACH` cells of `rb`.
+fn within_reach(path: &BezPath, rb: Rect, cell: f64) -> bool {
+    let reach = MAX_REACH * cell;
+    let (x0, x1, y0, y1) = (rb.x0 - reach, rb.x1 + reach, rb.y0 - reach, rb.y1 + reach);
+    let ok = |p: &Point| p.x.is_finite() && p.y.is_finite() && p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1;
+    path.elements().iter().all(|el| match el {
+        PathEl::MoveTo(p) | PathEl::LineTo(p) => ok(p),
+        PathEl::QuadTo(a, b) => ok(a) && ok(b),
+        PathEl::CurveTo(a, b, c) => ok(a) && ok(b) && ok(c),
+        PathEl::ClosePath => true,
+    })
+}
+
+fn solid(pixmap: &Pixmap, paths: &[BezPath], rb: Rect, cell: f64, budget: &mut usize) -> Result<Option<Solid>, OverBudget> {
     let w = pixmap.width() as usize;
     let h = pixmap.height() as usize;
-    let data = pixmap.data();
-    let mut cells = Vec::with_capacity(w * h);
-    let mut area = 0;
-    let (pixels, _) = data.as_chunks::<4>();
-    for pixel in pixels {
-        let on = pixel.get(3).is_some_and(|a| *a > 0);
-        if on {
-            area += 1;
+    let (pixels, _) = pixmap.data().as_chunks::<4>();
+    let mut cells: Vec<bool> = pixels.iter().map(|pixel| pixel.get(3).is_some_and(|a| *a > 0)).collect();
+    // The fill samples coverage, so a feature thinner than its samples (a 0.1-cell arm) leaves
+    // no cell on. Mark every cell an outline runs through as well, so the mask covers the part.
+    let to_grid = |p: Point| Point::new(snap((p.x - rb.x0) / cell), snap((p.y - rb.y0) / cell));
+    let mut over_budget = false;
+    let mut mark = |cells: &mut [bool], a: Point, b: Point| {
+        if !over_budget && mark_segment(cells, w, h, a, b, budget).is_err() {
+            over_budget = true;
         }
-        cells.push(on);
+    };
+    for path in paths {
+        // A path with a control point that is not finite or is absurdly far away is only filled.
+        if !within_reach(path, rb, cell) {
+            continue;
+        }
+        // After a ClosePath with no MoveTo, the next segment starts a new subpath at the closed
+        // one's start, as in `draw`; kurbo's `flatten` drops a curve there, so say so with a MoveTo.
+        let mut els: Vec<PathEl> = Vec::with_capacity(path.elements().len());
+        let mut start = None;
+        let mut closed = false;
+        for el in path.elements() {
+            match el {
+                PathEl::MoveTo(p) => {
+                    start = Some(*p);
+                    closed = false;
+                }
+                PathEl::ClosePath => closed = true,
+                _ => {
+                    if closed && let Some(p) = start {
+                        els.push(PathEl::MoveTo(p));
+                    }
+                    closed = false;
+                }
+            }
+            els.push(*el);
+        }
+        let mut last = None;
+        let mut first = None;
+        kurbo::flatten(els, cell * 0.01, |el| match el {
+            PathEl::MoveTo(p) => {
+                last = Some(to_grid(p));
+                first = last;
+            }
+            PathEl::LineTo(p) => {
+                let p = to_grid(p);
+                if let Some(a) = last {
+                    mark(&mut cells, a, p);
+                }
+                last = Some(p);
+            }
+            PathEl::ClosePath => {
+                if let (Some(a), Some(b)) = (last, first) {
+                    mark(&mut cells, a, b);
+                }
+                last = first;
+            }
+            _ => {}
+        });
     }
+    if over_budget {
+        return Err(OverBudget);
+    }
+    let area = cells.iter().filter(|c| **c).count();
     if area == 0 {
-        return None;
+        return Ok(None);
     }
-    Some(Solid { w, h, cells, area })
+    Ok(Some(Solid { w, h, cells, area }))
+}
+
+/// Rounds grid coordinates within rounding noise of a cell line onto it, so an edge on a cell line
+/// (a quarter turn leaves noise) does not mark the cell beside it.
+fn snap(v: f64) -> f64 {
+    let r = v.round();
+    if (v - r).abs() < 1e-6 { r } else { v }
+}
+
+/// Marks the cells whose open interior the segment `a`–`b` (in cells) passes through. A segment
+/// along a cell line marks nothing: the fill decides those cells.
+///
+/// Charges the columns and rows it walks to `budget`, and fails when they do not fit.
+fn mark_segment(cells: &mut [bool], w: usize, h: usize, a: Point, b: Point, budget: &mut usize) -> Result<(), OverBudget> {
+    if ![a.x, a.y, b.x, b.y].iter().all(|v| v.is_finite()) {
+        return Ok(());
+    }
+    let (wf, hf) = (w as f64, h as f64);
+    // An upper bound on the work: each column the segment crosses, and the rows it passes through
+    // in all of them (at most its height, and at most the grid's height in each column).
+    let cols = (a.x.max(b.x).min(wf) - a.x.min(b.x).max(0.0)).max(0.0).ceil() + 1.0;
+    let rows = (a.y - b.y).abs().min(hf * cols);
+    let cost = (2.0 * cols + rows + 1.0) as usize;
+    if cost > *budget {
+        *budget = 0;
+        return Err(OverBudget);
+    }
+    *budget -= cost;
+    let mut mark_rows = |col: f64, y0: f64, y1: f64| {
+        // The crossing is interpolated, so it carries rounding noise: snap it as the ends are.
+        let (y0, y1) = (snap(y0), snap(y1));
+        let (lo, hi) = (y0.min(y1).max(0.0), y0.max(y1).min(hf));
+        let rows = if lo < hi {
+            lo.floor()..hi.ceil()
+        } else if lo == hi && lo.fract() != 0.0 {
+            lo.floor()..lo.floor() + 1.0
+        } else {
+            return;
+        };
+        let mut row = rows.start;
+        while row < rows.end {
+            if let Some(c) = cells.get_mut(row as usize * w + col as usize) {
+                *c = true;
+            }
+            row += 1.0;
+        }
+    };
+    if a.x == b.x {
+        if a.x.fract() != 0.0 && a.x > 0.0 && a.x < wf {
+            mark_rows(a.x.floor(), a.y, b.y);
+        }
+        return Ok(());
+    }
+    let (p, q) = if a.x < b.x { (a, b) } else { (b, a) };
+    let slope = (q.y - p.y) / (q.x - p.x);
+    let mut col = p.x.max(0.0).floor();
+    while col < q.x.min(wf) {
+        let (x0, x1) = (p.x.max(col), q.x.min(col + 1.0));
+        if x0 < x1 {
+            mark_rows(col, p.y + (x0 - p.x) * slope, p.y + (x1 - p.x) * slope);
+        }
+        col += 1.0;
+    }
+    Ok(())
 }
 
 fn inflate(solid: &Solid, radius: usize) -> Inflated {

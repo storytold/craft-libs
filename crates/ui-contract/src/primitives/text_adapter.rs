@@ -9,7 +9,7 @@ use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, 
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
 use crate::runtime::{commands, ime, wheel};
-use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, PartKey, TextPos};
+use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, NavMove, PartKey, TextPos};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Ui};
 use std::any::Any;
@@ -214,6 +214,11 @@ pub(crate) struct AdapterIn<'a> {
     pub keeps_selection: bool,
     /// This pass's primary press on the component, on its text or the room around it, while the text takes the pointer.
     pub press: Option<Pos2>,
+    /// Where a click that brought the focus in this pass was, for a part that puts its caret there
+    /// (`TextOptions::pointer_caret_on_focus`) while the press itself went to the component.
+    pub caret_at: Option<Pos2>,
+    /// A press went down on one of the component's step parts (`TextOptions::step_parts`) this pass.
+    pub step_press: bool,
     pub ink: egui::Color32,
     pub intents: &'a mut Intents,
     /// A list the component opened on the text is shown (a dropdown, the completions): Escape is the list's, except
@@ -639,6 +644,16 @@ fn keep_focus_and_place_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, 
     }
 }
 
+/// Puts the caret of a focused part at `input.caret_at`, the click that brought the focus to a part that keeps a clicked
+/// caret (`TextOptions::pointer_caret_on_focus`) while the press itself went to its component.
+fn place_clicked_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, shown: &text_edit::Shown) {
+    if let Some(at) = input.caret_at.filter(|_| shown.focused) {
+        let near = at.clamp(input.rect.min, input.rect.max);
+        let caret = shown.galley.cursor_from_pos(near - shown.galley_pos).index.0;
+        select(ctx, widget, caret, caret);
+    }
+}
+
 fn restore_held_selection(state: &mut TextState, input: &AdapterIn<'_>, widget: egui::Id) {
     let ctx = input.ctx;
     if input.keeps_selection {
@@ -843,6 +858,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
     keep_focus_and_place_caret(ctx, widget, &input, &shown, focused_before && state.preedit.is_none());
+    place_clicked_caret(ctx, widget, &input, &shown);
     if let Some((caret, anchor)) = kept
         && selection(ctx, widget).is_some_and(|(at, _)| (caret.min(anchor)..=caret.max(anchor)).contains(&at))
     {
@@ -874,15 +890,42 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let typing = shown.focused && state.preedit.is_none() && !input.read_only;
     let at = state.draft.as_deref().filter(|_| typing).map(|text| (text, caret.unwrap_or_else(|| text.chars().count())));
     state.completions.refresh(input.options.complete.as_deref(), at);
-    // An Arrow or Page key on a stepping field (`steps_value`) with an unapplied draft applies the draft in this pass,
-    // so the step the component takes next starts from the committed value, not from the value before the typing.
+    // Apply the draft before the component steps. Fields with a popup can opt in without changing key routing:
+    // Alt+Down arrives as Open, so it does not count as a value step.
+    let key_steps = || {
+        egui_input::step_key_pressed(ctx)
+            && (input.options.steps_value
+                || (input.options.commit_before_step
+                    && input
+                        .intents
+                        .clone()
+                        .take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down | NavMove::PageUp | NavMove::PageDown))
+                        .is_some())
+                || (input.options.commit_before_arrow_step
+                    && input.intents.clone().take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down)).is_some()))
+    };
+    // On a part that opts in (`commit_before_step`), a wheel notch on the component applies the draft first too, as an
+    // Arrow key does; the share with no scroll that ends a wheel run steps nothing and leaves the draft. Elsewhere the
+    // wheel steps the applied value under an open draft (photocraft#17612).
+    let wheel_steps = || {
+        input.options.commit_before_step
+            && wheel::peek(ctx, input.id).is_some_and(|share| share.scroll != egui::Vec2::ZERO || share.lines != egui::Vec2::ZERO)
+    };
+    // On a part that opts in, the other step sources apply the draft first as well: a press on a step part
+    // (`step_parts`) and an AccessKit Increment or Decrement, the Forward or Back move no Left or Right key gave.
+    let other_steps = || {
+        input.options.commit_before_step
+            && (input.step_press || {
+                let mut intents = input.intents.clone();
+                std::iter::from_fn(|| intents.take_keyed_move()).any(|(mv, _, keyed)| !keyed && matches!(mv, NavMove::Forward | NavMove::Back))
+            })
+    };
     let stepped = shown.focused
         && !input.read_only
-        && input.options.steps_value
         && !input.options.multiline()
         && state.preedit.is_none()
         && state.draft.is_some()
-        && egui_input::step_key_pressed(ctx);
+        && (key_steps() || wheel_steps() || other_steps());
     // `entered` is any Enter; which chord submits a multi-line text is decided here, from the held modifiers. Under
     // `Enter` the widget broke no line on a submitting chord (`text_edit::show` gives it Shift+Enter alone).
     let submit_key = input.options.submit_key;

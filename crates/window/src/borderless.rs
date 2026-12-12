@@ -6,8 +6,14 @@
 //! spreading the client rect over it (`WM_NCCALCSIZE`). On some systems (OpenGL surfaces without the flip model) the
 //! desktop compositor still reserves that frame for the window surface: the content is drawn offset by the caption
 //! and border while the pointer keeps the un-offset client coordinates (rust-windowing/winit#2419,
-//! storytold/vectorcraft#1758, storytold/vectorcraft#10797). The guard takes the two styles off; winit puts them back
-//! whenever it changes the window flags, so it runs in every pass.
+//! storytold/vectorcraft#1758, storytold/vectorcraft#10797). The guard takes the two styles off a window whose
+//! renderer is unknown or uses OpenGL; winit puts them back whenever it changes the window flags, so it runs in every
+//! pass.
+//!
+//! The desktop compositor animates minimize, maximize, restore, open and close only for a window that has a caption
+//! (storytold/vectorcraft#11286). A window keeps its caption styles only when the app stated `Some(false)` with
+//! [`crate::native::set_draws_through_opengl`] and its device context has no pixel format. winit's `WM_NCCALCSIZE`
+//! still gives it the whole window as its client area.
 //!
 //! Windows sizes a maximize by the frame its styles describe, so a window maximized while its caption is gone covers
 //! the whole monitor, taskbar included, and the shell reads it as a full-screen app (storytold/vectorcraft#1977).
@@ -20,11 +26,29 @@ const WS_BORDER: u32 = 0x0080_0000;
 /// `WS_CAPTION`: `WS_BORDER | WS_DLGFRAME`.
 const WS_CAPTION: u32 = 0x00C0_0000;
 
-/// `style` without the caption and the thin border, or `None` when it has neither. The sizing border
-/// (`WS_THICKFRAME`) and every other style stay, so edge resizing and snapping keep working.
-pub(crate) fn without_caption(style: u32) -> Option<u32> {
+/// Returns `style` without the caption and the thin border, or `None` when it has neither or `opengl` is false.
+/// `opengl` is false only when the app stated `Some(false)` with [`crate::native::set_draws_through_opengl`] and the
+/// window's device context has no pixel format. The sizing border (`WS_THICKFRAME`) and every other style stay, so
+/// edge resizing and snapping keep working.
+pub(crate) fn without_caption(style: u32, opengl: bool) -> Option<u32> {
+    if !opengl {
+        return None;
+    }
     let without = style & !(WS_CAPTION | WS_BORDER);
     (without != style).then_some(without)
+}
+
+/// Returns `style` with the bits the guard took off this window (`removed`, from [`without_caption`]) put back, or
+/// `None` when `opengl` is true, when the window is in full screen (`fullscreen`), where winit takes the caption off
+/// itself, when the guard took nothing off, or when those bits are already on. This covers an app that states
+/// `Some(false)` with [`crate::native::set_draws_through_opengl`] after the guard has stripped its windows under
+/// `None` or `Some(true)`.
+pub(crate) fn with_caption(style: u32, opengl: bool, removed: u32, fullscreen: bool) -> Option<u32> {
+    if opengl || fullscreen {
+        return None;
+    }
+    let with = style | (removed & (WS_CAPTION | WS_BORDER));
+    (with != style).then_some(with)
 }
 
 /// How far, in physical pixels at 96 DPI (100 %), a parked maximize reaches past a monitor or work-area edge at most:
@@ -140,7 +164,7 @@ pub(crate) fn short_of_autohide_taskbars(rect: Rect, monitor: Rect, work: Rect, 
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, Side, frame_limit, short_of_autohide_taskbars, taskbar_edge, without_caption};
+    use super::{Rect, Side, frame_limit, short_of_autohide_taskbars, taskbar_edge, with_caption, without_caption};
 
     /// [`super::clamped_rect`] for a window at 100 % (96 DPI).
     fn clamped_rect(rect: Rect, monitor: Rect, work: Rect) -> Option<Rect> {
@@ -152,10 +176,28 @@ mod tests {
 
     #[test]
     fn the_caption_and_border_come_off_and_the_sizing_border_stays() {
-        let stripped = without_caption(UNDECORATED | 0x0080_0000);
+        let stripped = without_caption(UNDECORATED | 0x0080_0000, true);
         assert_eq!(stripped, Some(0x0004_0000 | 0x0400_0000));
-        assert_eq!(stripped.and_then(without_caption), None, "a stripped window is left alone");
-        assert_eq!(without_caption(0x0080_0000), Some(0), "a thin border alone comes off");
+        assert_eq!(stripped.and_then(|style| without_caption(style, true)), None, "a stripped window is left alone");
+        assert_eq!(without_caption(0x0080_0000, true), Some(0), "a thin border alone comes off");
+    }
+
+    #[test]
+    fn a_window_not_drawn_through_opengl_keeps_its_caption_so_the_desktop_animates_it() {
+        assert_eq!(without_caption(UNDECORATED | 0x0080_0000, false), None);
+        assert_eq!(without_caption(0x0080_0000, false), None, "the thin border stays too");
+    }
+
+    #[test]
+    fn a_window_stripped_before_the_app_stated_its_renderer_gets_its_caption_back() {
+        let stripped = 0x0004_0000 | 0x0400_0000;
+        let removed = UNDECORATED & !stripped;
+        assert_eq!(with_caption(stripped, false, removed, false), Some(UNDECORATED), "caption and thin border return");
+        assert_eq!(with_caption(UNDECORATED, false, removed, false), None, "a window with its caption is left alone");
+        assert_eq!(with_caption(stripped, true, removed, false), None, "a window with a pixel format stays stripped");
+        assert_eq!(with_caption(stripped, false, 0, false), None, "a window the guard did not strip is left alone");
+        assert_eq!(with_caption(stripped, false, removed, true), None, "a window in full screen waits until it leaves it");
+        assert_eq!(with_caption(0, false, 0x0080_0000, false), Some(0x0080_0000), "a thin border alone gets only the border back");
     }
 
     #[test]

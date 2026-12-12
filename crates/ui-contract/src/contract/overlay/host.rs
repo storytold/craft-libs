@@ -235,6 +235,12 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         if let Some(region) = layer.region {
             ui.set_clip_rect(ui.clip_rect().intersect(region));
         }
+        // A layer clipped to its bounds keeps everything it paints inside them, its surface's shadow included.
+        let limit = overlay.bounds.filter(|_| overlay.clip_to_bounds);
+        if let Some(own) = limit {
+            ui.set_clip_rect(ui.clip_rect().intersect(own));
+        }
+        let _surface_limit = crate::primitives::limit_surfaces(ctx, ui.layer_id(), limit);
         areas::fade(ui, layer.fade * overlay.opacity);
         // The layer is not inside its opener's arena, roving group, scroll, row or label scope: its content starts
         // from the opener's inherited env with the layer-local fields fresh, and outside the opener's scopes.
@@ -283,6 +289,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.parent = parent;
     entry.adopted = adopted.is_some();
     entry.role = overlay.role;
+    entry.opened = overlay.opener.is_some();
     entry.anchor = matches!(overlay.place, Place::Anchored { .. }).then_some(anchor);
     entry.side = placed.side;
     entry.asked = placed.asked;
@@ -372,6 +379,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     entry.parent = parent;
     entry.adopted = adopted.is_some();
     entry.role = overlay.role;
+    entry.opened = overlay.opener.is_some();
     entry.anchor = matches!(overlay.place, Place::Anchored { .. }).then_some(anchor);
     entry.side = placed.side;
     entry.asked = placed.asked;
@@ -448,6 +456,12 @@ fn show_in_popup(
         crate::runtime::pointer::passive_layer(&ctx, areas::layer_of(tier, area));
     }
     let shown = areas::show_layer(&ctx, &spec, |ui| {
+        // The bounds, in the opener's space, moved into the popup window, whose top left is the layer's place.
+        let limit = overlay.bounds.filter(|_| overlay.clip_to_bounds).map(|own| own.translate(window.min - placed.at));
+        if let Some(own) = limit {
+            ui.set_clip_rect(ui.clip_rect().intersect(own));
+        }
+        let _surface_limit = crate::primitives::limit_surfaces(&ctx, ui.layer_id(), limit);
         areas::fade(ui, layer.fade * overlay.opacity);
         let installed = Env::install_for(ui, env.clone());
         let real = !ui.is_sizing_pass();
@@ -485,6 +499,7 @@ fn show_in_popup(
     overlay::end_layer(&ctx);
     let mut entry = OpenEntry::new(layer.id, overlay.rank, overlay.keys, shown.rect, shown.layer);
     entry.role = overlay.role;
+    entry.opened = overlay.opener.is_some();
     entry.side = placed.side;
     entry.asked = placed.asked;
     entry.exiting = layer.exiting;
@@ -602,6 +617,7 @@ pub(crate) fn host_window(ctx: &Context, layer: &Layer<'_>, rect: Rect) -> Layer
         areas::layer_of(overlay::layer_tier(ctx, overlay.rank, overlay.among_windows), area_id(layer.id)),
     );
     entry.role = overlay.role;
+    entry.opened = overlay.opener.is_some();
     entry.scoped = scope.is_some();
     entry.window = true;
     overlay::record(ctx, entry);

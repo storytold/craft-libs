@@ -41,5 +41,12 @@
     "text.faint": "#586e75",
     "text.muted": "#657b83",
     "text.normal": "#839496"
+  },
+  "apps": {
+    "photocraft": {
+      "dark": {
+        "overlay.cursor": "#ffffff"
+      }
+    }
   }
 }

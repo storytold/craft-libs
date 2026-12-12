@@ -640,9 +640,9 @@ impl<'a> StyleCx<'a> {
         super::paint::scroll_bar_look(self.tokens, self.env::<super::ScrollBarRest>())
     }
 
-    /// The look of a scroll bar of `kind`, at the app's `ScrollBarRest`.
+    /// The look of a scroll bar of `kind`, at the app's `ScrollBarRest` and `ScrollBarSize`.
     pub fn scroll_bar_of(&self, kind: ScrollBarKind) -> ScrollBarLook {
-        super::paint::scroll_bar_look_at(self.tokens, kind, self.env::<super::ScrollBarRest>())
+        super::paint::scroll_bar_look_at(self.tokens, kind, self.env::<super::ScrollBarRest>(), self.env::<super::ScrollBarSize>())
     }
 
     /// The state layer: the theme's hover and press fills, clear at rest and while disabled. A part declared
