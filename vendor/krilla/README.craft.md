@@ -29,6 +29,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/17-color-precision.patch` | Color precision | `graphics/{color,shading_function}.rs` |
 | `patches/18-subset-os2.patch` | Embedding permissions in TrueType subsets | `text/cid.rs` |
 | `patches/19-image-row-prediction.patch` | Sampled-image row prediction | `graphics/image.rs`, `stream.rs` |
+| `patches/20-actualtext-latin-combining.patch` | Keep a decomposed Latin accent and its next letter together for extraction | `content.rs`, `text/group.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -482,3 +483,11 @@ metadata for the original synthetic gradient, all sampled layouts/depths and mas
 raw fallback. JPEG DCT data and inversion remain unchanged by source review. The original #561 investigation is by OPUZZLES; no unpublished
 patch or historical measurement is used as new validation. Execution results are recorded by the
 consumer test run rather than inferred from this ledger.
+
+## 20: Latin combining marks in replacement text
+
+With a forward decomposed Latin letter, some positional extractors mistake the end of
+the combining mark's ActualText span for a word break. The span may include the next
+standalone ASCII letter when the font identifies the cluster as a base and a zero-advance
+mark and the next glyph as a positive-advance base. This keeps real spaces and subsequent
+clusters separate. The extra glyph retains its own drawing operation and mapping.
