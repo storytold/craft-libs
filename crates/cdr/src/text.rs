@@ -25,8 +25,8 @@ pub(crate) struct CharStyle {
     pub(crate) fill: Option<u32>,
     /// The `outl` record id.
     pub(crate) outline: Option<u32>,
-    /// It turns the character or shifts it across or up, which is not read.
-    pub(crate) moved: bool,
+    /// The run drops a rotation, shift, link or locale (R82).
+    pub(crate) unsupported: bool,
 }
 
 /// One character as stored (R83): a byte in its style's character set, or a UTF-16 unit.
@@ -253,7 +253,7 @@ fn char_style(r: &mut Rd, version: u16) -> Option<CharStyle> {
     // The character's angle and its shifts across and up, which are not read.
     for bit in [0x08, 0x10, 0x20] {
         if flags & bit != 0 {
-            s.moved |= r.i32()? != 0;
+            s.unsupported |= r.i32()? != 0;
         }
     }
     if flags & 0x40 != 0 {
@@ -265,19 +265,13 @@ fn char_style(r: &mut Rd, version: u16) -> Option<CharStyle> {
     if flags & 0x80 != 0 {
         s.outline = Some(r.u32()?);
     }
-    // A link: a length, then that many UTF-16 units.
+    // Both fields must be consumed even when an earlier one already warned.
     if more & 0x02 != 0 {
-        let n = r.u32()? as usize;
-        r.skip(n.checked_mul(2)?)?;
+        s.unsupported |= nonempty_wide_field(r)?;
     }
-    // A locale: 4 bytes, from version 13 a length and that many UTF-16 units.
     if more & 0x08 != 0 {
-        if version >= 1300 {
-            let n = r.u32()? as usize;
-            r.skip(n.checked_mul(2)?)?;
-        } else {
-            r.skip(4)?;
-        }
+        // Before version 13 the locale is a NUL-terminated four-byte field.
+        s.unsupported |= if version >= 1300 { nonempty_wide_field(r)? } else { r.bytes(4)?.first()? != &0 };
     }
     // A flag byte; when it is set, a block follows: from version 15 52 bytes after the byte,
     // before it 4 bytes starting at the byte. Before version 15 a flag of 0 is looked at and not
@@ -292,6 +286,14 @@ fn char_style(r: &mut Rd, version: u16) -> Option<CharStyle> {
         }
     }
     Some(s)
+}
+
+/// R82 links and newer locales have a length in UTF-16 units. Check the
+/// entire extent, but only inspect the first unit and never allocate a string.
+fn nonempty_wide_field(r: &mut Rd) -> Option<bool> {
+    let units = r.u32()? as usize;
+    let bytes = r.bytes(units.checked_mul(2)?)?;
+    Some(bytes.first_chunk::<2>().is_some_and(|unit| *unit != [0, 0]))
 }
 
 /// The characters of a paragraph (R83), each with its character style's number. Before version 12

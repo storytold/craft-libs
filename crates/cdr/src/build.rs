@@ -1216,7 +1216,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 
     /// Builds a paragraph using `equal` to compare each newly resolved look with earlier looks.
-    /// Nonzero indents from the paragraph's style, and its tab, bullet, hyphenation or drop cap
+    /// Nonzero indents from the paragraph's style, and its spacing, tab, bullet, hyphenation or drop cap
     /// entries (R84), are left out with a warning.
     fn paragraph_with(
         &mut self,
@@ -1321,8 +1321,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// a character style's is taken as not set, and a paragraph style's gives no size.
     fn look(&mut self, own: Option<&text::CharStyle>, base: Option<FontEntry>, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> (Look, u16) {
         let own = own.copied().unwrap_or_default();
-        // A character style that turns or shifts the character is not read (R82).
-        if own.moved {
+        // Only report unsupported attributes of styles used by characters (R82).
+        if own.unsupported {
             push(self.warn, Warning::UnsupportedObjects);
         }
         let (font, charset) = match own.font {
