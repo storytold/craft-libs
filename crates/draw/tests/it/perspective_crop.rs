@@ -434,3 +434,38 @@ fn a_box_drag_starts_on_the_document_bounds_the_canvas_snaps_to() {
         assert!(near(box_from(&mut rig, (3.0, 4.0), (100.0, 100.0)), [(3.0, 4.0), (100.0, 4.0), (100.0, 100.0), (3.0, 100.0)]));
     }
 }
+
+#[trial]
+fn a_new_box_snaps_its_moving_corner_and_uses_the_release_position() {
+    let mut rig = Rig::snapping(Some(SnapOptions::default()));
+    let from = rig.at(7.0, 7.0);
+    let inside = rig.at(392.0, 190.0);
+    let release = rig.at(392.0, 292.0);
+    rig.fixture.frame(vec![Event::PointerMoved(from)]);
+    rig.button(from, true, Modifiers::NONE);
+    rig.fixture.frame(vec![Event::PointerMoved(inside)]);
+    assert!(near(rig.quad(), [(0.0, 0.0), (400.0, 0.0), (400.0, 190.0), (0.0, 190.0)]), "{:?}", rig.quad());
+    rig.button(release, false, Modifiers::NONE);
+    assert!(near(rig.quad(), [(0.0, 0.0), (400.0, 0.0), (400.0, 300.0), (0.0, 300.0)]), "{:?}", rig.quad());
+}
+
+#[trial]
+fn a_corner_drag_snaps_within_eight_points_only_with_document_bounds_enabled() {
+    let original = [(40.0, 40.0), (300.0, 50.0), (280.0, 220.0), (50.0, 240.0)];
+    let snap = SnapOptions::default();
+    let mut no_bounds = snap;
+    no_bounds.document_bounds = false;
+    let mut off = snap;
+    off.on = false;
+    for (options, end, kept) in
+        [(snap, (8.0, 8.0), (0.0, 0.0)), (snap, (10.0, 10.0), (10.0, 10.0)), (no_bounds, (8.0, 8.0), (8.0, 8.0)), (off, (8.0, 8.0), (8.0, 8.0))]
+    {
+        let mut rig = Rig::snapping(Some(options));
+        rig.set(original);
+        rig.fixture.frame(Vec::new());
+        rig.drag(original[0], end, Modifiers::NONE);
+        let mut expected = original;
+        expected[0] = kept;
+        assert!(near(rig.quad(), expected), "end {end:?}, expected {expected:?}, got {:?}", rig.quad());
+    }
+}
