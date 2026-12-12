@@ -117,8 +117,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             }
             let position = SliderScale::Linear.position(range, cx.memory::<SliderOpening>().0) as f32;
             let direction = if ui.is_rtl() { -1.0 } else { 1.0 };
-            let shift = (0.5 - position) * cx.style.popup_slider_travel * direction;
-            // Translate the anchor before placement so the framework clamps the final strip once.
+            let owner_scale = cx
+                .core
+                .ctx
+                .layer_transform_to_global(cx.response.layer_id)
+                .map(|transform| transform.scaling)
+                .filter(|scale| scale.is_finite() && *scale > 0.0)
+                .unwrap_or(1.0);
+            // Convert the slider's screen-point travel to the arrow's layer before placement clamps the strip.
+            let shift = (0.5 - position) * cx.style.popup_slider_travel * direction / owner_scale;
             let place = Place::anchored(Anchor::Rect(arrow.translate(vec2(shift, 0.0))), Side::Below, Align::Center);
             let layer = Popover::new(name.clone(), Bind::given(true))
                 .content_surface()
