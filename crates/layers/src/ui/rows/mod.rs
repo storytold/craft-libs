@@ -168,7 +168,8 @@ impl<'a> BlendRows<'a> {
         let (mut opacity, mut fill) = (None, None);
         // Keep the percentages in one column when there is room. A narrow dock stacks the cells
         // at their measured minimum widths, so neither label nor editor is pushed past its edge.
-        let block = Grid::new(&[ColumnWidth::fill(1.0), ColumnWidth::Content]).fill_width().gap(Gap::Item).enabled(enabled).show(ui, |ui, _| {
+        const COLUMNS: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::Content];
+        let block = Grid::new(COLUMNS).fill_width().gap(Gap::Item).enabled(enabled).show(ui, |ui, _| {
             let blend_name = words.blend_mode.clone();
             let picked = Select::new(blend_name.clone(), Bind::given(props.blend_key.clone()), blend_modes)
                 .preview()
