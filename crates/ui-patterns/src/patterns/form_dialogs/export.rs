@@ -16,6 +16,7 @@ use crate::contract::SaveKey;
 use crate::runtime::env::Label;
 use craft_behavior::PixelSize;
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU8;
 use std::path::PathBuf;
 
 pub use as_dialog::{ExportAsDialog, ExportAsOutput, HostedExportAs};
@@ -104,6 +105,10 @@ pub struct ExportFormat {
     /// to land on the nearest step of a scale it owns maps it before it hands the settings here.
     #[prop]
     pub quality_scale: Option<std::ops::RangeInclusive<u8>>,
+    /// For a format with a paged Quality track, the steps a track click moves toward the pointer. The numeric
+    /// field keeps its keyboard controls and the slider keeps thumb drags and accessibility value actions.
+    #[prop]
+    pub quality_page_steps: Option<NonZeroU8>,
     /// Shows Lossless (WebP); Quality hides while it is checked.
     #[prop]
     pub lossless: bool,
@@ -121,7 +126,18 @@ pub struct ExportFormat {
 impl ExportFormat {
     /// A format with no options: `id` is also its extension.
     pub fn new(id: &'static str, name: &'static str) -> Self {
-        ExportFormat { id, name, extension: id, quality: false, quality_scale: None, lossless: false, transparency: false, bits: &[], max_side: None }
+        ExportFormat {
+            id,
+            name,
+            extension: id,
+            quality: false,
+            quality_scale: None,
+            quality_page_steps: None,
+            lossless: false,
+            transparency: false,
+            bits: &[],
+            max_side: None,
+        }
     }
 
     /// The Quality scale this format's row holds: its own whole steps when it declares them, else the

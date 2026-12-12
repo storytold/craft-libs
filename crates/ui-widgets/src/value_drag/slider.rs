@@ -1,5 +1,5 @@
 //! `Slider`: a thumb on a track over an `f64` range. A press on the thumb grabs it and a drag moves it by the pointer's
-//! travel; a press on the track, or any press while the value is mixed, jumps the thumb there; arrows, the wheel and
+//! travel; a press on the track normally jumps the thumb to the pointer; arrows, the wheel and
 //! AccessKit step the value; a double click or the reset intent restores the binding's reset value. The vertical wheel
 //! steps it while it is focused or armed, so a panel scrolls over it; inside a `WheelScope::Free` scope (an adjustment
 //! dialog) without focus too. The track maps positions to values through a [`SliderScale`], linear by default.
@@ -19,6 +19,7 @@ use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_v
 use craft_behavior::{Axis, Flow, HitLevel, HitPriority, Metrics, PartKey, PressPhase, Proposal, Sense, WheelPhase};
 use craft_theme::{KnobShape, Stateful};
 use egui::{Pos2, Rect, Vec2};
+use std::num::NonZeroU8;
 use std::ops::RangeInclusive;
 
 #[cfg(feature = "suite")]
@@ -136,10 +137,12 @@ pub struct Slider<'a> {
     /// moves along the track and ignores it. A custom stepper also overrides it.
     #[prop(quantity = "step")]
     wheel_step: Option<f64>,
-    /// When a press on the track sets the value: on its release or drag (the default), or as the primary button goes
-    /// down. Presses on the thumb and keyboard, wheel and editor input do not change.
+    /// How a press on the track changes the value. Thumb drags and keyboard, wheel and editor input are independent.
     #[prop]
     track_press: TrackPress,
+    /// Whether the arrow keys step this slider. Accessible increments and direct value requests still work.
+    #[prop]
+    arrow_keys: bool,
     /// Optional independent vertical-key and accessibility nudges. None keeps the existing key behavior.
     #[prop]
     key_policy: Option<ScalarKeyPolicy>,
@@ -188,6 +191,9 @@ pub enum TrackPress {
     /// The value lands where the primary button goes down, in the same pass, and a drag goes on from there: an
     /// editor whose preview should answer the first touch. A double click still restores the reset value.
     OnPress,
+    /// A track click advances by this many small steps toward the pointer. A drag still follows the pointer.
+    /// A mixed value still jumps to the clicked position because there is no current thumb to page from.
+    PageOnRelease(NonZeroU8),
 }
 
 /// The shape of a slider's thumb.
@@ -231,6 +237,7 @@ impl<'a> Slider<'a> {
             thinned: None,
             wheel_step: None,
             track_press: TrackPress::OnRelease,
+            arrow_keys: true,
             key_policy: None,
             scalar_delegate: false,
             edit_target: None,
@@ -462,12 +469,13 @@ impl Component for Slider<'_> {
         }
         let sense = Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS;
         let sense = if self.track_press == TrackPress::OnPress { sense | Sense::SETS_ON_PRESS } else { sense };
-        cx.part(TRACK, along.area).sense(sense).value_part().pointer_only("the arrow keys step the value");
+        let alternative = if self.arrow_keys { "the arrow keys step the value" } else { "the accessible slider can set the value" };
+        cx.part(TRACK, along.area).sense(sense).value_part().pointer_only(alternative);
         cx.part(Self::THUMB, thumb)
             .sense(Sense::DRAG | Sense::TAKE_FOCUS)
             .priority(HitPriority::new(HitLevel::Handle, 0))
             .value_part()
-            .pointer_only("the arrow keys step the value");
+            .pointer_only(alternative);
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, f64>> {
@@ -576,9 +584,21 @@ impl Component for Slider<'_> {
                         && let Some(jump @ Press::Jump(_)) = press_at(&*cx, coordinate(start.origin))
                         && let Some(next) = travel.value(jump, 0.0, &press, false)
                     {
-                        // A press on the track, or on a mixed slider, jumps to the pointer; a click on the thumb
-                        // changes nothing. A second click is the reset, which the pipeline applies.
-                        cx.set(at(next));
+                        // The track click is either a page or a jump. A second click remains the pipeline's reset.
+                        let target = match (self.track_press, cx.value().copied()) {
+                            (TrackPress::PageOnRelease(steps), Some(value)) => {
+                                let direction = scale.at_position(next).total_cmp(&value);
+                                let page = f64::from(steps.get()) * scale.small();
+                                let offset = match direction {
+                                    std::cmp::Ordering::Less => -page,
+                                    std::cmp::Ordering::Equal => 0.0,
+                                    std::cmp::Ordering::Greater => page,
+                                };
+                                scale.snap(value + offset)
+                            }
+                            _ => at(next),
+                        };
+                        cx.set(target);
                     }
                 }
                 _ => {}
@@ -591,8 +611,9 @@ impl Component for Slider<'_> {
         let pressing = cx.gesture().is_some() && !cx.in_wheel_run();
         let wheel = cx.take_wheel().filter(|_| !pressing);
         let set_value = cx.intents().take_set_value().filter(|_| !pressing);
-        while let Some((mv, mods)) = cx.intents().take_move() {
-            if pressing {
+        while let Some((mv, mods, horizontal_key)) = cx.intents().take_keyed_move() {
+            // The access fallback supplies Back/Forward without a physical arrow key.
+            if pressing || (!self.arrow_keys && (horizontal_key || matches!(mv, NavMove::Up | NavMove::Down))) {
                 continue;
             }
             if cx.in_wheel_run() {

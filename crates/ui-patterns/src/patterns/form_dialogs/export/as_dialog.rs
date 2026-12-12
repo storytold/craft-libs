@@ -37,6 +37,7 @@ use crate::runtime::overlay::CloseReason;
 use crate::sections::Section;
 use crate::style::TypeRole;
 use crate::text::NumberField;
+use crate::value_drag::TrackPress;
 
 use craft_behavior::PixelSize;
 
@@ -707,6 +708,11 @@ impl Pass<'_> {
                 let field = SliderField::new(words.quality.clone(), Bind::given(f64::from(options.quality)), range.clone())
                     .step(1.0)
                     .layout(SliderFieldLayout::Inline);
+                let field = if let Some(steps) = format.quality_page_steps {
+                    field.track_press(TrackPress::PageOnRelease(steps)).slider_arrow_keys(false)
+                } else {
+                    field
+                };
                 let marks = quality_marks(format, words);
                 let field = if marks.is_empty() { field } else { field.marks_labelled(marks) };
                 let field = field.show(ui);
