@@ -279,6 +279,9 @@ pub struct SwatchPair<'a, P: Clone + Send + Sync + 'static = ()> {
     /// wider than its full size. Where the layout offers no definite width the pair keeps its full size, and a well
     /// stops growing at 400 points. When height limits growth, the wells stay at the start edge and the buttons at the
     /// ends of their width.
+    ///
+    /// Under a tool rail, use it with [`footer_scrolls`](craft_ui::rails::ToolRail::footer_scrolls): the rail measures
+    /// a footer it keeps in view before it knows its width, with the pair at its full size.
     #[prop]
     fill_width: bool,
     /// The host's answer to the picker's screen eyedropper.

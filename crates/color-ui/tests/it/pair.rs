@@ -399,6 +399,38 @@ fn a_pair_that_fills_its_width_measures_as_it_shows() {
     }
 }
 
+/// A two-column tool rail whose footer scrolls with the tools measures and shows as tall as the pair in its footer is at
+/// the width it grows to, so the button after the pair shows whole above the bottom padding.
+#[trial]
+fn a_tool_rail_is_as_tall_as_the_grown_pair_in_its_footer() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Tracked;
+    use craft_ui::docking::{DockGrid, DockSizes};
+    use craft_ui::rails::{LastUsed, RailFooter, RailTool, ToolRail, ToolSlot};
+    let width = DockGrid::rail(2).resolved(&DockSizes::of(Fixture::new(|_| {}).ctx())).width(2);
+    let measured = Rc::new(Cell::new(Vec2::ZERO));
+    let seen = Rc::clone(&measured);
+    let tools = [RailTool::new(0_u8, "tool.move"), RailTool::new(1_u8, "tool.select")];
+    let slots = Tracked::new((0_u32..).zip(tools).map(|(id, tool)| ToolSlot::new(id, vec![tool])).collect::<Vec<_>>());
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let rail = || ToolRail::new("Tools", &slots, &0, &last).footer_scrolls();
+        let footer = |ui: &mut Ui, _: RailFooter| {
+            let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::new("Stroke", Srgba::WHITE)];
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).fill_width(true).show(ui);
+            Button::new("Foot").show(ui);
+        };
+        seen.set(rail().measure_rail(ui, width, footer));
+        rail().show_rail(ui, footer);
+    });
+    fixture.room(vec2(width, 800.0)).settle();
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
+    let (rail, pair, foot, measured) = (rect("Tools"), rect("Fill and Stroke"), rect("Foot"), measured.get());
+    assert!(pair.width() > pair_in(200.0, 1.0).0.width(), "the pair grows: {pair:?}");
+    assert!(pair.bottom() <= foot.top() && foot.bottom() < rail.bottom(), "the button {foot:?} under {pair:?} shows whole in {rail:?}");
+    assert!((measured.y - rail.height()).abs() < 1.0, "measured {measured:?}, shown {rail:?}");
+}
+
 /// In a room far wider than any rail the wells stop growing, and a round one is still a circle.
 #[trial]
 fn a_round_pair_in_a_very_wide_room_stops_growing_as_a_circle() {

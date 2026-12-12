@@ -10,6 +10,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   size, such as under a two-column tool rail. The Default and Swap buttons and the widths of the outlines, the gap and
   the frame stay. It is off by default.
 - Round wells drawn smaller or larger than their full size keep corners of half their drawn side.
+- A `ToolRail` with `footer_scrolls` measures a footer item whose height follows its width, as this pair's does, at the
+  width the rail gives it.
 
 ### craft-ui-contract, craft-ui-panels: a dialog on a short screen keeps its buttons in reach
 
