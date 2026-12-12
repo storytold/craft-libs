@@ -214,6 +214,10 @@ fn counted_render(pool: &[Const], idx: u16) -> String {
             Some(Const::Utf8(text)) => format!("{text:?}"),
             _ => String::new(),
         },
+        Some(Const::MethodHandle(_, target)) => match pool.get(usize::from(*target)) {
+            Some(Const::Utf8(text)) => format!("{text:?}"),
+            _ => String::new(),
+        },
         _ => String::new(),
     }
 }
@@ -244,5 +248,20 @@ fn string_constants_over_one_utf8_are_rendered_once_past_the_budget() {
     assert_eq!(kept.last().map(String::as_str), Some(format!("<const#{}>", pool.len() - 1).as_str()));
     // Each `String` entry is its own pool index, but all of them quote entry 1, so the refusals
     // reuse the length kept for entry 1 instead of building the text again.
+    assert_eq!(RENDERS.with(Cell::get), copied);
+}
+
+#[test]
+fn method_handle_constants_over_one_target_are_rendered_once_past_the_budget() {
+    let entries = 2 * MAX_COPIED_TEXT / BIG;
+    let mut pool = vec![Const::Unusable, Const::Utf8("A".repeat(BIG))];
+    pool.extend((0..entries).map(|_| Const::MethodHandle(6, 1)));
+    let mut names = Names::new(&pool);
+    RENDERS.with(|n| n.set(0));
+    let kept: Vec<String> = (2..pool.len()).map(|i| names.constant(i as u16, counted_render)).collect();
+    let copied = kept.iter().filter(|t| t.len() == BIG + 2).count();
+    assert!(copied >= 1 && copied < kept.len(), "{copied} of {} copied", kept.len());
+    assert_eq!(kept.last().map(String::as_str), Some(format!("<const#{}>", pool.len() - 1).as_str()));
+    // Every handle has the same kind and target, so the refusals reuse the kept length.
     assert_eq!(RENDERS.with(Cell::get), copied);
 }

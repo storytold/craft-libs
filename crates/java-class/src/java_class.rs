@@ -762,6 +762,22 @@ fn class_name_at(pool: &[Const], idx: u16) -> String {
     }
 }
 
+/// Owner, name and descriptor of a method handle's field/method reference, only when the owner is a
+/// `Class` and the owner name, member name and descriptor are all `Utf8` entries.
+fn method_handle_target(pool: &[Const], target: u16) -> Option<(&str, &str, &str)> {
+    let utf8 = |idx: u16| match pool.get(idx as usize) {
+        Some(Const::Utf8(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    let (class_idx, nat_idx) = match pool.get(target as usize)? {
+        Const::FieldRef(c, n) | Const::MethodRef(c, n) | Const::InterfaceMethodRef(c, n) => (*c, *n),
+        _ => return None,
+    };
+    let Const::Class(owner_idx) = pool.get(class_idx as usize)? else { return None };
+    let Const::NameAndType(name_idx, desc_idx) = pool.get(nat_idx as usize)? else { return None };
+    Some((utf8(*owner_idx)?, utf8(*name_idx)?, utf8(*desc_idx)?))
+}
+
 /// Render a loadable constant (for `ldc`/`ConstantValue`) to text.
 fn const_display(pool: &[Const], idx: u16) -> String {
     match pool.get(idx as usize) {
@@ -771,19 +787,54 @@ fn const_display(pool: &[Const], idx: u16) -> String {
         Some(Const::Double(v)) => v.to_string(),
         Some(Const::String(s)) => format!("{:?}", utf8_of(pool, *s)),
         Some(Const::Class(n)) => format!("{}.class", internal_to_dotted(utf8_of(pool, *n))),
-        Some(Const::MethodHandle(k, _)) => format!("MethodHandle(kind {k})"),
+        Some(Const::MethodHandle(k, target)) => {
+            let kind_name = match k {
+                1 => "REF_getField",
+                2 => "REF_getStatic",
+                3 => "REF_putField",
+                4 => "REF_putStatic",
+                5 => "REF_invokeVirtual",
+                6 => "REF_invokeStatic",
+                7 => "REF_invokeSpecial",
+                8 => "REF_newInvokeSpecial",
+                9 => "REF_invokeInterface",
+                _ => return format!("MethodHandle(kind {k})"),
+            };
+            match method_handle_target(pool, *target) {
+                Some((owner, name, desc)) => {
+                    let owner = internal_to_dotted(owner);
+                    let ty = if desc.starts_with('(') { desc.to_string() } else { field_type(desc) };
+                    format!("MethodHandle({kind_name} {owner}.{name}:{ty})")
+                }
+                None => format!("MethodHandle(kind {k})"),
+            }
+        }
         Some(Const::MethodType(d)) => format!("MethodType({})", utf8_of(pool, *d)),
         _ => format!("#{idx}"),
     }
 }
 
 /// The key under which `Names` keeps the length of `const_display(pool, idx)`: the Utf8 a
-/// `String`, `Class` or `MethodType` constant copies, otherwise the constant itself.
+/// `String`, `Class` or `MethodType` constant copies, the kind and member reference a
+/// `MethodHandle` constant resolves, otherwise the constant itself.
 fn const_text_key(pool: &[Const], idx: u16) -> (&'static str, u16) {
     match pool.get(idx as usize) {
         Some(Const::String(s)) => ("const-string", *s),
         Some(Const::Class(n)) => ("const-class", *n),
         Some(Const::MethodType(d)) => ("const-method-type", *d),
+        // A resolved handle's text depends only on its kind and the member reference it names.
+        Some(Const::MethodHandle(k, target)) => match k {
+            1 => ("const-mh-1", *target),
+            2 => ("const-mh-2", *target),
+            3 => ("const-mh-3", *target),
+            4 => ("const-mh-4", *target),
+            5 => ("const-mh-5", *target),
+            6 => ("const-mh-6", *target),
+            7 => ("const-mh-7", *target),
+            8 => ("const-mh-8", *target),
+            9 => ("const-mh-9", *target),
+            _ => ("const", idx),
+        },
         _ => ("const", idx),
     }
 }
@@ -1179,6 +1230,53 @@ mod tests {
             if let Ok(cf) = parse(&n) {
                 walk(&cf);
             }
+        }
+    }
+    #[test]
+    fn methodhandle_constant_resolves_target() {
+        let hex = "cafebabe00000037000c010007702f4d484d696e0700010100106a6176612f6c616e672f4f626a656374070003010006746172676574010003282956010001680c000500060a000200080f060009010004436f64650021000200040000000000020009000500060001000b0000000d0000000000000001b1000000000009000700060001000b000000100001000000000004120a57b1000000000000";
+        let mut bytes = Vec::with_capacity(hex.len() / 2);
+        for i in (0..hex.len()).step_by(2) {
+            bytes.push(u8::from_str_radix(&hex[i..i + 2], 16).unwrap());
+        }
+        let cf = parse(&bytes).unwrap();
+        assert!(cf.warnings.is_empty(), "{:?}", cf.warnings);
+        let h = cf.methods.iter().find(|m| m.name == "h").unwrap();
+        let code = h.code.as_ref().unwrap();
+        let (ins, complete) = java_ops::decode(&code.bytecode, 1000);
+        assert!(complete, "{ins:?}");
+        let text: Vec<String> = ins.iter().map(|i| cf.format_insn(i)).collect();
+        assert!(text.iter().any(|t| t.contains("MethodHandle(REF_invokeStatic") && t.contains("p.MHMin.target:()V")), "{text:?}");
+    }
+
+    #[test]
+    fn methodhandle_with_unresolvable_target_parts_uses_kind_fallback() {
+        use Const::*;
+        // #1 owner name, #2 Class(#1), #3 member name, #4 descriptor, #5 NameAndType(#3, #4),
+        // #6 Integer, #7 Class(#6), #8 NameAndType(#6, #4), #9 NameAndType(#3, #6).
+        let base = vec![
+            Unusable,
+            Utf8("p/Owner".into()),
+            Class(1),
+            Utf8("target".into()),
+            Utf8("()V".into()),
+            NameAndType(3, 4),
+            Integer(7),
+            Class(6),
+            NameAndType(6, 4),
+            NameAndType(3, 6),
+        ];
+        let show = |target: Const| {
+            let mut pool = base.clone();
+            pool.push(target); // #10
+            pool.push(MethodHandle(6, 10)); // #11
+            const_display(&pool, 11)
+        };
+        // A valid target keeps the detailed form.
+        assert_eq!(show(MethodRef(2, 5)), "MethodHandle(REF_invokeStatic p.Owner.target:()V)");
+        // Owner is not a Class, owner Class name is not Utf8, member name or descriptor is not Utf8.
+        for target in [MethodRef(6, 5), MethodRef(7, 5), MethodRef(2, 8), MethodRef(2, 9), MethodRef(99, 5)] {
+            assert_eq!(show(target.clone()), "MethodHandle(kind 6)", "{target:?}");
         }
     }
 }
