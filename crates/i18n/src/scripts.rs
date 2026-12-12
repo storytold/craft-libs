@@ -213,7 +213,8 @@ pub fn direction(tag: &str) -> Direction {
 /// The direction of a paragraph of text, from its first strong character (UAX #9 rules P2 and
 /// P3): the contents of isolates (LRI, RLI or FSI up to the matching PDI) are skipped, and the
 /// search stops at the first paragraph separator. `None` when the paragraph has no strong
-/// character; P3 then reads it as left to right, and an app may use the interface direction.
+/// character; P3 then reads it as left to right, and an app may use the interface direction via
+/// `base_direction(text).unwrap_or(fallback)`.
 pub fn base_direction(text: &str) -> Option<Direction> {
     match unicode_bidi::get_base_direction(text) {
         unicode_bidi::Direction::Ltr => Some(Direction::Ltr),
@@ -323,7 +324,7 @@ impl Subtags {
         let tag = tag.trim().to_ascii_lowercase();
         let base = tag.split(['.', '@']).next().unwrap_or("").replace('_', "-");
         let mut parts = base.split('-').filter(|p| !p.is_empty());
-        let language = parts.next().unwrap_or("").to_owned();
+        let language = crate::negotiation::canonical_language(parts.next().unwrap_or("")).to_owned();
         if language.len() == 1 {
             return Subtags { language, script: None, region: None };
         }

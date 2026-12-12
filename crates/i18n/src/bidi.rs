@@ -32,6 +32,14 @@ pub fn ltr(value: &str) -> String {
     wrap(LRI, value)
 }
 
+/// `value` as a right-to-left isolate (RLI…PDI), for right-to-left phrases that start with a
+/// number, Latin acronym or neutral character (`123 שלום`, `PDF בעברית`) so a first-strong
+/// isolate ([`isolate`]) would otherwise treat them as left to right. [`crate::fmt`] takes the
+/// isolate off again in text with no right-to-left letter and no bidi control.
+pub fn rtl_isolate(value: &str) -> String {
+    wrap(RLI, value)
+}
+
 /// A file name for display in an interface of `direction`: unchanged for left-to-right, an
 /// isolate with a left-to-right mark before a short extension for right-to-left.
 pub fn file_name(name: &str, direction: Direction) -> String {
