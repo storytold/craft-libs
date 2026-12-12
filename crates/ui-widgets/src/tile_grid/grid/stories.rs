@@ -3,6 +3,7 @@
 use super::{ColumnRule, GridEvent, GridZoom, RatingKeys, TileGrid, TileGridOutput, TileGroup};
 use crate::contract::{Bind, CollectionEvent, MiddleButton, ShowCollection as _, SpaceAction};
 use crate::list::ThumbAspect;
+use crate::primitives::{ContentPainterCx, TextRun};
 use crate::runtime::env::Label;
 use crate::testing::pictures::StoryPictures;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
@@ -11,8 +12,8 @@ use crate::tile_grid::{
     BadgeKind, BadgeSlot, CaptionPlace, PictureEdge, Tile, TileActionPlace, TileBadge, TileFlag, TileMark, TilePartEvent, TileZoom,
 };
 use craft_behavior::{DisplayOrder, IconId, ItemSource, Selection, SizeHint};
-use craft_theme::Srgba;
 use craft_theme::variant::Tone;
+use craft_theme::{Srgba, TypeRole};
 use egui::{Key, Modifiers, Ui, Vec2};
 
 /// The keys of the group header rows, apart from the tiles' own.
@@ -181,7 +182,7 @@ fn tile_grid_many(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
 fn tile_grid_delete_under_pointer(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let tiles = TileGrid::new("Library").deletable(true).delete_target(crate::contract::DeleteTarget::FocusOrHover);
+    let tiles = TileGrid::new("Library").deletable(true).hover_keys(crate::contract::HoverKeys::DELETE);
     grid(ui, data, tiles, 20, 1.0).into()
 }
 
@@ -298,6 +299,28 @@ fn tile_grid_framed_pictures(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             tile = tile.mark(TileMark::new(IconId::new("star_filled"), "Has animation"));
         }
         if *key == 4 { tile.hidden() } else { tile }
+    })
+    .into()
+}
+
+/// A list of type styles: one column of bare tiles whose flat pictures show each style's name, every row ending on a
+/// divider (`row_rules`), the second selected with its fill running between its two dividers.
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_row_rules(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    const STYLES: [&str; 6] = ["Regular", "Italic", "Medium", "Bold", "Bold Italic", "Black"];
+    let selection = data.value("selection", Selection::single(1usize));
+    let grid = TileGrid::new("Styles")
+        .column_rule(ColumnRule::Exactly(1))
+        .caption(CaptionPlace::None)
+        .aspect(8.0)
+        .picture_edge(PictureEdge::Fill)
+        .row_rules()
+        .selection(Bind::bound(selection));
+    grid.show_items(ui, &Photos(STYLES.len()), &mut |key, _| {
+        let name = STYLES[*key];
+        Tile::new(name).flat_thumbnail().thumb(ThumbAspect::new(8, 1), move |cx: &ContentPainterCx<'_>, picture: egui::Rect| {
+            cx.with_draw(|draw| draw.text(picture, &TextRun::new(name).role(TypeRole::Title)));
+        })
     })
     .into()
 }

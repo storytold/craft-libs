@@ -10,6 +10,7 @@ use craft_color_ui::ui::{PairWell, SwatchPair, SwatchPairOutput, Well};
 use craft_theme::{Srgba, ThemeId};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+use craft_ui::primitives::MixedMark;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, Ui, Vec2, vec2};
@@ -281,4 +282,135 @@ fn each_well_is_named_by_its_own_label() {
     let stroke = fixture.by_label("Stroke").expect("a node is named Stroke");
     assert_eq!(fill.node, wells[0].node, "Fill names the primary well's radio button");
     assert_eq!(stroke.node, wells[1].node, "Stroke names the secondary well's radio button");
+}
+
+/// A ring well outlines its band whatever it shows: with No Color or a gradient in the Stroke ring, as with a color,
+/// an outline runs round the well and another round its open middle, so the well stands out from the panel.
+#[trial]
+fn a_ring_well_of_no_color_or_a_gradient_is_outlined() {
+    use craft_color_ui::ui::{GradientPreview, Paint};
+    let gradient = GradientPreview::new(vec![(0.0, Srgba::rgb(0.2, 0.4, 0.8)), (1.0, Srgba::WHITE)]);
+    for paint in [Paint::Solid(Srgba::rgb(0.2, 0.4, 0.8)), Paint::None, Paint::Gradient(gradient)] {
+        let shown = paint.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::paint("Stroke", Mixed::Same(shown.clone())).ring(true)];
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+        });
+        fixture.theme_id(ThemeId::parse("craft.pro").expect("a theme id")).room(vec2(200.0, 200.0)).settle();
+        let stroke = fixture.by_label("Stroke").expect("the Stroke well").rect;
+        let outlines: Vec<Rect> = flat(fixture.frame_shapes())
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 => Some(rect.rect),
+                _ => None,
+            })
+            .filter(|rect| rect.center().distance(stroke.center()) < 0.5)
+            .collect();
+        let round_well = outlines.iter().any(|rect| rect.expand(0.01).contains_rect(stroke) && stroke.expand(4.0).contains_rect(*rect));
+        let round_hole = outlines.iter().any(|rect| rect.width() > 0.0 && rect.width() < stroke.width() * 0.75);
+        assert!(round_well, "{paint:?}: an outline runs round the Stroke well {stroke:?}: {outlines:?}");
+        assert!(round_hole, "{paint:?}: an outline runs round the Stroke well's open middle: {outlines:?}");
+    }
+}
+
+/// A round ring well's open middle is filled with corners concentric with the well's, so the fill follows the
+/// outlines round the hole: with No Color in the Stroke ring of Adwaita's round wells, the hole's fill is rounded by
+/// the well's radius less the band.
+#[trial]
+fn a_round_ring_well_fills_its_hole_with_concentric_corners() {
+    use craft_color_ui::ui::Paint;
+    use craft_ui::choice::ring_band;
+    use craft_ui::style::UiTokens;
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::paint("Stroke", Mixed::Same(Paint::None)).ring(true)];
+        SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+    });
+    fixture.theme_id(ThemeId::parse("craft.adwaita").expect("a theme id")).room(vec2(200.0, 200.0)).settle();
+    let stroke = fixture.by_label("Stroke").expect("the Stroke well").rect;
+    let band = ring_band(stroke);
+    let expected = UiTokens::corner((f32::from(UiTokens::corner(stroke.width() / 2.0).nw) - band).max(0.0));
+    let fills: Vec<egui::epaint::RectShape> = flat(fixture.frame_shapes())
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 => Some(rect),
+            _ => None,
+        })
+        .filter(|rect| rect.rect.center().distance(stroke.center()) < 0.5 && (rect.rect.width() - stroke.shrink(band).width()).abs() < 0.5)
+        .collect();
+    assert!(!fills.is_empty(), "the Stroke well's open middle is filled");
+    for fill in &fills {
+        assert_eq!(fill.corner_radius, expected, "the hole's fill {:?} has corners concentric with the well {stroke:?}", fill.rect);
+    }
+}
+
+/// The No Color diagonal of a ring well runs across its hole and is drawn after the hole's fill and the outlines, so
+/// the whole line shows: in a pair's Stroke well, and in a ring chip.
+#[trial]
+fn a_no_color_ring_wells_diagonal_is_drawn_over_its_hole_and_outlines() {
+    use craft_color_ui::ui::{Paint, PaintChip};
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::paint("Stroke", Mixed::Same(Paint::None)).ring(true)];
+        SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+        PaintChip::new("Outline", Bind::given(Paint::None), Srgba::BLACK).ring(true).show(ui);
+    });
+    for theme in ["craft.pro", "craft.adwaita"] {
+        fixture.theme_id(ThemeId::parse(theme).expect("a theme id")).room(vec2(200.0, 200.0)).settle();
+        for label in ["Stroke", "Outline"] {
+            let well = fixture.by_label(label).unwrap_or_else(|| panic!("{theme}: the {label} well")).rect;
+            let shapes = flat(fixture.frame_shapes());
+            let in_well = |rect: Rect| rect.center().distance(well.center()) < 0.5 && well.expand(4.0).contains_rect(rect);
+            let diagonal = shapes
+                .iter()
+                .position(|shape| match shape {
+                    egui::Shape::Path(path) if path.points.len() == 2 => {
+                        let line = Rect::from_points(&path.points);
+                        in_well(line) && line.width() > well.width() * 0.5 && line.height() > well.height() * 0.5
+                    }
+                    _ => false,
+                })
+                .unwrap_or_else(|| panic!("{theme}: the {label} well has a diagonal across its middle"));
+            let last_rect = shapes
+                .iter()
+                .rposition(|shape| matches!(shape, egui::Shape::Rect(rect) if in_well(rect.rect)))
+                .unwrap_or_else(|| panic!("{theme}: the {label} well has a fill and outlines"));
+            assert!(
+                diagonal > last_rect,
+                "{theme}: the {label} well's diagonal (shape {diagonal}) is drawn after its hole and outlines (last is {last_rect})"
+            );
+        }
+    }
+}
+
+/// Every shape of the frame, groups opened.
+fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
+    shapes.into_iter().flat_map(|shape| if let egui::Shape::Vec(inner) = shape { flat(inner) } else { vec![shape] }).collect()
+}
+
+/// A mixed well shows the dash unless `mixed_mark` asks for the question mark, which the pair draws in that well's
+/// middle: with both wells mixed and only one asking for it, the frame has one question mark, in the middle of that
+/// well, for either well asking.
+#[trial]
+fn a_mixed_pair_well_shows_the_mark_it_is_given() {
+    for question in [Well::Primary, Well::Secondary] {
+        let mut fixture = Fixture::new(move |ui| {
+            let well = |label: &'static str, well: Well| {
+                let mark = if well == question { MixedMark::Question } else { MixedMark::Dash };
+                PairWell::new(label, Mixed::<Srgba>::Mixed).mixed_mark(mark)
+            };
+            let wells = [well("Fill", Well::Primary), well("Stroke", Well::Secondary)];
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+        });
+        fixture.room(vec2(200.0, 200.0)).settle();
+        let wells = fixture.by_role(Role::RADIO_BUTTON);
+        let asked = wells[if question == Well::Primary { 0 } else { 1 }].rect;
+        let marks: Vec<egui::Pos2> = flat(fixture.frame_shapes())
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == "?" => Some(Rect::from_min_size(text.pos, text.galley.size()).center()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(marks.len(), 1, "{question:?}: one question mark, for the one well that asks for it");
+        assert!(marks[0].distance(asked.center()) < 1.0, "{question:?}: the question mark is in the middle of its well");
+    }
 }

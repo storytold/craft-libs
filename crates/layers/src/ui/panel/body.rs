@@ -77,12 +77,16 @@ pub(super) fn show_body<T: LayerTree>(
         .reorder(ReorderRule::new().into_groups().copy_with(CopyKeys::Alt))
         .allow_empty(true)
         .deletable(cx.deletable)
+        .focus_on_press(cx.focus_rows_on_press)
         .rename(true)
         .rename_column(NAME)
+        .rename_on_name_only(true)
         .columns(columns)
         .selection(Bind::bound(&mut selection))
         .can_rename(|key| matches!(key, LayerRowKey::Layer(id) if tree.info(id).renamable))
-        .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, _over, insert| accepts_drop(tree, drag, order, insert, craft_ui::runtime::pointer::mods(&ctx)))
+        .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, _over, insert| {
+            accepts_drop(tree, drag, order, insert, craft_ui::runtime::drag::drop_modifiers(&ctx))
+        })
         .drag_payload({
             let document = cx.document;
             move |drag: &ListDrag<LayerRowKey<T::Id>>| Some(LayersDrag::of_rows(drag, document))

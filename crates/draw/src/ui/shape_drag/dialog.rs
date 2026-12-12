@@ -66,6 +66,9 @@ pub struct CreateShapeOptions {
     pub from_center: bool,
     /// The remembered values are already in (a reopened dialog, a test).
     pub recalled: bool,
+    /// The Width also takes 0, and OK then answers an [`empty`](CreatedShape::empty) shape: Photoshop's Create
+    /// Rectangle (storytold/photocraft#13339). Off, every side takes [`SIZE`](Self::SIZE).
+    pub zero_width: bool,
 }
 
 impl Default for CreateShapeOptions {
@@ -93,6 +96,7 @@ impl CreateShapeOptions {
             star_ratio: 1.0,
             from_center: false,
             recalled: false,
+            zero_width: false,
         }
     }
 
@@ -118,6 +122,13 @@ impl CreateShapeOptions {
         self.recalled = true;
         self
     }
+
+    /// The Width also takes 0, which creates nothing ([`zero_width`](Self::zero_width)).
+    #[must_use]
+    pub fn zero_width(mut self) -> Self {
+        self.zero_width = true;
+        self
+    }
 }
 
 /// What Create Shape answers on OK.
@@ -131,6 +142,9 @@ pub struct CreatedShape {
     pub geometry: ShapeGeometry,
     /// Whether From Center was on.
     pub from_center: bool,
+    /// The Width was 0 ([`CreateShapeOptions::zero_width`]): OK closes the dialog and the app creates nothing. The
+    /// geometry is then a rectangle 0 wide.
+    pub empty: bool,
 }
 
 /// The remembered values of one kind. The ratio is the field's percentage.
@@ -194,14 +208,14 @@ fn shown_places(value: f64, unit: UnitKind) -> f64 {
 fn answer(o: &CreateShapeOptions, words: &CreateShapeWords, units: &Units) -> Result<CreatedShape, String> {
     // pc: crates/ui-egui/src/dialogs/shape_dialog.rs:102-138 `geometry` (from the fields: at the
     // rounded `__at`, centred with From Center, radii, sides, star ratio), :42 `valid`, :19 `MAX_PX`.
-    let side = |value: f64, caption: &str| {
-        if value.is_finite() && CreateShapeOptions::SIZE.contains(&value) {
+    let side = |value: f64, caption: &str, zero: bool| {
+        if value.is_finite() && (CreateShapeOptions::SIZE.contains(&value) || (zero && value == 0.0)) {
             return Ok(value);
         }
         let max = units.number(*CreateShapeOptions::SIZE.end(), 0..=0);
         Err(words.bad_size.fill(&[("field", caption), ("max", &max)]))
     };
-    let (w, h) = (side(o.size.0, words.width.as_str())?, side(o.size.1, words.height.as_str())?);
+    let (w, h) = (side(o.size.0, words.width.as_str(), o.zero_width)?, side(o.size.1, words.height.as_str(), false)?);
     let at = Point::new(o.at.x.round(), o.at.y.round());
     if !(at.x.abs() <= MAX_POSITION && at.y.abs() <= MAX_POSITION) {
         return Err(words.bad_position.as_str().to_owned());
@@ -210,6 +224,9 @@ fn answer(o: &CreateShapeOptions, words: &CreateShapeWords, units: &Units) -> Re
     let rect = Rect::new(x0, y0, x0 + w, y0 + h);
     let sides = o.sides.clamp(*SIDES.start(), *SIDES.end());
     let geometry = match o.kind {
+        ShapeKind::Line | ShapeKind::Custom => return Err(String::new()),
+        // An empty answer is a rectangle 0 wide whatever the kind ([`CreatedShape::empty`]).
+        _ if w == 0.0 => ShapeGeometry::Rect { rect, radii: [0.0; 4] },
         ShapeKind::Rectangle | ShapeKind::RoundedRectangle => {
             let most = w.min(h) / 2.0;
             let radii = o.radii.map(|r| if r.is_finite() { r.clamp(0.0, most) } else { 0.0 });
@@ -225,9 +242,8 @@ fn answer(o: &CreateShapeOptions, words: &CreateShapeWords, units: &Units) -> Re
             let ratio = if o.star_ratio.is_finite() { o.star_ratio.clamp(0.01, 1.0) } else { 1.0 };
             ShapeGeometry::Polygon { rect, sides, star_ratio: ratio }
         }
-        ShapeKind::Line | ShapeKind::Custom => return Err(String::new()),
     };
-    Ok(CreatedShape { kind: o.kind, geometry, from_center: o.from_center })
+    Ok(CreatedShape { kind: o.kind, geometry, from_center: o.from_center, empty: w == 0.0 })
 }
 
 /// The dialog's title for `kind`.
@@ -336,11 +352,19 @@ impl CreateShapeDialog {
     }
 }
 
+/// Which size field: `axis` 0 is Width, 1 Height; `zero` where it also takes 0.
+#[derive(Clone, Copy)]
+struct SizeSide {
+    axis: usize,
+    zero: bool,
+}
+
 /// One size field (`axis` 0 is Width, 1 Height) in its unit; sets `size` when the number changed. The range alert
-/// of a typed number past [`CreateShapeOptions::SIZE`].
+/// of a typed number past [`CreateShapeOptions::SIZE`]. With `zero` the field also takes 0, and a size between 0 and
+/// 1 px becomes 1 px as below the range.
 fn size_field(
     ui: &mut Ui,
-    axis: usize,
+    SizeSide { axis, zero }: SizeSide,
     caption: &Label,
     unit: &mut UnitKind,
     size: &mut (f64, f64),
@@ -350,7 +374,7 @@ fn size_field(
     let extent = extent_of(document, axis);
     let shown = shown_size(document, axis, *unit, *size);
     let (low, high) = (
-        document.from_pixels(*CreateShapeOptions::SIZE.start(), *unit, extent),
+        document.from_pixels(if zero { 0.0 } else { *CreateShapeOptions::SIZE.start() }, *unit, extent),
         document.from_pixels(*CreateShapeOptions::SIZE.end(), *unit, extent),
     );
     let mut field = UnitSelect::new(caption.clone(), Bind::given(Some(shown)), Bind::given(*unit), entries).id_salt(("size", axis));
@@ -365,6 +389,10 @@ fn size_field(
         && shown_places(value, *unit) != shown_places(shown, *unit)
     {
         set_size(document, axis, *unit, size, value);
+        let side = if axis == 0 { &mut size.0 } else { &mut size.1 };
+        if zero && *side > 0.0 && *side < *CreateShapeOptions::SIZE.start() {
+            *side = *CreateShapeOptions::SIZE.start();
+        }
     }
     out.out_of_range
 }
@@ -384,7 +412,9 @@ fn shown_size(document: &GuideUnits, axis: usize, unit: UnitKind, size: (f64, f6
 /// `false` and nothing changes when `value` does not convert.
 fn set_size(document: &GuideUnits, axis: usize, unit: UnitKind, size: &mut (f64, f64), value: f64) -> bool {
     let Some(px) = document.to_pixels(length(value, unit), extent_of(document, axis)) else { return false };
-    let px = thousandths(px);
+    // A size that is not 0 does not round to 0, which a Width with `zero_width` would take for an empty shape: it
+    // stays as given, so the answer refuses it (or the field lifts it to 1 px), as before 0 was taken.
+    let px = if px != 0.0 && thousandths(px) == 0.0 { px } else { thousandths(px) };
     if axis == 0 {
         size.0 = px;
     } else {
@@ -422,7 +452,8 @@ fn body(
         let (width, height) = (Label::from(words.width.as_str().to_owned()), Label::from(words.height.as_str().to_owned()));
         for (axis, caption) in [(0, &width), (1, &height)] {
             Field::new(caption.clone()).show(ui, |ui, _| {
-                if let Some(alert) = size_field(ui, axis, caption, &mut units[axis], &mut values.size, &document, &entries) {
+                let zero = axis == 0 && values.zero_width;
+                if let Some(alert) = size_field(ui, SizeSide { axis, zero }, caption, &mut units[axis], &mut values.size, &document, &entries) {
                     *typed = Some(alert);
                 }
             });

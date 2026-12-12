@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-use crate::{Answer, FileDialog, Kind, Message, MessageButtons, MessageLevel, MessageResult, Reply, Request};
+use crate::{Answer, FileDialog, Kind, Message, MessageButtons, MessageLevel, MessageResult, Reply, Request, SaveHint};
 
 type Pending = Pin<Box<dyn Future<Output = Answer> + Send>>;
 
@@ -49,11 +49,11 @@ impl Shown {
     }
 }
 
-pub(crate) fn show<W: HasWindowHandle + HasDisplayHandle>(request: Request, parent: Option<&W>, reply: Reply) -> Shown {
+pub(crate) fn show<W: HasWindowHandle + HasDisplayHandle>(request: Request, hint: SaveHint, parent: Option<&W>, reply: Reply) -> Shown {
     // rfd quietly drops a parent whose handles it can't get; the checks below need to know.
     let parent = parent.filter(|w| w.window_handle().is_ok() && w.display_handle().is_ok());
     match request {
-        Request::File(dialog) => show_file(dialog, parent, reply),
+        Request::File(dialog) => show_file(dialog, hint, parent, reply),
         Request::Message(message) => {
             show_message(message, parent, reply);
             Shown::default()
@@ -61,7 +61,10 @@ pub(crate) fn show<W: HasWindowHandle + HasDisplayHandle>(request: Request, pare
     }
 }
 
-fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, parent: Option<&W>, reply: Reply) -> Shown {
+/// Shows `d`; only the portal's Save dialog reads `hint`.
+fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, hint: SaveHint, parent: Option<&W>, reply: Reply) -> Shown {
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
+    let _ = hint;
     #[cfg(target_os = "macos")]
     let (parent, reply) = match d.kind {
         Kind::Open { .. } | Kind::Folder => return Shown { panel: crate::macos::show_panel(&d, reply) },
@@ -103,7 +106,7 @@ fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, parent: Optio
         // can't show it.
         Kind::Save => {
             let parent_id = crate::portal::parent_id(parent.and_then(|p| p.window_handle().ok()).map(|h| h.as_raw()));
-            let request = crate::portal::SaveRequest::new(&d, parent_id);
+            let request = crate::portal::SaveRequest::new(&d, hint, parent_id);
             let cancel = crate::portal::Cancel::default();
             let shown = Shown { cancel: Some(cancel.clone()) };
             let pending: Pending = Box::pin(async move {

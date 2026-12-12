@@ -15,11 +15,13 @@ use crate::runtime::overlay::CloseReason;
 use crate::style::{RuleKind, RuleLook, RuleWidth, UiTokens, rule_look};
 use egui::{Align, Id, Layout, Pos2, Rect, Ui, UiBuilder, Vec2};
 
-/// The slots of a container's own header parts at the edges of the header's line (`Container::header_parts`).
+/// The slots of a container's own parts: at the edges of the header's line (`Container::header_parts`) and in the band
+/// under the body (`Container::footer_parts`).
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct HeaderSlots {
+pub(crate) struct PartSlots {
     pub start: Option<Rect>,
     pub end: Option<Rect>,
+    pub footer: Option<Rect>,
 }
 
 /// Whether the footer sits in the end region: it asks to, and the container has one.
@@ -56,17 +58,23 @@ pub fn pad_of(tokens: &UiTokens, pad: Pad) -> f32 {
         Pad::Dialog => pads.dialog,
         Pad::Roomy => pads.roomy,
         Pad::Page => pads.roomy * 2.5,
+        Pad::PageMargin => tokens.tokens().space.inset.page_margin,
+        Pad::Message => pads.message_x,
         _ => 0.0,
     }
 }
 
 /// A container's padding on each side along each axis: its tier on `edges`, none on the others.
 pub(super) fn pad_vec(tokens: &UiTokens, pad: Pad, edges: PadEdges) -> Vec2 {
-    let pad = pad_of(tokens, pad);
+    // A message box's margins differ along the two axes; every other tier is one value.
+    let (x, y) = match pad {
+        Pad::Message => (tokens.tokens().space.pad.message_x, tokens.tokens().space.pad.message_y),
+        _ => (pad_of(tokens, pad), pad_of(tokens, pad)),
+    };
     match edges {
-        PadEdges::All => Vec2::splat(pad),
-        PadEdges::Block => Vec2::new(0.0, pad),
-        PadEdges::Inline => Vec2::new(pad, 0.0),
+        PadEdges::All => Vec2::new(x, y),
+        PadEdges::Block => Vec2::new(0.0, y),
+        PadEdges::Inline => Vec2::new(x, 0.0),
     }
 }
 
@@ -82,6 +90,8 @@ pub(super) struct RuleBands {
     pub(super) above: f32,
     /// Between the rule above and the header: `space.gap.row`.
     pub(super) trail: f32,
+    /// Between a stacked header and its rule: `HeaderRegion::rule_gap`, none without a rule.
+    pub(super) under_lead: f32,
     /// Under a stacked header with `HeaderRegion::rule`, before its gap.
     pub(super) under: f32,
     /// Between a footer with `FooterRegion::rule` and the content beside it: over the footer, or under it in the end
@@ -103,11 +113,17 @@ impl RuleBands {
         let spaced = above > 0.0 && env.get::<SectionRhythm>() == SectionRhythm::Spaced;
         let gaps = &tokens.tokens().space.gap;
         let stack_gap = env.flow_gap().unwrap_or(0.0);
+        let under = on(props.header.is_some_and(|header| header.rule && !header.inline));
+        let under_lead = match props.header.and_then(|header| header.rule_gap) {
+            Some(gap) if under > 0.0 => gap_of(tokens, gap),
+            _ => 0.0,
+        };
         RuleBands {
             lead: if spaced && start.is_none() { (gaps.section - stack_gap).max(0.0) } else { 0.0 },
             above,
             trail: if spaced { gaps.row } else { 0.0 },
-            under: on(props.header.is_some_and(|header| header.rule && !header.inline)),
+            under_lead,
+            under,
             footer: on(props.footer.is_some_and(|footer| footer.rule)),
             end: on(props.end.is_some_and(|end| end.rule)),
         }
@@ -123,6 +139,28 @@ impl RuleBands {
 /// region's content below; every other footer from the content above it.
 pub(super) fn footer_rule_under(props: &ContainerProps) -> bool {
     props.footer.is_some_and(|footer| footer.place == FooterPlace::EndTop) && footer_in_end(props)
+}
+
+/// Where `props`' ruled stacked header stands, so its row is centered between the top edge and the rule with its
+/// `HeaderRoom` share of the padding above and under it: the room the header takes under its row, and how far it rises
+/// into the padding above it. `pad` is the padding the container applies above its regions (`BodyHooks::pads`), none
+/// where its padding edges leave the top unpadded. None for a header with no rule or with a fill band, which starts at
+/// the top edge.
+pub(super) fn header_room_of(props: &ContainerProps, pad: f32) -> HeaderPlace {
+    let Some(header) = props.header.filter(|header| header.rule && !header.inline && header.fill.is_none()) else {
+        return HeaderPlace::default();
+    };
+    let kept = pad * header.room.share();
+    HeaderPlace { under: kept, rise: pad - kept }
+}
+
+/// Where a ruled stacked header stands against the container's padding (`header_room_of`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct HeaderPlace {
+    /// The room the header takes under its row, before the rule.
+    pub(super) under: f32,
+    /// How far the header rises into the padding above it.
+    pub(super) rise: f32,
 }
 
 /// The space `props`' stacked header leaves before the body: its `HeaderRegion::gap`, none without one.
@@ -154,12 +192,17 @@ pub(super) fn gap_of(tokens: &UiTokens, gap: Gap) -> f32 {
         Gap::PageSection => page.section,
         Gap::PageHeading => page.heading,
         Gap::PageLink => page.link,
+        Gap::Pane => tokens.tokens().size.pane.gap,
         _ => gaps.row,
     }
 }
 
 pub(super) fn least_of(tokens: &UiTokens, least: Option<LeastWidth>) -> f32 {
     least.map_or(0.0, |least| least.points(tokens.tokens()))
+}
+
+pub(super) fn most_of(tokens: &UiTokens, most: Option<LeastWidth>) -> f32 {
+    most.map_or(f32::INFINITY, |most| most.points(tokens.tokens()))
 }
 
 pub(super) fn rect_of(parts: [f32; 4]) -> Rect {
@@ -174,6 +217,9 @@ pub(super) struct Regions {
     /// container's bottom, less a footer placed in it.
     pub(super) end: Rect,
     footer: Rect,
+    /// The band under the body that the container's own footer parts take (`Container::footer_parts`), empty
+    /// without one.
+    pub(super) parts_footer: Rect,
     /// The width the body's line gives the regions beside the body: an inline header and the end region, with their
     /// gaps.
     pub(super) beside: f32,
@@ -280,6 +326,7 @@ impl BodyHooks<'_> {
             if props.end.is_some() && !end_full_height(props) {
                 bottom = bottom.max(regions.end.min.y + self.end_size.map_or(0.0, |size| size.y));
             }
+            let bottom = bottom + self.footer_band;
             regions.footer.min.y = bottom;
             regions.footer.max.y = bottom + self.measured_footer.y;
         }
@@ -349,6 +396,10 @@ impl<'b> BodyHooks<'b> {
             took.x += controls.x + self.region_gap;
         }
         took.y = took.y.max(controls.y);
+        // A ruled header takes the room under its children and its controls as its own, so its rule ends below both.
+        if took.y > 0.0 {
+            took.y += self.header_room.under;
+        }
         let slot = |width: f32| if width > 0.0 { width + self.region_gap } else { 0.0 };
         took.x += 2.0 * inset + slot(parts.start) + slot(parts.end);
         self.header_size = Some(took);
@@ -357,10 +408,17 @@ impl<'b> BodyHooks<'b> {
 
     /// The header's line inside its inset, less the slots of the container's own header parts at its two edges: the
     /// rect the header's children get, and the slots. An end edge that narrows (`HeaderParts::end_narrows`) gives up
-    /// room, down to its least, until the children keep their room.
-    pub(super) fn header_line(&self, header: Rect, inset: f32, parts: HeaderParts, rtl: bool) -> (Rect, HeaderSlots) {
-        let mut flow = craft_behavior::Flow::new(header.shrink2(Vec2::new(inset, 0.0)), rtl);
-        let mut slots = HeaderSlots::default();
+    /// room, down to its least, until the children keep their room. The room a ruled header keeps under its row
+    /// (`HeaderPlace::under`) is left out: the children, the trailing controls and the slots lie in the band above it,
+    /// so a control centered on the line stays level with the title and a child that fills its region does not take
+    /// that room as its own.
+    pub(super) fn header_line(&self, header: Rect, inset: f32, parts: HeaderParts, rtl: bool) -> (Rect, PartSlots) {
+        let mut line = header.shrink2(Vec2::new(inset, 0.0));
+        if line.height().is_finite() {
+            line.max.y = (line.max.y - self.header_room.under).max(line.min.y);
+        }
+        let mut flow = craft_behavior::Flow::new(line, rtl);
+        let mut slots = PartSlots::default();
         if parts.start > 0.0 {
             let (slot, rest) = flow.take_start(parts.start);
             slots.start = Some(slot);
@@ -409,10 +467,11 @@ impl<'b> BodyHooks<'b> {
         bcx.close_requested()
     }
 
-    /// The space under a stacked header `header_h` high: the band of the rule under it, then `HeaderRegion::gap` while
-    /// the body shows, scaled by its presence.
+    /// The space a stacked header `header_h` high adds under it: the room before its rule and the rule's band, then
+    /// `HeaderRegion::gap` while the body shows, scaled by its presence, less what the header rose into the padding
+    /// above it (`HeaderPlace::rise`), which the body rises by too.
     pub(super) fn header_space(&self, header_h: f32) -> f32 {
-        self.rules.under + if header_h > 0.0 { self.header_gap * self.presence.t } else { 0.0 }
+        self.rules.under_lead + self.rules.under + if header_h > 0.0 { self.header_gap * self.presence.t - self.header_room.rise } else { 0.0 }
     }
 
     /// The regions inside `inner` (the rect minus padding and the padding tier), placed from `sizes`, in a real run when
@@ -424,8 +483,10 @@ impl<'b> BodyHooks<'b> {
         let (in_end, full) = (footer_in_end(props), end_full_height(props));
         let header_h = if props.header.is_some() { sizes.header.unwrap_or(Vec2::ZERO).y } else { 0.0 };
         let footer_h = if props.footer.is_some() && !footer_in_body(props) { sizes.footer.y } else { 0.0 };
+        // The band of the container's own footer parts lies right under the body, above a footer across it.
+        let parts_h = self.footer_band;
         // A footer in the end region takes no band across the container: it stacks with the end region's content.
-        let across_h = if in_end { 0.0 } else { footer_h };
+        let across_h = parts_h + if in_end { 0.0 } else { footer_h };
         let end_h = sizes.end.map_or(0.0, |end| end.y) + if in_end { footer_h } else { 0.0 };
         // An inline header takes no height of its own: the line is as high as the taller of header and body. A rule
         // above the header takes its band either way.
@@ -434,7 +495,8 @@ impl<'b> BodyHooks<'b> {
         // Along an axis the container is not given, its body is offered the room the container was offered and the
         // container takes what the body took.
         // `content_sized` is the width's rule (`FillHeight` takes its content's width); the height has its own.
-        let content_sized = self.sizing(props).content_width();
+        // A container shown inline at a rect spans it (`framed`).
+        let content_sized = self.sizing(props).content_width() && !self.framed;
         let content_y = self.sizing(props) == Sizing::Content || ((self.sizing(props).fills_height() || !inner.max.y.is_finite()) && !self.given.1);
         let (bottom, footer_top) = if content_y {
             let body_room = (room.y - stacked_h - across_h).max(0.0);
@@ -483,7 +545,10 @@ impl<'b> BodyHooks<'b> {
         let width = if rtl && !width.is_finite() { crate::contract::MAX_EXTENT } else { width };
         let (left, right) = if rtl { (inner.max.x - width, inner.max.x) } else { (inner.min.x, inner.min.x + width) };
         let band = |top: f32, bottom: f32| Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom.max(top)));
-        let header_top = inner.min.y + self.rules.above_band();
+        // A ruled header rises into the padding above it by what its room leaves of it (`header_space` takes the body up
+        // with it).
+        let rise = if header_h > 0.0 && !inline { self.header_room.rise } else { 0.0 };
+        let header_top = inner.min.y + self.rules.above_band() - rise;
         let header = band(header_top, if props.header.is_some() { header_top + header_h.max(0.0) } else { header_top });
         let mut body = band(top, bottom);
         let header = if inline {
@@ -502,8 +567,8 @@ impl<'b> BodyHooks<'b> {
             header
         };
         let across = |top: f32, width: f32| (width > 0.0).then(|| (Rect::from_x_y_ranges(inner.x_range(), top..=top + width), RectSide::Top));
-        let above = across(inner.min.y + self.rules.lead, self.rules.above);
-        let under = if inline { None } else { across(header.max.y, self.rules.under) };
+        let above = across(inner.min.y + self.rules.lead - rise, self.rules.above);
+        let under = if inline { None } else { across(header.max.y + self.rules.under_lead, self.rules.under) };
         // The end region keeps the width it measured (with a footer in it, the wider of the two) and takes the end
         // edge; the body takes the rest. Before its first measure it spans the line and the body keeps its width.
         let measured = props.end.and(sizes.end).map(|end| {
@@ -526,6 +591,8 @@ impl<'b> BodyHooks<'b> {
         } else {
             body.max.x = (body.max.x - cut).max(body.min.x);
         }
+        let parts_footer = Rect::from_min_max(Pos2::new(body.min.x, footer_top), Pos2::new(body.max.x, footer_top + parts_h));
+        let footer_top = footer_top + parts_h;
         let footer = match props.footer.map(|footer| footer.place) {
             Some(FooterPlace::EndTop) if in_end => {
                 let footer = Rect::from_min_max(end.min, Pos2::new(end.max.x, (end.min.y + footer_h).min(end.max.y)));
@@ -562,7 +629,7 @@ impl<'b> BodyHooks<'b> {
             let x = if rtl { end.max.x } else { end.min.x - self.rules.end };
             (Rect::from_x_y_ranges(x..=x + self.rules.end, top..=bottom), RectSide::end(rtl))
         });
-        Regions { header, body, end, footer, beside: width - body.width(), rules: [above, under, footer_rule, end_rule] }
+        Regions { header, body, end, footer, parts_footer, beside: width - body.width(), rules: [above, under, footer_rule, end_rule] }
     }
 }
 
@@ -605,7 +672,7 @@ impl LabelColumns {
     /// while its other columns are the group's. A roving group's body (one control over its members: a radio group),
     /// a body on a mount of its own (a popup, a dialog, a pane), one with a scroll region (a view of its own, as a
     /// bar's) and a grid (whose columns align its cells) lay out apart. Every other body (a section, a box, a stack, a
-    /// row) passes the group through.
+    /// row, a labelled container that joins the labels around) passes the group through.
     pub(super) fn of(props: &ContainerProps, sized: bool) -> Self {
         let apart = props.roving.is_some()
             || props.mount != Mount::Inline
@@ -615,7 +682,7 @@ impl LabelColumns {
             LabelColumns::Own
         } else if apart {
             LabelColumns::Apart
-        } else if props.label.is_some() {
+        } else if props.label.is_some() && !props.joins_labels {
             LabelColumns::Field
         } else {
             LabelColumns::Through { sized }
@@ -638,10 +705,11 @@ pub(super) struct LabelsFound {
 /// Runs `body`, offered `room`, under the label columns `columns`: in a column group named `labels` under the container
 /// `id`, so the labelled rows directly inside share the widest label; through to the group around; as a field's
 /// control, which shares the group's columns other than its labels; or behind a barrier.
-/// An own group opens at the `seed` widths a first run of the rows settled.
+/// An own group opens at the `seed` widths a first run of the rows settled, and reports the width its rows take at its
+/// widest label to the body's layout `layout` (`layout::report_rows_extent`).
 pub(super) fn shared_labels<R>(
     ui: &mut Ui,
-    id: Id,
+    (id, layout): (Id, Id),
     columns: LabelColumns,
     room: f32,
     seed: Option<Columns>,
@@ -649,7 +717,13 @@ pub(super) fn shared_labels<R>(
     body: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     match columns {
-        LabelColumns::Own => own_labels(ui, id, (room, seed), found, body),
+        LabelColumns::Own => {
+            let result = own_labels(ui, id, (room, seed), found, body);
+            if let Some(extent) = found.extent {
+                crate::layout::report_rows_extent(ui.ctx(), layout, extent);
+            }
+            result
+        }
         LabelColumns::Through { sized } => through_labels(ui, id, (room, sized), found, body),
         LabelColumns::Field => ColumnGroup::field(ui, body),
         LabelColumns::Apart => ColumnGroup::barrier(ui, body),

@@ -7,7 +7,7 @@
 
 use super::{NavigationOptions, WheelScheme};
 use craft_behavior::canvas::zoom;
-use craft_behavior::kurbo::Size;
+use craft_behavior::kurbo::{Rect as DocRect, Size};
 use craft_behavior::{CanvasView, GESTURE_GAP, Wheel, WheelNotch, WheelUnit, ZoomScheme};
 use craft_keymap::{Mods, Platform};
 use egui::{Pos2, Vec2};
@@ -22,6 +22,17 @@ pub enum WheelAction {
     SnapZoom(i32),
     /// Move the image by this many screen points: the content follows the delta.
     Pan(Vec2),
+}
+
+impl WheelAction {
+    /// The zoom the other way; a pan unchanged.
+    fn inverted(self) -> Self {
+        match self {
+            WheelAction::Zoom(factor) => WheelAction::Zoom(1.0 / factor),
+            WheelAction::SnapZoom(steps) => WheelAction::SnapZoom(-steps),
+            pan @ WheelAction::Pan(_) => pan,
+        }
+    }
 }
 
 /// One pass of wheel input over the canvas: the wheel share without the service's bookkeeping.
@@ -93,7 +104,7 @@ impl WheelInput {
 /// - A wheel line pans the canvas [`NavigationOptions::wheel_line`] points; a zoom is one notch a line whatever the
 ///   wheel line.
 /// - [`WheelScheme::Zoom`] (Zoom with Scroll Wheel) swaps them: the wheel zooms, Alt + wheel scrolls, Shift + wheel
-///   steps the ladder.
+///   steps the ladder. On Windows and Linux, whole Ctrl mouse-wheel lines follow these zoom gestures too.
 /// - [`WheelScheme::Acrobat`]: Cmd/Ctrl + wheel zooms about the pointer, [`WheelScheme::ACROBAT_NOTCH`] a line;
 ///   Shift + wheel scrolls sideways; there is no ladder step.
 /// - A trackpad pinch zooms about the pointer (Zoom with Trackpad Pinch).
@@ -185,16 +196,38 @@ impl WheelNavigation {
         Some(Vec2::new(lines * line, 0.0))
     }
 
-    /// The view change for one pass of `input` under `options`, if any.
+    /// The view change for one pass of `input` under `options`, if any. Under
+    /// [`invert_wheel_zoom`](NavigationOptions::invert_wheel_zoom) every zoom (the pinch, a line's factor and the
+    /// ladder steps) runs the other way; a pan never does.
     pub fn classify(&mut self, input: WheelInput, options: &NavigationOptions) -> Option<WheelAction> {
+        let action = self.classify_upright(input, options);
+        if options.invert_wheel_zoom { action.map(WheelAction::inverted) } else { action }
+    }
+
+    /// [`classify`](Self::classify) before `invert_wheel_zoom`.
+    fn classify_upright(&mut self, mut input: WheelInput, options: &NavigationOptions) -> Option<WheelAction> {
         let notch = if input.notch.is_finite() && input.notch > 0.0 { input.notch } else { 1.0 };
+        let modifier_wheel = input.mods.cmd || input.mods.ctrl;
+        let ctrl_zooms = options.wheel == WheelScheme::Zoom
+            && matches!(input.os, Platform::Windows | Platform::Linux)
+            && modifier_wheel
+            && !input.mods.alt
+            && !input.fingers
+            && input.scroll.x == 0.0
+            && input.zoom_lines.x == 0.0;
+        let mut sideways = self.sideways_zoom_wheel(&input, options);
+        if ctrl_zooms && !self.fine_zoom && input.zoom_lines.y != 0.0 {
+            // egui's zoom modifier carries these notches outside `scroll`. Give them to the Zoom scheme's shared
+            // factor and ladder rules, so Ctrl+Shift reaches the ladder and a notch uses that scheme's 1.1 factor.
+            input.scroll.y += input.zoom_lines.y * notch;
+            input.zoom = 1.0;
+            sideways = None;
+        }
         // The fingers' pinch counts only with Enable Gestures; the trackpad's whatever it says.
         let factor = input.zoom * if options.touch_gestures { input.touch_zoom } else { 1.0 };
         let pinch = factor.is_finite() && factor > 0.0 && factor != 1.0;
-        // The wheel under the zoom modifier (Cmd or Ctrl) arrives as a factor too, never as scroll; Zoom with Trackpad
-        // Pinch does not turn it off.
-        let modifier_wheel = input.mods.cmd || input.mods.ctrl;
-        if let Some(pan) = self.sideways_zoom_wheel(&input, options) {
+        // Zoom-modifier input left as a factor still zooms with Zoom with Trackpad Pinch off.
+        if let Some(pan) = sideways {
             self.residual = 0.0;
             return Some(WheelAction::Pan(pan));
         }
@@ -212,7 +245,7 @@ impl WheelNavigation {
         // Whether the modifiers zoom, the zoom factor of one line, and whether Shift turns the zoom into ladder steps.
         let (zooms, line_factor, ladder) = match options.wheel {
             WheelScheme::Scroll => (Self::alt_gesture(input.mods, input.os), Self::NOTCH, true),
-            WheelScheme::Zoom => (plain && !input.mods.alt, Self::NOTCH, true),
+            WheelScheme::Zoom => ((plain || ctrl_zooms) && !input.mods.alt, Self::NOTCH, true),
             WheelScheme::Acrobat => (!plain, WheelScheme::ACROBAT_NOTCH, false),
             WheelScheme::Document => return self.classify_document(input, notch, scroll_finite),
         };
@@ -275,13 +308,27 @@ impl WheelNavigation {
         scheme: &ZoomScheme,
         options: &NavigationOptions,
     ) -> bool {
+        Self::apply_in(view, action, pointer, DocRect::new(0.0, 0.0, size.width, size.height), pixels_per_point, scheme, options)
+    }
+
+    /// [`apply`](Self::apply) for a document that covers `document`, which may start anywhere.
+    pub fn apply_in(
+        view: &mut CanvasView,
+        action: WheelAction,
+        pointer: Pos2,
+        document: DocRect,
+        pixels_per_point: f32,
+        scheme: &ZoomScheme,
+        options: &NavigationOptions,
+    ) -> bool {
         let before = *view;
+        let size = document.size();
         match action {
             WheelAction::Zoom(factor) => {
                 let current = zoom::device(view, pixels_per_point);
                 let next = scheme.clamp(current * factor, size);
                 if factor.is_finite() && factor > 0.0 && (next / current - 1.0).abs() > 1e-12 {
-                    let at = Self::factor_anchor(view, pointer, size, options);
+                    let at = Self::factor_anchor(view, pointer, document, options);
                     zoom::about(view, at, next, false, pixels_per_point);
                 }
             }
@@ -301,16 +348,21 @@ impl WheelNavigation {
     /// The screen point [`apply`](Self::apply) keeps still when `action` zooms `view` with the pointer at `pointer`, for
     /// a document of `size` under `options`; `None` for a pan.
     pub fn zoom_anchor(view: &CanvasView, action: WheelAction, pointer: Pos2, size: Size, options: &NavigationOptions) -> Option<Pos2> {
+        Self::zoom_anchor_in(view, action, pointer, DocRect::new(0.0, 0.0, size.width, size.height), options)
+    }
+
+    /// [`zoom_anchor`](Self::zoom_anchor) for a document that covers `document`, which may start anywhere.
+    pub fn zoom_anchor_in(view: &CanvasView, action: WheelAction, pointer: Pos2, document: DocRect, options: &NavigationOptions) -> Option<Pos2> {
         match action {
-            WheelAction::Zoom(_) => Some(Self::factor_anchor(view, pointer, size, options)),
+            WheelAction::Zoom(_) => Some(Self::factor_anchor(view, pointer, document, options)),
             WheelAction::SnapZoom(_) => Some(pointer),
             WheelAction::Pan(_) => None,
         }
     }
 
     /// Where a factor zoom (a wheel notch or a pinch) anchors: the pointer with
-    /// [`NavigationOptions::zoom_at_pointer_off_document`], else [`zoom::wheel_anchor`].
-    fn factor_anchor(view: &CanvasView, pointer: Pos2, size: Size, options: &NavigationOptions) -> Pos2 {
-        if options.zoom_at_pointer_off_document { pointer } else { zoom::wheel_anchor(view, pointer, size) }
+    /// [`NavigationOptions::zoom_at_pointer_off_document`], else [`zoom::wheel_anchor_in`].
+    fn factor_anchor(view: &CanvasView, pointer: Pos2, document: DocRect, options: &NavigationOptions) -> Pos2 {
+        if options.zoom_at_pointer_off_document { pointer } else { zoom::wheel_anchor_in(view, pointer, document) }
     }
 }

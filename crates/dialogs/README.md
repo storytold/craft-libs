@@ -15,15 +15,30 @@ Browse button).
 `craft_dialogs::save` is File › Save and Save As with their guards, on the file service's pickers and
 craft-platform's `FileWatch`. It has no egui dependency: `SaveFlow::start` takes a `SaveDocument`
 and a `SaveTarget` (`InPlace`, `As`, `Copy`) and answers a `SaveStep` the app acts on: `Picking`,
-`AskChangedOnDisk`, `Write`, `Cancelled` or `Busy` (one save runs at a time per flow). `Write`
+`AskChangedOnDisk`, `Write`, `Cancelled` or `Busy` (one save runs at a time per flow). `Picking`
+also covers the comparison of the document's own file with its disk copy; `take_pick` (or
+`wait_check`) gives the next step once the comparison ends; the comparison's thread calls the
+watcher's `Wake`, so an app that only asks at Save time passes a real `Wake` to `FileWatch::new`
+(not `Wake::none`) or the save waits for the next input event. `Write`
 carries the index of the file type picked in the panel (`file_type`, `None` for the document's own
 file). The app serializes and writes, then reports with `written` (which records the new file
-version unless the target is a copy) or `failed`.
+version unless the target is a copy) or `failed`. An app whose writes can still finish after their
+save was canceled takes `running_write` with the `Write` step and reports with `written_id` or
+`failed_id`, so each result applies to its own write. If the app cancels before starting the write
+(for example, in a format options dialog), it calls `cancel` and then `abandoned` with that id.
+`written_id` ignores ids that are no longer outstanding. A successful running write reported by id
+also removes canceled writes of the same document, except a Save a Copy, which removes only its own
+entry. With `written` or `written_comparing`, a
+completion for the running write removes canceled writes of the same document to the same path
+after applying their comparison policy to that completion.
 
 - A document without a file, Save As, and an email attachment's temporary copy (`is_mail_temp_copy`)
   open the save picker in the document's folder (`save_dialog_folder`, or `SaveDocument::directory`
   when the app sets one) with the document's name and the extension suggested.
-- A save onto an existing file that changed on disk since it was opened or last saved asks first.
+- A save onto the document's own file checks its stamp against the one recorded when it was
+  opened or last saved. When the stamp changed, the save asks first unless the file's bytes match
+  `SaveDocument::saved` or, when the app passes no bytes, the digest taken when the version was
+  recorded; without either, it asks. An unchanged stamp saves without reading the file.
   The app answers with `replace`, `save_elsewhere` (the picker again, keeping both files) or
   `cancel`. The check also runs when a picked path is the document's own file, for every target.
 - Messages are `PlatformText` constants (`SAVE_FAILED`, `SAVE_IN_PROGRESS`, `SAVED`).
