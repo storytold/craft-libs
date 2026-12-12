@@ -40,6 +40,10 @@ pub struct KeptXml {
     /// The same for paragraphs with twins (an empty paragraph has many): by fingerprint and
     /// [`Paragraph::rev`], which stays while the paragraph does (a writer opens each once).
     pub twin_wraps: HashMap<(u64, u64), (Vec<Arc<str>>, u32)>,
+    /// The markup of a paragraph that has a twin with other markup (two empty paragraphs whose
+    /// empty spans differ): by fingerprint and [`Paragraph::rev`], for the twins after the
+    /// first, whose markup [`KeptXml::paras`] holds.
+    pub twin_paras: HashMap<(u64, u64), Arc<str>>,
     /// The same wrappers around the body's tables, by [`table_fingerprint`] (tables that are
     /// the only one of their kind).
     pub table_wraps: HashMap<u64, (Vec<Arc<str>>, u32)>,
@@ -122,7 +126,16 @@ impl Kept {
         }
         for p in paras {
             if let Some(xml) = k.pending.remove(&p.rev) {
-                k.paras.entry(fingerprint(p)).or_insert(xml);
+                let fp = fingerprint(p);
+                match k.paras.get(&fp) {
+                    Some(first) if **first != *xml => {
+                        k.twin_paras.insert((fp, p.rev), xml);
+                    }
+                    Some(_) => {}
+                    None => {
+                        k.paras.insert(fp, xml);
+                    }
+                }
             }
         }
         k.pending.clear();
@@ -135,7 +148,8 @@ impl KeptXml {
         if self.paras.is_empty() {
             return None;
         }
-        self.paras.get(&fingerprint(p))
+        let fp = fingerprint(p);
+        self.twin_paras.get(&(fp, p.rev)).or_else(|| self.paras.get(&fp))
     }
     /// The markup kept for table `t`, while it still is what was read.
     pub fn table(&self, t: &crate::Table) -> Option<&Arc<str>> {
@@ -312,6 +326,9 @@ impl KeptXml {
             }
             if let Some(w) = self.wraps.remove(fp) {
                 self.wraps.entry(*nfp).or_insert(w);
+            }
+            if let Some(x) = self.twin_paras.remove(&(*fp, *rev)) {
+                self.twin_paras.entry((*nfp, *nrev)).or_insert(x);
             }
             if let Some(w) = self.twin_wraps.remove(&(*fp, *rev)) {
                 self.twin_wraps.entry((*nfp, *nrev)).or_insert(w);
@@ -687,6 +704,29 @@ mod tests {
         p.text.push('!');
         assert!(k.para(&p).is_none());
         assert!(kept.of("docx").is_none());
+    }
+
+    #[test]
+    fn equal_paragraphs_with_other_markup_each_keep_their_own() {
+        let (a, b, c) = (
+            Paragraph::with_text("", Default::default()),
+            Paragraph::with_text("", Default::default()),
+            Paragraph::with_text("", Default::default()),
+        );
+        let mut kept = Kept::new(KeptXml { format: "odt".into(), ..Default::default() });
+        if let Some(k) = kept.get_mut() {
+            k.keep_pending(a.rev, Arc::from("<text:p>first</text:p>"));
+            k.keep_pending(b.rev, Arc::from("<text:p>second</text:p>"));
+            k.keep_pending(c.rev, Arc::from("<text:p>first</text:p>"));
+        }
+        kept.seal(&mut [&a, &b, &c].into_iter());
+        let k = kept.of("odt").unwrap();
+        let got = |p: &Paragraph| k.para(p).map(|x| x.to_string());
+        assert_eq!(got(&a).as_deref(), Some("<text:p>first</text:p>"));
+        assert_eq!(got(&b).as_deref(), Some("<text:p>second</text:p>"));
+        // Markup equal to the first's is shared, not kept a second time.
+        assert_eq!(got(&c).as_deref(), Some("<text:p>first</text:p>"));
+        assert_eq!(k.twin_paras.len(), 1);
     }
 
     #[test]
