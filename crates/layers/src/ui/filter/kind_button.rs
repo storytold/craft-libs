@@ -86,7 +86,8 @@ impl Component for KindButton<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.icon.side)
+        // A larger icon size an app sets must not widen the touching slots; paint fits the glyph to the slot.
+        Vec2::splat(cx.style.icon.side).min(SLOT_SIZE)
     }
 
     fn sense(&self) -> Sense {

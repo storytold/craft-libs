@@ -153,3 +153,20 @@ fn kind_glyphs_read_as_large_as_panel_footer_actions() {
         assert!(slot.contains_rect(Rect::from_center_size(slot.center(), glyph)), "the glyph stays inside its touching slot");
     }
 }
+
+#[trial]
+fn a_larger_app_icon_size_keeps_the_filter_slot_pitch() {
+    let slot = |sizes: Option<&[u8]>| {
+        let (mut fixture, _) = rig(Mode::Dark, FilterBy::Kind);
+        if let Some(sizes) = sizes {
+            let mut root = craft_ui::runtime::env::RootEnv::default();
+            root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+            fixture.root(root).settle();
+        }
+        fixture.by_label(PIXEL).expect("pixel toggle").rect.size()
+    };
+    let shipped = slot(None);
+    let larger = slot(Some(br#"{"all":{"size.icon.md":32,"size.icon.lg":32}}"#));
+    assert!(larger.x > 0.0 && larger.y > 0.0, "the slot is laid out");
+    assert_eq!(larger, shipped, "a larger icon size does not widen the touching slots");
+}
