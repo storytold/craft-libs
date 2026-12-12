@@ -483,7 +483,9 @@ pub enum HeaderRoom {
     #[default]
     Half,
     /// The whole padding above the row and again under it: a dialog's title row, whose close x then stands as far from
-    /// the top edge as from the end edge.
+    /// the top edge as from the end edge. Where the container's room is too short for its header, its footer, its end
+    /// region and a control row of its body (`size.control.md`), or the body's own height when shorter, as shown,
+    /// with this room, the header keeps `Half`'s room instead.
     Full,
 }
 
@@ -494,6 +496,12 @@ impl HeaderRoom {
             HeaderRoom::Half => HALF_ROOM,
             HeaderRoom::Full => 1.0,
         }
+    }
+
+    /// The share the header keeps where the container's room is too short for its whole share: [`HeaderRoom::Half`]'s,
+    /// or its own when that is less.
+    pub(crate) fn least_share(self) -> f32 {
+        self.share().min(HALF_ROOM)
     }
 }
 

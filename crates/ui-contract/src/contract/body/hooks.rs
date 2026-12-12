@@ -5,8 +5,8 @@ use super::open::open_now;
 use super::placement::{Placement, measure_layer, overlay_of, shown_placement};
 use super::regions::{
     LabelColumns, LabelsFound, PartSlots, RegionFrame, RegionSizes, Regions, RuleBands, end_full_height, footer_in_body, footer_in_end,
-    footer_rule_under, gap_of, header_gap_of, header_room_of, label_extra_of, least_of, most_of, pad_of, paint_bracket, paint_edge_rule, paint_rules,
-    rect_of, shared_labels, shared_line,
+    footer_rule_under, gap_of, header_gap_of, header_room_of, keeps_header_room, label_extra_of, least_of, most_of, pad_of, paint_bracket,
+    paint_edge_rule, paint_rules, rect_of, shared_labels, shared_line,
 };
 use super::reorder::REORDER_BAND;
 use super::scroll::{
@@ -333,14 +333,9 @@ impl BodyHooks<'_> {
         self.given.1 |= self.given_room(props, env, at, ui.ctx(), id);
         self.header_room = header_room_of(props, self.pads(props, scx.tokens).y);
         let frame = self.frame_size(props, scx.tokens, top_band(props, ui.ctx(), id, scx.tokens));
-        let measured = self.measured_body.unwrap_or(Vec2::ZERO);
-        let body = if self.shown_closed {
-            measured
-        } else if self.presence.visible {
-            Vec2::new(measured.x, measured.y * self.presence.t)
-        } else {
-            Vec2::ZERO
-        };
+        self.fit_header_room(props, frame.y, scx.tokens);
+        let measured = self.measured_body.map(|body| Vec2::new(body.x, self.body_height())).unwrap_or(Vec2::ZERO);
+        let body = self.shown_body(measured);
         let room = self.room.x - 2.0 * self.pads(props, scx.tokens).x;
         // A role-wide body is as wide as its room; one the row narrows, in the row's least measure, is what its content
         // took there (its room is unbounded).
@@ -1573,7 +1568,8 @@ impl BodyHooks<'_> {
             &mut plan.open,
             plan.gate.as_mut(),
             Some(share),
-        );
+        )
+        .with_header_room(keeps_header_room(props).then_some(self.header_room.under));
         let trailing = props.header.is_some_and(|header| header.trailing);
         let inset = props.header.map_or(0.0, |header| pad_of(&env.tokens, header.inset));
         // A container that takes its width from its content holds a fill-width child of its header at its measured
@@ -1814,10 +1810,7 @@ impl BodyHooks<'_> {
         let body_env = plan.body_env.as_ref().expect("the label step ran");
         let reveal_clip = (plan.animated && self.presence.t < 1.0).then(|| {
             let body_rect = plan.body_rect;
-            Rect::from_min_max(
-                body_rect.min,
-                Pos2::new(body_rect.max.x, body_rect.min.y + self.measured_body.map_or(0.0, |size| size.y) * self.presence.t),
-            )
+            Rect::from_min_max(body_rect.min, Pos2::new(body_rect.max.x, body_rect.min.y + self.body_height() * self.presence.t))
         });
         let run = BodyRun {
             ctx: &plan.ctx,
