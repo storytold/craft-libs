@@ -43,6 +43,7 @@ pub(crate) mod rotate_angle_field;
 
 pub(crate) mod rulers;
 
+pub(crate) mod rotate_all_windows;
 pub(crate) mod rotate_compass_overlay;
 
 pub(crate) mod rotate_view_cursor;

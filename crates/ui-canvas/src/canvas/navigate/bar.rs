@@ -45,6 +45,7 @@ enum Members<'a> {
     },
     RotateView {
         view: Bind<'a, CanvasView>,
+        options: Option<&'a mut NavigationOptions>,
     },
     Hand {
         options: &'a mut NavigationOptions,
@@ -58,7 +59,7 @@ enum Members<'a> {
 ///
 /// - **Zoom:** Zoom In and Zoom Out as icon segments over the tool's direction, the Zoom field, then Resize Windows to
 ///   Fit, an optional app-bound Zoom All Windows, and Scrubby Zoom, then 100%, Fit Screen and Fill Screen.
-/// - **Rotate View:** the Angle field, then Reset View.
+/// - **Rotate View:** the Rotation Angle field, then Reset View and, with [`rotation_options`](Self::rotation_options), Rotate All Windows.
 /// - **Hand:** Scroll All Windows, then 100%, Fit Screen and Fill Screen.
 ///
 /// The fields edit the bound view: Zoom is the canvas view's zoom field (percent, the document's range widened to the
@@ -91,7 +92,15 @@ impl<'a> NavigateBar<'a> {
 
     /// The Rotate View tool's options over `view`.
     pub fn rotate_view(view: Bind<'a, CanvasView>) -> Self {
-        NavigateBar { members: Members::RotateView { view } }
+        NavigateBar { members: Members::RotateView { view, options: None } }
+    }
+
+    /// Binds the Rotate View bar's Rotate All Windows checkbox to the user's navigation options.
+    pub fn rotation_options(mut self, options: &'a mut NavigationOptions) -> Self {
+        if let Members::RotateView { options: held, .. } = &mut self.members {
+            *held = Some(options);
+        }
+        self
     }
 
     /// The Hand tool's options over the user's `options`.
@@ -131,7 +140,7 @@ impl<'a> NavigateBar<'a> {
                 Divider::vertical().show(ui);
                 view_buttons(ui, &words);
             }),
-            Members::RotateView { mut view } => row.show(ui, |ui, cx| {
+            Members::RotateView { mut view, mut options } => row.show(ui, |ui, cx| {
                 if let Some(Mixed::Same(current)) = view.reborrow().read(cx) {
                     let angle = Field::new(words.navigate_angle.clone()).side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
                         let reader = Env::of(ui).units().reader(Some(UnitKind::Degrees));
@@ -164,6 +173,12 @@ impl<'a> NavigateBar<'a> {
                     }
                 }
                 Button::command(ViewCommands::ResetRotation).label(words.navigate_reset_view.clone()).show(ui);
+                if let Some(options) = options.as_deref_mut() {
+                    Checkbox::new(Bind::bound(&mut options.rotate_all_windows))
+                        .label(words.navigate_rotate_all.clone())
+                        .tooltip(words.navigate_rotate_all_tip.clone())
+                        .show(ui);
+                }
             }),
             Members::Hand { options } => row.show(ui, |ui, _| {
                 Checkbox::new(Bind::bound(&mut options.scroll_all_windows))

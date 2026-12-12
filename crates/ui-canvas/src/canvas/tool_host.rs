@@ -301,6 +301,12 @@ pub struct ToolHostResponse {
     pub context: Option<ContextRequest>,
     /// The document distance the view centre moved this pass from a `pan_view`, after the Overscroll clamp.
     pub pan: Option<ViewPan>,
+    /// The absolute angle of a Rotate View drag this pass, including its release. A cancelled drag, Escape and
+    /// direct edits of a rotation field report none. For Rotate All Windows, an app retains each secondary view's
+    /// starting angle while following these updates, restores those angles on [`GesturePhase::Cancel`] (or
+    /// [`Self::cancelled`] from [`ToolHost::cancel`]), and discards them on [`GesturePhase::Commit`]. Idle Escape has
+    /// no gesture cancellation outcome and stays local.
+    pub rotation: Option<f64>,
     /// A valid discrete click of the selected Zoom tool, even when its view is at its limit.
     /// Its direction includes Alt. Not a wheel, command, drag, continuous hold, momentary/stand-in
     /// tool, or a tool the app marked temporary at the press.
@@ -764,6 +770,7 @@ impl<'m> ToolHost<'m> {
         let Run {
             mut response, mut requests, momentary: momentary_tool, lent, hovered, answered, gesture_lines, tool_moved_view, drag_saw_view, ..
         } = run;
+        response.rotation = requests.rotation.filter(|_| !response.cancelled);
         keep_gesture_box(&mut state, &mut requests, answered, gesture_lines);
         let before = space.map(|space| space.target());
         if let Some(past) = response.past_edge {
@@ -1345,6 +1352,8 @@ impl<'a, 't: 'a> Run<'a, 't> {
             self.scroll_past(at);
         }
         if let Some(view) = asked.view {
+            // The last view wins, including a local Escape/reset that supersedes a drag earlier in this pass.
+            self.requests.rotation = asked.rotation;
             if let Some(space) = self.space.as_mut() {
                 space.set_view(view);
             }
