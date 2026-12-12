@@ -43,7 +43,8 @@ headers' `temporal_reference`, for a container whose index has no usable order (
 without temporal offsets, or one cut past its offsets). Each head must reach the end of its first
 picture's coding extension, because only that says whether the picture is a field; an MPEG-1
 picture has none, and its head must reach the first slice's start code. A head that stops short
-gives `None`: read more of each picture and call again. `AccessUnitInfo::opens_closed_gop`
+gives `None`: read more of each picture and call again. An extension that does not parse
+gives `None` too, since it may be the coding extension. `AccessUnitInfo::opens_closed_gop`
 says whether a GOP's leading B pictures decode without the previous GOP.
 
 ## Decoder

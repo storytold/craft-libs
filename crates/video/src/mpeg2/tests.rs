@@ -315,3 +315,16 @@ fn b_pictures_far_below_their_anchor_present_before_it() {
     let heads = [(0, 1), (600, 2)].into_iter().chain((1..600).map(|r| (r, 3))).map(|(r, t)| order_head(None, r, t));
     assert_eq!(presentation_order(heads), Some([0, 600].into_iter().chain(1..600).collect()));
 }
+
+#[test]
+fn a_rejected_coding_extension_is_none_not_mpeg1() {
+    // one GOP of I(2) B(0) B(1) as field pairs, one field per access unit; the first field's coding
+    // extension stops two bits short of its last flag and a slice follows, so the parser rejects it
+    let mut heads: Vec<Vec<u8>> =
+        [(2, 1, 1), (2, 1, 2), (0, 3, 1), (0, 3, 2), (1, 3, 1), (1, 3, 2)].map(|(r, t, s)| order_field_head(r, t, s)).to_vec();
+    assert_eq!(presentation_order(&heads), Some(vec![4, 5, 0, 1, 2, 3]));
+    let mut rejected = order_picture_header(None, 2, 1);
+    rejected.extend_from_slice(&[0, 0, 1, 0xB5, 0x8F, 0xFF, 0xF1, 0x00, 0, 0, 1, 0x01]);
+    heads[0] = rejected;
+    assert_eq!(presentation_order(&heads), None);
+}
