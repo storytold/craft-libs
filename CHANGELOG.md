@@ -278,7 +278,9 @@ Breaking (migrate as shown):
 - The order count of an H.264 frame missing from a `frame_num` gap follows 8.2.5.2 with `pic_order_cnt_type` 1 and 2, so
   a B picture after the gap finds its references.
 - H.264 reference marking that fails part way (an invalid MMCO after valid ones) leaves the stored pictures marked as
-  they were, for frames and second fields alike, so the next picture finds the references it would have found.
+  they were, for frames and second fields alike, so the next picture finds the references it would have found. An
+  MMCO 3 whose picture is missing no longer takes the long-term index away from the picture that has it, and an MMCO
+  that would unmark the current picture after its MMCO 6 is an error.
 - An H.264 P frame decodes when the PPS default for list 1, which P slices do not use, is above 16 (a PPS made for
   field pictures may go up to 32).
 - `h264::decode::Decoder::take_error` has the error of a damaged picture before the picture comes out, so asking after
