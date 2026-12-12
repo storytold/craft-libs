@@ -325,6 +325,115 @@ fn horizontal_bar_labels_wrap_in_a_column_of_forty_percent() {
     assert!(labels.iter().filter(|(t, _)| long.contains(t)).count() > 1, "wrapped: {labels:?}");
 }
 
+// Original synthetic chart parts. Only the relevant axis or series data changes between cases.
+fn bar_value_axis_plot(direction: &str, grouping: &str, orientation: &str, (min, max): (i32, i32), series: &[String]) -> String {
+    let title = r#"<c:title><c:tx><c:rich><a:p><a:r><a:t>Region</a:t></a:r></a:p></c:rich></c:tx></c:title>"#;
+    format!(
+        r#"<c:barChart><c:barDir val="{direction}"/><c:grouping val="{grouping}"/>{}<c:dLbls><c:showVal val="1"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/>{title}<c:crosses val="autoZero"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling>{orientation}<c:max val="{max}"/><c:min val="{min}"/></c:scaling><c:majorGridlines/></c:valAx>"#,
+        series.concat()
+    )
+}
+
+const MIN_MAX: &str = r#"<c:orientation val="minMax"/>"#;
+const MAX_MIN: &str = r#"<c:orientation val="maxMin"/>"#;
+
+fn bar_chart_items(plot: &str) -> Vec<GraphicItem> {
+    chart_items(&space(plot), &theme(), 300.0, 200.0)
+}
+
+fn chart_label(items: &[GraphicItem], name: &str) -> [f32; 4] {
+    items
+        .iter()
+        .find_map(|it| match it {
+            GraphicItem::Text { rect, text, .. } if text == name => Some(*rect),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected chart label {name}"))
+}
+
+fn has_vertical_chart_line(items: &[GraphicItem], color: Rgb, x: f32) -> bool {
+    items.iter().any(|it| {
+        matches!(it, GraphicItem::Path { segs, stroke: Some(c), .. } if *c == color
+            && matches!(segs.as_slice(), [PathSeg::Move(x0, _), PathSeg::Line(x1, _)] if (x0 - x).abs() < 0.001 && (x1 - x).abs() < 0.001))
+    })
+}
+
+#[test]
+fn horizontal_bar_value_axis_reversal_moves_the_ticks_grid_bars_and_labels_together() {
+    let series = [ser(0, "Volume", Some("FF0000"), &["Cedar", "Willow"], &["3", "7"])];
+    let render = |o| bar_chart_items(&bar_value_axis_plot("bar", "clustered", o, (0, 10), &series));
+    let normal = render(MIN_MAX);
+    assert_eq!(render(""), normal);
+    let reversed = render(MAX_MIN);
+    for (items, reverse) in [(&normal, false), (&reversed, true)] {
+        let [left, _, right, _] = plot_box(items);
+        let x = |v: f32| if reverse { right - v / 10.0 * (right - left) } else { left + v / 10.0 * (right - left) };
+        let zero = x(0.0);
+        assert!(has_vertical_chart_line(items, AXIS, zero), "category axis at zero");
+        let bars = painted(items, RED);
+        assert_eq!(bars.len(), 2);
+        assert!(bars[0][1] > bars[1][1], "category order");
+        for (bar, (name, value, text)) in bars.iter().zip([("Cedar", 3.0, "3"), ("Willow", 7.0, "7")]) {
+            let end = x(value);
+            let category = chart_label(items, name);
+            let [label_x, _, label_w, _] = chart_label(items, text);
+            assert!((bar[0] - zero.min(end)).abs() < 0.001 && (bar[2] - zero.max(end)).abs() < 0.001, "bar for {name}");
+            let category_y = category[1] + category[3] / 2.0;
+            assert!((bar[1]..bar[3]).contains(&category_y), "category follows its bar");
+            if reverse {
+                assert!(category[0] > right && label_x + label_w < end, "opposite-side category and outside label");
+            } else {
+                assert!(category[0] + category[2] < left && label_x > end, "ordinary category and outside label");
+            }
+        }
+        let [title_x, _, title_w, _] = chart_label(items, "Region");
+        assert!(if reverse { title_x >= right } else { title_x + title_w <= left }, "title stays beside its axis");
+        for (v, text) in [(0.0, "0"), (4.0, "4"), (10.0, "10")] {
+            let [label_x, _, label_w, _] = chart_label(items, text);
+            assert!((label_x + label_w / 2.0 - x(v)).abs() < 0.001, "tick {text}");
+            assert!(has_vertical_chart_line(items, GRID, x(v)), "grid at tick {text}");
+        }
+    }
+}
+
+#[test]
+fn reversed_stacked_bars_keep_signed_segments_connected_to_the_same_zero() {
+    let categories = ["North", "South"];
+    let series = [ser(0, "First", Some("FF0000"), &categories, &["2", "-3"]), ser(1, "Second", Some("0000FF"), &categories, &["3", "-2"])];
+    let items = bar_chart_items(&bar_value_axis_plot("bar", "stacked", MAX_MIN, (-6, 6), &series));
+    let [left, _, right, _] = plot_box(&items);
+    let x = |v: f32| right - (v + 6.0) / 12.0 * (right - left);
+    let zero = x(0.0);
+    assert!(has_vertical_chart_line(&items, AXIS, zero), "category axis at the mixed-sign baseline");
+    let first = painted(&items, RED);
+    let second = painted(&items, BLUE);
+    assert_eq!((first.len(), second.len()), (2, 2));
+    for (bar, (lo, hi)) in first.iter().chain(&second).zip([(x(2.0), zero), (zero, x(-3.0)), (x(5.0), x(2.0)), (x(-3.0), x(-5.0))]) {
+        assert!((bar[0] - lo).abs() < 0.001 && (bar[2] - hi).abs() < 0.001, "{bar:?} vs {lo}..{hi}");
+    }
+    assert_eq!(first[0][1], second[0][1]);
+    assert_eq!(first[1][1], second[1][1]);
+}
+
+#[test]
+fn horizontal_value_axis_reversal_leaves_other_chart_axes_unchanged() {
+    let series = [ser(0, "Volume", Some("FF0000"), &["North", "South"], &["3", "7"])];
+    let col = |o| bar_chart_items(&bar_value_axis_plot("col", "clustered", o, (0, 10), &series));
+    assert_eq!(col(MIN_MAX), col(MAX_MIN));
+
+    let bar = bar_value_axis_plot("bar", "clustered", MIN_MAX, (0, 10), &series);
+    let cat_id = r#"<c:catAx><c:axId val="1"/>"#;
+    let reversed_category = bar.replace(cat_id, &format!("{cat_id}<c:scaling>{MAX_MIN}</c:scaling>"));
+    assert_eq!(bar_chart_items(&bar), bar_chart_items(&reversed_category));
+
+    let scatter = scatter("", false);
+    let reversed_scatter = [1, 2].into_iter().fold(scatter.clone(), |plot, id| {
+        let axis = format!(r#"<c:valAx><c:axId val="{id}"/>"#);
+        plot.replace(&axis, &format!("{axis}<c:scaling>{MAX_MIN}</c:scaling>"))
+    });
+    assert_eq!(bar_chart_items(&scatter), bar_chart_items(&reversed_scatter));
+}
+
 #[test]
 fn stacked_lines_add_up_like_areas() {
     let stacked = format!(

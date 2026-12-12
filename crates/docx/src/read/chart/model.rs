@@ -108,6 +108,8 @@ pub(crate) struct Axis {
     pub(super) mid: bool,
     pub(crate) min: Option<f64>,
     pub(crate) max: Option<f64>,
+    /// A value axis with `c:orientation val="maxMin"` puts its high end first.
+    pub(super) reversed: bool,
     /// Number format of the tick labels, when not linked to the source data.
     pub(crate) fmt: Option<String>,
     /// The axis title, when the file gives it one.
