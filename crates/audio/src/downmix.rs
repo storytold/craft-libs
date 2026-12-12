@@ -4,7 +4,8 @@
 //! or back channel at −3 dB (1/√2) into both sides' own side (centre into both), the low
 //! frequency effects channel left out (as ffmpeg's and swresample's default, `lfe_mix_level` 0).
 //! A back-centre channel reaches both sides at −6 dB. The whole matrix is then scaled by one fixed
-//! gain, the reciprocal of the largest row sum (ffmpeg's default normalisation), so that
+//! gain, the reciprocal of the largest absolute coefficient sum (ffmpeg's default normalisation
+//! for these nonnegative coefficients), so that
 //! full-scale input can never exceed full scale: 5.1 is scaled by 1/(1 + 0.707 + 0.707). Mono
 //! stays duplicated at unity and stereo is untouched. "Unity" for a channel always means that raw
 //! gain of 1 before the scaling: in a layout whose row sum exceeds 1 the channel ends up below it
@@ -46,11 +47,11 @@ const CONFIG_7: [Pair; 8] = [FC, FL, FR, FL, FR, SL, SR, LFE];
 /// AAC channel configuration 4 (C L R Cs), which FilmCraft reorders to L R C Cs.
 const CONFIG_4: [Pair; 4] = [FL, FR, FC, CS];
 
-/// `raw` scaled by the reciprocal of its larger row sum when that exceeds 1: full-scale input can
-/// never exceed full scale. Plain mono and stereo already sum to 1 and are untouched.
+/// `raw` scaled by the reciprocal of the larger output's absolute coefficient sum when that sum
+/// exceeds 1. Plain mono and stereo already sum to 1 and are untouched.
 fn normalised(raw: &[Pair]) -> Vec<Pair> {
     let mut out = raw.to_vec();
-    let peak = out.iter().map(|g| g[0]).sum::<f32>().max(out.iter().map(|g| g[1]).sum::<f32>());
+    let peak = out.iter().map(|g| g[0].abs()).sum::<f32>().max(out.iter().map(|g| g[1].abs()).sum::<f32>());
     if peak > 1.0 {
         for g in &mut out {
             g[0] /= peak;
@@ -92,7 +93,7 @@ pub enum Order {
     /// (exact for ADTS, which can signal no other configuration FilmCraft decodes), 7 channels as
     /// configuration 11.
     Aac,
-    /// Each decoded channel's gains, before normalisation.
+    /// Each decoded channel's signed gains, before normalisation.
     Speakers(Arc<[Pair]>),
 }
 
@@ -222,6 +223,14 @@ mod tests {
         assert_eq!(stereo_gains(2), vec![FL, FR]);
         let g = stereo_gains(12);
         assert_eq!((g[0], g[1], g[2]), (FL, FR, [0.0, 0.0]));
+    }
+
+    #[test]
+    fn signed_speaker_gains_stay_within_full_scale() {
+        let order = Order::Speakers([[0.5, -1.0], [-0.5, 1.0]].into());
+        let mut out = [0.0; 4];
+        downmix_into(&[vec![1.0, -1.0], vec![-1.0, 1.0]], &order, &mut out);
+        assert_eq!(out, [0.5, -1.0, -0.5, 1.0]);
     }
 
     #[test]
