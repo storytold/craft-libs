@@ -747,3 +747,39 @@ fn an_access_click_on_a_settled_tabs_close_button_closes_it() {
     fixture.access(AccessActionKind::Click, &close).settle();
     assert_eq!(closed.get(), Some(key), "the access click closes the tab");
 }
+
+/// A column's clip limits both drops and pointer lookup, and lifting it leaves the next column unrestricted.
+#[trial]
+fn scrolled_group_targets_stay_inside_the_column_view() {
+    use craft_behavior::DockSide;
+    use craft_ui::docking::{DockSpot, DockTargets};
+    use std::cell::RefCell;
+    let dock = egui::Id::unique("clipped column targets");
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&answers);
+    let tabs = tabs_of(&[1], &["Clipped"]);
+    let other = tabs_of(&[2], &["Unclipped"]);
+    let probes = [Pos2::new(50.0, 90.0), Pos2::new(50.0, 160.0), Pos2::new(50.0, 250.0), Pos2::new(300.0, 250.0)];
+    let mut fixture = Fixture::new(move |ui| {
+        *seen.borrow_mut() = probes
+            .iter()
+            .map(|at| (DockTargets::<usize>::resolve(ui.ctx(), dock, *at).is_some(), DockTargets::<usize>::panel_at(ui.ctx(), dock, *at)))
+            .collect();
+        DockTargets::<usize>::register_clip(ui.ctx(), dock, Some(Rect::from_min_max(Pos2::new(10.0, 120.0), Pos2::new(210.0, 200.0))));
+        let rect = Rect::from_min_size(Pos2::new(10.0, 60.0), Vec2::new(200.0, 240.0));
+        DockTargets::<usize>::register(ui.ctx(), dock, DockSpot::Edge(DockSide::Start), rect);
+        DockGroup::new(1usize, Titles::from_content(tabs.clone()), PanelKey::of(&1usize)).members(&[1usize]).dock(dock).show_at(ui, rect, |_, _| ());
+        // A second group lies wholly below the viewport.
+        DockGroup::new(3usize, Titles::from_content(tabs_of(&[3], &["Hidden"])), PanelKey::of(&3usize)).members(&[3usize]).dock(dock).show_at(
+            ui,
+            Rect::from_min_size(Pos2::new(10.0, 220.0), Vec2::new(200.0, 80.0)),
+            |_, _| (),
+        );
+        DockTargets::<usize>::register_clip(ui.ctx(), dock, None);
+        let rect = Rect::from_min_size(Pos2::new(240.0, 60.0), Vec2::new(200.0, 240.0));
+        DockTargets::<usize>::register(ui.ctx(), dock, DockSpot::Edge(DockSide::End), rect);
+        DockGroup::new(2usize, Titles::from_content(other.clone()), PanelKey::of(&2usize)).members(&[2usize]).dock(dock).show_at(ui, rect, |_, _| ());
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    assert_eq!(*answers.borrow(), vec![(false, None), (true, Some(1)), (false, None), (true, Some(2))]);
+}

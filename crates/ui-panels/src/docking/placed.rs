@@ -71,7 +71,7 @@ pub fn placed_rect<P: Clone + Eq + Hash>(layout: &Layout<P>, moved: &[P], room: 
     match placing.window {
         Some(id) => {
             let window = layout.floating.iter().find(|window| window.id == id)?;
-            column_rects(&window.column, room, ColumnBar::Window, placing, moved, &mut rects)?;
+            column_rects(&window.column, room, ColumnBar::Window, false, placing, moved, &mut rects)?;
         }
         None => {
             let root = layout.root.as_ref()?;
@@ -80,8 +80,11 @@ pub fn placed_rect<P: Clone + Eq + Hash>(layout: &Layout<P>, moved: &[P], room: 
                 for frame in tree::frames(root, room, &placing.sizes, &rules, rtl).groups {
                     match frame.node {
                         Node::Dock { side, columns, .. } => {
-                            for (column, cell) in columns.iter().zip(column_cells(columns, frame.rect, *side, flow, &placing.sizes, placing.spec)) {
-                                column_rects(column, cell, ColumnBar::Own, placing, moved, &mut rects)?;
+                            for (at, (column, cell)) in
+                                columns.iter().zip(column_cells(columns, frame.rect, *side, flow, &placing.sizes, placing.spec)).enumerate()
+                            {
+                                let card = placing.sizes.card_place(at, column, placing.spec).is_some();
+                                column_rects(column, cell, ColumnBar::Own, card, placing, moved, &mut rects)?;
                             }
                         }
                         Node::Tabs { panels, .. } if panels.iter().any(|panel| moved.contains(panel)) => rects.push(frame.rect),
@@ -103,6 +106,7 @@ fn column_rects<P: PartialEq>(
     column: &Column<P>,
     cell: Rect,
     bar: ColumnBar,
+    card: bool,
     placing: &Placing<'_, P>,
     moved: &[P],
     rects: &mut Vec<Rect>,
@@ -119,7 +123,8 @@ fn column_rects<P: PartialEq>(
         return Some(());
     }
     // A column whose groups are taller than it scrolls them, so where they show depends on its scroll.
-    if stacked_height(column, placing.spec, &placing.sizes) + bar.height(&placing.sizes) > cell.height() {
+    let insets = if card { 2.0 * placing.sizes.card } else { 0.0 };
+    if stacked_height(column, placing.spec, &placing.sizes) + bar.height(&placing.sizes) + insets > cell.height() {
         return None;
     }
     let groups = column.groups.iter().zip(group_rects(column, placing.spec, cell, bar, &placing.sizes));

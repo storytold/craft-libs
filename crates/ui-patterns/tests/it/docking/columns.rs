@@ -1366,3 +1366,129 @@ fn a_non_anchor_panels_content_does_not_widen_a_stepped_window() {
     let (after, _) = wide_shown(&fixture);
     assert!((after.width() - before.width()).abs() <= 0.5, "the steps keep their width as content grows");
 }
+
+/// Groups and controls keep their identity across scrolling transitions and tab reordering.
+#[trial]
+fn expanded_column_ids_survive_the_scrolling_boundary() {
+    for iconic in [false, true] {
+        let columns = vec![Column::new(vec![Group::new(vec![10, 13], 0), Group::new(vec![11], 0)]), Column::new(vec![Group::new(vec![12], 0)])];
+        let columns = columns.into_iter().map(|column| column.with_iconic(iconic)).collect();
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, columns));
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let held = Rc::clone(&workspace);
+        let specs = Tracked::new(TallBodies);
+        let mut fixture = Fixture::new(move |ui| {
+            DockArea::new("Stable dock", Bind::given(Arc::clone(&held.borrow())), &specs, &mut TallBodies, DockConfig::default()).show(ui);
+        });
+        craft_ui::testing::audit_replays(fixture.ctx(), true);
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        let identities = |fixture: &Fixture| {
+            let role = if iconic { Role::BUTTON } else { Role::TAB };
+            // Iconic buttons are positional CELL parts; keep the first slot's ID as its panel changes.
+            let first = if iconic { end_columns(workspace.borrow().layout())[0].groups[0].panels[0] } else { 10 };
+            let mut ids: Vec<_> = [format!("Panel {first}"), "Panel 12".to_owned()]
+                .iter()
+                .map(|label| {
+                    fixture
+                        .by_role(role)
+                        .into_iter()
+                        .find(|node| craft_ui::testing::access::name(fixture.tree(), node.node) == Some(label.as_str()))
+                        .expect("the panel control shows")
+                        .node
+                })
+                .collect();
+            if !iconic {
+                ids.extend(["Body 10", "Body 12"].iter().map(|label| fixture.by_label(label).expect("the body shows").node));
+            }
+            ids
+        };
+        let before = identities(&fixture);
+        let short = if iconic { 60.0 } else { 200.0 };
+        for height in [700.0, short, 700.0, short] {
+            fixture.room(Vec2::new(900.0, height)).settle();
+            assert_eq!(identities(&fixture), before, "group and control IDs survive height {height}");
+            let mut layout = workspace.borrow().layout().clone();
+            let Some(Node::Split { second, .. }) = layout.root.as_mut() else { panic!("the split remains") };
+            let Node::Dock { columns, .. } = &mut **second else { panic!("the dock remains") };
+            let group = &mut columns[0].groups[0];
+            group.panels.swap(0, 1);
+            group.active = 1 - group.active;
+            *workspace.borrow_mut() = Arc::new(Workspace::new(layout));
+            fixture.settle();
+            assert_eq!(identities(&fixture), before, "group and control IDs survive reordering at height {height}");
+        }
+    }
+}
+
+#[derive(PlainData)]
+struct FloorSpecs;
+
+impl PanelSpecs<u32> for FloorSpecs {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        let spec = PanelSpec::new(format!("Panel {panel}")).limits(SizeLimits::at_least(Vec2::new(0.0, 80.0)));
+        if *panel == 11 { spec.heights(DockHeights::new(380.0).compact(380.0)) } else { spec }
+    }
+}
+
+struct FloorViews {
+    shown: Rc<RefCell<Vec<(u32, Rect, Rect)>>>,
+    apart: bool,
+}
+
+impl DockPanels<u32> for FloorViews {
+    fn body(&mut self, _: &u32, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn group_view(&mut self, panels: &[u32], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+        let panel = *panels.first()?;
+        if panel < 10 {
+            return None;
+        }
+        Some(match at {
+            GroupAt::Measure(_) => 100.0,
+            GroupAt::Show(rect) => {
+                self.shown.borrow_mut().push((panel, rect, ui.clip_rect()));
+                rect.height()
+            }
+        })
+    }
+
+    fn group_view_apart(&self, panels: &[u32], _: usize) -> bool {
+        self.apart && panels.iter().all(|panel| *panel >= 10)
+    }
+}
+
+/// The scrolling sizing path reaches host views too, including those drawn apart from the dock tree.
+#[trial]
+fn scrolling_host_views_keep_saved_heights_and_viewport_clips() {
+    for apart in [false, true] {
+        for saved_at in [0, 2] {
+            let mut groups: Vec<_> = (10..13).map(|panel| Group::new(vec![panel], 0)).collect();
+            groups[saved_at].height = Some(400.0);
+            let column = Column::new(groups);
+            let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![column]));
+            let workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+            let shown = Rc::new(RefCell::new(Vec::new()));
+            let mut panels = FloorViews { shown: Rc::clone(&shown), apart };
+            let specs = Tracked::new(FloorSpecs);
+            let mut fixture = Fixture::new(move |ui| {
+                panels.shown.borrow_mut().clear();
+                DockArea::new("Saved heights", Bind::given(Arc::clone(&workspace)), &specs, &mut panels, DockConfig::default()).show(ui);
+            });
+            for height in [300.0, 1000.0, 300.0] {
+                fixture.room(Vec2::new(900.0, height)).settle();
+                let views = shown.borrow();
+                let (_, saved, _) = views.iter().find(|(panel, _, _)| *panel == 10 + saved_at as u32).expect("the saved group's view runs");
+                if height < 400.0 {
+                    assert!(saved.height() >= 400.0, "apart {apart}, saved {saved_at}, room {height}: {saved:?}");
+                }
+                assert!(
+                    views.iter().all(|(_, _, clip)| clip.top() >= 0.0 && clip.bottom() <= height),
+                    "host views keep the viewport clip: {views:?}"
+                );
+                if height > 400.0 {
+                    assert!(views.iter().all(|(_, rect, clip)| clip.contains_rect(*rect)), "fitting views keep their whole rect: {views:?}");
+                }
+            }
+        }
+    }
+}
