@@ -163,18 +163,45 @@ pub(crate) enum Transport {
     Pipe(PipeTransport),
 }
 
+/// Windows frame replies need a total transfer budget as well as a bound
+/// on how long a stalled reader can occupy a connection.
+#[cfg(any(windows, test))]
+struct PipeWriteBudget {
+    total: Duration,
+    idle: Duration,
+}
+
+#[cfg(any(windows, test))]
+impl PipeWriteBudget {
+    fn new(idle: Duration, server: bool, len: usize) -> Self {
+        // MAX_LINE counts content only. A full-size control reply also has
+        // a trailing newline. Only a frame payload can be larger.
+        let extra = if server && len > wire::MAX_LINE + 1 {
+            const BYTES_PER_SECOND: u32 = 64 * 1024 * 1024;
+            (Duration::from_secs(len as u64) / BYTES_PER_SECOND).min(Duration::from_secs(4))
+        } else {
+            Duration::ZERO
+        };
+        Self { total: idle.saturating_add(extra), idle }
+    }
+
+    fn remaining(&self, elapsed: Duration, stalled: Duration) -> Duration {
+        self.total.saturating_sub(elapsed).min(self.idle.saturating_sub(stalled))
+    }
+}
+
 /// Windows named pipes have no socket-style timeouts. Poll their nonblocking I/O so
 /// authentication and frame requests retain the same bounded waits as other transports.
 #[cfg(windows)]
 pub(crate) struct PipeTransport {
-    stream: Stream,
+    stream: NativePipe,
     recv_timeout: std::cell::Cell<Option<Duration>>,
     send_timeout: std::cell::Cell<Option<Duration>>,
 }
 
 #[cfg(windows)]
 impl PipeTransport {
-    pub(crate) fn new(stream: Stream) -> std::io::Result<Self> {
+    pub(crate) fn new(stream: NativePipe) -> std::io::Result<Self> {
         stream.set_nonblocking(true)?;
         Ok(Self { stream, recv_timeout: std::cell::Cell::new(None), send_timeout: std::cell::Cell::new(None) })
     }
@@ -206,7 +233,21 @@ impl Read for PipeTransport {
         Self::poll(self.recv_timeout.get(), || match self.stream.read(buf) {
             // interprocess converts Windows ERROR_NO_DATA on an empty nonblocking pipe
             // to EOF. A disconnected pipe has no peer; otherwise retry until the deadline.
-            Ok(0) if !buf.is_empty() && self.stream.peer_creds().is_ok() => Err(std::io::ErrorKind::WouldBlock.into()),
+            Ok(0) if !buf.is_empty() && self.stream.peer_process_id().is_ok() => Err(std::io::ErrorKind::WouldBlock.into()),
+            result => result,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl PipeTransport {
+    fn write_chunk(&mut self, buf: &[u8], timeout: Option<Duration>) -> std::io::Result<usize> {
+        // Only new servers own the enlarged outbound pipe buffer. Clients
+        // must still fit requests into older servers' 512-byte input buffers.
+        let chunk = if self.stream.is_server() { 64 * 1024 } else { 512 };
+        let buf = &buf[..buf.len().min(chunk)];
+        Self::poll(timeout, || match self.stream.write(buf) {
+            Ok(0) if !buf.is_empty() => Err(std::io::ErrorKind::WouldBlock.into()),
             result => result,
         })
     }
@@ -215,13 +256,36 @@ impl Read for PipeTransport {
 #[cfg(windows)]
 impl Write for PipeTransport {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        Self::poll(self.send_timeout.get(), || match self.stream.write(buf) {
-            Ok(0) if !buf.is_empty() => Err(std::io::ErrorKind::WouldBlock.into()),
-            result => result,
-        })
+        self.write_chunk(buf, self.send_timeout.get())
     }
+
+    fn write_all(&mut self, mut buf: &[u8]) -> std::io::Result<()> {
+        // Progress resets the idle timer only. Interrupted writes reset neither.
+        let budget = self.send_timeout.get().map(|limit| PipeWriteBudget::new(limit, self.stream.is_server(), buf.len()));
+        let start = Instant::now();
+        let mut progress = start;
+        while !buf.is_empty() {
+            let now = Instant::now();
+            let remaining = budget.as_ref().map(|limit| limit.remaining(now - start, now - progress));
+            if remaining == Some(Duration::ZERO) {
+                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "named pipe write timed out"));
+            }
+            match self.write_chunk(buf, remaining) {
+                Ok(n) => {
+                    buf = &buf[n..];
+                    progress = Instant::now();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
+    }
+
     fn flush(&mut self) -> std::io::Result<()> {
-        self.stream.flush()
+        // Match local_socket's unbuffered writes. A native pipe flush would
+        // wait indefinitely for the peer to drain the pipe.
+        Ok(())
     }
 }
 
@@ -279,6 +343,15 @@ impl Write for Transport {
             Self::Tcp(stream) => stream.write(buf),
             #[cfg(windows)]
             Self::Pipe(stream) => stream.write(buf),
+        }
+    }
+
+    #[cfg(windows)]
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::Local(stream) => stream.write_all(buf),
+            Self::Tcp(stream) => stream.write_all(buf),
+            Self::Pipe(stream) => stream.write_all(buf),
         }
     }
 
@@ -340,10 +413,12 @@ fn connect_pipe(name: &str) -> Result<Stream, LinkError> {
 }
 
 #[cfg(windows)]
-fn connect_pipe(name: &str) -> Result<Stream, LinkError> {
-    use interprocess::local_socket::GenericNamespaced;
-    let socket_name = name.to_ns_name::<GenericNamespaced>().map_err(LinkError::io)?;
-    ConnectOptions::new().name(socket_name).connect_sync().map_err(LinkError::io)
+type NativePipe = interprocess::os::windows::named_pipe::DuplexPipeStream<interprocess::os::windows::named_pipe::pipe_mode::Bytes>;
+
+#[cfg(windows)]
+fn connect_pipe(name: &str) -> Result<NativePipe, LinkError> {
+    let path = widestring::U16CString::from_str(format!(r"\\.\pipe\{name}")).map_err(LinkError::io)?;
+    Ok(NativePipe::connect_by_path(path.as_ucstr())?)
 }
 
 fn authenticate(reader: &mut BufReader<Transport>, token: &str) -> Result<(), LinkError> {
@@ -551,6 +626,28 @@ fn protocol_bound(data: Option<&Map<String, Value>>, key: &str) -> Result<u32, L
         return Err(LinkError::Invalid(format!("protocol_unsupported is missing {key}")));
     };
     u32::try_from(value).map_err(|_| LinkError::Invalid(format!("{key} does not fit in u32")))
+}
+
+#[cfg(test)]
+#[test]
+fn pipe_write_budget_extends_only_large_replies_and_bounds_stalls() {
+    let base = Duration::from_secs(2);
+    let zero = Duration::ZERO;
+    let cap = wire::FRAME_PAYLOAD_MAX as usize;
+    for (server, len) in [(false, cap), (true, wire::MAX_LINE), (true, wire::MAX_LINE + 1)] {
+        assert_eq!(PipeWriteBudget::new(base, server, len).remaining(base, zero), zero);
+    }
+
+    let half = PipeWriteBudget::new(base, true, 32 * 1024 * 1024);
+    assert_eq!(half.remaining(base, zero), Duration::from_millis(500));
+
+    let full = PipeWriteBudget::new(base, true, cap);
+    assert_eq!(full.remaining(zero, zero), base);
+    assert_eq!(full.remaining(base, base), zero);
+    assert_eq!(full.remaining(base, zero), base);
+    assert_eq!(full.remaining(Duration::from_secs(5), zero), Duration::from_secs(1));
+    assert_eq!(full.remaining(Duration::from_secs(6), zero), zero);
+    assert_eq!(PipeWriteBudget::new(base, true, cap * 2).remaining(Duration::from_secs(6), zero), zero);
 }
 
 #[cfg(all(test, unix))]
