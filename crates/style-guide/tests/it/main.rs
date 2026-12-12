@@ -98,10 +98,23 @@ fn malformed_palette_color_attributes_report_the_slot() {
         r#"<a:srgbClr val="FF0000"><a:lumMod/></a:srgbClr>"#,
         r#"<a:srgbClr val="FF0000"><a:lumMod val="broken"/></a:srgbClr>"#,
         r#"<a:srgbClr val="FF0000"><a:lumMod val="NaN%"/></a:srgbClr>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumMod val="1e100"/></a:srgbClr>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumMod val="3000000000"/></a:srgbClr>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumMod val="50000.5"/></a:srgbClr>"#,
     ] {
         let result = guide_with_accent(color);
         assert!(matches!(result, Err(Error::Theme { file, reason }) if file == "house.thmx" && reason.contains("accent1")), "{color}");
     }
+}
+
+#[test]
+fn palette_never_silently_drops_the_last_transform() {
+    let red = |count| {
+        let identity = r#"<a:lumMod val="100000"/>"#.repeat(count);
+        guide_with_accent(&format!(r#"<a:srgbClr val="FF0000">{identity}<a:lumMod val="50000"/></a:srgbClr>"#))
+    };
+    assert_eq!(red(31).unwrap().theme.colors.get(SchemeSlot::Accent1), Rgba::rgb(128, 0, 0));
+    assert!(matches!(red(32), Err(Error::Theme { reason, .. }) if reason.contains("accent1")));
 }
 
 #[test]

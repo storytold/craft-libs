@@ -48,6 +48,9 @@ fn lin_to_srgb(v: f64) -> f64 {
     if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
 }
 
+/// Maximum number of transform children read from a colour element.
+pub const MAX_COLOR_TRANSFORMS: usize = 32;
+
 /// A colour element (`srgbClr`, `schemeClr`, …) with its transforms.
 pub fn color_el(c: &El) -> Option<ColorRef> {
     let base = match c.local() {
@@ -74,7 +77,7 @@ pub fn color_el(c: &El) -> Option<ColorRef> {
         }
         _ => return None,
     };
-    let mods = c.elements().take(32).filter_map(|m| ColorTransform::from_xml(m.local(), color_transform_amount(m))).collect();
+    let mods = c.elements().take(MAX_COLOR_TRANSFORMS).filter_map(|m| ColorTransform::from_xml(m.local(), color_transform_amount(m))).collect();
     Some(ColorRef { base, mods })
 }
 

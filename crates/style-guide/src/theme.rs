@@ -7,7 +7,7 @@ use craft_drawingml::read;
 use craft_drawingml::style::{ColorBase, ColorRef};
 use craft_drawingml::theme::read_theme;
 use craft_opc::{LazyPackage, Limits};
-use craft_xml::{Canonical, Doctype, El, Options};
+use craft_xml::{Canonical, Doctype, El, Options, value};
 
 use crate::GuideTheme;
 
@@ -69,12 +69,23 @@ fn palette_color(slot: &El) -> Option<ColorRef> {
         }
         _ => false,
     };
-    if !valid
-        || element.elements().any(|modifier| {
-            ColorTransform::from_xml(modifier.local(), None).and_then(|op| op.value()).is_some() && read::color_transform_amount(modifier).is_none()
-        })
-    {
+    if !valid {
         return None;
+    }
+    // The general reader bounds its work and tolerates lossy numbers. A guide must
+    // not promise a palette that would be truncated or silently clamped.
+    for (index, modifier) in element.elements().enumerate() {
+        if index >= read::MAX_COLOR_TRANSFORMS {
+            return None;
+        }
+        if ColorTransform::from_xml(modifier.local(), None).and_then(|op| op.value()).is_some() {
+            let amount = modifier.attr_local("val")?.trim();
+            if amount.ends_with('%') {
+                read::color_transform_amount(modifier)?;
+            } else {
+                value::to_i32(amount)?;
+            }
+        }
     }
     read::color_el(element)
 }
