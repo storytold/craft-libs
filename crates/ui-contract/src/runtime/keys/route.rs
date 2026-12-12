@@ -312,6 +312,24 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 // (`KeyUse::claims`).
                 let held = |owner: Option<Id>| held_claims.iter().find(|(id, held)| Some(*id) == owner && held == chord).map(|(id, _)| *id);
                 let owner = captures.iter().find(|(_, held)| held == chord).map(|(owner, _)| *owner);
+                // An unfocused canvas's delete-key claim is its automatic fallback: one it holds, or one a framework
+                // canvas declares (`KeyUse::claims`). An app's own canvas (`Stop::host`) reads a declared chord from
+                // egui, so it keeps it. A collection taking bare Delete or Backspace under the pointer keeps it when no explicit
+                // owner has it.
+                if !press_captured
+                    && owner.is_none()
+                    && focused.is_none()
+                    && menu.is_none()
+                    && held(root).is_none()
+                    && held(menu_bar).is_none()
+                    && (held(record.canvas).is_some()
+                        || canvas.as_ref().is_some_and(|canvas| !canvas.stop.host && canvas.stop.keys.claims.contains(chord)))
+                    && let Some((id, intent)) = claimed_hover_delete(chord, hover)
+                {
+                    let source = place.map(|place| Source { place, shift: false, mods: chord.mods });
+                    routed.entry(Some(id)).or_default().items.push(Item { intent, horizontal: false, source, reported: None });
+                    continue;
+                }
                 claimed.extend(
                     owner
                         .or_else(|| held(focused))
@@ -395,6 +413,18 @@ fn hover_intent(os: Os, held: super::HoverKeys, press: &Press) -> Option<Intent>
         Key::Delete | Key::Backspace if held.delete => Some(Intent::delete(press.key == Key::Delete, craft_behavior::Granularity::Unit)),
         Key::Enter if held.activate && !press.repeat => Some(Intent::Activate),
         _ if held.rename && rename() => Some(Intent::Rename),
+        _ => None,
+    }
+}
+
+/// Give a hovered collection a bare delete key, preserving its forward/backward meaning.
+fn claimed_hover_delete(chord: &Chord, hover: Option<(Id, super::HoverKeys)>) -> Option<(Id, Intent)> {
+    let (id, target) = hover?;
+    if !target.delete || !chord.mods.is_none() {
+        return None;
+    }
+    match chord.key {
+        Key::Delete | Key::Backspace => Some((id, Intent::delete(chord.key == Key::Delete, craft_behavior::Granularity::Unit))),
         _ => None,
     }
 }
@@ -1263,6 +1293,7 @@ fn route_access(
         return;
     }
     let owner = Some(node.owner);
+    let stopless = stopless_part(ctx, &node);
     // A request that only scrolls (a screen reader's Scroll Into View) shows the node and leaves focus where it is.
     if node.focusable && nodes.contains_key(&request.node()) && !request.scrolls() {
         let target = node.part.map_or(focus::FocusTarget::Id(node.owner), |part| focus::FocusTarget::Part(node.owner, part));
@@ -1282,10 +1313,19 @@ fn route_access(
         return;
     }
     match request.kind() {
+        // A focusable row of a collection reaches the collection as a request for that row too: Focus moves the lead,
+        // Click picks the row it names (and activates the item as a pointer click on the row does), and ShowContextMenu
+        // opens the row's menu.
+        ActionKind::Focus | ActionKind::Click | ActionKind::ShowContextMenu if node.part.is_some_and(|part| part.key == super::ITEM_NODE) => {
+            push(routed, owner, Intent::Access(request.request(node.part)), false);
+            if let (ActionKind::Click, Some(item)) = (request.kind(), node.item) {
+                push(routed, Some(item), Intent::Activate, false);
+            }
+        }
         // In any component, a focusable sub-node with no focus stop of its own (a pointer-only part, such as a radial
         // menu item) reaches its owner as `Intent::Access(Focus)` naming the part: the component decides what focusing
         // it means. A sub-node with a stop, and the component's own node, take the focus above and send no intent.
-        ActionKind::Focus if node.focusable && !stopless_part(ctx, &node) => {}
+        ActionKind::Focus if node.focusable && !stopless => {}
         ActionKind::Expand | ActionKind::Collapse if node.expanded.is_some() => {
             if node.expanded == Some(matches!(request.kind(), ActionKind::Collapse)) {
                 // A sub-node with no stop of its own (a chevron) names its part: the component decides what it opens.
@@ -1304,15 +1344,7 @@ fn route_access(
                 }
             }
         }
-        // A focusable row of a collection reaches the collection as a request for that row too: its click picks the row it
-        // names, not the collection's lead. Its click is also the item's own activation, as a pointer click on the row is.
-        ActionKind::Click | ActionKind::ShowContextMenu if node.part.is_some_and(|part| part.key == super::ITEM_NODE) => {
-            push(routed, owner, Intent::Access(request.request(node.part)), false);
-            if let (ActionKind::Click, Some(item)) = (request.kind(), node.item) {
-                push(routed, Some(item), Intent::Activate, false);
-            }
-        }
-        ActionKind::Click if node.part.is_some() && (!node.focusable || stopless_part(ctx, &node)) => {
+        ActionKind::Click if node.part.is_some() && (!node.focusable || stopless) => {
             push(routed, owner, Intent::Access(request.request(node.part)), false);
         }
         // A part's context menu is that part's, whether it holds a stop or not (`Cx::part_context_menu`).

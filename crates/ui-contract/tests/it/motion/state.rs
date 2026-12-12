@@ -9,7 +9,6 @@ use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Pos2, Response};
 use std::cell::Cell;
-use std::time::Duration;
 
 /// A component that reports the hover value its paint saw.
 #[derive(Component)]
@@ -54,7 +53,7 @@ fn state_easing_reaches_its_end_value_and_stops_requesting_repaints() {
     let rest = seen.get();
     frames.frame(vec![moved(Pos2::new(10.0, 10.0))], &mut show);
     let mut values = vec![seen.get()];
-    while frames.repaint_delay() == Some(Duration::ZERO) && values.len() < 60 {
+    while frames.next_frame_asked() && values.len() < 60 {
         frames.frame(Vec::new(), &mut show);
         values.push(seen.get());
     }

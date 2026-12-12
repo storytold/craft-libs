@@ -153,6 +153,12 @@ pub trait ClipboardBackend: Send {
     fn owns(&mut self) -> Option<bool> {
         None
     }
+    /// If the last [`write`](Self::write) wrote a bitmap's pixels rather than a caller-supplied
+    /// encoded flavor (so reading that flavor back may return the platform's own encoding), the
+    /// [`image_signature`](crate::clipboard::image_signature) of those pixels.
+    fn written_image_signature(&self) -> Option<u64> {
+        None
+    }
     /// Whether a late paste arrived since the last call.
     fn take_arrived(&mut self) -> bool {
         false
@@ -201,6 +207,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
     fn owns(&mut self) -> Option<bool> {
         (**self).owns()
     }
+    fn written_image_signature(&self) -> Option<u64> {
+        (**self).written_image_signature()
+    }
     fn take_arrived(&mut self) -> bool {
         (**self).take_arrived()
     }
@@ -227,6 +236,7 @@ pub struct SystemClipboard {
     decode: Option<Decode>,
     offer: offer::Offer,
     owner: [u8; 16],
+    written_image: Option<u64>,
 }
 
 /// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]).
@@ -254,7 +264,7 @@ fn owner_token() -> [u8; 16] {
 impl SystemClipboard {
     /// A clipboard that connects to the system clipboard on first use.
     pub fn new() -> Self {
-        Self { handle: Reopen::new(&UNAVAILABLE_LOGGED), decode: None, offer: offer::Offer::new(), owner: owner_token() }
+        Self { handle: Reopen::new(&UNAVAILABLE_LOGGED), decode: None, offer: offer::Offer::new(), owner: owner_token(), written_image: None }
     }
 
     /// Decodes a `image/png` flavor to pixels for [`ClipboardBackend::write`](crate::clipboard::ClipboardBackend::write), which hands the
@@ -404,67 +414,78 @@ impl ClipboardBackend for SystemClipboard {
         if let Some(result) = offer::try_wayland_write(&mut self.offer, flavors, self.decode.as_ref(), &self.owner) {
             match result {
                 Err(ClipboardError::Unavailable) => {}
-                other => return other,
+                Ok(written) => {
+                    self.written_image = written.image_signature;
+                    return Ok(written.index);
+                }
+                Err(error) => return Err(error),
             }
         }
         self.open()?;
-        let Self { handle, offer, decode, owner } = self;
+        let Self { handle, offer, decode, owner, written_image } = self;
         let handle = handle.opened().ok_or(ClipboardError::Unavailable)?;
-        offer::write(handle, offer, flavors, decode.as_ref(), owner)
+        let written = offer::write(handle, offer, flavors, decode.as_ref(), owner)?;
+        *written_image = written.image_signature;
+        Ok(written.index)
     }
 
     // vectorcraft: crates/ui-egui/src/sysclip.rs:27 SystemClipboard::read
     fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
-        for &mime in mimes {
-            let found = match mime {
-                TEXT => {
-                    let text = match offer::read_wayland_text(&mut self.offer, limit) {
-                        Some(text) => text?,
-                        None => {
-                            self.open()?;
-                            // On Windows read with its size checked first; elsewhere through arboard.
-                            match offer::read_text(&mut self.offer, limit) {
-                                Some(text) => text?,
-                                None => present(self.open()?.get().text(), true)?,
+        self.offer.begin_read();
+        let result = (|| {
+            for &mime in mimes {
+                let found = match mime {
+                    TEXT => {
+                        let text = match offer::read_wayland_text(&mut self.offer, limit) {
+                            Some(text) => text?,
+                            None => {
+                                self.open()?;
+                                // On Windows read with its size checked first; elsewhere through arboard.
+                                match offer::read_text(&mut self.offer, limit) {
+                                    Some(text) => text?,
+                                    None => present(self.open()?.get().text(), true)?,
+                                }
                             }
-                        }
-                    };
-                    text.map(|text| Flavor::text(&text))
-                }
-                HTML => {
-                    let html = match offer::read_wayland_html(&mut self.offer, limit) {
-                        Some(html) => html?,
-                        None => present(self.open()?.get().html(), true)?,
-                    };
-                    html.map(|html| Flavor::new(HTML, html.into_bytes()))
-                }
-                RTF => offer::read_rtf(&mut self.offer, limit)?.map(|text| Flavor::new(RTF, text.into_bytes())),
-                // The bytes as the clipboard holds them; a read converts nothing to PNG. The PNG held may be one a
-                // write gave, or one made from its pixels when it was written (by this crate on Wayland, by arboard
-                // on Windows and X11; none on macOS).
-                SVG => offer::read_encoded(&mut self.offer, SVG, limit)?.map(|data| Flavor::new(SVG, data)),
-                PDF => offer::read_encoded(&mut self.offer, PDF, limit)?.map(|data| Flavor::new(PDF, data)),
-                PNG => offer::read_encoded(&mut self.offer, PNG, limit)?.map(|data| Flavor::new(PNG, data)),
-                EMF => offer::read_encoded(&mut self.offer, EMF, limit)?.map(|data| Flavor::new(EMF, data)),
-                EPS => offer::read_encoded(&mut self.offer, EPS, limit)?.map(|data| Flavor::new(EPS, data)),
-                BITMAP | RGBA8 => self.read_image(limit)?.map(|image| Flavor::rgba8(&image)),
-                URI_LIST => {
-                    let files = self.copied_files(ClipboardLimits::DEFAULT.files)?.filter(|files| !files.is_empty());
-                    if files.as_ref().is_some_and(|files| files.len() > ClipboardLimits::DEFAULT.files) {
-                        return Err(ClipboardError::TooManyFiles { limit: ClipboardLimits::DEFAULT.files });
+                        };
+                        text.map(|text| Flavor::text(&text))
                     }
-                    files.map(|files| Flavor::new(URI_LIST, uri_list(&files, cfg!(windows)).into_bytes()))
+                    HTML => {
+                        let html = match offer::read_wayland_html(&mut self.offer, limit) {
+                            Some(html) => html?,
+                            None => present(self.open()?.get().html(), true)?,
+                        };
+                        html.map(|html| Flavor::new(HTML, html.into_bytes()))
+                    }
+                    RTF => offer::read_rtf(&mut self.offer, limit)?.map(|text| Flavor::new(RTF, text.into_bytes())),
+                    // The bytes as the clipboard holds them; a read converts nothing to PNG. The PNG held may be one a
+                    // write gave, or one made from its pixels when it was written (by this crate on Wayland and X11,
+                    // by arboard on Windows; none on macOS).
+                    SVG => offer::read_encoded(&mut self.offer, SVG, limit)?.map(|data| Flavor::new(SVG, data)),
+                    PDF => offer::read_encoded(&mut self.offer, PDF, limit)?.map(|data| Flavor::new(PDF, data)),
+                    PNG => offer::read_encoded(&mut self.offer, PNG, limit)?.map(|data| Flavor::new(PNG, data)),
+                    EMF => offer::read_encoded(&mut self.offer, EMF, limit)?.map(|data| Flavor::new(EMF, data)),
+                    EPS => offer::read_encoded(&mut self.offer, EPS, limit)?.map(|data| Flavor::new(EPS, data)),
+                    BITMAP | RGBA8 => self.read_image(limit)?.map(|image| Flavor::rgba8(&image)),
+                    URI_LIST => {
+                        let files = self.copied_files(ClipboardLimits::DEFAULT.files)?.filter(|files| !files.is_empty());
+                        if files.as_ref().is_some_and(|files| files.len() > ClipboardLimits::DEFAULT.files) {
+                            return Err(ClipboardError::TooManyFiles { limit: ClipboardLimits::DEFAULT.files });
+                        }
+                        files.map(|files| Flavor::new(URI_LIST, uri_list(&files, cfg!(windows)).into_bytes()))
+                    }
+                    _ => None,
+                };
+                if let Some(flavor) = found {
+                    if flavor.data.len() as u64 > limit {
+                        return Err(ClipboardError::TooLarge { limit });
+                    }
+                    return Ok(Some(flavor));
                 }
-                _ => None,
-            };
-            if let Some(flavor) = found {
-                if flavor.data.len() as u64 > limit {
-                    return Err(ClipboardError::TooLarge { limit });
-                }
-                return Ok(Some(flavor));
             }
-        }
-        Ok(None)
+            Ok(None)
+        })();
+        self.offer.end_read();
+        result
     }
 
     // pc: apps/photocraft/src/services.rs:714 clipboard_get_image, :536 wayland_clipboard_image, :601 clipboard_read
@@ -530,6 +551,7 @@ impl ClipboardBackend for SystemClipboard {
             },
             move || {
                 let mut clipboard = SystemClipboard::new();
+                clipboard.offer.set_deferred(true);
                 if let Some(client) = wayland_client {
                     clipboard.offer.attach_wayland_client(client);
                 }
@@ -555,5 +577,9 @@ impl ClipboardBackend for SystemClipboard {
 
     fn owns(&mut self) -> Option<bool> {
         offer::owns(&mut self.offer, &self.owner)
+    }
+
+    fn written_image_signature(&self) -> Option<u64> {
+        self.written_image
     }
 }

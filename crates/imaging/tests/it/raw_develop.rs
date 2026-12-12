@@ -404,6 +404,30 @@ fn scope_json(host: &Rc<RefCell<DialogHost>>) -> serde_json::Value {
 }
 
 #[trial]
+fn the_docked_histogram_stays_above_the_scrolling_settings() {
+    for target in [RawTarget::Filter, RawTarget::OpenRaw] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+        fixture.room(Vec2::new(1100.0, 600.0));
+        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(target)), Source::with_histogram()));
+        fixture.idle(10);
+        let pane = fixture.by_label("Settings").expect("the named settings pane").rect;
+        let float = fixture.by_label("Float").expect("the docked histogram").rect;
+        let contrast_row = slider(&fixture, "Contrast").rect;
+        assert!(pane.contains_rect(float) && float.bottom() < contrast_row.top());
+        assert!(fixture.texts().iter().all(|text| text.text != "Settings"), "the pane name consumes no visible row");
+
+        // Use the Light section header, away from the sliders that can also take wheel input.
+        let light = fixture.texts().iter().find(|text| text.text == "Light").expect("the Light settings section").rect.center();
+        let before = contrast(&host);
+        fixture.frame(vec![pointer::moved(light)]).frame(vec![pointer::wheel(-160.0)]).idle(8);
+        assert!(slider(&fixture, "Contrast").rect.top() < contrast_row.top(), "the controls scroll");
+        assert_eq!(fixture.by_label("Float").expect("histogram remains available").rect, float);
+        assert_eq!(contrast(&host), before, "scrolling does not edit the settings");
+    }
+}
+
+#[trial]
 fn the_scope_floats_and_docks_back_with_its_settings() {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));

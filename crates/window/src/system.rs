@@ -111,7 +111,7 @@ impl WindowSystem for NoWindows {
 }
 
 /// The running platform's services. AppKit tells the pointer, the primary button and Cmd on macOS (with the
-/// `appkit` feature); Windows tells the pointer; elsewhere none is told. It warps no pointer and lists no monitors.
+/// `appkit` feature); Windows tells the pointer, the mouse buttons and Ctrl; elsewhere none is told. It warps no pointer and lists no monitors.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemWindows;
 
@@ -186,13 +186,18 @@ impl WindowSystem for SystemWindows {
         }
     }
 
+    /// Windows tells the state of either Ctrl key through `GetAsyncKeyState`.
     fn command_held(&self) -> Option<bool> {
         #[cfg(all(feature = "appkit", target_os = "macos"))]
         {
             use objc2_app_kit::{NSEvent, NSEventModifierFlags};
             Some(NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Command))
         }
-        #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+        #[cfg(windows)]
+        {
+            Some(winsafe::GetAsyncKeyState(winsafe::co::VK::CONTROL))
+        }
+        #[cfg(not(any(all(feature = "appkit", target_os = "macos"), windows)))]
         {
             None
         }

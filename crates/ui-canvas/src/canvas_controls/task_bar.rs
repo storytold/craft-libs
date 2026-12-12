@@ -285,7 +285,7 @@ impl MoreMenu {
             });
         }
         let host = &self.rows;
-        let _ = Menu::new(words.task_bar_more.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
+        let _ = Menu::new(words.task_bar_more.clone()).opened_by(&more, Trigger::Click).align(Align::End).show(ui, |ui, _| {
             for (index, label) in leading.iter().enumerate() {
                 if MenuItem::new(label.clone()).show(ui).ran {
                     pick = Some(MenuPick::Leading(index));
