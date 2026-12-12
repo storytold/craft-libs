@@ -12,7 +12,7 @@ impl Reader<'_> {
     /// text and drawing ids are carried into the object. Returns `None` when the frame or payload
     /// cannot be read. Ink written by WordCraft keeps its tool's caps rather than an outline cap.
     pub(super) fn read_drawing(&mut self, sc: &mut StoryCtx, d: &El, rels: &Rels) -> Option<InlineObject> {
-        let Frame { c, anchored, w, h, alt, mut float } = drawing_frame(d, self.file_orders)?;
+        let Frame { c, anchored, w, h, mut alt, mut float } = drawing_frame(d, self.file_orders)?;
         let gd = c.child("a:graphic").and_then(|g| g.child("a:graphicData"))?;
         // Checked by URI before the blip search: a diagram's data can hold a blip further down.
         let uri = gd.attr("uri").unwrap_or("");
@@ -71,6 +71,13 @@ impl Reader<'_> {
             let g = super::locked_canvas::as_group(lc, &self.doc.settings.theme_colors);
             self.read_group(sc, &g, rels, w, h, float)?
         } else if direct_shape.is_none() && gd.find("a:blip").is_some() {
+            // Only a direct picture can supply missing frame metadata. Take it as a unit:
+            // a stale decorative mark must not silence a description on the frame.
+            if !c.child("wp:docPr").is_some_and(has_alt_properties)
+                && let Some(pic) = gd.child("pic:pic")
+            {
+                (alt, float.alt) = nv_alt(pic.child("pic:nvPicPr").and_then(|p| p.child("pic:cNvPr")));
+            }
             self.read_pic(gd, rels, w, h, alt.clone(), float)?
         } else {
             let wsp = direct_shape.or_else(|| gd.find("wps:wsp"))?;
@@ -739,14 +746,23 @@ fn nv_alt(p: Option<&El>) -> (String, AltText) {
     let Some(p) = p else { return Default::default() };
     let title = cap_alt(p.attr("title").unwrap_or(""));
     let descr = p.attr("descr").filter(|s| !s.is_empty()).map(cap_alt).unwrap_or_else(|| title.clone());
-    let decorative = p
-        .child("a:extLst")
+    let decorative = decorative_values(p).any(|v| !crate::units::is_off_val(v));
+    (descr, AltText { text: String::new(), title, decorative })
+}
+
+/// An empty description or title and an explicit `decorative` off are not omissions.
+fn has_alt_properties(p: &El) -> bool {
+    p.attr("descr").is_some() || p.attr("title").is_some() || decorative_values(p).next().is_some()
+}
+
+fn decorative_values(p: &El) -> impl Iterator<Item = &str> {
+    p.child("a:extLst")
         .into_iter()
         .flat_map(|l| l.children("a:ext"))
         .filter(|x| x.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(crate::xml::DECORATIVE_EXT)))
         .flat_map(|x| x.els())
-        .any(|d| d.local() == "decorative" && on_off_attr(d, "val"));
-    (descr, AltText { text: String::new(), title, decorative })
+        .filter(|d| d.local() == "decorative")
+        .filter_map(|d| d.attr("val"))
 }
 
 fn anchor_float(c: &El, orders: craft_wordmodel::para::FileOrders) -> Float {
