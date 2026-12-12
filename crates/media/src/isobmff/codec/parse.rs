@@ -133,6 +133,7 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
         let mut bitrate = None;
         let mut log_seen = false;
         let mut dolby_vision_seen = false;
+        let mut stereo_seen = false;
         let base = base_video_fourcc(f);
         for b in boxes(c.rest()).map_while(|b| b.ok()) {
             let p = b.payload;
@@ -150,6 +151,7 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
                 _ if DolbyVisionConfig::BOX_KINDS.contains(&b.kind) => {
                     read_once(&mut v.dolby_vision, &mut dolby_vision_seen, DolbyVisionConfig::from_box(b.kind, p));
                 }
+                b"st3d" => read_once(&mut v.stereo_mode, &mut stereo_seen, st3d_stereo_mode(p)),
                 b"mdcv" => v.mastering_display = MasteringDisplay::parse(p),
                 b"clli" if p.len() >= 4 => v.content_light = Some((u16::from_be_bytes([p[0], p[1]]), u16::from_be_bytes([p[2], p[3]]))),
                 b"pasp" => {
@@ -281,6 +283,17 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
 fn read_once<T>(slot: &mut Option<T>, seen: &mut bool, value: Option<T>) {
     *slot = if *seen { None } else { value };
     *seen = true;
+}
+
+/// The `stereo_mode` of an `st3d` payload (Spherical Video V2 RFC: a version 0, flags 0 FullBox
+/// holding one byte). ISO/IEC 14496-12 4.2.2: a FullBox of an unrecognized version is ignored, a
+/// reader of a known version keeps parsing whatever the flags, and it skips the bytes it does not
+/// recognize at the end of the box. A payload too short for the byte holds no mode.
+fn st3d_stereo_mode(p: &[u8]) -> Option<u8> {
+    match p {
+        [0, _, _, _, mode, ..] => Some(*mode),
+        _ => None,
+    }
 }
 
 fn qt_pcm(f: &[u8; 4], a: &AudioParams) -> Result<PcmConfig> {

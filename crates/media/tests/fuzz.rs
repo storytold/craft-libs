@@ -21,9 +21,10 @@ fn synthetic_files() -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     for brand in [Brand::Mp4, Brand::Mov] {
         let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(brand)).unwrap();
-        let v = w
-            .add_track(TrackConfig::new(SampleEntry::avc(AvcConfig::new(vec![vec![0x67, 0x64, 0, 0x1F]], vec![vec![0x68]], 4), 64, 64), 25))
-            .unwrap();
+        let mut video = SampleEntry::avc(AvcConfig::new(vec![vec![0x67, 0x64, 0, 0x1F]], vec![vec![0x68]], 4), 64, 64);
+        // An `st3d` box in the entry, so the mutations reach its reader.
+        video.video.as_mut().unwrap().stereo_mode = Some(2);
+        let v = w.add_track(TrackConfig::new(video, 25)).unwrap();
         let mut cfg = TrackConfig::new(SampleEntry::aac(vec![0x11, 0x90], 2, 48000), 48000);
         cfg.media_start = Some(1024);
         let a = w.add_track(cfg).unwrap();
