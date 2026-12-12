@@ -1136,6 +1136,26 @@ fn a_lone_field_is_output_with_its_lines_repeated() {
     }
 }
 
+/// A frame cannot reference a lone field (8.2.4.2.1), but a damaged stream can leave nothing else:
+/// a P frame after one is predicted from the field with its lines repeated, as it is output.
+#[test]
+fn a_frame_after_a_lone_field_predicts_from_its_repeated_lines() {
+    use PictureStructure::{BottomField, Frame, TopField};
+    for cabac in [false, true] {
+        for bottom in [false, true] {
+            let mut seed = 17;
+            let field = pcm_field(&mut seed);
+            let pics = [
+                Pic { idr: true, ref_idc: 2, field: Some(bottom), poc_lsb: Some(0), mbs: field.clone(), ..Default::default() },
+                Pic { frame_num: 1, ref_idc: 2, poc_lsb: Some(2), mbs: vec![None; MB_W * FRAME_MB_H], ..Default::default() },
+            ];
+            let f = render_pcm(&field, MB_W, FRAME_MB_H / 2);
+            let frame = weave(&f, &f);
+            check_interlaced(cabac, &pics, &[frame.clone(), frame], &[if bottom { BottomField } else { TopField }, Frame], None);
+        }
+    }
+}
+
 // ------------------------------------------------------------------------------------------------
 // Coefficient scans and significance contexts of field pictures
 // ------------------------------------------------------------------------------------------------

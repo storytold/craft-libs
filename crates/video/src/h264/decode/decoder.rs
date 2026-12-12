@@ -839,12 +839,12 @@ fn decode_slice<T: Pixel>(s: &SliceJob, pic: &mut PicState<T>) -> Result<()> {
 
 /// A stored picture as a reference of a frame: the frame itself, or a field pair woven. A
 /// non-paired field (only reachable through the fallback for missing list entries of
-/// non-conforming streams) is used as it is.
+/// non-conforming streams) stands for both fields, so it has the height of a frame.
 fn frame_ref(stored: &Stored, long_term: bool, poc: i32, field_poc: [i32; 2]) -> RefPic {
     let src = match stored {
         Stored::Frame(f) => RefSrc::Whole(f.clone()),
         Stored::Fields([Some(t), Some(b)]) => RefSrc::Pair(t.clone(), b.clone()),
-        Stored::Fields([Some(f), None] | [None, Some(f)]) => RefSrc::Whole(f.clone()),
+        Stored::Fields([Some(f), None] | [None, Some(f)]) => RefSrc::Pair(f.clone(), f.clone()),
         Stored::Fields([None, None]) => RefSrc::Whole(Arc::new(Frame::from_planes(0, poc, &Planes::<u8>::gray(16, 16, PicFormat::default())))),
     };
     RefPic::new(src, long_term, poc, field_poc, stored.view_key(None))
