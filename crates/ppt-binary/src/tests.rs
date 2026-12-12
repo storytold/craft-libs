@@ -1278,14 +1278,19 @@ fn a_broken_chain_reads_the_newest_edits() {
 /// out; one that fits lists nothing of the kind.
 #[test]
 fn shapes_past_the_drawing_record_limit_are_reported() {
-    let has_cut = |slide: Vec<u8>| {
+    // The shapes imported onto the slide, and whether the import lists a cut.
+    let read = |shapes: &[Vec<u8>]| {
+        let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, shapes)]);
         let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
-        let (_, lost) = import_checked(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
-        lost.iter().any(|l| l == crate::DRAWINGS_CUT)
+        let (p, lost) = import_checked(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+        (p.slides[0].shapes.len(), lost.iter().any(|l| l == crate::DRAWINGS_CUT))
     };
-    assert!(!has_cut(slide()));
-    // Two records a shape: half the limit of shapes, and a few more, are past it.
-    let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 2049, 0)]);
-    let many = vec![shape; craft_officeart::record::MAX_RECORDS / 2 + 5];
-    assert!(has_cut(container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &many)])));
+    // An anchored rectangle is three records: its container, its FSP and its anchor.
+    let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 2049, 0), anchor(0, 0, 100, 100)]);
+    let few = vec![shape.clone(); 3];
+    assert_eq!(read(&few), (few.len(), false), "a drawing within the limit imports every shape");
+    let many = vec![shape; craft_officeart::record::MAX_RECORDS / 3 + 5];
+    let (kept, cut) = read(&many);
+    assert!(cut, "a drawing past the limit says shapes were left out");
+    assert!(kept > 0 && kept < many.len(), "and keeps the shapes read before it: {kept}");
 }

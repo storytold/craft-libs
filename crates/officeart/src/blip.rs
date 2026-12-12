@@ -38,7 +38,7 @@ impl Decode {
     /// Take `cost` off the budget; `false` (and a log line) when it doesn't fit.
     pub fn charge(&mut self, cost: usize, what: &str) -> bool {
         match self.left.checked_sub(cost) {
-            Some(left) if cost > 0 => {
+            Some(left) => {
                 self.left = left;
                 true
             }
@@ -92,7 +92,7 @@ pub struct Blip<'a> {
     /// A metafile's 34-byte `OfficeArtMetafileHeader` (uncompressed size, bounds, size in EMUs,
     /// saved size, compression, filter); `None` for a bitmap.
     pub header: Option<&'a [u8]>,
-    /// The saved bytes: a metafile's (deflated when `compressed`), cut to its saved size, or the
+    /// The saved bytes: a metafile's (deflated when `compressed`), cut to its saved size (when not 0), or the
     /// bitmap file.
     data: &'a [u8],
     compressed: bool,
@@ -127,7 +127,10 @@ pub fn parse<'a>(rec: &Rec<'a>) -> Option<Blip<'a>> {
             _ => return None,
         };
         let raw = rec.data.get(uids + 34..)?;
-        Blip { format, header: Some(header), data: raw.get(..saved.min(raw.len()))?, compressed }
+        // A saved size of 0 gives none: the bytes run to the end of the record, as the `.ppt`
+        // reader took every metafile's before it used this parser.
+        let data = if saved == 0 { raw } else { raw.get(..saved.min(raw.len()))? };
+        Blip { format, header: Some(header), data, compressed }
     } else {
         // A one-byte tag, then the file.
         Blip { format, header: None, data: rec.data.get(uids + 1..)?, compressed: false }
