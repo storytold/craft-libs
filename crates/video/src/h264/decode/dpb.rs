@@ -1045,17 +1045,17 @@ mod tests {
     const L: RefMark = RefMark::Long;
     const U: RefMark = RefMark::Unused;
 
-    /// MMCOs that fail part way (an MMCO 3 beyond the long-term limit after an MMCO 1) leave the
-    /// stored pictures marked as before, for a frame and for the second field of a pair; the
-    /// pictures the MMCO 1 unmarked stay too.
+    /// MMCOs that fail part way (an MMCO 3 beyond the long-term limit after an MMCO 1, 4 and 3)
+    /// leave the stored pictures with the marks, long-term indices and limit of before, for a frame
+    /// and for the second field of a pair; the pictures the MMCO 1 unmarked stay too.
     #[test]
     fn a_failed_marking_keeps_the_earlier_marks() {
-        let mmco = |op, difference_of_pic_nums_minus1| Mmco {
+        let mmco = |op, difference_of_pic_nums_minus1, long_term_frame_idx| Mmco {
             op,
             difference_of_pic_nums_minus1,
             long_term_pic_num: 0,
-            long_term_frame_idx: 2,
-            max_long_term_frame_idx_plus1: 0,
+            long_term_frame_idx,
+            max_long_term_frame_idx_plus1: 4,
         };
         let stored = || {
             let mut dpb: Dpb<u32> = Dpb::new();
@@ -1067,27 +1067,29 @@ mod tests {
             }
             dpb
         };
-        let marks = |dpb: &Dpb<u32>| dpb.entries.iter().map(|e| (e.frame, e.field_mark, e.mark)).collect::<Vec<_>>();
+        let marks = |dpb: &Dpb<u32>| dpb.entries.iter().map(|e| (e.frame, e.field_mark, e.mark, e.long_term_frame_idx)).collect::<Vec<_>>();
         let before = marks(&stored());
-        // a frame of frame_num 4: MMCO 1 picNumX 3 unmarks frame 2
+        // a frame of frame_num 4: MMCO 1 picNumX 3 unmarks frame 2, MMCO 4 raises the limit to 3,
+        // MMCO 3 picNumX 2 gives frame 1 the index 3
         let mut dpb = stored();
         let mut sh = reference_slice();
         sh.frame_num = 4;
         sh.adaptive_ref_pic_marking = true;
-        sh.mmcos = vec![mmco(1, 0), mmco(3, 0)];
+        sh.mmcos = vec![mmco(1, 0, 0), mmco(4, 0, 0), mmco(3, 1, 3), mmco(3, 0, 4)];
         let mut out = Vec::new();
         assert!(dpb.store_picture(&sh, 9, 10, (16, 4), meta(), &mut out).is_err());
         assert_eq!(marks(&dpb), before);
         assert_eq!(dpb.max_long_term_frame_idx, Some(1));
         // the bottom field of frame_num 4 (CurrPicNum 9): MMCO 1 picNumX 7 unmarks the bottom
-        // field of frame 2
+        // field of frame 2, MMCO 3 picNumX 5 gives the bottom field of frame 1 the index 3
         let mut dpb = stored();
         store_field(&mut dpb, &field_slice(4, false, true, SliceType::P), 9, 10, 4, &mut out).unwrap();
         let mut sh = field_slice(4, true, true, SliceType::P);
         sh.adaptive_ref_pic_marking = true;
-        sh.mmcos = vec![mmco(1, 1), mmco(3, 1)];
+        sh.mmcos = vec![mmco(1, 1, 0), mmco(4, 0, 0), mmco(3, 3, 3), mmco(3, 1, 4)];
         assert!(store_field(&mut dpb, &sh, 10, 11, 4, &mut out).is_err());
         assert_eq!(marks(&dpb)[..2], before[..]);
+        assert_eq!(dpb.max_long_term_frame_idx, Some(1));
     }
 
     /// An MMCO 3 whose short-term picture is missing changes nothing: the long-term index it names
