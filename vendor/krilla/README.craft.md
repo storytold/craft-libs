@@ -29,6 +29,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/17-color-precision.patch` | Color precision | `graphics/{color,shading_function}.rs` |
 | `patches/18-subset-os2.patch` | Embedding permissions in TrueType subsets | `text/cid.rs` |
 | `patches/19-image-row-prediction.patch` | Sampled-image row prediction | `graphics/image.rs`, `stream.rs` |
+| `patches/20-one-bit-images.patch` | 1-bit images | `configure/version.rs`, `graphics/image.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -482,3 +483,20 @@ metadata for the original synthetic gradient, all sampled layouts/depths and mas
 raw fallback. JPEG DCT data and inversion remain unchanged by source review. The original #561 investigation is by OPUZZLES; no unpublished
 patch or historical measurement is used as new validation. Execution results are recorded by the
 consumer test run rather than inferred from this ledger.
+
+## 20: 1-bit images
+
+`BitsPerComponent` had only `Eight` and `Sixteen`, so a bilevel raster — scanned line art, a
+bitmap-mode TIFF — could only reach a PDF as 8-bit samples: eight times the data, and a grey
+image that some print RIPs screen instead of imaging as line art.
+
+`BitsPerComponent::One` writes `/BitsPerComponent 1`. A custom image at one bit gives its rows
+packed most significant bit first, each padded to a whole byte (the PDF sample layout), and
+`from_custom` checks the length against that instead of whole bytes a pixel; a 1-bit image may
+not have an alpha channel. Every PDF version supports it. Decoders are unchanged: a 1-bit PNG
+still decodes to eight bits; a caller that wants one bit hands its samples over through
+`CustomImage`.
+
+Patch 19's row prediction measures a row as `width × components × bits`, rounded up to whole
+bytes, so 1-bit rows are predicted byte-wise like the others (its row length in whole bytes per
+sample is unchanged for 8 and 16 bits); `/DecodeParms` carries `/BitsPerComponent 1`.

@@ -37,6 +37,10 @@ use crate::Data;
 /// The number of bits per color component.
 #[derive(Debug, Hash, Eq, PartialEq, Copy, Clone)]
 pub enum BitsPerComponent {
+    /// One bit per component: bilevel (1-bit) images, such as scanned line art. Each row
+    /// starts on a byte boundary, most significant bit first; for a luma image 0 is black
+    /// and 1 is white. A 1-bit image has no alpha channel.
+    One,
     /// Eight bits per component.
     Eight,
     /// Sixteen bits per component.
@@ -46,6 +50,7 @@ pub enum BitsPerComponent {
 impl BitsPerComponent {
     fn as_u8(&self) -> u8 {
         match self {
+            BitsPerComponent::One => 1,
             BitsPerComponent::Eight => 8,
             BitsPerComponent::Sixteen => 16,
         }
@@ -174,10 +179,12 @@ fn png_up_encode(
     bits: BitsPerComponent,
     limit: usize,
 ) -> Option<Vec<u8>> {
+    // Whole bytes per row: a 1-bit row is padded to a byte, as PDF lays out samples.
     let row_len = usize::try_from(width)
         .ok()?
         .checked_mul(components)?
-        .checked_mul(usize::from(bits.as_u8() / 8))?;
+        .checked_mul(usize::from(bits.as_u8()))?
+        .div_ceil(8);
     if row_len == 0 || data.len() <= row_len || !data.len().is_multiple_of(row_len) {
         return None;
     }
@@ -423,16 +430,36 @@ impl Image {
         }
 
         // Checked: 32 DeviceN components at 16 bits overflow `u32` at about 67 megapixels.
-        let bytes_per_component = usize::from(image.bits_per_component().as_u8() / 8);
         let (width, height) = metadata.size;
-        let alpha_channel_len = usize::try_from(width)
-            .ok()
-            .zip(usize::try_from(height).ok())
-            .and_then(|(w, h)| w.checked_mul(h)?.checked_mul(bytes_per_component))
-            .ok_or("image dimensions are too large")?;
-        let color_channel_len = alpha_channel_len
-            .checked_mul(metadata.num_components())
-            .ok_or("image dimensions are too large")?;
+        let (alpha_channel_len, color_channel_len) = if image.bits_per_component()
+            == BitsPerComponent::One
+        {
+            if image.alpha_channel().is_some() {
+                return Err("a 1-bit image can't have an alpha channel".to_string());
+            }
+            // Rows are padded to whole bytes.
+            let row = usize::try_from(width)
+                .ok()
+                .and_then(|w| w.checked_mul(metadata.num_components()))
+                .map(|bits| bits.div_ceil(8))
+                .ok_or("image dimensions are too large")?;
+            let len = usize::try_from(height)
+                .ok()
+                .and_then(|h| h.checked_mul(row))
+                .ok_or("image dimensions are too large")?;
+            (0, len)
+        } else {
+            let bytes_per_component = usize::from(image.bits_per_component().as_u8() / 8);
+            let alpha_channel_len = usize::try_from(width)
+                .ok()
+                .zip(usize::try_from(height).ok())
+                .and_then(|(w, h)| w.checked_mul(h)?.checked_mul(bytes_per_component))
+                .ok_or("image dimensions are too large")?;
+            let color_channel_len = alpha_channel_len
+                .checked_mul(metadata.num_components())
+                .ok_or("image dimensions are too large")?;
+            (alpha_channel_len, color_channel_len)
+        };
         if image.color_channel().len() != color_channel_len {
             return Err("color channel length doesn't match the image dimensions".to_string());
         }
@@ -1081,6 +1108,63 @@ mod tests {
         assert!(!color.raw.is_empty() && alpha.is_some());
         let (_, alpha, _) = super::handle_u16_image(&[0; 16], super::ColorSpace::RGBA, 2).unwrap();
         assert!(alpha.is_some());
+    }
+
+    /// A 1-bit image: rows padded to a whole byte, no alpha channel.
+    #[test]
+    fn one_bit_images_take_byte_padded_rows_and_no_alpha() {
+        use super::{BitsPerComponent, CustomImage, ImageColorspace};
+        #[derive(Clone, Hash)]
+        struct Bits(Vec<u8>, (u32, u32), bool);
+        impl CustomImage for Bits {
+            fn color_channel(&self) -> &[u8] {
+                &self.0
+            }
+            fn alpha_channel(&self) -> Option<&[u8]> {
+                self.2.then_some(self.0.as_slice())
+            }
+            fn bits_per_component(&self) -> BitsPerComponent {
+                BitsPerComponent::One
+            }
+            fn size(&self) -> (u32, u32) {
+                self.1
+            }
+            fn icc_profile(&self) -> Option<&[u8]> {
+                None
+            }
+            fn color_space(&self) -> ImageColorspace {
+                ImageColorspace::Luma
+            }
+        }
+        // 13 pixels wide: two bytes a row.
+        assert!(Image::from_custom(Bits(vec![0; 6], (13, 3), false), false).is_ok());
+        assert!(Image::from_custom(Bits(vec![0; 5], (13, 3), false), false).is_err());
+        assert!(Image::from_custom(Bits(vec![0; 6], (13, 3), true), false).is_err());
+    }
+
+    /// 1-bit rows take PNG Up prediction as whole bytes (patch 19's encoder).
+    #[test]
+    fn one_bit_rows_are_predicted_as_whole_bytes() {
+        use std::io::Read;
+        // 13 pixels wide: two bytes a row; four rows.
+        let data = [0b1010_1010, 0b1000_0000, 0b1010_1010, 0b1000_0000, 0xFF, 0xF8, 0, 0];
+        let encoded = super::png_up_encode(&data, 13, 1, super::BitsPerComponent::One, usize::MAX)
+            .expect("1-bit rows are predicted");
+        let mut tagged = Vec::new();
+        flate2::read::ZlibDecoder::new(encoded.as_slice())
+            .read_to_end(&mut tagged)
+            .unwrap();
+        assert_eq!(tagged.len(), 4 * 3, "a tag byte and two sample bytes a row");
+        let mut previous = [0u8; 2];
+        let mut decoded = Vec::new();
+        for row in tagged.chunks_exact(3) {
+            assert_eq!(row[0], 2, "PNG Up");
+            for i in 0..2 {
+                previous[i] = row[i + 1].wrapping_add(previous[i]);
+            }
+            decoded.extend_from_slice(&previous);
+        }
+        assert_eq!(decoded, data);
     }
 
     #[test]

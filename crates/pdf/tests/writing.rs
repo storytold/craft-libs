@@ -181,6 +181,7 @@ mod row_prediction {
 
     fn bpc(bits: BitsPerComponent) -> i32 {
         match bits {
+            BitsPerComponent::One => 1,
             BitsPerComponent::Eight => 8,
             BitsPerComponent::Sixteen => 16,
         }
