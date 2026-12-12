@@ -785,12 +785,16 @@ impl<'a> JpegBands<'a> {
     }
 
     /// What decoding holds beside the caller's storage: two of the largest groups (one being
-    /// decoded while the caller takes the other), a reader's buffers per worker, plus one, and the
-    /// sampling maps the readers share.
+    /// decoded while the caller takes the other), which hold different rows and so never more
+    /// than the image; a reader's buffers per worker, plus one; and the sampling maps the readers
+    /// share.
     pub fn working_bytes(&self) -> u64 {
         let group = (self.bands_per_group() * self.bands.band_bytes()) as u64;
+        let (w, h) = self.dimensions();
+        let image = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(self.layout.channels() as u64);
+        let rows = group.saturating_mul(2).min(image);
         let readers = workers() as u64 + 1;
-        group.saturating_mul(2).saturating_add(self.bands.reader_bytes().saturating_mul(readers)).saturating_add(self.bands.map_bytes())
+        rows.saturating_add(self.bands.reader_bytes().saturating_mul(readers)).saturating_add(self.bands.map_bytes())
     }
 
     /// The groups [`JpegBands::decode`] hands over, in order: whole stretches between seek points
@@ -1561,6 +1565,49 @@ mod tests {
         }
     }
 
+    /// Decoding holds two groups of rows at a time (the next decoding while the caller takes the
+    /// last), but never more rows than the image has: a file smaller than two groups is budgeted
+    /// for its own rows beside the readers, not for two full groups. Without and with a restart
+    /// interval at every line of MCUs (groups read in order, and stretches on all cores).
+    #[test]
+    fn working_bytes_hold_two_groups_but_no_more_than_the_image() {
+        let (w, h) = (97u16, 203u16);
+        let px: Vec<u8> = (0..usize::from(w) * usize::from(h) * 3).map(|i| ((i * 37) % 251) as u8).collect();
+        let image = u64::from(w) * u64::from(h) * 3;
+        for restart in [0u16, 7] {
+            let mut bytes = Vec::new();
+            let mut enc = jpeg_encoder::Encoder::new(&mut bytes, 90);
+            enc.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_0);
+            if restart > 0 {
+                enc.set_restart_interval(restart);
+            }
+            enc.encode(&px, w, h, jpeg_encoder::ColorType::Rgb).unwrap();
+            // The rows the estimate budgets: all of it but the readers and the maps.
+            let rows = |bands: &JpegBands<'_>| bands.working_bytes() - bands.bands.reader_bytes() * (workers() as u64 + 1) - bands.bands.map_bytes();
+            // As opened: one group is larger than the whole image.
+            let bands = JpegBands::open(&bytes, &Limits::default()).unwrap().expect("bands");
+            assert!(rows(&bands) <= image, "restart {restart}: {} bytes of rows for a {image}-byte image", rows(&bands));
+            // Groups of one band up to half the image: two groups exist at a time.
+            for group_bands in [1usize, 2, 3, 6] {
+                let mut bands = JpegBands::open(&bytes, &Limits::default()).unwrap().expect("bands");
+                (bands.group_bytes, bands.run) = (group_bands * bands.bands.band_bytes(), 0);
+                let mut groups = Vec::new();
+                bands
+                    .decode(|_, img: &Image| -> Result<(), CodecError> {
+                        groups.push(img.data().len() as u64);
+                        Ok(())
+                    })
+                    .unwrap();
+                assert!(groups.len() >= 3, "restart {restart} group {group_bands}: {} groups", groups.len());
+                // Two buffers take turns: one holds the even groups, the other the odd ones.
+                let largest = |parity: usize| groups.iter().skip(parity).step_by(2).copied().max().unwrap_or(0);
+                let held = largest(0) + largest(1);
+                assert!(rows(&bands) >= held, "restart {restart} group {group_bands}: {} < {held}", rows(&bands));
+                assert!(rows(&bands) <= image, "restart {restart} group {group_bands}: {} > {image}", rows(&bands));
+            }
+        }
+    }
+
     /// The working set counts the sampling maps the readers share: none at 4:4:4, and at 4:2:0
     /// a column and a row map for each chroma component.
     #[test]
@@ -1576,8 +1623,8 @@ mod tests {
             enc.set_sampling_factor(sampling);
             enc.encode(&px, w, h, jpeg_encoder::ColorType::Rgb).unwrap();
             let bands = JpegBands::open(&bytes, &Limits::default()).unwrap().expect("bands");
-            let groups_and_readers =
-                2 * (bands.bands_per_group() * bands.bands.band_bytes()) as u64 + bands.bands.reader_bytes() * (workers() as u64 + 1);
+            let rows = (2 * (bands.bands_per_group() * bands.bands.band_bytes()) as u64).min(u64::from(w) * u64::from(h) * 3);
+            let groups_and_readers = rows + bands.bands.reader_bytes() * (workers() as u64 + 1);
             assert_eq!(bands.working_bytes(), groups_and_readers + maps, "{sampling:?}");
         }
     }
