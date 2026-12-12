@@ -507,3 +507,25 @@ fn category_16_retry_rejects_impossible_signed_payload() {
     assert!(decode(&scan, 3).is_err());
     assert!(crate::ljpeg_lines::decode(&scan, 3).is_err());
 }
+
+#[test]
+fn category_16_line_retry_after_entropy_exhaustion() {
+    // Canonical codes 0, 10, 110, 1110. Reading the second difference
+    // without its payload loses alignment and eventually consumes fill.
+    let mut out = vec![0xff, 0xd8, 0xff, 0xc3, 0, 11, 16, 0, 1, 0, 48, 1, 1, 0x11, 0];
+    out.extend([0xff, 0xc4, 0, 23, 0, 1, 1, 1, 1]);
+    out.extend([0; 12]);
+    out.extend([14, 16, 0, 1, 0xff, 0xda, 0, 8, 1, 1, 0, 1, 0, 0]);
+    let mut bits = BitWriter { out, acc: 0, n: 0 };
+    bits.put(1216, 15);
+    bits.put(2, 2);
+    bits.put(47934, 16);
+    for _ in 0..46 {
+        bits.put(6, 3);
+    }
+    bits.flush();
+    bits.out.extend([0xff, 0xd9]);
+    let full = decode(&bits.out, 48).unwrap();
+    assert_eq!(&full.data[..2], &[17601, 65535]);
+    assert_eq!(crate::ljpeg_lines::decode(&bits.out, 48).unwrap().samples, full.data);
+}

@@ -155,11 +155,12 @@ struct Bits<'a> {
     n: u32,
     /// The marker that ended the data (after 0xFF), if one was met.
     marker: Option<u8>,
+    overrun: u32,
 }
 
 impl<'a> Bits<'a> {
     fn new(data: &'a [u8], pos: usize) -> Self {
-        Bits { data, pos, acc: 0, n: 0, marker: None }
+        Bits { data, pos, acc: 0, n: 0, marker: None, overrun: 0 }
     }
 
     fn fill(&mut self) {
@@ -198,6 +199,9 @@ impl<'a> Bits<'a> {
                     }
                     None => self.marker = Some(0xD9),
                 }
+            }
+            if self.marker.is_some() {
+                self.overrun += 8;
             }
             self.acc |= u64::from(byte) << (56 - self.n);
             self.n += 8;
@@ -466,6 +470,11 @@ fn scan(data: &[u8], start: usize, hufs: &[&Huffman], params: &ScanParams) -> Re
             5 => line::<5>(&mut bits, hufs, cur, above, initial)?,
             6 => line::<6>(&mut bits, hufs, cur, above, initial)?,
             _ => line::<7>(&mut bits, hufs, cur, above, initial)?,
+        }
+        // Match the full decoder's lookahead allowance. Beyond it the
+        // standard scan has lost alignment and may need a payload retry.
+        if bits.overrun > 64 * 8 {
+            return Err(Error::Malformed("lossless JPEG: entropy data exhausted"));
         }
         line_in_interval += 1;
     }
