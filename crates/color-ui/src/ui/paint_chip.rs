@@ -249,9 +249,11 @@ pub struct PaintChipStyle {
     radius: egui::CornerRadius,
     /// The ring on the chip's outline.
     edge: StyleColor,
-    /// The fill of a picture chip with no texture yet: the field's.
+    /// The No Color well's fill: white.
     none_fill: StyleColor,
-    /// The No Color diagonal.
+    /// A pattern or picture chip's fill until its texture is ready: the field's.
+    placeholder_fill: StyleColor,
+    /// The No Color diagonal: red.
     none_mark: StyleColor,
     /// The swatch look the ring is painted with.
     swatch: SwatchStyle,
@@ -268,6 +270,7 @@ impl PaintChipStyle {
     pub(crate) fn well_look(&self, ring: bool) -> WellLook {
         WellLook {
             none_fill: self.none_fill,
+            placeholder_fill: self.placeholder_fill,
             none_mark: self.none_mark,
             edge: self.edge,
             height: self.well.y,
@@ -346,6 +349,7 @@ impl Outcome for PaintChipOutput {
 /// The look of a paint well: the chip's own look fields.
 pub(crate) struct WellLook {
     pub(crate) none_fill: StyleColor,
+    pub(crate) placeholder_fill: StyleColor,
     pub(crate) none_mark: StyleColor,
     pub(crate) edge: StyleColor,
     pub(crate) height: f32,
@@ -393,7 +397,7 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
             painter.checker(well);
             match image.texture {
                 Some(texture) => paint_image(&painter, well, texture, matches!(paint, Paint::Pattern(_))),
-                None => ui.draw().fill(&shape, style.none_fill),
+                None => ui.draw().fill(&shape, style.placeholder_fill),
             }
         }
     }
@@ -424,8 +428,8 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
 /// room of its [`popup_mark`](Self::popup_mark) after it.
 ///
 /// - Look: a solid paint fills the chip over the checkerboard (alpha shows); a gradient is a
-///   start-to-end ramp through its stops; No Color is the field fill with a `status.bad` diagonal
-///   from bottom start to top end; a pattern tiles its texture at 1:1; a picture is stretched.
+///   start-to-end ramp through its stops; No Color is white with a red diagonal from bottom start
+///   to top end; a pattern tiles its texture at 1:1; a picture is stretched.
 /// - Click, Enter or Space opens a popover under the chip: a segmented No Color / Solid / Gradient / Pattern /
 ///   Picture switch (No Color unless [`none_allowed`](Self::none_allowed) is off; Gradient, Pattern and Picture only
 ///   when the host gave their editor), then the Compact `ColorPicker` (Solid, with the screen eyedropper) or the
@@ -689,8 +693,9 @@ impl Component for PaintChip<'_> {
             swatch_most: rail_button,
             radius: metrics.radius,
             edge: cx.color(colors.line.control_edge),
-            none_fill: cx.color(colors.surface.sunken),
-            none_mark: cx.color(colors.status.bad.solid),
+            none_fill: StyleColor(Color32::WHITE),
+            placeholder_fill: cx.color(colors.surface.sunken),
+            none_mark: StyleColor(Color32::from_rgb(0xe0, 0x20, 0x20)),
             swatch: Swatch::style(cx, Swatch::new(Label::default(), Srgba::BLACK).style_key()),
             arrow,
             arrow_room: arrow + 2.0 * cx.tokens.space.gap.tight,
