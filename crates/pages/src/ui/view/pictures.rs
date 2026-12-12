@@ -15,9 +15,15 @@ use craft_ui::primitives::textures::{
 use craft_ui::style::{ComponentStyle, DataColor, StyleCx};
 use egui::{Context, Id, Rect, Response, Vec2, pos2, vec2};
 
-/// The options of the page view's picture stores: textures up to the context's side, kept as pages are.
-pub(super) fn picture_options(ctx: &Context) -> ThumbnailOptions {
-    ThumbnailOptions::new().max_side(texture_side(ctx)).store(TextureStoreOptions::pages())
+/// The options of the page view's picture stores: textures up to the context's side, kept as pages are,
+/// optionally capped to at most `max_lanes` background lanes (`None` keeps `ThumbnailOptions::new().lanes`).
+pub(super) fn picture_options(ctx: &Context, max_lanes: Option<usize>) -> ThumbnailOptions {
+    let options = ThumbnailOptions::new();
+    let lanes = match max_lanes {
+        Some(cap) => options.lanes.min(cap),
+        None => options.lanes,
+    };
+    options.lanes(lanes).max_side(texture_side(ctx)).store(TextureStoreOptions::pages())
 }
 
 /// The page view's two picture stores, the one place their keys are made: the page store, of each page's own
@@ -180,11 +186,14 @@ pub(super) struct PagePictures<'a> {
     /// The description of the text under the pages.
     #[prop]
     describer: Option<&'a dyn AccessDescriber>,
+    /// Maximum background worker lanes per picture store (`None` keeps the host default).
+    #[prop]
+    picture_lanes: Option<usize>,
 }
 
 impl<'a> PagePictures<'a> {
     pub(super) fn new(source: &'a dyn PageSource, pages: &'a [PlacedPage], owner: Id, paper: DataColor) -> Self {
-        PagePictures { common: Common::new(), source, pages, owner, paper, hold_detail: false, gapless: false, describer: None }
+        PagePictures { common: Common::new(), source, pages, owner, paper, hold_detail: false, gapless: false, describer: None, picture_lanes: None }
     }
 }
 
@@ -218,7 +227,7 @@ impl Component for PagePictures<'_> {
         let base = painter.painter.clone();
         let inside = base.clip_rect();
         let side = texture_side(&ctx);
-        let (thumbs, details) = page_stores(&ctx, self.owner, picture_options(&ctx));
+        let (thumbs, details) = page_stores(&ctx, self.owner, picture_options(&ctx, self.picture_lanes));
         details.hold(self.hold_detail);
         let ppp = painter.pixels_per_point();
         let paint = ThumbPaint::default().paper(self.paper).states(StateLook::Captioned);
@@ -322,5 +331,18 @@ impl Detail {
         let request = ThumbRequest::exact(longest as f32 / ppp, ppp).region(part);
         let at = |f: egui::Pos2| pos2(page.min.x + f.x * page.width(), page.min.y + f.y * page.height());
         Some(Detail { request, rect: Rect::from_min_max(at(part.min), at(part.max)) })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use craft_ui::testing::trial;
+
+    #[trial]
+    fn picture_options_respects_optional_lane_cap() {
+        let ctx = egui::Context::default();
+        let default_lanes = super::ThumbnailOptions::new().lanes;
+        assert_eq!(super::picture_options(&ctx, None).lanes, default_lanes);
+        assert_eq!(super::picture_options(&ctx, Some(1)).lanes, default_lanes.min(1));
     }
 }
