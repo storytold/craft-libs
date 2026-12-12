@@ -97,6 +97,9 @@ impl Reader {
         // alone) decides — off by default, not every paragraph importing as on (#7098).
         let x = p.extra.get_or_insert_with(Default::default);
         x.widow_control = Some(st.widctlpar.or_else(|| self.file_style(st.style).widow).unwrap_or(st.widow_doc));
+        if st.noline {
+            p.extra.get_or_insert_with(Default::default).suppress_line_numbers = Some(true);
+        }
         p.spacing = spacing(st);
         p.borders = st.borders.any_visible().then_some(st.borders);
         if let Some(ls) = st.ls {
@@ -223,6 +226,7 @@ pub(super) fn is_format_word(w: &str) -> bool {
             | "widowctrl"
             | "widctlpar"
             | "nowidctlpar"
+            | "noline"
             | "rtlpar"
             | "ltrpar"
             | "rtldir"

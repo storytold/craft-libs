@@ -285,6 +285,7 @@ impl Reader {
             "widowctrl" => self.st.widow_doc = on,
             "widctlpar" => self.st.widctlpar = Some(on),
             "nowidctlpar" => self.st.widctlpar = Some(false),
+            "noline" => self.st.noline = on,
             "intbl" => self.st.intbl = true,
             "ls" => self.st.ls = Some(pv),
             "ilvl" => self.st.ilvl = pv.clamp(0, 8) as u8,

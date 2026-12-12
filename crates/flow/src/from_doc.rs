@@ -294,16 +294,23 @@ pub fn tabs_from_indent(doc: &Document) -> bool {
     doc.settings.odf.is_some_and(|o| o.tabs_from_indent)
 }
 
-/// [`Para::extra`] of a paragraph for `opts`: all of [`para_extra`] with [`FlowOpts::paras`]; a
-/// tracked flow (RTF's writer) holds the one thing of it that it needs, widow control off.
+/// [`Para::extra`] of a paragraph for `opts`: all of [`para_extra`] with [`FlowOpts::paras`].
+/// Without it, only what every writer needs: widow control off for a tracked flow (RTF's
+/// writer), and an exclusion from line numbering for any format that numbers lines (RTF
+/// `\noline`).
 fn flow_para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps, opts: FlowOpts) -> Option<Box<craft_wordmodel::props::ParaProps>> {
     if opts.paras {
-        para_extra(doc, p)
-    } else if opts.tracked && !doc.styles.resolve_para(p).widow_control {
-        Some(Box::new(craft_wordmodel::props::ParaProps { widow_control: Some(false), ..Default::default() }))
-    } else {
-        None
+        return para_extra(doc, p);
     }
+    let widow_off = opts.tracked && !doc.styles.resolve_para(p).widow_control;
+    let noline = p.suppress_line_numbers == Some(true);
+    (widow_off || noline).then(|| {
+        Box::new(craft_wordmodel::props::ParaProps {
+            widow_control: widow_off.then_some(false),
+            suppress_line_numbers: noline.then_some(true),
+            ..Default::default()
+        })
+    })
 }
 
 /// The paragraph formatting only [`Para::extra`] holds that `p` sets itself; `None` when none.
@@ -327,6 +334,7 @@ fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<B
         shading: doc.styles.resolve_para(p).shading,
         style,
         contextual_spacing: p.contextual_spacing,
+        suppress_line_numbers: p.suppress_line_numbers,
         bidi: p.bidi.filter(|b| *b),
         drop_cap: p.drop_cap.filter(|l| *l > 1),
         drop_cap_distance: p.drop_cap_distance.filter(|_| p.drop_cap.is_some_and(|l| l > 1)),
