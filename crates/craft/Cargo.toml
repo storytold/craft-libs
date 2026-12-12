@@ -250,6 +250,12 @@ craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
+craft-agent-bridge = { workspace = true, optional = true }
+craft-ai-assistant-dialog = { workspace = true, optional = true }
+craft-ai-decomposer = { workspace = true, optional = true }
+craft-guide = { workspace = true, optional = true }
+craft-proof-hybrid = { workspace = true, optional = true }
+craft-studio-director = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
 
 [features]
@@ -329,10 +335,16 @@ aep = ["dep:craft-aep"]
 affinity = ["dep:craft-affinity"]
 affinity-synth = ["affinity", "craft-affinity/synth"]
 
+agent-bridge = ["dep:craft-agent-bridge"]
+
 ai = ["dep:craft-ai"]
 ai-local = ["ai", "craft-ai/local"]
 
+ai-assistant-dialog = ["dep:craft-ai-assistant-dialog"]
+
 ai-core = ["dep:craft-ai-core"]
+
+ai-decomposer = ["dep:craft-ai-decomposer"]
 
 android-res = ["dep:craft-android-res"]
 
@@ -592,6 +604,10 @@ gpu-yuv = ["dep:craft-gpu-yuv"]
 
 gridcraft-format = ["dep:craft-gridcraft-format"]
 
+guide = ["dep:craft-guide"]
+guide-app-catalog = ["guide", "craft-guide/app-catalog"]
+guide-serde = ["guide", "craft-guide/serde"]
+
 gzip = ["dep:craft-gzip"]
 
 har = ["dep:craft-har"]
@@ -843,6 +859,9 @@ print = ["dep:craft-print"]
 
 proof = ["dep:craft-proof"]
 
+proof-hybrid = ["dep:craft-proof-hybrid"]
+proof-hybrid-ai-backend = ["proof-hybrid", "craft-proof-hybrid/ai-backend"]
+
 proto = ["dep:craft-proto"]
 
 prproj = ["dep:craft-prproj"]
@@ -938,6 +957,8 @@ stencilcraft-document = ["dep:craft-stencilcraft-document"]
 stencilcraft-format = ["dep:craft-stencilcraft-format"]
 
 stream-codecs = ["dep:craft-stream-codecs"]
+
+studio-director = ["dep:craft-studio-director"]
 
 suite-account = ["dep:craft-suite-account"]
 
