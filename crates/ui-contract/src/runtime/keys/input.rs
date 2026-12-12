@@ -195,9 +195,6 @@ impl Strip<'_> {
                         press.in_egui = Some(batch.egui_presses);
                     }
                 }
-                if kept {
-                    batch.egui_presses += 1;
-                }
                 // The canvas's Space is a momentary chord: its release ends the command, so it stays readable.
                 let held_by_canvas = key == Key::Space && self.canvas_space;
                 if let Some(held) = input.physical.or(input.typed) {
@@ -1052,6 +1049,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
             quiet_text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);
+            // `withdraw` finds a press among the key presses left in egui's input, whatever the strip read them as (a
+            // modifier key's press is one too), so every one it leaves counts.
+            batch.egui_presses += usize::from(kept && matches!(arrived.event, Event::Key { pressed: true, .. }));
             kept
         });
         stage.pointer = pointer;

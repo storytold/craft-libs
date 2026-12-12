@@ -2255,3 +2255,44 @@ fn a_disabled_alt_chord_leaves_its_text_typed() {
     assert_eq!(alt_shift_minus(false), (Vec::new(), "\u{2014}".to_owned()), "disabled: the em dash is typed");
     assert_eq!(alt_shift_minus(true), (vec![COLLAPSE.to_owned()], String::new()), "enabled: the command runs and types nothing");
 }
+
+/// A physical Ctrl press leaves egui's input beside the chord it holds, and the key stage records places among the key
+/// presses it leaves, so the letter the field then types withdraws its own press and not the shortcut's that came before
+/// it in the same pass: Ctrl+F stays with the host while S goes to the field.
+#[trial]
+fn a_typed_letter_withdraws_its_own_press_and_not_a_held_ctrl_chord_s() {
+    let field = named_id("document");
+    let reached = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&reached);
+    let mut show = move |ui: &mut Ui| {
+        seen.borrow_mut().extend([Key::F, Key::S].into_iter().filter(|key| key_reached(ui.ctx(), *key)));
+        widget(ui, field);
+        register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Text)));
+    };
+    let mut frames = Frames::new();
+    frames.frame(Vec::new(), &mut show);
+    focus_stop(&mut frames, &mut show, field);
+    assert_eq!(egui_focused(&frames.ctx), Some(field), "the text stop has the keyboard");
+    reached.borrow_mut().clear();
+    let ctrl = Modifiers::CTRL;
+    let held_ctrl = |pressed: bool| Event::Key {
+        key: Key::ControlLeft,
+        physical_key: Some(Key::ControlLeft),
+        pressed,
+        repeat: false,
+        modifiers: if pressed { ctrl } else { Modifiers::NONE },
+    };
+    frames.frame(
+        vec![
+            held_ctrl(true),
+            key_press(Key::F, ctrl),
+            key_release(Key::F, ctrl),
+            held_ctrl(false),
+            key_press(Key::S, Modifiers::NONE),
+            Event::Text("s".into()),
+            key_release(Key::S, Modifiers::NONE),
+        ],
+        &mut show,
+    );
+    assert_eq!(*reached.borrow(), vec![Key::F], "the host keeps the Ctrl+F press and the field keeps the S press");
+}
