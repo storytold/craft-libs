@@ -1,5 +1,7 @@
 //! Trials of the keys and presses a host's own egui widgets keep while the runtime is installed on the whole window.
 
+#![allow(clippy::expect_used, reason = "trial code: clippy.toml allows expect in tests, and trials are compiled into the library")]
+
 use crate::contract::{Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, ShowContainer as _};
 use crate::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandInput, CommandSet as _, EditCommands, NavCommand, QuitCommand, Scope, TypingRule,
@@ -12,12 +14,13 @@ use crate::runtime::frame::{ChromeToggle, take_output};
 use crate::runtime::ime;
 use crate::runtime::keys::with_window_intents;
 use crate::style::{ComponentStyle, StyleCx};
+use crate::testing::contract::findings;
 use crate::testing::focus::{Stop, egui_focused, key_release, named_id, pop_scope, push_scope, register_stop, widget};
 use crate::testing::input::{key_press, key_reached, slop};
 use crate::testing::pointer::{self, moved, press, release};
 use crate::testing::sensing::{self, ProbeRoot};
 use crate::testing::{Frames, trial};
-use craft_behavior::{EditCommand, Input, Intent, Metrics, Sense};
+use craft_behavior::{EditCommand, EditorInput, Input, Intent, Metrics, Sense};
 use egui::{Event, Id, ImeEvent, Key, Modifiers, Pos2, Rect, Response, Ui, ViewportId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -50,6 +53,62 @@ fn seen(host: &RefCell<Host>) -> (Vec<Key>, usize) {
 /// A press of `key` and its release, in one frame: a second press with no release between is a repeat.
 fn press_key(frames: &mut Frames, show: &mut impl FnMut(&mut Ui), key: Key) {
     frames.frame(vec![key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)], &mut *show);
+}
+
+/// Measuring before a real run must leave its arrival intact; a discarded pass must not replay it.
+#[trial]
+fn an_own_stop_arrival_is_consumed_once_without_consuming_held_focus_facts() {
+    let stop = named_id("arrival button");
+    let arrivals = Cell::new(0);
+    let measured = Cell::new(0);
+    let repeated = Cell::new(0);
+    let rerun = Cell::new(false);
+    let passes = Cell::new(0);
+    let rect = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        passes.set(passes.get() + 1);
+        rect.set(widget(ui, stop));
+        crate::testing::focus::press_shape(ui, rect.get(), Sense::CLICK | Sense::TAKE_FOCUS, stop);
+        register_stop(ui.ctx(), Stop::new(stop, KeyUse::of(Input::Pointer)));
+        crate::runtime::measure::run(ui.ctx(), || {
+            if crate::runtime::focus::take_own_arrival(ui.ctx(), stop) {
+                measured.set(measured.get() + 1);
+            }
+        });
+        if crate::runtime::focus::take_own_arrival(ui.ctx(), stop) {
+            arrivals.set(arrivals.get() + 1);
+        }
+        if crate::runtime::focus::take_own_arrival(ui.ctx(), stop) {
+            repeated.set(repeated.get() + 1);
+        }
+        if rerun.take() {
+            crate::runtime::frame::discard_pass(ui.ctx(), "arrival trial");
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let before = passes.get();
+    request(&frames.ctx, FocusTarget::Id(stop));
+    rerun.set(true);
+    frames.frame(Vec::new(), &mut show);
+    assert!(passes.get() > before + 1, "the arrival frame reruns a pass");
+    assert_eq!(arrivals.get(), 1, "the request is delivered in its input pass once");
+    assert_eq!((measured.get(), repeated.get()), (0, 0), "measurement and repeated reads consume nothing");
+    assert!(crate::runtime::focus::is_focused(&frames.ctx, stop), "consumption keeps the focused stop");
+    let focused = crate::runtime::focus::focused_rec(&frames.ctx).expect("the requested stop keeps focus");
+    assert_eq!(
+        crate::runtime::focus::origin(&frames.ctx, &focused),
+        Some(crate::runtime::focus::FocusOrigin::Request),
+        "the held origin remains available"
+    );
+    frames.idle(2, &mut show);
+    assert_eq!(arrivals.get(), 1, "held focus emits no further event");
+    crate::runtime::egui::focus::surrender(&frames.ctx, stop);
+    frames.frame(Vec::new(), &mut show);
+    let at = rect.get().center();
+    click_focus(&mut frames, &mut show, at);
+    assert!(crate::runtime::focus::is_focused(&frames.ctx, stop), "the pointer reaches the stop");
+    assert_eq!(arrivals.get(), 1, "a pointer arrival is not a keyboard or request arrival");
 }
 
 #[trial]
@@ -298,6 +357,42 @@ fn an_app_editor_s_later_reset_ends_the_fence() {
     assert!(editor.borrow().composing, "the editor composes again");
 }
 
+/// The completion of the app editor's later reset that the key stage holds after Tab keeps the fence up until it
+/// replays: the late commit held back before it never reaches egui's input, and the completion does.
+#[trial]
+fn an_app_editor_s_reset_completion_held_after_tab_keeps_the_late_commit_before_it_fenced() {
+    let (editor, mut draw, mut frames) = composing_resetting_editor(false);
+    let outside = Pos2::new(500.0, 400.0);
+    frames.frame(press_with_late_ime(outside), &mut draw);
+    frames.frame(vec![release(outside)], &mut draw);
+    editor.borrow_mut().ask = true;
+    frames.frame(Vec::new(), &mut draw);
+    let later = editor.borrow().reset;
+    assert!(later.is_some(), "the editor asks for its own reset");
+    let Some(later) = later else { return };
+    let late = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&late);
+    let events = vec![
+        key_press(Key::A, Modifiers::NONE),
+        key_release(Key::A, Modifiers::NONE),
+        key_press(Key::Tab, Modifiers::NONE),
+        key_release(Key::Tab, Modifiers::NONE),
+        Event::Ime(ImeEvent::Commit("Q".to_owned())),
+        Event::ImeResetCompleted { request_id: later },
+    ];
+    let commit = events.iter().find(|event| matches!(event, Event::Ime(ImeEvent::Commit(text)) if text == "Q")).cloned();
+    assert!(commit.is_some(), "the frame carries the late commit");
+    let mut show = move |ui: &mut Ui| {
+        seen.set(seen.get() || ui.input(|input| commit.as_ref().is_some_and(|late| input.events.contains(late))));
+        draw(ui);
+    };
+    frames.frame(events, &mut show);
+    assert_eq!(editor.borrow().reset, Some(later), "the key stage holds the completion after Tab for the next frame");
+    frames.frame(Vec::new(), &mut show);
+    assert_eq!(editor.borrow().reset, None, "the held completion reaches the editor");
+    assert!(!late.get(), "the late commit held before the completion stays fenced");
+}
+
 /// A framework text field of `id`, as a text component's part draws it: a text stop that takes the IME edits meant for
 /// it and notes its caret.
 fn framework_field(ui: &mut Ui, id: Id) {
@@ -379,6 +474,166 @@ fn an_app_editor_s_reset_asked_at_the_press_on_it_while_a_framework_field_compos
     assert_eq!(editor.borrow().reset, None, "the completion of its request reaches the editor");
     frames.frame(vec![Event::Ime(ImeEvent::Commit("X".to_owned()))], &mut show);
     assert_eq!(editor.borrow().text, "X", "the field's late commit is fenced and the editor takes the commit after the completion");
+}
+
+/// The app's editor receives its reset completion after the key stage holds it with a focus-moving Tab while a
+/// framework field owns the IME.
+#[trial]
+fn an_app_editor_s_reset_completion_held_after_tab_reaches_it_in_the_next_frame() {
+    let (framework, _, editor, mut show, mut frames) = framework_field_composing_beside_an_app_editor();
+    let generation = frames.ime().map(|ime| ime.generation);
+    editor.borrow_mut().ask = true;
+    frames.frame(Vec::new(), &mut show);
+    let own = editor.borrow().reset;
+    assert!(own.is_some(), "the editor asked for its own reset");
+    assert_eq!(frames.ime().and_then(|ime| ime.reset), own, "the published output carries the editor's request");
+    let Some(own) = own else { return };
+    assert_eq!(frames.ime().map(|ime| ime.owner), Some(framework), "the framework field owns the IME before the completion arrives");
+    assert_eq!(frames.ime().map(|ime| ime.generation), generation, "the reset stays in the framework field's published context");
+    assert_eq!(egui_focused(&frames.ctx), Some(framework), "the reset request keeps focus on the framework field");
+    let mut passes = 0;
+    frames.frame(
+        vec![
+            key_press(Key::A, Modifiers::NONE),
+            key_release(Key::A, Modifiers::NONE),
+            key_press(Key::Tab, Modifiers::NONE),
+            key_release(Key::Tab, Modifiers::NONE),
+            Event::ImeResetCompleted { request_id: own },
+        ],
+        |ui| {
+            passes += 1;
+            show(ui);
+            if passes == 1 {
+                ui.ctx().request_discard("the frame deferring the host completion runs twice");
+            }
+        },
+    );
+    assert!(passes > 1, "the deferring frame reruns before the completion is replayed");
+    assert_eq!(editor.borrow().reset, Some(own), "the key stage holds the completion after Tab for the next frame");
+    assert_eq!(egui_focused(&frames.ctx), Some(framework), "the key stage holds the focus move after the earlier key input");
+    assert_eq!(frames.ime().map(|ime| ime.owner), Some(framework), "the framework field still owns the IME before replay");
+    assert_eq!(
+        crate::runtime::frame::held_for(&frames.ctx, ViewportId::ROOT, frames.ctx.cumulative_frame_nr_for(ViewportId::ROOT)),
+        vec![key_press(Key::Tab, Modifiers::NONE), key_release(Key::Tab, Modifiers::NONE), Event::ImeResetCompleted { request_id: own }],
+        "the key stage holds Tab, its release, and the host completion in arrival order",
+    );
+    let mut delivered = false;
+    frames.frame(Vec::new(), |ui| {
+        delivered |= ui.input(|input| input.events.contains(&Event::ImeResetCompleted { request_id: own }));
+        show(ui);
+    });
+    assert!(delivered, "the replayed host completion stays in egui's input while the framework field owns the IME");
+    assert_eq!(editor.borrow().reset, None, "the held completion reaches the app's editor");
+    assert_eq!(egui_focused(&frames.ctx), Some(host_editor_id()), "the replayed Tab moves focus to the app's editor");
+}
+
+/// The app's reset completion that the key stage holds after Tab ends the fence on the framework field's interrupted
+/// composition when it is replayed: once the field takes the focus back, its next commit reaches it.
+#[trial]
+fn an_app_editor_s_reset_completion_held_after_tab_ends_the_fence_when_replayed() {
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&edits);
+    let editor = Rc::new(RefCell::new(fixture::ResettingEditor::default()));
+    let held = Rc::clone(&editor);
+    let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), egui::vec2(200.0, 30.0));
+    let framework = named_id("framework field");
+    let mut show = move |ui: &mut Ui| {
+        let field = widget(ui, framework);
+        register_stop(ui.ctx(), Stop::new(framework, KeyUse::of(Input::Text)).text());
+        log.borrow_mut().extend(ime::take(ui.ctx(), framework, false));
+        ime::note_caret(ui.ctx(), framework, field, field, false);
+        fixture::host_resetting_ime_editor(ui, host_editor_id(), rect, &mut held.borrow_mut());
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    request(&frames.ctx, FocusTarget::Id(framework));
+    frames.frame(Vec::new(), &mut show);
+    frames.frame(vec![Event::Ime(ImeEvent::Preedit { text: "k".to_owned(), active_range_chars: None })], &mut show);
+    assert_eq!(frames.ime().map(|ime| ime.owner), Some(framework), "the framework field composes");
+    editor.borrow_mut().ask = true;
+    frames.frame(Vec::new(), &mut show);
+    let own = editor.borrow().reset;
+    assert!(own.is_some(), "the editor asked for its own reset");
+    let Some(own) = own else { return };
+    let texts = |edits: &RefCell<Vec<EditorInput>>| -> Vec<String> {
+        edits.borrow().iter().filter_map(|edit| if let EditorInput::Text(text) = edit { Some(text.to_string()) } else { None }).collect()
+    };
+    edits.borrow_mut().clear();
+    let mut passes = 0;
+    frames.frame(
+        vec![
+            Event::Ime(ImeEvent::Commit("Q".to_owned())),
+            key_press(Key::A, Modifiers::NONE),
+            key_release(Key::A, Modifiers::NONE),
+            key_press(Key::Tab, Modifiers::NONE),
+            key_release(Key::Tab, Modifiers::NONE),
+            Event::ImeResetCompleted { request_id: own },
+        ],
+        |ui| {
+            passes += 1;
+            show(ui);
+            if passes == 1 {
+                ui.ctx().request_discard("the frame deferring the host completion runs twice");
+            }
+        },
+    );
+    assert_eq!(editor.borrow().reset, Some(own), "the key stage holds the completion after Tab for the next frame");
+    assert!(texts(&edits).is_empty(), "the late commit before Tab stays fenced: {:?}", texts(&edits));
+    frames.frame(Vec::new(), &mut show);
+    assert_eq!(editor.borrow().reset, None, "the held completion reaches the app's editor");
+    assert!(texts(&edits).is_empty(), "the field receives no late commit when the completion is replayed: {:?}", texts(&edits));
+    request(&frames.ctx, FocusTarget::Id(framework));
+    frames.frame(Vec::new(), &mut show);
+    assert_eq!(frames.ime().map(|ime| ime.owner), Some(framework), "the framework field takes the IME back");
+    edits.borrow_mut().clear();
+    frames.frame(vec![Event::Ime(ImeEvent::Commit("Z".to_owned()))], &mut show);
+    assert_eq!(texts(&edits), ["Z"], "the replayed completion ended the fence, so the field's next commit reaches it");
+}
+
+/// The app's editor asks for its own reset while a framework field keeps the focus and composes, so the field's
+/// composition is interrupted and fenced on the app's request. When the late commit, the completion and a new commit
+/// arrive in one frame, the field receives only the commit after the completion.
+#[trial]
+fn an_app_editor_s_reset_completing_while_a_framework_field_keeps_the_focus_drops_the_late_commit_before_it() {
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&edits);
+    let editor = Rc::new(RefCell::new(fixture::ResettingEditor::default()));
+    let held = Rc::clone(&editor);
+    let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), egui::vec2(200.0, 30.0));
+    let framework = named_id("framework field");
+    let mut show = move |ui: &mut Ui| {
+        let field = widget(ui, framework);
+        register_stop(ui.ctx(), Stop::new(framework, KeyUse::of(Input::Text)).text());
+        log.borrow_mut().extend(ime::take(ui.ctx(), framework, false));
+        ime::note_caret(ui.ctx(), framework, field, field, false);
+        fixture::host_resetting_ime_editor(ui, host_editor_id(), rect, &mut held.borrow_mut());
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    request(&frames.ctx, FocusTarget::Id(framework));
+    frames.frame(Vec::new(), &mut show);
+    frames.frame(vec![Event::Ime(ImeEvent::Preedit { text: "k".to_owned(), active_range_chars: None })], &mut show);
+    assert_eq!(frames.ime().map(|ime| ime.owner), Some(framework), "the framework field composes");
+    editor.borrow_mut().ask = true;
+    frames.frame(Vec::new(), &mut show);
+    let own = editor.borrow().reset;
+    assert!(own.is_some(), "the editor asked for its own reset");
+    let ime = frames.ime().cloned();
+    assert!(ime.as_ref().is_some_and(|ime| ime.owner == framework && ime.interrupt), "the request interrupts the field's composition");
+    let Some(own) = own else { return };
+    edits.borrow_mut().clear();
+    frames.frame(
+        vec![
+            Event::Ime(ImeEvent::Commit("Q".to_owned())),
+            Event::ImeResetCompleted { request_id: own },
+            Event::Ime(ImeEvent::Commit("X".to_owned())),
+        ],
+        &mut show,
+    );
+    assert_eq!(frames.ime().map(|ime| ime.owner), Some(framework), "the field keeps the IME");
+    let texts: Vec<_> =
+        edits.borrow().iter().filter_map(|edit| if let EditorInput::Text(text) = edit { Some(text.to_string()) } else { None }).collect();
+    assert_eq!(texts, ["X"], "the late commit before the completion is fenced, and the commit after it reaches the field");
 }
 
 #[trial]
@@ -750,6 +1005,277 @@ fn an_app_field_that_keeps_tab_types_it_and_a_single_line_field_tabs_on() {
     assert_eq!(texts.borrow().1, "", "and types nothing");
 }
 
+/// How the focus of the app's own widget `id` in `mixed_window`, given by Tab (`tab`) or by the app's own egui request,
+/// ends.
+#[derive(Debug, PartialEq, Eq)]
+struct FocusEnds {
+    /// egui's focus after the press and after the release of a click elsewhere.
+    click: (Option<Id>, Option<Id>),
+    /// Whether the widget lost focus by egui's word, in each pass from the press on.
+    lost: Vec<bool>,
+    /// egui's focus after Escape, the focus given again.
+    escape: Option<Id>,
+    /// egui's focus after a click elsewhere while the app's option is never to surrender it, the focus given again.
+    kept: Option<Id>,
+}
+
+fn focus_ends(id: Id, tab: bool) -> FocusEnds {
+    let lost = Rc::new(RefCell::new(Vec::new()));
+    let losses = Rc::clone(&lost);
+    let mut base = mixed_window();
+    let mut show = move |ui: &mut Ui| {
+        base(ui);
+        losses.borrow_mut().push(ui.ctx().read_response(id).is_some_and(|response| response.lost_focus()));
+    };
+    let give = |frames: &mut Frames, show: &mut dyn FnMut(&mut Ui)| {
+        for _ in 0..MIXED.len() {
+            if tab && egui_focused(&frames.ctx) != Some(id) {
+                tab_with(frames, &mut &mut *show, Modifiers::NONE);
+            }
+        }
+        if !tab {
+            fixture::host_focus(&frames.ctx, id);
+        }
+        frames.idle(2, &mut *show);
+        assert_eq!(egui_focused(&frames.ctx), Some(id), "the widget has the focus");
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let empty = Pos2::new(300.0, 450.0);
+    give(&mut frames, &mut show);
+    lost.borrow_mut().clear();
+    let click = click_focus(&mut frames, &mut show, empty);
+    frames.idle(2, &mut show);
+    let lost = lost.take();
+    give(&mut frames, &mut show);
+    press_key(&mut frames, &mut show, Key::Escape);
+    let escape = egui_focused(&frames.ctx);
+    fixture::set_app_surrender(&frames.ctx, true);
+    give(&mut frames, &mut show);
+    let (_, kept) = click_focus(&mut frames, &mut show, empty);
+    FocusEnds { click, lost, escape, kept }
+}
+
+/// Focus that Tab gave an app's own button or text field ends as the focus the app's own request gave it: a click
+/// elsewhere and Escape release it once, by egui's rule and the app's surrender option.
+#[trial]
+fn tab_focus_on_an_app_widget_ends_as_the_focus_the_app_gave_it() {
+    for id in ["app first", "app field"].map(named_id) {
+        let ends = focus_ends(id, true);
+        assert_eq!(ends.click, (Some(id), None), "a click elsewhere releases it, at the release by egui's option");
+        assert!(ends.lost.contains(&true), "and the widget sees its focus lost");
+        assert_eq!(ends.escape, None, "Escape releases it");
+        assert_eq!(ends.kept, Some(id), "the app's option keeps it over a click elsewhere");
+        assert_eq!(ends, focus_ends(id, false), "as the focus the app gave it does, seen lost in the same passes");
+    }
+}
+
+/// A component reached with Tab keeps its focus over Escape and drops it at a press no component takes.
+#[trial]
+fn tab_focus_on_a_component_ends_by_the_framework_s_press_rule() {
+    let mut show = mixed_window();
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    tab_with(&mut frames, &mut show, Modifiers::NONE);
+    let one = Some(named_id("framework one"));
+    assert_eq!(tab_with(&mut frames, &mut show, Modifiers::NONE), one);
+    press_key(&mut frames, &mut show, Key::Escape);
+    assert_eq!(egui_focused(&frames.ctx), one, "Escape leaves the component's focus");
+    let empty = Pos2::new(300.0, 450.0);
+    assert_eq!(click_focus(&mut frames, &mut show, empty).0, None, "a press no component takes drops it at the press");
+}
+
+/// A press on a component that takes focus moves it there from the app's field that Tab focused, and the field sees its
+/// focus lost once.
+#[trial]
+fn a_press_on_a_component_takes_the_focus_tab_gave_an_app_field() {
+    let field = named_id("app field");
+    let rect = Rect::from_min_size(Pos2::new(300.0, 400.0), egui::vec2(160.0, 40.0));
+    let lost = Rc::new(Cell::new(0));
+    let losses = Rc::clone(&lost);
+    let mut base = mixed_window();
+    let mut show = move |ui: &mut Ui| {
+        base(ui);
+        sensing::show(ui, &[ProbeRoot::new("probe", rect, Sense::CLICK | Sense::TAKE_FOCUS)]);
+        register_stop(ui.ctx(), Stop::new(ProbeRoot::id("probe"), KeyUse::of(Input::Pointer)));
+        losses.set(losses.get() + usize::from(ui.ctx().read_response(field).is_some_and(|response| response.lost_focus())));
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    for _ in 0..3 {
+        tab_with(&mut frames, &mut show, Modifiers::NONE);
+    }
+    assert_eq!(egui_focused(&frames.ctx), Some(field));
+    lost.set(0);
+    let probe = Some(ProbeRoot::id("probe"));
+    assert_eq!(click_focus(&mut frames, &mut show, rect.center()), (probe, probe), "the press moves the focus to the component");
+    frames.idle(2, &mut show);
+    assert_eq!(lost.get(), 1, "the field sees its focus lost once");
+}
+
+/// What gives an app's field the focus during a click elsewhere.
+#[derive(Clone, Copy, Debug)]
+enum GivenAt {
+    /// The press closes a popup, which gives the focus back to the field it opened from.
+    PopupPress,
+    /// The app's request at the press.
+    Press,
+    /// The app's request at the release, in a pass that draws the field later.
+    Release,
+}
+
+/// Focus the runtime gives an app's own widget during a click elsewhere stands: neither the press nor its release takes
+/// it back. The next click elsewhere does, by egui's rule.
+#[trial]
+fn a_click_that_gives_an_app_field_the_focus_does_not_take_it_back() {
+    for at in [GivenAt::PopupPress, GivenAt::Press, GivenAt::Release] {
+        let field = named_id("app field");
+        let (asking, popup) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (ask, open) = (Rc::clone(&asking), Rc::clone(&popup));
+        let mut base = mixed_window();
+        let mut show = move |ui: &mut Ui| {
+            let (pressed, clicked) = ui.input(|input| (input.pointer.primary_pressed(), input.pointer.any_click()));
+            let now = if matches!(at, GivenAt::Release) { clicked } else { pressed };
+            if now && ask.take() {
+                match at {
+                    GivenAt::PopupPress => open.set(false),
+                    GivenAt::Press | GivenAt::Release => _ = request(ui.ctx(), FocusTarget::Id(field)),
+                }
+            }
+            base(ui);
+            if open.get() {
+                push_scope(ui.ctx(), named_id("popup"), FocusPolicy::POPUP, None);
+                widget(ui, named_id("popup button"));
+                register_stop(ui.ctx(), Stop::new(named_id("popup button"), KeyUse::of(Input::Pointer)));
+                pop_scope(ui.ctx());
+            }
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show);
+        if matches!(at, GivenAt::PopupPress) {
+            fixture::host_focus(&frames.ctx, field);
+            frames.idle(1, &mut show);
+            popup.set(true);
+            frames.idle(2, &mut show);
+            assert_eq!(egui_focused(&frames.ctx), Some(named_id("popup button")), "the popup takes the focus");
+        }
+        asking.set(true);
+        let empty = Pos2::new(300.0, 450.0);
+        assert_eq!(click_focus(&mut frames, &mut show, empty).1, Some(field), "{at:?}: the focus stands over the release");
+        assert_eq!(click_focus(&mut frames, &mut show, empty).1, None, "{at:?}: the next click elsewhere takes it");
+    }
+}
+
+/// A canvas declared after a component registered behind it is first taken as one of the app's widgets: focus the runtime
+/// gave it there follows the canvas's rules, which keep it over Escape.
+#[trial]
+fn focus_given_to_a_canvas_before_its_declaration_is_the_canvas_s() {
+    let canvas = named_id("host canvas");
+    let mut show = move |ui: &mut Ui| {
+        fixture::host_button(ui, canvas, Rect::from_min_size(Pos2::new(100.0, 300.0), egui::vec2(80.0, 30.0)));
+        widget(ui, named_id("button"));
+        register_stop(ui.ctx(), Stop::new(named_id("button"), KeyUse::of(Input::Pointer)));
+        host_canvas(ui.ctx(), canvas, KeyUse::CANVAS);
+    };
+    let mut frames = Frames::new();
+    frames.frame(Vec::new(), |_| {});
+    request(&frames.ctx, FocusTarget::Id(canvas));
+    frames.idle(2, &mut show);
+    assert_eq!(egui_focused(&frames.ctx), Some(canvas));
+    press_key(&mut frames, &mut show, Key::Escape);
+    assert_eq!(egui_focused(&frames.ctx), Some(canvas), "egui keeps the focus on the canvas over its Escape");
+}
+
+/// A window of the app's own document canvas, declared while `declared` holds, beside the app's field of `host_window`, a
+/// button and an area of the app's own that take no focus, and the component `probe`, which takes it.
+struct CanvasWindow {
+    declared: Rc<Cell<bool>>,
+    host: Rc<RefCell<Host>>,
+    /// egui's focus in each pass, at its start and after the canvas was drawn.
+    in_pass: Rc<RefCell<Vec<Option<Id>>>>,
+}
+
+impl CanvasWindow {
+    const BUTTON: Rect = Rect { min: Pos2::new(300.0, 100.0), max: Pos2::new(380.0, 130.0) };
+    const AREA: Rect = Rect { min: Pos2::new(300.0, 200.0), max: Pos2::new(380.0, 230.0) };
+    const PROBE: Rect = Rect { min: Pos2::new(300.0, 300.0), max: Pos2::new(380.0, 330.0) };
+    const CANVAS: Rect = Rect { min: Pos2::new(100.0, 400.0), max: Pos2::new(180.0, 430.0) };
+    const EMPTY: Pos2 = Pos2::new(500.0, 450.0);
+
+    fn new() -> (Self, impl FnMut(&mut Ui)) {
+        let (host, mut base) = host_window();
+        let window = Self { declared: Rc::new(Cell::new(true)), host, in_pass: Rc::default() };
+        let (declared, in_pass) = (Rc::clone(&window.declared), Rc::clone(&window.in_pass));
+        let show = move |ui: &mut Ui| {
+            in_pass.borrow_mut().push(egui_focused(ui.ctx()));
+            base(ui);
+            fixture::host_button(ui, named_id("app button"), Self::BUTTON);
+            fixture::host_unfocusable_area(ui, named_id("app area"), Self::AREA);
+            sensing::show(ui, &[ProbeRoot::new("probe", Self::PROBE, Sense::CLICK | Sense::TAKE_FOCUS)]);
+            register_stop(ui.ctx(), Stop::new(ProbeRoot::id("probe"), KeyUse::of(Input::Pointer)));
+            fixture::host_button(ui, Self::canvas(), Self::CANVAS);
+            if declared.get() {
+                host_canvas(ui.ctx(), Self::canvas(), KeyUse::CANVAS);
+            }
+            in_pass.borrow_mut().push(egui_focused(ui.ctx()));
+        };
+        (window, show)
+    }
+
+    fn canvas() -> Id {
+        named_id("host canvas")
+    }
+
+    /// Gives the canvas the focus, by the app's own request or the framework's.
+    fn focus(frames: &mut Frames, show: &mut impl FnMut(&mut Ui), app: bool) {
+        if app {
+            fixture::host_focus(&frames.ctx, Self::canvas());
+        } else {
+            request(&frames.ctx, FocusTarget::Id(Self::canvas()));
+        }
+        frames.idle(2, &mut *show);
+        assert_eq!(egui_focused(&frames.ctx), Some(Self::canvas()));
+    }
+}
+
+/// A click that nothing takes leaves the app's document canvas focused in every pass, whoever gave it the focus: by the
+/// framework's press rule and by egui's. A canvas the app no longer declares follows egui's rule.
+#[trial]
+fn a_click_nothing_takes_leaves_the_app_s_canvas_focused() {
+    for app in [true, false] {
+        let (window, mut show) = CanvasWindow::new();
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show);
+        CanvasWindow::focus(&mut frames, &mut show, app);
+        window.in_pass.take();
+        for at in [CanvasWindow::BUTTON.center(), CanvasWindow::AREA.center(), CanvasWindow::EMPTY] {
+            click_focus(&mut frames, &mut show, at);
+            let passes = window.in_pass.take();
+            assert!(!passes.is_empty() && passes.iter().all(|focused| *focused == Some(CanvasWindow::canvas())), "app {app}, {at:?}: {passes:?}");
+        }
+        window.declared.set(false);
+        frames.idle(2, &mut show);
+        let (pressed, clicked) = click_focus(&mut frames, &mut show, CanvasWindow::EMPTY);
+        assert_eq!((pressed, clicked), (Some(CanvasWindow::canvas()), None), "app {app}: an app's plain widget loses it at the click");
+    }
+}
+
+/// A press on a component that takes focus, or on the app's own field, takes it from the app's document canvas.
+#[trial]
+fn a_press_that_takes_focus_takes_it_from_the_app_s_canvas() {
+    for app in [true, false] {
+        let (window, mut show) = CanvasWindow::new();
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show);
+        CanvasWindow::focus(&mut frames, &mut show, app);
+        let probe = Some(ProbeRoot::id("probe"));
+        assert_eq!(click_focus(&mut frames, &mut show, CanvasWindow::PROBE.center()), (probe, probe), "app {app}: the component");
+        CanvasWindow::focus(&mut frames, &mut show, app);
+        let at = window.host.borrow().rect.center();
+        assert_eq!(click_focus(&mut frames, &mut show, at).1, Some(field()), "app {app}: the app's field");
+    }
+}
+
 /// Where Tab reaches only text fields (the Mac's default), it reaches the app's own text field and skips the app's
 /// own buttons, as it skips the framework's.
 #[trial]
@@ -998,6 +1524,100 @@ fn a_host_canvas_marks_the_window_and_tab_toggles_its_panels() {
     );
 }
 
+/// Focus that Tab moves to the app's canvas in a layer returns to the stop it came from when the layer goes away, also
+/// when the group the canvas sits in first appears in the pass of the Tab: declaring the canvas enters nothing.
+#[trial]
+fn declaring_a_focused_canvas_keeps_the_opener_of_its_layer() {
+    let (opener, canvas) = (named_id("opener"), named_id("host canvas"));
+    let layer = Rc::new(Cell::new(true));
+    let grouped = Rc::new(Cell::new(false));
+    let (shown, group) = (Rc::clone(&layer), Rc::clone(&grouped));
+    let mut show = move |ui: &mut Ui| {
+        widget(ui, opener);
+        register_stop(ui.ctx(), Stop::new(opener, KeyUse::of(Input::Pointer)));
+        if !shown.get() {
+            return;
+        }
+        push_scope(ui.ctx(), named_id("layer"), FocusPolicy::TAB_LAYER, None);
+        if group.get() {
+            push_scope(ui.ctx(), named_id("group"), FocusPolicy::NONE, None);
+        }
+        widget(ui, canvas);
+        host_canvas(ui.ctx(), canvas, KeyUse::CANVAS);
+        if group.get() {
+            pop_scope(ui.ctx());
+        }
+        pop_scope(ui.ctx());
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    focus_stop(&mut frames, &mut show, opener);
+    grouped.set(true);
+    assert_eq!(tab_with(&mut frames, &mut show, Modifiers::NONE), Some(canvas), "Tab goes from the stop into the layer");
+    layer.set(false);
+    frames.idle(2, &mut show);
+    assert_eq!(egui_focused(&frames.ctx), Some(opener), "the layer gives the focus back to the stop it came from");
+}
+
+/// How an app's window shows the canvas of `host_canvas_findings`.
+#[derive(Clone, Copy, Debug)]
+enum Shown {
+    /// Neither declared nor drawn.
+    Hidden,
+    /// Declared, and drawn with a focusable widget that senses clicks or drags.
+    Click,
+    Drag,
+    /// Declared, and drawn with a focusable widget in an egui window, whose first pass sizes it invisibly.
+    Window,
+    /// Declared, and drawn with a widget that senses drags and is not focusable.
+    Unfocusable,
+    /// Declared, and drawn in a disabled `Ui`.
+    Disabled,
+    /// Declared and not drawn.
+    Undrawn,
+}
+
+/// Whether the canvas holds egui focus after a Tab from nothing in a window that shows it as `shown`, declared before it
+/// is drawn, and the subjects of the findings on it.
+fn host_canvas_findings(shown: Shown) -> (bool, Vec<String>) {
+    let canvas = named_id("host canvas");
+    let mut show = move |ui: &mut Ui| {
+        if !matches!(shown, Shown::Hidden) {
+            host_canvas(ui.ctx(), canvas, KeyUse::CANVAS);
+        }
+        let rect = Rect::from_min_size(Pos2::new(100.0, 300.0), egui::vec2(80.0, 30.0));
+        match shown {
+            Shown::Hidden | Shown::Undrawn => {}
+            Shown::Click => _ = fixture::host_button(ui, canvas, rect),
+            Shown::Drag => _ = fixture::host_drag_area(ui, canvas, rect),
+            Shown::Window => areas::host_egui_window(ui.ctx(), named_id("host window"), |ui| _ = widget(ui, canvas)),
+            Shown::Unfocusable => fixture::host_unfocusable_area(ui, canvas, rect),
+            Shown::Disabled => fixture::host_disabled_button(ui, canvas, rect),
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    press_key(&mut frames, &mut show, Key::Tab);
+    frames.idle(2, &mut show);
+    let found = findings(&frames.ctx).into_iter().filter(|finding| finding.rule == "canvas-without-widget");
+    (egui_focused(&frames.ctx) == Some(canvas), found.map(|finding| finding.subject).collect())
+}
+
+/// Guards the finding that tells an app its canvas stop takes Tab and loses the focus: `host_canvas` named an id that no
+/// focusable egui widget of the pass has.
+#[trial]
+fn a_host_canvas_no_focusable_widget_draws_is_a_finding() {
+    for shown in [Shown::Click, Shown::Drag, Shown::Window] {
+        assert_eq!(host_canvas_findings(shown), (true, Vec::new()), "{shown:?}: Tab stays at a canvas with a focusable widget");
+    }
+    assert_eq!(host_canvas_findings(Shown::Hidden).1, Vec::<String>::new(), "a hidden canvas makes no call");
+    for (shown, says) in [(Shown::Undrawn, "no egui widget"), (Shown::Unfocusable, "sense"), (Shown::Disabled, "disabled")] {
+        let (focused, found) = host_canvas_findings(shown);
+        assert!(!focused, "{shown:?}: egui drops the focus Tab gave the canvas");
+        assert!(matches!(found.as_slice(), [only] if only.contains(says)), "{shown:?}: {found:?}");
+    }
+}
+
 /// What `event` did with nothing focused in a window whose host declares its canvas with `keys`: whether the event
 /// reached egui's input, and the ids of the commands it fired.
 fn clipboard_with_canvas(keys: KeyUse, event: Event) -> (bool, Vec<String>) {
@@ -1019,6 +1639,48 @@ fn clipboard_with_canvas(keys: KeyUse, event: Event) -> (bool, Vec<String>) {
     frames.frame(Vec::new(), &mut show);
     let fired = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
     (events.borrow().contains(&event), fired)
+}
+
+/// What `edit.cut` resolves to while a host canvas declares `keys` and the app holds Cut disabled with a translated
+/// title and a hint saying why: its label, whether it is enabled, its hint, and its label once the app retitles it.
+fn cut_with_canvas(keys: KeyUse) -> (String, bool, Option<String>, String) {
+    let canvas = named_id("host canvas");
+    let (_, mut base) = host_window();
+    let mut show = move |ui: &mut Ui| {
+        base(ui);
+        widget(ui, canvas);
+        host_canvas(ui.ctx(), canvas, keys);
+    };
+    let held = |title: &str| {
+        let mut states = crate::runtime::commands::CommandStates::new();
+        states.set(EditCommands::Cut, crate::runtime::commands::CommandState::new().title(title).hint("Nothing is selected").enabled(false));
+        CommandInput::new().states(&crate::contract::Tracked::new(states))
+    };
+    let mut frames = Frames::new();
+    frames.commands(held("Ausschneiden"));
+    frames.frame(Vec::new(), &mut show);
+    fixture::host_focus(&frames.ctx, canvas);
+    frames.idle(2, &mut show);
+    let cut = crate::runtime::commands::resolve(&frames.ctx, EditCommands::Cut);
+    frames.commands(held("Couper"));
+    frames.idle(2, &mut show);
+    let retitled = crate::runtime::commands::resolve(&frames.ctx, EditCommands::Cut);
+    (cut.label.to_string(), cut.enabled, cut.hint.as_deref().map(str::to_owned), retitled.label.to_string())
+}
+
+/// An edit the focused part declares answers for its own flags, but its label is still the app's title for it, and
+/// follows a new one, so the label of a library edit does not change language with the focus (#3569). The app's hint
+/// explains the app's own disabled state, so it does not describe an edit the part enables.
+#[trial]
+fn a_declared_edit_keeps_the_app_s_title() {
+    let (declared, enabled, declared_hint, declared_retitled) = cut_with_canvas(KeyUse::CANVAS.with_edits(EditSet::NONE.with(EditCommand::Cut)));
+    let (undeclared, app_enabled, app_hint, undeclared_retitled) = cut_with_canvas(KeyUse::CANVAS);
+    assert!(enabled && !app_enabled, "the canvas answers for Cut's flags, the app does without the canvas's Cut");
+    assert!(app_hint.is_some(), "the app answers for Cut: its hint says why Cut is unavailable");
+    assert_eq!(declared_hint, None, "the canvas enables Cut: the app's reason does not describe it");
+    assert_ne!(undeclared, undeclared_retitled, "the app answers for Cut: its title, then its new one");
+    assert_eq!(declared, undeclared, "the canvas answers for Cut: still the app's title");
+    assert_eq!(declared_retitled, undeclared_retitled, "and the app's new title");
 }
 
 #[trial]
@@ -1164,6 +1826,9 @@ fn a_paste_with_no_text_is_the_paste_chord_and_reads_as_textless() {
     assert!(read.get(), "a paste with no text");
     frames.frame(Vec::new(), &mut show);
     assert!(!read.get(), "the pass after it");
+    // Only copied files on the clipboard: egui sends an empty paste.
+    frames.frame(vec![Event::Paste(String::new())], &mut show);
+    assert!(read.get(), "an empty paste has no text");
 }
 
 /// A pasted image is the same Paste as pasted text: in a window whose canvas does not take it, the app's Paste runs,
@@ -1357,6 +2022,40 @@ fn f6_inside_a_modal_dialog_keeps_the_focus_in_it() {
     frames.frame(Vec::new(), &mut show);
     focus_stop(&mut frames, &mut show, left);
     assert_eq!(pane_key(&mut frames, &mut show, Modifiers::NONE).0, Some(right), "with the dialog gone F6 moves panes again");
+}
+
+/// A focused shortcut recorder takes F6 and Shift+F6 as chords to record, as it takes a modified Escape: read as pane
+/// moves they would carry the focus out of it, so neither key could be assigned (storytold/wordcraft#10053). With an
+/// ordinary stop focused F6 still moves to the next pane.
+#[trial]
+fn a_focused_recorder_records_f6_instead_of_moving_panes() {
+    let recorder = named_id("recorder");
+    let recorded = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&recorded);
+    let mut show = move |ui: &mut Ui| {
+        show_panes(ui);
+        push_scope(ui.ctx(), named_id("recorder pane"), FocusPolicy::PANE, Some(Arc::from("Recorder")));
+        widget(ui, recorder);
+        register_stop(ui.ctx(), Stop::new(recorder, KeyUse::RECORDER));
+        pop_scope(ui.ctx());
+        sink.borrow_mut().extend(crate::runtime::keys::intents_of(ui.ctx(), Some(recorder), false).take_chords());
+    };
+    let mut frames = Frames::new();
+    frames.frame(Vec::new(), &mut show);
+    for mods in [Modifiers::NONE, Modifiers::SHIFT] {
+        focus_stop(&mut frames, &mut show, recorder);
+        take_output(&frames.ctx);
+        // Released, so the next press is no repeat.
+        frames.frame(vec![key_press(Key::F6, mods), key_release(Key::F6, mods)], &mut show);
+        frames.frame(Vec::new(), &mut show);
+        let said = take_output(&frames.ctx).announcements;
+        assert_eq!((egui_focused(&frames.ctx), said), (Some(recorder), Vec::new()), "the recorder keeps the focus with {mods:?}");
+    }
+    let f6 = |mods| craft_keymap::Chord::new(mods, craft_keymap::Key::F6);
+    assert_eq!(*recorded.borrow(), [f6(craft_keymap::Mods::NONE), f6(craft_keymap::Mods::SHIFT)], "it records both presses");
+
+    focus_stop(&mut frames, &mut show, named_id("left"));
+    assert_eq!(pane_key(&mut frames, &mut show, Modifiers::NONE).0, Some(named_id("right")), "off the recorder F6 moves panes");
 }
 
 /// The app command the routing trial presses, from the app's catalog so that no other trial's keymap binds its key.

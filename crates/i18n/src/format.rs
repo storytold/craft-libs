@@ -2,6 +2,7 @@
 //! formatter with CLDR data for every CLDR locale (`data/generate.sh`).
 
 use std::fmt;
+use std::time::Duration;
 
 use fixed_decimal::{Decimal, Sign};
 use icu_decimal::{DecimalFormatter, options::DecimalFormatterOptions, parts};
@@ -153,6 +154,18 @@ impl Format {
         };
         let p = self.parts(&d);
         format!("{}{}{}{}", p.sign, self.percent.0, p.text, self.percent.1)
+    }
+
+    /// A span of time in whole seconds as a clock, in the format's digits: `1:29:55` from an hour up, else `29:55` or
+    /// `0:01`. The minutes and seconds after the first part keep two digits each.
+    pub fn clock(&self, time: Duration) -> String {
+        let seconds = time.as_secs();
+        let two = |n: u64| format!("{}{}", self.integer(n / 10), self.integer(n % 10));
+        if seconds >= 3600 {
+            format!("{}:{}:{}", self.integer(seconds / 3600), two(seconds % 3600 / 60), two(seconds % 60))
+        } else {
+            format!("{}:{}", self.integer(seconds / 60), two(seconds % 60))
+        }
     }
 
     /// `d` as text, the sign in place.

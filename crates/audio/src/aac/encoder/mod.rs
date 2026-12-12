@@ -365,7 +365,7 @@ impl Encoder {
             }
             self.total_in += (end - start) as u64;
             while self.available() >= self.needed_for(self.frames_done) {
-                out.push(self.encode_frame(false));
+                out.push(self.encode_frame(None));
             }
             start = end;
         }
@@ -388,8 +388,7 @@ impl Encoder {
                     h.extend(std::iter::repeat_n(0.0, (need - have) as usize));
                 }
             }
-            let last = self.frames_done + 1 == frames;
-            out.push(self.encode_frame(last));
+            out.push(self.encode_frame(Some(frames)));
         }
         self.flushed = true;
         out
@@ -713,9 +712,28 @@ impl Encoder {
         }
     }
 
-    /// `last`: final frame of the stream — a CBR stream spends (or pads away) the whole reservoir so
-    /// the total size is exactly `frames × bitrate × 1024 / rate`.
-    fn encode_frame(&mut self, last: bool) -> Vec<u8> {
+    /// The part of the reservoir the next frame may spend once the stream is known to have
+    /// `total_frames` frames, when nothing is left to save for. The frames whose window reaches past
+    /// the end of the input share it in proportion to the input they cover, so most goes to the one
+    /// that holds the end of the audio and little to the final one, which is mostly padding; the
+    /// final frame takes whatever is left. A frame that is all input gets none: it is coded like
+    /// any frame before it.
+    fn end_share(&self, total_frames: u64) -> f32 {
+        if self.frames_done + 1 >= total_frames {
+            return 1.0;
+        }
+        let (len, total_in) = (FRAME_LEN as u64, self.total_in);
+        let audio = |t: u64| if (t + 1) * len > total_in { total_in.saturating_sub(t.saturating_sub(1) * len) as f32 } else { 0.0 };
+        let left: f32 = (self.frames_done..total_frames).map(audio).sum();
+        audio(self.frames_done) / left.max(1.0)
+    }
+
+    /// `total_frames`: how many frames the stream has, once that is known (in `flush`). From then on
+    /// a CBR stream spends the reservoir on the frames around the end of the input (see
+    /// [`Self::end_share`]), and the final frame spends (or pads away) the rest, so the total size is
+    /// exactly `frames × bitrate × 1024 / rate`.
+    fn encode_frame(&mut self, total_frames: Option<u64>) -> Vec<u8> {
+        let last = total_frames == Some(self.frames_done + 1);
         let t = self.frames_done as i64;
         let mut frames = Vec::with_capacity(self.elements.len());
         let mut pe = 0f32;
@@ -747,12 +765,17 @@ impl Encoder {
                 if any_short {
                     ratio = (ratio * 1.3).min(2.0);
                 }
-                let mut desired = mean as f32 * ratio + (self.level as f32 - 0.5 * self.res_max as f32) * 0.15;
+                // Steer the level towards half full, but save at most a tenth of a frame's share for
+                // that: the reservoir starts empty, and filling it faster leaves the first frames of a
+                // low-rate stream with no bits at all.
+                let steer = ((self.level as f32 - 0.5 * self.res_max as f32) * 0.15).max(-0.1 * mean as f32);
+                let mut desired = mean as f32 * ratio + steer;
                 desired = desired.min((mean + self.level) as f32).max((mean - (self.res_max - self.level)) as f32);
-                desired = desired.min(self.max_frame_bits as f32);
-                if last {
-                    desired = (mean + self.level) as f32;
+                let share = total_frames.map_or(0.0, |n| self.end_share(n));
+                if share > 0.0 {
+                    desired = desired.max(mean as f32 + self.level as f32 * share);
                 }
+                desired = desired.min(self.max_frame_bits as f32);
                 (mean, desired.max(0.0) as u32)
             }
             BitrateMode::Vbr(_) => (0, self.max_frame_bits as u32),
@@ -1010,7 +1033,7 @@ mod tests {
                     let last = e.frames_done + 1 == frames;
                     let mean = ((e.mean_acc + bps as u64 * FRAME_LEN as u64) / rate as u64) as i64;
                     let available = e.level + mean;
-                    let used = e.encode_frame(last).len() as i64 * 8;
+                    let used = e.encode_frame(Some(frames)).len() as i64 * 8;
                     let at = format!("{rate} Hz, {ch} ch, {bps} b/s, {n} samples, frame {}", e.frames_done);
                     assert!(used <= available, "{at}: {used} bits used, {available} available");
                     if last {

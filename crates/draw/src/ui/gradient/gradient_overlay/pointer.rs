@@ -25,6 +25,8 @@ pub(super) struct Held {
     copy: bool,
     /// The selection before the press, restored when the press is cancelled.
     before: Option<StopRef>,
+    /// The press asked for a stop's color (a double click): moving the pointer before its release moves nothing.
+    requested: bool,
 }
 
 /// What a pointer position makes of the held press.
@@ -70,6 +72,9 @@ impl GradientOverlay<'_> {
                     }
                     if press.double_pressed() {
                         self.report.color_requested = self.color_request(value, part);
+                        if let Some(held) = cx.press_slot::<Held>().as_mut() {
+                            held.requested = self.report.color_requested.is_some();
+                        }
                     }
                 }
                 PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. }
@@ -77,6 +82,9 @@ impl GradientOverlay<'_> {
                 {
                     if cx.press_slot::<Held>().is_none() {
                         *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods));
+                    }
+                    if cx.press_slot::<Held>().as_ref().is_some_and(|held| held.requested) {
+                        continue;
                     }
                     if matches!(press.phase, PressPhase::DragStart { .. }) {
                         cx.begin();
@@ -93,7 +101,7 @@ impl GradientOverlay<'_> {
                         if held.part == LinePart::Line {
                             self.add_at(cx, view, &held.base, pos);
                         }
-                    } else {
+                    } else if !held.requested {
                         let dragged = self.drag_to(view, snap, &held, start.origin, pos, mods, cx.style.tear_off);
                         cx.propose(dragged.value);
                         cx.commit();
@@ -118,7 +126,13 @@ impl GradientOverlay<'_> {
 
     /// The press on `part` of `value`, taken now: the gradient and the selection it starts from.
     fn held(&mut self, cx: &mut Cx<'_, Self>, part: LinePart, value: &LineGradient, mods: Mods) -> Held {
-        Held { part, base: value.clone(), copy: mods.alt && self.alt_copies && matches!(part, LinePart::Stop(_)), before: self.selection(cx) }
+        Held {
+            part,
+            base: value.clone(),
+            copy: mods.alt && self.alt_copies && matches!(part, LinePart::Stop(_)),
+            before: self.selection(cx),
+            requested: false,
+        }
     }
 
     /// The selection a drag makes, and the focus following the stop it moves.

@@ -4,7 +4,8 @@
 //! - [`decode_text`] turns a file's bytes into a string: byte order marks, UTF-8, else
 //!   Windows-1256 when the bytes read as Arabic and Windows-1252 otherwise.
 //! - [`decode_utf8`] requires valid UTF-8 and strips a leading UTF-8 byte order mark.
-//! - [`sniff_delimiter`] picks comma, semicolon or tab.
+//! - [`sniff_delimiter`] picks comma, semicolon or tab; [`sniff_csv_delimiter`] applies the same
+//!   scan while preferring comma when it coherently separates `.csv` records.
 //! - [`parse_records`] splits text into records of fields (RFC 4180 with the usual leniency),
 //!   handing each record to a callback, with a cap on the fields kept per record. [`records`]
 //!   collects them.
@@ -45,14 +46,35 @@ pub use decode::{decode_text, decode_utf8};
 /// with one. When one of those candidates ends the sample inside a quoted field, each of them
 /// counts only up to that field's opening quote.
 pub fn sniff_delimiter(text: &str, quote: char) -> u8 {
+    sniff_delimiter_inner(text, quote, false)
+}
+
+/// Picks comma, semicolon or tab for `.csv`-named text, preferring comma when it coherently
+/// separates the sampled records.
+///
+/// Uses the same bounded character sample, quote-boundary coherence rules and fallback ranking
+/// as [`sniff_delimiter`], with two `.csv`-specific rules:
+/// - When comma has coherent quoted fields and separates every sampled record with text, comma
+///   wins even if tab or semicolon also separates them.
+/// - When no candidate coherently separates every sampled record with text, a coherent candidate
+///   whose first record and at least one later record share the same positive delimiter count
+///   (and where strictly more than half of the sampled records with text contain between one and
+///   that many delimiters) is chosen — preferring comma, then the most matching records, higher
+///   header count and total, then tab over semicolon. If none matches, comma still wins when it
+///   has coherent quoted fields and separates the first sampled record with text.
+pub fn sniff_csv_delimiter(text: &str, quote: char) -> u8 {
+    sniff_delimiter_inner(text, quote, true)
+}
+
+fn sniff_delimiter_inner(text: &str, quote: char, prefer_comma: bool) -> u8 {
     const SAMPLE_CHARS: usize = 64 * 1024;
     let sample_end = text.char_indices().nth(SAMPLE_CHARS).map_or(text.len(), |(at, _)| at);
     let sample = &text[..sample_end];
     let truncated = sample_end < text.len();
     let mut scans = b"\t,;".map(|delimiter| scan_delimiter(sample, delimiter, quote));
     if truncated {
-        if scans.iter().any(|scan| scan.coherent && scan.counts.iter().min().is_some_and(|&min| min > 0)) {
-            return pick_delimiter(scans);
+        if scans.iter().any(separates_coherently) {
+            return pick_delimiter(scans, prefer_comma);
         }
         // Every quote in the scans is at a char boundary, so the cut is one too.
         let cut = scans.iter().filter(|scan| scan.counts.is_empty()).filter_map(|scan| scan.open_quote).min().unwrap_or(sample_end);
@@ -93,10 +115,60 @@ pub fn sniff_delimiter(text: &str, quote: char) -> u8 {
             }
         }
     }
-    pick_delimiter(scans)
+    pick_delimiter(scans, prefer_comma)
 }
 
-fn pick_delimiter(scans: [DelimiterScan; 3]) -> u8 {
+fn separates_coherently(scan: &DelimiterScan) -> bool {
+    scan.coherent && scan.counts.iter().min().is_some_and(|&min| min > 0)
+}
+
+/// Scores a coherent candidate whose first record and at least one later record share the same
+/// positive delimiter count, and where strictly more than half of the sampled records with text
+/// contain between one and that many delimiters (allowing occasional short rows).
+fn header_short_row_score(scan: &DelimiterScan) -> Option<(usize, usize, usize)> {
+    if !scan.coherent {
+        return None;
+    }
+    let &header = scan.counts.first()?;
+    if header == 0 {
+        return None;
+    }
+    let exact_matches = scan.counts.iter().filter(|&&count| count == header).count();
+    let in_range = scan.counts.iter().filter(|&&count| (1..=header).contains(&count)).count();
+    if exact_matches < 2 || in_range * 2 <= scan.counts.len() {
+        return None;
+    }
+    Some((exact_matches, header, scan.counts.iter().sum()))
+}
+
+fn pick_csv_delimiter(scans: &[DelimiterScan; 3]) -> Option<u8> {
+    let [tab, comma, semi] = scans;
+    if separates_coherently(comma) {
+        return Some(b',');
+    }
+    if separates_coherently(tab) || separates_coherently(semi) {
+        return None;
+    }
+    if header_short_row_score(comma).is_some() {
+        return Some(b',');
+    }
+    if let Some((delimiter, _)) = [tab, semi]
+        .into_iter()
+        .filter_map(|scan| header_short_row_score(scan).map(|score| (scan.delimiter, score)))
+        .reduce(|best, candidate| if candidate.1 > best.1 { candidate } else { best })
+    {
+        return Some(delimiter);
+    }
+    if comma.coherent && comma.counts.first().is_some_and(|&first| first > 0) {
+        return Some(b',');
+    }
+    None
+}
+
+fn pick_delimiter(scans: [DelimiterScan; 3], prefer_comma: bool) -> u8 {
+    if prefer_comma && let Some(delimiter) = pick_csv_delimiter(&scans) {
+        return delimiter;
+    }
     let with_text = scans.each_ref().map(|scan| (scan.delimiter, scan.counts.as_slice(), scan.coherent));
     // Records of delimiters alone have no quotes, so they are coherent.
     let delimiters_only =
@@ -205,7 +277,6 @@ fn scan_delimiter(sample: &str, delimiter: u8, quote: char) -> DelimiterScan {
         if ch == quote && field_start {
             scan.open_quote = Some(at);
             field_start = false;
-            scan.record_has_content = true;
         } else if ch == char::from(delimiter) {
             scan.count += 1;
             field_start = true;
@@ -228,7 +299,72 @@ fn scan_delimiter(sample: &str, delimiter: u8, quote: char) -> DelimiterScan {
 ///
 /// A record keeps at most `max_fields` fields; the rest are dropped as they are read, so a row
 /// of endless delimiters cannot allocate a string per field.
-pub fn parse_records(text: &str, delim: char, quote: char, max_fields: usize, mut on_record: impl FnMut(Vec<String>) -> bool) {
+pub fn parse_records(text: &str, delim: char, quote: char, max_fields: usize, on_record: impl FnMut(Vec<String>) -> bool) {
+    if max_fields > 0 && delim.is_ascii() && quote.is_ascii() && delim != quote && !matches!(delim, '\r' | '\n') && !matches!(quote, '\r' | '\n') {
+        parse_ascii_records(text, delim as u8, quote as u8, max_fields, on_record);
+    } else {
+        parse_char_records(text, delim, quote, max_fields, on_record);
+    }
+}
+
+fn parse_ascii_records(mut rest: &str, delim: u8, quote: u8, max_fields: usize, mut on_record: impl FnMut(Vec<String>) -> bool) {
+    while !rest.is_empty() {
+        let mut record = Vec::new();
+        loop {
+            let keep = record.len() < max_fields;
+            let mut field = String::new();
+            if rest.as_bytes().first() == Some(&quote) {
+                (field, rest) = quoted_ascii_field(&rest[1..], quote, keep);
+            }
+            // ASCII separators are always UTF-8 boundaries. Text after a closing quote is
+            // part of the same field up to its separator.
+            let end = memchr::memchr3(delim, b'\r', b'\n', rest.as_bytes()).unwrap_or(rest.len());
+            if keep {
+                if field.is_empty() {
+                    field = rest[..end].to_owned();
+                } else {
+                    field.push_str(&rest[..end]);
+                }
+                record.push(field);
+            }
+            rest = &rest[end..];
+            if rest.as_bytes().first() == Some(&delim) {
+                // Continue even at EOF so a trailing delimiter yields an empty field.
+                rest = &rest[1..];
+            } else {
+                rest = rest.strip_prefix("\r\n").or_else(|| rest.strip_prefix(['\r', '\n'])).unwrap_or(rest);
+                break;
+            }
+        }
+        if !on_record(record) {
+            return;
+        }
+    }
+}
+
+/// Reads the spans of an already-open quoted field, leaving any suffix for the record parser.
+fn quoted_ascii_field(mut rest: &str, quote: u8, keep: bool) -> (String, &str) {
+    let mut field = String::new();
+    while let Some(end) = memchr::memchr(quote, rest.as_bytes()) {
+        if keep {
+            field.push_str(&rest[..end]);
+        }
+        rest = &rest[end + 1..];
+        if rest.as_bytes().first() != Some(&quote) {
+            return (field, rest);
+        }
+        if keep {
+            field.push(char::from(quote));
+        }
+        rest = &rest[1..];
+    }
+    if keep {
+        field.push_str(rest);
+    }
+    (field, "")
+}
+
+fn parse_char_records(text: &str, delim: char, quote: char, max_fields: usize, mut on_record: impl FnMut(Vec<String>) -> bool) {
     let mut field = String::new();
     let mut record: Vec<String> = vec![];
     let mut in_q = false;
@@ -506,6 +642,91 @@ mod tests {
     }
 
     #[test]
+    fn delimiter_sniffing_ignores_empty_quoted_records() {
+        assert_eq!(sniff_delimiter("\"\"\nName\tCity\nAda\tLondon\n", '"'), b'\t');
+        assert_eq!(sniff_delimiter("\"\"\nName;City\nAda;London\n", '"'), b';');
+        assert_eq!(sniff_delimiter("\"   \"\nName\tCity\nAda\tLondon\n", '"'), b'\t');
+        // Quoted empty cells separated by a delimiter still act as delimiter-only rows.
+        assert_eq!(sniff_delimiter("\"\";\"\"\n\"\";\"\"\n", '"'), b';');
+        // A doubled quote inside a quoted field is content, not a blank line.
+        assert_eq!(sniff_delimiter("\"\"\"\"\nName\tCity\nAda\tLondon\n", '"'), b',');
+    }
+
+    #[test]
+    fn csv_delimiter_sniffing_prefers_coherent_comma_and_detects_tab_and_semicolon() {
+        // Coherent comma separation wins even when semicolons or tabs appear in fields.
+        for text in [
+            "id,notes; comments\n1,a; b; c\n2,d; e; f\n",
+            "Ort,\"Name;Vorname\"\nBerlin,\"a;b;c\"\n",
+            "\"Name\",\"Last; First\"\n\"Ada\",\"Lovelace; Countess\"\n",
+            "Name,Note\tx\nAda,hi\tthere\n",
+            "\"Name\tLabel\",City\nAda,London\n",
+            "\"\"\nName;Team;Role,Email\nAda;Core;Eng,ada@example.com\n",
+            // A short comma row does not fall back to an incoherent semicolon parse.
+            "\"Name\",\"Note;Tag\"\nAda;Team\nGrace,Hello;2\n",
+            // Single-column exports with stray separators fall back to comma.
+            "alpha;beta\r\ngamma\r\n",
+            "alpha\tbeta\r\ngamma\r\n",
+        ] {
+            assert_eq!(sniff_csv_delimiter(text, '"'), b',', "{text:?}");
+        }
+
+        // Tab- and semicolon-delimited CSVs (including headers containing commas) sniff cleanly.
+        for (text, expected) in [
+            ("Name\tPosition\tOrt\nAda\tLead\tBerlin\n", b'\t'),
+            ("Name;City\nAda;London\n", b';'),
+            ("\"Name, First\"\tOrt\nAda\tBerlin\n", b'\t'),
+            ("\"Name\";\"Last, First\"\n\"Ada\";\"Lovelace, Countess\"\n", b';'),
+            ("\"Name\"\t\"Last, First\"\n\"Ada\"\t\"Lovelace, Countess\"\n", b'\t'),
+            ("Last, First\tEmail\tCity\nAda Lovelace\tada@example.com\tLondon\n", b'\t'),
+            ("Last, First;Email;City\nAda Lovelace;ada@example.com;London\n", b';'),
+            ("\"\"\nName\tCity\nAda\tLondon\n", b'\t'),
+            ("\"\"\nName;City\nAda;London\n", b';'),
+        ] {
+            assert_eq!(sniff_csv_delimiter(text, '"'), expected, "{text:?}");
+        }
+
+        let blank_tab_rows = format!("{}a;b\nc;d\n", "\t \t\n".repeat(25));
+        assert_eq!(sniff_csv_delimiter(&blank_tab_rows, '"'), b';');
+        assert_eq!(sniff_csv_delimiter(&format!("{};7\n", ";\n".repeat(40_000)), '"'), b';');
+    }
+
+    #[test]
+    fn csv_delimiter_sniffing_handles_short_rows_conservatively() {
+        // Tab- and semicolon-delimited CSVs with a short row recover when the header and a later
+        // full row agree across a majority of sampled records.
+        for (text, expected) in [
+            ("Name\tCity\nAda\nGrace\tParis\n", b'\t'),
+            ("Name;City\nAda\nGrace;Paris\n", b';'),
+            ("Name\tCity\tRole\nAda\nGrace\tParis\tLead\n", b'\t'),
+            ("Name;City;Role\nAda\nGrace;Paris;Lead\n", b';'),
+            ("Name\tCity\nAda\tLondon\nGrace\n", b'\t'),
+            ("Name;City\nAda;London\nGrace\n", b';'),
+            ("Last, First\tCity\nAda\nGrace\tParis\n", b'\t'),
+            ("Last, First;City\nAda\nGrace;Paris\n", b';'),
+            ("\"\"\nName\tCity\nAda\nGrace\tParis\n", b'\t'),
+            ("\"Name\"\t\"City;Region\"\nAda;X\nGrace\tParis;Y\n", b'\t'),
+        ] {
+            assert_eq!(sniff_csv_delimiter(text, '"'), expected, "{text:?}");
+        }
+
+        // Comma preference and conservative single-column fallbacks stay comma.
+        for text in [
+            "Name,Note;Tag\nAda\nGrace,Hello;2\n",
+            "Name,Note\tTag\nAda\nGrace,Hello\t2\n",
+            "\"Name\",\"Note;Tag\"\nAda;Team\n",
+            "alpha;beta\r\ngamma\r\n",
+            "alpha\tbeta\r\ngamma\r\n",
+            "alpha;beta\r\ngamma\r\ndelta\r\n",
+            "Notes\r\nalpha;beta\r\ngamma;delta\r\n",
+            "a;b\nc\nd\ne;f\n",
+            "Title: a;b\nline\nx;y;z\nline\nc;d\n",
+        ] {
+            assert_eq!(sniff_csv_delimiter(text, '"'), b',', "{text:?}");
+        }
+    }
+
+    #[test]
     fn parser_stops_collecting_fields_at_the_cap() {
         let (max, extra) = (16_384usize, 50);
         // max + extra fields on the first row (the last one filled), then a short second row.
@@ -519,6 +740,13 @@ mod tests {
         assert_eq!(lens, vec![max, 2]);
         // An unterminated last row is capped the same way.
         assert_eq!(records(&",".repeat(max + extra), ',', '"', 9, max).iter().map(Vec::len).collect::<Vec<_>>(), [max]);
+    }
+
+    #[test]
+    fn span_parser_keeps_quoted_suffixes_and_scans_discarded_multiline_fields() {
+        let text = "é,\"漢\" end,\"skipped\r\n\"\"still\"\"\"\r\nnext,tail,";
+        assert_eq!(records(text, ',', '"', 9, 2), [["é", "漢 end"], ["next", "tail"]]);
+        assert_eq!(records(text, ',', '"', 9, 3), [["é", "漢 end", "skipped\r\n\"still\""], ["next", "tail", ""]]);
     }
 
     #[test]

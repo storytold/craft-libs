@@ -51,6 +51,7 @@
 //!
 //! [`native_menu`] makes the platform's own menu bar (macOS, feature `appkit`) from a plain
 //! description of the menus and reports the chosen items by id. On other platforms it does nothing.
+//! [`color_panel`] manages sessions on the system colour panel where supported.
 //!
 //! # Window restore
 //!
@@ -58,7 +59,10 @@
 //! connected monitors, and keeps the `window.json` store beside `config.toml` on desktop (memory on the web).
 #![warn(missing_docs)]
 
+#[cfg(any(windows, test))]
+mod borderless;
 pub mod capture;
+pub mod color_panel;
 pub mod desktop;
 mod layout;
 mod list;
@@ -366,12 +370,19 @@ mod platform {
     }
 
     /// GNOME's `button-layout`, read with `gsettings`. `None` when `gsettings` is missing, fails,
-    /// times out, or prints nothing usable. The child is spawned with piped output and read on a
-    /// worker thread; if it doesn't finish within 500 ms the child is killed and reaped, so a
-    /// stalled `gsettings` leaves neither a blocked process nor a parked worker.
+    /// times out, or prints nothing usable.
     pub(super) fn gsettings_button_layout() -> Option<String> {
+        gsettings_wm_preference("button-layout")
+    }
+
+    /// The value of `key` in `org.gnome.desktop.wm.preferences`, read with `gsettings` and printed
+    /// as `gsettings` prints it (strings quoted). `None` when `gsettings` is missing, fails, times
+    /// out, or prints nothing. The child is spawned with piped output and read on a worker thread;
+    /// if it doesn't finish within 500 ms the child is killed and reaped, so a stalled `gsettings`
+    /// leaves neither a blocked process nor a parked worker.
+    pub(super) fn gsettings_wm_preference(key: &str) -> Option<String> {
         let mut child = Command::new("gsettings")
-            .args(["get", "org.gnome.desktop.wm.preferences", "button-layout"])
+            .args(["get", "org.gnome.desktop.wm.preferences", key])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

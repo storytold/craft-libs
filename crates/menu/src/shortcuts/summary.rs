@@ -40,7 +40,7 @@ fn groups(km: &Keymap, text: &Say) -> Vec<Group> {
             continue;
         }
         let keys = bindings.iter().map(|x| binding_text(km, text, x, &b.scope)).collect();
-        let (rank, name, _) = group(&AreaId::All, b, false, text);
+        let (rank, name, _) = group(&AreaId::All, b, false, text, km.scopes());
         let name = name.unwrap_or_default();
         let row = (text.command(b), keys);
         match out.iter_mut().find(|g| g.rank == rank && g.name == name) {

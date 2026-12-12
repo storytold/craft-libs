@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::{MAX_PPI, file_resolution, usable};
+#[cfg(feature = "webp")]
 use crate::{ChannelLayout, EncodeOptions, Format, Image, SampleType};
 
 /// A little- or big-endian classic TIFF whose IFD0 holds XResolution and YResolution
@@ -153,11 +154,13 @@ fn png_phys_in_metres_only_before_image_data() {
 
 /// What the probe reads is what a full decode reports, for each format the encoder writes with
 /// a resolution.
+#[cfg(feature = "webp")]
 #[test]
 fn agrees_with_decode_for_encoded_files() {
     let mut img = Image::from_raw(2, 1, ChannelLayout::Rgb, SampleType::U8, vec![10, 20, 30, 40, 50, 60]).unwrap();
     img.meta.dpi = Some((300.0, 150.0));
-    for format in [Format::Jpeg, Format::Png, Format::WebP, Format::Tiff] {
+    let formats = [Format::Jpeg, Format::Png, Format::WebP, Format::Tiff];
+    for format in formats.into_iter().filter(|f| !matches!(f, Format::Tiff) || cfg!(feature = "tiff")) {
         let bytes = crate::encode(&img, format, &EncodeOptions::default()).unwrap();
         let decoded = crate::decode_as(format, &bytes).unwrap().meta.dpi;
         assert_eq!(file_resolution(&bytes), decoded, "{format:?}");
@@ -165,6 +168,7 @@ fn agrees_with_decode_for_encoded_files() {
     }
 }
 
+#[cfg(feature = "webp")]
 #[test]
 fn webp_without_exif_has_none() {
     let img = Image::from_raw(1, 1, ChannelLayout::Rgb, SampleType::U8, vec![1, 2, 3]).unwrap();

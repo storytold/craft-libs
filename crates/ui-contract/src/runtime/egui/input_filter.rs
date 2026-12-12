@@ -7,10 +7,9 @@
 
 use std::collections::HashMap;
 
-use craft_keymap::Chord;
 use egui::{Context, Event, ViewportId};
 
-use super::injected::{egui_modifiers, key_press, key_release};
+use super::injected::{egui_modifiers, key_press, key_release, key_repeat};
 use super::memory::Service;
 use super::repaint;
 use crate::runtime::frame::WindowInput;
@@ -37,45 +36,98 @@ fn repeat_running_pass(ctx: &Context, viewport: ViewportId, reason: &'static str
     }
 }
 
-/// The input hook's filter step: drops a hosted window's input under [`WindowInput::Dropped`], then adds the queued
-/// key equivalents of `input.viewport_id` to `input.events`.
+/// The input hook's filter step: drops every viewport's input under [`WindowInput::Dropped`], then adds the queued
+/// key equivalents of `input.viewport_id` to `input.events` when window input is live.
 pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) {
     drop_window_input(ctx, input);
     dismiss_input(ctx, input);
     let queued = Service::<Pending>::run(ctx, |pending| pending.by_viewport.remove(&input.viewport_id));
-    let Some(queued) = queued else { return };
-    let platform = craft_keymap::egui::platform(ctx);
-    for equivalent in queued {
-        match equivalent {
-            KeyEquivalent::Copy => input.events.push(Event::Copy),
-            KeyEquivalent::Cut => input.events.push(Event::Cut),
-            KeyEquivalent::Press(chord) => insert_press(input, chord, platform, false),
-            KeyEquivalent::Tap(chord) => insert_press(input, chord, platform, true),
-        }
+    if crate::runtime::frame::window_input(ctx) == WindowInput::Dropped {
+        return;
     }
+    let Some(queued) = queued else { return };
+    insert_equivalents(input, queued, craft_keymap::egui::platform(ctx));
 }
 
-/// The policy step: under [`WindowInput::Dropped`] a hosted window's input keeps none of the window system's events or
-/// files. It runs before the injected step joins the input, so injected input still reaches the window. The root's
-/// input is the host's own, in eframe's `raw_input_hook`, where the host may already have added its own events.
+/// Adds `queued` to `input.events`. A key press takes the first key-up of its key that the window delivered and no
+/// earlier press of the batch took: that key-up is its release. A tap without one gets its own release. Each press
+/// then goes at the latest place that keeps it ahead of its key-up and keeps the queued order: ahead of its own key-up
+/// and of every place a later press goes; with no key-up ahead, last. Each key-up is one press's release, so two taps
+/// of a key in one batch are two whole taps, and no delivered event moves, so a key-up stays ahead of a later press of
+/// its key.
+fn insert_equivalents(input: &mut egui::RawInput, queued: Vec<KeyEquivalent>, platform: craft_keymap::Platform) {
+    let mut taken = vec![false; input.events.len()];
+    let mut placed: Vec<Placed> = Vec::with_capacity(queued.len());
+    for equivalent in queued {
+        let (chord, tap) = match equivalent {
+            KeyEquivalent::Copy => {
+                placed.push(Placed { events: vec![Event::Copy], release: None, key: None });
+                continue;
+            }
+            KeyEquivalent::Cut => {
+                placed.push(Placed { events: vec![Event::Cut], release: None, key: None });
+                continue;
+            }
+            KeyEquivalent::Press(chord) => (chord, false),
+            KeyEquivalent::Tap(chord) | KeyEquivalent::Repeat(chord) => (chord, true),
+        };
+        let (key, modifiers) = (chord.key.to_egui(), egui_modifiers(chord.mods, platform));
+        let press = if matches!(equivalent, KeyEquivalent::Repeat(_)) { key_repeat(key, modifiers) } else { key_press(key, modifiers) };
+        let release =
+            input.events.iter().zip(&taken).position(|(e, taken)| !taken && matches!(e, Event::Key { key: up, pressed: false, .. } if *up == key));
+        match release.and_then(|at| Some((at, taken.get_mut(at)?))) {
+            Some((at, taken)) => {
+                *taken = true;
+                placed.push(Placed { events: vec![press], release: Some(at), key: Some((key, modifiers)) });
+            }
+            None if tap => placed.push(Placed { events: vec![press, key_release(key, modifiers)], release: None, key: Some((key, modifiers)) }),
+            None => placed.push(Placed { events: vec![press], release: None, key: Some((key, modifiers)) }),
+        }
+    }
+    // From the last equivalent back: each goes ahead of its own key-up and of where the ones after it go.
+    let mut at = input.events.len();
+    let mut points = vec![at; placed.len()];
+    for (point, placed) in points.iter_mut().zip(&placed).rev() {
+        at = placed.release.map_or(at, |release| release.min(at));
+        *point = at;
+    }
+    // A press moved ahead of its key-up past a later press of its key would read that one as a repeat: it gets its own
+    // release instead, and the key-up it took is left as a release of nothing.
+    for i in 0..placed.len() {
+        let Some(Placed { release: Some(release), key: Some((key, modifiers)), .. }) = placed.get(i) else { continue };
+        let (release, key, modifiers) = (*release, *key, *modifiers);
+        let crossed = placed.iter().zip(&points).skip(i + 1).any(|(other, point)| *point <= release && other.key.is_some_and(|(k, _)| k == key));
+        if crossed && let Some(placed) = placed.get_mut(i) {
+            placed.events.push(key_release(key, modifiers));
+        }
+    }
+    let mut before: Vec<Vec<Event>> = vec![Vec::new(); input.events.len() + 1];
+    for (Placed { events, .. }, point) in placed.into_iter().zip(points) {
+        if let Some(slot) = before.get_mut(point) {
+            slot.extend(events);
+        }
+    }
+    let delivered = std::mem::take(&mut input.events);
+    input.events =
+        before.into_iter().zip(delivered.into_iter().map(Some).chain([None])).flat_map(|(events, event)| events.into_iter().chain(event)).collect();
+}
+
+/// A queued key equivalent on its way into the input: its events, the index of the delivered key-up it took, and its
+/// key with the modifiers held.
+struct Placed {
+    events: Vec<Event>,
+    release: Option<usize>,
+    key: Option<(egui::Key, egui::Modifiers)>,
+}
+
+/// Under [`WindowInput::Dropped`] every viewport drops window-system events and files. Injected input joins later.
 fn drop_window_input(ctx: &Context, input: &mut egui::RawInput) {
-    if input.viewport_id == ViewportId::ROOT || crate::runtime::frame::window_input(ctx) != WindowInput::Dropped {
+    if crate::runtime::frame::window_input(ctx) != WindowInput::Dropped {
         return;
     }
     input.events.clear();
     input.hovered_files.clear();
     input.dropped_files.clear();
-}
-
-/// Puts the press of `chord` ahead of its key-up when that is already in the input, else last; `tap` adds the
-/// release right after it.
-fn insert_press(input: &mut egui::RawInput, chord: Chord, platform: craft_keymap::Platform, tap: bool) {
-    let (key, modifiers) = (chord.key.to_egui(), egui_modifiers(chord.mods, platform));
-    let at = input.events.iter().position(|e| matches!(e, Event::Key { key: up, pressed: false, .. } if *up == key)).unwrap_or(input.events.len());
-    input.events.insert(at, key_press(key, modifiers));
-    if tap {
-        input.events.insert(at + 1, key_release(key, modifiers));
-    }
 }
 
 /// What the platform's menu reports about itself, per viewport: whether a menu is open, whether the next closing

@@ -1,25 +1,83 @@
 //! Stories of the buttons.
 
 use super::{
-    Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, Link, PopupMark, PressFocus, PushButtonLook, SplitButton,
-    SplitMenu, ToggleButton,
+    Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, IconButtonShape, Link, LinkLook, PopupMark, PressFocus,
+    PushButtonLook, SplitButton, SplitMenu, SplitMenuEnablement, ToggleButton,
 };
 use crate::contract::{Bind, BodyCx, Entry, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity};
-use crate::display::{Picture, Shade, Text};
+use crate::display::{Picture, PictureSize, Shade, Text};
 use crate::layout_components::{Grid, Row, Stack};
-use crate::list::ThumbAspect;
+use crate::list::{ThumbAspect, ThumbSize};
 use crate::menu::{Menu, MenuItem};
 use crate::primitives::{AppIcons, HAlign, IconMark, IconSpec, register_app_icons};
-use crate::runtime::commands::EditCommands;
+use crate::runtime::commands::{CommandState, CommandStates, EditCommands};
 use crate::runtime::env::{Message, with_env};
-use crate::style::{DataColor, SurfaceKind};
+use crate::style::{DataColor, SurfaceKind, TextInk};
 use crate::testing::pictures::sample_picture;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_behavior::{ColumnWidth, IconId, Mixed, Proposal};
+use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{ControlSize, Variant};
 use egui::{Color32, Key, Modifiers, Ui};
 
 const SIZES: [(&str, ControlSize); 2] = [("Sm", ControlSize::Sm), ("Md", ControlSize::Md)];
+
+/// Accent ink on a ghost face, with and without an icon.
+#[story(Button<'static>, covers = [], drive = Drive::Never)]
+fn button_ghost_accent(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .show(ui, |ui, _| {
+            for enabled in [true, false] {
+                for icon in [false, true] {
+                    let mut button = Button::new("Hear this voice")
+                        .variant(Variant::look(Emphasis::Ghost, Tone::Accent))
+                        .enabled(enabled)
+                        .id_salt((enabled, icon));
+                    if icon {
+                        button = button.icon(IconId::new("play"));
+                    }
+                    button.show(ui);
+                }
+            }
+        })
+        .into()
+}
+
+/// Effect slots, as closed dropdowns (`ButtonFrame::Dropdown`) with the menu arrow: an item in use, a set-aside one in
+/// the muted text ink (a bypassed effect: still on and usable) and a disabled one, so the muted ink reads between the
+/// two.
+#[story(Button<'static>, covers = [], drive = Drive::Never, title = "Muted ink")]
+fn button_muted_ink(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .show(ui, |ui, _| {
+            for (label, ink, enabled) in [("Reverb", TextInk::Normal, true), ("Delay", TextInk::Muted, true), ("Chorus", TextInk::Normal, false)] {
+                Button::new(label)
+                    .frame(super::ButtonFrame::Dropdown)
+                    .size(ControlSize::Sm)
+                    .align(HAlign::Start)
+                    .trailing_icon(IconId::new("chevron_down"))
+                    .ink(ink)
+                    .enabled(enabled)
+                    .id_salt(label)
+                    .show(ui);
+            }
+        })
+        .into()
+}
+
+/// Drag-only source controls, including an unavailable source.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never)]
+fn icon_button_drag_source(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    for (icon, label, enabled) in [("film", "Drag video", true), ("audio", "Drag audio", true), ("copy", "Drag both", false)] {
+        IconButton::new(IconId::new(icon))
+            .label(label)
+            .tooltip(label)
+            .enabled(enabled)
+            .drag_source(label, crate::contract::DragPreview::None)
+            .show(ui);
+    }
+    StoryOutput::default()
+}
 
 /// Every variant at each size (rows, each under its name) at rest, disabled and loading (columns). Where the full grid
 /// is wider than the room, the loading column is left out.
@@ -140,6 +198,13 @@ fn icon_button(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     IconButton::new(IconId::new("settings")).label("Settings").show(ui).into()
 }
 
+/// The round shape: the fill under the pointer and while pressed is the button's inscribed circle, as on a title row's
+/// bare close x.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Round")]
+fn icon_button_round(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    IconButton::new(IconId::new("close")).label("Close").size(ControlSize::Md).shape(IconButtonShape::Round).show(ui).into()
+}
+
 /// A menu button that picks one of its menu's rows, as an Align To button does: it reads as a combo box named by its
 /// label, with the picked row as its value, and the picked row carries the check mark.
 #[story(IconButton<'static>, covers = [], title = "Choice")]
@@ -185,6 +250,23 @@ fn icon_button_selected(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     shown.into()
 }
 
+/// A menu button that is on beside the same button off, as a view's channel menu shows a channel other than its
+/// default: the on one takes a toggle's on look.
+#[story(Button<'static>, covers = [], drive = Drive::Never, group = "Variants", title = "Menu button on")]
+fn a_menu_button_that_is_on(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let shown = Row::new().show(ui, |ui, _| {
+        for on in [true, false] {
+            Button::new("Red")
+                .trailing_icon(crate::controls::disclosure::DisclosureGlyph::menu_button())
+                .popup(PopupKind::Menu)
+                .selected(on)
+                .id_salt(if on { "on" } else { "off" })
+                .show(ui);
+        }
+    });
+    shown.into()
+}
+
 /// Icon buttons with a colour badge on their icon, enabled and then disabled: a disabled button dims each badge and
 /// keeps its hue.
 #[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Badge")]
@@ -224,9 +306,21 @@ fn icon_button_bar_mark(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     shown.into()
 }
 
-/// A pen drawn in the icon ink, with its tip line in the accent ink (`class="accent"`) and a cap dot in its own colour
-/// (`class="fixed"`).
-const TWO_INK_PEN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 15 L14 6 L18 10 L9 19 L5 19 Z" fill="black"/><rect class="accent" x="3" y="21" width="18" height="2" fill="black"/><circle class="fixed" cx="18" cy="5" r="2" fill="#d04848"/></svg>"##;
+/// Playing and paused controls keep their scrim and white ink legible over a photograph.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Over a picture")]
+fn icon_button_over_picture(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let image = || sample_picture(3, [256, 128]);
+    let photo = Picture::new("", 3, &image).aspect(ThumbAspect::new(2, 1)).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui);
+    Row::new()
+        .show_at(ui, photo.rect, |ui, _| {
+            IconButton::new(IconId::new("pause")).label("Pause").variant(IconButton::OVER_PICTURE).id_salt("playing").show(ui);
+            IconButton::new(IconId::new("play")).label("Play").variant(IconButton::OVER_PICTURE).id_salt("paused").show(ui);
+        })
+        .into()
+}
+
+/// The cap's ink stroke overlaps its fixed colour; a disc and ring distinguish enabled and disabled looks.
+const TWO_INK_PEN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 15 L14 6 L18 10 L9 19 L5 19 Z" fill="black"/><rect class="accent" x="3" y="21" width="18" height="2" fill="black"/><circle class="fixed" cx="18" cy="5" r="2" fill="#d04848"/><path d="M16 5 H20" fill="none" stroke="black"/><g class="on"><circle cx="3" cy="5" r="2" fill="black"/></g><g class="off"><circle cx="8" cy="5" r="2" fill="none" stroke="black"/></g></svg>"##;
 
 /// The pen's name in [`STORY_ICONS`]; the icon-id scan reads only catalog ids written as literals, so the story names
 /// its app icon through this constant.
@@ -235,9 +329,8 @@ const TWO_INK_PEN_NAME: &str = "story_two_ink_pen";
 /// The stories' own app icon set, under a name no other story or app uses.
 static STORY_ICONS: AppIcons = AppIcons::new("ui-widgets-stories", None, &[(TWO_INK_PEN_NAME, TWO_INK_PEN)]);
 
-/// An app icon in two inks and a fixed colour, enabled and then disabled: a disabled button takes the disabled ink in
-/// every layer.
-#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Two-ink icon")]
+/// Enabled runs preserve overlapping ink and fixed colour; disabled parts share one silhouette.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Two-look icon")]
 fn icon_button_two_ink(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     // A second registration of the same set is a no-op, so the story registers it on every run.
     register_app_icons(&STORY_ICONS);
@@ -321,14 +414,18 @@ fn button_in_side_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
                 overrides.values.set(ControlPlace::SideMenu);
             },
             |ui| {
-                for (name, icon) in [("Home", IconId::new("home")), ("Open", IconId::new("open")), ("Save", IconId::new("save"))] {
-                    Button::new(name)
-                        .icon(icon)
-                        .variant(Variant::GHOST)
-                        .sizing(Sizing::FillWidth)
-                        .align(HAlign::Start)
-                        .selected(name == "Open")
-                        .show(ui);
+                for enabled in [true, false] {
+                    for (name, icon) in [("Home", IconId::new("home")), ("Open", IconId::new("open")), ("Save", IconId::new("save"))] {
+                        Button::new(name)
+                            .icon(icon)
+                            .variant(Variant::GHOST)
+                            .sizing(Sizing::FillWidth)
+                            .align(HAlign::Start)
+                            .selected(name == "Open")
+                            .enabled(enabled)
+                            .id_salt((name, enabled))
+                            .show(ui);
+                    }
                 }
             },
         );
@@ -355,6 +452,25 @@ fn button_as_call_to_action(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     shown.into()
 }
 
+/// A start page's New and Open in the `PageAction` place: at least `size.page.button` high with at least
+/// `size.page.button_side` beside their labels (a push button's own in the built-in size sets).
+#[story(Button<'static>, covers = [], drive = Drive::Never, title = "As page actions")]
+fn button_as_page_action(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ControlPlace::PageAction);
+        },
+        |ui| {
+            Row::new().show(ui, |ui, _| {
+                Button::new("New file").variant(Variant::PRIMARY).show(ui);
+                Button::new("Open").show(ui);
+            })
+        },
+    )
+    .into()
+}
+
 /// One toggle off and one on with an icon, as the gallery card shows them.
 #[story(ToggleButton<'static>, covers = [], drive = Drive::Never)]
 fn toggle_button_on(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -362,6 +478,113 @@ fn toggle_button_on(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         ToggleButton::new("Snap to grid", data.bind("snap", false)).id_salt("snap").show(ui);
         ToggleButton::new("Guides", data.bind("on", true)).icon(IconId::new("eye")).id_salt("guides").show(ui);
     });
+    shown.into()
+}
+
+/// The story remembers the last activation's count so the readout survives settling passes.
+#[story(ToggleButton<'static>, covers = [], title = "Double click")]
+fn toggle_button_double_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = ToggleButton::new("Snap to grid", data.bind("double_click", false)).show(ui);
+    let clicks = data.value("clicks", 0);
+    if shown.clicks != 0 {
+        *clicks = shown.clicks;
+    }
+    let words = match *clicks {
+        0 => "No click",
+        1 => "Single click",
+        2 => "Double click",
+        _ => "Multiple clicks",
+    };
+    StoryOutput::from(shown).readout(words)
+}
+
+/// Icon-only toggles in the glyph-only on looks, off and on: [`ActiveLook::Ink`] (the glyph in the accent while on, a
+/// keyframe stopwatch) and [`ActiveLook::Bare`] (no change but the on icon, an effect's on/off switch).
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Glyph-only on looks")]
+fn toggle_button_glyph_looks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = Row::new().show(ui, |ui, _| {
+        for (look, name) in [(super::ActiveLook::Ink, "ink"), (super::ActiveLook::Bare, "bare")] {
+            crate::runtime::env::with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| {
+                    let keys: [(&'static str, bool); 2] =
+                        if name == "ink" { [("ink.off", false), ("ink.on", true)] } else { [("bare.off", false), ("bare.on", true)] };
+                    for (key, on) in keys {
+                        ToggleButton::new(key, data.bind(key, on)).icon(IconId::new("eye")).icon_only().id_salt(key).show(ui);
+                    }
+                },
+            );
+        }
+    });
+    shown.into()
+}
+
+/// Labelled toggles that ask for their own on look, off and on: [`ActiveLook::Solid`](super::ActiveLook::Solid), a
+/// track's name on its targeting switch, a solid accent tile while on.
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Own on look")]
+fn toggle_button_own_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = Row::new().show(ui, |ui, _| {
+        for (key, on) in [("V1", false), ("A1", true)] {
+            ToggleButton::new(key, data.bind(key, on))
+                .variant(Variant::GHOST)
+                .active_look(super::ActiveLook::Solid)
+                .size(ControlSize::Sm)
+                .id_salt(key)
+                .show(ui);
+        }
+    });
+    shown.into()
+}
+
+/// An app whose labelled toggles have their own on look ([`TextToggleLook`](super::TextToggleLook)): its icon toggles
+/// show on in the scope's [`ActiveLook::Pressed`](super::ActiveLook::Pressed) fill, its labelled ones as a solid accent
+/// tile, side by side in one panel.
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Labelled toggles' own look")]
+fn toggle_button_text_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::ActiveLook::Pressed);
+            overrides.values.set(super::TextToggleLook::new(super::ActiveLook::Solid));
+        },
+        |ui| {
+            Row::new().show(ui, |ui, _| {
+                for (key, on) in [("bold", true), ("italic", false)] {
+                    ToggleButton::new(key, data.bind(key, on))
+                        .icon(IconId::new(if on { "text_bold" } else { "text_italic" }))
+                        .icon_only()
+                        .id_salt(key)
+                        .show(ui);
+                }
+                for (key, on) in [("L", true), ("R", false)] {
+                    ToggleButton::new(key, data.bind(key, on)).size(ControlSize::Sm).id_salt(key).show(ui);
+                }
+            })
+        },
+    );
+    shown.into()
+}
+
+/// An app whose labelled toggles are flat while off ([`TextToggleLook::flat`](super::TextToggleLook::flat)): an off
+/// toggle is its label alone until the pointer is over it, an on one the solid accent tile (FilmCraft's effect editors).
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Labelled toggles flat while off")]
+fn toggle_button_text_look_flat(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::TextToggleLook::new(super::ActiveLook::Solid).flat());
+        },
+        |ui| {
+            Row::new().show(ui, |ui, _| {
+                for (key, on) in [("Solo", true), ("Bypass", false), ("Limiter", false)] {
+                    ToggleButton::new(key, data.bind(key, on)).id_salt(key).show(ui);
+                }
+            })
+        },
+    );
     shown.into()
 }
 
@@ -384,6 +607,31 @@ fn toggle_button_stacked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             .id_salt("rulers")
             .show(ui);
     });
+    shown.into()
+}
+
+/// Dropdown buttons in a rack of dense rows, as a mixer strip's effect slots: a caption line high, an empty slot's
+/// box as tall as a named one.
+#[story(Button<'static>, covers = [], drive = Drive::Never, title = "In a rack")]
+fn button_in_rack(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
+    let shown = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::ControlPlace::Rack);
+        },
+        |ui| {
+            Stack::new().gap(crate::contract::Gap::Tight).show(ui, |ui, _| {
+                for (at, name) in ["Reverb", "Compressor", ""].into_iter().enumerate() {
+                    Button::new(name.to_owned())
+                        .frame(super::ButtonFrame::Dropdown)
+                        .sizing(Sizing::FillWidth)
+                        .trailing_icon(IconId::new("chevron_down"))
+                        .id_salt(at)
+                        .show(ui);
+                }
+            })
+        },
+    );
     shown.into()
 }
 
@@ -414,6 +662,39 @@ fn toggle_button_stacked_in_ribbon(ui: &mut Ui, data: &mut StoryData) -> StoryOu
                     .icon(IconId::new("eye"))
                     .arrangement(Arrangement::Stacked)
                     .id_salt("select")
+                    .show(ui);
+            })
+        },
+    );
+    shown.into()
+}
+
+/// A strip's Mute, Solo and Record under the status look (`SwitchTones::Status`): small filled tiles, Mute and Record on
+/// in their own tones, Solo off; a transport's icon-only Record lit in its tone; and a labelled Record pill that lights
+/// only its dot (`ActiveLook::Ink`).
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Status tones")]
+fn toggle_button_status_tones(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::SwitchTones::Status);
+        },
+        |ui| {
+            Row::new().show(ui, |ui, _| {
+                ToggleButton::new("M", data.bind("mute", true)).meaning(super::SwitchMeaning::Mute).id_salt("mute").show(ui);
+                ToggleButton::new("S", data.bind("solo", false)).meaning(super::SwitchMeaning::Solo).id_salt("solo").show(ui);
+                ToggleButton::new("R", data.bind("arm", true)).meaning(super::SwitchMeaning::Record).id_salt("arm").show(ui);
+                ToggleButton::new("Record", data.bind("record", true))
+                    .icon(IconId::new("circle_filled"))
+                    .icon_only()
+                    .meaning(super::SwitchMeaning::Record)
+                    .id_salt("record")
+                    .show(ui);
+                ToggleButton::new("Record", data.bind("pill", true))
+                    .icon(IconId::new("circle_filled"))
+                    .meaning(super::SwitchMeaning::Record)
+                    .active_look(super::ActiveLook::Ink)
+                    .id_salt("pill")
                     .show(ui);
             })
         },
@@ -465,6 +746,13 @@ fn split_button(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     SplitButton::new("Trace", &entries).icon(IconId::new("image")).arrow_label("Tracing presets").show(ui).into()
 }
 
+/// The main part keeps its name as its tooltip while the arrow names its own options.
+#[story(SplitButton<'static, u8>, covers = [], drive = Drive::Never, title = "Icon only")]
+fn split_button_icon_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let entries = presets();
+    SplitButton::new("Bullets", &entries).icon(IconId::new("list")).icon_only().arrow_label("Bullets options").show(ui).into()
+}
+
 fn open_menu(fixture: &mut Fixture) {
     fixture.key(Key::Tab, Modifiers::NONE);
     fixture.key(Key::ArrowDown, Modifiers::ALT);
@@ -507,9 +795,58 @@ fn split_button_command(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// The command states the independent-menu story runs under: its main command, Cut, is disabled.
+fn cut_disabled(states: &mut CommandStates) {
+    states.set(EditCommands::Cut, CommandState::new().enabled(false));
+}
+
+/// A split button whose main command is disabled while its menu, which names an available action, stays reachable.
+#[story(SplitButton<'static, u8>, covers = [], drive = Drive::Custom(open_menu), title = "Independent menu", commands = cut_disabled)]
+fn split_button_independent_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    SplitButton::<u8>::command(
+        EditCommands::Cut,
+        SplitMenu::Body(Box::new(|ui, _| {
+            MenuItem::command(EditCommands::Cut).show(ui);
+            MenuItem::command(EditCommands::Copy).show(ui);
+        })),
+    )
+    .menu_enablement(SplitMenuEnablement::Independent)
+    .body_menu_available(true)
+    .icon(IconId::new("scissors"))
+    .arrow_label("Cut options")
+    .show(ui)
+    .into()
+}
+
 #[story(Link, covers = [Default])]
 fn link(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Link::new("Show all your shortcuts").url("https://example.com/shortcuts").show(ui).into()
+}
+
+/// A link in the link colour alone (`LinkLook::Plain`), as a start page's list of links shows it.
+#[story(Link, covers = [], title = "Plain")]
+fn link_plain(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(LinkLook::Plain);
+        },
+        |ui| Link::new("Source code on the web").url("https://example.com/source").show(ui),
+    )
+    .into()
+}
+
+/// A plain link in the muted text shade (`Link::shade`), as a status bar's language readout opens its setting.
+#[story(Link, covers = [], title = "Muted shade")]
+fn link_muted(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(LinkLook::Plain);
+        },
+        |ui| Link::new("English (United States)").shade(crate::display::Shade::Muted).show(ui),
+    )
+    .into()
 }
 
 /// A command button showing its command's chord after the label.

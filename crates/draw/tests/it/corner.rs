@@ -118,3 +118,30 @@ fn a_triangle_apex_rounds_with_the_pointer_travel() {
     assert!(small > START_RADIUS, "a short pull rounds the apex: {small}");
     assert!(large > small, "a longer pull rounds it more: {small} then {large}");
 }
+
+/// A slightly rounded right-angle corner's widget sits `CornerWidgets::INSET` points inside the corner along each side,
+/// at every density, so a host that hit-tests the widgets with that constant presses where the widget is drawn.
+#[trial]
+fn a_widget_sits_the_published_inset_inside_its_corner_at_every_density() {
+    for density in [craft_theme::Size::Compact, craft_theme::Size::Comfortable] {
+        let vertex = Rc::new(Cell::new(egui::Pos2::ZERO));
+        let seen = Rc::clone(&vertex);
+        let mut targets = vec![square()];
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let view = CanvasView::new(room, Point::new(210.0, 200.0), 1.0);
+            seen.set(view.to_screen(targets[0].corners[0].vertex));
+            Canvas::new("Document")
+                .view(view)
+                .show(ui, |ui, body| CornerWidgets::new("Corner radius", Bind::bound(&mut targets)).show_at(ui, body.rect));
+        });
+        fixture.density(density).settle();
+        let widget = fixture.by_label("Corner 1 of 4").expect("the first corner has a widget");
+        let offset = widget.center() - vertex.get();
+        let inset = CornerWidgets::INSET;
+        assert!(
+            (offset.x - inset).abs() < 0.5 && (offset.y - inset).abs() < 0.5,
+            "{density:?}: the widget sits {offset:?} from its corner, not {inset} along each side"
+        );
+    }
+}

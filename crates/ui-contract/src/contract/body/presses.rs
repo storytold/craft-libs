@@ -39,6 +39,13 @@ impl BodyCx<'_> {
         crate::primitives::sensing::part_press(self.memory.ctx(), self.resolved.id, part.into()).press
     }
 
+    /// Takes a held primary drag from a child into this container's declared part. The container must be an arena root.
+    pub fn take_part_drag(&mut self, part: impl Into<PartRef>, origin: Pos2) {
+        if !self.memory.is_peek() {
+            crate::primitives::sensing::hand_over_press(self.memory.ctx(), self.resolved.id, part.into(), origin);
+        }
+    }
+
     /// Whether the primary press of this pass went down on the container's own surface, for a root that senses
     /// `Sense::SURFACE`: inside its rect, on its layer, where none of its children or parts and no app's own egui widget
     /// in its body takes the press. The container decides what it means (a dock group focuses its panel, as Photoshop

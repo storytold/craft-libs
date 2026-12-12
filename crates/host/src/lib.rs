@@ -13,7 +13,7 @@ use std::sync::Arc;
 use craft_i18n::{I18n, Lang, Words};
 
 pub use files::{
-    FileError, FileFilter, Files, NoPickFiles, PendingPick, PickAnswer, PickId, PickKind, PickRequest, Picked, ScriptedFiles, WriteIntent,
+    FileError, FileFilter, FileHandle, Files, NoPickFiles, PendingPick, PickAnswer, PickId, PickKind, PickRequest, Picked, ScriptedFiles, WriteIntent,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::ThreadJobs;
@@ -378,5 +378,32 @@ mod tests {
         Host::builder(APP).lang(Lang::PSEUDO).install(&ctx);
         ctx.memory_mut(|m| *m = Default::default());
         assert_eq!(Host::try_of_ctx(&ctx).map(|h| h.lang()), Some(Lang::PSEUDO));
+    }
+
+    /// `Picked` keeps the variants apps match without a wildcard: a match over these compiles only while no other
+    /// answer exists.
+    #[test]
+    fn a_pick_answer_matches_exhaustively_over_its_variants() {
+        let named = |picked: &Picked| match picked {
+            Picked::Cancelled => "cancelled",
+            Picked::Paths(_) => "paths",
+            Picked::Saved { .. } => "saved",
+            Picked::Contents(_) => "contents",
+            Picked::Unavailable(_) => "unavailable",
+            Picked::Failed(_) => "failed",
+            Picked::Downloaded(_) => "downloaded",
+        };
+        assert_eq!(named(&Picked::Contents(vec![("a.png".into(), Vec::new())])), "contents");
+        assert_eq!(Picked::Contents(vec![("a.png".into(), Vec::new())]).paths(), [std::path::PathBuf::from("a.png")]);
+    }
+
+    /// A service that never answers by reference keeps `take_handles` at `None`, a by-reference request included: its
+    /// answer comes from `take_answer` as any pick's does.
+    #[test]
+    fn a_service_without_handles_answers_a_by_reference_pick_in_take_answer() {
+        let files = NoPickFiles::default();
+        let id = files.pick(PickRequest::open("import").by_reference());
+        assert_eq!(files.take_handles(id), None);
+        assert_eq!(files.take_answer(id), Some(Picked::Cancelled));
     }
 }
