@@ -1228,7 +1228,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let text = placed.text;
         // The look's alignment, face and role were set by `settle`.
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
-        self.options.commit_before_step = self.commit_typed;
+        // Rejection mode also waits to parse the draft until it commits, including valid whole numbers.
+        self.options.commit_before_step = self.commit_typed || (self.whole_only && self.reject_fractional_typing);
         self.options.commit_before_arrow_step = self.step_from_typed;
         self.options.step_parts = STEP_HALVES;
         self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal;
@@ -1357,7 +1358,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { self.decimals() >= decimals_for_step(rule.step / LARGE_STEPS) };
         // A field that commits typed text applies its draft before any step (the text part does it in this pass); a
         // draft that does not parse stays, and no step source changes the value under it, as the keys do not.
-        let refused = self.commit_typed && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
+        let refused = self.options.commit_before_step && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
         // A press on a half steps in the pass it goes down; while it is held the steps due since the last pass
         // repeat, from the press's own start time and the pass's time, so a rerun pass (no time elapsed) steps none.
         for (key, notches) in [(NumberField::STEP_UP, 1), (NumberField::STEP_DOWN, -1)] {

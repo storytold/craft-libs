@@ -1419,6 +1419,48 @@ fn arrow_keys_step_from_a_typed_sum() {
     assert!(rig.frames.texts().iter().any(|text| text.text == "abc"), "the invalid draft stays visible");
 }
 
+/// A whole-number field with a slider waits to decide a draft until the next value step.
+#[trial]
+fn whole_rejection_fields_commit_the_draft_before_value_steps() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::rc::Rc;
+
+    for by_key in [true, false] {
+        for (draft, expected, alert) in [("25", 26.0, None), ("25.5", 51.0, Some(25.5)), ("abc", 50.0, None)] {
+            let value = Rc::new(Cell::new(Some(50.0)));
+            let alerts = Rc::new(RefCell::new(Vec::new()));
+            let (held, reported) = (value.clone(), alerts.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = held.get();
+                let out = NumberField::new("Whole", Bind::bound(&mut now))
+                    .range(0.0..=100.0)
+                    .step(1.0)
+                    .popup_slider(0.0..=100.0)
+                    .whole_only(true)
+                    .reject_fractional_typing(true)
+                    .show(ui);
+                held.set(now);
+                reported.borrow_mut().extend(out.out_of_range);
+            });
+            fixture.host(region_host("en-US")).settle();
+            let field = fixture.by_label("Whole").expect("the whole-number field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(draft).settle();
+            assert_eq!(value.get(), Some(50.0), "the draft waits before a step");
+            if by_key {
+                fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+            } else {
+                fixture.frame(vec![moved(field.rect.center())]);
+                fixture.frame(vec![wheel_lines(1.0)]);
+                fixture.advance(GESTURE_GAP * 2.0).idle(3);
+            }
+            assert_eq!(value.get(), Some(expected), "draft {draft}, arrow {by_key}");
+            assert_eq!(alerts.borrow().iter().map(|a| a.typed).collect::<Vec<_>>(), alert.into_iter().collect::<Vec<_>>());
+        }
+    }
+}
+
 /// A field that keeps typed numbers until it commits (`commit_typed`) applies the typed draft before a wheel notch,
 /// and before a plain Down on a field with presets, as it does before an arrow on a plain field: the step starts
 /// from the typed value, not from the value applied before the typing.
