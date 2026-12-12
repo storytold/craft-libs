@@ -100,9 +100,7 @@ impl Scene {
         self.front.borrow().1
     }
 
-    pub(crate) fn probe_activations(&self) -> u32 {
-        self.probe.borrow().activations
-    }
+    pub(crate) fn probe_activations(&self) -> u32 {        self.probe.borrow().activations    }    pub(crate) fn probe_rect(&self) -> Rect {        self.probe.borrow().rect    }
 
     pub(crate) fn show(&mut self, ui: &mut Ui) {
         let back = ui.button("Behind");
@@ -309,4 +307,24 @@ fn a_press_and_release_in_separate_frames_decides_on_what_was_there() {
     assert_eq!(scene.host_clicked(), 0, "the split press is not re-tapped onto late content");
     assert_eq!(scene.probe_activations(), 1, "it decides on the widget that was under it");
     assert_eq!(scene.behind_clicked(), 0, "and nothing behind the cover");
+}
+
+/// A single-frame tap where no clicking widget stands under the tap on the member layer: the press and the
+/// re-tap die together instead of queueing a re-tap that names the cover again every frame.
+#[trial]
+fn a_tap_with_no_clicking_widget_under_it_does_not_repeat_the_retap() {
+    let mut frames = Frames::new();
+    let mut scene = Scene::new();
+    scene.show_after(2);
+    scene.open().set(true);
+    frames.frame(vec![], |ui| scene.show(ui)); // the cover shows; the host content does not
+    // Tap at a position outside the probe's rect: no clickable widget under the tap on the member layer
+    let probe_rect = scene.probe_rect();
+    let at = probe_rect.max + Vec2::new(10.0, 10.0); // outside the probe's rect
+    frames.frame(vec![moved(at), press(at), release(at)], |ui| scene.show(ui));
+    for _ in 0..6 {
+        frames.frame(vec![], |ui| scene.show(ui));
+    }
+    // Assert that probe_activations stays bounded: no retap repetition
+    assert_eq!(scene.probe_activations(), 0, "no retap repetition");
 }
