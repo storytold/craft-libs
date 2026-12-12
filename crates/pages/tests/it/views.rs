@@ -1185,6 +1185,29 @@ fn half_notches_past_the_bottom_turn_once_they_add_up_within_one_gesture_and_nev
     assert_eq!(state.borrow().current, 2, "a whole notch turns");
 }
 
+/// A wheel notch under a line speed below 1 reaches the page view scaled to under a line; each is still a notch.
+#[trial]
+fn each_notch_turns_a_page_under_a_line_speed_below_one() {
+    let notches = |speed: f32| {
+        let Rig { mut fixture, state, .. } = paged(8, |_| ());
+        fixture.root(craft_ui::runtime::env::RootEnv::default().wheel_speed(craft_ui::runtime::env::WheelSpeed::new(speed, 1.0)));
+        let middle = pos2(450.0, 300.0);
+        fixture.frame(vec![egui::Event::PointerMoved(middle)]);
+        let notch = || egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, -1.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        fixture.frame(vec![notch(), notch(), notch()]);
+        state.borrow().current
+    };
+    let full = notches(1.0);
+    assert!(full > 1, "three notches in a frame turn more than one page at the default speed, turned {full}");
+    assert_eq!(notches(0.5), full, "a line speed of one half does not change how many notches turn pages");
+}
+
 #[trial]
 fn the_preview_takes_page_keys_when_first_opened() {
     let at = Rc::new(RefCell::new(1_usize));
