@@ -57,6 +57,59 @@ fn fields_open_as_fields_with_their_shown_text() {
 }
 
 #[test]
+fn numbered_bookmark_reference_modes_survive_an_edited_odt_round_trip() {
+    use craft_wordmodel::StoryRef;
+
+    // Original synthetic ODF with the bookmark on a child item whose label is "(1)" under "2.".
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><text:list-style style:name="Outline">
+<text:list-level-style-number text:level="1" style:num-format="1" text:start-value="2" style:num-suffix="."/>
+<text:list-level-style-number text:level="2" style:num-format="1" text:start-value="1" style:num-prefix="(" style:num-suffix=")"/>
+</text:list-style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text>
+<text:list text:style-name="Outline"><text:list-item><text:p>Parent item</text:p><text:list><text:list-item><text:p><text:bookmark-start text:name="Mark"/>Child item<text:bookmark-end text:name="Mark"/></text:p></text:list-item></text:list></text:list-item></text:list>
+<text:p>Standalone <text:bookmark-ref text:reference-format="number-no-superior" text:ref-name="Mark">(1)</text:bookmark-ref></text:p>
+<text:p>Full <text:bookmark-ref text:reference-format="number-all-superior" text:ref-name="Mark">2(1)</text:bookmark-ref></text:p>
+<text:p>Relative <text:bookmark-ref text:reference-format="number" text:ref-name="Mark">(1)</text:bookmark-ref></text:p>
+<text:p>Page <text:bookmark-ref text:reference-format="page" text:ref-name="Mark">4</text:bookmark-ref> and <text:bookmark-ref text:reference-format="text" text:ref-name="Mark">Child item</text:bookmark-ref></text:p>
+</office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, Some(&styles))).unwrap();
+    let expected = [
+        (r"REF Mark \n \h", "(1)"),
+        (r"REF Mark \w \h", "2(1)"),
+        (r"REF Mark \r \h", "(1)"),
+        (r"PAGEREF Mark \h", "4"),
+        (r"REF Mark \h", "Child item"),
+    ]
+    .map(|(code, cache)| (code.to_string(), cache.to_string()));
+    assert_eq!(fields(&d), expected);
+
+    // Edit each reference paragraph so its fields are written from the model.
+    let refs: Vec<_> = d
+        .para_paths(StoryRef::Body)
+        .into_iter()
+        .filter(|path| d.para(StoryRef::Body, path).is_some_and(|p| p.objects.iter().any(|o| matches!(o, InlineObject::Field { .. }))))
+        .collect();
+    assert_eq!(refs.len(), 4);
+    for path in &refs {
+        d.para_mut(StoryRef::Body, path).unwrap().insert_text(0, "Edited ", &Default::default()).unwrap();
+    }
+    let saved = export(&d).unwrap();
+    let xml = crate::text::tests::content_of(&saved);
+    for mode in ["number-no-superior", "number-all-superior", "number", "page", "text"] {
+        assert!(xml.contains(&format!(r#"text:reference-format="{mode}" text:ref-name="Mark""#)), "{xml}");
+    }
+    let back = import(&saved).unwrap();
+    assert_eq!(fields(&back), expected);
+    assert_eq!(back.bookmarks().iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Mark"]);
+    let text: Vec<_> = refs.iter().map(|path| back.para(StoryRef::Body, path).unwrap().plain_text()).collect();
+    assert_eq!(text, ["Edited Standalone (1)", "Edited Full 2(1)", "Edited Relative (1)", "Edited Page 4 and Child item"]);
+}
+
+#[test]
 fn a_fixed_date_is_a_locked_field_and_unknown_fields_are_plain_text() {
     // A fixed date (§19.807 `text:fixed`) keeps what it shows: a locked field, written back fixed.
     let d = import(&body(r#"<text:p><text:date text:fixed="true">1 May</text:date>, <text:conditional-text text:condition="ooow:1" text:string-value-if-true="4" text:string-value-if-false="5">4</text:conditional-text>, <text:page-number text:select-page="next">5</text:page-number></text:p>"#)).unwrap();
