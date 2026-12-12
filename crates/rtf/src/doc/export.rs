@@ -698,6 +698,11 @@ impl Writer {
         if p.page_break {
             out.push_str("\\pagebb");
         }
+        for (on, word) in [(p.spacing.before_auto, "sbauto"), (p.spacing.after_auto, "saauto")] {
+            if on {
+                out += &format!("\\{word}1");
+            }
+        }
         match p.kind {
             Kind::Quote => out.push_str("\\li720\\ri720\\i"),
             Kind::Code => {

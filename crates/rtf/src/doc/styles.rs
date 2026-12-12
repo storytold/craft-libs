@@ -221,6 +221,8 @@ pub(super) fn is_format_word(w: &str) -> bool {
             | "ilvl"
             | "sb"
             | "sa"
+            | "sbauto"
+            | "saauto"
             | "sl"
             | "slmult"
             | "li"
@@ -279,10 +281,11 @@ fn spacing(st: &St) -> model::Spacing {
     model::Spacing {
         before: gap(st.sb),
         after: gap(st.sa),
+        before_auto: st.sbauto,
+        after_auto: st.saauto,
         line,
         left: st.li.map(pt),
         right: st.ri.map(pt),
         first: st.fi.map(pt),
-        ..Default::default()
     }
 }
