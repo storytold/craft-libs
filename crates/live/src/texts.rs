@@ -39,20 +39,23 @@ impl Drop for Chunk {
         // per chunk, so a long history could overflow the stack; walking the
         // links here keeps the depth constant. A chunk that another snapshot
         // still owns is left intact, so earlier states keep their own chain.
+        //
+        // `Arc::into_inner` rather than `try_unwrap`: with two snapshots dropped
+        // on two threads, `try_unwrap` can return `Err` to both and then the
+        // drop of the second `Err` releases the last reference, recursing into
+        // the chain. `into_inner` makes the ownership transfer one atomic step,
+        // so exactly one thread receives `Some` and walks the chain; the others
+        // receive `None` and release nothing that is still shared.
         let mut cursor = self.older.take();
         while let Some(link) = cursor {
-            match Arc::try_unwrap(link) {
-                Ok(mut next) => {
+            match Arc::into_inner(link) {
+                Some(mut next) => {
                     cursor = next.older.take();
                     // `next.older` is now `None`, so releasing `next` here does
                     // not recurse into the chain; the loop carries it on.
                     drop(next);
                 }
-                Err(shared) => {
-                    // Another snapshot still holds this chunk and its history.
-                    drop(shared);
-                    break;
-                }
+                None => break,
             }
         }
     }
@@ -376,6 +379,46 @@ mod tests {
         recursion_probe::reset();
         drop(state);
         assert!(recursion_probe::peak() <= 2, "the chunk release nested {} deep", recursion_probe::peak());
+    }
+
+    #[test]
+    fn concurrent_release_at_a_chunk_boundary_does_not_recurse() {
+        // An old snapshot and a newer one that shares the chain below the old
+        // head. Dropped on two threads at once, the older state can release the
+        // boundary chunk exactly while the newer walk is deciding whether it is
+        // unique; the old `try_unwrap` walk could then release the last
+        // reference from its `Err` arm and recurse through the rest of the
+        // chain. `Arc::into_inner` leaves the boundary to whichever snapshot
+        // owns the last reference and walks the chain iteratively.
+        for _ in 0..8 {
+            let engine = RgaEngine;
+            let older = chain(1, CHUNK * 512);
+            let mut newer = older.clone();
+            for counter in (CHUNK * 512)..(CHUNK * 514) {
+                let id = ElementId { replica: ReplicaId(1), counter: counter as u64 };
+                let after = Some(ElementId { replica: ReplicaId(1), counter: counter as u64 - 1 });
+                newer = engine.apply(&newer, &TextOp::Insert { id, after, text: 'b' });
+            }
+
+            let barrier = std::sync::Barrier::new(2);
+            let peaks: Vec<usize> = std::thread::scope(|scope| {
+                let handles: Vec<_> = [older, newer]
+                    .into_iter()
+                    .map(|state| {
+                        let barrier = &barrier;
+                        scope.spawn(move || {
+                            barrier.wait();
+                            drop(state);
+                            recursion_probe::peak()
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|handle| handle.join().unwrap()).collect()
+            });
+            for peak in peaks {
+                assert!(peak <= 2, "a concurrent release nested {peak} deep");
+            }
+        }
     }
 
     #[test]
