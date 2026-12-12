@@ -134,10 +134,9 @@ proptest::proptest! {
 }
 
 #[test]
-#[ignore = "set FILMCRAFT_AVB_CORPUS_MANIFEST to private oracle counts/paths; no fixture contents enter Git"]
+#[ignore = "set CRAFT_AVB_CORPUS_MANIFEST to private oracle counts/paths; no fixture contents enter Git"]
 fn local_corpus_matches_oracle_index_and_membership() {
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(std::env::var("FILMCRAFT_AVB_CORPUS_MANIFEST").unwrap()).unwrap()).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(std::env::var("CRAFT_AVB_CORPUS_MANIFEST").unwrap()).unwrap()).unwrap();
     let mut objects = 0;
     for file in manifest.as_array().unwrap() {
         let bytes = std::fs::read(file["path"].as_str().unwrap()).unwrap();

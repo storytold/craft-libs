@@ -97,7 +97,8 @@ pub fn median_filter(x: &[f32], width: usize) -> Vec<f32> {
 }
 
 /// Dynamic time warping through `cost` (`n × m`, row-major), monotonic steps (diagonal, down,
-/// right). Returns the path from (0, 0) to (n − 1, m − 1).
+/// right). Returns the cheapest path from (0, 0) to (n − 1, m − 1); between equally cheap steps it
+/// prefers the diagonal, then down.
 pub fn dtw(cost: &[f32], n: usize, m: usize) -> Vec<(usize, usize)> {
     let inf = f32::INFINITY;
     let mut acc = vec![inf; (n + 1) * (m + 1)];
@@ -109,9 +110,10 @@ pub fn dtw(cost: &[f32], n: usize, m: usize) -> Vec<(usize, usize)> {
             let c0 = acc[idx(i - 1, j - 1)];
             let c1 = acc[idx(i - 1, j)];
             let c2 = acc[idx(i, j - 1)];
-            let (c, t) = if c0 < c1 && c0 < c2 {
+            // the cheapest of the three: a tie must not fall through to a costlier step
+            let (c, t) = if c0 <= c1 && c0 <= c2 {
                 (c0, 0)
-            } else if c1 < c0 && c1 < c2 {
+            } else if c1 <= c2 {
                 (c1, 1)
             } else {
                 (c2, 2)
@@ -169,5 +171,15 @@ mod tests {
         assert_eq!(p.last(), Some(&(2, 5)));
         let first_col = |row: usize| p.iter().find(|x| x.0 == row).unwrap().1;
         assert_eq!((first_col(0), first_col(1), first_col(2)), (0, 2, 4));
+    }
+
+    #[test]
+    fn dtw_takes_the_cheapest_path_when_two_steps_tie() {
+        // Reaching (1, 1) by the diagonal and by (0, 1) both cost 0; the costly (1, 0) is avoidable.
+        let c = [0.0f32, 0.0, 1.0, 0.0];
+        let p = dtw(&c, 2, 2);
+        let cost: f32 = p.iter().map(|&(i, j)| c[i * 2 + j]).sum();
+        assert_eq!(cost, 0.0, "a costlier path than needed: {p:?}");
+        assert!(!p.contains(&(1, 0)), "{p:?}");
     }
 }

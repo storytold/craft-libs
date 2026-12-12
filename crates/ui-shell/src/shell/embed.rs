@@ -131,45 +131,50 @@ fn fit_first(ctx: &Context) -> bool {
 #[cfg(all(feature = "app", not(target_arch = "wasm32")))]
 pub fn listed_monitors(cc: &eframe::CreationContext<'_>) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
     use craft_window::system::ListingWindows;
-    use std::collections::BTreeSet;
     use std::sync::{Arc, Weak};
 
     let window = cc.winit_window().map_or_else(Weak::new, Arc::downgrade);
     Arc::new(ListingWindows::new(move || {
         let window = window.upgrade()?;
-        // Wayland may repeat an output handle; distinct handles can have the same name and size.
-        let distinct = || -> Vec<_> { window.available_monitors().collect::<BTreeSet<_>>().into_iter().collect() };
-        #[cfg(windows)]
-        {
-            let handles = distinct();
-            // winit on Windows unwraps `GetMonitorInfo` for a monitor's name, position and size, which fails for a
-            // display that went away while it was listed; `displays_px` reads them without panicking.
-            use winit::platform::windows::MonitorHandleExtWindows;
-            let displays = craft_window::system::displays_px()?;
-            craft_window::system::monitors_of_displays(handles.into_iter().map(|handle| (handle.hmonitor(), handle.scale_factor() as f32)), &displays)
-        }
-        #[cfg(not(windows))]
-        {
-            use craft_behavior::{Monitor, MonitorKey};
-            use std::panic::{AssertUnwindSafe, catch_unwind};
-            // winit's X11 and macOS backends can panic when a display changes while it is listed.
-            catch_unwind(AssertUnwindSafe(|| {
-                distinct()
-                    .into_iter()
-                    .map(|handle| {
-                        let position = handle.position();
-                        let size = handle.size();
-                        let size_px = [size.width, size.height];
-                        Monitor::new(
-                            MonitorKey::new(handle.name().unwrap_or_default(), size_px),
-                            [position.x, position.y],
-                            size_px,
-                            handle.scale_factor() as f32,
-                        )
-                    })
-                    .collect()
-            }))
-            .ok()
-        }
+        window_monitors(window.as_ref())
     }))
+}
+
+#[cfg(all(feature = "app", not(target_arch = "wasm32")))]
+pub(crate) fn window_monitors(window: &winit::window::Window) -> Option<Vec<craft_behavior::Monitor>> {
+    use std::collections::BTreeSet;
+    // Wayland may repeat an output handle; distinct handles can have the same name and size.
+    let distinct = || -> Vec<_> { window.available_monitors().collect::<BTreeSet<_>>().into_iter().collect() };
+    #[cfg(windows)]
+    {
+        let handles = distinct();
+        // winit on Windows unwraps `GetMonitorInfo` for a monitor's name, position and size, which fails for a
+        // display that went away while it was listed; `displays_px` reads them without panicking.
+        use winit::platform::windows::MonitorHandleExtWindows;
+        let displays = craft_window::system::displays_px()?;
+        craft_window::system::monitors_of_displays(handles.into_iter().map(|handle| (handle.hmonitor(), handle.scale_factor() as f32)), &displays)
+    }
+    #[cfg(not(windows))]
+    {
+        use craft_behavior::{Monitor, MonitorKey};
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        // winit's X11 and macOS backends can panic when a display changes while it is listed.
+        catch_unwind(AssertUnwindSafe(|| {
+            distinct()
+                .into_iter()
+                .map(|handle| {
+                    let position = handle.position();
+                    let size = handle.size();
+                    let size_px = [size.width, size.height];
+                    Monitor::new(
+                        MonitorKey::new(handle.name().unwrap_or_default(), size_px),
+                        [position.x, position.y],
+                        size_px,
+                        handle.scale_factor() as f32,
+                    )
+                })
+                .collect()
+        }))
+        .ok()
+    }
 }

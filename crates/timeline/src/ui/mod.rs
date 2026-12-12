@@ -107,6 +107,27 @@ pub use waveform::{WaveData, WaveformStrip, WaveformStripOutput, WaveformWords};
 use craft_ui::runtime::env::{EnvValue, EnvView};
 use craft_ui::style::DataColor;
 
+use crate::time::{FrameRate, Tick, TimeRange};
+
+/// The span Mark In and Mark Out mark, as every widget that draws it reads them: In and Out each name a frame and both
+/// frames are in the span, so it runs from In (else the start) to one frame of `rate` after Out (else `end`, the
+/// content's end); `None` with neither mark set.
+pub(crate) fn marked_range(in_out: (Option<Tick>, Option<Tick>), rate: FrameRate, end: Tick) -> Option<TimeRange> {
+    if in_out.0.is_none() && in_out.1.is_none() {
+        return None;
+    }
+    let from = in_out.0.unwrap_or(Tick::ZERO);
+    let to = in_out.1.map_or(end, |out| out + rate.frame_duration());
+    Some(TimeRange::from_bounds(from, to.max(from)))
+}
+
+/// The times Mark In and Mark Out give a snap: In, and the end of the span Out closes, one frame of `rate` after Out,
+/// where the band and the wash end. That end is worked out without In, so an In after Out doesn't move it.
+pub(crate) fn marked_edges(in_out: (Option<Tick>, Option<Tick>), rate: FrameRate, end: Tick) -> impl Iterator<Item = Tick> {
+    let out_end = marked_range((None, in_out.1), rate, end).map(|span| span.end());
+    in_out.0.into_iter().chain(out_end)
+}
+
 /// One step of a drag a component reports without a value of its own to edit: a gesture's begin, its proposals, its
 /// end, or a value that arrives in one step.
 #[derive(Clone, Debug, PartialEq)]

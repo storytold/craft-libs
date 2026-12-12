@@ -1,8 +1,8 @@
 //! On-demand faces: a candidate file is read once per install, at most `MAX_SCRIPT_READS` per script, and unreadable
 //! ones are skipped; a collection's covering face is chosen by coverage and a malformed face is skipped; a running
 //! lookup keeps its script waiting; registered faces are drawn at regular weight; the Han preference follows the UI
-//! language and then the OS locale; the deflated defaults are egui's default faces, led by Inter; and the deflated egui
-//! definitions are those defaults without Inter.
+//! language and then the OS locale; the deflated defaults are egui's default faces, led by Inter; the deflated egui
+//! definitions are those defaults without Inter; and an installed Ethiopic face (macOS Kefa III) is found.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -429,4 +429,34 @@ fn retained_paint_loads_a_missing_script_face() {
     assert_eq!(registered(&frames), [(arabic, 0)]);
     assert!(draws(&frames, '\u{639}'));
     assert_eq!(files.checks(), 1, "later retained frames reuse the registered face");
+}
+
+/// Kefa, macOS's Ethiopic face: `Supplemental/KefaIII.ttf` on current releases, `Kefa.ttc` on older ones.
+const KEFA_III: &str = "/System/Library/Fonts/Supplemental/KefaIII.ttf";
+
+#[trial]
+fn the_installed_kefa_iii_is_an_ethiopic_candidate() {
+    let kefa = std::path::Path::new(KEFA_III);
+    if !kefa.is_file() {
+        eprintln!("skipped: {KEFA_III} is not installed");
+        return;
+    }
+    let files = SystemCandidates.files("Ethi", None);
+    assert!(files.iter().any(|path| path.file_name() == kefa.file_name()), "KefaIII.ttf is installed but not an Ethiopic candidate: {files:?}");
+}
+
+#[trial]
+fn ethiopic_text_draws_with_the_installed_fonts() {
+    if !std::path::Path::new(KEFA_III).is_file() {
+        eprintln!("skipped: {KEFA_III} is not installed");
+        return;
+    }
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+        .system_fonts(SystemFonts::Off)
+        .on_demand(Arc::new(SystemCandidates) as Arc<dyn FontCandidates>)
+        .install(&frames.ctx);
+    show(&mut frames, "ሰላም");
+    assert!(draws(&frames, 'ሰ'), "no installed Ethiopic candidate was loaded: {:?}", registered(&frames));
 }

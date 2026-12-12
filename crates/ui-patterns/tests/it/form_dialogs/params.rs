@@ -537,6 +537,71 @@ fn a_range_row_moves_and_snaps_by_its_step() {
     assert_eq!(Param::new("on", "On", ParamKind::bool(false)).step(0.5), Param::new("on", "On", ParamKind::bool(false)), "other kinds are unchanged");
 }
 
+/// A whole-percent popup-slider row that steps from typed text (`step_from_typed`, photocraft#19641): Up over a typed,
+/// uncommitted number steps from it rather than from the value committed before, over an empty field from blank, and
+/// over text that is no number from the committed value; after each step the whole text is selected, so the next
+/// typed number replaces it.
+#[trial]
+fn a_popup_slider_row_that_steps_from_typed_text_steps_the_typed_number() {
+    let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+        .decimals(0)
+        .unit(UnitKind::Percent)
+        .popup_slider()
+        .step_from_typed();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![opacity], &values);
+    let number = |values: &Rc<RefCell<DialogFields>>| values.borrow().number("opacity").expect("a number");
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("51").key(Key::Enter, Modifiers::NONE).settle();
+    let committed = number(&values);
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("33.6").settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let up = number(&values);
+    assert!(up > 33.6 && up < committed, "Up steps from the typed 33.6, not from the committed {committed}: {up}");
+    fixture.type_text("4").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(number(&values), 4.0, "the step selected the whole text, so the typed 4 replaced it");
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let from_blank = number(&values);
+    assert!(from_blank > 0.0 && from_blank < 4.0, "Up over an empty field steps from blank: {from_blank}");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("abc").settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let past_text = number(&values);
+    assert!(past_text > from_blank, "Up over text that is no number steps the committed value: {from_blank} to {past_text}");
+    fixture.type_text("7").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(number(&values), 7.0, "the stepped number replaced the text and is selected, so the typed 7 replaced it");
+}
+
+/// `step_from_typed` is for Up and Down alone: Page Up over a typed number on the same row still steps the committed
+/// value, as on a popup-slider row without it.
+#[trial]
+fn a_popup_slider_row_that_steps_from_typed_text_pages_from_the_committed_value() {
+    let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+        .decimals(0)
+        .unit(UnitKind::Percent)
+        .popup_slider()
+        .step_from_typed();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![opacity], &values);
+    let number = |values: &Rc<RefCell<DialogFields>>| values.borrow().number("opacity").expect("a number");
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("51").key(Key::Enter, Modifiers::NONE).settle();
+    let committed = number(&values);
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("33.6").settle();
+    fixture.key(Key::PageUp, Modifiers::NONE).settle();
+    let paged = number(&values);
+    assert!(paged > committed, "Page Up steps the committed {committed}, not the typed 33.6: {paged}");
+}
+
 const CHOICE_TINT: craft_theme::Srgba = craft_theme::Srgba::rgb(0.7, 0.2, 0.4);
 
 fn choice_icons_form(fields: &mut DialogFields) -> ParamDialog<'_> {
@@ -925,6 +990,39 @@ fn a_blend_row_steps_and_picks_by_its_keys_inside_the_dialog() {
     }
     fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
     assert_eq!(held().as_deref(), Some("multiply"), "Down on the closed list skips the greyed mode");
+}
+
+/// A captionless preview and a text field still share a row when the dialog has room for both.
+#[trial]
+fn a_full_width_preview_fits_beside_its_name_field() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::display::{Picture, PictureSize};
+    use craft_ui::list::ThumbSize;
+
+    let choices = vec![
+        Param::custom("preview", Label::Empty, |ui, _, _| {
+            let render = || egui::ColorImage::filled([64, 64], Color32::BLACK);
+            Picture::new("Shape preview", 0, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
+        })
+        .full_width()
+        .beside_next(),
+        Param::new("name", "Name", ParamKind::text("Shape 1")),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParamDialog::new("shapeName", "Shape Name", choices.clone()).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 900.0)).settle();
+
+    let preview = fixture.by_label("Shape preview").expect("the named preview").rect;
+    let name = fixture
+        .by_role(Role::TEXT_INPUT)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Name"))
+        .expect("the Name field")
+        .rect;
+    assert!(preview.is_positive() && name.is_positive(), "both controls are visible: {preview:?}, {name:?}");
+    assert!(preview.right() <= name.left(), "the preview is to the left of Name: {preview:?}, {name:?}");
+    assert!(preview.top() < name.bottom() && name.top() < preview.bottom(), "the pair shares a line: {preview:?}, {name:?}");
 }
 
 #[trial]
@@ -1808,6 +1906,26 @@ fn a_length_row_reads_with_its_codec() {
     assert!(plain.zip(coded).is_some_and(|(plain, coded)| coded > plain), "the codec read the typed text: {plain:?} against {coded:?}");
 }
 
+// A popup-slider range row reads typed text with the row's codec when it has one (photocraft#19646).
+#[trial]
+fn a_popup_range_row_reads_with_its_codec() {
+    // A codec that reads a bare number as twice itself.
+    let doubled = craft_behavior::NumberCodec::new(craft_behavior::Reader::new().bare(2.0), 0);
+    let row = |key: &'static str, label: &'static str| Param::new(key, label, ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).popup_slider();
+    let params = vec![row("plain", "Plain"), row("coded", "Coded").codec(doubled)];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    for label in ["Plain", "Coded"] {
+        let field = fixture.by_label(label).expect("the popup range row");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, Modifiers::NONE).settle();
+    }
+    let (plain, coded) = (values.borrow().number("plain"), values.borrow().number("coded"));
+    // Equality, not ordering: a coded row that rejected the text keeps its default, which is above the plain row too.
+    assert_eq!(plain, Some(3.0), "the plain row read the typed number");
+    assert_eq!(coded, plain.map(|plain| plain * 2.0), "the codec read the typed text");
+}
+
 /// A range row with lengths shows its value in the shown unit and keeps the stored one, with a permanent slider and
 /// with a popup one; a bare typed number is in the shown unit.
 #[trial]
@@ -2009,6 +2127,29 @@ fn stacked_options_nest_each_rows_under_its_option() {
         "the row stands between its option and the next: {texts:?}"
     );
     assert!(size.bottom() <= at_most.top() + 1.0, "the second row stands under the second option: {texts:?}");
+}
+
+/// A full-width custom row beneath a stacked option keeps the room of the form behind its indent.
+#[trial]
+fn a_full_width_custom_row_under_a_stacked_option_keeps_form_width() {
+    let widths = Arc::new(std::sync::Mutex::new([0.0_f32; 2]));
+    let measure = |at: usize, key: &str| {
+        let widths = widths.clone();
+        Param::custom(key, "", move |ui, _, _| {
+            widths.lock().unwrap()[at] = ui.available_width();
+            ui.label("Detail")
+        })
+        .full_width()
+    };
+    let options = vec![("one".to_owned(), Label::from("First option")), ("two".to_owned(), Label::from("Second option"))];
+    let rows = vec![
+        measure(0, "standalone"),
+        Param::new("kind", "Kind", ParamKind::radio(options, Some("one".to_owned()))).stacked_options(),
+        measure(1, "nested").under_option("one"),
+    ];
+    inline_texts(rows);
+    let [standalone, nested] = *widths.lock().unwrap();
+    assert!(standalone > 0.0 && nested > standalone / 2.0, "the nested row takes the form width behind its indent: {nested}/{standalone}");
 }
 
 /// Production's Background: a row under an option of a row of options stands right after that option on its line,

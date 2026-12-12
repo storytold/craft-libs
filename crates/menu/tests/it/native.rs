@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use craft_behavior::{EditCommand, Input, Intent};
 use craft_keymap::Mods;
 use craft_menu::{
-    Alternate, Attempt, Backend, Builtin, Chord, ClipboardKeys, CommandRef, Dispatch, Event, Gate, ItemState, LayoutOptions, MenuBar, NativeMenu,
-    REBUILD_RETRY, RebuildRetry, apply_state, mac_layout, structure_key,
+    Alternate, Attempt, Backend, Builtin, Chord, ClipboardKeys, CommandRef, Dispatch, Event, Gate, Item, ItemKind, ItemState, LayoutOptions, Menu,
+    MenuBar, NativeMenu, REBUILD_RETRY, RebuildRetry, apply_state, mac_layout, structure_key,
 };
 use craft_ui::contract::{
     Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Show as _, ShowContainer as _, Tracked,
@@ -657,6 +657,20 @@ fn apply_state_with_no_change_keeps_the_revision() {
     let moved = model.revision();
     apply_state(&mut model, |command| ItemState::default().enabled(*command != cmd("file.new")));
     assert_eq!(model.revision(), moved, "and the same changed state again does not");
+}
+
+/// A frame's bool checked state sets a check item and leaves a mixed mark as the model gave it: the dash is the
+/// app's own statement, not something a plain checked state clears.
+#[trial]
+fn apply_state_sets_a_check_item_and_keeps_a_mixed_mark() {
+    let mut model = Tracked::new(MenuBar::new(vec![Menu::new(
+        "Edit",
+        vec![Item::new("edit.undo", "Undo").mixed().into(), Item::new("edit.redo", "Redo").check(false).into()],
+    )]));
+    let redo = cmd("edit.redo");
+    apply_state(&mut model, |command| ItemState::default().checked(Some(*command == redo)));
+    let kinds: Vec<ItemKind> = model.items().iter().map(|it| it.kind).collect();
+    assert_eq!(kinds, [ItemKind::Mixed, ItemKind::Check(true)], "the check item took the state and the mixed mark stayed dashed");
 }
 
 /// Menus whose build failed are not built again before their retry is due, are built once when it

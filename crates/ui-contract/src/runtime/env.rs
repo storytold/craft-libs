@@ -426,7 +426,7 @@ pub struct Inherited {
     pub(crate) tab_toggles_chrome: bool,
     /// `RootEnv::escape_leaves_fields`.
     pub(crate) escape_leaves_fields: bool,
-    /// `RootEnv::shortcuts_repeat`: the key stage reads only it, so no view's key covers it.
+    /// `RootEnv::shortcuts_repeat`: the default used when command dispatch has no viewport override.
     pub(crate) shortcuts_repeat: bool,
     /// `RootEnv::cursor_follows_zoom`: painted cursor images follow the interface zoom.
     pub(crate) cursor_follows_zoom: bool,
@@ -619,7 +619,8 @@ impl Scoped {
     }
 
     /// Starts a layer from its opener's scope: the inherited group stays, the layer-local fields start fresh, and the
-    /// layer is no line of a bar it was opened from. A layer's content measures and runs in this.
+    /// layer is no line of a bar it was opened from and does not stand on the move band of a title bar it was opened
+    /// from (`OnMoveBand`). A layer's content measures and runs in this.
     ///
     /// A layer's controls stand at the opener's size, unless the app starts every layer at the root size
     /// ([`LayerSize::Root`]): then a menu or a pick list opened from a status bar's small controls has the rows of
@@ -661,6 +662,7 @@ impl Scoped {
         self.surface = SurfaceKind::Background;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
+        self.inherited_mut().values.set(windows::OnMoveBand(false));
     }
 
     /// Ends the layout room of the enclosing body: its flow grid and content column. The axes the body sizes from its

@@ -102,6 +102,11 @@ impl Tokenizer {
         self.languages.iter().find(|(c, _)| c == code).map(|x| x.1)
     }
 
+    /// The id of a special (added) token such as `<|en|>` or `<|nospeech|>`.
+    pub fn special_id(&self, name: &str) -> Option<u32> {
+        self.special.get(name).copied()
+    }
+
     pub fn is_timestamp(&self, id: u32) -> bool {
         id >= self.timestamp_begin
     }
