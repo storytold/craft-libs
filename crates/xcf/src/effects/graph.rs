@@ -162,8 +162,11 @@ pub fn parse<'a>(raw: &'a str, declarations: &[Operation<'_>], budget: &mut Budg
     let before = budget.retained;
     let result = (|| {
         poll(keep_going)?;
+        if raw.len() > MAX_BYTES {
+            return Err(invalid("invalid graph length"));
+        }
         budget.work.charge(raw.len().max(1))?;
-        if raw.len() > MAX_BYTES || raw.contains('\0') {
+        if raw.contains('\0') {
             return Err(invalid("invalid graph length or embedded NUL"));
         }
         let mut reader = Decoder {
@@ -314,17 +317,18 @@ impl<'s> Decoder<'s, '_> {
                     if self.label_sources[index].is_some() {
                         return Err(invalid("cyclic graph reference"));
                     }
-                    let selected = self.labels[index].input;
-                    if let Input::Node(n) = selected {
-                        let ordinal = self.nodes[n].source_ordinal;
-                        let declaration = self.declarations_for_node(n)?;
-                        let mut props = std::mem::take(&mut self.nodes[n].properties);
-                        self.properties(&mut props, declaration, ordinal, None)?;
-                        self.nodes[n].properties = props;
-                    }
-                    current = Some(selected);
+                    current = Some(self.labels[index].input);
                 }
-                Some(_) => return Err(invalid("assignment without a graph operation")),
+                Some(_) => {
+                    let Some(Input::Node(n)) = current else {
+                        return Err(invalid("assignment without a graph operation"));
+                    };
+                    let ordinal = self.nodes[n].source_ordinal;
+                    let declaration = self.declarations_for_node(n)?;
+                    let mut properties = std::mem::take(&mut self.nodes[n].properties);
+                    self.properties(&mut properties, declaration, ordinal, None)?;
+                    self.nodes[n].properties = properties;
+                }
                 None => {
                     let operation = self.word()?;
                     if operation.is_empty() || self.source_nodes >= MAX_NODES {
@@ -340,6 +344,7 @@ impl<'s> Decoder<'s, '_> {
                     self.properties(&mut properties, declaration, source_ordinal, Some(depth))?;
                     let target = Input::Node(self.nodes.len());
                     append(&mut self.nodes, Node { source_ordinal, operation, input: current, properties }, self.budget)?;
+                    self.budget.work.charge(self.labels.len())?;
                     for (label, pending) in self.labels.iter_mut().zip(&mut self.label_sources) {
                         if *pending == Some(source_ordinal) {
                             label.input = target;
@@ -418,6 +423,7 @@ impl<'s> Decoder<'s, '_> {
             };
             poll(self.keep_going)?;
             if property < props.len() {
+                self.budget.work.charge(self.diagnostics.len())?;
                 self.diagnostics.retain(|diagnostic| match *diagnostic {
                     Diagnostic::UnsupportedInteger { source_ordinal: s, property: p }
                     | Diagnostic::UnknownProperty { source_ordinal: s, property: p } => (s, p) != (source_ordinal, property),

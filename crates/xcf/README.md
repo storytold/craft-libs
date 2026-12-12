@@ -74,9 +74,9 @@ these interpretations as established format facts.
 
 For a nonfinal uncompressed tile, the reader prefers its computed sample extent
 when that extent ends exactly at the next primary tile pointer. An unused mip
-pointer into those samples does not override that extent, including when the
-header-shaped bytes reach the next primary pointer. Both pixel APIs apply this
-same acceptance policy.
+pointer at the start of or inside those samples does not override that extent.
+The exception uses the original next primary pointer, even when another dummy
+already shortened the frame. Both pixel APIs apply this acceptance policy.
 
 A shortened tile followed by an unused level header can have the same bytes
 as a complete tile with a header-shaped suffix. The [published XCF format
@@ -142,6 +142,10 @@ inputs do not settle the missing effect/colour/text provenance listed above.
 It keeps the raw string, ordered property spellings, labels, dependency-first
 nodes and indexed diagnostics. It never runs an operation, opens a resource
 or interprets configuration. Relative coefficients stay unresolved.
+Properties and indexed diagnostics describe the final projection. A reference
+edit replaces an earlier scalar value and its diagnostic. The complete string,
+including superseded assignments and their spelling, remains in `Graph.raw`.
+
 Unsupported absolute integers keep their spelling and a diagnostic. Invalid
 syntax, unsupported color forms and malformed relative coefficients return
 an error.

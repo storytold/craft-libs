@@ -59,15 +59,18 @@ fn integer(text: &str) -> Option<i128> {
     let magnitude = text.strip_prefix(['+', '-']).unwrap_or(text);
     let (mantissa, power) = match magnitude.split_once(['e', 'E']) {
         None => (magnitude, 0),
-        Some((base, exp)) => (base, exp.parse::<i32>().ok()?),
+        // The finite-number parse already validated the exponent's spelling.
+        // A huge exponent can still describe zero or a fraction that truncates to zero.
+        Some((base, exp)) => (base, exp.parse::<i64>().unwrap_or_else(|_| if exp.starts_with('-') { i64::MIN } else { i64::MAX })),
     };
     let digits = mantissa.find('.').unwrap_or(mantissa.len());
-    let places = i32::try_from(digits).ok()?.checked_add(power)?;
+    let places = i64::try_from(digits).ok()?.saturating_add(power);
     if places <= 0 {
         return Some(0);
     }
     let mut whole = 0i128;
-    let mut left = usize::try_from(places).ok()?;
+    // There is no need to represent more trailing zeros than an i128 can hold.
+    let mut left = usize::try_from(places).unwrap_or(usize::MAX).min(mantissa.len().saturating_add(40));
     for digit in mantissa.bytes().filter(|&ch| ch != b'.') {
         if left == 0 {
             break;

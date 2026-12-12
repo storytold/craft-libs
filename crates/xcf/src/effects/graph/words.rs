@@ -61,6 +61,8 @@ pub(super) fn tokenize(raw: &str, budget: &mut Budget, keep: &dyn Fn() -> bool) 
     let mut word = Word::default();
     let mut quote = None;
     let mut comment = false;
+    // '[' may finish a structural token without ending the logical shell word.
+    let mut attached_opener = false;
     let mut chars = raw.chars();
     let mut count = 0usize;
     while let Some(ch) = chars.next() {
@@ -91,7 +93,7 @@ pub(super) fn tokenize(raw: &str, budget: &mut Budget, keep: &dyn Fn() -> bool) 
                         word.started = true;
                     }
                 }
-                '#' if !word.started && word.closing == 0 => comment = true,
+                '#' if !attached_opener && !word.started && word.closing == 0 => comment = true,
                 ']' => word.closing += 1,
                 '[' if word.text.is_empty() && word.closing == 0 => {
                     if word.key.is_none() {
@@ -100,9 +102,13 @@ pub(super) fn tokenize(raw: &str, budget: &mut Budget, keep: &dyn Fn() -> bool) 
                     word.started = false;
                     word.finish(&mut out, budget)?;
                     emit(&mut out, Token::Open, budget)?;
+                    attached_opener = true;
                 }
                 '{' if word.text.is_empty() => return Err(invalid("graph keyframe syntax is unsupported")),
-                c if c.is_ascii_whitespace() => word.finish(&mut out, budget)?,
+                c if c.is_ascii_whitespace() => {
+                    word.finish(&mut out, budget)?;
+                    attached_opener = false;
+                }
                 _ => word.add(ch, budget)?,
             }
         }

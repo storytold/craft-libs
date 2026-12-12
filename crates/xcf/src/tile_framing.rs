@@ -42,9 +42,9 @@ impl TileFrames {
     /// byte, so an unused pointer inside such a span cannot displace its pixels.
     pub(super) fn bound_dummy(&mut self, dummy: Range<usize>, raw_size: impl FnOnce(usize) -> Option<usize>) {
         let index = self.0.partition_point(|frame| frame.end <= dummy.start);
-        let has_next = index + 1 < self.0.len();
         let Some(frame) = self.0.get(index) else { return };
-        if frame.start < dummy.start && has_next && raw_size(index) == Some(frame.len()) {
+        let next_primary = self.0.get(index + 1).map(|next| next.start);
+        if frame.start <= dummy.start && next_primary == Some(frame.end) && raw_size(index) == Some(frame.len()) {
             return;
         }
         for frame in self.0.iter_mut().skip(index).take_while(|frame| frame.start < dummy.end) {

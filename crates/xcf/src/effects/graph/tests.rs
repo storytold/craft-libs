@@ -174,6 +174,9 @@ fn unquoted_keyframe_openers_are_rejected_even_after_empty_quotes() {
 fn comments_use_the_character_before_a_continuation() {
     let same = read("over aux=[#note\n invert-linear]");
     let continued = read("over aux=[\\\n#note\n invert-linear]");
+    assert_eq!(same.nodes.iter().map(|node| node.operation.as_str()).collect::<Vec<_>>(), ["#note", "invert-linear", "over"]);
+    assert_eq!(same.nodes[1].input, Some(Input::Node(0)));
+    assert_eq!(same.nodes[2].properties[0].value, Value::Input(Input::Node(1)));
     assert_eq!(continued.nodes, same.nodes);
     assert_eq!(continued.diagnostics, same.diagnostics);
     assert_eq!(continued.output, same.output);
@@ -1025,4 +1028,52 @@ fn transient_reference_words_do_not_consume_retained_capacity() {
     assert_eq!(graph.labels, selected.labels);
     assert_eq!(direct.remaining_storage(), repeated.remaining_storage());
     assert!(repeated.remaining_work() < direct.remaining_work());
+}
+
+#[test]
+fn oversized_graph_leaves_work_for_the_next_effect() {
+    let mut budget = Budget::new(1 << 20, 1024);
+    let too_large = "x".repeat(MAX_BYTES + 1);
+    let error = parse(&too_large, SCHEMA, &mut budget, &|| true).unwrap_err();
+    assert!(error.to_string().contains("invalid graph length"));
+    assert!(parse("invert-linear", SCHEMA, &mut budget, &|| true).is_ok());
+}
+
+#[test]
+fn scalar_edits_continue_after_an_alias_for_a_resolved_node() {
+    let graph = read("gain id=x n=1 ref=x id=y n=2");
+    assert_eq!(graph.nodes[0].properties[0].value, Value::Number(2.0));
+    assert_eq!(graph.labels.iter().map(|label| label.input).collect::<Vec<_>>(), [Input::Node(0); 2]);
+    for raw in ["id=x ref=x id=y n=2", "over aux=[gain] id=x ref=x id=y aux=[invert-linear]"] {
+        assert!(parse(raw, SCHEMA, &mut Budget::default(), &|| true).is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn pending_label_resolution_charges_work() {
+    let raw = "id=x gain";
+    let mut budget = Budget::new(1 << 20, raw.len());
+    assert!(matches!(parse(raw, &[], &mut budget, &|| true), Err(Error::Limit(Limit::Work))));
+    assert!(parse(raw, &[], &mut Budget::default(), &|| true).is_ok());
+}
+
+#[test]
+fn diagnostic_replacement_charges_work() {
+    let raw = "gain id=x p=1 ref=x p=2";
+    // Two one-byte name matches and one pending label fits, but not the
+    // diagnostic scan.
+    let mut budget = Budget::new(1 << 20, raw.len() + 2 + 2 + 1);
+    assert!(matches!(parse(raw, &[], &mut budget, &|| true), Err(Error::Limit(Limit::Work))));
+    assert!(parse(raw, &[], &mut Budget::default(), &|| true).is_ok());
+}
+
+#[test]
+fn extreme_integer_exponents_can_still_truncate_to_zero() {
+    for literal in ["0e2147483647", "0e9999999999999999999999", "-4e-9999999999999999999999"] {
+        let raw = format!("gain signed={literal} seed={literal}");
+        let graph = read(&raw);
+        assert_eq!(graph.nodes[0].properties[0].value, Value::Integer(0), "{literal}");
+        assert_eq!(graph.nodes[0].properties[1].value, Value::UnsignedInteger(0), "{literal}");
+        assert!(graph.diagnostics.is_empty(), "{literal}");
+    }
 }

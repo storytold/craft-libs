@@ -146,3 +146,23 @@ fn adjacent_structures_leave_exactly_the_two_grayscale_tiles() {
         assert_eq!(tiles, [&[7; 128][..], &[9, 11][..]]);
     }
 }
+
+#[test]
+fn a_dummy_at_an_exact_raw_tile_start_is_incidental() {
+    let (file, header) = fixture(4, 16, 64, [88, 152]);
+    let mut frames = read(&file, header, 64, 4, 2, &|| true).unwrap();
+    frames.bound_dummy(88..100, |_| Some(64));
+    assert_eq!(frames.ranges().collect::<Vec<_>>(), [88..152, 152..FILE_SIZE]);
+}
+
+#[test]
+fn a_shortened_frame_does_not_masquerade_as_a_pair_of_adjacent_primary_pointers() {
+    for candidates in [[152..164, 136..148], [136..148, 152..164]] {
+        let (file, header) = fixture(4, 16, 64, [88, 166]);
+        let mut frames = read(&file, header, 64, 4, 2, &|| true).unwrap();
+        for dummy in candidates {
+            frames.bound_dummy(dummy, |_| Some(64));
+        }
+        assert_eq!(frames.ranges().collect::<Vec<_>>(), [88..136, 166..FILE_SIZE]);
+    }
+}

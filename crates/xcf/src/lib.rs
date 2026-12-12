@@ -408,8 +408,6 @@ pub struct Layer {
     pub name: String,
     /// `PROP_FLOATING_SELECTION`: the layer is a floating selection, not part of the stack.
     pub floating_selection: bool,
-    // Source wire identity; never dereferenced to infer an unrecorded encoding.
-    floating_target: Option<u64>,
     // Complete parsed drawable framing, excluded from all pixel entry points.
     source_record: std::ops::Range<usize>,
     /// 0 to 1: `PROP_FLOAT_OPACITY` when present (it wins whatever the order), else
@@ -473,7 +471,6 @@ impl PartialEq for Layer {
             layer_type,
             name,
             floating_selection,
-            floating_target,
             opacity,
             mode,
             visible,
@@ -505,7 +502,6 @@ impl PartialEq for Layer {
             && *layer_type == other.layer_type
             && *name == other.name
             && *floating_selection == other.floating_selection
-            && *floating_target == other.floating_target
             && *opacity == other.opacity
             && *mode == other.mode
             && *visible == other.visible
@@ -757,28 +753,38 @@ impl<'a> Xcf<'a> {
             let mut n = 0;
             let mut first_target = usize::MAX;
             let width = if c.wide { 8 } else { 4 };
+            // The tolerant optional scan can look past the last validated slot.
+            // Keep c.pos at the end of confirmed framing for hierarchy and pixel reads.
+            let mut scan = c.at(c.pos);
             loop {
                 if !keep_going() {
                     return Err(Error::Cancelled);
                 }
                 // A missing terminator must not turn target bytes into pointer
                 // slots or enlarge the envelope enough to discard its prefix.
-                if c.pos.checked_add(width).is_none_or(|end| end > first_target) {
+                let slot = scan.pos;
+                if slot.checked_add(width).is_none_or(|end| end > first_target) {
                     break;
                 }
-                let Ok(pointer) = c.ptr() else { break };
+                let Ok(pointer) = scan.ptr() else { break };
                 if let Some(source) = &mut path_sources {
-                    source.minimum_end = c.pos;
+                    source.minimum_end = scan.pos;
                 }
                 if pointer == 0 {
+                    if c.pos == slot {
+                        c.pos = scan.pos;
+                    }
                     if let Some(source) = &mut path_sources {
-                        source.end = Some(c.pos);
+                        source.end = Some(scan.pos);
                     }
                     break;
                 }
                 // A malformed backward offset cannot revoke earlier forward
                 // entries or pretend its target starts before the table itself.
-                if pointer >= c.pos {
+                if pointer >= scan.pos {
+                    if c.pos == slot && pointer < scan.b.len() && n < MAX_CHANNELS {
+                        c.pos = scan.pos;
+                    }
                     first_target = first_target.min(pointer);
                     if let Some(source) = &mut path_sources {
                         source.target_start = Some(first_target);
@@ -885,8 +891,8 @@ impl<'a> Xcf<'a> {
             return Err(Error::Cancelled);
         }
         let (source_channels, indexed) = layer.source_layout(self.image.base_type)?;
-        let px =
-            self.hierarchy_excluding(layer.hierarchy, source_channels, indexed, std::slice::from_ref(&layer.source_record), budget, keep_going)?;
+        let head = self.hierarchy_head(layer.hierarchy, source_channels)?;
+        let px = self.decode_hierarchy(&head, source_channels, indexed, std::slice::from_ref(&layer.source_record), budget, keep_going)?;
         if (px.width, px.height) != (layer.width, layer.height) {
             let (name, lw, lh) = (&layer.name, layer.width, layer.height);
             return Err(invalid(format!("layer '{name}' pixels are {}x{} where {lw}x{lh} were declared", px.width, px.height)));
@@ -933,17 +939,25 @@ impl<'a> Xcf<'a> {
             return Err(Error::Cancelled);
         }
         let record = self.channel_record(ptr, owner, keep_going)?;
-        self.with_channel(record, owner, |hierarchy, spans| self.hierarchy_excluding(hierarchy, 1, false, spans, budget, keep_going))
+        let dimensions = record.dimensions;
+        self.with_channel(record, owner, |hierarchy, spans| {
+            let head = self.hierarchy_head(hierarchy, 1)?;
+            if (head.width, head.height) != dimensions {
+                return Err(invalid("channel hierarchy dimensions do not match the record"));
+            }
+            self.decode_hierarchy(&head, 1, false, spans, budget, keep_going)
+        })
     }
 
     #[cfg(test)]
     fn hierarchy(&self, hptr: usize, source_channels: usize, indexed: bool, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<Pixels> {
-        self.hierarchy_excluding(hptr, source_channels, indexed, &[], budget, keep_going)
+        let head = self.hierarchy_head(hptr, source_channels)?;
+        self.decode_hierarchy(&head, source_channels, indexed, &[], budget, keep_going)
     }
 
-    fn hierarchy_excluding(
+    fn decode_hierarchy(
         &self,
-        hptr: usize,
+        head: &samples::HierarchyHead,
         source_channels: usize,
         indexed: bool,
         excluded: &[std::ops::Range<usize>],
@@ -951,14 +965,13 @@ impl<'a> Xcf<'a> {
         keep_going: &dyn Fn() -> bool,
     ) -> Result<Pixels> {
         let precision = self.image.precision;
-        let head = self.hierarchy_head(hptr, source_channels)?;
         let (w, h, bpp) = (head.width, head.height, head.bpp);
         let channels = if indexed { source_channels + 2 } else { source_channels };
         let count = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(channels)).ok_or_else(|| invalid("drawable overflow"))?;
         let bytes = count.checked_mul(4).ok_or_else(|| invalid("drawable overflow"))?;
         *budget = budget.checked_sub(bytes).ok_or_else(|| invalid("the layers exceed the pixel limit"))?;
         let across = w.div_ceil(TILE) as usize;
-        let tiles = self.hierarchy_tiles(&head, false, excluded, keep_going)?.ok_or_else(|| invalid("missing first tile"))?;
+        let tiles = self.hierarchy_tiles(head, false, excluded, keep_going)?.ok_or_else(|| invalid("missing first tile"))?;
         if !keep_going() {
             return Err(Error::Cancelled);
         }
@@ -1088,7 +1101,6 @@ fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<La
         layer_type,
         name,
         floating_selection: false,
-        floating_target: None,
         source_record: source_start..c.pos,
         opacity: 1.0,
         mode: 0,
@@ -1120,14 +1132,7 @@ fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<La
     for p in &lprops {
         let v = be_u32(p.data).unwrap_or(0);
         match p.kind {
-            5 => {
-                l.floating_selection = true;
-                l.floating_target = if c.wide {
-                    p.data.try_into().ok().map(u64::from_be_bytes)
-                } else {
-                    p.data.try_into().ok().map(u32::from_be_bytes).map(u64::from)
-                };
-            }
+            5 => l.floating_selection = true,
             6 => l.opacity = (v.min(255) as f32) / 255.0,
             33 => float_opacity = be_f32(p.data).filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0)).or(float_opacity),
             7 => l.mode = v,

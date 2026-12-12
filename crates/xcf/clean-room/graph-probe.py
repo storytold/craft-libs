@@ -70,7 +70,10 @@ def cases():
 
 def observe(exe, args, fields):
     cmd = args if args[0].startswith("--") else ["-X", "--", *args]
-    proc = subprocess.run([exe, *cmd], capture_output=True, timeout=15, check=False)
+    try:
+        proc = subprocess.run([exe, *cmd], capture_output=True, timeout=15, check=False)
+    except subprocess.TimeoutExpired as timeout:
+        return dict(argv=cmd, outcome="timeout", timeout_seconds=timeout.timeout)
     stdout = proc.stdout.decode("utf-8", errors="replace")
     rec = dict(argv=cmd, status=proc.returncode, stderr=bool(proc.stderr.strip()))
     if cmd[0] == "--info":

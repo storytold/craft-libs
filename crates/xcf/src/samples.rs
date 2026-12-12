@@ -223,7 +223,7 @@ pub(super) struct ChannelRecord<'a> {
     selection: bool,
     pointer: usize,
     span: std::ops::Range<usize>,
-    dimensions: (u32, u32),
+    pub(super) dimensions: (u32, u32),
 }
 
 impl<'a> Xcf<'a> {
@@ -529,8 +529,8 @@ impl<'a> Xcf<'a> {
         let (mut w, mut h) = (width, height);
         for index in 0..32 {
             charge(pointer_bytes)?;
-            let offset = cursor.ptr()?;
-            if offset == 0 {
+            let wire_offset = cursor.wire_ptr()?;
+            if wire_offset == 0 {
                 return Ok(HierarchyHead { header: pointer..cursor.pos, width, height, bpp, level, unused });
             }
             if index == 31 {
@@ -538,6 +538,8 @@ impl<'a> Xcf<'a> {
             }
             w /= 2;
             h /= 2;
+            // An inaccessible unused level is still a level on the wire.
+            let Ok(offset) = usize::try_from(wire_offset) else { continue };
             if let Some(end) = offset.checked_add(12).filter(|&end| end <= cursor.b.len()) {
                 charge(12)?;
                 let mut dummy = cursor.at(offset);
@@ -590,12 +592,17 @@ impl<'a> Xcf<'a> {
             return Ok(None);
         }
         let mut frames = crate::tile_framing::read(self.c.b, head.header.clone(), head.level, pointer_bytes, count, keep_going)?;
-        frames.exclude_owner(&(0..self.c.pos))?;
+        let image_header = 0..self.c.pos;
+        frames.exclude_owner(&image_header)?;
         for span in excluded {
             frames.exclude_owner(span)?;
         }
         for dummy in &head.unused {
-            if overlaps(dummy, &level) || overlaps(dummy, &head.header) || excluded.iter().any(|span| overlaps(dummy, span)) {
+            if overlaps(dummy, &image_header)
+                || overlaps(dummy, &level)
+                || overlaps(dummy, &head.header)
+                || excluded.iter().any(|span| overlaps(dummy, span))
+            {
                 continue;
             }
             frames.bound_dummy(dummy.clone(), |index| {
