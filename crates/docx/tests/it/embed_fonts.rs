@@ -159,6 +159,90 @@ fn faces_rejected_by_the_slot_limit_do_not_consume_the_byte_budget() {
 }
 
 #[test]
+fn a_face_the_byte_budget_stops_keeps_its_slot() {
+    let mut d = doc("F62");
+    let mut table = String::from(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+    );
+    let mut manifest = format!("P\tword/fontTable.xml\t{FONT_TABLE_CT}\n");
+    let mut fonts: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut id = 0;
+    for i in 0..62 {
+        table.push_str(&format!(r#"<w:font w:name="F{i}"><w:embedRegular r:id="rId{id}" w:fontKey="{KEY}"/></w:font>"#));
+        let part = format!("word/fonts/font{id}.odttf");
+        manifest.push_str(&format!("P\t{part}\t{OBFUSCATED_FONT_CT}\n"));
+        manifest.push_str(&format!("R\tword/fontTable.xml\trId{id}\t{FONT_REL}\t{part}\tI\n"));
+        fonts.push((part, vec![1u8; 64]));
+        id += 1;
+    }
+    // The last font has a second face, so the table holds 64 faces.
+    table.push_str(&format!(
+        r#"<w:font w:name="F62"><w:embedRegular r:id="rId{id}" w:fontKey="{KEY}"/><w:embedBold r:id="rId{}" w:fontKey="{KEY}"/></w:font>"#,
+        id + 1
+    ));
+    for _ in 0..2 {
+        let part = format!("word/fonts/font{id}.odttf");
+        manifest.push_str(&format!("P\t{part}\t{OBFUSCATED_FONT_CT}\n"));
+        manifest.push_str(&format!("R\tword/fontTable.xml\trId{id}\t{FONT_REL}\t{part}\tI\n"));
+        fonts.push((part, vec![1u8; 64]));
+        id += 1;
+    }
+    table.push_str("</w:fonts>");
+    let fonts: Vec<(&str, Vec<u8>)> = fonts.iter().map(|(part, bytes)| (part.as_str(), bytes.clone())).collect();
+    keep(&mut d, &table, &manifest, &fonts);
+
+    // Three big replacements leave the budget short of a fourth.
+    let mut requests: Vec<FontToEmbed> =
+        (0..3).map(|i| FontToEmbed { name: format!("F{i}"), faces: vec![(FontFace::Regular, vec![2u8; 16 * 1024 * 1024])] }).collect();
+    requests.push(FontToEmbed { name: "F62".into(), faces: vec![(FontFace::Regular, vec![3u8; 64]), (FontFace::Bold, vec![4u8; 16 * 1024 * 1024])] });
+    requests.push(FontToEmbed { name: "New".into(), faces: vec![(FontFace::Regular, vec![5u8; 64])] });
+    craft_docx::embed_fonts(&mut d, &requests);
+
+    let written = text(&unzip(&craft_docx::write(&d).unwrap()), "word/fontTable.xml");
+    assert!(!written.contains("w:name=\"New\""), "the table keeps its 64 faces: {written}");
+    assert!(written.contains("w:embedBold"), "the face the budget stopped stays: {written}");
+    assert_eq!(written.matches("<w:embed").count(), 64, "{written}");
+}
+
+#[test]
+fn a_replacement_at_the_relationship_limit_still_succeeds() {
+    let mut d = doc("F0");
+    let mut table = String::from(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+    );
+    let mut manifest = format!("P\tword/fontTable.xml\t{FONT_TABLE_CT}\n");
+    let mut fonts: Vec<(String, Vec<u8>)> = Vec::new();
+    for i in 1..=1024 {
+        table.push_str(&format!(r#"<w:font w:name="F{i}"><w:embedRegular r:id="rId{i}" w:fontKey="{KEY}"/></w:font>"#));
+        let part = format!("word/fonts/font{i}.odttf");
+        manifest.push_str(&format!("P\t{part}\t{OBFUSCATED_FONT_CT}\n"));
+        manifest.push_str(&format!("R\tword/fontTable.xml\trId{i}\t{FONT_REL}\t{part}\tI\n"));
+        fonts.push((part, vec![1u8; 64]));
+    }
+    table.push_str("</w:fonts>");
+    let fonts: Vec<(&str, Vec<u8>)> = fonts.iter().map(|(part, bytes)| (part.as_str(), bytes.clone())).collect();
+    keep(&mut d, &table, &manifest, &fonts);
+
+    let request = FontToEmbed { name: "F1".into(), faces: vec![(FontFace::Bold, vec![6u8; 64]), (FontFace::Regular, vec![7u8; 64])] };
+    assert_eq!(craft_docx::embed_fonts(&mut d, &[request]), 1);
+
+    let files = unzip(&craft_docx::write(&d).unwrap());
+    let table = text(&files, "word/fontTable.xml");
+    assert!(!table.contains("embedBold"), "the new face does not fit: {table}");
+    let rels = text(&files, "word/_rels/fontTable.xml.rels");
+    assert_eq!(rels.matches("<Relationship ").count(), 1024, "{rels}");
+    let id = table
+        .split("<w:font w:name=\"F1\">")
+        .nth(1)
+        .and_then(|entry| entry.split("r:id=\"").nth(1))
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_default()
+        .to_string();
+    assert_ne!(id, "rId1", "the face is replaced: {table}");
+    assert!(rels.contains(&format!("Id=\"{id}\"")), "the replacement's relationship is there: {rels}");
+}
+
+#[test]
 fn faces_are_inserted_before_whitespace_padded_font_closing_tags() {
     let mut d = doc("A");
     let table = r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="Other"></w:font><w:font w:name="A">  </w:font   ></w:fonts>"#;

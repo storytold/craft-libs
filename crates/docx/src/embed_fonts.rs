@@ -108,6 +108,84 @@ struct OldFace {
     child: Child,
 }
 
+/// The faces a group of requests may write: the ones that fit the table's face count and the
+/// package's limits. A face that replaces one the table has takes its place; the relationship it
+/// replaces goes, so it fits whatever the table had room for.
+fn admit_faces<'a>(
+    candidates: &[(FontFace, &'a [u8])],
+    old_faces: &[OldFace],
+    existing_faces: usize,
+    manifest: &EmbeddedManifest,
+    table_key: &str,
+    references: &BTreeMap<&str, usize>,
+) -> Vec<(FontFace, &'a [u8])> {
+    // The relationships the replacements free: one only when every reference to it is a face
+    // this call replaces.
+    let mut replaced_by_id: BTreeMap<String, usize> = BTreeMap::new();
+    for (face, _) in candidates {
+        if let Some(old) = old_face(old_faces, *face)
+            && let Some(id) = old.child.attr("r:id")
+        {
+            *replaced_by_id.entry(id.to_string()).or_default() += 1;
+        }
+    }
+    let mut committed_rels = manifest.parts.get(table_key).map_or(0, |p| p.rels.len());
+    let mut committed_parts = manifest.parts.values().filter(|p| p.content_type == OBFUSCATED_FONT).count();
+    let mut additions = 0usize;
+    let mut admitted: Vec<(FontFace, &'a [u8])> = Vec::new();
+    let mut admitted_by_id: BTreeMap<String, usize> = BTreeMap::new();
+    // The replacements first: they take the place of a face that is there, and the relationship
+    // they replace goes.
+    let mut ordered: Vec<(FontFace, &'a [u8])> = Vec::new();
+    ordered.extend(candidates.iter().copied().filter(|(face, _)| old_face(old_faces, *face).is_some()));
+    ordered.extend(candidates.iter().copied().filter(|(face, _)| old_face(old_faces, *face).is_none()));
+    for (face, bytes) in ordered {
+        let old_id = old_face(old_faces, face).and_then(|old| old.child.attr("r:id")).map(str::to_string);
+        // The relationship goes when this face is the last one that names it.
+        let completes = old_id.as_ref().is_some_and(|id| {
+            references.get(id.as_str()).copied().unwrap_or(0) == replaced_by_id.get(id).copied().unwrap_or(0)
+                && admitted_by_id.get(id).copied().unwrap_or(0) + 1 == replaced_by_id.get(id).copied().unwrap_or(0)
+        });
+        let mut new_rels = committed_rels + 1;
+        let mut new_parts = committed_parts + 1;
+        if completes {
+            new_rels -= 1;
+            // The part the relationship names goes too, when nothing else points at it.
+            let target = old_id
+                .as_ref()
+                .and_then(|id| manifest.parts.get(table_key).and_then(|p| p.rels.iter().find(|r| &r.id == id)).map(|r| r.target.clone()));
+            let shared = target
+                .as_ref()
+                .is_some_and(|target| manifest.parts.values().any(|p| p.rels.iter().any(|r| r.target == *target && Some(&r.id) != old_id.as_ref())));
+            if !shared {
+                new_parts -= 1;
+            }
+        }
+        let addition = old_face(old_faces, face).is_none();
+        if addition && existing_faces + additions + 1 > MAX_EMBEDDED_FONTS {
+            continue;
+        }
+        if new_rels > crate::package::MAX_EMBEDDED_RELS || new_parts > crate::package::MAX_EMBEDDED_PARTS {
+            continue;
+        }
+        committed_rels = new_rels;
+        committed_parts = new_parts;
+        if addition {
+            additions += 1;
+        }
+        if let Some(id) = old_id {
+            *admitted_by_id.entry(id).or_default() += 1;
+        }
+        admitted.push((face, bytes));
+    }
+    admitted
+}
+
+/// The face an entry has for this kind of face, if it has one.
+fn old_face(old: &[OldFace], face: FontFace) -> Option<&OldFace> {
+    old.iter().find(|old| old.face == face)
+}
+
 /// Write `files` into `doc`: the fonts' files as obfuscated parts, listed in the document's
 /// font table. Returns how many fonts were written.
 pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
@@ -148,55 +226,26 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
         }
         // Find the entry before allocating anything, so a table we cannot edit is left alone.
         let Some(entry) = table.entry(&name) else { continue };
-        let replacing = entry.as_ref().map_or(0, |(_, old)| old.iter().filter(|old| requested.iter().any(|(face, _)| face == &old.face)).count());
-        let available = MAX_EMBEDDED_FONTS.saturating_sub(existing_faces.saturating_sub(replacing));
-        let mut candidates = requested;
-        candidates.truncate(available);
-        if candidates.is_empty() {
-            continue;
-        }
         let entry_close = entry.as_ref().map_or(table.close, |(entry, _)| entry.close_start);
         // Resolve and reserve the root insertion point before committing any part or relation.
         if entry_close > table.text.len() {
             continue;
         }
+        // The faces the entry already has, by face.
+        let old_faces: &[OldFace] = entry.as_ref().map_or(&[], |(_, old)| old.as_slice());
+        // The faces in CT_Font's order, whatever order they were given in.
+        let mut candidates: Vec<(FontFace, &[u8])> = requested;
+        candidates.sort_by_key(|(face, _)| FACES.iter().position(|(f, _)| f == face).unwrap_or(FACES.len()));
+        // The relationships the replacements free: one only when every reference to it is a face
+        // this call replaces.
         let mut references = BTreeMap::new();
         count_references(&table.canonical, &mut references);
-        let mut removed = BTreeMap::<String, usize>::new();
-        if let Some((_, old)) = &entry {
-            for old in old.iter().filter(|old| candidates.iter().any(|(face, _)| face == &old.face)) {
-                if let Some(id) = old.child.attr("r:id") {
-                    *removed.entry(id.to_string()).or_default() += 1;
-                }
-            }
-        }
-        let removable: Vec<String> =
-            removed.iter().filter_map(|(id, count)| (references.get(id.as_str()).copied().unwrap_or(0) <= *count).then_some(id.clone())).collect();
-        let rels = manifest.parts.get(&table_key).map_or(0, |p| p.rels.len());
-        let removed_rels = manifest.parts.get(&table_key).map_or(0, |p| p.rels.iter().filter(|r| removable.contains(&r.id)).count());
-        let removed_parts = manifest.parts.get(&table_key).map_or(0, |p| {
-            p.rels
-                .iter()
-                .filter(|r| {
-                    removable.contains(&r.id)
-                        && !manifest
-                            .parts
-                            .values()
-                            .any(|other| other.rels.iter().any(|other_rel| other_rel.target == r.target && other_rel.id != r.id))
-                })
-                .count()
-        });
-        let font_parts = manifest.parts.values().filter(|p| p.content_type == OBFUSCATED_FONT).count();
-        let part_slots = crate::package::MAX_EMBEDDED_PARTS.saturating_sub(font_parts.saturating_sub(removed_parts));
-        let rel_slots = crate::package::MAX_EMBEDDED_RELS.saturating_sub(rels.saturating_sub(removed_rels));
-        candidates.truncate(part_slots.min(rel_slots));
-        if candidates.is_empty() {
+        let admitted = admit_faces(&candidates, old_faces, existing_faces, &manifest, &table_key, &references);
+        if admitted.is_empty() {
             continue;
         }
-        // The faces in CT_Font's order, whatever order they were given in.
-        candidates.sort_by_key(|(face, _)| FACES.iter().position(|(f, _)| f == face).unwrap_or(FACES.len()));
         let mut new_faces: Vec<(FontFace, String)> = Vec::new();
-        for (face, bytes) in &candidates {
+        for (face, bytes) in &admitted {
             let len = bytes.len() as u64;
             if budget < len {
                 log::warn!("docx: the embedded fonts are past the {MAX_EMBEDDED_BYTES} byte budget; the rest are not written");
@@ -222,18 +271,20 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
         if new_faces.is_empty() {
             continue;
         }
-        match entry {
-            Some((entry, old)) => {
+        match &entry {
+            Some((entry_child, old)) => {
                 for old in old.iter().filter(|old| new_faces.iter().any(|(face, _)| face == &old.face)) {
                     if let Some(id) = old.child.attr("r:id") {
                         *committed_old_ids.entry(id.to_string()).or_default() += 1;
                     }
                 }
-                edits.extend(table.prefixes.replace(&table.text, &entry, &old, &new_faces));
+                edits.extend(table.prefixes.replace(&table.text, entry_child, old, &new_faces));
             }
             None => edits.push(Edit::Insert(entry_close, table.prefixes.font_entry(&name, &new_faces))),
         }
-        existing_faces = existing_faces.saturating_sub(replacing).saturating_add(new_faces.len());
+        // The faces the table has now: the ones this call wrote, less the ones it replaced.
+        let replaced = new_faces.iter().filter(|(face, _)| old_face(old_faces, *face).is_some()).count();
+        existing_faces = existing_faces.saturating_sub(replaced).saturating_add(new_faces.len());
         written += 1;
     }
     if written == 0 {
