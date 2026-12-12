@@ -1271,8 +1271,9 @@ than the stream's previous packet.
   a box header counts as a cut; damage before the end of the file still fails to open, or stays listed.
 - `tests/held_samples.rs`: a progressive file cut at every length after its `moov` keeps its tables,
   `held_samples` gives exactly the samples whose bytes are in it, and the whole frames in it of a chunk
-  of uncompressed audio, and the lookups by time go by those; a sample past the end of the file with
-  later ones inside it is not a cut.
+  of uncompressed audio, and the lookups by time go by those; the frames of uncompressed audio the cut
+  lost, the rest of that chunk among them, stay listed at their times; a sample past the end of the
+  file with later ones inside it is not a cut.
 - `tests/oracle_demux.rs` and `tests/oracle_mux.rs` compare the demuxer and muxer with ffprobe and
   ffmpeg on generated fixtures in `target/fixtures/isobmff/` (`$CRAFT_MEDIA_FIXTURES_DIR`
   overrides it). Fixtures are never committed. `chapters_are_listed_by_ffprobe` checks that

@@ -110,3 +110,71 @@ fn a_chunk_of_pcm_the_file_ends_inside_is_held_up_to_its_last_whole_frame() {
         assert!(t.samples.windows(2).all(|w| w[1].dts == w[0].dts + i64::from(w[0].duration) && w[1].offset == w[0].offset + u64::from(w[0].size)));
     }
 }
+
+/// Adds `by` to the big-endian `u32` at `at`.
+fn add_u32(file: &mut [u8], at: usize, by: u32) {
+    let v = u32::from_be_bytes(file[at..at + 4].try_into().unwrap());
+    file[at..at + 4].copy_from_slice(&(v + by).to_be_bytes());
+}
+
+#[test]
+fn a_cut_inside_one_of_several_pcm_chunks_keeps_every_frame_listed_at_its_time() {
+    // Four chunks of 15 frames of stereo 16-bit sound, a compressed sample after each.
+    let pcm = PcmConfig { bits: 16, float: false, signed: true, big_endian: false, channels: 2, sample_rate: 48_000.0 };
+    let mut w = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
+    let a = w.add_track(TrackConfig::new(SampleEntry::pcm(pcm), 48_000)).unwrap();
+    let b = w.add_track(TrackConfig::new(SampleEntry::aac(vec![0x11, 0x90], 2, 48_000), 48_000)).unwrap();
+    for _ in 0..4 {
+        w.write_sample(a, WriteSample { data: &[1; 60], duration: 15, composition_offset: 0, is_sync: true }).unwrap();
+        w.write_sample(b, WriteSample { data: &[2; 7], duration: 1024, composition_offset: 0, is_sync: true }).unwrap();
+    }
+    let mut file = w.finish_faststart().unwrap().into_inner();
+
+    // The writer gives every frame the duration 1. Make that three runs in `stts`, two of which begin
+    // inside a chunk, so that a frame left out or counted twice moves the later chunks.
+    let runs = [(20u32, 1u32), (17, 2), (23, 3)];
+    let grown = 16;
+    let find = |file: &[u8], kind: &[u8; 4]| file.windows(4).position(|w| w == kind).unwrap();
+    for kind in [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stts"] {
+        let size = find(&file, kind) - 4;
+        add_u32(&mut file, size, grown);
+    }
+    for stco in (0..file.len() - 4).filter(|&i| &file[i..i + 4] == b"stco").collect::<Vec<_>>() {
+        for chunk in 0..4 {
+            add_u32(&mut file, stco + 12 + 4 * chunk, grown);
+        }
+    }
+    let count = find(&file, b"stts") + 8;
+    let table = [(runs.len() as u32).to_be_bytes()].into_iter().chain(runs.iter().flat_map(|r| [r.0.to_be_bytes(), r.1.to_be_bytes()]));
+    file.splice(count..count + 12, table.flatten());
+
+    let durations: Vec<u32> = runs.iter().flat_map(|&(n, d)| std::iter::repeat_n(d, n as usize)).collect();
+    let chunks: Vec<u64> = open(file.as_slice()).unwrap().tracks[a].samples.iter().map(|s| s.offset).collect();
+    assert_eq!(chunks.len(), 4);
+    for len in cuts(&file) {
+        let f = open(&file[..len]).unwrap();
+        let t = &f.tracks[a];
+        // each chunk is one sample, or two where the cut leaves some of its frames but not all
+        let mut expected = Vec::new();
+        for (chunk, &offset) in chunks.iter().enumerate() {
+            let first = chunk * 15;
+            let in_file = usize::try_from((len as u64).saturating_sub(offset) / 4).unwrap().min(15);
+            for frames in [first..first + in_file, first + in_file..first + 15] {
+                if !frames.is_empty() {
+                    let dts = durations[..frames.start].iter().map(|&d| i64::from(d)).sum();
+                    expected.push(Sample {
+                        offset: offset + (frames.start - first) as u64 * 4,
+                        size: frames.len() as u32 * 4,
+                        dts,
+                        pts: dts,
+                        duration: durations[frames].iter().sum(),
+                        is_sync: true,
+                        description_index: 1,
+                    });
+                }
+            }
+        }
+        assert_eq!(t.samples, expected, "cut at {len} of {}", file.len());
+        assert_eq!(t.held_samples(), held(t, len), "cut at {len} of {}", file.len());
+    }
+}
