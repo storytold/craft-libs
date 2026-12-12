@@ -25,6 +25,11 @@ pub(super) struct Reader {
     /// The document's page (`\paperw`, `\margl`…) and the current section's formatting.
     pub(super) page: PageGeom,
     pub(super) sec: SecFmt,
+    /// `\facingp`: different headers and footers for left and right pages; `\deftab`: the default tab
+    /// stop, twips; `\margmirror`: mirrored margins.
+    pub(super) facing_pages: bool,
+    pub(super) deftab: i32,
+    pub(super) mirror_margins: bool,
     /// The headers and footers of each section ended so far (`\sect`); `hf_parts` holds the
     /// current section's.
     pub(super) section_parts: Vec<Vec<(HeaderFooter, Vec<FBlock>)>>,
