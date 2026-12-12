@@ -411,8 +411,8 @@ impl<D: StackDialog> AnyStackDialog for D {
 /// - One modal at a time: the newest open dialog's layer takes the input ([`DialogStack`] names it). A child opened with [`open_child`](DialogHost::open_child) sits over its
 ///   parent and closes with it.
 /// - Startup modals [`enqueue`](DialogHost::enqueue) in [`StartupStage`] order and open one at a
-///   time, each when the stack is empty, so the GPU warning and the update prompt never overlap
-///   (gap 75).
+///   time, each when no modal dialog is open, so the GPU warning and the update prompt never overlap
+///   (gap 75). A modeless dialog does not hold them back.
 /// - A result stays until [`take`](DialogHost::take)n or until a dialog of the same type and
 ///   instance is opened again. One open dialog per type and instance: [`open`](DialogHost::open)
 ///   of a second `ParamDialog` while one with the same [`instance`](StackDialog::instance) is
@@ -589,7 +589,7 @@ impl DialogHost {
         self.open_with_parent(Box::new(dialog), Some(parent))
     }
 
-    /// Queues a startup modal. It opens when the stack is empty and no earlier stage waits;
+    /// Queues a startup modal. It opens when no modal dialog is open and no earlier stage waits;
     /// two of one stage open in `enqueue` order.
     pub fn enqueue<D: StackDialog>(&mut self, stage: StartupStage, dialog: D) {
         let at = self.queued.partition_point(|(queued, _)| *queued <= stage);
@@ -597,7 +597,7 @@ impl DialogHost {
     }
 
     /// Runs every open dialog of the host for this pass in stack order, each at its place on the stack; removes the
-    /// ones that finished and stores their results; opens the next queued startup modal when the stack is empty.
+    /// ones that finished and stores their results; opens the next queued startup modal when no modal dialog is open.
     /// Call once per pass, after the app's own UI. Each pass of a frame shows every dialog again and applies only its
     /// own input. A dialog opened during the run shows from the next pass. A dialog the host removes, here or by a
     /// confirm, cancel or replacing open, ends its shown life at once, so its next open is a first pass. Each dialog's
@@ -1013,9 +1013,10 @@ impl DialogHost {
         }
     }
 
-    /// Opens the first queued startup modal if nothing else is open.
+    /// Opens the first queued startup modal if no modal dialog is open. Modeless dialogs (a tool window) stay open
+    /// beside it.
     fn open_next_queued(&mut self) -> bool {
-        if !self.stack.is_empty() || !self.open.is_empty() || self.queued.is_empty() {
+        if self.shows_modal() || self.queued.is_empty() {
             return false;
         }
         let (_, dialog) = self.queued.remove(0);

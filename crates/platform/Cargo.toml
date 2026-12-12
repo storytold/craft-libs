@@ -111,6 +111,8 @@ clipboard-win = { version = "5.3.1", features = ["std"], optional = true }
 craft-win32 = { workspace = true, optional = true }
 # The system's reduced-motion setting (`UISettings`).
 windows = { version = "0.62", features = ["UI_ViewManagement"], optional = true }
+# The volume and file index of an open file for the document watcher.
+winapi-util = "0.1.11"
 xcap = { version = "=0.9.8", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
