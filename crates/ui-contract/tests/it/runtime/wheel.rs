@@ -787,6 +787,16 @@ fn a_finger_scroll_keeps_the_modifiers_it_began_with_to_its_end_and_through_its_
             step(&mut fixture, vec![finger(TouchPhase::End, 0.0, Modifiers::NONE)]);
         }
 
+        // A move before the blur still belongs to the zoom. The first event back may be from another scroll.
+        fixture.hold(key);
+        let start = step(&mut fixture, vec![finger(TouchPhase::Start, -10.0, key)]);
+        fixture.hold(Modifiers::NONE);
+        let last = finger(TouchPhase::Move, -10.0, Modifiers::NONE);
+        let before = step(&mut fixture, vec![last, pointer::window_blurred()]);
+        let next = if mac { momentum(TouchPhase::Start, -6.0, Modifiers::NONE) } else { finger(TouchPhase::Move, -6.0, Modifiers::NONE) };
+        let back = step(&mut fixture, vec![Event::WindowFocused(true), pointer::moved(Pos2::new(200.0, 150.0)), next]);
+        assert_eq!((start, before, back), (ZOOMS, ZOOMS, SCROLLS), "{os:?}: a scroll whose start the window missed inherits no zoom key");
+
         // A wheel reports no phases: each notch counts with the keys held at it, one notch after another.
         fixture.advance(GESTURE_GAP);
         let keys = if mac { vec![cmd, Modifiers::CTRL] } else { vec![ctrl] };

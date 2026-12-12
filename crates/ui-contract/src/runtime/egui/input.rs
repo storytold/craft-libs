@@ -605,6 +605,9 @@ fn keep_gesture_modifiers(ctx: &Context, input: &mut RawInput) {
         for event in events.iter_mut() {
             if let Event::MouseWheel { unit, phase, source, modifiers, .. } = event {
                 *modifiers = state.wheel_mods.read(wheel_phase(*phase), wheel_source(*source), wheel_unit(*unit), *modifiers, now);
+            } else if matches!(event, Event::WindowFocused(false)) {
+                // The window can miss the scroll's end and the next scroll's start while focus is elsewhere.
+                state.wheel_mods = WheelMods::default();
             }
         }
     });
