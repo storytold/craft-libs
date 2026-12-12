@@ -61,6 +61,8 @@ pub(crate) mod tool;
 
 pub(crate) mod tool_keys;
 
+pub(crate) mod view_request_open;
+
 pub(crate) mod tool_story;
 
 pub(crate) mod tools;
