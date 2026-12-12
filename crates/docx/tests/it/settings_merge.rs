@@ -168,6 +168,27 @@ fn changed_zoom_survives_merged_settings_and_reads_back_as_page_width() {
 }
 
 #[test]
+fn owned_settings_under_namespace_aliases_follow_the_model() {
+    let aliased = format!(r#"<x:settings xmlns:x="{W}"><x:embedTrueTypeFonts/><x:rsids><x:rsid x:val="00A1B2C3"/></x:rsids></x:settings>"#);
+    let default = format!(r#"<settings xmlns="{W}"><embedTrueTypeFonts/><rsids><rsid val="00A1B2C3"/></rsids></settings>"#);
+    for original in [aliased, default] {
+        let mut doc = craft_docx::read(&with_settings(&original)).unwrap();
+        assert!(doc.settings.embed_true_type_fonts);
+        assert!(doc.passthrough.contains_key("wordcraft:settings.orig"), "{original}");
+
+        doc.settings.embed_true_type_fonts = false;
+        let off = text(&save(&doc), "word/settings.xml");
+        assert!(!off.contains("embedTrueTypeFonts"), "the aliased owned setting goes: {off}");
+        assert!(off.contains("00A1B2C3"), "the unowned setting stays: {off}");
+
+        let doc = craft_docx::read(&with_settings(&original)).unwrap();
+        let on = text(&save(&doc), "word/settings.xml");
+        assert_eq!(on.matches("embedTrueTypeFonts").count(), 1, "one owned setting, not an alias and a canonical copy: {on}");
+        assert!(on.contains("00A1B2C3"), "{on}");
+    }
+}
+
+#[test]
 fn settings_written_by_wordcraft_keep_no_original() {
     let doc = craft_wordmodel::Document::new();
     let back = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();

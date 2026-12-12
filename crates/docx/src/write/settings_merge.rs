@@ -160,6 +160,7 @@ struct Child {
     name: String,
     start: usize,
     end: usize,
+    canonical: Option<crate::xml::El>,
 }
 
 /// Byte index of the `>` that ends the tag at the start of `s`, skipping quoted attribute values.
@@ -180,6 +181,13 @@ fn tag_end(s: &str) -> Option<usize> {
 /// The root start tag's span end and the root's direct children, or `None` for anything the
 /// scanner doesn't expect (CDATA, DOCTYPE, a different root).
 fn children(xml: &str, root: &str) -> Option<(usize, usize, Vec<Child>)> {
+    if let Some((open, close, namespaced)) = crate::children::namespaced_children(xml, root, false) {
+        return Some((
+            open,
+            close,
+            namespaced.into_iter().map(|child| Child { name: child.name, start: child.start, end: child.end, canonical: child.canonical }).collect(),
+        ));
+    }
     let open = xml.find(&format!("<{root}"))?;
     let open_end = open + tag_end(xml.get(open..)?)? + 1;
     if xml.get(open_end - 2..open_end)? == "/>" {
@@ -212,14 +220,14 @@ fn children(xml: &str, root: &str) -> Option<(usize, usize, Vec<Child>)> {
             depth = depth.checked_sub(1)?;
             if depth == 0 {
                 let (name, s) = cur.take()?;
-                out.push(Child { name, start: s, end: gt });
+                out.push(Child { name, start: s, end: gt, canonical: None });
             }
         } else {
             let name: String = tag.get(1..)?.chars().take_while(|c| !c.is_whitespace() && *c != '>' && *c != '/').collect();
             let selfclose = tag.ends_with("/>");
             if depth == 0 {
                 if selfclose {
-                    out.push(Child { name, start: at, end: gt });
+                    out.push(Child { name, start: at, end: gt, canonical: None });
                 } else {
                     cur = Some((name, at));
                     depth = 1;
@@ -372,15 +380,81 @@ pub fn has_unowned(original: &[u8]) -> bool {
     }
     kids.iter().any(|k| match k.name.as_str() {
         // Anything in `w:compat` beyond its own tag and the compatibility mode.
-        "w:compat" => xml.get(k.start..k.end).is_some_and(|c| {
-            let mode = usize::from(c.contains("w:name=\"compatibilityMode\""));
-            c.matches("<w:").count().saturating_sub(1 + mode) > 0
-        }),
+        "w:compat" => k.canonical.as_ref().map_or_else(
+            || {
+                xml.get(k.start..k.end).is_some_and(|c| {
+                    let mode = usize::from(c.contains("w:name=\"compatibilityMode\""));
+                    c.matches("<w:").count().saturating_sub(1 + mode) > 0
+                })
+            },
+            |compat| {
+                compat.els().any(|child| {
+                    !OWNED_COMPAT_SWITCHES.contains(&child.name.as_str())
+                        && !(child.name == "w:compatSetting" && child.attr_exact("w:name") == Some("compatibilityMode"))
+                })
+            },
+        ),
         n => !OWNED.contains(&n),
     })
 }
 
 /// The merged settings part, or `None` to fall back to `generated`.
+fn root_tag_for_generated(orig: &str, open_end: usize, kids: &[Child]) -> Option<(String, bool)> {
+    let root_name = crate::children::first_element(orig)?.2;
+    let mut root_tag = orig.get(..open_end)?.to_string();
+    let start = craft_xml::Options::default().first_start(root_tag.as_bytes(), root_name.as_str())?;
+    let declarations: Vec<(String, String)> = start.ns_decls().map(|(prefix, uri)| (prefix.to_string(), uri.to_string())).collect();
+    let root_prefix = root_name.split_once(':').map_or("", |(prefix, _)| prefix);
+    let root_uri = declarations.iter().find(|(prefix, _)| prefix == root_prefix).map_or("", |(_, uri)| uri.as_str());
+    let strict = root_uri == "http://purl.oclc.org/ooxml/wordprocessingml/main";
+    let recognized = strict || root_uri == "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    if !recognized {
+        for prefix in ["w", "m", "r"] {
+            if kids.iter().any(|kid| kid.name.starts_with(&format!("{prefix}:"))) && !declarations.iter().any(|(declared, _)| declared == prefix) {
+                return None;
+            }
+        }
+        return Some((root_tag, false));
+    }
+    let expected = [
+        (
+            "w",
+            if strict { "http://purl.oclc.org/ooxml/wordprocessingml/main" } else { "http://schemas.openxmlformats.org/wordprocessingml/2006/main" },
+        ),
+        ("m", if strict { "http://purl.oclc.org/ooxml/officeDocument/math" } else { "http://schemas.openxmlformats.org/officeDocument/2006/math" }),
+        (
+            "r",
+            if strict {
+                "http://purl.oclc.org/ooxml/officeDocument/relationships"
+            } else {
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            },
+        ),
+    ];
+    fn uses(element: &crate::xml::El, prefix: &str) -> bool {
+        element.name.starts_with(&format!("{prefix}:"))
+            || element.attrs.iter().any(|(name, _)| name.starts_with(&format!("{prefix}:")))
+            || element.els().any(|child| uses(child, prefix))
+    }
+    let mut additions = String::new();
+    for (prefix, uri) in expected {
+        if !kids.iter().any(|kid| kid.name.starts_with(&format!("{prefix}:")) || kid.canonical.as_ref().is_some_and(|element| uses(element, prefix)))
+        {
+            continue;
+        }
+        match declarations.iter().find(|(declared, _)| declared == prefix) {
+            Some((_, declared)) if declared == uri => {}
+            Some(_) => return None,
+            None => additions.push_str(&format!(" xmlns:{prefix}=\"{uri}\"")),
+        }
+    }
+    if !additions.is_empty() {
+        let at = root_tag.rfind('>')?;
+        root_tag.insert_str(at, &additions);
+    }
+    Some((root_tag, strict))
+}
+
 pub fn merge(original: &[u8], generated: &[u8]) -> Option<Vec<u8>> {
     let orig = std::str::from_utf8(original).ok()?;
     let gen_s = std::str::from_utf8(generated).ok()?;
@@ -400,24 +474,8 @@ pub fn merge(original: &[u8], generated: &[u8]) -> Option<Vec<u8>> {
             }
         }
     }
-    // Prefixes the generated children use must be declared by the original root.
-    let root_tag = orig.get(..o_open)?;
-    for p in ["w", "m", "r"] {
-        if g_kids.iter().any(|k| k.name.starts_with(&format!("{p}:"))) && !root_tag.contains(&format!("xmlns:{p}=")) {
-            return None;
-        }
-    }
-    let mut reader = quick_xml::NsReader::from_str(root_tag);
-    let strict = loop {
-        let (namespace, event) = reader.read_resolved_event().ok()?;
-        match event {
-            quick_xml::events::Event::Start(_) => {
-                break matches!(namespace, quick_xml::name::ResolveResult::Bound(ns) if ns.as_ref() == b"http://purl.oclc.org/ooxml/wordprocessingml/main");
-            }
-            quick_xml::events::Event::Eof => return None,
-            _ => {}
-        }
-    };
+    // Generated children use canonical prefixes; add missing bindings without changing the original ones.
+    let (root_tag, strict) = root_tag_for_generated(orig, o_open, &g_kids)?;
     let g_text = |k: &Child| {
         let text = gen_s.get(k.start..k.end)?;
         // Only this generated child declares its own canonical aliases. Match the retained
@@ -477,7 +535,7 @@ pub fn merge(original: &[u8], generated: &[u8]) -> Option<Vec<u8>> {
         out.insert(at, (g.name.clone(), g_text(g)?));
     }
     let mut s = String::with_capacity(orig.len() + 256);
-    s.push_str(root_tag);
+    s.push_str(&root_tag);
     for (_, t) in &out {
         s.push_str(t);
     }
