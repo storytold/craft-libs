@@ -232,8 +232,9 @@ impl<'a> TypeBar<'a> {
             edits.extend(style.inner.unwrap_or_default().map(|style| TypeBarChange::Character(CharacterChange::Style(style))));
 
             // The size glyph the Character panel's size row shows. The bar's range ends in fractions (0.01 pt), so
-            // the field writes them at its own decimals: what it paints stays inside its range, and the report names
-            // its ends at the same decimals, in the unit the field shows (PhotoCraft #12053).
+            // the field writes up to its own decimals, without trailing zeros ("12 pt", "0.01 pt"): what it paints
+            // stays inside its range, and the report names its ends at exactly those decimals, in the unit the field
+            // shows (PhotoCraft #12053).
             let side = mark(GlyphLabel::text("tT"), None, FieldLayout::Inside);
             let decimals = fraction_decimals(&units, unit, BAR_SIZE_RANGE);
             let size = LengthRow {

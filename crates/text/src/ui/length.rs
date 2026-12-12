@@ -55,7 +55,7 @@ pub(crate) fn shown(units: &Units, unit: DocUnit, points: f64) -> f64 {
 /// the type bar's 0.01 pt minimum needs (PhotoCraft #12053).
 const MIN_FRACTION_DECIMALS: usize = 2;
 
-/// The decimals a field over `range` (points) writes exactly, when the two ends of that range are not whole numbers
+/// The decimals a field over `range` (points) writes at most, when the two ends of that range are not whole numbers
 /// in `unit`: the unit's own decimals at least, and [`MIN_FRACTION_DECIMALS`] at least. A field at its unit's own
 /// decimals rounds such an end away, so the value it keeps shows as a number outside its own range (measured at
 /// 0.01 pt: the field painted 0). `None` when both ends are whole, which leaves the field at its unit's display;

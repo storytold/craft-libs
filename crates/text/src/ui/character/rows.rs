@@ -93,9 +93,9 @@ impl Lengths<'_> {
     /// A field over a length in points, shown in the unit: its event in points, the preset row picked, and the
     /// report of a typed value that committed outside the range and was clamped (the field's `out_of_range`,
     /// never for an arrow, wheel or scrub step). The row itself shows nothing for the clamp: it hands the report
-    /// to the host to word as an alert. `decimals` writes the field's number at exactly that many decimals
-    /// ([`NumberField::fixed_decimals`]), which is also how many the report names its range's ends at; `None` keeps
-    /// the unit's own display. The field fills its grid cell.
+    /// to the host to word as an alert. `decimals` writes the field's number at up to that many decimals, without
+    /// trailing zeros ([`NumberField::max_decimals`]: "12 pt", "0.01 pt"), and the report names its range's ends at
+    /// exactly that many; `None` keeps the unit's own display. The field fills its grid cell.
     pub(crate) fn row_with_alert(
         &self,
         ui: &mut Ui,
@@ -111,8 +111,8 @@ impl Lengths<'_> {
         (events, picked)
     }
 
-    /// Both knobs: the field carries `key` and, with `decimals`, writes a fixed number of decimals and reports
-    /// the clamped out-of-range value.
+    /// Both knobs: the field carries `key` and, with `decimals`, writes up to that many decimals and reports the
+    /// clamped out-of-range value with its ends at exactly that many.
     fn row_keyed_alert(
         &self,
         ui: &mut Ui,
@@ -134,11 +134,17 @@ impl Lengths<'_> {
                 None => field,
             };
             let field = match decimals {
-                Some(decimals) => field.fixed_decimals(decimals),
+                Some(decimals) => field.max_decimals(decimals),
                 None => field,
             };
             let out = disabled_for(field, &label, disabled.as_ref()).show(ui);
-            (out.edit.events, out.preset, out.out_of_range)
+            let alert = out.out_of_range.map(|mut alert| {
+                if let Some(decimals) = decimals {
+                    alert.decimals = decimals..=decimals;
+                }
+                alert
+            });
+            (out.edit.events, out.preset, alert)
         });
         field.inner.unwrap_or_default()
     }
