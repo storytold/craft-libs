@@ -21,6 +21,17 @@ fn fixes(text: &str, lang: ProofLang, covered: &str, fix: &str) -> bool {
     marks(text, lang).iter().any(|(c, f)| c == covered && f == fix)
 }
 
+/// `text` with each issue's first suggestion put in, from the last issue to the first.
+fn corrected(text: &str, lang: ProofLang) -> String {
+    let mut issues = check_in(text, lang, false);
+    issues.sort_by_key(|i| std::cmp::Reverse(i.start));
+    let mut out = text.to_string();
+    for i in issues {
+        out.replace_range(i.start..i.end, i.suggestions.first().map_or("", String::as_str));
+    }
+    out
+}
+
 #[track_caller]
 fn quiet(text: &str, lang: ProofLang) {
     assert!(marks(text, lang).is_empty(), "{text:?}: {:?}", marks(text, lang));
@@ -158,6 +169,8 @@ fn repeated_words_except_the_ones_norwegian_repeats() {
 fn a_comma_goes_before_men() {
     assert!(fixes("Han kom men ble ikke lenge.", nb(), "kom", "kom,"));
     assert!(fixes("Ho kom men vart ikkje lenge.", nn(), "kom", "kom,"));
+    // Språkrådet: always a comma before `men`, `ikke bare …, men også …` too.
+    assert!(fixes("Hun var ikke bare snill men også klok.", nb(), "snill", "snill,"));
     for text in ["Han kom, men ble ikke lenge.", "Men hva skjer nå?", "Han fikk et varig men av ulykken."] {
         quiet(text, nb());
     }
@@ -165,8 +178,9 @@ fn a_comma_goes_before_men() {
 
 #[test]
 fn a_doubled_auxiliary_around_its_subject_is_removed() {
-    assert!(fixes("I dag har jeg har vært der.", nb(), " har", ""));
-    assert!(fixes("Ho skulle ho skulle koma.", nn(), " skulle", ""));
+    assert_eq!(corrected("I dag har jeg har vært der.", nb()), "I dag har jeg vært der.");
+    // The subject doubled too: both words go, not the verb alone (`Ho skulle ho koma`).
+    assert_eq!(corrected("Ho skulle ho skulle koma.", nn()), "Ho skulle koma.");
     for text in ["I dag har jeg vært der.", "Han sa han skulle komme.", "Har du vært der?", "Skal vi dra nå?"] {
         quiet(text, nb());
     }
@@ -279,8 +293,9 @@ fn an_infinitive_takes_aa_not_og() {
         assert_eq!(aa_og(text, lang), [("og".to_string(), "å".to_string())], "{text}");
     }
     // The form alone is enough without a dictionary.
-    let bare = check_in_with("Jeg liker og danse.", nb(), &AffixDict::default(), false);
-    assert!(bare.iter().any(|i| i.suggestions.first().map(String::as_str) == Some("å")), "{bare:?}");
+    let text = "Jeg liker og danse.";
+    let bare = check_in_with(text, nb(), &AffixDict::default(), false);
+    assert!(bare.iter().any(|i| text.get(i.start..i.end) == Some("og") && i.suggestions.first().map(String::as_str) == Some("å")), "{bare:?}");
     for text in ["Han prøver og feiler.", "Jeg liker og hater det.", "Vi stemte for og imot.", "Jeg liker kaffe og te."] {
         assert!(aa_og(text, nb()).is_empty(), "{text}: {:?}", aa_og(text, nb()));
     }
@@ -463,6 +478,16 @@ fn bokmal_ei_is_not_told_against_a_common_gender_noun() {
     assert!(agreement("Ho las ei ny bok.", nn()).is_empty(), "{:?}", agreement("Ho las ei ny bok.", nn()));
     // A neuter noun still rejects it, and so does the neuter article against a common one.
     assert!(!agreement("Hun spiste ei eple.", nb()).is_empty());
+}
+
+#[test]
+fn ei_stands_when_the_dictionary_records_no_feminine_forms() {
+    // `bok` and `boken` without `boka`: such a dictionary can't show that `ei` is wrong.
+    let d = super::test_dict::dictionary_without(&["boka"]);
+    let told = |text: &str| check_in_with(text, nb(), &d, false).into_iter().filter(|i| i.message.contains("kjønn")).count();
+    assert_eq!(told("Hun leste ei bok."), 0);
+    assert_eq!(told("Hun leste ei ny bok."), 0);
+    assert!(told("Hun spiste ei eple.") > 0);
 }
 
 #[test]
@@ -861,13 +886,7 @@ fn round_eight_false_positives_stay_quiet() {
 
 #[test]
 fn round_nine_false_positives_stay_quiet() {
-    for text in [
-        "Folk som har det har det bra.",
-        "Den som kan det kan det.",
-        "Det som var var godt.",
-        "Hr. og fru Hansen kom.",
-        "Hun var ikke bare snill men også klok.",
-    ] {
+    for text in ["Folk som har det har det bra.", "Den som kan det kan det.", "Det som var var godt.", "Hr. og fru Hansen kom."] {
         quiet(text, nb());
     }
 }
@@ -1131,4 +1150,58 @@ fn a_repeated_noun_after_a_preposition_or_adverb_is_still_told() {
     assert!(fixes("Han kom etter middag middag.", nb(), "middag middag", "middag"));
     assert!(fixes("Nå leser jeg boka boka.", nb(), "boka boka", "boka"));
     quiet("Når han kommer kommer vi sammen.", nb());
+}
+
+#[test]
+fn nynorsk_utifraa_as_an_adjective_or_adverb_stays_one_word() {
+    for text in ["Ho er utifrå flink.", "Det var ei utifrå bragd."] {
+        quiet(text, nn());
+    }
+    assert!(fixes("Vi gjorde det utifrå det han sa.", nn(), "utifrå", "ut frå"));
+}
+
+#[test]
+fn an_abbreviation_or_a_genitive_inside_an_address_is_left_alone() {
+    for text in ["Send til p.g.a.+tag@example.no.", "Send til ola's@example.no."] {
+        quiet(text, nb());
+    }
+    assert!(fixes("Det ble avlyst p.g.a. været.", nb(), "p.g.a.", "pga."));
+    assert!(fixes("Dette er Ola's bil.", nb(), "Ola's", "Olas"));
+}
+
+#[test]
+fn a_verb_ending_a_clause_before_a_noun_subject_may_repeat() {
+    quiet("Når barna leker leker foreldrene også.", nb());
+    // `Nå` is an adverb before a main clause here (`leser jeg`), and `jeg fikk` belongs to `boka`.
+    assert!(fixes("Nå leser jeg boka boka jeg fikk.", nb(), "boka boka", "boka"));
+}
+
+#[test]
+fn a_possessive_after_a_sentence_end_takes_its_own_noun() {
+    let found = marks_with_dict("Hun kjøpte huset. Sin romaner solgte godt.", nb());
+    assert!(found.contains(&("Sin".to_string(), "Sine".to_string())), "{found:?}");
+}
+
+#[test]
+fn a_possessive_before_its_noun_across_more_spaces_than_one_is_left_alone() {
+    let found = marks_with_dict("Han kastet min  ball.", nb());
+    assert!(found.iter().all(|(c, _)| c != "min"), "{found:?}");
+}
+
+#[test]
+fn a_past_tense_in_et_after_a_preposition_is_a_noun_before_og() {
+    let bare = |text: &str| check_in_with(text, nb(), &AffixDict::default(), false);
+    assert!(bare("Hun skrev om hatet og sinne hun følte.").is_empty());
+    assert!(bare("Han hatet og danse.").iter().any(|i| i.suggestions.first().map(String::as_str) == Some("å")));
+}
+
+#[test]
+fn a_present_tense_after_aa_is_told_before_a_noun_object_that_is_also_an_infinitive() {
+    assert_eq!(aa_og("Hun begynte å selger ro og velvære.", nb()), [("selger".to_string(), "selge".to_string())]);
+    assert!(aa_og("Hun begynte å raskt lese.", nb()).is_empty());
+}
+
+#[test]
+fn som_anywhere_earlier_in_the_sentence_keeps_a_doubled_auxiliary() {
+    quiet("De som til tross for alt har den har fått beskjed.", nb());
 }

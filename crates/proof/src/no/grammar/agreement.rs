@@ -9,8 +9,10 @@
 //! - **Indefinite article** (`en hus` → `et hus`, `et bil` → `en bil`, `ei eple` → `et eple`;
 //!   Nynorsk `ein`/`ei`/`eit`). A common-gender noun takes `en`/`ein`, and also `ei` when the
 //!   dictionary knows a feminine `-a` form of it (`boka`): `ei bok` stands, `ei bil` doesn't. A
-//!   feminine noun the dictionary knows only in `-a` has no gender here and stays quiet. A word
-//!   that is also a present-tense verb (`en bor i Oslo`, "one lives in Oslo") stays quiet.
+//!   dictionary that records no `-a` forms at all can't tell, and `ei` stands before any
+//!   common-gender noun there. A feminine noun the dictionary knows only in `-a` has no gender
+//!   here and stays quiet. A word that is also a present-tense verb (`en bor i Oslo`, "one lives
+//!   in Oslo") stays quiet.
 //! - **A possessive after a definite noun** (`bilen ditt` → `bilen din`, `huset min` → `huset
 //!   mitt`, `bilene min` → `bilene mine`), where the possessive ends the phrase: one before
 //!   another noun belongs to that noun (`kastet min ball`).
@@ -106,6 +108,18 @@ fn has_feminine_form(noun: &str, d: &AffixDict) -> bool {
     d.check(&format!("{stem}a"))
 }
 
+/// Feminine definite forms of common nouns. A dictionary that knows none of them doesn't record
+/// `-a` forms at all (a conservative Bokmål one), and there a missing `boka` says nothing about
+/// `ei bok`.
+const FEMININE_SAMPLES: &[&str] = &["boka", "jenta", "dama", "kua", "hytta", "sola", "kona", "døra", "jorda", "natta"];
+
+/// Does the written `article` fit before `noun` of gender `g` in `v`? Those [`article_set`]
+/// offers, and `ei` before any common-gender noun when `d` records no feminine forms to judge it
+/// by ([`FEMININE_SAMPLES`]).
+fn article_fits(v: Variety, g: Gender, noun: &str, d: &AffixDict, article: &str) -> bool {
+    article_set(v, g, noun, d).contains(&article) || (article == "ei" && g == Gender::Common && !FEMININE_SAMPLES.iter().any(|w| d.check(w)))
+}
+
 /// The indefinite articles that can stand before the noun `noun` of gender `g` in `v`, the first
 /// the one to suggest: `en`/`ein` before a common-gender noun, with `ei` besides only when the
 /// dictionary knows a feminine `-a` form of it; `et`/`eit` before a neuter one.
@@ -141,10 +155,10 @@ fn articles(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &
             continue;
         }
         let Some(g) = gender(w1, d) else { continue };
-        let fixes = article_set(v, g, w1, d);
-        if fixes.contains(&article.as_str()) {
+        if article_fits(v, g, w1, d, &article) {
             continue;
         }
+        let fixes = article_set(v, g, w1, d);
         let suggestions: Vec<String> = fixes.iter().map(|f| format!("{} {w1}", same_case(w0, f))).collect();
         let first = suggestions.first().cloned().unwrap_or_default();
         let message = say(
@@ -246,7 +260,13 @@ fn prenominal_possessives(text: &str, ws: &[(usize, usize)], v: Variety, lang: P
         let Some((person, written)) = POSSESSIVES.iter().find_map(|p| p.iter().position(|f| *f == lower0).map(|i| (p, i))) else {
             continue;
         };
-        let before = k.checked_sub(1).and_then(|p| ws.get(p)).and_then(|(s, e)| text.get(*s..*e));
+        // The word before, in the same phrase: not across a sentence end (`Hun kjøpte huset. Sin
+        // romaner solgte godt`).
+        let before = k
+            .checked_sub(1)
+            .and_then(|p| ws.get(p))
+            .filter(|(_, e)| text.get(*e..*a0).is_some_and(horizontal_space))
+            .and_then(|(s, e)| text.get(*s..*e));
         // `I vår åpner butikken`: `vår` is also the season.
         if lower0 == "vår"
             && before.is_some_and(|b| {
@@ -345,7 +365,7 @@ fn definiteness(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, 
         // `et laken`, `et bekken`: a noun in `-en` of its own that fits the article; `en liten`:
         // an adjective in `-en`.
         let article = w0.to_lowercase();
-        let own_fits = gender(w1, d).is_some_and(|own| article_set(v, own, w1, d).contains(&article.as_str()));
+        let own_fits = gender(w1, d).is_some_and(|own| article_fits(v, own, w1, d, &article));
         if own_fits || ADJECTIVES_IN_EN.contains(&w1) {
             continue;
         }
@@ -450,7 +470,7 @@ fn adjective_gender(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
         // Keep the written article when it fits (`ei ny bok`): only the adjective may be wrong.
         let written_article = w0.to_lowercase();
         let articles = article_set(v, g, w2, d);
-        let article_fits = articles.contains(&written_article.as_str());
+        let article_fits = article_fits(v, g, w2, d, &written_article);
         let correct_article = if article_fits { w0.to_string() } else { same_case(w0, articles.first().unwrap_or(&"en")) };
         if w1 == *correct_adj && article_fits {
             continue;
@@ -521,7 +541,7 @@ fn possessives(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d
         let after = ws.get(k + 2).and_then(|(s, e)| Some((text.get(*b1..*s)?, text.get(*s..*e)?)));
         if after.is_some_and(|(g, next)| {
             let next = next.to_lowercase();
-            g == " " && !FUNCTION_WORDS.contains(&next.as_str()) && !CLAUSE_VERBS.contains(&next.as_str())
+            horizontal_space(g) && !FUNCTION_WORDS.contains(&next.as_str()) && !CLAUSE_VERBS.contains(&next.as_str())
         }) {
             continue;
         }

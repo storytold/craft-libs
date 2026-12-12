@@ -226,3 +226,11 @@ pub(super) fn dictionary() -> AffixDict {
     #[allow(clippy::expect_used)]
     AffixDict::from_hunspell(AFF, DIC, &[]).expect("the test dictionary parses")
 }
+
+/// The test dictionary without the words `left_out`, for a dictionary that lacks a form.
+pub(super) fn dictionary_without(left_out: &[&str]) -> AffixDict {
+    let entries: Vec<&str> = DIC.lines().skip(1).filter(|e| !left_out.contains(&e.split('/').next().unwrap_or(e))).collect();
+    let dic = format!("{}\n{}\n", entries.len(), entries.join("\n"));
+    #[allow(clippy::expect_used)]
+    AffixDict::from_hunspell(AFF, &dic, &[]).expect("the test dictionary parses")
+}

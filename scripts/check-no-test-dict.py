@@ -7,12 +7,13 @@ adjectives in ADJECTIVE_PAIRS are listed as adjectives.
 
 Needs the network, so it is not part of CI: run it by hand after editing the fixture.
 Only single Norwegian words are sent; nothing from the API is stored in the repository.
-Exit status: 0 when everything matches, 1 on a mismatch, 2 when the API cannot be used (unreachable
-or answering with an error) or the fixture's layout cannot be read.
+Exit status: 0 when everything matches, 1 on a mismatch, 2 when the API cannot be used (unreachable,
+cut off or answering with an error) or the fixture cannot be read or parsed.
 
 Flags in the fixture: A and C are common gender, B, D and E neuter.
 """
 
+import http.client
 import json
 import pathlib
 import re
@@ -49,12 +50,27 @@ def lookup(word):
         raise ApiError(f"the API's answer for {word!r} has an unexpected shape: {error!r}") from error
 
 
+# One `("ny", "nytt")` entry of ADJECTIVE_PAIRS, with the trailing comma Rust allows inside it.
+ADJECTIVE_ENTRY = re.compile(r'\(\s*"(\w+)"\s*,\s*"\w+"\s*,?\s*\)')
+
+
+def read(path):
+    """The text of `path`, or None after reporting why it cannot be read."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"cannot read {path}: {error}", file=sys.stderr)
+        return None
+
+
 def main():
-    dic = re.search(r'const DIC: &str = "\d+\n(.*?)";', (ROOT / "test_dict.rs").read_text(), re.S)
+    fixture, agreement = read(ROOT / "test_dict.rs"), read(ROOT / "agreement.rs")
+    if fixture is None or agreement is None:
+        return 2
+    dic = re.search(r'const DIC: &str = "\d+\n(.*?)";', fixture, re.S)
     if not dic:
         print("cannot find `const DIC` in test_dict.rs: has the fixture's layout changed?", file=sys.stderr)
         return 2
-    agreement = (ROOT / "agreement.rs").read_text()
     pairs = re.search(r"const\s+ADJECTIVE_PAIRS\s*:\s*&\[\s*\(\s*&str\s*,\s*&str\s*\)\s*\]\s*=\s*&\[(.*?)\];", agreement, re.S)
     nouns = []
     for entry in dic.group(1).splitlines():
@@ -62,8 +78,11 @@ def main():
         gender = {"common" if f in "AC" else "neuter" for f in flags if f in "ABCDE"}
         if len(gender) == 1:
             nouns.append((word, gender.pop()))
-    adjectives = re.findall(r'\(\s*"(\w+)"\s*,\s*"\w+"\s*\)', pairs.group(1)) if pairs else []
-    if not nouns or not adjectives:
+    adjectives = ADJECTIVE_ENTRY.findall(pairs.group(1)) if pairs else []
+    # Anything left between the entries but commas, white space and comments is an entry this
+    # script cannot read: checking the rest would report success without it.
+    leftover = re.sub(r"//[^\n]*|[\s,]", "", ADJECTIVE_ENTRY.sub("", pairs.group(1))) if pairs else ""
+    if not nouns or not adjectives or leftover:
         print("cannot read the nouns or the ADJECTIVE_PAIRS table: has the fixture's layout changed?", file=sys.stderr)
         return 2
     bad = 0
@@ -80,7 +99,7 @@ def main():
                 print(f"adjective {word}: not listed as an adjective")
                 bad += 1
             time.sleep(0.15)
-    except (OSError, ApiError) as error:
+    except (OSError, http.client.HTTPException, ApiError) as error:
         print(f"cannot use {API}: {error}", file=sys.stderr)
         return 2
     print(f"checked {len(nouns)} nouns and {len(adjectives)} adjectives: {bad} mismatch(es)")

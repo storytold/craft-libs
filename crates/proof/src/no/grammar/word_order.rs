@@ -103,21 +103,38 @@ fn doubled_auxiliary(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
         {
             continue;
         }
-        // `De som allerede har den har fått beskjed`: a relative clause a few words back has its own
-        // verb here, and the comma that ends it is missing.
+        // `De som til tross for alt har den har fått beskjed`: a relative clause earlier in the
+        // sentence, however long, may have its own verb here, with the comma that ends it missing.
         // Only a `som` in the same sentence counts (`Som før. I dag har jeg har vært der` is the slip).
-        if (2..=4).any(|back| {
-            k.checked_sub(back).and_then(|p| ws.get(p)).is_some_and(|(s, e)| {
-                text.get(*s..*e).is_some_and(|b| b.eq_ignore_ascii_case("som"))
-                    && text.get(*e..*a0).is_some_and(|between| !between.contains(['.', '!', '?']))
-            })
-        }) {
+        if som_earlier_in_sentence(text, ws, k) {
+            continue;
+        }
+        // `Ho skulle ho skulle koma`: the subject is doubled too, so both words go (`Ho skulle
+        // koma`); deleting the verb alone would leave `Ho skulle ho koma`.
+        if before.is_some_and(|b| b.eq_ignore_ascii_case(w1)) {
+            let message = say(v, &format!("«{w1} {w2}» gjentatt"), &format!("«{w1} {w2}» gjenteke"));
+            out.push(issue(*b0, *b2, message, vec![String::new()], lang));
             continue;
         }
         let message = say(v, &format!("«{w0}» gjentatt: «{w0} {w1}»"), &format!("«{w0}» gjenteke: «{w0} {w1}»"));
         // Delete the gap before the repeat along with it (`har jeg|_har| vært` → `har jeg vært`).
         out.push(issue(*b1, *b2, message, vec![String::new()], lang));
     }
+}
+
+/// Is there a `som` two or more words before `ws[k]`, in the same sentence (no `.`, `!` or `?`
+/// between)?
+fn som_earlier_in_sentence(text: &str, ws: &[(usize, usize)], k: usize) -> bool {
+    for p in (0..k).rev() {
+        let (Some((s, e)), Some((next, _))) = (ws.get(p), ws.get(p + 1)) else { return false };
+        if text.get(*e..*next).is_none_or(|gap| gap.contains(['.', '!', '?'])) {
+            return false;
+        }
+        if p + 2 <= k && text.get(*s..*e).is_some_and(|w| w.eq_ignore_ascii_case("som")) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The word-order checks, in any order (the caller sorts).

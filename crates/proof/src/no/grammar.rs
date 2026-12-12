@@ -226,6 +226,14 @@ const WRITE_APART_NN: &[(&str, &str)] = &[
     ("utifra", "ut frå"),
 ];
 
+/// Words before Nynorsk `utifrå` that make it the adjective or the adverb, "outstanding",
+/// "exceedingly" (`ei utifrå bragd`, `Ho er utifrå flink`): an article, a form of `vere` or
+/// `bli`, or a word of degree. Only the preposition is written apart (`ut frå det han sa`).
+const BEFORE_ADJECTIVE_UTIFRAA: &[&str] = &[
+    "ein", "ei", "eit", "er", "var", "vere", "vera", "vore", "vorte", "blir", "bli", "blei", "vart", "vert", "verte", "verta", "så", "so", "reint",
+    "heilt", "svært",
+];
+
 /// Two words that are one: `i mot` is always `imot`.
 const WRITE_TOGETHER: &[(&str, &str, &str)] = &[
     ("i", "mot", "imot"),
@@ -244,10 +252,13 @@ fn fixed_expressions(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
     };
     // The enclosing token's range and address classification, shared by the words inside it.
     let mut token = (0, 0, false);
-    for (a, b) in ws {
+    for (k, (a, b)) in ws.iter().enumerate() {
         let Some(w) = text.get(*a..*b) else { continue };
         let lower = w.to_lowercase();
         if w.chars().skip(1).any(char::is_uppercase) {
+            continue;
+        }
+        if lower == "utifrå" && utifraa_is_adjective(text, ws, k) {
             continue;
         }
         if let Some((_, fixed)) = WRITE_APART.iter().chain(own).find(|(wrong, _)| *wrong == lower) {
@@ -286,6 +297,20 @@ fn fixed_expressions(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
     }
 }
 
+/// Is Nynorsk `utifrå` at `ws[k]` the adjective or the adverb ([`BEFORE_ADJECTIVE_UTIFRAA`])
+/// rather than the preposition: after one of those words in the same sentence, or ending it
+/// (`Ho var heilt utifrå.`)?
+fn utifraa_is_adjective(text: &str, ws: &[(usize, usize)], k: usize) -> bool {
+    let Some((a, b)) = ws.get(k) else { return false };
+    let before = k
+        .checked_sub(1)
+        .and_then(|p| ws.get(p))
+        .filter(|(_, e)| text.get(*e..*a).is_some_and(|g| g.chars().all(char::is_whitespace)))
+        .and_then(|(s, e)| text.get(*s..*e));
+    let ends = text.get(*b..).and_then(|t| t.chars().next()).is_none_or(|c| matches!(c, '.' | '!' | '?' | ',' | ';' | ':'));
+    ends || before.is_some_and(|w| BEFORE_ADJECTIVE_UTIFRAA.contains(&w.to_lowercase().as_str()))
+}
+
 /// Abbreviations written with spaces or extra periods, and their standard form, in both
 /// varieties unless marked. Compared ignoring the case of the first letter only.
 const ABBREVIATION_FORMS: &[(&str, &str)] = &[
@@ -312,6 +337,8 @@ fn abbreviations(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang,
         Variety::Bokmal => ABBREVIATION_FORMS_NB,
         Variety::Nynorsk => ABBREVIATION_FORMS_NN,
     };
+    // The enclosing token's range and address classification (`p.g.a.+tag@example.no`).
+    let mut token = (0, 0, false);
     let mut prev: Option<char> = None;
     for (i, c) in text.char_indices() {
         let boundary = prev.is_none_or(|p| p.is_whitespace() || matches!(p, '(' | '[' | '«' | '"' | '“'));
@@ -324,6 +351,13 @@ fn abbreviations(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang,
             let ends = text.get(i + wrong.len()..).and_then(|t| t.chars().next()).is_none_or(|n| !n.is_alphanumeric());
             // Lower case, or a capital first letter only: `E. L. James` is a name's initials.
             if found.eq_ignore_ascii_case(wrong) && !found.chars().skip(1).any(|c| c.is_ascii_uppercase()) && ends {
+                // An abbreviation inside an address is part of it.
+                if i < token.0 || i + wrong.len() > token.1 {
+                    token = crate::enclosing_token(text, i, i + wrong.len());
+                }
+                if token.2 {
+                    break;
+                }
                 let fixed = same_case(found, fixed);
                 let message = say(v, &format!("Forkortelsen skrives «{fixed}»"), &format!("Forkortinga skrivast «{fixed}»"));
                 out.push(issue(i, i + wrong.len(), message, vec![fixed], lang));
@@ -341,6 +375,12 @@ fn abbreviations(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang,
         let lower0 = w0.to_lowercase();
         let Some((_, prep)) = HOLDS_PREPOSITION.iter().chain(own).find(|(abbr, _)| *abbr == lower0) else { continue };
         if (gap == " " || gap == ". ") && w1 == *prep {
+            if *a0 < token.0 || *b1 > token.1 {
+                token = crate::enclosing_token(text, *a0, *b1);
+            }
+            if token.2 {
+                continue;
+            }
             let message = say(v, &format!("«{prep}» står allerede i «{w0}.»"), &format!("«{prep}» står alt i «{w0}.»"));
             out.push(issue(*a0, *b1, message, vec![format!("{w0}.")], lang));
         }
@@ -358,6 +398,8 @@ const ENGLISH_BRANDS: &[&str] = &[
 ];
 
 fn genitive_apostrophes(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
+    // The enclosing token's range and address classification (`ola's@example.no`).
+    let mut token = (0, 0, false);
     for (i, (a, b)) in ws.iter().enumerate() {
         let Some(w) = text.get(*a..*b) else { continue };
         let Some(stem) = w.strip_suffix("'s").or_else(|| w.strip_suffix("’s")) else { continue };
@@ -372,6 +414,13 @@ fn genitive_apostrophes(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
             // `Patrick's Day`, `Valentine's Day`: an English name with a capitalized noun after it.
             || ws.get(i + 1).and_then(|(c, _)| text.get(*c..)).and_then(|t| t.chars().next()).is_some_and(char::is_uppercase)
         {
+            continue;
+        }
+        // A word inside an address is part of it.
+        if *a < token.0 || *b > token.1 {
+            token = crate::enclosing_token(text, *a, *b);
+        }
+        if token.2 {
             continue;
         }
         let (fixed, message) = if stem.ends_with(['s', 'x', 'z']) {
@@ -414,10 +463,6 @@ fn comma_before_men(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
         // `mye om og men`: the idiom has `og` between `om` and `men`.
         let word_before = |back: usize| k.checked_sub(back).and_then(|p| ws.get(p)).and_then(|(s, e)| text.get(*s..*e));
         if lower0 == "og" && word_before(1).is_some_and(|b| b.eq_ignore_ascii_case("om")) {
-            continue;
-        }
-        // `ikke bare snill men også klok`: `men også` joins parts of a phrase.
-        if after.starts_with("også ") || after.starts_with("òg ") || after.starts_with("også") && after.len() == "også".len() {
             continue;
         }
         let ends = after.chars().next().is_none_or(|c| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | '»' | '”' | '"'));
@@ -1046,11 +1091,41 @@ const ALLOWED_REPEATS: &[&str] = &[
 /// rather than a typed repeat.
 const CLAUSE_OPENERS: &[&str] = &["når", "hvis", "dersom", "mens", "der", "fordi", "nå", "da", "etter", "før", "siden"];
 
-/// Subject pronouns that follow the verb of a main clause after a subordinate one (`kommer vi`).
+/// Subject pronouns that follow the finite verb of a clause opened by another word (`kommer vi`,
+/// `Nå leser jeg`).
 const INVERTED_SUBJECTS: &[&str] = &["jeg", "eg", "du", "han", "hun", "ho", "den", "det", "vi", "me", "dere", "de", "dei", "man", "ein"];
 
+/// Is `ws[k]` the verb that ends a subordinate clause, so that the main clause's verb may repeat it
+/// (`Når barna leker | leker foreldrene også`)? A [`CLAUSE_OPENERS`] word two to four words back,
+/// in the same sentence, with the clause's subject between it and `ws[k]`, and the sentence going
+/// on after the repeat at `ws[k + 1]`.
+///
+/// Not when the word after the opener is a verb with a subject pronoun after it: then the opener is
+/// an adverb in front of a main clause (`Nå leser jeg boka boka`), and neither when the opener is
+/// right before the repeat (`etter middag middag`), with no subject between.
+fn ends_subordinate_clause(text: &str, ws: &[(usize, usize)], k: usize) -> bool {
+    let word = |j: usize| ws.get(j).and_then(|(s, e)| text.get(*s..*e)).map(str::to_lowercase);
+    let joined = |j: usize| text.get(ws.get(j)?.1..ws.get(j + 1)?.0).map(|g| !g.is_empty() && g.chars().all(char::is_whitespace));
+    // The main clause goes on after the repeat, with a word that isn't a preposition (`middag
+    // middag med vennene`).
+    let goes_on = joined(k + 1) == Some(true) && word(k + 2).is_some_and(|n| !PREPOSITIONS.contains(&n.as_str()));
+    if !goes_on {
+        return false;
+    }
+    (2..=4).any(|back| {
+        let Some(p) = k.checked_sub(back) else { return false };
+        if !word(p).is_some_and(|w| CLAUSE_OPENERS.contains(&w.as_str())) || (p..k).any(|j| joined(j) != Some(true)) {
+            return false;
+        }
+        // `etter at han kom kom vi`: `at` belongs to the opener.
+        let subject = if word(p + 1).as_deref() == Some("at") { p + 2 } else { p + 1 };
+        let inverted = subject + 1 < k && word(subject + 1).is_some_and(|w| INVERTED_SUBJECTS.contains(&w.as_str()));
+        subject < k && !inverted
+    })
+}
+
 fn repeated_words(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
-    for pair in ws.windows(2) {
+    for (k, pair) in ws.windows(2).enumerate() {
         let [(a0, b0), (a1, b1)] = pair else { continue };
         let (Some(w0), Some(w1), Some(gap)) = (text.get(*a0..*b0), text.get(*a1..*b1), text.get(*b0..*a1)) else { continue };
         let lower = w0.to_lowercase();
@@ -1069,13 +1144,9 @@ fn repeated_words(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang
                 p1.as_deref() == Some("som")
                     || p2.as_deref().is_some_and(|p| matches!(p, "det" | "den" | "alt" | "alle" | "hva" | "slik" | "noe" | "noko" | "som"))
             })
-            // `Når han kommer kommer vi sammen`: a clause opener a few words back, and the main
-            // clause's subject right after the repeated verb. Without that subject the opener may be a
-            // preposition or an adverb (`etter middag middag`, `Nå leser jeg boka boka`).
-            && !(text.get(..*a0).is_some_and(|t| t.split_whitespace().rev().take(4).any(|p| CLAUSE_OPENERS.contains(&p.to_lowercase().as_str())))
-                && text.get(*b1..).and_then(|t| t.split_whitespace().next()).is_some_and(|n| {
-                    INVERTED_SUBJECTS.contains(&n.trim_end_matches(|c: char| !c.is_alphabetic()).to_lowercase().as_str())
-                }))
+            // `Når han kommer kommer vi sammen`, `Når barna leker leker foreldrene også`: the verb
+            // that ends a subordinate clause, then the main clause's own.
+            && !ends_subordinate_clause(text, ws, k)
             // `Bora Bora`: a capitalized second word is a name.
             && !w1.chars().next().is_some_and(char::is_uppercase)
         {

@@ -270,10 +270,16 @@ fn aa_before_infinitive(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
         let takes = TAKES_INFINITIVE.contains(&lower0.as_str())
             || ADJECTIVES_BEFORE_INFINITIVE.contains(&lower0.as_str())
             || matches!(lower0.as_str(), "for" | "uten" | "utan");
-        // `Hatet og sinne preger debatten`: a past tense in `-et` that opens its clause is the noun.
+        // `Hatet og sinne preger debatten`, `skrev om hatet og sinne`: a past tense in `-et` that
+        // opens its clause, or follows a preposition, is the noun.
         let clause_start =
             k.checked_sub(1).and_then(|p| ws.get(p)).is_none_or(|(_, e)| text.get(*e..*a0).is_some_and(|g| g.contains(['.', '!', '?'])));
-        if takes && lower0.ends_with("et") && clause_start {
+        let before = k.checked_sub(1).and_then(|p| ws.get(p)).and_then(|(s, e)| text.get(*s..*e));
+        let after_preposition = before.is_some_and(|b| {
+            let b = b.to_lowercase();
+            super::PREPOSITIONS.contains(&b.as_str()) || matches!(b.as_str(), "om" | "for" | "til" | "etter" | "før" | "under" | "over")
+        });
+        if takes && lower0.ends_with("et") && (clause_start || after_preposition) {
             continue;
         }
         // `og så gikk vi`, `og nå er det`: adverbs, not infinitives.
@@ -302,7 +308,6 @@ fn aa_before_infinitive(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
         }
         // `så fort som mulig og hente`: after `som` the adjective closes a comparison, and `og`
         // joins the next clause.
-        let before = k.checked_sub(1).and_then(|p| ws.get(p)).and_then(|(s, e)| text.get(*s..*e));
         if adjective && before.is_some_and(|b| b.eq_ignore_ascii_case("som")) {
             continue;
         }
@@ -391,9 +396,11 @@ fn infinitive_after_aa(text: &str, ws: &[(usize, usize)], v: Variety, lang: Proo
         if FUNCTION_WORDS.contains(&w2) || PHRASE_ADJECTIVES.contains(&w2) || !d.check(w2) {
             continue;
         }
-        // An infinitive right after it makes `w2` an adverb (`å raskt lese`).
+        // An infinitive right after it makes `w2` an adverb (`å raskt lese`). Not a present tense in
+        // `-r`, which no adverb here is ([`ADVERBS_IN_ER`] are out already): the word after it is its
+        // object, though it may be an infinitive too (`å selger ro og velvære`, `ro` the noun).
         let next = ws.get(k + 3).and_then(|(s, e)| Some((text.get(*b2..*s)?, text.get(*s..*e)?)));
-        if next.is_some_and(|(gap, n)| gap == " " && (SHORT_INFINITIVES.contains(&n) || is_verb_infinitive(n, v, d))) {
+        if !w2.ends_with('r') && next.is_some_and(|(gap, n)| gap == " " && (SHORT_INFINITIVES.contains(&n) || is_verb_infinitive(n, v, d))) {
             continue;
         }
         // `å sette`, `å bite`: an infinitive with a present of its own is right, though `sete`
