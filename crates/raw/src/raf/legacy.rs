@@ -138,6 +138,9 @@ fn four(h: &Header, tag: u16) -> Option<[f32; 4]> {
     Some(std::array::from_fn(|i| u16::from_be_bytes([d[2 * i], d[2 * i + 1]]) as f32))
 }
 
+/// At most this many samples reach the shared white histogram unthinned.
+const WHITE_SAMPLES: usize = 2_000_000;
+
 pub(super) fn decode(bytes: &[u8], h: &Header, raw: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> {
     let (rows, cols) = pair(h, 0x100).ok_or_else(corrupt)?;
     let n = rows * cols;
@@ -161,12 +164,19 @@ pub(super) fn decode(bytes: &[u8], h: &Header, raw: &[u8], mode: Mode, limits: &
         crate::unpack::read_u16s(raw, order, &mut samples);
     }
     // Sample measured sites only, with the odd row step used by active_rows.
+    // The shared histogram would keep every second sample of a larger set,
+    // the same column phase in every row. Thin each row by an odd number of
+    // sites instead, so Bayer columns and diagonal red and blue alternate.
     let mut measured = Vec::new();
     if mode == Mode::Full {
         let phase = usize::from(matches!(layout, Layout::Columns { .. }));
-        for y in (active.y..active.y + active.height).step_by((active.height / 512).max(1) | 1) {
+        let row_step = (active.height / 512).max(1) | 1;
+        let site_step = if bayer { 1 } else { 2 };
+        let budget = active.height.div_ceil(row_step) * active.width.div_ceil(site_step);
+        let thin = budget.div_ceil(WHITE_SAMPLES).max(1) | 1;
+        for y in (active.y..active.y + active.height).step_by(row_step) {
             let first = active.x + if bayer { 0 } else { (active.x ^ y ^ phase) & 1 };
-            for x in (first..active.x + active.width).step_by(if bayer { 1 } else { 2 }) {
+            for x in (first..active.x + active.width).step_by(site_step * thin) {
                 measured.push(samples[grid.index(x, y)]);
             }
         }
@@ -421,6 +431,19 @@ mod tests {
         assert_eq!(raw.active_area, Rect::new(2, 1, 8, 6));
         assert_eq!(raw.black.values, [30., 20., 10., 30.]);
         assert!(matches!(raw.data,RawData::U16(d) if d==values));
+    }
+
+    #[test]
+    fn white_plateau_on_one_bayer_phase_is_found_in_a_large_crop() {
+        // A 4096 by 1000 active area starts at (2, 1). Only blue sites,
+        // odd in both directions, reach a saturation plateau.
+        let (rows, cols) = (1002u16, 4100u16);
+        let samples =
+            (0..rows).flat_map(|y| (0..cols).flat_map(move |x| (if x % 2 == 1 && y % 2 == 1 { 16000u16 } else { 1000 }).to_le_bytes())).collect();
+        let raw = crate::decode(&file(rows, cols, [rows, cols], [8, 9, 11, 10], samples)).unwrap();
+        assert_eq!(raw.active_area, Rect::new(2, 1, 4096, 1000));
+        assert_eq!(raw.level_sources.white, LevelSource::Inferred);
+        assert!(raw.white[0] <= 16000. && raw.white[0] > 15800., "{:?}", raw.white);
     }
 
     // Independent forward readout of three distinct affine colour planes.
