@@ -347,6 +347,12 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Relative text input still starts from that stored value, before display clamping.
     #[prop]
     clamp_display: bool,
+    /// A typed number that would be rounded on commit is not committed: the field keeps the value it held and the
+    /// typing answers the range alert, as a number outside the range does (photocraft#12501's whole-percent Opacity
+    /// field). Beside `commit_decimals`; it never overrides the clamp - a number outside the range still goes to the
+    /// nearest end, rounded or not.
+    #[prop]
+    keeps_on_rounding: bool,
     /// An empty field means automatic: it shows the "Auto" word as its placeholder.
     #[prop]
     automatic: bool,
@@ -490,6 +496,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             refuse_typed_decimal: false,
             numeric_only: false,
             clamp_display: false,
+            keeps_on_rounding: false,
             fixed_decimals: None,
             explicit_plus: false,
             leading_plus_absolute: false,
@@ -871,6 +878,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             refuse_typed_decimal: self.refuse_typed_decimal,
             clamp_display: self.clamp_display,
             numeric_only,
+            keeps_on_rounding: self.keeps_on_rounding,
             mixed,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,

@@ -217,6 +217,9 @@ pub(super) struct Ruled<V> {
     pub(super) refuse_typed_decimal: bool,
     pub(super) clamp_display: bool,
     pub(super) numeric_only: bool,
+    /// A typed number that would round on commit keeps the field's value instead, and notes the hold; see
+    /// `NumberField::keeps_on_rounding`.
+    pub(super) keeps_on_rounding: bool,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
     /// A typed number outside the range is not applied as typed; it waits for the commit.
@@ -246,6 +249,7 @@ impl<V> Clone for Ruled<V> {
             refuse_typed_decimal: self.refuse_typed_decimal,
             clamp_display: self.clamp_display,
             numeric_only: self.numeric_only,
+            keeps_on_rounding: self.keeps_on_rounding,
             mixed: self.mixed,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
@@ -360,8 +364,9 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     /// The inner codec's note, with `held` set to the number read (in shown units) when it lies outside the range, or
-    /// has a fraction in a field that takes whole numbers only; snapping and other rounding are not holding. A name or
-    /// a blank gives the default note.
+    /// has a fraction in a field that takes whole numbers only; snapping and rounding are not holding, except in a
+    /// field that keeps on rounding: a number there that would round in place keeps the value the field held, and the
+    /// read number stands in the note as a hold. A name or a blank gives the default note.
     fn parse_tagged(&self, text: &str, start: &V) -> Result<(V, ParseNote), NotAValue> {
         if let Some(name) = self.name_of(text) {
             return Ok((name, ParseNote::default()));
@@ -387,9 +392,12 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 if self.positive_only && number <= 0.0 {
                     return Err(NotAValue);
                 }
+                let outside = number < self.rule.low || number > self.rule.high;
                 let fraction = self.whole_only && number.fract() != 0.0;
-                note.held = (fraction || number < self.rule.low || number > self.rule.high).then_some(number);
-                let stored = self.held(number) / self.scale;
+                let rounds = self.keeps_on_rounding && !outside && self.decimals.is_some_and(|places| round_to(number, places) != number);
+                note.held = (outside || fraction || rounds).then_some(number);
+                let kept = if rounds { self.shown(start) } else { None }.unwrap_or_else(|| self.held(number));
+                let stored = kept / self.scale;
                 let stored = if self.round_trip_f32 { in_f32_range(stored, self.stored_range.as_ref()).ok_or(NotAValue)? } else { stored };
                 Ok((V::of_number(stored), note))
             }
