@@ -112,9 +112,80 @@ pub struct Sheet {
     pub conditional_formats: Vec<ConditionalFormat>,
     /// Pictures placed on the sheet, in drawing order.
     pub pictures: Vec<Picture>,
+    /// Page setup, margins, centring, headers and footers, print options and page breaks.
+    pub page: PageSetup,
     /// The AutoFilter's range: the sheet's `_FilterDatabase` name, when the sheet has an
     /// AutoFilterInfo record (the name can outlive the filter). The criteria are not read.
     pub autofilter: Option<Range>,
+}
+
+/// What a sheet's page setup records say ([MS-XLS] 2.1.7.20.5: Setup, the margin records, HCenter,
+/// VCenter, Header, Footer, PrintGridlines, PrintRowCol, the page break records, and WsBool's `fFitToPage`).
+/// Without the records Excel's own defaults apply: the margins here are BIFF's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageSetup {
+    /// The sheet has a Setup record.
+    pub has_setup: bool,
+    /// The paper size number; `None` for 0, or when the printer fields are unset (`fNoPls`) or there is no Setup record.
+    pub paper_size: Option<u16>,
+    /// Percent, 10 to 400.
+    pub scale: u16,
+    /// Fit to pages wide and tall (0: as many as needed), used when `fit_to_page`.
+    pub fit_width: u16,
+    pub fit_height: u16,
+    pub fit_to_page: bool,
+    pub landscape: bool,
+    /// Pages are numbered across, then down.
+    pub over_then_down: bool,
+    /// The number of the first page, when the sheet sets one (signed: `iPageStart` may be negative).
+    pub first_page: Option<i16>,
+    /// Inches.
+    pub left: f64,
+    pub right: f64,
+    pub top: f64,
+    pub bottom: f64,
+    pub header_margin: f64,
+    pub footer_margin: f64,
+    pub center_h: bool,
+    pub center_v: bool,
+    pub gridlines: bool,
+    pub headings: bool,
+    /// Header and footer codes (`&L`, `&C`, `&R`, `&P`...), as Excel stores them.
+    pub header: String,
+    pub footer: String,
+    /// Zero-based row (column) each manual page break comes before.
+    pub row_breaks: Vec<u32>,
+    pub col_breaks: Vec<u32>,
+}
+
+impl Default for PageSetup {
+    fn default() -> Self {
+        PageSetup {
+            has_setup: false,
+            paper_size: None,
+            scale: 100,
+            fit_width: 1,
+            fit_height: 1,
+            fit_to_page: false,
+            landscape: false,
+            over_then_down: false,
+            first_page: None,
+            left: 0.75,
+            right: 0.75,
+            top: 1.0,
+            bottom: 1.0,
+            header_margin: 0.5,
+            footer_margin: 0.5,
+            center_h: false,
+            center_v: false,
+            gridlines: false,
+            headings: false,
+            header: String::new(),
+            footer: String::new(),
+            row_breaks: vec![],
+            col_breaks: vec![],
+        }
+    }
 }
 
 /// A cell comment (Note, [MS-XLS] 2.4.179, with the TxO text of its object).
