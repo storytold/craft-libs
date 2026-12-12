@@ -984,7 +984,7 @@ impl<'a, S> AppShell<'a, S> {
                 let (mut regions, cover) = layout_with_cover(cx.rect, &claims, rtl);
                 // In standard screen mode the body leaves the edge reveal's strips free where they reveal hidden
                 // panels: both sides after Tab, the end after Shift+Tab.
-                if !paged && allow_reveal && mode == ScreenMode::Standard {
+                if !paged && allow_reveal && edge_reveal && mode == ScreenMode::Standard {
                     let (start, end) = (bars, bars || kept.reveal.panels_hidden());
                     regions.body = clear_strips(regions.body, cx.rect, start, end, rtl);
                 }
