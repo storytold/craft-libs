@@ -672,7 +672,7 @@ impl LabelColumns {
     /// while its other columns are the group's. A roving group's body (one control over its members: a radio group),
     /// a body on a mount of its own (a popup, a dialog, a pane), one with a scroll region (a view of its own, as a
     /// bar's) and a grid (whose columns align its cells) lay out apart. Every other body (a section, a box, a stack, a
-    /// row) passes the group through.
+    /// row, a labelled container that joins the labels around) passes the group through.
     pub(super) fn of(props: &ContainerProps, sized: bool) -> Self {
         let apart = props.roving.is_some()
             || props.mount != Mount::Inline
@@ -682,7 +682,7 @@ impl LabelColumns {
             LabelColumns::Own
         } else if apart {
             LabelColumns::Apart
-        } else if props.label.is_some() {
+        } else if props.label.is_some() && !props.joins_labels {
             LabelColumns::Field
         } else {
             LabelColumns::Through { sized }
