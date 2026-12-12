@@ -4016,6 +4016,301 @@ fn fresh_holds_in_pending_releases_leave_missed_releases_recoverable() {
     }
 }
 
+/// Drives physical key recovery while retaining both the key stage's holds and the events egui received.
+struct KeyRecovery {
+    system: Arc<FakeSystem>,
+    windows: Windows,
+    held: RefCell<Vec<Key>>,
+    seen: RefCell<Vec<Event>>,
+}
+
+impl KeyRecovery {
+    fn new() -> Self {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+        let test = Self { system, windows, held: RefCell::new(Vec::new()), seen: RefCell::new(Vec::new()) };
+        test.frame(vec![]);
+        test
+    }
+
+    fn frame(&self, events: Vec<Event>) {
+        self.windows.frame(events, vec![], |ui| {
+            *self.held.borrow_mut() = craft_ui::runtime::keys::held(ui.ctx());
+            ui.ctx().input(|input| self.seen.borrow_mut().extend(input.raw.events.iter().cloned()));
+        });
+    }
+
+    fn release_all(&self) {
+        self.frame(vec![]);
+        self.system.set_keys_held(Some(&[]));
+        self.frame(vec![]);
+        self.frame(vec![]);
+        assert!(self.held.borrow().is_empty(), "setup holds received their synthetic releases");
+        self.seen.borrow_mut().clear();
+    }
+}
+
+fn recovery_key(typed: egui::Key, physical: Option<egui::Key>, pressed: bool, repeat: bool) -> Event {
+    Event::Key { key: typed, physical_key: physical, pressed, repeat, modifiers: egui::Modifiers::NONE }
+}
+
+/// A typed-only press starts its own identity, so an old physical release cannot complete its tap.
+#[trial]
+fn a_recovery_tap_uses_the_incoming_press_identity() {
+    for (physical, focus_loss) in [(None, false), (Some(egui::Key::Y), false), (None, true)] {
+        let test = KeyRecovery::new();
+        test.system.set_keys_held(Some(&["Y"]));
+        test.frame(vec![recovery_key(egui::Key::Z, Some(egui::Key::Y), true, false)]);
+        test.release_all();
+        let mut events = vec![recovery_key(egui::Key::Z, None, true, false), Event::Text("z".into())];
+        if focus_loss {
+            events.push(Event::WindowFocused(false));
+        }
+        events.push(recovery_key(egui::Key::Z, physical, false, false));
+        test.frame(events);
+        assert!(test.held.borrow().is_empty(), "the tap or rejected stale press leaves no hold");
+        let kept_text = test.seen.borrow().iter().any(|event| matches!(event, Event::Text(_)));
+        assert_eq!(kept_text, physical.is_none() && !focus_loss, "only a matching release before focus loss admits the tap");
+    }
+}
+
+/// Lookahead must account for a released key's repeat promoted by a down read or a complete tap.
+/// An unanswered read supplies no admission on its own, and focus loss stops tap lookahead.
+#[trial]
+fn a_recovery_lookahead_applies_intervening_press_admission() {
+    for mode in ["down", "unanswered", "tap", "focus"] {
+        let test = KeyRecovery::new();
+        test.system.set_keys_held(Some(&["Y", "X"]));
+        test.frame(vec![recovery_key(egui::Key::Z, Some(egui::Key::Y), true, false), recovery_key(egui::Key::X, Some(egui::Key::X), true, false)]);
+        test.release_all();
+        if mode == "down" {
+            test.system.set_keys_held(Some(&["X"]));
+        } else if mode == "unanswered" {
+            test.system.set_keys_held(None);
+        }
+        let mut events = vec![
+            recovery_key(egui::Key::Z, Some(egui::Key::Y), true, false),
+            Event::Text("stale".into()),
+            recovery_key(egui::Key::Y, Some(egui::Key::X), true, true),
+        ];
+        if mode == "focus" {
+            events.push(Event::WindowFocused(false));
+        }
+        events.push(recovery_key(egui::Key::Y, None, false, false));
+        test.frame(events);
+        assert_eq!(
+            test.seen.borrow().iter().any(|event| matches!(event, Event::Text(text) if text == "stale")),
+            mode == "tap" || mode == "unanswered",
+            "{mode}: only an admitted X press takes the release from Y's tap"
+        );
+        assert!(!test.held.borrow().contains(&Key::Y), "{mode}: no stale Y hold survives");
+        assert!(!test.held.borrow().contains(&Key::X), "{mode}: X's tap ends or is rejected");
+    }
+}
+
+/// A typed-only first press is distinct from a live remapped physical key that types the same key.
+#[trial]
+fn a_recovery_press_checks_held_identity_instead_of_release_matching() {
+    for physical in [None, Some(egui::Key::Y)] {
+        let test = KeyRecovery::new();
+        test.system.set_keys_held(Some(&["A"]));
+        test.frame(vec![recovery_key(egui::Key::Z, Some(egui::Key::A), true, false)]);
+        test.release_all();
+        test.system.set_keys_held(Some(&["Y"]));
+        test.frame(vec![recovery_key(egui::Key::Z, Some(egui::Key::Y), true, false)]);
+        test.frame(vec![
+            recovery_key(egui::Key::Z, physical, true, false),
+            recovery_key(egui::Key::Z, Some(egui::Key::Y), false, false),
+            recovery_key(egui::Key::Z, None, false, false),
+        ]);
+        assert!(test.held.borrow().is_empty(), "a fresh typed hold and a repeat both end with their releases");
+    }
+}
+
+/// Delivered focus loss invalidates old down reads even when focus and a new press arrive in the same batch.
+#[trial]
+fn a_recovery_focus_loss_invalidates_the_previous_hold_history() {
+    for answer in [Some(&[][..]), None] {
+        let test = KeyRecovery::new();
+        test.system.set_keys_held(Some(&["Space"]));
+        test.frame(vec![key_press(egui::Key::Space, egui::Modifiers::NONE)]);
+        test.frame(vec![]);
+        test.system.set_keys_held(answer);
+        test.frame(vec![Event::WindowFocused(false), Event::WindowFocused(true), key_press(egui::Key::Space, egui::Modifiers::NONE)]);
+        test.system.set_keys_held(Some(&[]));
+        for _ in 0..3 {
+            test.frame(vec![]);
+            assert!(test.held.borrow().contains(&Key::Space), "the new hold has no down read");
+        }
+        test.system.set_keys_held(Some(&["Space"]));
+        test.frame(vec![]);
+        test.system.set_keys_held(Some(&[]));
+        test.frame(vec![]);
+        test.frame(vec![]);
+        assert!(test.held.borrow().is_empty(), "a new down read enables recovery again");
+    }
+}
+
+/// A buffered press rejected against a released record cannot steal the live hold's real release.
+#[trial]
+fn a_recovery_pending_scan_applies_released_record_admission() {
+    for released_record in [false, true] {
+        let test = KeyRecovery::new();
+        if released_record {
+            test.system.set_keys_held(Some(&["X"]));
+            test.frame(vec![key_press(egui::Key::X, egui::Modifiers::NONE)]);
+            test.release_all();
+        }
+        test.system.set_keys_held(Some(&["Y"]));
+        test.frame(vec![recovery_key(egui::Key::Z, Some(egui::Key::Y), true, false)]);
+        test.frame(vec![]);
+        test.system.set_keys_held(Some(&[]));
+        test.frame(vec![]);
+        test.seen.borrow_mut().clear();
+        let at = Pos2::new(20.0, 20.0);
+        test.frame(vec![
+            press(at),
+            release(at),
+            press(at),
+            release(at),
+            recovery_key(egui::Key::Y, Some(egui::Key::X), true, false),
+            recovery_key(egui::Key::Y, None, false, false),
+        ]);
+        assert_eq!(test.held.borrow().contains(&Key::Y), released_record, "only the rejected X press leaves Y's real release pending");
+        for _ in 0..3 {
+            test.frame(vec![]);
+        }
+        assert!(test.held.borrow().is_empty());
+        let seen = test.seen.borrow();
+        assert_eq!(
+            seen.iter().filter(|event| matches!(event, Event::Key { pressed: false, .. })).count(),
+            if released_record { 1 } else { 2 },
+            "each admitted hold receives one release"
+        );
+    }
+}
+
+/// A released record's typed match owns a release before a hypothetical tap's physical fallback.
+#[trial]
+fn a_recovery_lookahead_resolves_releases_against_released_records() {
+    for buffered in [false, true] {
+        for repeat in [false, true] {
+            for ending in ["other", "typed", "physical", "second"] {
+                let test = KeyRecovery::new();
+                test.system.set_keys_held(Some(&["Y", "X"]));
+                test.frame(vec![
+                    recovery_key(egui::Key::Z, Some(egui::Key::Y), true, false),
+                    recovery_key(egui::Key::Y, Some(egui::Key::X), true, false),
+                ]);
+                test.release_all();
+                let mut events = Vec::new();
+                if buffered {
+                    let at = Pos2::new(20.0, 20.0);
+                    events.extend([press(at), release(at), press(at), release(at)]);
+                }
+                events.extend([recovery_key(egui::Key::Z, Some(egui::Key::Y), true, repeat), Event::Text("z".into())]);
+                events.push(match ending {
+                    "typed" => recovery_key(egui::Key::Z, None, false, false),
+                    "physical" => recovery_key(egui::Key::Z, Some(egui::Key::Y), false, false),
+                    _ => recovery_key(egui::Key::Y, None, false, false),
+                });
+                if ending == "second" {
+                    events.push(recovery_key(egui::Key::Y, None, false, false));
+                }
+                test.frame(events);
+                for _ in 0..3 {
+                    test.frame(vec![]);
+                }
+                assert!(test.held.borrow().is_empty(), "{buffered}/{repeat}/{ending}: no hypothetical hold survives");
+                assert_eq!(
+                    test.seen.borrow().iter().any(|event| matches!(event, Event::Text(_))),
+                    ending != "other",
+                    "{buffered}/{repeat}/{ending}: only a release owned by the tap admits its press and text"
+                );
+            }
+        }
+    }
+}
+
+/// Exhausted tap speculation discards the whole speculative plan, while direct admissions still reach egui.
+#[trial]
+fn a_recovery_batch_exhaustion_keeps_direct_admissions_and_drops_stale_text() {
+    let keys = [
+        egui::Key::A,
+        egui::Key::B,
+        egui::Key::C,
+        egui::Key::D,
+        egui::Key::E,
+        egui::Key::F,
+        egui::Key::G,
+        egui::Key::H,
+        egui::Key::I,
+        egui::Key::J,
+        egui::Key::K,
+        egui::Key::L,
+    ];
+    for buffered in [false, true] {
+        let test = KeyRecovery::new();
+        let mut initial: Vec<_> = keys.iter().map(|&key| recovery_key(key, Some(key), true, false)).collect();
+        initial.extend([recovery_key(egui::Key::Y, Some(egui::Key::Y), true, false), recovery_key(egui::Key::Z, Some(egui::Key::Z), true, false)]);
+        let names: Vec<_> = keys.iter().map(|key| key.name()).chain(["Y", "Z"]).collect();
+        test.system.set_keys_held(Some(&names));
+        test.frame(initial);
+        test.release_all();
+        test.system.set_keys_held(Some(&["Z"]));
+        let mut events = Vec::new();
+        if buffered {
+            let at = Pos2::new(20.0, 20.0);
+            events.extend([press(at), release(at), press(at), release(at)]);
+        }
+        events.extend([
+            recovery_key(egui::Key::Y, Some(egui::Key::Y), true, false),
+            Event::Text("tap".into()),
+            recovery_key(egui::Key::Y, Some(egui::Key::Y), false, false),
+        ]);
+        for &key in &keys {
+            events.extend([recovery_key(key, Some(key), true, false), Event::Text("stale".into())]);
+        }
+        events.extend([
+            recovery_key(egui::Key::Z, Some(egui::Key::Z), true, true),
+            Event::Text("direct".into()),
+            recovery_key(egui::Key::Z, Some(egui::Key::Z), false, false),
+        ]);
+        test.frame(events);
+        for _ in 0..3 {
+            test.frame(vec![]);
+        }
+        assert!(test.held.borrow().is_empty(), "{buffered}: the rebuilt plan leaves no hold");
+        let seen = test.seen.borrow();
+        let text: Vec<_> = seen.iter().filter_map(|event| if let Event::Text(text) = event { Some(text.as_str()) } else { None }).collect();
+        assert_eq!(text, ["direct"], "{buffered}: stale text and earlier speculative tap text are removed together");
+        assert!(
+            seen.iter().any(|event| matches!(event, Event::Key { key: egui::Key::Z, pressed: true, repeat: false, .. })),
+            "direct admission promotes the repeat"
+        );
+    }
+}
+
+/// Explicit repeats without a recorded hold cannot take a typed release from the tap under examination.
+#[trial]
+fn untracked_repeat_leaves_typed_release_with_original_hold() {
+    for (physical, repeat) in [(egui::Key::Z, false), (egui::Key::Z, true), (egui::Key::X, false), (egui::Key::X, true)] {
+        let test = KeyRecovery::new();
+        test.system.set_keys_held(Some(&["Y"]));
+        test.frame(vec![recovery_key(egui::Key::Z, Some(egui::Key::Y), true, false)]);
+        test.release_all();
+        test.frame(vec![
+            recovery_key(egui::Key::Z, Some(egui::Key::Y), true, false),
+            Event::Text("z".into()),
+            recovery_key(egui::Key::Y, Some(physical), true, repeat),
+            recovery_key(egui::Key::Y, None, false, false),
+            recovery_key(egui::Key::Y, Some(physical), false, false),
+        ]);
+        assert_eq!(test.seen.borrow().iter().any(|event| matches!(event, Event::Text(_))), repeat, "only a first press adds a release owner");
+        assert!(test.held.borrow().is_empty());
+    }
+}
+
 /// A keypad Enter release matches the typed Enter the key stage holds, and a new keypad press starts its reads over.
 /// A missed keypad release clears both holds after two up reads, and its late real release adds no second release.
 #[trial]

@@ -482,90 +482,78 @@ fn follow_key_reads(before: &[KeyRead], told: &[(ViewportId, craft_keymap::Key, 
         .collect()
 }
 
-/// H0e, in the input hook before the key stage. The window does not always receive a key's release: an input method can
-/// take it on macOS, and the key then stays down in egui and the key stage (a held Space keeps the Hand tool). Each key
-/// the key stage holds in `viewport` with a down read followed by [`KEY_UP_READS`] consecutive up reads is let go once,
-/// before `events`, with its typed key and its physical key, as a real release does. A key with no down read since its
-/// press or last unanswered read stays held. A press in `events` or `held` starts a new hold only if its held identity
-/// matches no live hold, including holds earlier presses in this input start, whatever its repeat flag. A new hold
-/// starts only this viewport's count over and keeps a current down read. A key event in either prevents a synthetic
-/// release of its held key, as matched by the key stage after conversion to craft-keymap keys. Dropped window input,
-/// injected holds and a modal layer in another viewport also prevent synthetic releases. An injected hold of either the
-/// typed key or the physical key prevents release and idle polling. From a key's press until its release, live window
-/// input requests a pass every [`KEY_POLL_SECONDS`], so the reads come in an idle window, unless injected input holds
-/// the key or that key has an unanswered read. The next real release and any repeat presses of a synthetically released
-/// key are dropped, along with one text event immediately after each dropped press. A press matching a released record
-/// starts a new hold if injected input holds its physical or typed key, this viewport's latest platform read reports
-/// that record's key down, or a release of the same held identity follows in `events` or `held`; its repeat flag is
-/// cleared so the key stage records the hold. The lookahead adds fresh holds, consumes intervening releases from its
-/// working holds and returns false at a focus loss. A tap keeps its press, text and release even when the platform
-/// reads the key up. Otherwise the press is a stale repeat, whatever its repeat flag, and keeps the record. A real release or focus loss
-/// clears the record. Releases and presses match live held keys and released records together, with typed matches
-/// before physical fallbacks, so a live hold keeps its release and repeats. A new press adds its held identity to the
-/// live holds, and a kept release ends that hold for the events after it in `events`. Matching for synthetic releases
-/// also adds fresh holds and consumes each released hold in order through `events` and `held`, so successive typed-only
-/// releases can end separate holds of the same typed key.
-/// A focus loss in `events` or `held` prevents synthetic releases and new released records, since the key stage lets
-/// every held key go when the focus loss arrives. Returns whether it changes an event or adds or removes one.
+/// H0e, in the input hook before the key stage. The window does not always receive a key's release: an input method can take
+/// it on macOS, and the key then stays down in egui and the key stage (a held Space keeps the Hand tool). Each key the key
+/// stage holds in `viewport` with a down read followed by [`KEY_UP_READS`] consecutive up reads is let go once, before
+/// `events`, with its typed key and its physical key, as a real release does. A key with no down read since its press or
+/// last unanswered read stays held. A press in `events` or `held` starts a new hold only if its held identity matches no
+/// live hold, including holds earlier presses in this input start. Explicit repeats start no hold unless admission clears
+/// their repeat flag. A new hold starts only this viewport's count over and keeps a current down read. A key event in either
+/// prevents a synthetic release of its held key, as matched by the key stage after conversion to craft-keymap keys. Dropped
+/// window input, injected holds and a modal layer in another viewport also prevent synthetic releases. An injected hold of
+/// either the typed key or the physical key prevents release and idle polling. From a key's press until its release, live
+/// window input requests a pass every [`KEY_POLL_SECONDS`], so the reads come in an idle window, unless injected input holds
+/// the key or that key has an unanswered read. The next real release and any repeat presses of a synthetically released key
+/// are dropped, along with one text event immediately after each dropped press. A press matching a released record starts a
+/// new hold if injected input holds its physical or typed key, this viewport's latest platform read reports that record's
+/// key down, or a release of the incoming press's normalized identity follows in `events` or `held`; its repeat flag is
+/// cleared so the key stage records the hold. Delivered events, buffered events and tap lookahead use the same admission
+/// rules, add fresh holds and consume intervening releases. A focus loss stops tap lookahead. A tap keeps its press, text
+/// and release even when the platform reads the key up. If speculative work exhausts the batch budget, the whole plan
+/// uses only down reads and injected holds for admission; tap-only presses may be dropped. Otherwise the press is a stale
+/// repeat, whatever its repeat flag, and keeps the record. A real release or focus loss clears the record. Release ownership matches live held keys and released
+/// records together, with typed matches before physical fallbacks. New presses use normalized physical-or-typed identity to
+/// distinguish holds. A new press adds its held identity to the live holds, and a kept release ends that hold for the events
+/// after it in `events`. Matching for synthetic releases also adds fresh holds and consumes each released hold in order
+/// through `events` and `held`, so successive typed-only releases can end separate holds of the same typed key. A focus loss
+/// in `events` or `held` prevents synthetic releases and new released records, since the key stage lets every held key go
+/// when the focus loss arrives. Delivered focus loss also clears this viewport's read history; buffered focus loss preserves
+/// it until delivery. Returns whether it changes an event or adds or removes one.
 pub(crate) fn let_go_keys(ctx: &Context, viewport: ViewportId, events: &mut Vec<raw_input::Arrived>, held: &[egui::Event]) -> bool {
     let pressed: Vec<(egui::Key, Option<egui::Key>)> = crate::runtime::keys::pressed_in(ctx, viewport)
         .into_iter()
         .map(|(key, typed)| (key.to_egui(), typed.map(craft_keymap::Key::to_egui)))
         .collect();
     let reads = shared(ctx, |shared| shared.system_keys.clone());
-    let injected_holds: Vec<_> = PerViewport::<Record>::with(ctx, viewport, |record| record.released_keys.clone())
+    let delivered = events.len();
+    let all_events: Vec<_> = events.iter().map(|arrived| arrived.event.clone()).chain(held.iter().cloned()).collect();
+    let admitted: Vec<_> = PerViewport::<Record>::with(ctx, viewport, |record| record.released_keys.clone())
         .into_iter()
-        .filter(|&(key, typed)| injected_holds_key(ctx, viewport, key, typed))
+        .filter(|&(key, typed)| {
+            injected_holds_key(ctx, viewport, key, typed)
+                || reads
+                    .iter()
+                    .any(|read| read.viewport == viewport && read.key.to_egui() == key && read.answered && read.seen_down && read.up_reads == 0)
+        })
         .collect();
-    let changed = PerViewport::<Record>::with(ctx, viewport, |record| {
-        let before = events.len();
-        // The live holds as the events so far leave them: a new press adds its hold and a kept release ends it.
-        let mut live = pressed.clone();
-        let mut drop_next_text = false;
-        let mut changed = false;
-        let mut pending = std::mem::take(events).into_iter();
-        while let Some(mut arrived) = pending.next() {
-            if std::mem::take(&mut drop_next_text) && matches!(arrived.event, egui::Event::Text(_)) {
-                continue;
-            }
-            if matches!(arrived.event, egui::Event::WindowFocused(false)) {
-                record.released_keys.clear();
-            } else if raw_input::is_key_event(&arrived.event) {
-                let keys: Vec<_> = live.iter().chain(&record.released_keys).copied().collect();
-                let release = raw_input::is_key_release(&arrived.event);
-                match raw_input::held_key_of(&arrived.event, &keys) {
-                    Some(at) if at >= live.len() => {
-                        let hold = record.released_keys.get(at - live.len()).copied();
-                        let key = hold.map(|(key, _)| key);
-                        let down = reads.iter().any(|read| {
-                            read.viewport == viewport && Some(read.key.to_egui()) == key && read.answered && read.seen_down && read.up_reads == 0
-                        });
-                        let followed_by_release = !release
-                            && raw_input::key_release_follows(pending.as_slice().iter().map(|arrived| &arrived.event).chain(held), &keys, at);
-                        let new_hold = down || followed_by_release || hold.is_some_and(|hold| injected_holds.contains(&hold));
-                        if release || new_hold {
-                            record.released_keys.remove(at - live.len());
-                        }
-                        if release || !new_hold {
-                            drop_next_text = !release;
-                            continue;
-                        }
-                        changed |= raw_input::start_key_hold(&mut arrived.event);
-                    }
-                    Some(at) if release => {
-                        live.remove(at);
-                    }
-                    _ => {}
-                }
-                if let Some(hold) = raw_input::first_press_hold(&arrived.event, &live) {
-                    live.push(hold);
-                }
-            }
-            events.push(arrived);
-        }
-        changed || events.len() != before
+    let plan = PerViewport::<Record>::with(ctx, viewport, |record| {
+        raw_input::plan_key_events(&all_events, delivered, &pressed, &mut record.released_keys, |hold| admitted.contains(&hold))
     });
-    let all = || events.iter().map(|arrived| &arrived.event).chain(held);
+    let mut changed = false;
+    let mut drop_next_text = false;
+    let mut next = plan.iter();
+    events.retain_mut(|arrived| {
+        let planned = next.next().and_then(Option::as_ref);
+        if std::mem::take(&mut drop_next_text) && matches!(arrived.event, egui::Event::Text(_)) {
+            changed = true;
+            return false;
+        }
+        let Some(event) = planned else {
+            drop_next_text = !raw_input::is_key_release(&arrived.event);
+            changed = true;
+            return false;
+        };
+        changed |= arrived.event != *event;
+        arrived.event = event.clone();
+        true
+    });
+    // Delivered focus loss clears the old hold's reads even if focus and a new press follow in this batch.
+    // A buffered focus loss only suppresses synthesis until the key stage actually receives it.
+    if events.iter().any(|arrived| matches!(arrived.event, egui::Event::WindowFocused(false))) {
+        shared(ctx, |shared| shared.system_keys.retain(|read| read.viewport != viewport));
+    }
+    let pending: Vec<_> = plan.iter().skip(delivered).filter_map(Option::as_ref).collect();
+    let all = || events.iter().map(|arrived| &arrived.event).chain(pending.iter().copied());
     if crate::runtime::frame::window_input(ctx) == crate::runtime::frame::WindowInput::Dropped
         || all().any(|event| matches!(event, egui::Event::WindowFocused(false)))
     {

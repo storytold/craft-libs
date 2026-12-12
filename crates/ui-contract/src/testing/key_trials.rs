@@ -383,18 +383,3 @@ fn tab_in_an_editor_that_keeps_tab_toggles_nothing() {
         assert_eq!(egui_focused(&frames.ctx), Some(id("editor")), "{case}: the editor kept the focus");
     }
 }
-
-/// A repeat with no recorded hold cannot take a typed-only release from the tap being examined.
-#[trial]
-fn untracked_repeat_leaves_typed_release_with_original_hold() {
-    use crate::runtime::egui::input::key_release_follows;
-    use egui::Event;
-
-    let held = [(Key::Y, Some(Key::Z))];
-    let release = Event::Key { key: Key::Y, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE };
-    for physical_key in [Some(Key::Z), Some(Key::X)] {
-        let press = |repeat| Event::Key { key: Key::Y, physical_key, pressed: true, repeat, modifiers: Modifiers::NONE };
-        assert!(key_release_follows([&press(true), &release], &held, 0), "an untracked repeat adds no release owner");
-        assert!(!key_release_follows([&press(false), &release], &held, 0), "a fresh hold takes its typed release first");
-    }
-}
