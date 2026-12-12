@@ -133,9 +133,19 @@ pub fn parse_cdl_xml(xml: &str) -> Vec<(String, Cdl)> {
     let mut out = vec![];
     let mut cleaned = String::new();
     let mut rest = xml;
-    while let Some((before, tail)) = rest.split_once("<!--") {
+    while let Some((before, tail)) = rest.split_once('<') {
         cleaned.push_str(before);
-        rest = tail.split_once("-->").map_or("", |(_, after)| after);
+        if let Some(data) = tail.strip_prefix("![CDATA[") {
+            // Keep text (including numeric values) without interpreting embedded markup.
+            let (text, after) = data.split_once("]]>").unwrap_or((data, ""));
+            cleaned.push_str(&text.replace('<', "&lt;"));
+            rest = after;
+        } else if let Some(comment) = tail.strip_prefix("!--") {
+            rest = comment.split_once("-->").map_or("", |(_, after)| after);
+        } else {
+            cleaned.push('<');
+            rest = tail;
+        }
     }
     cleaned.push_str(rest);
     let mut rest = cleaned.as_str();

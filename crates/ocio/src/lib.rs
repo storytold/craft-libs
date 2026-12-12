@@ -162,6 +162,7 @@ fn strip_comment(line: &str) -> &str {
         }
         match c {
             b'\\' if dq => escaped = true,
+            b'\'' if sq && b.get(i + 1) == Some(&b'\'') => escaped = true,
             b'\'' if !dq && (sq || quote_start(b, i)) => sq = !sq,
             b'"' if !sq => dq = !dq,
             b'#' if !sq && !dq && (i == 0 || b[i - 1].is_ascii_whitespace()) => return &line[..i],
@@ -225,6 +226,7 @@ fn split_key(s: &str) -> Option<(String, &str)> {
         }
         match c {
             b'\\' if dq => escaped = true,
+            b'\'' if sq && b.get(i + 1) == Some(&b'\'') => escaped = true,
             b'\'' if !dq && (sq || quote_start(b, i)) => sq = !sq,
             b'"' if !sq => dq = !dq,
             b'{' | b'[' if !sq && !dq => depth += 1,
@@ -262,6 +264,7 @@ impl Balance {
             }
             match c {
                 '\\' if self.dq => escaped = true,
+                '\'' if self.sq && s.as_bytes().get(i + 1) == Some(&b'\'') => escaped = true,
                 '\'' if !self.dq && (self.sq || quote_start(s.as_bytes(), i)) => self.sq = !self.sq,
                 '"' if !self.sq => self.dq = !self.dq,
                 '{' | '[' if !self.sq && !self.dq => self.d = self.d.saturating_add(1),
@@ -832,7 +835,7 @@ impl<F: FileTransform> Xf<F> {
             },
             "CDLTransform" => {
                 let clamp = match body.text("style").to_ascii_lowercase().as_str() {
-                    "" => !v2,
+                    "" => false,
                     "asc" | "cdl_asc" => true,
                     "noclamp" | "no_clamp" | "cdl_no_clamp" => false,
                     style => return Xf::Unsupported(format!("CDLTransform (unknown style {style})")),
@@ -843,7 +846,17 @@ impl<F: FileTransform> Xf<F> {
                     power: vec3_of(body.get("power"), 1.0),
                     sat: body.get("sat").and_then(Yaml::f).unwrap_or(1.0),
                 };
-                Xf::Cdl { cdl, clamp }
+                if !v2 && body.text("style").is_empty() && cdl.power != [1.0; 3] {
+                    // OCIO v1 only clips negatives entering a non-identity power.
+                    // Keeping the stages separate also reverses them in the right order.
+                    Xf::Group(vec![
+                        Xf::Cdl { cdl: Cdl { slope: cdl.slope, offset: cdl.offset, ..Cdl::default() }, clamp: false },
+                        Xf::Exponent(cdl.power),
+                        Xf::Cdl { cdl: Cdl { sat: cdl.sat, ..Cdl::default() }, clamp: false },
+                    ])
+                } else {
+                    Xf::Cdl { cdl, clamp }
+                }
             }
             "RangeTransform" => Xf::Range(RangeXf {
                 min_in: body.get("min_in_value").and_then(Yaml::f),

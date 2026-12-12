@@ -287,6 +287,33 @@ fn checked_spaces_and_unclipped_identity() {
 }
 
 #[test]
+fn doubled_apostrophes_keep_yaml_delimiters_quoted() {
+    for input in [
+        "colorspaces: [{name: 'Camera''s # Log'}] # end",
+        "colorspaces:\n  - name: 'Camera''s # Log' # end",
+        "colorspaces: [{name: 'Camera''s [ # Log',\n    family: input}]",
+    ] {
+        let cfg = Config::<NoFiles>::parse(input, Path::new(".")).unwrap();
+        let name = if input.contains(" [ #") { "Camera's [ # Log" } else { "Camera's # Log" };
+        assert_eq!(cfg.space_names(), vec![name]);
+    }
+}
+
+#[test]
+fn cdl_cdata_is_text_even_when_it_contains_markup() {
+    let rows = parse_cdl_xml(
+        r#"<ColorCorrection id="active">
+        <Description><![CDATA[<!-- <Slope>9 9 9</Slope>]]></Description>
+        <!-- <Slope>3 3 3</Slope> -->
+        <Slope><![CDATA[2 2 2]]></Slope>
+        </ColorCorrection>"#,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "active");
+    assert_eq!(rows[0].1.slope, [2.0; 3]);
+}
+
+#[test]
 fn cdl_skips_comments_and_decodes_ids_once() {
     let rows = parse_cdl_xml(
         r#"<ColorCorrectionCollection>
@@ -383,8 +410,28 @@ colorspaces:
 }
 
 #[test]
+fn profile_one_cdl_clips_at_power_but_preserves_saturated_highlights() {
+    let cfg = Config::<NoFiles>::parse(
+        r#"
+ocio_profile_version: 1
+colorspaces:
+  - {name: lin}
+  - name: test
+    to_reference: !<CDLTransform> {slope: [2, 2, 2], offset: [0.5, 0.5, 0.5], power: [2, 2, 2], sat: 2}
+"#,
+        Path::new("."),
+    )
+    .unwrap();
+    let path = cfg.path(cfg.space("test").unwrap(), cfg.space("lin").unwrap());
+    let out = path.apply([-0.5, 0.0, 0.5], false);
+    let luma = 0.7152 * 0.25 + 0.0722 * 2.25;
+    assert!(close(out, [-luma, 0.5 - luma, 4.5 - luma], 1e-10));
+    assert!(close(path.apply(out, true), [-0.25, 0.0, 0.5], 1e-7));
+}
+
+#[test]
 fn cdl_style_survives_group_compilation_in_both_directions() {
-    for (version, style, clamp) in [("2", "", false), ("2.1", "style: asc", true), ("2", "style: noClamp", false), ("1", "", true)] {
+    for (version, style, clamp) in [("2", "", false), ("2.1", "style: asc", true), ("2", "style: noClamp", false), ("1", "", false)] {
         let text = format!(
             r#"
 ocio_profile_version: {version}
