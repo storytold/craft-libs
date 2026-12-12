@@ -522,6 +522,15 @@ Breaking (migrate as shown):
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
 
+### craft-scanner: scanner acquisition (new crate)
+
+- PdfCraft's scanner layer, moved here from its `crates/network-scan` (storytold/pdfcraft#9274) with the same
+  behaviour, limits and tests: mDNS discovery of scanners and printers, an eSCL client limited to local-network
+  addresses, installed Windows scanners (`Windows.Devices.Scanners`) and Linux SANE drivers (`scanimage`).
+- Public types are `#[non_exhaustive]`, with `Settings::new` and `Device::new` to build them. A private CA
+  certificate for an `https` scanner comes through `ScannerOptions` and `Scanner::with_options`; the crate reads
+  no environment variable. Temporary scan folders are named `craft-scan-*`.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of

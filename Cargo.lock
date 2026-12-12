@@ -1894,6 +1894,7 @@ dependencies = [
  "craft-review",
  "craft-rtf",
  "craft-sbs",
+ "craft-scanner",
  "craft-scopes",
  "craft-score",
  "craft-scraft-format",
@@ -4263,6 +4264,21 @@ dependencies = [
  "roxmltree 0.21.2",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-scanner"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "nix 0.31.3",
+ "roxmltree 0.21.2",
+ "rustix 1.1.6",
+ "tempfile",
+ "ureq",
+ "url",
+ "windows",
+ "windows-future",
 ]
 
 [[package]]
@@ -9182,6 +9198,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
