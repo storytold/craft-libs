@@ -61,6 +61,12 @@ pub enum IconSource<'a> {
     Swatch(Option<Srgba>),
     /// A swatch with a diagonal mark for an explicit choice of no colour.
     NoColorSwatch,
+    /// A colour from data painted as a round swatch, a circle as wide as the icon's square (a label colour); `None`
+    /// paints the empty round swatch of a colour the theme decides.
+    DiscSwatch(Option<Srgba>),
+    /// A round swatch with a diagonal mark for an explicit choice of no colour, beside [`DiscSwatch`](Self::DiscSwatch)
+    /// rows.
+    NoColorDisc,
     /// A filled circle as wide as the icon's square, in the spec's colour or ink (`IconSpec::data_color` for a colour
     /// from data).
     Disc,
@@ -91,6 +97,11 @@ impl MemoProps for IconSource<'_> {
             }
             IconSource::Disc => key.write_u32(3),
             IconSource::NoColorSwatch => key.write_u32(6),
+            IconSource::DiscSwatch(color) => {
+                key.write_u32(7);
+                color.key(key);
+            }
+            IconSource::NoColorDisc => key.write_u32(8),
             IconSource::Initial(letter) => {
                 key.write_u32(4);
                 letter.key(key);
@@ -111,6 +122,8 @@ impl std::fmt::Debug for IconSource<'_> {
             IconSource::Swatch(color) => f.debug_tuple("Swatch").field(color).finish(),
             IconSource::Disc => f.write_str("Disc"),
             IconSource::NoColorSwatch => f.write_str("NoColorSwatch"),
+            IconSource::DiscSwatch(color) => f.debug_tuple("DiscSwatch").field(color).finish(),
+            IconSource::NoColorDisc => f.write_str("NoColorDisc"),
             IconSource::Initial(letter) => f.debug_tuple("Initial").field(letter).finish(),
             IconSource::Mark(badge) => f.debug_tuple("Mark").field(badge).finish(),
         }
@@ -123,8 +136,10 @@ impl PartialEq for IconSource<'_> {
         match (self, other) {
             (IconSource::Svg(a), IconSource::Svg(b)) => a == b,
             (IconSource::Glyph(a), IconSource::Glyph(b)) => std::ptr::addr_eq(*a, *b),
-            (IconSource::Swatch(a), IconSource::Swatch(b)) => a == b,
-            (IconSource::Disc, IconSource::Disc) | (IconSource::NoColorSwatch, IconSource::NoColorSwatch) => true,
+            (IconSource::Swatch(a), IconSource::Swatch(b)) | (IconSource::DiscSwatch(a), IconSource::DiscSwatch(b)) => a == b,
+            (IconSource::Disc, IconSource::Disc)
+            | (IconSource::NoColorSwatch, IconSource::NoColorSwatch)
+            | (IconSource::NoColorDisc, IconSource::NoColorDisc) => true,
             (IconSource::Initial(a), IconSource::Initial(b)) => a == b,
             (IconSource::Mark(a), IconSource::Mark(b)) => a == b,
             _ => false,
@@ -207,6 +222,18 @@ impl<'a> IconSpec<'a> {
     /// A swatch crossed by a diagonal to show an explicit choice of no colour.
     pub fn no_color_swatch() -> Self {
         IconSpec { source: IconSource::NoColorSwatch, ..IconSpec::empty_swatch() }
+    }
+
+    /// A round swatch of `color`: a circle as wide as the icon's square, its well painted as
+    /// [`Draw::swatch_disc_well`](super::Draw::swatch_disc_well) paints one, with an edge in the panel ink.
+    pub fn disc_swatch(color: Srgba) -> Self {
+        IconSpec { source: IconSource::DiscSwatch(Some(color)), ..IconSpec::swatch(color) }
+    }
+
+    /// A round swatch crossed by a diagonal to show an explicit choice of no colour, the no-colour row beside
+    /// [`disc_swatch`](Self::disc_swatch) rows.
+    pub fn no_color_disc() -> Self {
+        IconSpec { source: IconSource::NoColorDisc, ..IconSpec::empty_swatch() }
     }
 
     /// The first letter of `name` in capitals, in an outlined box, in the panel ink: the icon of something that has
@@ -302,7 +329,7 @@ pub(crate) fn paint(painter: &Painter, tokens: &UiTokens, direction: Direction, 
     let square = Rect::from_center_size(rect.center(), vec2(side, side));
     match &spec.source {
         // `Draw::icon` paints swatches with the data-colour fill and initials as text.
-        IconSource::Swatch(_) | IconSource::NoColorSwatch | IconSource::Initial(_) => {}
+        IconSource::Swatch(_) | IconSource::NoColorSwatch | IconSource::DiscSwatch(_) | IconSource::NoColorDisc | IconSource::Initial(_) => {}
         IconSource::Disc => {
             painter.circle_filled(square.center(), side / 2.0, color);
         }
