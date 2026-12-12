@@ -363,7 +363,8 @@ fn defects(dir: &Directory<'_>, width: usize, height: usize, phase: u32) -> Opti
             _ => {}
         }
     }
-    Some(Opcode::FixBadPixelsList { bayer_phase: phase, points, rects })
+    // An empty list would still force consumers onto the opcode path.
+    (!points.is_empty() || !rects.is_empty()).then_some(Opcode::FixBadPixelsList { bayer_phase: phase, points, rects })
 }
 
 // Both matrices operate on balanced RGB (near-unit row sums). Prefer
@@ -546,6 +547,15 @@ mod tests {
         bytes.extend(base);
         bytes.extend([1, 274, 3, 1, 0, 1, 0, 0, 0].into_iter().flat_map(u16::to_le_bytes));
         bytes
+    }
+
+    #[test]
+    fn defect_table_without_usable_records_adds_no_opcode() {
+        let mut b = file(0, &[0; 16]);
+        // Move the point out of bounds and give the column an unknown kind.
+        b[8 + 400 + 32..8 + 400 + 34].copy_from_slice(&4u16.to_le_bytes());
+        b[8 + 400 + 44..8 + 400 + 46].copy_from_slice(&7u16.to_le_bytes());
+        assert!(crate::decode(&b).unwrap().opcodes.list1.is_empty());
     }
 
     #[test]
