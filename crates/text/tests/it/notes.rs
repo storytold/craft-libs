@@ -52,6 +52,7 @@ fn the_first_line_starts_after_a_marker_wider_than_its_hanging_indent() {
 
 struct Options {
     flags: Vec<NotesFlag>,
+    flag_marks: Vec<Option<FlagMark>>,
     policy: NotesFlagPolicy,
     form: NotesEditorForm,
     zoom: f32,
@@ -69,8 +70,14 @@ struct NotesBed {
 
 fn notes_bed(text: &str, flags: Vec<NotesFlag>) -> NotesBed {
     let notes = Rc::new(RefCell::new(NotesText::new(text.split('\n').map(|line| paragraph(vec![run(line, false)])).collect())));
-    let options =
-        Rc::new(RefCell::new(Options { flags, policy: NotesFlagPolicy::All, form: NotesEditorForm::Document, zoom: 1.0, read_only: false }));
+    let options = Rc::new(RefCell::new(Options {
+        flags,
+        flag_marks: Vec::new(),
+        policy: NotesFlagPolicy::All,
+        form: NotesEditorForm::Document,
+        zoom: 1.0,
+        read_only: false,
+    }));
     let contexts = Rc::new(RefCell::new(Vec::new()));
     let discard = Rc::new(Cell::new(false));
     let inks = Rc::new(Cell::new([Color32::TRANSPARENT; 2]));
@@ -91,6 +98,7 @@ fn notes_bed(text: &str, flags: Vec<NotesFlag>) -> NotesBed {
                 let options = shown_options.borrow();
                 let output = NotesEditor::new("Notes", &mut shown_notes.borrow_mut())
                     .flags(&options.flags)
+                    .flag_marks(&options.flag_marks)
                     .flag_policy(options.policy)
                     .form(options.form)
                     .zoom(options.zoom)
@@ -236,6 +244,51 @@ fn a_flagged_range_marks_every_row_and_a_secondary_press_on_it_names_it() {
         plain.replacen("éa", "X", 1).replacen("tail", "t!ail", 1),
         "a context click outside the selection collapses it at the pointed character"
     );
+}
+
+#[trial]
+fn same_tone_flags_keep_distinct_marks_and_original_context_targets() {
+    let wrapped = format!("Résumé {}", "bc ".repeat(24));
+    let start = "Résumé ".chars().count();
+    let mut bed = notes_bed(&wrapped, vec![NotesFlag::new(0..start - 1, Tone::Bad), NotesFlag::new(start..wrapped.chars().count(), Tone::Bad)]);
+    let ink = bed.inks.get()[0];
+    let waves = |shapes: &[Shape]| {
+        shapes.iter().filter(|shape| matches!(shape, Shape::Path(path) if path.stroke.color == egui::epaint::ColorMode::Solid(ink))).count()
+    };
+    let lines = |shapes: &[Shape]| {
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::LineSegment { points, stroke, .. } if stroke.color == ink => Some(points[0].y),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let legacy = bed.fixture.frame_shapes();
+    assert!(waves(&legacy) > 1 && lines(&legacy).is_empty(), "both legacy flags inherit waves");
+
+    bed.options.borrow_mut().flag_marks = vec![None, Some(FlagMark::Straight)];
+    let mixed = bed.fixture.frame_shapes();
+    let straight = lines(&mixed);
+    assert!(waves(&mixed) > 0, "the first flag still inherits the wave");
+    assert!(
+        straight.first().is_some_and(|first| straight.iter().any(|y| (y - first).abs() > 1.0)),
+        "the same-tone straight flag appears on multiple wrapped rows"
+    );
+
+    let wave_point = bed.point(&wrapped, 1);
+    let straight_point = bed.point(&wrapped, start + 1);
+    let wave = bed.context(wave_point, true);
+    let straight = bed.context(straight_point, true);
+    assert_eq!((wave.char, wave.flag), (1, Some(0)));
+    assert_eq!((straight.char, straight.flag), (start + 1, Some(1)));
+
+    bed.options.borrow_mut().policy = NotesFlagPolicy::OutsideCaret;
+    bed.fixture.click_at(wave_point).settle();
+    let under_caret = bed.fixture.frame_shapes();
+    assert_eq!(waves(&under_caret), 0, "the caret hides the inherited wave");
+    assert!(!lines(&under_caret).is_empty(), "the other flag keeps its original mark");
+    assert_eq!(bed.context(wave_point, true).flag, Some(0), "hidden marks remain context targets");
 }
 
 /// A focused editor reports keyboard context requests even when clipping skips its paint.

@@ -195,8 +195,9 @@ impl Cursor {
 /// - An empty editor shows the placeholder, or the empty word when read-only; the editor is named by the notes word.
 /// - Read-only (`Props::read_only`) it filters input to what changes no text and is the presenter's view.
 /// - Bold, italic and underline toggles are the app's commands, not the editor's.
-/// - [`flags`](NotesEditor::flags) paint character ranges with their tone and the environment's [`FlagMark`];
-///   [`flag_policy`](NotesEditor::flag_policy) can hide flags containing the focused live caret.
+/// - [`flags`](NotesEditor::flags) paint character ranges with their tone and the environment's [`FlagMark`].
+///   [`flag_marks`](NotesEditor::flag_marks) can override the shape per flag, and [`flag_policy`](NotesEditor::flag_policy)
+///   can hide flags containing the focused live caret.
 /// - Pointer and keyboard context requests report their character and the first containing flag's original index
 ///   through [`NotesEditorOutput::context`], including in read-only editors.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -208,6 +209,7 @@ pub struct NotesEditor<'a> {
     /// Flagged character ranges painted with the environment's flag mark and each flag's tone.
     #[prop]
     flags: &'a [NotesFlag],
+    flag_marks: &'a [Option<FlagMark>],
     /// Hides the caret's flag in paint only when requested.
     #[prop]
     flag_policy: NotesFlagPolicy,
@@ -229,6 +231,7 @@ impl<'a> NotesEditor<'a> {
             common: Common::new(),
             notes,
             flags: Default::default(),
+            flag_marks: &[],
             flag_policy: Default::default(),
             form: Default::default(),
             zoom: 1.0,
@@ -236,6 +239,13 @@ impl<'a> NotesEditor<'a> {
             context: None,
         }
         .label(label)
+    }
+
+    /// Overrides the paint shape of flags by their index in [`Self::flags`].
+    /// Missing entries and [`None`] use the environment's [`FlagMark`]. This leaves context targeting unchanged.
+    pub fn flag_marks(mut self, marks: &'a [Option<FlagMark>]) -> Self {
+        self.flag_marks = marks;
+        self
     }
 }
 impl NotesEditor<'_> {
@@ -558,28 +568,23 @@ impl Component for NotesEditor<'_> {
             }
             // The notes' runs are document text, so they paint as data.
             painter.data_shapes([Shape::galley(top_left, layout.galley.clone(), ink_color)]);
-            let flags: Vec<_> = self
-                .flags
-                .iter()
-                .filter_map(|flag| {
-                    if self.flag_policy == NotesFlagPolicy::OutsideCaret && cx.is_focused() && flag.range.start <= caret && caret <= flag.range.end {
-                        return None;
-                    }
-                    let (from, to) = (flag.range.start.max(range.start), flag.range.end.min(range.end));
-                    (from < to).then(|| (from - range.start..to - range.start, painter.style_cx().tone(flag.tone).egui()))
-                })
-                .collect();
-            if !flags.is_empty() {
+            if !self.flags.is_empty() {
                 let clipped = painter.painter.with_clip_rect(painter.painter.clip_rect().intersect(area));
-                paint_galley_flags(
-                    &clipped,
-                    top_left,
-                    0.0,
-                    &layout.galley,
-                    &flags,
-                    cx.env.get::<FlagMark>(),
-                    painter.stroke_width(StrokeWidth::Thin),
-                );
+                let default_mark = cx.env.get::<FlagMark>();
+                let width = painter.stroke_width(StrokeWidth::Thin);
+                for (index, flag) in self.flags.iter().enumerate() {
+                    if self.flag_policy == NotesFlagPolicy::OutsideCaret && cx.is_focused() && flag.range.start <= caret && caret <= flag.range.end {
+                        continue;
+                    }
+                    let from = flag.range.start.max(range.start);
+                    let to = flag.range.end.min(range.end);
+                    if from < to {
+                        let mark = self.flag_marks.get(index).copied().flatten().unwrap_or(default_mark);
+                        let ink = painter.style_cx().tone(flag.tone).egui();
+                        let flag = (from - range.start..to - range.start, ink);
+                        paint_galley_flags(&clipped, top_left, 0.0, &layout.galley, &[flag], mark, width);
+                    }
+                }
             }
             if let Some((x, marker)) = laid.marker {
                 painter.data_shapes([Shape::galley(Pos2::new(area.left() + x, y), marker.galley, ink_color)]);
