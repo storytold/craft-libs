@@ -6,6 +6,7 @@ surface.page = #d6d6d6ff
 surface.panel = #f0f0f0ff
 surface.chrome = #f0f0f0ff
 surface.lane = #ffffffff
+surface.title = #e2e2e2ff
 surface.raised = #f6f6f6ff
 surface.sunken = #ffffffff
 surface.control = #e2e2e2ff

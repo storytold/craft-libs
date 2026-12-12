@@ -176,9 +176,10 @@ pub enum DialogHeaderLook {
     /// A title bar: the title row on a band of the chrome surface (`surface.chrome`) across the dialog's top, the rule
     /// under it and the row gap before the body: FilmCraft's.
     Band,
-    /// A flat title strip: the title row across the dialog's top edge on the dialog's own surface, with no rule, its
-    /// title the dialog's padding in from the start edge and centred on the close x, which stands unframed in a square
-    /// in the top end corner that takes the danger fill under the pointer (`TitleActionLook::Corner`): PhotoCraft's.
+    /// A flat title strip: the title row across the dialog's top edge on a strip of the title surface
+    /// (`surface.title`), with no rule, its title the dialog's padding in from the start edge and centred on the close
+    /// x, which stands unframed in a square in the top end corner that takes the window caption's close red under
+    /// the pointer (`TitleActionLook::Corner`): PhotoCraft's.
     Flat,
 }
 
@@ -236,6 +237,26 @@ fn title_band(ui: &Ui, pad: Pad) {
     ui.painter().rect_filled(band, rounding, fill);
 }
 
+/// Paints the strip of a dialog's flat title (`DialogHeaderLook::Flat`) behind the header region `ui` fills, which
+/// lies across the dialog's top edge: the title surface (`surface.title`) inside the dialog's one-point edge, rounded
+/// at its top corners.
+fn flat_strip(ui: &Ui) {
+    if ui.is_sizing_pass() {
+        return;
+    }
+    let env = crate::runtime::env::Env::of(ui);
+    let tokens = &env.tokens;
+    let edge = tokens.stroke.thin;
+    let region = ui.max_rect();
+    let strip = egui::Rect::from_min_max(egui::pos2(region.min.x + edge, region.min.y + edge), egui::pos2(region.max.x - edge, region.max.y));
+    if !strip.is_positive() {
+        return;
+    }
+    let corner = crate::style::UiTokens::corner(tokens.shape.radius.surface - edge);
+    let fill = crate::style::rgba_color(tokens.color.surface.title);
+    ui.painter().rect_filled(strip, egui::CornerRadius { sw: 0, se: 0, ..corner }, fill);
+}
+
 /// Fills the header region: the title, the muted `note` after it when there is one and, for a closable shell, the
 /// close action.
 #[doc(hidden)]
@@ -268,6 +289,9 @@ pub(crate) fn header_in(
     };
     if let Some(pad) = band {
         title_band(ui, pad);
+    }
+    if flat {
+        flat_strip(ui);
     }
     // The flat strip is a panel header high, as its corner square is; a title bar is a control high.
     let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).align(align).action_look(look).bar(!flat);

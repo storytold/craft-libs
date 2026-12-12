@@ -239,6 +239,8 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::SurfacePanel => Neutral(panel_step(mode)),
         T::SurfaceChrome => Same(T::SurfacePanel),
         T::SurfaceLane => Same(T::SurfaceSunken),
+        // A step off the panel towards the window background in either mode, as a title bar stands apart from its body.
+        T::SurfaceTitle => Same(T::SurfaceBackground),
         T::SurfaceRaised => Anchored(pick(4, 1)),
         T::SurfaceSunken => Anchored(1),
         // A filled tile rests on the theme's own hover fill, so the pointer adds only its edge.

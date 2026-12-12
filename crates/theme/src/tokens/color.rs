@@ -65,6 +65,9 @@ pub struct SurfaceColors {
     /// The backdrop of a time lane, behind the clips and keys laid out along it: a timeline's tracks, the keyframe
     /// lanes beside property rows. Follows `panel` unless pinned.
     pub lane: Rgba,
+    /// The strip a dialog's title stands on (a flat dialog header), a step off the dialog's own surface. Follows
+    /// `background` unless pinned.
+    pub title: Rgba,
     /// Popups, menus and dialogs.
     pub raised: Rgba,
     /// Fields and wells.
@@ -361,6 +364,7 @@ impl ColorTokens {
                 panel: c,
                 chrome: c,
                 lane: c,
+                title: c,
                 raised: c,
                 sunken: c,
                 control: c,
@@ -502,6 +506,8 @@ color_tokens! {
     SurfaceChrome = "surface.chrome" => surface.chrome;
     /// `surface.lane`
     SurfaceLane = "surface.lane" => surface.lane;
+    /// `surface.title`
+    SurfaceTitle = "surface.title" => surface.title;
     /// `surface.raised`
     SurfaceRaised = "surface.raised" => surface.raised;
     /// `surface.sunken`

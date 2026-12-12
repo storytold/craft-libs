@@ -6,6 +6,7 @@ surface.page = #1d2021ff
 surface.panel = #282828ff
 surface.chrome = #282828ff
 surface.lane = #1d2021ff
+surface.title = #1d2021ff
 surface.raised = #323232ff
 surface.sunken = #1d2021ff
 surface.control = #32302fff

@@ -116,8 +116,8 @@ pub enum TitleActionLook {
     Framed,
     /// A row across the top edge of the surface it heads (a dialog's flat title strip, `DialogHeaderLook::Flat`): the
     /// title stands the dialog's padding in from the start edge, and the actions are unframed squares of the row's
-    /// height flush with the end edge. The close square takes the danger fill under the pointer, rounded at the
-    /// surface's corner.
+    /// height flush with the end edge. The close square takes the window caption's close red under the pointer,
+    /// rounded at the surface's corner.
     Corner,
 }
 
@@ -261,11 +261,11 @@ struct CornerLook {
     ink: StyleColor,
     /// The glyph of a disabled row.
     disabled: StyleColor,
-    /// The close square's danger fill under the pointer: the theme's solid danger colour.
+    /// The close square's fill under the pointer: the window caption's close red (`caption.close_hover`).
     fill: StyleColor,
-    /// The danger fill while pressed.
+    /// The close red while pressed (`caption.close_pressed`).
     pressed: StyleColor,
-    /// The glyph on the danger fill.
+    /// The glyph on the close red (`caption.close_text`).
     on_fill: StyleColor,
     /// The surface's corner radius.
     radius: f32,
@@ -600,9 +600,9 @@ impl Component for TitleRow<'_> {
                 glyph: cx.tokens.size.icon.md,
                 ink: cx.color(text.normal),
                 disabled: cx.color(text.disabled),
-                fill: cx.color(cx.tokens.color.status.bad.solid),
-                pressed: cx.color(cx.tokens.color.status.bad.solid_pressed),
-                on_fill: cx.color(text.on_status),
+                fill: cx.color(cx.tokens.color.caption.close_hover),
+                pressed: cx.color(cx.tokens.color.caption.close_pressed),
+                on_fill: cx.color(cx.tokens.color.caption.close_text),
                 radius: cx.tokens.shape.radius.surface,
                 edge: cx.tokens.stroke.thin,
             },
