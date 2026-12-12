@@ -1487,6 +1487,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             out_of_range,
             live_out_of_range,
             cut: committed.is_some_and(|note| note.cut),
+            committed: committed.is_some(),
             rejected,
             link: cx.link_activated(),
         }

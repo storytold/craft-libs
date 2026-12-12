@@ -139,6 +139,9 @@ pub struct LinkedSize {
     /// Whether the width shows Columns while the height keeps `unit`. Only ever on with `columns` set.
     width_in_columns: bool,
     typed: Option<Typed>,
+    /// The greatest resolution, in pixels per inch: the end of `PPI_RANGE` unless the dialog takes less
+    /// ([`max_resolution`](Self::max_resolution)).
+    max_ppi: f64,
     /// The paper's width and height in inches that the pixel size was rounded from.
     paper: Option<[f64; 2]>,
 }
@@ -205,8 +208,28 @@ impl LinkedSize {
             columns: None,
             width_in_columns: false,
             typed: None,
+            max_ppi: *PPI_RANGE.end(),
             paper: None,
         }
+    }
+
+    /// The greatest resolution the fields take, in pixels per inch, below the end of the default range (30000):
+    /// Photoshop's Image Size takes at most 29999.999. A value that is not a number, or one outside the default range,
+    /// keeps that end. Set it before [`opening_resolution`](Self::opening_resolution), which it limits too.
+    #[must_use]
+    pub fn max_resolution(mut self, pixels_per_inch: f64) -> Self {
+        if PPI_RANGE.contains(&pixels_per_inch) {
+            self.max_ppi = pixels_per_inch;
+            // The resolution and its opening value stay in the range, and stay equal.
+            self.ppi = self.clamp_ppi(self.ppi);
+            self.original_ppi = self.clamp_ppi(self.original_ppi);
+        }
+        self
+    }
+
+    /// The resolution clamped to the range the fields take, in pixels per inch.
+    fn clamp_ppi(&self, pixels_per_inch: f64) -> f64 {
+        pixels_per_inch.clamp(*PPI_RANGE.start(), self.max_ppi)
     }
 
     /// The paper, `[width, height]` in inches, that the pixel size was rounded from (an ISO page given in
@@ -237,7 +260,7 @@ impl LinkedSize {
     /// number keeps the default.
     pub fn opening_resolution(mut self, pixels_per_inch: f64) -> Self {
         if pixels_per_inch.is_finite() {
-            let ppi = pixels_per_inch.clamp(*PPI_RANGE.start(), *PPI_RANGE.end());
+            let ppi = self.clamp_ppi(pixels_per_inch);
             self.original_ppi = ppi;
             self.ppi = ppi;
         }
@@ -398,7 +421,8 @@ impl LinkedSize {
     }
 
     /// The values the width field takes, in the current unit: from one pixel (the whole change, in a relative size)
-    /// to the engine's limit.
+    /// to the engine's limit. With Resample off a physical width takes the widths the resolution's range makes of the
+    /// fixed pixels.
     pub fn width_range(&self) -> RangeInclusive<f64> {
         self.range(Side::Width)
     }
@@ -411,7 +435,7 @@ impl LinkedSize {
     /// The values the resolution field takes, in the current resolution unit.
     pub fn resolution_range(&self) -> RangeInclusive<f64> {
         let factor = self.resolution_factor();
-        PPI_RANGE.start() / factor..=PPI_RANGE.end() / factor
+        PPI_RANGE.start() / factor..=self.max_ppi / factor
     }
 
     /// Sets the width as typing `value` in its field does, in the current unit. A value that is not a number is
@@ -435,7 +459,7 @@ impl LinkedSize {
         if !value.is_finite() {
             return;
         }
-        let ppi = (value * self.resolution_factor()).clamp(*PPI_RANGE.start(), *PPI_RANGE.end());
+        let ppi = self.clamp_ppi(value * self.resolution_factor());
         let old = self.ppi;
         if self.resampling && !is_pixel_unit(self.unit) && old > 0.0 {
             let pixels = |side: Side| self.paper_side(side).map_or(pixels_along(self.current, side) * ppi / old, |inches| inches * ppi);
@@ -452,6 +476,14 @@ impl LinkedSize {
 
     fn range(&self, side: Side) -> RangeInclusive<f64> {
         let original = pixels_along(self.original, side);
+        if !self.resampling && !self.relative && !is_pixel_unit(self.side_unit(side)) {
+            // With Resample off a physical size sets the resolution, so the field takes the sizes the resolution's range
+            // makes of the fixed pixels: the smallest at the greatest resolution, the largest at the least.
+            let current = pixels_along(self.current, side);
+            let at = |ppi: f64| self.unit_value(side, current * self.ppi / ppi, original, false);
+            let shown = self.shown(side);
+            return at(self.max_ppi).min(shown)..=at(*PPI_RANGE.start()).max(shown);
+        }
         if self.relative {
             if is_pixel_unit(self.side_unit(side)) {
                 // The field holds a delta. Bound the resulting size, using the opening side as the percent basis.
@@ -517,14 +549,26 @@ impl LinkedSize {
         self.typed = None;
         if !self.resampling {
             if !is_pixel_unit(self.side_unit(side)) && pixels > 0.0 {
-                self.ppi = (self.ppi * current / pixels).clamp(*PPI_RANGE.start(), *PPI_RANGE.end());
+                let needed = self.ppi * current / pixels;
+                self.ppi = self.clamp_ppi(needed);
                 self.current = self.original;
-                self.remember(side, value);
+                // A size the resolution's range cannot make is not shown as typed: the field shows the one it made.
+                if self.ppi == needed {
+                    self.remember(side, value);
+                }
             }
             return;
         }
         let pixels = if self.relative { original + pixels } else { pixels };
         self.scale(side, pixels);
+        // A side takes whole pixels: 150.5 px makes 151, and the field shows the 151 it holds (in a relative size, the
+        // change the whole pixels make).
+        let value = if self.side_unit(side) == UnitKind::Pixels {
+            let now = pixels_along(self.current, side);
+            if self.relative { now - original } else { now }
+        } else {
+            value
+        };
         self.remember(side, value);
     }
 
