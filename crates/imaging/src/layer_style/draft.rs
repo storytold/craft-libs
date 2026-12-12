@@ -1,7 +1,7 @@
 //! The Layer Style dialog's draft: the style being edited plus the dialog's own view state, and
 //! the rules every edit follows.
 
-use super::drag::{GradientOffsetDrag, ShadowDrag};
+use super::drag::{GradientOffsetDrag, PatternPhaseDrag, ShadowDrag};
 use super::model::{EffectId, EffectInstance, EffectKind, LayerStyle, LayerStylePage, StyleParams, StyleValue};
 use super::spec::EffectSpec;
 
@@ -30,6 +30,8 @@ pub struct LayerStyleDraft {
     pub shadow_drag: Option<ShadowDrag>,
     /// The Gradient Overlay offset drag in progress, from its press to its release.
     pub gradient_drag: Option<GradientOffsetDrag>,
+    /// The Pattern Overlay phase drag in progress, from its press to its release.
+    pub pattern_drag: Option<PatternPhaseDrag>,
 }
 
 impl Default for LayerStyleDraft {
@@ -45,7 +47,7 @@ impl LayerStyleDraft {
     // first instance).
     pub fn new(style: LayerStyle) -> LayerStyleDraft {
         let page = style.effects.first().map_or(LayerStylePage::Blending, |e| LayerStylePage::Effect(e.id));
-        LayerStyleDraft { style, page, blend_if_channel: 0, preview: true, shadow_drag: None, gradient_drag: None }
+        LayerStyleDraft { style, page, blend_if_channel: 0, preview: true, shadow_drag: None, gradient_drag: None, pattern_drag: None }
     }
 
     /// Whether a drag on the image moves the selected effect's gradient offset now: a Gradient
@@ -92,10 +94,55 @@ impl LayerStyleDraft {
         true
     }
 
-    /// The host's release: clears the shadow and gradient drags.
+    /// Whether a drag on the image moves the selected effect's pattern: a Pattern Overlay page is
+    /// selected.
+    pub fn drags_pattern(&self) -> bool {
+        self.selected_kind() == Some(EffectKind::PatternOverlay)
+    }
+
+    /// A drag on the image moves the selected Pattern Overlay's phase (`phaseX`, `phaseY`) by the
+    /// pointer's travel in document pixels, linked with the layer or not. `start` is the press;
+    /// `total` the movement since it. Whether the phase changed.
+    ///
+    /// The drag starts from the phase stored (0 for a part that is missing or not finite) on the
+    /// press, and again when another instance became the selected one mid-press, counting the
+    /// travel so far as its zero. A press that moved nothing writes nothing. Only the pass's own
+    /// `total` is read, so a second pass in the same frame repeats the write.
+    pub fn drag_pattern(&mut self, start: bool, total: [f64; 2]) -> bool {
+        let LayerStylePage::Effect(id) = self.page else {
+            return false;
+        };
+        if !self.drags_pattern() {
+            return false;
+        }
+        let Some(instance) = self.style.effect(id) else {
+            return false;
+        };
+        let stored = ["phaseX", "phaseY"].map(|key| instance.params.number(key));
+        let shown = stored.map(|v| v.filter(|v| v.is_finite()).unwrap_or(0.0));
+        let drag = match self.pattern_drag {
+            Some(drag) if !start && drag.instance() == id => drag,
+            _ => PatternPhaseDrag::begin(id, shown, total),
+        };
+        self.pattern_drag = Some(drag);
+        let moved = drag.moved(total);
+        // A press that moved nothing leaves the stored values (or their absence) alone.
+        if moved == drag.origin() && shown == drag.origin() {
+            return false;
+        }
+        if stored == moved.map(Some) {
+            return false;
+        }
+        self.set_param(id, "phaseX", StyleValue::Number(moved[0]));
+        self.set_param(id, "phaseY", StyleValue::Number(moved[1]));
+        true
+    }
+
+    /// The host's release: clears the shadow, gradient and pattern drags.
     pub fn end_drag(&mut self) {
         self.shadow_drag = None;
         self.gradient_drag = None;
+        self.pattern_drag = None;
     }
 
     /// Opens on `kind`'s page (Layer › Layer Style › Drop Shadow…): its first instance, turned on,
@@ -279,10 +326,11 @@ impl LayerStyleDraft {
         self.selected_kind() == Some(EffectKind::Satin)
     }
 
-    /// Whether a drag on the image edits the selected page: a shadow's, a Satin's or a Gradient
-    /// Overlay's. The host passes the canvas gesture through the dialog on these pages.
+    /// Whether a drag on the image edits the selected page: a shadow's, a Satin's, a Gradient
+    /// Overlay's or a Pattern Overlay's. The host passes the canvas gesture through the dialog on
+    /// these pages.
     pub fn drags_on_canvas(&self) -> bool {
-        self.drags_shadow() || self.drags_satin() || self.drags_gradient()
+        self.drags_shadow() || self.drags_satin() || self.drags_gradient() || self.drags_pattern()
     }
 
     /// A drag on the image with a Satin page selected, as [`drag_shadow`](Self::drag_shadow) is for

@@ -34,7 +34,7 @@ pub(crate) mod tests;
 
 pub use contour::{Contour, ContourPoint};
 pub use draft::LayerStyleDraft;
-pub use drag::{GradientOffsetDrag, ShadowDrag};
+pub use drag::{GradientOffsetDrag, PatternPhaseDrag, ShadowDrag};
 pub use model::{
     BlendIf, BlendIfRange, Blending, EffectId, EffectInstance, EffectKind, Knockout, LayerStyle, LayerStylePage, StyleParams, StyleValue,
 };
