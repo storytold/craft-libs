@@ -3,7 +3,8 @@
 //! of <id>.srw files. Only hashes of the little-endian u16 mosaics are kept.
 //! The first twelve come from the pre-compression reader. The rest pin the
 //! measured decodes after comparing Bayer channels with the embedded JPEG.
-use craft_raw::{RawData, RawFormat, decode, probe_info};
+use craft_raw::{RawData, RawFormat, Rect, decode, probe_info};
+use craft_tiff::{Tiff, tags as t};
 use sha2::{Digest, Sha256};
 
 #[test]
@@ -42,6 +43,33 @@ fn samsung_sensor_buffers() {
         assert_eq!((raw.format, raw.width, raw.height, raw.cpp, raw.bits), (RawFormat::Srw, w, h, 1, bits), "{id}");
         assert_eq!(header.cfa, raw.cfa, "{id}");
         assert_eq!(header.active_area, raw.active_area, "{id}");
+        assert_eq!(header.crop, raw.crop, "{id}");
+        // A sensor hash alone cannot catch a misplaced frame or a phase
+        // error. Compare the picture in stored coordinates, before rotation.
+        let tiff = Tiff::parse(&bytes).unwrap();
+        let exif = tiff.exif().unwrap();
+        assert_eq!(raw.crop.width, exif.u32(t::PIXEL_X_DIMENSION).unwrap() as usize, "{id}");
+        assert_eq!(raw.crop.height, exif.u32(t::PIXEL_Y_DIMENSION).unwrap() as usize, "{id}");
+        let x = raw.active_area.x + raw.crop.x;
+        let y = raw.active_area.y + raw.crop.y;
+        let phase = raw.cfa.as_ref().unwrap().shifted(x, y).name();
+        // The measured origins and the distinction between the stored
+        // and cropped patterns are documented in docs/srw-geometry.md.
+        let expected_frame = match id {
+            1204 => (16, 16, "RGGB"),
+            4262 => {
+                assert_eq!(raw.active_area, Rect::new(36, 22, 3648, 2736));
+                (36, 366, "RGGB")
+            }
+            5684 | 5913 | 5985 => (21, 14, "GBRG"),
+            839 | 1831 | 2588 | 4422..=4424 | 5370 => (78, 16, "GRBG"),
+            1190 | 6854 => (96, 42, "GRBG"),
+            3765 => (132, 40, "RGGB"),
+            837 | 3668..=3671 => (0, 0, "GRBG"),
+            881 | 1832 | 5365 | 6880 => (48, 28, "GRBG"),
+            _ => panic!("missing SRW framing evidence for {id}"),
+        };
+        assert_eq!((x, y, phase.as_str()), expected_frame, "{id}");
         match id {
             // The V1 SensorAreas rectangle is in a wider coordinate system.
             881 | 1832 | 5365 | 6880 => {

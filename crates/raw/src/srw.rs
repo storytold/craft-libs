@@ -186,11 +186,12 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         .and_then(|m| m.u64s(SENSOR_AREAS))
         .filter(|v| v.len() == 8)
         .map(|v| match (coding, w, h, v.as_slice()) {
-            // V1 reports coordinates in a wider sensor array. The inner
+            // V1 names a wider sensor array without a stored origin. The inner
             // rectangle is 24 columns narrower than the 5472x3648 picture.
             // Centre registration to the embedded JPEG (881, 1832, 5365,
             // 6880) puts its origin at (40..54, 25..31) in stored pixels.
-            // Use the mean rounded to a Bayer cell, before aspect crops.
+            // Approximate the origin by the mean rounded to a Bayer cell,
+            // before aspect crops. See docs/srw-geometry.md for the residuals.
             (Coding::V1(_), 5536 | 5546, 3714, [0, 0, 5632, 3714, 78, 16, 5526, 3664]) => (48, 28, 48 + 5472, 28 + 3648),
             _ => (v[4] as usize, v[5] as usize, v[6] as usize, v[7] as usize),
         })
@@ -205,7 +206,8 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     // V1 restores GRBG after transposing the coded cells. The continuous
     // Huffman streams all declare GBRG despite two distinct readouts. Both
     // crop origins are even. Red/blue chroma registered to the camera JPEG
-    // identifies the stored phase independently of scene brightness.
+    // identifies the stored phase. Maker tag 0x0050 is absent on all
+    // three. Limit the measured exceptions to those two readouts.
     match (coding, w, h, cfa.pattern.as_slice()) {
         (Coding::V1(_), ..) => cfa.pattern = vec![1, 0, 2, 1],
         (Coding::Huffman, 5600, 3714, [1, 2, 0, 1]) => cfa.pattern = vec![1, 0, 2, 1], // 1190, 6854
