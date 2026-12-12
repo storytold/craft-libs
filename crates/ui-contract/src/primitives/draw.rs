@@ -35,7 +35,7 @@ pub enum WellFill {
     Mixed,
     /// The mixed mark as a question mark in `text.muted`: the values differ.
     Question,
-    /// The sunken "no colour" diagonal in `status.bad`.
+    /// The No Color fill in `surface.swatch_none` and its diagonal in `line.swatch_none`.
     None,
     /// The sunken well with no mark: the base of a swatch icon.
     Empty,
@@ -788,8 +788,7 @@ impl<'a> Draw<'a> {
 
     /// Paints the well of a colour swatch over `well` with corners `radius`: the colour, over a checkerboard where it is
     /// translucent; else the empty well in `surface.sunken`, with a `text.muted` dash for `Mixed` or question mark for
-    /// `Question`, a `status.bad`
-    /// diagonal from the bottom start to the top end for `None`, and nothing for `Empty`. An `Option<Srgba>` is a
+    /// `Question`, the `surface.swatch_none` fill and a `line.swatch_none` diagonal from the bottom start to the top end for `None`, and nothing for `Empty`. An `Option<Srgba>` is a
     /// colour or, for `None` (no colour of its own, or a mixed one), the dash. `Swatch`, swatch icons and the paint
     /// chip paint their wells with it and add their own edges.
     pub fn swatch_well(&self, well: Rect, radius: CornerRadius, fill: impl Into<WellFill>) {
@@ -810,6 +809,7 @@ impl<'a> Draw<'a> {
     fn well_of(&self, shape: &PaintShape, bounds: Rect, fill: WellFill, checker: impl FnOnce(&Self)) {
         let colors = &self.env.tokens.color;
         let sunken = Some(crate::style::rgba_color(colors.surface.sunken));
+        let none_fill = Some(crate::style::rgba_color(colors.surface.swatch_none));
         match fill {
             WellFill::Color(color) => {
                 if color.a < 1.0 {
@@ -829,14 +829,14 @@ impl<'a> Draw<'a> {
                 self.galley(bounds.center() - layout.size() / 2.0, &layout);
             }
             WellFill::None => {
-                self.paint(shape, sunken, None);
+                self.paint(shape, none_fill, None);
                 let inner = bounds.shrink(bounds.height() * NONE_DIAGONAL_INSET);
                 let (from, to) = if self.env.direction == Direction::Rtl {
                     (inner.right_bottom(), inner.left_top())
                 } else {
                     (inner.left_bottom(), inner.right_top())
                 };
-                let mark = Stroke::new(self.width(StrokeWidth::Medium), crate::style::rgba_color(colors.status.bad.solid));
+                let mark = Stroke::new(self.width(StrokeWidth::Medium), crate::style::rgba_color(colors.line.swatch_none));
                 self.paint(&PaintShape::Path(vec![from, to]), None, Some(mark));
             }
             WellFill::Empty => self.paint(shape, sunken, None),

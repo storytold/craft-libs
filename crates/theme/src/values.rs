@@ -241,6 +241,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::SurfaceLane => Same(T::SurfaceSunken),
         T::SurfaceRaised => Anchored(pick(4, 1)),
         T::SurfaceSunken => Anchored(1),
+        T::SurfaceSwatchNone => Fixed(Rgba::WHITE),
         // A filled tile rests on the theme's own hover fill, so the pointer adds only its edge.
         T::SurfaceControl => Same(T::StateHover),
         // Near white in both modes (dark: about 236/255), as macOS, GNOME and PhotoCraft knobs. A
@@ -286,6 +287,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         }
         // The contrast pass moves it to the non-text minimum on the control surfaces.
         T::LineMark => Neutral(8),
+        T::LineSwatchNone => Fixed(Rgba::rgb(0xe0, 0x20, 0x20)),
         // Two steps from the panel, whatever panel the theme pins: lighter in dark mode, darker in light mode, so a grip
         // is seen without standing out like an icon (photocraft#16406).
         T::LineGrip => Anchored(pick(5, 4)),
@@ -471,6 +473,8 @@ pub(super) const RULES: &[PairRule] = &[
     // one. Unpinned, it is the final `accent.solid`.
     rule(&[T::AccentBorder], CONTROL_BGS, STATE_CUE_MIN.0, STATE_CUE_MIN.1),
     rule(&[T::LineMark], MARK_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
+    // The No Color diagonal on its own fill: a theme may override either role, so the pair is checked.
+    rule(&[T::LineSwatchNone], &[Token(T::SurfaceSwatchNone)], NON_TEXT_MIN.0, NON_TEXT_MIN.1),
     rule(&[T::TextNormal, T::TextMuted, T::TextFaint], TEXT_BGS, TEXT_MIN.0, TEXT_MIN.1),
     // A canvas scroll bar's thumb is a boundary on its track: Standard keeps the theme's own greys.
     rule(&[T::TextFaint, T::TextMuted], &[Token(T::SurfaceChrome)], CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),

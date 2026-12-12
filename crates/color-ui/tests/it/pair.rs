@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::Mixed;
-use craft_color_ui::ui::{PairWell, SwatchPair, SwatchPairOutput, Well};
+use craft_color_ui::ui::{Paint, PairWell, SwatchPair, SwatchPairOutput, Well};
 use craft_theme::{Srgba, ThemeId};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
@@ -221,6 +221,89 @@ fn pair_in(width: f32, pixels_per_point: f32) -> (Rect, [Rect; 4], Vec<Rect>) {
     fixture.pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
     let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
     (rect("Fill and Stroke"), [rect("Fill"), rect("Stroke"), rect("Default"), rect("Swap")], fixture.shape_bounds().to_vec())
+}
+
+/// [`pair_in`] as a tool rail draws it.
+fn rail_pair_in(width: f32, pixels_per_point: f32) -> (Rect, [Rect; 4]) {
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(1.0, 1.0, 1.0))];
+        ui.allocate_ui(vec2(width, 200.0), |ui| {
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary))
+                .swap_button("Swap")
+                .default_button("Default")
+                .popover(false)
+                .rail(true)
+                .show(ui);
+        });
+    });
+    fixture.pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
+    (rect("Fill and Stroke"), [rect("Fill"), rect("Stroke"), rect("Default"), rect("Swap")])
+}
+
+/// A tool rail's pair draws larger wells than a panel's, and its Default and Swap buttons stand under them.
+#[trial]
+fn a_rail_pair_draws_larger_wells_with_its_buttons_under_them() {
+    for pixels_per_point in [1.0, 2.0] {
+        let (_, [panel_fill, ..], _) = pair_in(200.0, pixels_per_point);
+        let (pair, [fill, stroke, default, swap]) = rail_pair_in(200.0, pixels_per_point);
+        assert!(fill.width() > panel_fill.width(), "at {pixels_per_point}x the rail's well {fill:?} is larger than the panel's {panel_fill:?}");
+        assert!(default.top() >= fill.bottom() - 0.01, "at {pixels_per_point}x Default {default:?} stands under the wells");
+        assert!(swap.top() >= stroke.bottom() - 0.01, "at {pixels_per_point}x Swap {swap:?} stands under the wells");
+        for part in [fill, stroke, default, swap] {
+            assert!(pair.expand(0.01).contains_rect(part), "at {pixels_per_point}x the part {part:?} is inside the pair {pair:?}");
+        }
+    }
+}
+
+/// A rail pair in a one-column rail's room shrinks its wells to fit, with the buttons still under them.
+#[trial]
+fn a_rail_pair_fits_a_one_column_rail() {
+    for pixels_per_point in [1.0, 2.0] {
+        let width = 38.0;
+        let (pair, [fill, stroke, default, swap]) = rail_pair_in(width, pixels_per_point);
+        assert!(pair.width() <= width + 0.01, "at {pixels_per_point}x the pair {pair:?} fits in {width}");
+        assert!(default.top() >= fill.bottom() - 0.01 && swap.top() >= stroke.bottom() - 0.01, "the buttons stand under the wells");
+        for part in [fill, stroke, default, swap] {
+            assert!(pair.expand(0.5).contains_rect(part), "at {pixels_per_point}x the part {part:?} is inside the pair {pair:?}");
+        }
+    }
+}
+
+/// No Color is white with a red diagonal, as the old tool rail drew it.
+#[trial]
+fn no_color_is_white_with_a_red_diagonal() {
+    let mut fixture = Fixture::new(|ui| {
+        let wells = [PairWell::paint("Fill", Mixed::Same(Paint::None)), PairWell::new("Stroke", Srgba::BLACK)];
+        SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let fill = fixture.by_label("Fill").expect("the Fill well").rect;
+    let shapes = flat(fixture.frame_shapes());
+    let white =
+        shapes.iter().any(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill == egui::Color32::WHITE && fill.contains_rect(rect.rect)));
+    let red = shapes.iter().any(|shape| {
+        let color = match shape {
+            egui::Shape::LineSegment { stroke, .. } => Some(stroke.color),
+            egui::Shape::Path(path) => match path.stroke.color {
+                egui::epaint::ColorMode::Solid(color) => Some(color),
+                _ => None,
+            },
+            _ => None,
+        };
+        color.is_some_and(|c| c.r() > 150 && c.r() > c.g().saturating_add(60) && c.r() > c.b().saturating_add(60))
+    });
+    let ends = shapes.iter().find_map(|shape| match shape {
+        egui::Shape::LineSegment { points, .. } => Some(*points),
+        egui::Shape::Path(path) => (path.points.len() >= 2).then(|| [path.points[0], *path.points.last().unwrap()]),
+        _ => None,
+    });
+    assert!(white, "the No Color well is white");
+    assert!(red, "the No Color diagonal is red");
+    let [from, to] = ends.expect("the No Color diagonal");
+    let middle = fill.center();
+    assert!(from.x < middle.x && from.y > middle.y, "the diagonal starts in the well's lower left: {from:?} in {fill:?}");
+    assert!(to.x > middle.x && to.y < middle.y, "the diagonal ends in the well's upper right: {to:?} in {fill:?}");
 }
 
 /// A pair in a column narrower than its wells (a one-column tool rail) draws smaller wells, still offset, and keeps

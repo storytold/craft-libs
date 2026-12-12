@@ -69,6 +69,8 @@ pub struct SurfaceColors {
     pub raised: Rgba,
     /// Fields and wells.
     pub sunken: Rgba,
+    /// The No Color well's fill: white by default, so a theme can override it.
+    pub swatch_none: Rgba,
     /// The resting fill of a filled control (`Emphasis::Filled`): a neutral tile with no edge. Follows
     /// `state.hover` unless pinned.
     pub control: Rgba,
@@ -130,6 +132,8 @@ pub struct LineColors {
     /// Marks that carry meaning and sit on control surfaces: slider marks and ticks, the ring
     /// around a badge dot. Holds the non-text minimum on them.
     pub mark: Rgba,
+    /// The No Color well's diagonal: red by default, so a theme can override it.
+    pub swatch_none: Rgba,
     /// The marks of a grip a dock part is dragged by (the toolbar's, a panel group's): a little apart from
     /// `surface.panel`, lighter in dark mode and darker in light mode, and quieter than icons and text.
     pub grip: Rgba,
@@ -363,6 +367,7 @@ impl ColorTokens {
                 lane: c,
                 raised: c,
                 sunken: c,
+                swatch_none: c,
                 control: c,
                 knob: c,
                 scrim: c,
@@ -378,6 +383,7 @@ impl ColorTokens {
                 knob_edge: c,
                 frame: c,
                 mark: c,
+                swatch_none: c,
                 grip: c,
                 focus: c,
                 focus_weak: c,
@@ -506,6 +512,8 @@ color_tokens! {
     SurfaceRaised = "surface.raised" => surface.raised;
     /// `surface.sunken`
     SurfaceSunken = "surface.sunken" => surface.sunken;
+    /// `surface.swatch_none`
+    SurfaceSwatchNone = "surface.swatch_none" => surface.swatch_none;
     /// `surface.control`
     SurfaceControl = "surface.control" => surface.control;
     /// `surface.knob`
@@ -548,6 +556,8 @@ color_tokens! {
     LineFrame = "line.frame" => line.frame;
     /// `line.mark`
     LineMark = "line.mark" => line.mark;
+    /// `line.swatch_none`
+    LineSwatchNone = "line.swatch_none" => line.swatch_none;
     /// `line.grip`
     LineGrip = "line.grip" => line.grip;
     /// `line.focus`
@@ -750,7 +760,7 @@ impl ColorToken {
     pub const fn is_opaque_surface(self) -> bool {
         use ColorToken::{
             SurfaceBackground, SurfaceCanvas, SurfaceCanvasPattern, SurfaceChrome, SurfaceInverse, SurfaceKnob, SurfaceLane, SurfacePage,
-            SurfacePanel, SurfaceRaised, SurfaceSunken,
+            SurfacePanel, SurfaceRaised, SurfaceSunken, SurfaceSwatchNone,
         };
         matches!(
             self,
@@ -763,6 +773,7 @@ impl ColorToken {
                 | SurfacePanel
                 | SurfaceRaised
                 | SurfaceSunken
+                | SurfaceSwatchNone
                 | SurfaceKnob
                 | SurfaceInverse
         )
