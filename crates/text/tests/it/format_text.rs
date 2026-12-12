@@ -130,6 +130,21 @@ fn the_size_field_reads_its_value_in_a_272_point_pane() {
     assert!(align.rect.right() <= 218.5, "the alignment menu stays in the panel: {:?}", align.rect);
 }
 
+/// A narrow Edit a PDF tool panel still paints every digit before the unit and preset arrow.
+#[trial]
+fn a_fractional_size_fits_inside_the_narrow_edit_panel() {
+    let character = CharacterValues { size: Some(123.5), ..CharacterValues::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        FormatText::new("Format text", &character, &ParagraphValues::default(), &[]).show(ui);
+    });
+    fixture.room(egui::vec2(187.0, 600.0)).density(craft_theme::Size::Comfortable).idle(10);
+    let field = fixture.by_label("Font size").expect("font size is shown").rect;
+    let value = fixture.texts().iter().find(|run| run.text == "123.5").expect("the full fractional size is painted");
+    let unit = fixture.texts().iter().find(|run| run.text == "pt" && field.contains(run.rect.center())).expect("the unit is in the field");
+    assert!(value.clip.expand(0.5).contains_rect(value.rect) && field.contains_rect(value.rect));
+    assert!(value.rect.right() <= unit.rect.left() && !value.elided);
+}
+
 /// The mixed size reads "Mixed" in the same width.
 #[trial]
 fn the_size_field_reads_mixed_in_a_272_point_pane() {

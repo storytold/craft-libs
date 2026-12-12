@@ -11,7 +11,6 @@ use craft_ui::contract::{
     Bind, Entry, FieldLayout, Gap, GlyphLabel, LabelKind, NoValue, Outcome, PopupKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing,
     Trigger, clicked,
 };
-use craft_ui::display::Divider;
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::menu::Menu;
@@ -347,7 +346,7 @@ impl<'a> FormatText<'a> {
                 edits.push(picked_event(FormatTextChange::HostFont(key), cw.family.as_str()));
             }
 
-            // Size and colour, the list buttons, the alignment menu.
+            // Give the size and its unit the width left by the colour well.
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                 let size = LengthRow {
                     label: cw.size.clone(),
@@ -374,8 +373,10 @@ impl<'a> FormatText<'a> {
                 if let Some(request) = well.inner.flatten() {
                     requests.request_color(request);
                 }
-                Divider::vertical().show(ui);
+            });
 
+            // Paragraph actions share their own row so they cannot squeeze the size value.
+            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                 for &(kind, icon, name, control) in &lists {
                     let button = disabled_for(IconButton::new(IconId::new(icon)).label(name.clone()), name, reason(control)).show(ui);
                     if clicked(&button) {
