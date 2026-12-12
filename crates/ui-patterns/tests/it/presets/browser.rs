@@ -1297,3 +1297,45 @@ fn a_grid_group_the_source_may_not_rename_opens_no_field() {
     let fields = fixture.by_role(craft_ui::contract::Role::TEXT_INPUT).len();
     assert_eq!(fields, 0, "no rename field opens");
 }
+
+/// In the grid, right-clicking a titled group enables "Rename Group…" when group renaming is opted in and opens
+/// the inline rename field, while a group the source may not rename keeps the menu item disabled.
+#[trial]
+fn grid_group_context_menu_renames_the_group_when_opted_in() {
+    let secondary_click = |fixture: &mut Fixture, at: Pos2| {
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        fixture.frame(vec![Event::PointerMoved(at)]);
+        fixture.frame(vec![button(true)]);
+        fixture.frame(vec![button(false)]);
+        fixture.idle(2);
+    };
+
+    for allow in [true, false] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let rows = PresetSource::new(
+            allow,
+            PresetFns::new(|_, _| vec![PresetRow::group(GROUP, "Group", 0), PresetRow::item(ALPHA, "Alpha", 1)])
+                .can_rename(|allow, key| *allow || *key != GROUP),
+        );
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let out = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                    .view_lock(PresetView::Grid)
+                    .label_double_click_rename(true)
+                    .show(ui);
+                seen.borrow_mut().extend(out.events);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).record_paint().settle();
+        let at = painted(&fixture, "Group").center();
+        secondary_click(&mut fixture, at);
+        let item = fixture.by_label("Rename Group…").expect("Rename Group… is in the context menu");
+        fixture.click(&item).settle();
+        fixture.type_text("Renamed").key(Key::Enter, Modifiers::NONE).settle();
+        let renames: Vec<_> = events.borrow().iter().filter(|event| matches!(event, PresetEvent::Rename { .. })).cloned().collect();
+        let expected = if allow { vec![PresetEvent::rename(GROUP, "Renamed")] } else { Vec::new() };
+        assert_eq!(renames, expected, "allow={allow}");
+    }
+}

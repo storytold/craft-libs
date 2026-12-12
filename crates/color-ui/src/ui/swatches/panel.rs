@@ -359,6 +359,7 @@ impl<'a> SwatchesPanel<'a> {
                     .search(search)
                     .select(select)
                     .select_groups(select_groups)
+                    .label_double_click_rename(true)
                     .columns(columns)
                     .reorder(PresetReorder::items_and_groups())
                     .selection(Bind::bound(&mut st.selection));
