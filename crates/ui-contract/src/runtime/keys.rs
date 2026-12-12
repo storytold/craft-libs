@@ -15,7 +15,7 @@ mod claims;
 mod input;
 mod intents;
 mod nodes;
-pub(crate) mod route;
+mod route;
 mod scalar;
 
 pub use scalar::{ScalarKeyPolicy, ScalarKeyTrigger};
@@ -491,8 +491,6 @@ pub(crate) struct Stage {
     ime_presses: Vec<egui::Event>,
     /// The keys whose press the strip took and whose release it is still to drop.
     consumed: Vec<Key>,
-    /// Physical holds whose presses reached egui, independent of shortcut consumption.
-    egui_held: Vec<Key>,
     shortcuts: Shortcuts,
     /// The clipboard events `Batch::left_clips` held, for this pass.
     left_clips: Vec<LeftClip>,

@@ -606,8 +606,8 @@ fn from_edges(left: i32, top: i32, right: i32, bottom: i32) -> Option<([i32; 2],
     Some(([left, top], [width, height]))
 }
 
-/// A scripted system: the pointer, the button, modifier and key state and the monitors are set by the test, warps and
-/// key reads are recorded.
+/// A scripted system: the pointer, the button, modifier and key state and the monitors are set by the test, warps are
+/// recorded.
 #[derive(Debug, Default)]
 pub struct FakeSystem {
     state: Mutex<FakeState>,
@@ -621,8 +621,6 @@ struct FakeState {
     command: Option<bool>,
     /// The keys reported down, by name; `None` where the platform does not tell.
     keys: Option<Vec<String>>,
-    /// The count of key state reads.
-    key_reads: usize,
     monitors: Vec<Monitor>,
     warps: Vec<[f32; 2]>,
 }
@@ -656,11 +654,6 @@ impl FakeSystem {
     /// Sets the keys the test system reports down, by their `egui::Key::name`; `None` where the platform does not tell.
     pub fn set_keys_held(&self, held: Option<&[&str]>) {
         self.with(|state| state.keys = held.map(|keys| keys.iter().map(|key| (*key).to_owned()).collect()));
-    }
-
-    /// The count of key state reads ([`WindowSystem::key_held`]) so far.
-    pub fn key_reads(&self) -> usize {
-        self.with(|state| state.key_reads)
     }
 
     /// Sets the monitors.
@@ -699,10 +692,7 @@ impl WindowSystem for FakeSystem {
     }
 
     fn key_held(&self, name: &str) -> Option<bool> {
-        self.with(|state| {
-            state.key_reads += 1;
-            state.keys.as_ref().map(|keys| keys.iter().any(|key| key == name))
-        })
+        self.with(|state| state.keys.as_ref().map(|keys| keys.iter().any(|key| key == name)))
     }
 
     fn warp_pointer(&self, to: [f32; 2]) -> bool {

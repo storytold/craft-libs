@@ -601,8 +601,8 @@ pub(crate) fn held_button(ctx: &Context, viewport: ViewportId, button: egui::Poi
     Service::<Injected>::run(ctx, |injected| injected.held.get(&viewport).is_some_and(|held| held.buttons.contains(&button)))
 }
 
-/// Whether injected input holds `key` down in `viewport` with a key event, from the step that pressed it to the one
-/// that releases it.
+/// Whether injected input holds the key that types `key` down in `viewport` with a key event, from the step that pressed
+/// it to the one that releases it.
 pub(crate) fn held_key(ctx: &Context, viewport: ViewportId, key: egui::Key) -> bool {
     Service::<Injected>::run(ctx, |injected| injected.held.get(&viewport).is_some_and(|held| held.keys.contains(&key)))
 }

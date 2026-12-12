@@ -752,7 +752,6 @@ fn withdraw_taken(ctx: &Context, host: bool, batch: &Batch, held: &[bool], texts
     let open = crate::runtime::egui::input::withdraw(ctx, &places, &text_places);
     current(ctx, |stage| {
         for key in presses.iter().zip(open).filter(|(_, open)| *open).filter_map(|(press, _)| press.release) {
-            stage.egui_held.retain(|held| *held != key);
             if !stage.consumed.contains(&key) {
                 stage.consumed.push(key);
             }
@@ -1405,52 +1404,4 @@ pub(crate) fn routed_to(ctx: &Context) -> Vec<Id> {
 /// The member whose `Activate` the group `root` reads this pass.
 pub(crate) fn activated_member(ctx: &Context, root: Id) -> Option<Id> {
     current(ctx, |stage| stage.activated.get(&root).copied())
-}
-
-#[cfg(feature = "suite")]
-pub(crate) mod recovery_trials {
-    use super::{Batch, Press, withdraw_taken};
-    use crate::testing::{Frames, trial};
-    use craft_keymap::{Key, Mods};
-    use egui::Event;
-
-    /// A press withdrawn during routing no longer owns the logical key when a delivered sibling ends.
-    #[trial]
-    fn recovery_withdrawn_press_is_not_a_logical_release_owner() {
-        for withdrawn in [false, true] {
-            let mut frames = Frames::new();
-            let event = |physical, pressed| Event::Key {
-                key: egui::Key::X,
-                physical_key: Some(physical),
-                pressed,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            };
-            frames.frame(vec![], |_| {});
-            frames.frame(vec![event(egui::Key::A, true)], |ui| {
-                if withdrawn {
-                    let mut batch = Batch::default();
-                    batch.presses.push(Press {
-                        key: Key::X,
-                        mods: Mods::NONE,
-                        repeat: false,
-                        in_egui: Some(0),
-                        release: Some(Key::A),
-                        text: None,
-                        canvas: false,
-                        place: 0,
-                        held: Vec::new(),
-                        ime: false,
-                    });
-                    withdraw_taken(ui.ctx(), false, &batch, &[true], &[], &[]);
-                }
-                assert_eq!(ui.ctx().input(|input| input.key_down(egui::Key::X)), !withdrawn);
-            });
-            frames.frame(vec![event(egui::Key::B, true)], |ui| assert!(ui.ctx().input(|input| input.key_down(egui::Key::X))));
-            frames.frame(vec![event(egui::Key::B, false)], |ui| {
-                assert_eq!(ui.ctx().input(|input| input.key_down(egui::Key::X)), !withdrawn, "only a delivered A hold keeps X down");
-            });
-            frames.frame(vec![event(egui::Key::A, false)], |ui| assert!(!ui.ctx().input(|input| input.key_down(egui::Key::X))));
-        }
-    }
 }

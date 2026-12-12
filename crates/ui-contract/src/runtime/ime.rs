@@ -343,22 +343,6 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Engine) -> R) -> R {
     with(ctx, pass::current_viewport(ctx), f)
 }
 
-/// Which key presses the upcoming IME hook discards. A reset completion can return the suffix to the host without
-/// guarding it. Buffered completions do not lift the guard on the delivered prefix.
-pub(crate) fn guarded_keys(ctx: &Context, viewport: ViewportId, events: &[&Event], delivered: usize) -> Vec<bool> {
-    with(ctx, viewport, |engine| {
-        let after = engine.reset.filter(|_| engine.owner.is_none()).and_then(|id| {
-            events.iter().take(delivered).position(|event| matches!(event, Event::ImeResetCompleted { request_id } if *request_id == id))
-        });
-        let guarded = engine.composing || engine.guard > 0;
-        events.iter().enumerate().map(|(at, event)| guarded && after.is_none_or(|after| at < after) && ends_composition(event)).collect()
-    })
-}
-
-fn ends_composition(event: &Event) -> bool {
-    matches!(event, Event::Key { key: Key::Enter | Key::Escape | Key::Backspace | Key::Delete | Key::Space, pressed: true, .. })
-}
-
 /// The input hook: takes the IME events out of raw input while a framework editor owns the IME or holds the focus the
 /// begin hook gives it the IME for (`Engine::next`), or while the reset
 /// the engine asked for is pending (the late events of the interrupted composition, and the OS's answer), and removes
@@ -397,6 +381,9 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
             _ => None,
         };
         let guarded = engine.composing || engine.guard > 0;
+        let ends_composition = |event: &Event| {
+            matches!(event, Event::Key { key: Key::Enter | Key::Escape | Key::Backspace | Key::Delete | Key::Space, pressed: true, .. })
+        };
         let taken = os::take_events(events, |event| take && !host_answer(event), |event| guarded && ends_composition(event));
         let start = engine.queue.len();
         engine.queue.extend(taken.iter().filter_map(|(arrived, place)| os::read(&arrived.event).map(|raw| (raw, *place))));
@@ -829,116 +816,4 @@ pub(crate) fn end_pass(ctx: &Context) {
             }
         }
     });
-}
-
-#[cfg(feature = "suite")]
-pub(crate) mod recovery_trials {
-    use super::with;
-    use crate::testing::{Frames, trial};
-    use egui::{Event, Key, ViewportId};
-    use std::sync::Arc;
-
-    /// Reset answers lift the composition guard only on the suffix returned to the host, at delivery.
-    #[trial]
-    fn recovery_guard_honors_reset_completion_boundary() {
-        for owner in [false, true] {
-            for answer in ["completed", "wrong", "retired", "buffered"] {
-                let ctx = egui::Context::default();
-                let viewport = ViewportId::ROOT;
-                let reset = ctx.request_ime_reset(viewport);
-                assert!(reset.is_some(), "a fresh context can allocate a reset");
-                let Some(reset) = reset else { return };
-                let other = ctx.request_ime_reset(ViewportId::from_hash_of("other"));
-                assert!(other.is_some(), "a second viewport can allocate a reset");
-                let Some(other) = other else { return };
-                with(&ctx, viewport, |engine| {
-                    engine.reset = Some(reset);
-                    engine.composing = true;
-                    engine.owner = owner.then(|| egui::Id::unique("composition owner"));
-                });
-                let key = |key| Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-                let events = [
-                    key(Key::Space),
-                    if answer == "retired" {
-                        Event::ImeResetRetired { request_id: reset }
-                    } else {
-                        Event::ImeResetCompleted { request_id: if answer == "wrong" { other } else { reset } }
-                    },
-                    key(Key::Enter),
-                ];
-                let delivered = if answer == "buffered" { 1 } else { events.len() };
-                let refs: Vec<_> = events.iter().collect();
-                let guarded = super::guarded_keys(&ctx, viewport, &refs, delivered);
-                assert!(guarded[0], "a completion never changes the preceding press");
-                assert_eq!(guarded[2], owner || answer != "completed", "{owner}/{answer}: only a delivered host completion frees the suffix");
-                let mut arrived: Vec<_> = events[..delivered]
-                    .iter()
-                    .cloned()
-                    .map(|event| crate::runtime::egui::input::Arrived { event, at: None, reported: None })
-                    .collect();
-                super::input_hook(&ctx, &mut arrived, viewport);
-                for (at, event) in events[..delivered].iter().enumerate().filter(|(_, event)| matches!(event, Event::Key { .. })) {
-                    assert_eq!(
-                        arrived.iter().any(|arrived| &arrived.event == event),
-                        !guarded[at],
-                        "recovery and IME agree on the press that survives"
-                    );
-                }
-            }
-        }
-    }
-
-    /// Every guarded composition key preserves its recovered record; unguarded replacements still start holds.
-    #[trial]
-    fn recovery_composition_guard_preserves_released_records() {
-        for key in [Key::Space, Key::Enter, Key::Escape, Key::Backspace, Key::Delete, Key::A] {
-            for guard in ["none", "composing", "commit"] {
-                let mut frames = Frames::uninstalled();
-                let system = Arc::new(crate::testing::windows::FakeSystem::new());
-                let spec = crate::runtime::InstallSpec::new(craft_host::target::ShellInfo::default(), system.clone());
-                assert!(crate::install(&frames.ctx, spec).is_ok());
-                let event = |pressed| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE };
-                frames.frame(vec![], |_| {});
-                system.set_keys_held(Some(&[key.name()]));
-                frames.frame(vec![event(true)], |_| {});
-                frames.frame(vec![], |_| {});
-                system.set_keys_held(Some(&[]));
-                frames.frame(vec![], |_| {});
-                frames.frame(vec![], |ui| assert!(!ui.ctx().input(|input| input.key_down(key))));
-                with(&frames.ctx, ViewportId::ROOT, |engine| {
-                    engine.composing = guard == "composing";
-                    engine.guard = u8::from(guard == "commit");
-                });
-                system.set_keys_held(Some(&[key.name()]));
-                let mut presses = 0;
-                frames.frame(vec![event(true)], |ui| {
-                    presses +=
-                        ui.ctx().input(|input| input.raw.events.iter().filter(|event| matches!(event, Event::Key { pressed: true, .. })).count());
-                });
-                let blocked = guard != "none" && key != Key::A;
-                assert_eq!(
-                    !crate::runtime::keys::pressed_in(&frames.ctx, ViewportId::ROOT).is_empty(),
-                    !blocked,
-                    "{key:?}/{guard}: only an admitted replacement starts a hold"
-                );
-                if blocked {
-                    assert_eq!(presses, 0, "a guarded press reaches no editor");
-                }
-                let mut releases = 0;
-                frames.frame(vec![event(false)], |ui| {
-                    releases +=
-                        ui.ctx().input(|input| input.raw.events.iter().filter(|event| matches!(event, Event::Key { pressed: false, .. })).count());
-                });
-                if blocked {
-                    assert_eq!(releases, 0, "{key:?}/{guard}: a discarded replacement gets no second release");
-                } else {
-                    assert!(
-                        craft_keymap::Key::from_egui(key).is_some_and(|key| crate::runtime::keys::release(&frames.ctx, key).is_some()),
-                        "an admitted hold keeps its native release"
-                    );
-                }
-                assert!(crate::runtime::keys::pressed_in(&frames.ctx, ViewportId::ROOT).is_empty());
-            }
-        }
-    }
 }
