@@ -15,6 +15,7 @@ pub(crate) mod contour_field;
 pub(crate) mod curve;
 pub(crate) mod curve_hover_readout;
 pub(crate) mod curve_point_keys;
+pub(crate) mod curve_point_spacing;
 pub(crate) mod fill;
 pub(crate) mod filter_gallery;
 pub(crate) mod histogram;
