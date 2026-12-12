@@ -84,6 +84,7 @@ pub fn format_time(t: Tick, format: &TimeFormat) -> String {
 /// allocation for the common four two-digit fields. Keep craft-time's
 /// frame rounding and drop-frame rules, and its general formatter for
 /// wider fields or other time displays.
+#[cfg(any(feature = "ui", test))]
 pub(crate) fn append_time(out: &mut String, t: Tick, format: &TimeFormat) {
     let rate = format.rate;
     if format.display == TimeDisplay::Timecode && rate.timecode_base() < 100 {
