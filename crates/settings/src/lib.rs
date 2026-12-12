@@ -116,6 +116,16 @@ pub trait Settings: Serialize + DeserializeOwned + Default + Clone + PartialEq {
         let _ = path;
         MergeRule::ByKey
     }
+
+    /// Normalize the final document after merging concurrent edits and before writing it.
+    ///
+    /// An app can omit a value that had to stay present during the merge to express an explicit
+    /// edit. Change only keys the app owns and return true if the document changed. The store
+    /// adopts the normalized value only after a successful write.
+    fn normalize_for_save(doc: &mut DocumentMut) -> bool {
+        let _ = doc;
+        false
+    }
 }
 
 #[cfg(test)]
