@@ -5,7 +5,7 @@ use super::opener::{Opening, opener_anchor};
 use super::place::{Anchor, FloatPlace, OverlayFit, Place, ViewportShare};
 use super::props::Overlay;
 use crate::runtime::egui::areas::{self};
-use crate::runtime::env::Env;
+use crate::runtime::env::{Env, PopupRegion};
 use crate::runtime::memory::MemoryStage;
 use crate::runtime::overlay::{self};
 use craft_behavior::OwnerClass;
@@ -90,26 +90,6 @@ pub(super) fn layer_covers_anchor(ctx: &Context, overlay: &Overlay, stored: Opti
 /// The opening the layer `id` decided when it appeared, `None` before the host has run for it.
 fn stored_opening(ctx: &Context, id: Id) -> Option<Opening> {
     MemoryStage::peek::<LayerMemory>(ctx, memory_slot(id)).opening
-}
-
-/// The screen rect the popups opened in an env are contained in, and the popups opened from those: the menus of a menu
-/// bar stay below the bar ([`OverlayUi::contain_popups_below`](super::OverlayUi::contain_popups_below)). `None`, the
-/// root's, lets popups take the whole safe rect.
-#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
-#[non_exhaustive]
-pub struct PopupRegion(pub Option<Rect>);
-
-impl PopupRegion {
-    /// Popups contained in `region`; `None` lets them take the whole safe rect.
-    pub fn new(region: Option<Rect>) -> Self {
-        PopupRegion(region)
-    }
-}
-
-impl crate::runtime::env::EnvValue for PopupRegion {
-    fn root() -> Self {
-        PopupRegion(None)
-    }
 }
 
 /// The region a layer opened in `env` is contained in: for a modal or floating window layer the region of the
