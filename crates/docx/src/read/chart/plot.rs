@@ -54,8 +54,19 @@ pub(super) fn nice_scale(dlo: f64, dhi: f64, zero: bool, min: Option<f64>, max: 
     let span = dhi - dlo;
     // With zero, the ends reach it: all-negative data still starts its bars at zero.
     let (ends_lo, ends_hi) = if zero { (dlo.min(0.0), dhi.max(0.0)) } else { (dlo, dhi) };
-    let lo = min.unwrap_or(if ends_lo < 0.0 { ends_lo - 0.05 * span } else { ends_lo });
-    let hi = max.unwrap_or(if ends_hi > 0.0 { ends_hi + 0.05 * span } else { ends_hi });
+    let auto_lo = if ends_lo < 0.0 { ends_lo - 0.05 * span } else { ends_lo };
+    let auto_hi = if ends_hi > 0.0 { ends_hi + 0.05 * span } else { ends_hi };
+    let (mut lo, mut hi) = (min.unwrap_or(auto_lo), max.unwrap_or(auto_hi));
+    // A fixed end past all the data keeps its place: the automatic end moves to the data's width
+    // beyond it, so the axis shows the fixed range and the points outside it aren't drawn.
+    if hi <= lo {
+        let width = auto_hi - auto_lo;
+        match (min, max) {
+            (Some(_), None) => hi = lo + width,
+            (None, Some(_)) => lo = hi - width,
+            _ => {}
+        }
+    }
     if !(hi > lo && hi.is_finite() && lo.is_finite()) {
         return Scale { lo: 0.0, hi: 1.0, step: 0.2 };
     }
