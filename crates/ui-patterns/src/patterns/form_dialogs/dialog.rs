@@ -2026,6 +2026,10 @@ impl HostedParamDialog {
     /// whether accepted or cancelled (including an external cancel or replacement). The observer
     /// runs before draft retirement and disposal of the dialog; it does not accept the values or
     /// change cancellation's normal cleanup. A held or refused OK does not close the dialog.
+    ///
+    /// A dialog the host closes without a `Context` (one that `open` replaces, or a child closed with it) has its
+    /// Cancel result stored at once, but the observer runs only at the host's next run. An app that reads that
+    /// result in the same frame as the replacement does so before the observer has seen the last values.
     #[must_use]
     pub fn on_close_values(mut self, observer: impl FnOnce(&Context, &DialogFields, bool) + Send + 'static) -> Self {
         self.close_values = Some(Box::new(observer));
