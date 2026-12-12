@@ -60,7 +60,8 @@ pub(crate) use intents::{
 pub use intents::{with_canvas_window_intents, with_window_intents};
 pub(crate) use nodes::{redirect_node, register_disabled, register_expanded, register_node};
 pub(crate) use route::{
-    activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
+    activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, repeated_edit, routed_to,
+    take_shortcuts,
 };
 pub use route::{escape_mods, focus_holds, leftover_events};
 
@@ -271,8 +272,9 @@ struct Batch {
     releases: Vec<Released>,
     /// How many text events the strip left in egui's input.
     egui_texts: usize,
-    /// Each clipboard command of the pass, with its place among the frame's events.
-    clips: Vec<(EditCommand, usize)>,
+    /// Each clipboard command of the pass, with its place among the frame's events and whether it is an auto-repeat
+    /// that a shortcut would not run again (`RootEnv::shortcuts_repeat` off).
+    clips: Vec<(EditCommand, usize, bool)>,
     /// The clipboard events the strip took from egui's input for a shortcut press that no component lists the command
     /// of (`Strip::event`), so a host reading what no component took gets them back.
     left_clips: Vec<LeftClip>,
@@ -515,6 +517,9 @@ pub(crate) struct Stage {
     pasted: Option<(Id, ClipContent)>,
     /// Edit commands fired from the queue for the focused component.
     queued_edits: Vec<EditCommand>,
+    /// The edit commands whose keys reached the focused component in this pass only as auto-repeats that a shortcut
+    /// would not run again: one its part has no step for goes no further (`commands::fall_through`).
+    repeated_edits: Vec<EditCommand>,
     /// A component read its intents in this pass, so the pass's UI is running: an edit fired from now on waits for the
     /// next pass.
     intents_read: bool,

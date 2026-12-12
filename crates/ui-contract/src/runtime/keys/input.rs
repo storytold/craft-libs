@@ -246,7 +246,7 @@ impl Strip<'_> {
                 true
             }
             KeyEvent::Clip { command, pasted, mods } if (self.edits)(command) && clip_is_edit(mods) => {
-                batch.clips.push((command, batch.place));
+                batch.clips.push((command, batch.place, false));
                 // A paste of text and one of an image in the same pass are one paste of both.
                 if let Some(pasted) = pasted {
                     let content = batch.paste.get_or_insert_default();
@@ -491,7 +491,7 @@ impl Strip<'_> {
                 egui
             }
             PressUse::Edit(command) => {
-                batch.clips.push((command, batch.place));
+                batch.clips.push((command, batch.place, repeat && !self.repeats));
                 false
             }
             PressUse::CanvasSpace => {
