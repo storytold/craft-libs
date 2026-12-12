@@ -67,6 +67,34 @@ pub(crate) fn gdi_failure(stage: GdiStage, message: String, status: Option<Nativ
     }
 }
 
+/// The failure of copy `copy` (counted from 0) of a job sent as `jobs` jobs on the XPS path, with the
+/// driver's `message` and `status` and the queue's acknowledgement so far (`receipt`, from this copy or
+/// an earlier one). After the first copy the earlier copies reached the queue, so the failure is
+/// [`Failure::OutcomeUnknown`] and its message starts by counting them, whether or not the queue
+/// acknowledged one; without an acknowledgement the receipt counts them too. A first copy with an
+/// acknowledgement is [`Failure::OutcomeUnknown`] as well. Otherwise it is [`Failure::NotSubmitted`]
+/// when the error came `before_queue`, else [`Failure::OutcomeUnknown`].
+pub(crate) fn xps_failure(
+    message: String,
+    status: Option<NativeStatus>,
+    receipt: Option<Receipt>,
+    before_queue: bool,
+    copy: usize,
+    jobs: usize,
+) -> Failure {
+    if copy > 0 {
+        let counted = format!("{copy} of {jobs} copies reached the queue, each as a job of its own");
+        let message = format!("{counted}; {message}");
+        let receipt = receipt.unwrap_or_else(|| Receipt::message(counted));
+        return Failure::OutcomeUnknown { message, status, receipt: Some(receipt) };
+    }
+    match receipt {
+        Some(receipt) => Failure::OutcomeUnknown { message, status, receipt: Some(receipt) },
+        None if before_queue => Failure::NotSubmitted { message, status },
+        None => Failure::OutcomeUnknown { message, status, receipt: None },
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -108,5 +136,41 @@ pub(crate) mod tests {
             assert!(receipt.message.starts_with("2 of 3 copies printed"), "{stage:?}: {receipt:?}");
             assert_eq!(receipt.job_id, if stage == GdiStage::InJob(Some(9)) { Some(JobId::Windows(9)) } else { None });
         }
+    }
+
+    /// CodeRabbit on #3736: a later copy's failure counts the copies that reached the queue, also
+    /// when an earlier copy left the queue's acknowledgement, which the failure keeps.
+    #[trial]
+    fn an_xps_failure_after_the_first_copy_counts_the_copies_sent() {
+        let queued = Receipt { message: "queued job 7".into(), job_id: Some(JobId::Windows(7)), status: None };
+        let status = Some(NativeStatus::WindowsHResult(0x8007_0005_u32 as i32));
+        let failure = xps_failure("the driver failed".into(), status, Some(queued.clone()), true, 999, 1000);
+        assert_eq!(
+            failure,
+            Failure::OutcomeUnknown {
+                message: "999 of 1000 copies reached the queue, each as a job of its own; the driver failed".into(),
+                status,
+                receipt: Some(queued),
+            }
+        );
+        let failure = xps_failure("the driver failed".into(), None, None, true, 2, 3);
+        let Failure::OutcomeUnknown { message, receipt: Some(receipt), .. } = failure else { panic!("{failure:?}") };
+        assert_eq!(message, "2 of 3 copies reached the queue, each as a job of its own; the driver failed");
+        assert_eq!(receipt.message, "2 of 3 copies reached the queue, each as a job of its own");
+    }
+
+    #[trial]
+    fn an_xps_failure_of_the_first_copy_keeps_the_drivers_message() {
+        let status = Some(NativeStatus::WindowsHResult(0x8007_0005_u32 as i32));
+        assert_eq!(xps_failure("refused".into(), status, None, true, 0, 3), Failure::NotSubmitted { message: "refused".into(), status });
+        assert_eq!(
+            xps_failure("lost".into(), None, None, false, 0, 3),
+            Failure::OutcomeUnknown { message: "lost".into(), status: None, receipt: None }
+        );
+        let queued = Receipt { message: "queued job 7".into(), job_id: Some(JobId::Windows(7)), status: None };
+        assert_eq!(
+            xps_failure("lost".into(), None, Some(queued.clone()), true, 0, 3),
+            Failure::OutcomeUnknown { message: "lost".into(), status: None, receipt: Some(queued) }
+        );
     }
 }

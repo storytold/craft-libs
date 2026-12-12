@@ -780,15 +780,7 @@ pub(crate) fn submit_observing(
                 let status = native_status(&e).or_else(|| latest.as_ref().and_then(|receipt| receipt.status));
                 let message = error_chain(&e);
                 let receipt = latest.filter(|receipt| receipt.job_id.is_some()).or(accepted);
-                return Err(if receipt.is_some() || copy > 0 {
-                    let receipt =
-                        receipt.or_else(|| Some(Receipt::message(format!("{copy} of {jobs} copies reached the queue, each as a job of its own"))));
-                    Failure::OutcomeUnknown { message, status, receipt }
-                } else if before_queue(&e) {
-                    Failure::not_submitted(message).with_status(status)
-                } else {
-                    Failure::unknown(message).with_status(status)
-                });
+                return Err(windows_route::xps_failure(message, status, receipt, before_queue(&e), copy, jobs));
             }
             if accepted.as_ref().is_none_or(|receipt| receipt.job_id.is_none()) {
                 accepted = latest.or(accepted);
