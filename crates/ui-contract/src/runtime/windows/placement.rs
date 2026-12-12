@@ -22,8 +22,8 @@ const MAXIMIZE_WAIT: f64 = 2.0;
 /// placement the window opened at.
 pub(super) enum Restore {
     /// macOS: AppKit opens a window that nearly fills its screen smaller than asked, and lets it grow once it shows, so
-    /// the saved size is asked again ([`regrow`]).
-    Regrow(Placement),
+    /// the saved size is asked again ([`regrow`]). `asked` keeps the request frame from recording the smaller size.
+    Regrow { saved: Placement, asked: bool },
     /// X11: eframe shows the root window after its first frame, and the window manager ignores a maximize asked of a
     /// hidden window, so the window is maximized again once it shows ([`maximize`]). `size` is the saved normal size,
     /// in points at zoom 1; `asked` the pass time the maximize was asked at.
@@ -39,7 +39,7 @@ impl Restore {
             return None;
         }
         if shell.os == Os::Mac {
-            return (!placed.maximized && placed.position_px.is_some()).then_some(Restore::Regrow(placed));
+            return (!placed.maximized && placed.position_px.is_some()).then_some(Restore::Regrow { saved: placed, asked: false });
         }
         (shell.backend == Backend::X11 && placed.maximized).then_some(Restore::Maximize { size: placed.normal.size, asked: None })
     }
@@ -138,7 +138,7 @@ pub(super) fn follow_restore(ctx: &Context) -> bool {
     }
     let Some(mut restore) = shared(ctx, |shared| shared.restore.take()) else { return false };
     let done = match &mut restore {
-        Restore::Regrow(saved) => regrow(ctx, saved),
+        Restore::Regrow { saved, asked } => regrow(ctx, saved, asked),
         Restore::Maximize { size, asked } => maximize(ctx, *size, asked),
     };
     if !done {
@@ -154,8 +154,12 @@ pub(super) fn follow_restore(ctx: &Context) -> bool {
 /// window's frame from its current size. Decided once, in the first frame after eframe's hidden first one, before the
 /// user can have resized the window it shows; that frame's window facts are taken at the zoom they were measured at,
 /// so a change of zoom in the frame does not put the decision off. Nothing for a window that is maximized, full screen
-/// or minimized by then. Returns whether it is decided.
-fn regrow(ctx: &Context, saved: &Placement) -> bool {
+/// or minimized by then. Returns whether recording can resume.
+fn regrow(ctx: &Context, saved: &Placement, asked: &mut bool) -> bool {
+    if *asked {
+        // The request frame still had the old facts. Record what this frame reports, even if the size did not change.
+        return true;
+    }
     if pass::root_frame_nr(ctx) == 0 {
         // The next frame decides.
         ctx.request_repaint();
@@ -182,10 +186,10 @@ fn regrow(ctx: &Context, saved: &Placement) -> bool {
     let in_place = (outer.min - corner).abs().max_elem() <= SHORT_LEAST;
     let fits = size.x + frame.x <= monitor.x && size.y + frame.y <= monitor.y;
     if short && in_place && fits {
-        act(ctx, ViewportId::ROOT, WindowAction::SetInnerSize(size));
+        *asked = act(ctx, ViewportId::ROOT, WindowAction::SetInnerSize(size));
         act(ctx, ViewportId::ROOT, WindowAction::SetOuterPosition(corner));
     }
-    true
+    !*asked
 }
 
 /// The X11 restore: maximizes the root window again in the first frame after eframe's hidden first one, once. Done

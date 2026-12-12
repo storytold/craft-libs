@@ -276,10 +276,15 @@ fn a_mac_window_keeps_its_outer_corner_from_record_to_restore() {
         let corner = Pos2::from(saved.position().expect("the recorded outer corner"));
         assert_eq!(corner, Pos2::new(0.0, 30.0), "the store keeps the outer corner, title bar {bar}");
         let second = Windows::with(InstallSpec::new(mac, Arc::new(FakeSystem::new())).placement(store.clone()).restored(saved.clone()));
-        second.root_info(opened_at(corner + Vec2::new(0.0, bar), Vec2::new(1900.0, 956.0), bar, 1.0));
+        let trimmed = Vec2::new(1900.0, 956.0);
+        second.root_info(opened_at(corner + Vec2::new(0.0, bar), trimmed, bar, 1.0));
         let mut sent = regrown(&second);
         assert_eq!(main_entry(&store), Some(saved.clone()), "the hidden frame records nothing, title bar {bar}");
-        sent.extend((0..2).flat_map(|_| regrown(&second)));
+        sent.extend(regrown(&second));
+        assert_eq!(main_entry(&store), Some(saved.clone()), "the frame asking for the saved size must not record the smaller one, title bar {bar}");
+        sent.extend(regrown(&second));
+        let recorded = main_entry(&store).expect("the placement in the next frame");
+        assert_eq!(Vec2::from(recorded.normal.size), trimmed, "the next frame records even an unchanged size, title bar {bar}");
         assert_eq!(sent, vec![ViewportCommand::InnerSize(Vec2::new(1920.0, 976.0)), ViewportCommand::OuterPosition(corner)], "title bar {bar}");
         second.root_info(opened_at(corner + Vec2::new(0.0, bar), Vec2::new(1920.0, 976.0), bar, 1.0));
         regrown(&second);
