@@ -258,7 +258,7 @@ struct CornerLook {
     glyph: f32,
     /// The glyph at rest, on the row's surface.
     ink: StyleColor,
-    /// The close square's danger fill under the pointer.
+    /// The close square's danger fill under the pointer: the theme's solid danger colour.
     fill: StyleColor,
     /// The danger fill while pressed.
     pressed: StyleColor,
@@ -582,7 +582,7 @@ impl Component for TitleRow<'_> {
                 indent: cx.tokens.space.pad.dialog,
                 glyph: cx.tokens.size.icon.md,
                 ink: cx.color(text.normal),
-                fill: cx.color(cx.tokens.color.status.bad.solid_hover),
+                fill: cx.color(cx.tokens.color.status.bad.solid),
                 pressed: cx.color(cx.tokens.color.status.bad.solid_pressed),
                 on_fill: cx.color(text.on_status),
                 radius: cx.tokens.shape.radius.surface,
