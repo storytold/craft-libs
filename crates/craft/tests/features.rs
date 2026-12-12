@@ -183,3 +183,18 @@ fn features_table_matches_member_manifests() {
          run `UPDATE_FACADE=1 cargo test -p craft -- integration::features` and commit the result"
     );
 }
+
+/// `nest-voxel` only means something when `nest` leaves voxel packing (and tiny-skia) off, so the workspace
+/// dependency on craft-nest must drop its default features.
+#[test]
+fn nest_does_not_bring_voxel_unasked() {
+    let members = members();
+    let nest = members.iter().find(|m| m.dir == "nest").expect("craft-nest is a facade member");
+    assert!(nest.features.contains_key("voxel"), "the facade's nest-voxel feature needs craft-nest's voxel feature");
+    let root = common::read_toml(&common::workspace_root().join("Cargo.toml"));
+    let keeps_defaults = root["workspace"]["dependencies"]["craft-nest"].get("default-features").and_then(|v| v.as_bool()).unwrap_or(true);
+    assert!(
+        !keeps_defaults,
+        "the workspace dependency on craft-nest keeps its default features, so `nest` always enables voxel and `nest-voxel` does nothing"
+    );
+}
