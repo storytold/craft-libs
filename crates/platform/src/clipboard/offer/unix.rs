@@ -6,7 +6,6 @@
 //! and the owner marker in it. On X11 a native offer serves the primary content, with file paths
 //! prepared once, and the native reader compares copied content.
 
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 #[cfg(target_os = "linux")]
@@ -457,7 +456,9 @@ pub(super) fn limit_types(mut types: Vec<String>) -> Vec<String> {
     types
 }
 
-/// One Wayland MIME type's bytes, at most `limit` of them.
+/// One Wayland MIME type's bytes, at most `limit` of them. Over data-control the transfer gets the
+/// time the X11 reader gives a transfer in pieces ([`State::pieces_wait`]): a short wait on the
+/// calling thread, a longer one when deferred; an owner that takes longer reads as nothing.
 fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     #[cfg(target_os = "linux")]
     if data_control_types(state).is_none()
@@ -468,14 +469,33 @@ fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<
             WaylandReadError::Failed(reason) => ClipboardError::Other(reason),
         });
     }
-    let _ = state;
+    let deadline = Instant::now() + state.pieces_wait();
     let (pipe, _) = match get_contents(ClipboardType::Regular, Seat::Unspecified, paste::MimeType::Specific(mime)) {
         Ok(contents) => contents,
         Err(paste::Error::NoSeats | paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => return Ok(None),
         Err(error) => return Err(ClipboardError::Other(error.to_string())),
     };
-    let mut out = Vec::new();
-    pipe.take(limit.saturating_add(1)).read_to_end(&mut out).map_err(|error| ClipboardError::Other(error.to_string()))?;
+    read_pipe(pipe, limit, deadline)
+}
+
+/// The bytes the owner writes to `pipe` until it closes its end, at most `limit` of them, or `None`
+/// when `deadline` passes first, so an owner that stops sending can't hold the read.
+pub(super) fn read_pipe(pipe: impl Into<std::os::fd::OwnedFd>, limit: u64, deadline: Instant) -> Result<Option<Vec<u8>>, ClipboardError> {
+    use futures_lite::{AsyncReadExt, FutureExt};
+    let failed = |error: std::io::Error| ClipboardError::Other(error.to_string());
+    let pipe = async_io::Async::new(std::fs::File::from(pipe.into())).map_err(failed)?;
+    let read = async {
+        let mut out = Vec::new();
+        pipe.take(limit.saturating_add(1)).read_to_end(&mut out).await.map(|_| Some(out))
+    };
+    let late = async {
+        async_io::Timer::at(deadline).await;
+        Ok(None)
+    };
+    let Some(out) = futures_lite::future::block_on(read.or(late)).map_err(failed)? else {
+        log::debug!("the Wayland clipboard owner took too long sending its content");
+        return Ok(None);
+    };
     if out.len() as u64 > limit {
         return Err(ClipboardError::TooLarge { limit });
     }

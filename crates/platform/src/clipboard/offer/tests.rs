@@ -308,6 +308,32 @@ fn a_wayland_bitmap_from_pixels_keeps_its_svg_and_pdf() {
     assert_eq!(offer[0], (PNG, b"given".to_vec()));
 }
 
+// A Wayland transfer whose owner sends part of it and keeps the pipe open reads as nothing once
+// its deadline passes, instead of holding the paste; one the owner finishes reads whole.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_wayland_transfer_the_owner_stops_sending_reads_as_nothing_at_its_deadline() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    use craft_testkit::deadline::with_deadline;
+
+    use super::unix::read_pipe;
+    let (stalled, mut open) = std::io::pipe().expect("pipe");
+    open.write_all(b"part of a picture").expect("write");
+    let read = with_deadline(Duration::from_secs(30), "a stalled Wayland transfer", move || {
+        read_pipe(stalled, 1 << 20, Instant::now() + Duration::from_millis(100)).map_err(|error| error.to_string())
+    });
+    assert_eq!(read, Ok(None));
+    drop(open);
+
+    let (finished, mut closed) = std::io::pipe().expect("pipe");
+    closed.write_all(b"a whole picture").expect("write");
+    drop(closed);
+    let read = read_pipe(finished, 1 << 20, Instant::now() + Duration::from_secs(30)).map_err(|error| error.to_string());
+    assert_eq!(read, Ok(Some(b"a whole picture".to_vec())));
+}
+
 // An X11 transfer sent in pieces (INCR) is read until its empty piece, and a piece that would take
 // the bytes past the cap, counting what is left of it unread, ends the read as too large.
 #[cfg(all(unix, not(target_os = "macos")))]
