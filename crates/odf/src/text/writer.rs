@@ -1,6 +1,7 @@
 use super::{Align, FBlock, FTable, Fmt, HashMap, Inline, Kind, Para, RevMark, Rgb, VAlign, mime_of, model};
 use craft_wordmodel::control::ControlKind;
 use craft_wordmodel::props::{Border, BorderStyle, Borders, LineSpacing};
+use std::collections::BTreeMap;
 
 mod charts;
 mod drawing;
@@ -97,15 +98,15 @@ pub(super) const GRAPHICS_PARENT: &str = "\u{0}graphics";
 /// level's kind as its first item there says. An item of another list, or (lists not told apart)
 /// a top-level item of the other kind, starts a new list; with section wrappers (`wraps`), so
 /// does an item opening a section, and one closing a section ends it.
-fn list_run(blocks: &[FBlock], start: usize, wraps: bool) -> (usize, [ListOut; 9], u32) {
+fn list_run(blocks: &[FBlock], start: usize, wraps: bool) -> ListRun {
     let p = match blocks.get(start) {
         Some(FBlock::Para(p)) => p,
-        _ => return (start.saturating_add(1), [ListOut { ordered: false, label: None, start: 1 }; 9], 0),
+        _ => return ListRun { end: start.saturating_add(1), root: ListLevels::new(false).levels, id: 0, nested: BTreeMap::new() },
     };
     let mut id = p.list.map(|l| l.list);
-    let first = ListOut { ordered: p.list.is_some_and(|l| l.ordered), label: None, start: 1 };
-    let mut kinds = [first; 9];
-    let mut seen = [false; 9];
+    let mut root = ListLevels::new(p.list.is_some_and(|l| l.ordered));
+    let mut nested = BTreeMap::<u32, ListLevels>::new();
+    let mut open = [None; 9];
     let mut i = start;
     while let Some(FBlock::Para(q)) = blocks.get(i) {
         let Some(li) = q.list else {
@@ -113,7 +114,8 @@ fn list_run(blocks: &[FBlock], start: usize, wraps: bool) -> (usize, [ListOut; 9
             let wrap = q.wrap.as_deref().filter(|_| wraps);
             match model::continues_list(blocks, i) {
                 // (One below the last item is the header of a sublist in it.)
-                Some(_) if i == start || !wrap.is_some_and(|w| !w.0.is_empty()) => {
+                Some(level) if i == start || !wrap.is_some_and(|w| !w.0.is_empty()) => {
+                    open[usize::from(level) + 1..].fill(None);
                     i += 1;
                     if wrap.is_some_and(|w| w.1 > 0) {
                         break;
@@ -125,25 +127,54 @@ fn list_run(blocks: &[FBlock], start: usize, wraps: bool) -> (usize, [ListOut; 9
         };
         let l = li.level.min(8) as usize;
         let list_id = *id.get_or_insert(li.list);
-        if li.list != list_id || (list_id == 0 && l == 0 && seen[0] && kinds[0].ordered != li.ordered) {
+        let source_id = li.source_list.unwrap_or(li.list);
+        let attached = l
+            .checked_sub(1)
+            .and_then(|parent| open[parent])
+            .is_some_and(|parent| li.parent_list == Some(parent) || (source_id == parent && nested.contains_key(&source_id)));
+        if !attached && (li.list != list_id || (list_id == 0 && l == 0 && root.seen[0] && root.levels[0].ordered != li.ordered)) {
             break;
         }
         let wrap = q.wrap.as_deref().filter(|_| wraps);
         if i > start && wrap.is_some_and(|w| !w.0.is_empty()) {
             break;
         }
-        if let (Some(s), Some(k)) = (seen.get_mut(l), kinds.get_mut(l))
-            && !*s
-        {
-            *s = true;
-            *k = ListOut { ordered: li.ordered, label: li.label, start: li.start };
-        }
+        let style = if attached { nested.entry(source_id).or_insert_with(|| ListLevels::new(li.ordered)) } else { &mut root };
+        style.record(l, li);
+        open[l] = (source_id != 0).then_some(source_id);
+        open[l + 1..].fill(None);
         i += 1;
         if wrap.is_some_and(|w| w.1 > 0) {
             break;
         }
     }
-    (i.max(start + 1), kinds, id.unwrap_or(0))
+    ListRun { end: i.max(start + 1), root: root.levels, id: id.unwrap_or(0), nested }
+}
+
+struct ListRun {
+    end: usize,
+    root: [ListOut; 9],
+    id: u32,
+    /// Styles for runs with a numbering id of their own inside a parent item.
+    nested: BTreeMap<u32, ListLevels>,
+}
+
+struct ListLevels {
+    levels: [ListOut; 9],
+    seen: [bool; 9],
+}
+
+impl ListLevels {
+    fn new(ordered: bool) -> Self {
+        Self { levels: [ListOut { ordered, label: None, start: 1 }; 9], seen: [false; 9] }
+    }
+
+    fn record(&mut self, level: usize, li: model::ListInfo) {
+        if !self.seen[level] {
+            self.seen[level] = true;
+            self.levels[level] = ListOut { ordered: li.ordered, label: li.label, start: li.start };
+        }
+    }
 }
 
 /// What is open in a list being written.
@@ -946,6 +977,119 @@ impl Writer {
         }
     }
 
+    fn open_root_list(&mut self, root_style: usize, id_of_list: u32, top_level: bool, first: bool, out: &mut String) {
+        let at_section_start = top_level && first;
+        let id = format!("{}lst{root_style}", self.prefix);
+        // A list cut by a section boundary goes on numbering: continue-list names the
+        // preceding list by its xml:id, whatever its style name (ODF 1.3 §19.743).
+        let prev = self.last_list.clone();
+        let cont = match prev {
+            Some(prev) if at_section_start && std::mem::take(&mut self.continue_list) => {
+                format!(" text:continue-list=\"{prev}\"")
+            }
+            // A list that showed up before goes on with it.
+            _ => match self.list_xml.get(&id_of_list) {
+                Some(x) if id_of_list != 0 => format!(" text:continue-list=\"{x}\""),
+                _ => String::new(),
+            },
+        };
+        if id_of_list != 0 {
+            self.list_xml.entry(id_of_list).or_insert_with(|| id.clone());
+        }
+        if top_level {
+            self.last_list = Some(id.clone());
+        }
+        out.push_str(&format!("<text:list xml:id=\"{id}\" text:style-name=\"{}L{root_style}\"{cont}>", self.prefix));
+    }
+
+    fn write_list<'p>(
+        &mut self,
+        blocks: &[FBlock],
+        start: usize,
+        depth: usize,
+        chain: impl Fn(usize) -> Option<&'p Vec<Para>>,
+        out: &mut String,
+    ) -> usize {
+        let ListRun { end, root, id, nested } = list_run(blocks, start, self.wraps_at(depth));
+        // The sections kept as read its first item opens and its last closes, around it.
+        let wrap_of = |k: usize| match blocks.get(k) {
+            Some(FBlock::Para(q)) => q.wrap.as_deref().filter(|_| self.wraps_at(depth)),
+            _ => None,
+        };
+        let (opens, closes) = (wrap_of(start).map(|w| (w.0.clone(), 0)), wrap_of(end.saturating_sub(1)).map(|w| (Vec::new(), w.1)));
+        let _ = self.open_wrap(opens.as_ref(), out);
+        self.list_styles.push(root);
+        let root_style = self.list_styles.len();
+        let nested_styles: BTreeMap<_, _> = nested
+            .into_iter()
+            .map(|(id, style)| {
+                self.list_styles.push(style.levels);
+                (id, self.list_styles.len())
+            })
+            .collect();
+        // Open lists: per level, what is open in it, and its independent style if any.
+        let mut stack: Vec<ListPart> = Vec::new();
+        let mut open_styles = [None; 9];
+        let paragraphs = blocks.get(start..end).unwrap_or(&[]);
+        for (qi, q) in paragraphs.iter().enumerate() {
+            let FBlock::Para(q) = q else { continue };
+            let lv = usize::from(q.list.map(|l| l.level).or(q.item).unwrap_or(0).min(8));
+            let style = q
+                .list
+                .or_else(|| {
+                    // A leading header opens the same nested list as its first numbered item.
+                    // A paragraph in an open list keeps its existing item or header.
+                    if lv == 0 || stack.len() > lv {
+                        return None;
+                    }
+                    for block in &paragraphs[qi + 1..] {
+                        let FBlock::Para(p) = block else { break };
+                        if let Some(li) = p.list {
+                            return (usize::from(li.level.min(8)) == lv).then_some(li);
+                        }
+                        if p.item.map(|level| usize::from(level.min(8))) != Some(lv) {
+                            break;
+                        }
+                    }
+                    None
+                })
+                .and_then(|li| nested_styles.get(&li.source_list.unwrap_or(li.list)).copied());
+            // A restart at this depth ends only this nested list, leaving the
+            // parent item open. An unnumbered continuation is still in its item.
+            let restart = lv > 0 && q.list.is_some() && open_styles[lv] != style;
+            close_lists(out, &mut stack, if restart { lv } else { lv + 1 });
+            while stack.len() < lv + 1 {
+                if stack.last() == Some(&ListPart::None) {
+                    list_part(out, &mut stack, ListPart::Item);
+                }
+                if stack.is_empty() {
+                    self.open_root_list(root_style, id, depth == 0, start == 0, out);
+                } else if stack.len() == lv
+                    && let Some(new_style) = style.filter(|_| style != open_styles[lv - 1])
+                {
+                    out.push_str(&format!("<text:list text:style-name=\"{}L{new_style}\">", self.prefix));
+                } else {
+                    out.push_str("<text:list>");
+                }
+                open_styles[stack.len()] = style;
+                stack.push(ListPart::None);
+            }
+            // An unnumbered paragraph goes in the item or header open at its level (its
+            // sublists ended first); a list's leading ones are its header's. Keep that
+            // membership when original markup is gone.
+            if q.list.is_some() {
+                list_part(out, &mut stack, ListPart::Item);
+            } else if stack.last() == Some(&ListPart::None) {
+                list_part(out, &mut stack, ListPart::Header);
+            }
+            self.para_in(q, chain(start + qi), out);
+        }
+        close_lists(out, &mut stack, 0);
+        self.close_wrap(closes.as_ref(), 0, out);
+        out.push('\n');
+        end
+    }
+
     pub(super) fn blocks(&mut self, blocks: &[FBlock], out: &mut String, depth: usize) {
         let joined = join_deleted_marks(blocks);
         let (blocks, chains) = match &joined {
@@ -986,69 +1130,7 @@ impl Writer {
                     i += 1;
                 }
                 FBlock::Para(p) if p.list.is_some() || model::continues_list(blocks, i).is_some() => {
-                    let start = i;
-                    let (end, kinds, id) = list_run(blocks, start, self.wraps_at(depth));
-                    i = end;
-                    // The sections kept as read its first item opens and its last closes, around it.
-                    let wrap_of = |k: usize| match blocks.get(k) {
-                        Some(FBlock::Para(q)) => q.wrap.as_deref().filter(|_| self.wraps_at(depth)),
-                        _ => None,
-                    };
-                    let (opens, closes) = (wrap_of(start).map(|w| (w.0.clone(), 0)), wrap_of(end.saturating_sub(1)).map(|w| (Vec::new(), w.1)));
-                    let _ = self.open_wrap(opens.as_ref(), out);
-                    self.list_styles.push(kinds);
-                    let lname = format!("{}L{}", self.prefix, self.list_styles.len());
-                    let id_of_list = id;
-                    // Open lists: per level, what is open in it.
-                    let mut stack: Vec<ListPart> = Vec::new();
-                    for (qi, q) in blocks.get(start..i).unwrap_or(&[]).iter().enumerate() {
-                        let FBlock::Para(q) = q else { continue };
-                        let lv = usize::from(q.list.map(|l| l.level).or(q.item).unwrap_or(0).min(8));
-                        close_lists(out, &mut stack, lv + 1);
-                        while stack.len() < lv + 1 {
-                            if stack.last() == Some(&ListPart::None) {
-                                list_part(out, &mut stack, ListPart::Item);
-                            }
-                            if stack.is_empty() {
-                                let id = format!("{}lst{}", self.prefix, self.list_styles.len());
-                                // A list cut by a section boundary goes on numbering: continue-list names the
-                                // preceding list by its xml:id, whatever its style name (ODF 1.3 §19.743).
-                                let prev = self.last_list.clone();
-                                let cont = match prev {
-                                    Some(prev) if depth == 0 && start == 0 && std::mem::take(&mut self.continue_list) => {
-                                        format!(" text:continue-list=\"{prev}\"")
-                                    }
-                                    // A list that showed up before goes on with it.
-                                    _ => match self.list_xml.get(&id_of_list) {
-                                        Some(x) if id_of_list != 0 => format!(" text:continue-list=\"{x}\""),
-                                        _ => String::new(),
-                                    },
-                                };
-                                if id_of_list != 0 {
-                                    self.list_xml.entry(id_of_list).or_insert_with(|| id.clone());
-                                }
-                                if depth == 0 {
-                                    self.last_list = Some(id.clone());
-                                }
-                                out.push_str(&format!("<text:list xml:id=\"{id}\" text:style-name=\"{lname}\"{cont}>"));
-                            } else {
-                                out.push_str("<text:list>");
-                            }
-                            stack.push(ListPart::None);
-                        }
-                        // An unnumbered paragraph goes in the item or header open at its level (its
-                        // sublists ended first); a list's leading ones are its header's. Keep that
-                        // membership when original markup is gone.
-                        if q.list.is_some() {
-                            list_part(out, &mut stack, ListPart::Item);
-                        } else if stack.last() == Some(&ListPart::None) {
-                            list_part(out, &mut stack, ListPart::Header);
-                        }
-                        self.para_in(q, chain(start + qi), out);
-                    }
-                    close_lists(out, &mut stack, 0);
-                    self.close_wrap(closes.as_ref(), 0, out);
-                    out.push('\n');
+                    i = self.write_list(blocks, i, depth, chain, out);
                 }
                 FBlock::Para(p) => {
                     self.wrapped_para(p, chain(i), out, depth);

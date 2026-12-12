@@ -414,6 +414,13 @@ pub struct NumRef {
     pub level: u8,
 }
 
+/// Numbering ids for a nested list and the list whose item contains it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListParent {
+    pub list: u32,
+    pub parent: u32,
+}
+
 /// A text frame's placement (`w:framePr`, ECMA-376 §17.3.1.11), in points. Offsets apply when
 /// the matching alignment is unset; anchors and the wrap keep OOXML's names.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -585,6 +592,10 @@ pub struct ParaProps {
     /// item. Set only directly, never by a style.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_item: Option<u8>,
+    /// The enclosing list's numbering id when this item's sublist has its own numbering.
+    /// Direct structural membership, independent of the counter or style used by this item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_parent: Option<ListParent>,
 }
 
 impl ParaProps {

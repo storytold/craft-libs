@@ -232,6 +232,7 @@ fn every_para_prop_round_trips() {
         text_alignment: Some(TextAlignment::Top),
         // A list item's further paragraph: WordprocessingML has no such paragraph.
         list_item: None,
+        list_parent: None,
     };
     let variants = [
         ParaProps { line_spacing: Some(LineSpacing::AtLeast(14.0)), indent_first: Some(24.0), align: Some(Align::Center), ..Default::default() },

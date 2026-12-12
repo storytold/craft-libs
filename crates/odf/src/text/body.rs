@@ -34,6 +34,14 @@ const MAX_OPEN_MARKS: usize = 64;
 type Frame =
     (Option<f32>, Option<f32>, Option<Vec<u8>>, String, Option<(String, bool)>, Option<craft_wordmodel::chart::ChartSpec>, Option<model::OdfObject>);
 
+/// An open ODF list and its local numbering identity when it has its own style.
+struct OpenList {
+    style: Option<String>,
+    item_open: bool,
+    /// A nested list's id and the enclosing list's id.
+    own: Option<(u32, u32)>,
+}
+
 pub(super) struct Body<'a> {
     styles: &'a Styles,
     zip: &'a mut dyn FnMut(&str) -> Option<Vec<u8>>,
@@ -92,11 +100,11 @@ pub(super) struct Body<'a> {
     /// What is left of [`MAX_EXTRA_SPACES`].
     pub(super) spaces_left: usize,
     para_cont: bool,
-    /// Open lists: (style name, item open, item used).
-    lists: Vec<(Option<String>, bool)>,
+    /// Open lists, from the root to the current item.
+    lists: Vec<OpenList>,
     item_used: Vec<bool>,
     /// Lists outside the table cells being read, and the list number there.
-    lists_saved: Vec<(Vec<(Option<String>, bool)>, Vec<bool>, u32)>,
+    lists_saved: Vec<(Vec<OpenList>, Vec<bool>, u32)>,
     tables: Vec<TableB>,
     cells: Vec<Cell>,
     /// How many containers each open cell's content makes open (its top level, where sections
@@ -332,6 +340,11 @@ impl<'a> Body<'a> {
             list_xml_ids: HashMap::new(),
             item_start: None,
         }
+    }
+
+    /// The innermost numbered list, which may be sharing its parent's id.
+    fn current_list_id(&self) -> u32 {
+        self.lists.iter().rev().find_map(|list| list.own.map(|(id, _)| id)).unwrap_or(self.list_id)
     }
 
     /// A new list number.
@@ -979,12 +992,21 @@ impl Body<'_> {
             p.kind = Kind::Rule;
         }
         if let Some(lv) = self.lists.len().checked_sub(1)
-            && self.lists.last().is_some_and(|l| l.1)
+            && self.lists.last().is_some_and(|l| l.item_open)
         {
-            let style = self.lists.iter().rev().find_map(|l| l.0.clone());
-            let level = style.and_then(|s| self.styles.lists.get(&s)).and_then(|v| v.get(lv.min(9)).copied()).unwrap_or_default();
+            let style = self.lists.iter().rev().find_map(|l| l.style.as_ref());
+            let level = style.and_then(|s| self.styles.lists.get(s)).and_then(|v| v.get(lv.min(9)).copied()).unwrap_or_default();
             let start = self.item_start.take().unwrap_or(level.start);
-            p.list = Some(ListInfo { ordered: level.ordered, level: lv.min(8) as u8, start, list: self.list_id, num: 0, label: level.label });
+            let parent_list = self.lists.last().and_then(|l| l.own.map(|(_, parent)| parent));
+            p.list = Some(ListInfo {
+                ordered: level.ordered,
+                level: lv.min(8) as u8,
+                start,
+                list: self.current_list_id(),
+                parent_list,
+                label: level.label,
+                ..Default::default()
+            });
             self.para_cont = self.item_used.last().copied().unwrap_or(false);
             if let Some(u) = self.item_used.last_mut() {
                 *u = true;
@@ -1766,7 +1788,16 @@ impl Body<'_> {
                     self.start_list_id(a);
                 }
                 if self.lists.len() < 64 {
-                    self.lists.push((get(a, "text:style-name").map(String::from), false));
+                    let style = get(a, "text:style-name").map(String::from);
+                    // A named nested list supplies its own level definitions. Its number
+                    // goes out of scope at the end of that list, restoring the parent's.
+                    let inherited = self.lists.iter().rev().find_map(|list| list.style.as_ref());
+                    let own = (!self.lists.is_empty()
+                        && style.as_ref().is_some_and(|name| Some(name) != inherited && self.styles.lists.contains_key(name))
+                        && get(a, "text:continue-list").is_none()
+                        && !get(a, "text:continue-numbering").is_some_and(|value| value.trim() == "true"))
+                    .then(|| (self.new_list_id(), self.current_list_id()));
+                    self.lists.push(OpenList { style, item_open: false, own });
                     self.item_used.push(false);
                 } else {
                     self.skip = 1;
@@ -1776,12 +1807,21 @@ impl Body<'_> {
                 let header = local(q) == "list-header";
                 // An item restarting the numbering begins a list of its own from there.
                 if let Some(v) = get(a, "text:start-value").and_then(|v| v.trim().parse::<u32>().ok()) {
-                    self.list_id = self.new_list_id();
-                    self.last_list = Some(self.list_id);
+                    let id = self.new_list_id();
+                    let enclosing = self.current_list_id();
+                    if self.lists.len() > 1
+                        && let Some(list) = self.lists.last_mut()
+                    {
+                        let parent = list.own.map_or(enclosing, |(_, parent)| parent);
+                        list.own = Some((id, parent));
+                    } else {
+                        self.list_id = id;
+                        self.last_list = Some(id);
+                    }
                     self.item_start = Some(v.min(32_767));
                 }
                 if let Some(l) = self.lists.last_mut() {
-                    l.1 = true;
+                    l.item_open = true;
                 }
                 // A list header's paragraphs have no number (§5.3.3), as an item's after its first.
                 if let Some(u) = self.item_used.last_mut() {
@@ -1917,7 +1957,7 @@ impl Body<'_> {
             "list-item" | "list-header" => {
                 self.end_para();
                 if let Some(l) = self.lists.last_mut() {
-                    l.1 = false;
+                    l.item_open = false;
                 }
             }
             "table-cell" => {
