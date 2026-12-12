@@ -108,6 +108,12 @@ pub(crate) fn set_opacity(hwnd: Hwnd, opacity: f32) -> bool {
     window.SetLayeredWindowAttributes(w::COLORREF::from_rgb(0, 0, 0), alpha, co::LWA::ALPHA).is_ok()
 }
 
+/// Turns the DWM animations of the window (minimize, maximize, restore and the move to and from full screen) off or
+/// back on. Returns whether DWM took the setting.
+pub(crate) fn set_animations(hwnd: Hwnd, on: bool) -> bool {
+    hwnd.handle().DwmSetWindowAttribute(w::DwmAttr::TransitionsForceDisabled(!on)).is_ok()
+}
+
 /// One pass of the borderless guard of an undecorated window (`crate::borderless`): takes off the caption and the thin
 /// border that winit put back unless the app stated `Some(false)` with [`crate::native::set_draws_through_opengl`]
 /// and the window's device context has no pixel format, in which case it puts back a caption an earlier pass took off.
