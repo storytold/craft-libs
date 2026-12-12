@@ -5,6 +5,10 @@ Reads GIMP XCF images, including gzip, bzip2 and XZ wrappers. The
 image layout. [PROVENANCE.md](PROVENANCE.md) lists the wrapper references and
 dependency notices.
 
+The bzip2 wrapper uses crabz2 0.7.0, which rejects legacy randomized bzip2
+blocks. XCF files wrapped in a bzip2 stream containing those blocks cannot
+be opened by this reader.
+
 - `is_xcf`, `is_gzipped_xcf`, `gunzip`: recognise a file and inflate a compressed one.
 - `transport::probe` and `probe_prefix`: recognise XCF from a bounded prefix.
   `Source::read` completes wrapper validation and returns the decoded XCF bytes.
