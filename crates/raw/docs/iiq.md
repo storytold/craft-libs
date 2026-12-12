@@ -64,3 +64,10 @@ The private calibration interpretations are empirical. Only the
 measured split response layouts and supported defect records are
 applied. Other factory records, alternate calibration sets, monochrome
 backs and other encodings have not been verified.
+
+## API migration
+
+Adding `RawFormat::Iiq` breaks exhaustive matches on `RawFormat`, even
+when the decoder feature is disabled. Add an `Iiq` arm as in the
+`decode_report` example. Use `is_supported()` to check decoder availability
+separately from container recognition.

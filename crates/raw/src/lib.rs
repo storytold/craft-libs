@@ -673,6 +673,12 @@ pub fn orientation(bytes: &[u8]) -> Option<u16> {
     if let Ok(info) = probe_info(bytes) {
         return Some(info.orientation.to_exif());
     }
+    #[cfg(feature = "iiq")]
+    if probe(bytes) == Some(RawFormat::Iiq)
+        && let Some(value) = iiq::orientation(bytes)
+    {
+        return Some(value);
+    }
     // A damaged/unsupported pixel IFD must not hide usable orientation metadata from preview
     // fallback. CR3 keeps IFD0 in its CMT1 box; TIFF-based raws keep it at the file start.
     // The `cr3` module exists only with the `cr3` feature: this gate is required so

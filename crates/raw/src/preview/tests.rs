@@ -1033,3 +1033,37 @@ fn supported_dng_keeps_unreferenced_jpeg_fallback() {
     assert_eq!(embedded_preview(&file).as_deref(), Some(jpeg.as_slice()));
     assert_eq!(embedded_preview_covering(&file, 1).as_deref(), Some(jpeg.as_slice()));
 }
+
+fn rawc_with_jpegs(images: &[&[u8]]) -> Vec<u8> {
+    let mut b = b"II*\0\x10\0\0\0IIIICwaR".to_vec();
+    let mut offset = 16 + 30 * images.len() as u32;
+    for (i, image) in images.iter().enumerate() {
+        b.extend(2u16.to_le_bytes());
+        for (tag, value) in [(513u16, offset), (514, image.len() as u32)] {
+            b.extend([tag, 4, 1, 0].into_iter().flat_map(u16::to_le_bytes));
+            b.extend(value.to_le_bytes());
+        }
+        let next = if i + 1 == images.len() { 0 } else { b.len() as u32 + 4 };
+        b.extend(next.to_le_bytes());
+        offset += image.len() as u32;
+    }
+    for image in images {
+        b.extend_from_slice(image);
+    }
+    b
+}
+
+#[test]
+fn rawc_tagged_grayscale_jpeg() {
+    let gray = sized_jpeg(640, 480, 1, 400);
+    assert_eq!(embedded_jpeg_preview(&rawc_with_jpegs(&[&gray])), Some(gray));
+}
+
+#[test]
+fn rawc_tagged_covering_selection() {
+    let small = sized_jpeg(160, 120, 3, 100);
+    let big = sized_jpeg(1600, 1200, 3, 4000);
+    let b = rawc_with_jpegs(&[&small, &big]);
+    assert_eq!(embedded_jpeg_preview_covering(&b, 100).as_deref().map(<[u8]>::len), Some(small.len()));
+    assert_eq!(embedded_jpeg_preview_covering(&b, 200), Some(big));
+}

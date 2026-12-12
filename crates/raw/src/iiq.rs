@@ -88,7 +88,9 @@ pub(super) fn sensor_range(bytes: &[u8]) -> Option<(u64, u64)> {
     }
     for entry in dir.entries.as_chunks::<16>().0 {
         let len = word(&entry[8..]).ok()?;
-        if len > 4 && word(entry).ok()? != 0x10f {
+        // Even one-word row indexes and black tables are offset-backed.
+        let tag = word(entry).ok()?;
+        if tag != 0x10f && (len > 4 || matches!(tag, 0x21c | 0x223 | 0x225)) {
             let at = word(&entry[12..]).ok()?;
             if at < end && at.checked_add(len)? > start {
                 return None;
@@ -357,14 +359,16 @@ fn defects(dir: &Directory<'_>, width: usize, height: usize, phase: u32) -> Opti
 // the embedded Credo chart previews. Older files carry only 0x106.
 // Assume linear sRGB primaries and use the D50-adapted RGB to XYZ transform.
 fn color(dir: &Directory<'_>) -> ColorData {
-    let mut color = ColorData::default();
-    let Some(m) = [0x226, 0x106]
+    [0x226, 0x106]
         .into_iter()
         .filter_map(|tag| dir.floats::<9>(tag))
-        .find(|m| m.as_chunks::<3>().0.iter().all(|r| (0.95..1.05).contains(&r.iter().sum::<f32>())))
-    else {
-        return color;
-    };
+        .filter(|m| m.as_chunks::<3>().0.iter().all(|r| (0.95..1.05).contains(&r.iter().sum::<f32>())))
+        .find_map(calibrated_color)
+        .unwrap_or_default()
+}
+
+fn calibrated_color(m: [f32; 9]) -> Option<ColorData> {
+    let mut color = ColorData::default();
     let mut rgb = [[0.; 3]; 3];
     for (r, row) in rgb.iter_mut().enumerate() {
         let sum = m[3 * r..3 * r + 3].iter().sum::<f32>();
@@ -387,14 +391,28 @@ fn color(dir: &Directory<'_>) -> ColorData {
         color.illuminant[0] = 23;
         color.forward_matrix[0] = Some(forward);
         color.color_matrix[0] = Some(adj.map(|row| row.map(|v| v / det)));
+        Some(color)
+    } else {
+        None
     }
-    color
 }
 
 fn outer_tiff(bytes: &[u8]) -> Result<Tiff> {
     // The Exif MakerNote can encompass the entire RawC (including
     // hundreds of megabytes of samples). Only IFD0 supplies camera tags.
     Ok(Tiff::parse_with(bytes, &ParseOptions { follow_children: false, max_ifds: 1, value_budget: Some(1 << 20), ..Default::default() })?)
+}
+
+fn exif_orientation(turns: usize) -> u16 {
+    match turns {
+        1 => 6,
+        2 => 3,
+        3 => 8,
+        _ => 1,
+    }
+}
+pub(super) fn orientation(bytes: &[u8]) -> Option<u16> {
+    Some(exif_orientation(Directory::new(bytes.get(8..)?, 16).ok()?.scalar(0x100).ok()?))
 }
 
 pub(super) fn preview(bytes: &[u8]) -> Option<Vec<u8>> {
@@ -430,12 +448,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     if black >= white {
         return Err(corrupt());
     }
-    let orientation = Orientation::from_exif(match dir.scalar(0x100)? {
-        1 => 6,
-        2 => 3,
-        3 => 8,
-        _ => 1,
-    });
+    let orientation = Orientation::from_exif(exif_orientation(dir.scalar(0x100)?));
     let mut samples = pixels(&dir, width, height, format, mode)?;
     correct_black(&dir, width, height, &mut samples)?;
     calibration::apply(&dir, width, &mut samples, black as u16, (x, y));
@@ -522,6 +535,22 @@ mod tests {
         bytes.extend(base);
         bytes.extend([1, 274, 3, 1, 0, 1, 0, 0, 0].into_iter().flat_map(u16::to_le_bytes));
         bytes
+    }
+
+    #[test]
+    fn one_word_row_index_is_still_offset_backed() {
+        let mut b = file(8, &vec![0; 256 * 1024]);
+        b[28 + 9 * 16 + 8..28 + 10 * 16].copy_from_slice(&[4u32, 512 + 128 * 1024].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>());
+        assert!(sensor_range(&b).is_none());
+    }
+
+    #[test]
+    fn singular_preferred_matrix_falls_back_to_valid_matrix() {
+        let mut b = file(0, &[0; 16]);
+        let expected = crate::decode(&b).unwrap().color.forward_matrix;
+        b[28 + 17 * 16..28 + 18 * 16].copy_from_slice(&[0x226u32, 4, 36, 400].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>());
+        b[408..444].copy_from_slice(&[1f32, 0., 0.].repeat(3).into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>());
+        assert_eq!(crate::decode(&b).unwrap().color.forward_matrix, expected);
     }
 
     #[test]
@@ -699,6 +728,9 @@ mod tests {
         let chunk = info.single_chunk(result.len() as u64).unwrap();
         assert_eq!(craft_tiff::image::chunk_bytes(&result, &chunk).unwrap(), [4, 5, 6, 1, 2, 3]);
         assert!(crate::embedded_jpeg_preview(&b).is_none());
+        b[28 + 7 * 16 + 12..28 + 8 * 16].copy_from_slice(&9u32.to_le_bytes());
+        assert_eq!(crate::embedded_preview(&b), Some(result));
+        assert_eq!(crate::orientation(&b), Some(6));
         b.pop();
         assert!(crate::embedded_preview(&b).is_none());
     }

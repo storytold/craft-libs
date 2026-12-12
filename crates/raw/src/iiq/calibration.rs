@@ -105,28 +105,30 @@ impl<'a> Grid<'a> {
         Some(Self { x, y, w, h, dx, dy, cols, rows, channels, values: v.as_chunks::<2>().0 })
     }
 
-    fn apply(&self, data: &mut [u16], width: usize, black: u16, origin: (usize, usize)) {
+    fn apply_row(&self, line: &mut [f32], row: usize, origin: (usize, usize)) {
         let Self { x, y, w, h, dx, dy, cols, rows, channels, values } = *self;
-        data[y * width..(y + h) * width].par_chunks_exact_mut(width).enumerate().for_each(|(j, line)| {
-            let top = j / dy;
-            let bottom = (top + 1).min(rows - 1);
-            let fy = (j % dy) as f32 / dy as f32;
-            let channel = if channels == 1 { 0 } else { (j + y + origin.1) % 2 };
-            let vertical = |i: usize| {
-                let at = |r| f32::from(u16::from_le_bytes(values[(r * cols + i) * channels + channel]));
-                let a = at(top);
-                a + (at(bottom) - a) * fy
-            };
-            for (i, cell) in line[x..x + w].chunks_mut(dx).enumerate() {
-                let a = vertical(i);
-                let step = (vertical((i + 1).min(cols - 1)) - a) / dx as f32;
-                for (k, v) in cell.iter_mut().enumerate() {
-                    if channels == 1 || (x + i * dx + k + origin.0) % 2 == channel {
-                        *v = corrected(*v, black, (a + k as f32 * step) / 32768.);
-                    }
+        if !(y..y + h).contains(&row) {
+            return;
+        }
+        let j = row - y;
+        let top = j / dy;
+        let bottom = (top + 1).min(rows - 1);
+        let fy = (j % dy) as f32 / dy as f32;
+        let channel = if channels == 1 { 0 } else { (j + y + origin.1) % 2 };
+        let vertical = |i: usize| {
+            let at = |r| f32::from(u16::from_le_bytes(values[(r * cols + i) * channels + channel]));
+            let a = at(top);
+            a + (at(bottom) - a) * fy
+        };
+        for (i, cell) in line[x..x + w].chunks_mut(dx).enumerate() {
+            let a = vertical(i);
+            let step = (vertical((i + 1).min(cols - 1)) - a) / dx as f32;
+            for (k, v) in cell.iter_mut().enumerate() {
+                if channels == 1 || (x + i * dx + k + origin.0) % 2 == channel {
+                    *v *= (a + k as f32 * step) / 32768.;
                 }
             }
-        });
+        }
     }
 }
 
@@ -174,31 +176,47 @@ pub(super) fn apply(dir: &Directory, width: usize, data: &mut [u16], black: u16,
         budget = left;
         grids.push(grid);
     }
-    let tables = curves.map(|curve| {
-        (0..=u16::MAX)
-            .map(|v| {
-                let s = f32::from(v) - f32::from(black);
-                (f32::from(black) + response(&curve, s)).round() as u16
-            })
-            .collect::<Vec<_>>()
-    });
-    data.par_chunks_exact_mut(width).enumerate().for_each(|(y, row)| {
-        let side = 2 * usize::from(y >= my);
-        let (left, right) = row.split_at_mut(mx);
-        for (q, line) in [(side, left), (side + 1, right)] {
-            for v in line {
-                *v = tables[q][usize::from(*v)];
+    // Keep the signal above black in floating point through every gain.
+    // A grid can bring a highlight back in range after the quadrant curve.
+    let black = f32::from(black);
+    let tables = curves.map(|curve| (0..=u16::MAX).map(|v| response(&curve, f32::from(v) - black)).collect::<Vec<_>>());
+    data.par_chunks_exact_mut(width).enumerate().for_each_init(
+        || vec![0f32; width],
+        |signal, (y, row)| {
+            let side = 2 * usize::from(y >= my);
+            for (x, (s, &v)) in signal.iter_mut().zip(row.iter()).enumerate() {
+                *s = tables[side + usize::from(x >= mx)][usize::from(v)];
             }
-        }
-    });
-    for grid in grids {
-        grid.apply(data, width, black, origin);
-    }
+            for grid in &grids {
+                grid.apply_row(signal, y, origin);
+            }
+            for (v, &s) in row.iter_mut().zip(signal.iter()) {
+                *v = (black + s).round() as u16;
+            }
+        },
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn flat_field_recovers_highlights_before_quantization() {
+        let mut b = b"IIII".to_vec();
+        b.extend([1u32, 12, 2, 0, 0x431, 144, 44, 0x410, 24, 188].into_iter().flat_map(u32::to_le_bytes));
+        for level in 1..=7u32 {
+            b.extend((level * 1000).to_le_bytes());
+        }
+        b.extend(12000u32.to_le_bytes().repeat(28));
+        b.extend(1u32.to_le_bytes());
+        b.extend([0u16, 0, 2, 2, 1, 1, 0, 0, 24576, 24576, 24576, 24576].into_iter().flat_map(u16::to_le_bytes));
+        let entries = [0x222u32, 4, 4, 1, 0x224, 4, 4, 1, 0x110, 7, b.len() as u32, 0].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+        let dir = Directory { base: &b, entries: &entries, stride: 16 };
+        let mut data = [60000u16; 4];
+        apply(&dir, 2, &mut data, 1024, (0, 0));
+        assert_eq!(data, [54102; 4]);
+    }
+
     #[test]
     fn gains_align_four_amplifiers_without_moving_black() {
         let mut b = b"IIII".to_vec();
@@ -226,12 +244,15 @@ mod tests {
             .into_iter()
             .flat_map(u16::to_le_bytes)
             .collect::<Vec<_>>();
-        let mut image = [1100; 16];
-        Grid::parse(&b, 2, 4, 4).unwrap().apply(&mut image, 4, 100, (0, 0));
-        assert_eq!(image[5], 600);
-        assert_eq!(image[10], 1350);
-        assert_eq!(image[6], 1100);
-        assert_eq!(image[15], 1100);
+        let mut image = [1000.; 16];
+        let grid = Grid::parse(&b, 2, 4, 4).unwrap();
+        for (y, row) in image.chunks_mut(4).enumerate() {
+            grid.apply_row(row, y, (0, 0));
+        }
+        assert_eq!(image[5], 500.);
+        assert_eq!(image[10], 1250.);
+        assert_eq!(image[6], 1000.);
+        assert_eq!(image[15], 1000.);
         assert!(Grid::parse(&b[..b.len() - 1], 2, 4, 4).is_none());
         b[8..10].fill(0);
         assert!(Grid::parse(&b, 2, 4, 4).is_none());

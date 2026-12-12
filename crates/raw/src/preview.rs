@@ -451,14 +451,22 @@ fn preview_covering(bytes: &[u8], min_edge: Option<u32>, jpeg_only: bool) -> Opt
     if matches!(format, Some(crate::RawFormat::Crw | crate::RawFormat::Mrw | crate::RawFormat::X3f)) {
         return scan_for_jpeg(bytes);
     }
+    let is_iiq = format == Some(crate::RawFormat::Iiq);
     #[cfg(feature = "iiq")]
-    if format == Some(crate::RawFormat::Iiq) {
-        if !jpeg_only && let Some(preview) = crate::iiq::preview(bytes) {
-            return Some(preview);
-        }
-        return scan_for_jpeg(bytes);
+    if is_iiq
+        && !jpeg_only
+        && let Some(preview) = crate::iiq::preview(bytes)
+    {
+        return Some(preview);
     }
-    let tiff = Tiff::parse(bytes).ok()?;
+    // Retain the tagged candidates without copying a sensor-sized MakerNote.
+    let tiff = if is_iiq {
+        let options = craft_tiff::ParseOptions { value_budget: Some(1 << 20), ..Default::default() };
+        let Ok(tiff) = Tiff::parse_with(bytes, &options) else { return scan_for_jpeg(bytes) };
+        tiff
+    } else {
+        Tiff::parse(bytes).ok()?
+    };
     let mut found: Vec<&[u8]> = Vec::new();
     // the walks of pointers past the file's end share one budget (see file_span)
     let mut budget = scan_budget(bytes.len());
@@ -466,7 +474,8 @@ fn preview_covering(bytes: &[u8], min_edge: Option<u32>, jpeg_only: bool) -> Opt
         candidates(bytes, ifd, 0, &mut found, &mut budget);
     }
     // maker-note preview IFDs (e.g. Nikon PreviewIFD 0x0011 holds JPEGInterchangeFormat relative to the note base)
-    if let Some(exif) = tiff.exif()
+    if !is_iiq
+        && let Some(exif) = tiff.exif()
         && let Some(e) = exif.get(t::MAKER_NOTE)
     {
         let make = tiff.find(t::MAKE).and_then(|e| e.value.as_str()).unwrap_or_default();
