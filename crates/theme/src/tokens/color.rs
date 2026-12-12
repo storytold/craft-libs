@@ -65,8 +65,8 @@ pub struct SurfaceColors {
     /// The backdrop of a time lane, behind the clips and keys laid out along it: a timeline's tracks, the keyframe
     /// lanes beside property rows. Follows `panel` unless pinned.
     pub lane: Rgba,
-    /// The strip a dialog's title stands on (a flat dialog header), a step off the dialog's own surface. Follows
-    /// `background` unless pinned.
+    /// The strip a dialog's title stands on (a flat dialog header), a step lighter than the dialog's own surface.
+    /// Follows `raised` unless pinned.
     pub title: Rgba,
     /// Popups, menus and dialogs.
     pub raised: Rgba,
@@ -309,6 +309,12 @@ pub struct CaptionColors {
     pub close_pressed: Rgba,
     /// Close glyph on `close_hover` and `close_pressed`.
     pub close_text: Rgba,
+    /// A dialog's close square under the pointer (a flat dialog header).
+    pub dialog_close: Rgba,
+    /// A dialog's close square while pressed; follows `dialog_close` at 90 % unless pinned.
+    pub dialog_close_pressed: Rgba,
+    /// The close glyph on `dialog_close` and `dialog_close_pressed`; follows `close_text` unless pinned.
+    pub dialog_close_text: Rgba,
     /// Resting disc of a round caption button (Adwaita); follows `text.normal` at 10 % unless pinned.
     pub disc: Rgba,
     /// Caption glyphs of an inactive window; follows `text.faint` unless pinned.
@@ -446,7 +452,17 @@ impl ColorTokens {
                 clip_neutral: c,
                 pane_gap: c,
             },
-            caption: CaptionColors { close_hover: c, close_pressed: c, close_text: c, disc: c, inactive: c, pressed: c },
+            caption: CaptionColors {
+                close_hover: c,
+                close_pressed: c,
+                close_text: c,
+                dialog_close: c,
+                dialog_close_pressed: c,
+                dialog_close_text: c,
+                disc: c,
+                inactive: c,
+                pressed: c,
+            },
             edge: EdgeColors { light: c, dark: c },
         }
     }
@@ -738,6 +754,12 @@ color_tokens! {
     CaptionClosePressed = "caption.close_pressed" => caption.close_pressed;
     /// `caption.close_text`
     CaptionCloseText = "caption.close_text" => caption.close_text;
+    /// `caption.dialog_close`
+    CaptionDialogClose = "caption.dialog_close" => caption.dialog_close;
+    /// `caption.dialog_close_pressed`
+    CaptionDialogClosePressed = "caption.dialog_close_pressed" => caption.dialog_close_pressed;
+    /// `caption.dialog_close_text`
+    CaptionDialogCloseText = "caption.dialog_close_text" => caption.dialog_close_text;
     /// `caption.disc`
     CaptionDisc = "caption.disc" => caption.disc;
     /// `caption.inactive`

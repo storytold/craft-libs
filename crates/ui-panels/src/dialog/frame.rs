@@ -176,10 +176,10 @@ pub enum DialogHeaderLook {
     /// A title bar: the title row on a band of the chrome surface (`surface.chrome`) across the dialog's top, the rule
     /// under it and the row gap before the body: FilmCraft's.
     Band,
-    /// A flat title strip: the title row across the dialog's top edge on a strip of the title surface
-    /// (`surface.title`), with no rule, its title the dialog's padding in from the start edge and centred on the close
-    /// x, which stands unframed in a square in the top end corner that takes the window caption's close red under
-    /// the pointer (`TitleActionLook::Corner`): PhotoCraft's.
+    /// A flat title strip: the title row across the dialog's top edge, `size.bar.dialog_title` high, on a strip of
+    /// the title surface (`surface.title`), with no rule, its title the dialog's padding in from the start edge and centred on the close
+    /// x, which stands unframed in a square in the top end corner that turns red under the pointer
+    /// (`caption.dialog_close`, `TitleActionLook::Corner`): PhotoCraft's.
     Flat,
 }
 
@@ -293,7 +293,7 @@ pub(crate) fn header_in(
     if flat {
         flat_strip(ui);
     }
-    // The flat strip is a panel header high, as its corner square is; a title bar is a control high.
+    // The flat strip is `size.bar.dialog_title` high, as its corner square is; a title bar is a control high.
     let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).align(align).action_look(look).bar(!flat);
     // The flat title stands the shell's own padding in (a roomy dialog's too), so it lines up with the body.
     if let Some(pad) = band.filter(|_| flat) {

@@ -11,7 +11,7 @@ use crate::contract::{
 };
 use crate::controls::disclosure::Disclosure;
 use crate::menu::Menu;
-use crate::primitives::{IconSpec, PaintShape, Span, TextRun};
+use crate::primitives::{IconSpec, PaintShape, Span, StrokeWidth, TextRun};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{EnvValue, Label};
 use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleColor, StyleCx, TextLook, TypeRole};
@@ -114,10 +114,10 @@ pub enum TitleActionLook {
     Plain,
     /// Outlined squares: an icon button whose edge shows at rest.
     Framed,
-    /// A row across the top edge of the surface it heads (a dialog's flat title strip, `DialogHeaderLook::Flat`): the
-    /// title stands the dialog's padding in from the start edge, and the actions are unframed squares of the row's
-    /// height flush with the end edge. The close square takes the window caption's close red under the pointer,
-    /// rounded at the surface's corner.
+    /// A row across the top edge of the surface it heads (a dialog's flat title strip, `DialogHeaderLook::Flat`),
+    /// `size.bar.dialog_title` high: the title stands the dialog's padding in from the start edge, and the actions are
+    /// unframed squares of the row's height flush with the end edge. The close square draws its x in two
+    /// `stroke.medium` strokes and takes `caption.dialog_close` under the pointer, rounded at the surface's corner.
     Corner,
 }
 
@@ -255,17 +255,17 @@ struct CornerLook {
     /// The title's distance from the start edge when the row is given no padding tier (`TitleRow::corner_pad`):
     /// the dialog's padding, so it lines up with the body.
     indent: f32,
-    /// The side of an action's glyph.
+    /// The length of each stroke of the close x, drawn corner to corner: `size.icon.md`.
     glyph: f32,
     /// The glyph at rest, on the row's surface.
     ink: StyleColor,
     /// The glyph of a disabled row.
     disabled: StyleColor,
-    /// The close square's fill under the pointer: the window caption's close red (`caption.close_hover`).
+    /// The close square's fill under the pointer (`caption.dialog_close`).
     fill: StyleColor,
-    /// The close red while pressed (`caption.close_pressed`).
+    /// The close red while pressed (`caption.dialog_close_pressed`).
     pressed: StyleColor,
-    /// The glyph on the close red (`caption.close_text`).
+    /// The glyph on the close red (`caption.dialog_close_text`).
     on_fill: StyleColor,
     /// The surface's corner radius.
     radius: f32,
@@ -338,7 +338,8 @@ pub struct TitleRow<'a> {
     #[style_key]
     #[prop]
     bar: bool,
-    /// How the action parts are drawn.
+    /// How the action parts are drawn; a corner row is a dialog title strip high (`size.bar.dialog_title`).
+    #[style_key]
     #[prop]
     action_look: TitleActionLook,
     /// The padding tier the title stands in from the start edge under [`TitleActionLook::Corner`]: the padding of
@@ -532,12 +533,22 @@ impl<'a> TitleRow<'a> {
             let fill = if part.held { look.pressed } else { look.fill };
             ui.draw().fill(&PaintShape::Rect(rect, radius), fill);
         }
-        let mut glyph = IconSpec::svg(IconId::new(icon));
-        glyph.color = Some(match (lit, cx.resolved.enabled) {
+        let ink = match (lit, cx.resolved.enabled) {
             (true, _) => look.on_fill,
             (false, true) => look.ink,
             (false, false) => look.disabled,
-        });
+        };
+        if action == HeaderAction::Close {
+            // Two `stroke.medium` strokes `size.icon.md` long, crossing at the square's centre.
+            let half = look.glyph.min(part.rect.height()) / (2.0 * std::f32::consts::SQRT_2);
+            let c = part.rect.center();
+            for (a, b) in [(Vec2::new(-half, -half), Vec2::new(half, half)), (Vec2::new(-half, half), Vec2::new(half, -half))] {
+                ui.draw().stroke(&PaintShape::Path(vec![c + a, c + b]), StrokeWidth::Medium, ink);
+            }
+            return;
+        }
+        let mut glyph = IconSpec::svg(IconId::new(icon));
+        glyph.color = Some(ink);
         let side = look.glyph.min(part.rect.height());
         ui.draw().icon(Rect::from_center_size(part.rect.center(), Vec2::splat(side)), &glyph);
     }
@@ -578,6 +589,7 @@ impl Component for TitleRow<'_> {
             HeaderStrength::Band => (cx.tokens.size.control.sm, TypeRole::Caption, text.normal),
         };
         let height = if key.bar { cx.control().height } else { height };
+        let height = if key.action_look == TitleActionLook::Corner { cx.tokens.size.bar.dialog_title } else { height };
         let shade = key.tone.map_or_else(|| cx.color(shade), |tone| cx.tone_on_fill(tone));
         let (ink, disabled) = (cx.ink(key.icon_ink), cx.color(text.disabled));
         TitleRowStyle {
@@ -600,9 +612,9 @@ impl Component for TitleRow<'_> {
                 glyph: cx.tokens.size.icon.md,
                 ink: cx.color(text.normal),
                 disabled: cx.color(text.disabled),
-                fill: cx.color(cx.tokens.color.caption.close_hover),
-                pressed: cx.color(cx.tokens.color.caption.close_pressed),
-                on_fill: cx.color(cx.tokens.color.caption.close_text),
+                fill: cx.color(cx.tokens.color.caption.dialog_close),
+                pressed: cx.color(cx.tokens.color.caption.dialog_close_pressed),
+                on_fill: cx.color(cx.tokens.color.caption.dialog_close_text),
                 radius: cx.tokens.shape.radius.surface,
                 edge: cx.tokens.stroke.thin,
             },

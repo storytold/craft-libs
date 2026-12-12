@@ -239,8 +239,8 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::SurfacePanel => Neutral(panel_step(mode)),
         T::SurfaceChrome => Same(T::SurfacePanel),
         T::SurfaceLane => Same(T::SurfaceSunken),
-        // A step off the panel towards the window background in either mode, as a title bar stands apart from its body.
-        T::SurfaceTitle => Same(T::SurfaceBackground),
+        // A step lighter than the panel in either mode, as a dialog's title strip stands apart from its body.
+        T::SurfaceTitle => Same(T::SurfaceRaised),
         T::SurfaceRaised => Anchored(pick(4, 1)),
         T::SurfaceSunken => Anchored(1),
         // A filled tile rests on the theme's own hover fill, so the pointer adds only its edge.
@@ -394,6 +394,10 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::CaptionCloseHover => Fixed(Rgba::rgb(0xc4, 0x2b, 0x1c)),
         T::CaptionClosePressed => Faded(T::CaptionCloseHover, CAPTION_CLOSE_PRESSED_ALPHA),
         T::CaptionCloseText => Fixed(Rgba::WHITE),
+        // A dialog's close square is a clear red in every theme, lighter than the window caption's.
+        T::CaptionDialogClose => Fixed(Rgba::rgb(0xe7, 0x3b, 0x3b)),
+        T::CaptionDialogClosePressed => Faded(T::CaptionDialogClose, CAPTION_CLOSE_PRESSED_ALPHA),
+        T::CaptionDialogCloseText => Same(T::CaptionCloseText),
         T::CaptionDisc => Faded(T::TextNormal, CAPTION_DISC_ALPHA),
         T::CaptionInactive => Same(T::TextFaint),
         T::CaptionPressed => Same(T::TextMuted),
