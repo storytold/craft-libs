@@ -36,13 +36,43 @@ struct Settings {
     wb: [f32; 3],
 }
 
-// Only inline, single LONGs in classic little-endian directories are pointers here.
-fn long(dir: &[u8], tag: u16) -> Option<usize> {
+// Classic little-endian IFD, including its trailing next-directory pointer.
+fn entries(dir: &[u8]) -> Option<&[[u8; 12]]> {
     let count = usize::from(Little.read_u16(dir, 0)?);
-    let entries = dir.get(2..2 + count * 12)?.as_chunks::<12>().0;
-    let entry = entries.iter().find(|e| Little.read_u16(*e, 0) == Some(tag))?;
+    let end = 2 + count * 12;
+    dir.get(..end + 4)?;
+    Some(dir[2..end].as_chunks::<12>().0)
+}
+
+fn field(dir: &[u8], tag: u16) -> Option<&[u8; 12]> {
+    let mut matches = entries(dir)?.iter().filter(|e| Little.read_u16(*e, 0) == Some(tag));
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+fn long(dir: &[u8], tag: u16) -> Option<usize> {
+    let entry = field(dir, tag)?;
     (Little.read_u16(entry, 2) == Some(4) && Little.read_u32(entry, 4) == Some(1)).then_some(())?;
     Some(Little.read_u32(entry, 8)? as usize)
+}
+
+// Tag 3 gives no length. In each measured directory the settings immediately
+// follow its next-IFD pointer and end at the first out-of-line SHORT array.
+// A shifted pointer can otherwise read plausible gains from the lookup tables.
+fn settings_payload(dir: &[u8], origin: usize, preview: usize) -> Option<&[u8]> {
+    let end = 2 + entries(dir)?.len() * 12;
+    let start = long(dir, 3)?.checked_sub(origin)?;
+    if start != end + 4 {
+        return None;
+    }
+    let next = (Little.read_u32(dir, end)? as usize).checked_sub(origin)?;
+    let table = field(dir, 0x20)?;
+    let count = Little.read_u32(table, 4)? as usize;
+    let offset = (Little.read_u32(table, 8)? as usize).checked_sub(origin)?;
+    if Little.read_u16(table, 2)? != 3 || count <= 2 || offset.checked_add(count.checked_mul(2)?)? > next || next > preview {
+        return None;
+    }
+    dir.get(start..offset)
 }
 
 fn settings(note: &[u8], base: usize) -> Option<Settings> {
@@ -73,12 +103,17 @@ fn settings(note: &[u8], base: usize) -> Option<Settings> {
     if long(dir, 4)? != end || long(dir, 5)? != BYTES {
         return None;
     }
-    let small = dir.get(long(dir, 2)?.checked_sub(origin)?..)?;
-    if long(small, t::STRIP_OFFSETS)? != base + split || long(small, t::STRIP_BYTE_COUNTS)? != PREVIEW {
+    let preview = long(dir, 2)?.checked_sub(origin)?;
+    let small = dir.get(preview..)?;
+    if long(small, t::IMAGE_WIDTH)? != W / 5
+        || long(small, t::IMAGE_LENGTH)? != H / 5
+        || long(small, t::STRIP_OFFSETS)? != base + split
+        || long(small, t::STRIP_BYTE_COUNTS)? != PREVIEW
+    {
         return None;
     }
     // The settings payload, unlike the directory, uses big-endian words.
-    let data = dir.get(long(dir, 3)?.checked_sub(origin)?..)?;
+    let data = settings_payload(dir, origin, preview)?;
     let mut black = [0; 4];
     for (i, b) in black.iter_mut().enumerate() {
         *b = Big.read_u16(data, 520 + 2 * i)?;
@@ -194,13 +229,16 @@ mod tests {
     }
 
     fn fixture(base: usize, key: u32) -> Vec<u8> {
-        let split = 2304;
+        let split = 4096;
         let mut note = vec![0; split + PREVIEW];
         directory(&mut note, &[(3, 1 << 24)], base + 32);
         directory(&mut note[32..], &[(0, 17), (1, 42)], base + 80);
-        directory(&mut note[80..], &[(2, base + 2100), (3, base + 160), (4, base + split + PREVIEW), (5, BYTES)], 0);
-        directory(&mut note[2100..], &[(273, base + split), (279, PREVIEW)], 0);
-        let data = &mut note[160..];
+        directory(&mut note[80..], &[(2, base + 3900), (3, base + 146), (4, base + split + PREVIEW), (5, BYTES), (32, base + 2380)], base + 3900);
+        // The first array after the settings is a SHORT table.
+        note[132..134].copy_from_slice(&3u16.to_le_bytes());
+        note[134..138].copy_from_slice(&96u32.to_le_bytes());
+        directory(&mut note[3900..], &[(256, W / 5), (257, H / 5), (273, base + split), (279, PREVIEW)], 0);
+        let data = &mut note[146..];
         for (idx, word) in [1024u16, 0, 0, 0, 0, 1536, 0, 32256, 0, 0, 1024, 0, 512, 256, 384].into_iter().enumerate() {
             data[1588 + idx * 2..1590 + idx * 2].copy_from_slice(&word.to_be_bytes());
         }
@@ -230,12 +268,58 @@ mod tests {
             assert!(settings(&note[..n], 500).is_none());
         }
         // Entry count, outer pointer, inner key, inner pointer, length, WB and key selector.
-        for at in [0, 14, 42, 58, 80 + 46, 160 + 1614, note.len() - PREVIEW] {
+        for at in [0, 14, 42, 58, 80 + 46, 146 + 1614, note.len() - PREVIEW] {
             let mut changed = note.clone();
             changed[at] ^= 0xff;
             assert!(settings(&changed, 500).is_none(), "{at}");
         }
         assert!(settings(&note, usize::MAX).is_none());
+    }
+
+    #[test]
+    fn required_fields_must_be_unique_and_have_a_complete_ifd() {
+        let mut dir = [0; 30];
+        directory(&mut dir, &[(3, 17), (3, 42)], 0);
+        assert_eq!(long(&dir, 3), None);
+        directory(&mut dir, &[(3, 17), (4, 42)], 0);
+        assert_eq!(long(&dir[..29], 3), None);
+        assert_eq!(long(&dir, 3), Some(17));
+    }
+
+    #[test]
+    fn settings_cannot_spill_into_the_following_table() {
+        let mut note = fixture(512, 11);
+        let split = note.len() - PREVIEW;
+        xor_srf(&mut note[32..split], 11);
+        xor_srf(&mut note[80..split], 17);
+        // Move the pointer by 1024 bytes. Table entries at the shifted
+        // matrix and gain positions also pass the numerical checks.
+        note[80 + 23] ^= 4;
+        for (i, word) in (66u16..81).enumerate() {
+            let at = 146 + 1024 + 1588 + 2 * i;
+            note[at..at + 2].copy_from_slice(&word.to_be_bytes());
+        }
+        xor_srf(&mut note[80..split], 17);
+        xor_srf(&mut note[32..split], 11);
+        assert!(settings(&note, 512).is_none());
+    }
+
+    #[test]
+    fn truncated_records_and_conflicting_preview_geometry_are_rejected() {
+        for (pos, original, value) in [
+            (80 + 58, 512 + 2380, 512 + 146 + 1617), // table overlaps gains
+            (80 + 62, 512 + 3900, 512 + 146 + 1617), // next IFD overlaps gains
+            (80 + 54, 96, u32::MAX as usize),        // oversized table
+            (3900 + 10, W / 5, W / 5 + 1),
+            (3900 + 22, H / 5, H / 5 - 1),
+        ] {
+            let mut note = fixture(512, 11);
+            // XOR a difference into a doubly encrypted field.
+            for (v, delta) in note[pos..].iter_mut().zip(((original ^ value) as u32).to_le_bytes()) {
+                *v ^= delta;
+            }
+            assert!(settings(&note, 512).is_none(), "offset {pos}");
+        }
     }
 
     #[test]

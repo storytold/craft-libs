@@ -43,6 +43,23 @@ all 4132673 triples. These are the lags in the SR2 generator.
    raster ranges from 0 to 16368. All four phases have a pile-up at
    16368, with 63427, 534, 114664 and 111606 sites respectively.
 
+## Settings record boundaries
+
+In each of the four decrypted directories, the settings start just after
+the next-IFD pointer. For the first directory this is
+`164640 + 2 + 130 × 12 + 4 = 166206`. The first external SHORT array
+(tag 0x20, 96 words) begins at 168426. The intervening 2220 bytes are
+identical in all four records. The decoder derives the boundaries from
+the directory size and the array pointer, checks that the array fits
+before the next directory, and reads the black levels, matrix and gains
+only within the resulting slice.
+
+Checking the numeric ranges alone misses a damaged offset. Flipping
+bit 10 of the first settings pointer in 1351 moves it to 167230.
+Reading from there takes the matrix and gains from table data, including
+a plausible gain triplet of 212, 222, 230. The directory bounds reject
+this case. These checks do not authenticate individual sample values.
+
 ## Colour and geometry
 
 At byte 1612 in the settings, 539, 256, 528 resemble the R/G/B triplets
@@ -67,6 +84,12 @@ E R / B G. On 5654 JPEG near-neutrals (channel spread below 5, channels
 between 40 and 230, unclipped sensor planes above 40 after subtraction)
 the result is 1.023, 1, 1.011. Return the interpolated linear camera RGB
 with the matrix applied and separate as-shot gains for development.
+The public CFA model accepts only three colour indices. Passing four
+interleaved components to the current developer would drop the fourth.
+Three linear components preserve the contribution of all four filters
+through the recorded transform. The result is camera RGB, so the 3×4
+matrix is consumed here and the developer still applies white balance.
+This representation does not preserve the original mosaic for remosaicing.
 
 Column means show image data at 5 through 3292 inclusive. Exclude one
 extra site on either side for the interpolation footprint. Register
