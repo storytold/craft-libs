@@ -464,10 +464,11 @@ impl Drop for Registered {
     }
 }
 
-/// The parts of an open file the scan builds or reads after the clusters.
+/// The parts of an open file the scan builds or reads after the clusters, and its warnings.
 fn scanned(f: &MkvFile) -> String {
     let tracks: Vec<_> = f.tracks.iter().map(|t| (t.number, t.samples.clone(), t.keyframes().to_vec())).collect();
-    format!("{:?} {:?} {:?} {:?} {:?} {:?} {:?} {}", f.clusters, tracks, f.cues, f.chapters, f.tags, f.attachments, f.first_cluster, f.indexed)
+    let rest = (&f.cues, &f.chapters, &f.tags, &f.attachments, f.first_cluster, f.indexed, &f.warnings);
+    format!("{:?} {tracks:?} {rest:?}", f.clusters)
 }
 
 /// A file's sample tables are saved to the registered store after a scan and taken from it at the
@@ -617,6 +618,26 @@ fn a_saved_sample_at_another_tracks_block_is_not_used() {
         let other = f.tracks[1].samples[0];
         let s = &mut f.tracks[0].samples[0];
         (s.offset, s.size, s.cluster, s.block_offset, s.lace) = (other.offset, other.size, other.cluster, other.block_offset, other.lace);
+    });
+}
+
+/// More damaged Clusters than a scan warns about: its warnings, the most any scan gives, come back
+/// from the store. A saved list with one more is not used.
+#[test]
+fn more_saved_warnings_than_a_scan_keeps_are_not_used() {
+    let damaged = 300;
+    let mut bytes = spread_clusters(1, 100, 0, 0);
+    for n in 1..=damaged {
+        let mut c = Vec::new();
+        el_uint(&mut c, TIMESTAMP, n * 40);
+        // A Void that says it is 100 bytes long, at the end of the Cluster.
+        write_id(&mut c, VOID);
+        ebml::write_size(&mut c, 100, 1);
+        el(&mut bytes, CLUSTER, &c);
+    }
+    scanned_again_after(&bytes, |f| {
+        assert!(f.warnings.len() < f.clusters.len() - 1, "a warning for every damaged cluster");
+        f.warnings.push(String::new());
     });
 }
 

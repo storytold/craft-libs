@@ -14,7 +14,7 @@ const MAX_EBML_HEADER: u64 = 4096;
 /// (audio); a bigger one is skipped as damage rather than read whole.
 const MAX_LACED_BODY: u64 = 16 << 20;
 /// Warnings kept per file; the rest are counted in one last entry.
-const MAX_WARNINGS: usize = 256;
+pub(super) const MAX_WARNINGS: usize = 256;
 /// Upper bound for level-1 metadata elements read into memory (Info, Tracks, Cues, Tags…).
 const MAX_META: u64 = 256 << 20;
 /// Cap on the frames indexed from one file, all tracks together.

@@ -38,14 +38,16 @@
 //! ([`super::Demuxer::build_index`] after an open without an index).
 //!
 //! A saved index ends with a checksum of all of it, so one damaged in the store is not used. Saved
-//! tables are also checked before they are used: every count against the bytes that hold it, every
-//! offset against the file's length, every cluster and sync index against its table, and every
-//! sample against its cluster. The first saved cluster must be the file's first, a spread of them
-//! must start with a Cluster ID in the file, and a spread of every track's samples must be frames
-//! of that track's blocks there. Anything that does not fit is ignored and the file is scanned.
+//! tables are also checked before they are used: every count against the bytes that hold it, the
+//! number of warnings against the most a scan keeps, every offset against the file's length, every
+//! cluster and sync index against its table, and every sample against its cluster. The first saved
+//! cluster must be the file's first, a spread of them must start with a Cluster ID in the file, and
+//! a spread of every track's samples must be frames of that track's blocks there. Anything that
+//! does not fit is ignored and the file is scanned.
 
 use std::sync::{Arc, OnceLock, RwLock};
 
+use super::demux::MAX_WARNINGS;
 use super::meta::ClusterInfo;
 use super::track::Sample;
 use crate::source::ByteSource;
@@ -228,6 +230,10 @@ pub(crate) fn decode(bytes: &[u8], len: u64) -> Option<Saved> {
         elements.push(position);
     }
     let count = r.count(4)?;
+    // a scan keeps this many and one entry saying the rest were dropped
+    if count > MAX_WARNINGS + 1 {
+        return None;
+    }
     let mut warnings = Vec::with_capacity(count);
     for _ in 0..count {
         let n = usize::try_from(r.u32()?).ok()?;
