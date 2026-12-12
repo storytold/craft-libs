@@ -664,8 +664,8 @@ fn a_footer_bar_too_narrow_for_its_dialog_buttons_keeps_them_inside_it() {
     }
 }
 
-/// A media bin's footer, three view modes and a bare thumbnail slider leading six actions, in the footer region of a
-/// filling stack (a panel's bin), keeps every action inside the room at every width: once the slider has narrowed as
+/// Under `RowUnitCount::Asked`, a media bin's footer, three view modes and a bare thumbnail slider leading six actions,
+/// in the footer region of a filling stack (a panel's bin), keeps every action inside the room at every width: once the slider has narrowed as
 /// far as it goes, the actions move below the leading controls rather than run past the room's end edge.
 #[trial]
 fn a_bin_footer_keeps_its_actions_inside_a_narrow_panel_at_every_width() {
@@ -693,6 +693,8 @@ fn a_bin_footer_keeps_its_actions_inside_a_narrow_panel_at_every_width() {
         };
         Stack::new().fill().footer(footer).show(ui, |_, _| {});
     });
+    // FilmCraft's count: a row counts a body unit at the width it asks for.
+    fixture.root_value(craft_ui::layout::RowUnitCount::Asked);
     let mut past = Vec::new();
     // Narrowing from a wide panel, as a window that shrinks does, and then widening.
     let narrowing = (200..520).rev().step_by(6);

@@ -260,7 +260,7 @@ fn dragged(info: &TransitionInfo, drag: &Drag, x: f32, axis: &TimeAxis, snap: Op
     if let Some(targets) = snap {
         let mut reachable = SnapTargets::new();
         reachable.extend(targets.times().filter(|target| *target >= lo && *target <= hi && axis.format.rate.snap_nearest(*target) == *target));
-        at = snap_time(&reachable, at, &axis.view, tolerance, &[]).0;
+        at = snap_time(&reachable, at, &axis.view, tolerance).0;
     }
     let span = match drag.grab {
         Grab::In if info.ends != TransitionEnds::NoOutgoing => TimeRange::from_bounds(at, drag.span.end()),

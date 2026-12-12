@@ -66,9 +66,11 @@ fn apply(tree: &mut FakeLayers, event: &LayersEvent<u32>) {
     }
 }
 
-fn show(ui: &mut Ui, app: &mut App) {
+fn show(ui: &mut Ui, app: &mut App, focus_rows_on_press: Option<bool>) {
     let App { tree, events } = app;
-    let out = LayersPanel::new(tree).show(ui);
+    let panel = LayersPanel::new(tree);
+    let panel = if let Some(on) = focus_rows_on_press { panel.focus_rows_on_press(on) } else { panel };
+    let out = panel.show(ui);
     for event in &out.events {
         apply(tree, event);
     }
@@ -77,9 +79,13 @@ fn show(ui: &mut Ui, app: &mut App) {
 
 /// The panel over `tree`, in a room tall enough for every row.
 fn rig(tree: FakeLayers) -> (Fixture, Shared) {
+    rig_with_focus_on_press(tree, None)
+}
+
+fn rig_with_focus_on_press(tree: FakeLayers, focus_rows_on_press: Option<bool>) -> (Fixture, Shared) {
     let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new() }));
     let shared = Rc::clone(&app);
-    let mut fixture = Fixture::new(move |ui| show(ui, &mut shared.borrow_mut()));
+    let mut fixture = Fixture::new(move |ui| show(ui, &mut shared.borrow_mut(), focus_rows_on_press));
     fixture.room(PANEL);
     fixture.settle();
     (fixture, app)
@@ -270,6 +276,25 @@ fn shift_right_and_left_open_and_close_the_active_layers_effects() {
     assert_eq!(fx(take(&app)), [(7, true)], "Shift+Right opens the effects");
     fixture.key(Key::ArrowLeft, Modifiers::SHIFT).idle(2);
     assert_eq!(fx(take(&app)), [(7, false)], "Shift+Left closes them");
+}
+
+#[trial]
+fn pointer_selection_can_leave_keyboard_focus_outside_the_layers_rows() {
+    for setting in [None, Some(false)] {
+        let (mut fixture, app) = rig_with_focus_on_press(FakeLayers::sample(), setting);
+        let styled = row(&fixture, "Styled");
+        fixture.click(&styled).idle(2);
+        assert_eq!(app.borrow().tree.selection.active, Some(7), "click selects the layer");
+        assert_eq!(fixture.focused_stop().is_some(), setting.is_none(), "only the default takes focus on click");
+        if setting.is_some() {
+            fixture.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+            assert_eq!(app.borrow().tree.selection.active, Some(7), "unfocused rows do not take the arrow");
+        }
+        fixture.access(AccessActionKind::Focus, &styled).idle(2);
+        assert_eq!(focused_key(fixture.tree()), styled.node, "explicit row focus still works");
+        fixture.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+        assert_eq!(app.borrow().tree.selection.active, Some(8), "focused rows navigate to the next layer");
+    }
 }
 
 /// A memoized view of the panel over the app's model; it applies what the panel reports to the model and sends it on.

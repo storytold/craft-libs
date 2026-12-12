@@ -287,7 +287,7 @@ impl State {
     /// IDs" property (0 when no tool is near). A change of tool forgets the shared wheel's last
     /// value, which belonged to the other tool.
     pub fn set_tool(&mut self, id: u16, tool: u32) {
-        if !self.devices.get(&id).is_some_and(|d| d.shared_wheel.is_some()) {
+        if self.devices.get(&id).is_none_or(|d| d.shared_wheel.is_none()) {
             return;
         }
         if self.tools.insert(id, tool) != Some(tool)
@@ -300,7 +300,7 @@ impl State {
     /// Pen `id`'s tool could not be read after a change: until a read succeeds, the shared wheel
     /// is not read as a wheel, and its last value is forgotten.
     pub fn forget_tool(&mut self, id: u16) {
-        if !self.devices.get(&id).is_some_and(|d| d.shared_wheel.is_some()) {
+        if self.devices.get(&id).is_none_or(|d| d.shared_wheel.is_none()) {
             return;
         }
         self.tools.remove(&id);
@@ -315,6 +315,11 @@ impl State {
         let shared = self.devices.get(&id).and_then(|d| d.shared_wheel.as_ref()).map(|a| a.number);
         let valuators: Vec<(u16, f64, f64)> = valuators.into_iter().filter(|&(n, _, _)| Some(n) != shared).collect();
         self.handle_raw(id, valuators)
+    }
+
+    /// Whether device `id` is one of Xwayland's (its listed name starts with `xwayland-`).
+    pub fn is_xwayland(&self, id: u16) -> bool {
+        self.devices.get(&id).is_some_and(|d| d.name.get(..9).is_some_and(|p| p.eq_ignore_ascii_case("xwayland-")))
     }
 
     /// The names of the pens listed, by device id, for an app's log.

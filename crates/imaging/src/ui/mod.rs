@@ -136,8 +136,9 @@ pub use warp::pin::{
     Pin, PinWarp, PinWarpBar, PinWarpBarOutput, PinWarpBarWords, PinWarpCommands, PinWarpOutput, PinWarpSession, PinWarpSettings, PinWarpWords,
 };
 pub use warp::{
-    CylinderHandle, CylinderValues, CylinderWarp, CylinderWarpOutput, WarpEdit, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput,
-    WarpFieldsWords, WarpGrid, WarpGridChoice, WarpGridOutput, WarpGridStyle, WarpMesh, WarpSide, WarpSplit, WarpStyleEntry, WarpWords,
+    CylinderHandle, CylinderValues, CylinderWarp, CylinderWarpOutput, WarpBend, WarpBendOutput, WarpBendWords, WarpEdit, WarpFieldValues, WarpFields,
+    WarpFieldsEdit, WarpFieldsOutput, WarpFieldsWords, WarpGrid, WarpGridChoice, WarpGridOutput, WarpGridStyle, WarpMesh, WarpSide, WarpSplit,
+    WarpStyleEntry, WarpWords,
 };
 pub use wide_angle::{
     PreviewDone, WideAngleConstraint, WideAngleEvent, WideAngleModel, WideAngleOpen, WideAnglePanel, WideAnglePanelOutput, WideAngleSession,
