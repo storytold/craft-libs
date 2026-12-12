@@ -75,7 +75,7 @@ pub const NAMESPACES: &[(&str, &str)] = &[
 ];
 
 /// The markup-compatibility attributes whose values are lists of prefixes (or of `prefix:name`).
-const PREFIX_LISTS: &[&str] = &["mc:Ignorable", "mc:ProcessContent", "mc:MustUnderstand", "mc:PreserveElements", "mc:PreserveAttributes"];
+pub(crate) const PREFIX_LISTS: &[&str] = &["mc:Ignorable", "mc:ProcessContent", "mc:MustUnderstand", "mc:PreserveElements", "mc:PreserveAttributes"];
 
 /// Rewrites the prefixes in `mc:Ignorable` (and its kin) and `mc:Choice/@Requires` to the
 /// canonical ones. In a list, a prefix of an unlisted namespace is left out; in `Requires` it

@@ -7,6 +7,9 @@ use craft_xml::El;
 
 use crate::write::{flag, list, num, set};
 
+mod table_styles;
+pub use table_styles::{TableStyle, TableStyleElement, TableStyles};
+
 /// A value's spelling, by table: the first entry for a value is the one written.
 fn spelled<T: PartialEq + Copy>(table: &[(&'static str, T)], v: T) -> Option<&'static str> {
     table.iter().find(|(_, t)| *t == v).map(|(n, _)| *n)
@@ -124,8 +127,6 @@ impl Color {
         Color { source, tint: e.attr_f64("tint").map_or(0.0, |t| t.clamp(-1.0, 1.0)) }
     }
 
-    /// `0xRRGGBB` for an RGB colour, or an indexed one in `palette`; `None` for automatic and
-    /// theme colours. The tint is not applied.
     /// The colour as an element named `name` (`color`, `fgColor`, `tabColor`).
     pub fn to_el(&self, name: &str) -> El {
         let e = El::new(name);
@@ -139,10 +140,12 @@ impl Color {
         e
     }
 
+    /// RGB without tint, or no fixed value for automatic, theme, or system colours.
     pub fn rgb(&self, palette: &[u32]) -> Option<u32> {
         match self.source {
             ColorSource::Rgb(v) => Some(v & 0xFF_FFFF),
-            ColorSource::Indexed(i) => palette.get(i as usize).copied(),
+            ColorSource::Indexed(i) if (i as usize) < DEFAULT_PALETTE.len() => palette.get(i as usize).copied(),
+            ColorSource::Indexed(_) => None,
             ColorSource::Auto | ColorSource::Theme(_) => None,
         }
     }
@@ -581,11 +584,17 @@ pub struct Dxf {
     pub protection: Option<Protection>,
 }
 
+impl NumFmt {
+    fn read(e: &El) -> Self {
+        Self { id: e.attr_u32("numFmtId"), code: e.attr("formatCode").map(str::to_owned) }
+    }
+}
+
 impl Dxf {
     fn read(x: &El) -> Dxf {
         Dxf {
             font: x.child("font").map(Font::read),
-            num_fmt: x.child("numFmt").map(|n| NumFmt { id: n.attr_u32("numFmtId"), code: n.attr("formatCode").map(str::to_string) }),
+            num_fmt: x.child("numFmt").map(NumFmt::read),
             fill: x.child("fill").map(Fill::read),
             border: x.child("border").map(Border::read),
             alignment: x.child("alignment").map(Alignment::read),
@@ -670,7 +679,7 @@ impl Styles {
             dxfs: list(&root, "dxfs", "dxf").into_iter().map(Dxf::read).collect(),
             indexed_colors: root
                 .path(&["colors", "indexedColors"])
-                .map(|ix| ix.children("rgbColor").map(|c| Color::read(c).rgb(&DEFAULT_PALETTE).unwrap_or(0)).collect())
+                .map(|ix| ix.children("rgbColor").take(DEFAULT_PALETTE.len()).map(|c| Color::read(c).rgb(&DEFAULT_PALETTE).unwrap_or(0)).collect())
                 .unwrap_or_default(),
             root: El::default(),
         };
@@ -680,7 +689,7 @@ impl Styles {
 
     /// The indexed colour table: the file's `indexedColors`, or [`DEFAULT_PALETTE`].
     pub fn palette(&self) -> &[u32] {
-        if self.indexed_colors.is_empty() { &DEFAULT_PALETTE } else { &self.indexed_colors }
+        if self.indexed_colors.is_empty() { &DEFAULT_PALETTE } else { &self.indexed_colors[..self.indexed_colors.len().min(DEFAULT_PALETTE.len())] }
     }
 
     /// The part, with every table regenerated from the fields above and the rest of
@@ -706,7 +715,7 @@ impl Styles {
         colors.children.retain(|n| !matches!(n, craft_xml::Node::El(c) if c.name == "indexedColors"));
         if !self.indexed_colors.is_empty() {
             let mut ix = El::new("indexedColors");
-            for c in &self.indexed_colors {
+            for c in self.indexed_colors.iter().take(DEFAULT_PALETTE.len()) {
                 ix.push(El::new("rgbColor").with_attr("rgb", format!("FF{:06X}", c & 0xFF_FFFF)));
             }
             colors.children.insert(0, craft_xml::Node::El(ix));
