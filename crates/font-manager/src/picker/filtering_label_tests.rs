@@ -60,7 +60,7 @@ fn bar(mut filters: FontFilters, mut hidden: bool, host_sets: bool) -> Fixture {
     let mut fixture = Fixture::new(move |ui| {
         let sets = [FamilySet::new("document", "Document", &[]), FamilySet::new("disabled", "Disabled", &[]).enabled(false)];
         super::filter_bar(ui, &mut filters, &mut hidden, "Inter", &[], &words);
-        super::filter_summary(ui, &filters, if host_sets { &sets } else { &[] }, &words);
+        super::filter_summary(ui, &filters, if host_sets { &sets } else { &[] }, (&words, 24.0));
     });
     fixture.in_room(Room::Window).settle();
     fixture

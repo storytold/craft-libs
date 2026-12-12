@@ -27,7 +27,7 @@ use egui::{Color32, Event, Key, Modifiers, Shape};
 const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-SemiBold.ttf");
 
-fn catalog_of(faces: &[&[u8]]) -> Arc<Catalog> {
+pub(crate) fn catalog_of(faces: &[&[u8]]) -> Arc<Catalog> {
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
     for bytes in faces {
         catalog.add_bytes(bytes.to_vec(), Source::Bundled, &Limits::default()).expect("a font file");
@@ -117,7 +117,7 @@ fn rig_full(
     (fx, seen)
 }
 
-fn open(fx: &mut Fixture) {
+pub(crate) fn open(fx: &mut Fixture) {
     fx.key(Key::Tab, Modifiers::NONE);
     fx.key(Key::ArrowDown, Modifiers::ALT);
     fx.settle();
@@ -665,7 +665,7 @@ fn styled_face(family: &str, style: &str, weight: u16) -> Vec<u8> {
 }
 
 /// [`styled_face`] with the PANOSE digits `panose` in its `OS/2` table.
-fn classified_face(family: &str, style: &str, weight: u16, panose: [u8; 10]) -> Vec<u8> {
+pub(crate) fn classified_face(family: &str, style: &str, weight: u16, panose: [u8; 10]) -> Vec<u8> {
     use write_fonts::FontBuilder;
     use write_fonts::tables::maxp::Maxp;
     use write_fonts::tables::name::{Name, NameRecord};
