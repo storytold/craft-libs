@@ -268,6 +268,12 @@ impl<C: Component> Cx<'_, C> {
         crate::runtime::access::scope::field_label(&self.core.ctx).is_some_and(|label| label.link)
     }
 
+    /// How far in this component's layer points a shape's feathered edge spans when tessellated into
+    /// [`Draw::kept_mesh`](crate::primitives::Draw::kept_mesh) (`0.0` when feathering is off).
+    pub fn feather_reach(&self) -> f32 {
+        crate::runtime::egui::areas::feather_reach(&self.core.ctx, self.core.response.layer_id)
+    }
+
     /// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set.
     pub fn open_url(&mut self, url: &str, new_tab: bool) {
         crate::runtime::open::request_open(&self.core.ctx, crate::runtime::open::OpenRequest::url(url, new_tab));

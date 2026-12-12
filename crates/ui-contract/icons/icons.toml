@@ -43,12 +43,12 @@ stroke_drawings = [
     "dash-align-corners", "dash-align-exact", "direct-select", "distribute-bottom", "distribute-hcenter",
     "distribute-horizontal", "distribute-left", "distribute-right", "distribute-top", "distribute-vcenter",
     "distribute-vertical", "eraser-background", "eraser-magic", "extract-clip", "extract-clip-box", "eye-outline", "film-audio",
-    "flip-horizontal", "flip-vertical", "font-similar", "freeform-view", "fx", "fx-box", "fx-large", "fx-off", "gap-horizontal",
+    "flip-horizontal", "flip-vertical", "folder-up", "font-similar", "freeform-view", "fx", "fx-box", "fx-large", "fx-off", "gap-horizontal",
     "gap-vertical", "go-to-in", "go-to-out", "gradient-angle", "gradient-diamond", "gradient-linear", "gradient-radial", "gradient-reflected", "gradient-swatch",
     "insert-clip", "insert-clip-box", "key-auto-bezier", "key-bezier", "key-continuous-bezier", "key-ease-in", "key-ease-out",
     "key-hold", "key-linear", "key-linear-filled", "key-next", "key-previous", "keyframe-auto-bezier", "keyframe-bezier",
     "keyframe-ease-in", "keyframe-ease-out", "keyframe-easy-ease", "keyframe-hold", "keyframe-linear",
-    "lasso", "lasso-magnetic", "lasso-select", "layer-mask", "layer-template", "lift-clip", "lift-clip-box", "lollipop",
+    "lasso", "lasso-magnetic", "lasso-select", "layer-kind-adjustment", "layer-kind-shape", "layer-kind-smart-object", "layer-mask", "layer-template", "lift-clip", "lift-clip-box", "lollipop",
     "mark-in", "mark-in-brace", "mark-out", "mark-out-brace", "marker", "marquee-column", "marquee-row", "nest", "next-edit", "offline",
     "overwrite-clip", "overwrite-clip-box", "padding-bottom", "padding-left", "padding-right", "padding-top", "painting-symmetry",
     "pen-add-anchor", "pen-curvature", "pen-delete-anchor", "pen-freeform", "previous-edit", "protractor",
@@ -797,6 +797,21 @@ directional = false
 phosphor = "adjustment-layer"  # drawn in Phosphor's style: a half-filled ring, after PhotoCraft's
 carbon = "contrast"
 tabler = "contrast-2"
+
+[[icon]]
+name = "layer_kind_adjustment"
+directional = false
+phosphor = "layer-kind-adjustment"  # the Layers filter's Kind button: a ring with the lower-right half filled along the diagonal
+
+[[icon]]
+name = "layer_kind_shape"
+directional = false
+phosphor = "layer-kind-shape"  # the Layers filter's Kind button: a path box with a hollow handle on each corner
+
+[[icon]]
+name = "layer_kind_smart_object"
+directional = false
+phosphor = "layer-kind-smart-object"  # the Layers filter's Kind and embedded buttons: a page with a folded corner and a filled square over its lower-left corner
 
 [[icon]]
 name = "adjustment_black_white"
@@ -2264,6 +2279,11 @@ carbon = "arrow--down"
 tabler = "arrow-down"
 
 # The suite's drawings (ATTRIBUTION.md): the other sets omit them and show the base set's file.
+[[icon]]
+name = "folder_up"
+directional = false
+phosphor = "folder-up"
+
 [[icon]]
 name = "eye_outline"
 directional = false

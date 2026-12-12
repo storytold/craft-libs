@@ -4,11 +4,12 @@ use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace, node_at};
 use craft_theme::{AppSizes, SizeValue};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Show as _, SizeLimits, Tracked};
+use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Show as _, ShowContainer as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
 use craft_ui::docking::{
     ColumnCards, DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, GroupSize, IconicMode, PanelSpec, PanelSpecs, group_heights,
 };
+use craft_ui::layout_components::Row;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::env::{Direction, RootEnv};
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -423,6 +424,54 @@ fn icons_taller_than_the_column_scroll_into_reach() {
     let last = fixture.by_label("Panel 36").expect("the last icon can be clicked");
     fixture.click(&last).settle();
     assert!(fixture.by_label("Body 36").is_some(), "the scrolled icon opens its panel's flyout");
+}
+
+/// Named panels at least 120 points tall, whose bodies name them too.
+#[derive(PlainData)]
+struct TallBodies;
+
+impl PanelSpecs<u32> for TallBodies {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        PanelSpec::new(format!("Panel {panel}")).limits(SizeLimits::at_least(Vec2::new(0.0, 120.0)))
+    }
+}
+
+impl DockPanels<u32> for TallBodies {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        Text::new(format!("Body {panel}")).show(ui);
+    }
+}
+
+/// An expanded column whose groups' least heights are taller than the window scrolls its groups: each group keeps
+/// its least height, and the wheel brings the last group's body into the window.
+#[trial]
+fn groups_taller_than_the_column_scroll_into_reach() {
+    let groups = (10..16).map(|panel| Group::new(vec![panel], 0)).collect();
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![Column::new(groups)]));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(TallBodies));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = Arc::clone(&held.borrow());
+        let out = DockArea::new("Group dock", Bind::given(Arc::clone(&workspace)), &specs, &mut TallBodies, DockConfig::default()).show(ui);
+        for action in out.actions {
+            drop(Arc::make_mut(&mut workspace).apply(action, false, |_| Permissions::ALL));
+        }
+        *held.borrow_mut() = workspace;
+    });
+    fixture.room(Vec2::new(900.0, 300.0)).settle();
+    let (first, second) = (fixture.by_label("Panel 10").expect("the first tab shows").rect, fixture.by_label("Panel 11").map(|node| node.rect));
+    let second = second.expect("the second tab shows");
+    assert!(second.top() - first.top() >= 120.0, "the first group keeps its least height: {first:?} then {second:?}");
+    let hidden = fixture.by_label("Body 15").map(|node| node.rect);
+    assert!(hidden.is_none_or(|rect| rect.top() >= 300.0), "the last group starts below the window: {hidden:?}");
+    let body = fixture.by_label("Body 10").expect("the first body shows").rect;
+    fixture.frame(vec![pointer::moved(body.center())]);
+    for _ in 0..12 {
+        fixture.frame(vec![pointer::wheel(-200.0)]);
+    }
+    fixture.settle();
+    let last = fixture.by_label("Body 15").expect("the last body shows after scrolling").rect;
+    assert!(last.top() >= 0.0 && last.bottom() <= 300.0, "scrolling brings the last group's body inside the window: {last:?}");
 }
 
 #[trial]
@@ -1051,5 +1100,395 @@ fn a_flush_dock_meets_the_canvas() {
         let (gap, flush) = (canvas_to_dock(false, direction), canvas_to_dock(true, direction));
         assert!(gap > 0.5, "{direction:?}: a gap {gap} parts the canvas from the dock by default");
         assert!(flush.abs() <= 0.5, "{direction:?}: the flush dock stands {flush} from the canvas");
+    }
+}
+
+/// The panel whose body holds a row of buttons wider than the room the layout gives it.
+const WIDE: u32 = 7;
+/// The buttons' label.
+const WIDE_LABEL: &str = "A button with a long label";
+
+/// The wide panel's group follows its content's least width (`PanelSpec::least_width_from_content`).
+#[derive(PlainData)]
+struct FromContent;
+
+/// The wide panel's group takes only its limits.
+#[derive(PlainData)]
+struct LimitsOnly;
+
+/// The wide panel's spec, with `from_content` asking for its content's least width.
+fn wide_spec(panel: &u32, from_content: bool) -> PanelSpec {
+    let spec = PanelSpec::new(format!("Panel {panel}"));
+    if *panel == WIDE && from_content { spec.least_width_from_content() } else { spec }
+}
+
+impl PanelSpecs<u32> for FromContent {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        wide_spec(panel, true)
+    }
+}
+
+impl PanelSpecs<u32> for LimitsOnly {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        wide_spec(panel, false)
+    }
+}
+
+/// The wide panel's group follows its content's least width under limits whose largest width is narrower than the
+/// layout's pane.
+#[derive(PlainData)]
+struct CappedFromContent;
+
+impl PanelSpecs<u32> for CappedFromContent {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        let spec = wide_spec(panel, true);
+        if *panel == WIDE { spec.limits(SizeLimits { min: Vec2::ZERO, max: Some(Vec2::new(20.0, SizeLimits::BOUND)) }) } else { spec }
+    }
+}
+
+/// The wide panel asks for its content's least width, and its body is the app's own egui code
+/// (`PanelSpec::host_body`), which the area does not measure.
+#[derive(PlainData)]
+struct HostedFromContent;
+
+impl PanelSpecs<u32> for HostedFromContent {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        let spec = wide_spec(panel, true);
+        if *panel == WIDE { spec.host_body() } else { spec }
+    }
+}
+
+/// The wide panel's row of buttons, as many as the cell holds. With `kept`, the shown body keeps the count in memory
+/// under its own id and every run reads it from there, as a body that shows state it keeps by id does.
+struct WideBody {
+    buttons: Rc<Cell<usize>>,
+    kept: bool,
+}
+
+impl DockPanels<u32> for WideBody {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if *panel == WIDE {
+            let count = if self.kept {
+                let key = ui.scope_id().with("buttons");
+                if ui.is_visible() {
+                    ui.ctx().data_mut(|data| data.insert_temp(key, self.buttons.get()));
+                }
+                ui.ctx().data(|data| data.get_temp::<usize>(key)).unwrap_or(1)
+            } else {
+                self.buttons.get()
+            };
+            Row::new().show(ui, |ui, _| {
+                for _ in 0..count {
+                    Button::new(WIDE_LABEL).show(ui);
+                }
+            });
+        }
+    }
+}
+
+/// A dock area over `layout` with `specs`, its wide panel showing as many buttons as `body` holds.
+fn wide_area<S: PanelSpecs<u32> + PlainData + 'static>(layout: Layout<u32>, specs: S, mut body: WideBody) -> Fixture {
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(specs));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = held.borrow().clone();
+        DockArea::new("Wide dock", Bind::bound(&mut workspace), &specs, &mut body, DockConfig::default()).show(ui);
+        *held.borrow_mut() = workspace;
+    });
+    fixture.room(Vec2::new(900.0, 500.0)).settle();
+    fixture
+}
+
+/// The rects of the wide panel's group and of its buttons.
+fn wide_shown(fixture: &Fixture) -> (Rect, Vec<Rect>) {
+    let tree = fixture.tree();
+    let buttons: Vec<Rect> = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .filter(|button| craft_ui::testing::access::name(tree, button.node) == Some(WIDE_LABEL))
+        .map(|button| button.rect)
+        .collect();
+    let first = *buttons.first().expect("the wide panel shows its buttons");
+    let group = fixture
+        .by_role(Role::TAB_PANEL)
+        .into_iter()
+        .map(|group| group.rect)
+        .find(|rect| rect.x_range().contains(first.left() + 0.5) && rect.y_range().contains(first.center().y))
+        .expect("the wide panel's group shows");
+    (group, buttons)
+}
+
+/// The rects of the wide panel's group and of its one button, in a dock area over `layout` with `specs`.
+fn wide_group<S: PanelSpecs<u32> + PlainData + 'static>(layout: Layout<u32>, specs: S) -> (Rect, Rect) {
+    let (group, buttons) = wide_shown(&wide_area(layout, specs, WideBody { buttons: Rc::new(Cell::new(1)), kept: false }));
+    (group, buttons[0])
+}
+
+/// A split that gives the wide panel a first pane narrower than its button.
+fn narrow_split() -> Layout<u32> {
+    Layout::new(Some(Node::split(Axis::X, SplitSize::FixedFirst(40.0), Node::tabs(vec![WIDE], 0), Node::tabs(vec![1], 0))), Vec::new())
+}
+
+/// A dock column, at the end of the window, narrower than the wide panel's button.
+fn narrow_column() -> Layout<u32> {
+    let columns = vec![Column::new(vec![Group::new(vec![WIDE], 0)]).with_width(40.0)];
+    Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.7), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, columns))), Vec::new())
+}
+
+/// A floating window narrower than the wide panel's button.
+fn narrow_window() -> Layout<u32> {
+    let at = Rect::from_min_size(Pos2::new(100.0, 80.0), Vec2::new(40.0, 200.0));
+    Layout::new(None, vec![Floating::new(100, Column::new(vec![Group::new(vec![WIDE], 0)]), at)])
+}
+
+/// A panel whose least width follows its content keeps its group wide enough for its button at the button's least, in
+/// a split pane, a dock column and a floating window that the layout makes narrower; a panel that asks only for its
+/// limits narrows past the button, which then sticks out of its group.
+#[trial]
+fn a_panels_least_width_from_its_content_keeps_its_group_as_wide_as_its_content() {
+    for (place, layout) in [("split", narrow_split as fn() -> Layout<u32>), ("column", narrow_column), ("window", narrow_window)] {
+        let (narrow, cut) = wide_group(layout(), LimitsOnly);
+        assert!(!narrow.contains_rect(cut), "{place}: without it the button {cut:?} sticks out of the group {narrow:?}");
+        let (group, button) = wide_group(layout(), FromContent);
+        assert!(group.contains_rect(button), "{place}: the button {button:?} stands inside the group {group:?}");
+        assert!(group.width() > narrow.width(), "{place}: the group {group:?} is wider than the layout gave it {narrow:?}");
+    }
+}
+
+/// The least width follows the content as it changes: a row that gains buttons widens its group in the next passes,
+/// and every button stays inside it, also where the body keeps what it shows in memory by its id; a row that loses
+/// them narrows it again.
+#[trial]
+fn a_panels_least_width_from_its_content_follows_the_content_as_it_changes() {
+    for kept in [false, true] {
+        let buttons = Rc::new(Cell::new(1));
+        let mut fixture = wide_area(narrow_split(), FromContent, WideBody { buttons: Rc::clone(&buttons), kept });
+        let (before, _) = wide_shown(&fixture);
+        buttons.set(3);
+        fixture.frame(Vec::new()).settle();
+        let (after, shown) = wide_shown(&fixture);
+        assert_eq!(shown.len(), 3, "kept {kept}: the row shows its three buttons");
+        assert!(after.width() > before.width(), "kept {kept}: the group {after:?} widened from {before:?}");
+        assert!(shown.iter().all(|button| after.contains_rect(*button)), "kept {kept}: every button {shown:?} stands inside {after:?}");
+        buttons.set(1);
+        fixture.frame(Vec::new()).settle();
+        let (fewer, _) = wide_shown(&fixture);
+        assert!(fewer.width() < after.width(), "kept {kept}: the group {fewer:?} narrowed from {after:?}");
+    }
+}
+
+/// The least width from the content wins over a largest width in the panel's limits that is narrower: the group still
+/// holds its button.
+#[trial]
+fn a_panels_least_width_from_its_content_wins_over_a_narrower_largest_width() {
+    for (place, layout) in [("split", narrow_split as fn() -> Layout<u32>), ("column", narrow_column), ("window", narrow_window)] {
+        let (group, button) = wide_group(layout(), CappedFromContent);
+        assert!(group.contains_rect(button), "{place}: the button {button:?} stands inside the group {group:?}");
+    }
+}
+
+/// A panel whose body is the app's own egui code is not measured: asking for its content's least width leaves its group
+/// at the width the layout gives it, as a panel that asks only for its limits.
+#[trial]
+fn a_host_body_panel_keeps_the_width_the_layout_gives_it() {
+    let (limits, _) = wide_group(narrow_split(), LimitsOnly);
+    let (hosted, button) = wide_group(narrow_split(), HostedFromContent);
+    assert!(!hosted.contains_rect(button), "the button {button:?} sticks out of the group {hosted:?}");
+    assert!((hosted.width() - limits.width()).abs() <= 0.5, "the group {hosted:?} keeps the layout's width {limits:?}");
+}
+
+/// The wide panel is a later tab or a later group in the same floating window.
+fn non_anchor_window(stacked: bool) -> Layout<u32> {
+    let mut layout = narrow_window();
+    layout.floating[0].column.groups =
+        if stacked { vec![Group::new(vec![1], 0), Group::new(vec![WIDE], 0)] } else { vec![Group::new(vec![1, WIDE], 1)] };
+    layout
+}
+
+/// Every tab and group shares its floating window's width floor, even when the content-sized panel is not the
+/// anchor. The floor follows changes in its content and wins over a narrower maximum on the anchor.
+#[trial]
+fn a_non_anchor_panels_content_sizes_its_floating_window() {
+    for stacked in [false, true] {
+        let layout = || non_anchor_window(stacked);
+        let (narrow, cut) = wide_group(layout(), LimitsOnly);
+        assert!(!narrow.contains_rect(cut), "without the option the button {cut:?} sticks out of {narrow:?}");
+        let (hosted, _) = wide_group(layout(), HostedFromContent);
+        assert!((hosted.width() - narrow.width()).abs() <= 0.5, "a hosted panel keeps the saved width");
+        let buttons = Rc::new(Cell::new(1));
+        let mut fixture = wide_area(layout(), FromContent, WideBody { buttons: Rc::clone(&buttons), kept: false });
+        let (before, shown) = wide_shown(&fixture);
+        assert!(before.contains_rect(shown[0]), "the non-anchor button {:?} fits {before:?}", shown[0]);
+        buttons.set(3);
+        fixture.frame(Vec::new()).settle();
+        let (after, shown) = wide_shown(&fixture);
+        assert!(after.width() > before.width(), "the window widens with its non-anchor panel");
+        assert!(shown.iter().all(|button| after.contains_rect(*button)), "all buttons {shown:?} fit {after:?}");
+        buttons.set(1);
+        fixture.frame(Vec::new()).settle();
+        assert!(wide_shown(&fixture).0.width() < after.width(), "the window narrows with its content");
+        let (capped, button) = wide_group(layout(), CappedAnchor);
+        assert!(capped.contains_rect(button), "the anchor's maximum gives way to the content floor");
+    }
+}
+
+#[derive(PlainData)]
+struct CappedAnchor;
+
+impl PanelSpecs<u32> for CappedAnchor {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        let spec = wide_spec(panel, true);
+        if *panel == 1 { spec.limits(SizeLimits::new(Vec2::ZERO, Vec2::new(40.0, SizeLimits::BOUND))) } else { spec }
+    }
+}
+
+#[derive(PlainData)]
+struct SteppedFromContent;
+
+impl PanelSpecs<u32> for SteppedFromContent {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        let spec = wide_spec(panel, true);
+        if *panel == WIDE { spec.grid(grid()) } else { spec }
+    }
+}
+
+/// A floating column with steps keeps their width even when a later panel measures wider content.
+#[trial]
+fn a_non_anchor_panels_content_does_not_widen_a_stepped_window() {
+    let mut layout = non_anchor_window(false);
+    layout.floating[0].column.steps = Some(1);
+    let buttons = Rc::new(Cell::new(1));
+    let mut fixture = wide_area(layout, SteppedFromContent, WideBody { buttons: Rc::clone(&buttons), kept: false });
+    let (before, shown) = wide_shown(&fixture);
+    assert!(!before.contains_rect(shown[0]), "the steps stay narrower than the content");
+    buttons.set(3);
+    fixture.frame(Vec::new()).settle();
+    let (after, _) = wide_shown(&fixture);
+    assert!((after.width() - before.width()).abs() <= 0.5, "the steps keep their width as content grows");
+}
+
+/// Groups and controls keep their identity across scrolling transitions and tab reordering.
+#[trial]
+fn expanded_column_ids_survive_the_scrolling_boundary() {
+    for iconic in [false, true] {
+        let columns = vec![Column::new(vec![Group::new(vec![10, 13], 0), Group::new(vec![11], 0)]), Column::new(vec![Group::new(vec![12], 0)])];
+        let columns = columns.into_iter().map(|column| column.with_iconic(iconic)).collect();
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, columns));
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let held = Rc::clone(&workspace);
+        let specs = Tracked::new(TallBodies);
+        let mut fixture = Fixture::new(move |ui| {
+            DockArea::new("Stable dock", Bind::given(Arc::clone(&held.borrow())), &specs, &mut TallBodies, DockConfig::default()).show(ui);
+        });
+        craft_ui::testing::audit_replays(fixture.ctx(), true);
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        let identities = |fixture: &Fixture| {
+            let role = if iconic { Role::BUTTON } else { Role::TAB };
+            // Iconic buttons are positional CELL parts; keep the first slot's ID as its panel changes.
+            let first = if iconic { end_columns(workspace.borrow().layout())[0].groups[0].panels[0] } else { 10 };
+            let mut ids: Vec<_> = [format!("Panel {first}"), "Panel 12".to_owned()]
+                .iter()
+                .map(|label| {
+                    fixture
+                        .by_role(role)
+                        .into_iter()
+                        .find(|node| craft_ui::testing::access::name(fixture.tree(), node.node) == Some(label.as_str()))
+                        .expect("the panel control shows")
+                        .node
+                })
+                .collect();
+            if !iconic {
+                ids.extend(["Body 10", "Body 12"].iter().map(|label| fixture.by_label(label).expect("the body shows").node));
+            }
+            ids
+        };
+        let before = identities(&fixture);
+        let short = if iconic { 60.0 } else { 200.0 };
+        for height in [700.0, short, 700.0, short] {
+            fixture.room(Vec2::new(900.0, height)).settle();
+            assert_eq!(identities(&fixture), before, "group and control IDs survive height {height}");
+            let mut layout = workspace.borrow().layout().clone();
+            let Some(Node::Split { second, .. }) = layout.root.as_mut() else { panic!("the split remains") };
+            let Node::Dock { columns, .. } = &mut **second else { panic!("the dock remains") };
+            let group = &mut columns[0].groups[0];
+            group.panels.swap(0, 1);
+            group.active = 1 - group.active;
+            *workspace.borrow_mut() = Arc::new(Workspace::new(layout));
+            fixture.settle();
+            assert_eq!(identities(&fixture), before, "group and control IDs survive reordering at height {height}");
+        }
+    }
+}
+
+#[derive(PlainData)]
+struct FloorSpecs;
+
+impl PanelSpecs<u32> for FloorSpecs {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        let spec = PanelSpec::new(format!("Panel {panel}")).limits(SizeLimits::at_least(Vec2::new(0.0, 80.0)));
+        if *panel == 11 { spec.heights(DockHeights::new(380.0).compact(380.0)) } else { spec }
+    }
+}
+
+struct FloorViews {
+    shown: Rc<RefCell<Vec<(u32, Rect, Rect)>>>,
+    apart: bool,
+}
+
+impl DockPanels<u32> for FloorViews {
+    fn body(&mut self, _: &u32, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn group_view(&mut self, panels: &[u32], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+        let panel = *panels.first()?;
+        if panel < 10 {
+            return None;
+        }
+        Some(match at {
+            GroupAt::Measure(_) => 100.0,
+            GroupAt::Show(rect) => {
+                self.shown.borrow_mut().push((panel, rect, ui.clip_rect()));
+                rect.height()
+            }
+        })
+    }
+
+    fn group_view_apart(&self, panels: &[u32], _: usize) -> bool {
+        self.apart && panels.iter().all(|panel| *panel >= 10)
+    }
+}
+
+/// The scrolling sizing path reaches host views too, including those drawn apart from the dock tree.
+#[trial]
+fn scrolling_host_views_keep_saved_heights_and_viewport_clips() {
+    for apart in [false, true] {
+        for saved_at in [0, 2] {
+            let mut groups: Vec<_> = (10..13).map(|panel| Group::new(vec![panel], 0)).collect();
+            groups[saved_at].height = Some(400.0);
+            let column = Column::new(groups);
+            let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![column]));
+            let workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+            let shown = Rc::new(RefCell::new(Vec::new()));
+            let mut panels = FloorViews { shown: Rc::clone(&shown), apart };
+            let specs = Tracked::new(FloorSpecs);
+            let mut fixture = Fixture::new(move |ui| {
+                panels.shown.borrow_mut().clear();
+                DockArea::new("Saved heights", Bind::given(Arc::clone(&workspace)), &specs, &mut panels, DockConfig::default()).show(ui);
+            });
+            for height in [300.0, 1000.0, 300.0] {
+                fixture.room(Vec2::new(900.0, height)).settle();
+                let views = shown.borrow();
+                let (_, saved, _) = views.iter().find(|(panel, _, _)| *panel == 10 + saved_at as u32).expect("the saved group's view runs");
+                if height < 400.0 {
+                    assert!(saved.height() >= 400.0, "apart {apart}, saved {saved_at}, room {height}: {saved:?}");
+                }
+                assert!(
+                    views.iter().all(|(_, _, clip)| clip.top() >= 0.0 && clip.bottom() <= height),
+                    "host views keep the viewport clip: {views:?}"
+                );
+                if height > 400.0 {
+                    assert!(views.iter().all(|(_, rect, clip)| clip.contains_rect(*rect)), "fitting views keep their whole rect: {views:?}");
+                }
+            }
+        }
     }
 }

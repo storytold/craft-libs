@@ -523,12 +523,17 @@ fn close_in_a_settled_groups_panel_menu_closes_the_panel() {
     assert!(workspace.borrow().layout().place(&2).is_none(), "Close closed the second group's panel");
 }
 
-/// Panels without versions whose bodies note the id of the `Ui` they run in.
+/// Panels with optional versions whose bodies note the id of the `Ui` they run in.
 struct Noted {
+    version: Option<u64>,
     ids: Rc<RefCell<Vec<(usize, egui::Id)>>>,
 }
 
 impl DockPanels<usize> for Noted {
+    fn content(&self, _: &usize) -> Option<u64> {
+        self.version
+    }
+
     fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
         self.ids.borrow_mut().push((*panel, ui.scope_id()));
     }
@@ -538,19 +543,52 @@ impl DockPanels<usize> for Noted {
 /// text state.
 #[trial]
 fn a_tab_moved_to_the_front_keeps_the_shown_bodys_ids() {
-    let ids: Rc<RefCell<Vec<(usize, egui::Id)>>> = Rc::default();
-    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0, 1], 0)), Vec::new())))));
-    let (shown, mut panels, specs) = (Rc::clone(&workspace), Noted { ids: Rc::clone(&ids) }, Tracked::new(Named));
-    let mut fixture = Fixture::new(move |ui| {
-        DockArea::new("Dock", Bind::bound(&mut *shown.borrow_mut()), &specs, &mut panels, DockConfig::default()).show(ui);
-    });
-    fixture.room(Vec2::new(800.0, 600.0)).settle();
-    let body_id = |ids: &RefCell<Vec<(usize, egui::Id)>>| ids.borrow().iter().rev().find(|(panel, _)| *panel == 0).map(|(_, id)| *id);
-    let before = body_id(&ids).expect("panel 0's body ran");
-    *workspace.borrow_mut() = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![1, 0], 1)), Vec::new())));
-    ids.borrow_mut().clear();
-    fixture.frame(Vec::new());
-    assert_eq!(body_id(&ids), Some(before), "the shown body keeps its id when another tab moves to the front");
+    for version in [None, Some(0)] {
+        for docked in [false, true] {
+            for height in [200.0, 900.0] {
+                let layout = |reordered| {
+                    let panels = if reordered { vec![1, 0] } else { vec![0, 1] };
+                    let active = usize::from(reordered);
+                    let root = if docked {
+                        let mut first = Group::new(panels, active);
+                        first.height = Some(350.0);
+                        let mut second = Group::new(vec![2], 0);
+                        second.height = Some(350.0);
+                        Node::split(
+                            Axis::X,
+                            SplitSize::Ratio(0.5),
+                            Node::tabs(vec![3], 0),
+                            Node::dock(DockEdge::End, vec![Column::new(vec![first, second])]),
+                        )
+                    } else {
+                        Node::tabs(panels, active)
+                    };
+                    Layout::new(Some(root), Vec::new())
+                };
+                let ids: Rc<RefCell<Vec<(usize, egui::Id)>>> = Rc::default();
+                let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout(false)))));
+                let (shown, mut panels, specs) = (Rc::clone(&workspace), Noted { version, ids: Rc::clone(&ids) }, Tracked::new(Named));
+                let mut fixture = Fixture::new(move |ui| {
+                    DockArea::new("Dock", Bind::bound(&mut *shown.borrow_mut()), &specs, &mut panels, DockConfig::default()).show(ui);
+                });
+                audit_replays(fixture.ctx(), true);
+                fixture.room(Vec2::new(800.0, height)).settle();
+                let body_ids = |ids: &RefCell<Vec<(usize, egui::Id)>>| {
+                    let ids = ids.borrow();
+                    let panels = if docked { vec![0, 2] } else { vec![0] };
+                    panels
+                        .into_iter()
+                        .map(|panel| ids.iter().rev().find(|(p, _)| *p == panel).map(|(_, id)| *id).expect("the body ran"))
+                        .collect::<Vec<_>>()
+                };
+                let before = body_ids(&ids);
+                *workspace.borrow_mut() = Arc::new(Workspace::new(layout(true)));
+                ids.borrow_mut().clear();
+                fixture.frame(Vec::new());
+                assert_eq!(body_ids(&ids), before, "bodies keep their ids after reordering: docked {docked}, height {height}");
+            }
+        }
+    }
 }
 
 /// An idle dock reads no panel spec and builds nothing it derives: its specs, permissions and keys are kept while the

@@ -201,7 +201,7 @@ pub struct Cube3d {
 /// consumer retains its existing policy for equal or reversed endpoints.
 /// Numeric fields must consist of exactly three finite numbers (never silently skip tokens).
 pub fn parse_cube_3d(text: &str, max_size: usize) -> Result<Cube3d, LutError> {
-    let p = read_cube(text, Some(max_size))?;
+    let p = read_cube(text, CubeMode::Profile(max_size))?;
     if p.size3 == 0 {
         return err("not a 3D .cube LUT (no LUT_3D_SIZE)");
     }
@@ -212,12 +212,64 @@ pub fn parse_cube_3d(text: &str, max_size: usize) -> Result<Cube3d, LutError> {
     Ok(Cube3d { title: p.title, size: p.size3, data: p.rows, domain_min: p.min, domain_max: p.max })
 }
 
+/// Original `.cube` samples, with the 1D shaper first and the red-fastest 3D lattice second.
+/// A missing stage has size zero. The optional input ranges are kept separate from the
+/// per-channel domain so a caller can apply its own domain precedence.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct CubeTables {
+    pub title: Option<String>,
+    pub size_1d: usize,
+    pub size_3d: usize,
+    pub domain_min: [f32; 3],
+    pub domain_max: [f32; 3],
+    pub input_range_1d: Option<[f32; 2]>,
+    pub input_range_3d: Option<[f32; 2]>,
+    pub rows: Vec<[f32; 3]>,
+}
+
+/// Read standalone or combined tables without resampling. Accepts up to 65,536
+/// shaper samples and a 256³ lattice. Headers must precede the samples.
+pub fn parse_cube_tables(text: &str) -> Result<CubeTables, LutError> {
+    let p = read_cube(text.strip_prefix('\u{feff}').unwrap_or(text), CubeMode::Tables)?;
+    let expected = p.size1 + p.size3.pow(3);
+    if expected == 0 {
+        return err("missing LUT_1D_SIZE or LUT_3D_SIZE");
+    }
+    if p.rows.len() != expected {
+        return err(format!("expected {expected} entries, found {}", p.rows.len()));
+    }
+    if (0..3).any(|k| p.min[k] >= p.max[k]) {
+        return err("DOMAIN_MIN must lie below DOMAIN_MAX");
+    }
+    Ok(CubeTables {
+        title: p.title,
+        size_1d: p.size1,
+        size_3d: p.size3,
+        domain_min: p.min,
+        domain_max: p.max,
+        input_range_1d: p.range1,
+        input_range_3d: p.range3,
+        rows: p.rows,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CubeMode {
+    Baked,
+    Profile(usize),
+    Tables,
+}
+
+#[derive(Default)]
 struct CubeRows {
     title: Option<String>,
     size3: usize,
     size1: usize,
     min: [f32; 3],
     max: [f32; 3],
+    range1: Option<[f32; 2]>,
+    range3: Option<[f32; 2]>,
     rows: Vec<[f32; 3]>,
 }
 
@@ -233,15 +285,20 @@ fn cube_triplet(text: &str) -> Result<[f32; 3], LutError> {
     Ok(row)
 }
 
-fn read_cube(text: &str, profile_max: Option<usize>) -> Result<CubeRows, LutError> {
-    if profile_max.is_some_and(|n| !(2..=256).contains(&n)) {
-        return err("3D profile size limit must be in 2..=256");
-    }
-    let mut p = CubeRows { title: None, size3: 0, size1: 0, min: [0.0; 3], max: [1.0; 3], rows: Vec::new() };
-    let row_limit = profile_max.unwrap_or(256).checked_pow(3).ok_or_else(|| LutError("LUT size overflow".into()))?;
+fn read_cube(text: &str, mode: CubeMode) -> Result<CubeRows, LutError> {
+    let (limit, mut row_limit) = match mode {
+        CubeMode::Profile(n) if (2..=256).contains(&n) => (n, n.pow(3)),
+        CubeMode::Profile(_) => return err("3D profile size limit must be in 2..=256"),
+        CubeMode::Baked => (MAX_SIZE, 256usize.pow(3)),
+        CubeMode::Tables => (256, 0),
+    };
+    let profile = matches!(mode, CubeMode::Profile(_));
+    let mut p = CubeRows { max: [1.0; 3], ..Default::default() };
     for raw in text.lines() {
-        let profile = profile_max.is_some();
         let line = if profile { raw.trim() } else { raw.split('#').next().unwrap_or("").trim() };
+        if mode == CubeMode::Tables && !p.rows.is_empty() && line.starts_with(char::is_alphabetic) {
+            return err("keyword after table data");
+        }
         // The standard dialect protects '#' inside quoted titles; profile titles are literal.
         if !profile
             && let Some(quoted) =
@@ -267,7 +324,6 @@ fn read_cube(text: &str, profile_max: Option<usize>) -> Result<CubeRows, LutErro
             "LUT_3D_SIZE" => {
                 let value = if profile { rest } else { rest.split_whitespace().next().unwrap_or("") };
                 p.size3 = value.parse().map_err(|_| LutError(format!("bad LUT_3D_SIZE `{value}`")))?;
-                let limit = profile_max.unwrap_or(MAX_SIZE);
                 if !(2..=limit).contains(&p.size3) {
                     return err(format!("LUT_3D_SIZE {} out of range", p.size3));
                 }
@@ -277,7 +333,11 @@ fn read_cube(text: &str, profile_max: Option<usize>) -> Result<CubeRows, LutErro
                     return err("1D LUTs are not supported (only 3D .cube files)");
                 }
                 p.size1 = rest.split_whitespace().next().and_then(|s| s.parse().ok()).ok_or_else(|| LutError("bad LUT_1D_SIZE".into()))?;
-                if p.size1 > row_limit {
+                if mode == CubeMode::Tables {
+                    if !(2..=65_536).contains(&p.size1) {
+                        return err("LUT_1D_SIZE out of range");
+                    }
+                } else if p.size1 > row_limit {
                     return err("1D LUT exceeds row budget");
                 }
             }
@@ -287,7 +347,18 @@ fn read_cube(text: &str, profile_max: Option<usize>) -> Result<CubeRows, LutErro
                 let mut it = rest.split_whitespace();
                 let min = it.next().and_then(|s| s.parse::<f32>().ok());
                 let max = it.next().and_then(|s| s.parse::<f32>().ok());
-                if let (Some(min), Some(max), None) = (min, max, it.next()) {
+                let pair = (min, max, it.next());
+                if mode == CubeMode::Tables {
+                    let (Some(min), Some(max), None) = pair else { return err(format!("bad {key}")) };
+                    if !min.is_finite() || !max.is_finite() || min >= max {
+                        return err(format!("bad {key}"));
+                    }
+                    if key == "LUT_1D_INPUT_RANGE" {
+                        p.range1 = Some([min, max]);
+                    } else {
+                        p.range3 = Some([min, max]);
+                    }
+                } else if let (Some(min), Some(max), None) = pair {
                     p.min = [min; 3];
                     p.max = [max; 3];
                 }
@@ -295,8 +366,11 @@ fn read_cube(text: &str, profile_max: Option<usize>) -> Result<CubeRows, LutErro
             _ => {
                 let numeric = key.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+' || c == '.');
                 let nonfinite = key.parse::<f32>().is_ok();
-                if numeric || nonfinite || (profile && !key.starts_with(|c: char| c.is_ascii_alphabetic())) {
+                if numeric || nonfinite || (mode != CubeMode::Baked && !key.starts_with(|c: char| c.is_ascii_alphabetic())) {
                     let row = cube_triplet(line)?;
+                    if mode == CubeMode::Tables && p.rows.is_empty() {
+                        row_limit = p.size1 + p.size3.pow(3);
+                    }
                     if p.rows.len() >= row_limit {
                         return err("LUT exceeds row budget");
                     }
@@ -315,7 +389,7 @@ fn read_cube(text: &str, profile_max: Option<usize>) -> Result<CubeRows, LutErro
 
 /// Adobe / Resolve `.cube`. 1D LUTs (`LUT_1D_SIZE`) are expanded to a 33³ table.
 pub fn parse_cube(text: &str) -> Result<LutFile, LutError> {
-    let p = read_cube(text, None)?;
+    let p = read_cube(text, CubeMode::Baked)?;
     let (title, size3, size1, dmin, dmax) = (p.title.unwrap_or_default(), p.size3, p.size1, p.min, p.max);
     let rows: Vec<f32> = p.rows.into_iter().flatten().collect();
     let domain_ok = (0..3).all(|k| dmin[k] < dmax[k] && dmin[k].is_finite() && dmax[k].is_finite());
@@ -753,6 +827,40 @@ pub fn builtin(id: &str) -> Option<LutFile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cube_tables_preserve_both_stages_and_their_ranges() {
+        let text = concat!(
+            "\u{feff}TITLE \"look #2\"\nLUT_3D_SIZE 2\nLUT_1D_SIZE 2\n",
+            "DOMAIN_MIN -1 0 -2\nDOMAIN_MAX 2 3 4\nLUT_3D_INPUT_RANGE 0 2\nLUT_1D_INPUT_RANGE -1 1\n",
+            "0 0 0\n2 1 1\n",
+            "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+        );
+        let tables = parse_cube_tables(text).unwrap();
+        assert_eq!(tables.title.as_deref(), Some("look #2"));
+        assert_eq!(tables.domain_min, [-1.0, 0.0, -2.0]);
+        assert_eq!(tables.domain_max, [2.0, 3.0, 4.0]);
+        assert_eq!(tables.input_range_1d, Some([-1.0, 1.0]));
+        assert_eq!(tables.input_range_3d, Some([0.0, 2.0]));
+        let (shaper, grid) = tables.rows.split_at(tables.size_1d);
+        assert_eq!(shaper, [[0.0; 3], [2.0, 1.0, 1.0]]);
+        assert_eq!(grid.len(), tables.size_3d.pow(3));
+        assert_eq!(grid[1], [1.0, 0.0, 0.0]);
+        assert_eq!(grid[4], [0.0, 0.0, 1.0]);
+        assert!(parse_cube_tables(&format!("{text}1 1 1")).is_err());
+        assert!(parse_cube_tables(&text.replace("LUT_1D_SIZE 2", "LUT_1D_SIZE 3")).is_err());
+    }
+
+    #[test]
+    fn cube_tables_keep_standalone_samples_and_check_the_declared_sizes() {
+        let curve = "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n";
+        assert_eq!(parse_cube_tables(curve).unwrap().rows, [[0.0; 3], [1.0; 3]]);
+        assert!(parse_cube_tables(&format!("LUT_1D_INPUT_RANGE 1 0\n{curve}")).is_err());
+        assert!(parse_cube_tables(&format!("{curve}DOMAIN_MAX 2 2 2")).is_err());
+        assert!(parse_cube_tables("LUT_1D_SIZE 65536\nLUT_3D_SIZE 256").unwrap_err().0.contains("16842752"));
+        assert!(parse_cube_tables("LUT_3D_SIZE 257").unwrap_err().0.contains("out of range"));
+        assert!(parse_cube_tables("LUT_1D_SIZE 65537").unwrap_err().0.contains("out of range"));
+    }
 
     #[test]
     fn commented_cube_preserves_export_header_and_rows() {

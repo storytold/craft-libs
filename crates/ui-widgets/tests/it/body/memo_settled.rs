@@ -12,6 +12,7 @@ use craft_ui::contract::{
     Bind, CommandSet, MemoProps, MemoView, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Tracked, bind_tracked,
 };
 use craft_ui::display::Spinner;
+use craft_ui::form::FieldGroup;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{List, ListRow};
 use craft_ui::popover::Popover;
@@ -40,6 +41,7 @@ thread_local! {
     static ROW_RECTS: RefCell<Vec<Rect>> = const { RefCell::new(Vec::new()) };
     /// The buttons of `Shown`, `Beside`, `Published` and `Measured`, as the command scene's views last showed them.
     static COMMAND_BUTTONS: [Cell<Id>; 4] = const { [Cell::new(Id::NULL), Cell::new(Id::NULL), Cell::new(Id::NULL), Cell::new(Id::NULL)] };
+    static ACCESS_BODY_IDS: Cell<(Id, Id, Id)> = const { Cell::new((Id::NULL, Id::NULL, Id::NULL)) };
 }
 
 /// A props type's name without its path and generics: `Reader` for `it::body::memo_settled::Reader<'_>`.
@@ -168,6 +170,65 @@ fn a_settled_view_does_not_run_and_still_paints() {
         );
         assert_eq!(ids.map(|id| tree.parent_of(id)), parents, "settled frame {frame} keeps the nodes' parents");
     }
+}
+
+#[derive(MemoProps)]
+struct AccessBody;
+
+fn access_body(_: &mut AccessBody, ui: &mut Ui) {
+    let group = FieldGroup::new("Adjustments").show(ui, |ui, _| {
+        let child = Button::new("Reset adjustment").show(ui).response.id;
+        (ui.unique_id(), child)
+    });
+    if let Some((body, child)) = group.inner {
+        ACCESS_BODY_IDS.with(|ids| ids.set((group.output.id, body, child)));
+    }
+}
+
+#[trial]
+fn layout_bodies_with_inherited_language_or_a_control_reference_stay_in_the_tree() {
+    for has_language in [false, true] {
+        let mut frames = Frames::new();
+        let body_id = Cell::new(Id::NULL);
+        frames.frame(vec![], |ui| {
+            FieldGroup::new("Adjustments").show(ui, |ui, _| {
+                let body = ui.unique_id();
+                let child = Button::new("Reset adjustment").show(ui).response.id;
+                if has_language {
+                    ui.ctx().accesskit_node_builder(body, |node| node.set_language("fr"));
+                } else {
+                    ui.ctx().accesskit_node_builder(child, |node| node.set_controls(vec![body.accesskit_id()]));
+                }
+                body_id.set(body);
+            });
+        });
+        let tree = frames.tree();
+        let body = body_id.get().accesskit_id();
+        assert!(tree.update().nodes.iter().any(|(key, _)| *key == body), "language or a control relation needs the body");
+    }
+}
+
+#[trial]
+fn a_layout_body_leaves_its_accessible_children_at_the_group_on_run_and_replay() {
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, ROOM), |ui| {
+            MemoView::new("access body", AccessBody, access_body).show(ui);
+        });
+    };
+    frames.frame(vec![], &mut show);
+    let check = |frames: &mut Frames, phase: &str| {
+        let (group, body, child) = ACCESS_BODY_IDS.with(Cell::get);
+        let tree = frames.tree();
+        assert_eq!(tree.name(group), Some("Adjustments"));
+        assert_eq!(tree.name(child), Some("Reset adjustment"));
+        assert!(!tree.update().nodes.iter().any(|(key, _)| *key == body.accesskit_id()), "the layout body adds no tree depth during {phase}");
+        assert_eq!(tree.parent_of(child), Some(craft_ui::testing::access::NodeKey::of(group)));
+    };
+    check(&mut frames, "the first run");
+    frames.idle(30, &mut show);
+    assert_eq!(runs_of(&frames.ctx, "AccessBody"), 0, "the settled view replays");
+    check(&mut frames, "a settled replay");
 }
 
 /// The pointer over a settled view runs it, and only it, in the frame it arrives, from the measures its last run
