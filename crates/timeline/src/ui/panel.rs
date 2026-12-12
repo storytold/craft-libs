@@ -29,6 +29,7 @@ use craft_behavior::{
     Axis, ColumnKey, ColumnWidth, CursorIcon, CursorPriority, EditEvent, EditEvents, GestureId, IconId, MarqueeSelect, Metrics, Mixed, PartKey,
     PressPhase, PressState, Proposal, ScrollPos, SelectionChange, Sense,
 };
+use craft_keymap::Mods;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::{
     BarZoom, Bind, BodyCx, BodyLayout, CollectionEvent, CollectionResponse, ColumnEvent, Common, Component, Container, ContainerProps, Cx,
@@ -85,8 +86,9 @@ pub enum TimelineEdit {
     MarkerSpan(EditEvent<MarkerSpan>),
     /// A marker gesture.
     Marker(MarkerEdit),
-    /// A header switch was clicked; `value` is the new state. Alt-click on Solo or Mute (exclusive) arrives with
-    /// `exclusive`.
+    /// A header switch was clicked; `value` is the new state. Alt-click on Solo, Mute or the output switch arrives with
+    /// `exclusive`, Shift-click on any switch but the source patch with `every`. What puts a cancelled click back has
+    /// neither: one edit for each track.
     #[non_exhaustive]
     Switch {
         /// The track whose switch was clicked.
@@ -97,6 +99,8 @@ pub enum TimelineEdit {
         value: bool,
         /// Alt was held: apply to every other track too.
         exclusive: bool,
+        /// Shift was held: every track of this kind takes `value`.
+        every: bool,
     },
     /// The colour strip's menu.
     #[non_exhaustive]
@@ -608,8 +612,9 @@ struct Memory {
     label_open: bool,
     /// The sweep reader of each switch column that has had one.
     sweeps: Vec<(ColumnKey, SweepApply)>,
-    /// The Mute or Solo state of the pane's tracks from before an Alt sweep showed only one, which Escape puts back.
-    before_show_only: Vec<(TrackId, bool)>,
+    /// The state of a switch on the pane's tracks from before a click with Alt or Shift changed them all, which Escape
+    /// puts back until the release.
+    before_all: Option<(TrackSwitch, Vec<(TrackId, bool)>)>,
     /// The running clip gesture's last reported Update, with the track fields the panel gave it.
     moving: Option<(GestureId, ClipEdit)>,
     /// The clip gestures the panel took over from a track's row, until the row ends them on its side.
@@ -997,8 +1002,9 @@ impl Mapping<'_> {
         }
     }
 
-    /// A switch cell's toggle: its column's sweep reads it, and each step the sweep gives is a switch edit. An Alt sweep
-    /// of Mute or Solo shows only one track, and its undo puts back every track it changed.
+    /// A switch cell's toggle: its column's sweep reads it, and each step the sweep gives is a switch edit. A press with
+    /// Alt on Mute, Solo or the output switch shows only one track and one with Shift gives every track the value; the
+    /// sweep then does no more, and its undo puts back every track it changed.
     fn toggle(&self, edit: &EditEvent<ToggleEdit<TrackId>>, edits: &mut Vec<TimelineEdit>, memory: &mut Memory) {
         let column = match edit {
             EditEvent::Set { after: cell, .. } | EditEvent::Update { value: cell, .. } => Some(&cell.column),
@@ -1008,7 +1014,9 @@ impl Mapping<'_> {
         let step = match column {
             Some(column) => {
                 let at = memory.sweeps.iter().position(|(key, _)| key == column).unwrap_or_else(|| {
-                    let sweep = if *column == MUTE || *column == SOLO { SweepApply::show_only() } else { SweepApply::new() };
+                    let sweep = if [MUTE, SOLO, OUTPUT].contains(column) { SweepApply::show_only() } else { SweepApply::new() };
+                    // A source goes to one track only.
+                    let sweep = if *column == SOURCE_PATCH { sweep } else { sweep.claims(Mods::SHIFT) };
                     memory.sweeps.push((column.clone(), sweep));
                     memory.sweeps.len() - 1
                 });
@@ -1020,18 +1028,28 @@ impl Mapping<'_> {
                 None
             }
         };
-        let Some(step) = step else { return };
-        let (toggled, exclusive) = match step {
-            SweepStep::Flip(cell) | SweepStep::Restore(cell) => (cell, false),
-            SweepStep::ShowOnly(cell) => (cell, true),
-            SweepStep::UndoShowOnly(cell) => {
-                // Every track the Alt sweep changed goes back, not only the one it started on.
-                let switch = if cell.column == SOLO { TrackSwitch::Solo } else { TrackSwitch::Muted };
-                for (track, value) in std::mem::take(&mut memory.before_show_only) {
-                    edits.push(TimelineEdit::Switch { track, switch, value, exclusive: false });
+        match edit {
+            // Every track a click with Alt or Shift changed goes back, not only the one it started on.
+            EditEvent::Cancel { .. } => {
+                if let Some((switch, before)) = memory.before_all.take() {
+                    edits.extend(before.into_iter().map(|(track, value)| TimelineEdit::Switch {
+                        track,
+                        switch,
+                        value,
+                        exclusive: false,
+                        every: false,
+                    }));
+                    return;
                 }
-                return;
             }
+            EditEvent::Commit { .. } => memory.before_all = None,
+            _ => {}
+        }
+        let Some(step) = step else { return };
+        let (toggled, exclusive, every) = match step {
+            SweepStep::Flip(cell) | SweepStep::Restore(cell) => (cell, false, false),
+            SweepStep::ShowOnly(cell) => (cell, true, false),
+            SweepStep::Claimed(cell) => (cell, false, true),
             _ => return,
         };
         let switch = match &toggled.column {
@@ -1044,12 +1062,20 @@ impl Mapping<'_> {
             column if *column == SOURCE_PATCH => TrackSwitch::SourcePatch,
             _ => return,
         };
-        if exclusive {
-            let state = |track: &TrackInfo<'_>| if switch == TrackSwitch::Solo { track.solo } else { track.muted };
-            memory.before_show_only = self.pane.iter().filter_map(|track| Some((track.id, state(track)?))).collect();
+        // a one-step click (a key, an assistive press) has no release to wait for
+        if (exclusive || every) && !matches!(edit, EditEvent::Set { .. }) {
+            let state = |track: &TrackInfo<'_>| match switch {
+                TrackSwitch::Locked => track.locked,
+                TrackSwitch::Targeted => track.targeted,
+                TrackSwitch::SyncLock => track.sync_lock,
+                TrackSwitch::Enabled => track.enabled,
+                TrackSwitch::Muted => track.muted,
+                TrackSwitch::Solo => track.solo,
+                TrackSwitch::SourcePatch => None,
+            };
+            memory.before_all = Some((switch, self.pane.iter().filter_map(|track| Some((track.id, state(track)?))).collect()));
         }
-        let exclusive = exclusive && matches!(switch, TrackSwitch::Muted | TrackSwitch::Solo);
-        edits.push(TimelineEdit::Switch { track: toggled.key, switch, value: toggled.on, exclusive });
+        edits.push(TimelineEdit::Switch { track: toggled.key, switch, value: toggled.on, exclusive, every });
     }
 
     /// A click on a header button: a secondary click on a button with entries opens them, anchored at the click's
