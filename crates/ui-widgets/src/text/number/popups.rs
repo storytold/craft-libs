@@ -151,8 +151,9 @@ struct Presets<'a> {
 }
 
 /// Whether every value a slider stepping by `step` over `range` lands on lies on multiples of `grid`: the step is a
-/// usable one, both ends lie on the grid, the step's error on it, summed over the stops of the range, stays far below a
-/// grid's width, and a value the step snapping keeps because it lies near a stop passes for that stop.
+/// usable one at least a grid wide, both ends lie on the grid, the step's error on it, summed over the stops of the
+/// range, stays far below a grid's width, and a value the step snapping keeps because it lies near a stop passes for
+/// that stop.
 fn stops_on_grid(step: f64, range: &RangeInclusive<f64>, grid: f64) -> bool {
     const TOLERANCE: f64 = 1e-9;
     // How near a stop, in steps, `craft_behavior::snap_to_step` keeps a value as it is.
@@ -166,6 +167,7 @@ fn stops_on_grid(step: f64, range: &RangeInclusive<f64>, grid: f64) -> bool {
         && step > 0.0
         && grid.is_finite()
         && grid > 0.0
+        && (step / grid).round() >= 1.0
         && off(*range.start()) < TOLERANCE
         && off(*range.end()) < TOLERANCE
         && off(step) * stops < TOLERANCE
