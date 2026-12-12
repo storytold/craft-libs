@@ -296,6 +296,13 @@ impl<'c> Builder<'c> {
                 return (None, Some(item));
             }
             let t = &mut seq.tracks_mut(kind)[i];
+            // A reader walking a track in order places each clip at or after the end of the last one.
+            // The track is sorted and has no overlaps, so a last item with a length ends after every
+            // other item, and appending needs neither the overlap scan nor a re-sort.
+            if t.items.last().is_none_or(|l| l.duration > Tick::ZERO && item.start >= l.end()) {
+                t.items.push(item);
+                return (Some(i), None);
+            }
             if !t.items.iter().any(|o| o.start < item.end() && item.start < o.end()) {
                 t.items.push(item);
                 t.sort();
@@ -464,6 +471,50 @@ pub(crate) mod tests {
         assert_eq!(scaled(Tick(i64::MIN / 2), 3.0), Tick(i64::MIN));
         assert_eq!(scaled(Tick(1000), 3.0), Tick(3000));
         assert_eq!(scaled(Tick(1000), 0.5), Tick(500));
+    }
+
+    fn placed(b: &mut Builder, seq: &mut Sequence, start: i64, dur: i64) -> Option<usize> {
+        let ti = b.clip(ItemId(1), TrackKind::Video, "c", Tick(start), Tick(dur), Tick::ZERO);
+        b.place(seq, TrackKind::Video, 0, ti)
+    }
+
+    /// Clips read in order land on one sorted track, and overlapping or out-of-order clips still
+    /// move to another track or slot in sorted, as before. A track of this size is out of reach of a
+    /// per-clip scan.
+    #[trial]
+    fn placing_in_order_stays_sorted_and_scales() {
+        let mut b = Builder::new("place", &Standard);
+        let mut seq = empty_sequence(Default::default());
+        let n = 30_000;
+        for k in 0..n {
+            assert_eq!(placed(&mut b, &mut seq, k * 10, 10), Some(0));
+        }
+        let items = &seq.video_tracks[0].items;
+        assert_eq!(items.len(), n as usize);
+        assert!(items.windows(2).all(|w| w[0].end() <= w[1].start));
+
+        // overlaps the last clip: next track
+        assert_eq!(placed(&mut b, &mut seq, n * 10 - 5, 10), Some(1));
+        // a gap-free track has no room at the start: it goes to the second track, sorted before the first
+        assert_eq!(placed(&mut b, &mut seq, 0, 1), Some(1));
+        assert_eq!(seq.video_tracks[1].items.iter().map(|i| i.start).collect::<Vec<_>>(), vec![Tick(0), Tick(n * 10 - 5)]);
+    }
+
+    /// Out-of-order and zero-length placements keep the sorted, non-overlapping track.
+    #[trial]
+    fn placing_out_of_order_inserts_sorted() {
+        let mut b = Builder::new("place", &Standard);
+        let mut seq = empty_sequence(Default::default());
+        assert_eq!(placed(&mut b, &mut seq, 100, 10), Some(0));
+        assert_eq!(placed(&mut b, &mut seq, 0, 10), Some(0));
+        assert_eq!(placed(&mut b, &mut seq, 50, 0), Some(0));
+        assert_eq!(placed(&mut b, &mut seq, 105, 10), Some(1));
+        // a zero-length clip at the start of a longer one must not hide the longer one's end
+        assert_eq!(placed(&mut b, &mut seq, 200, 10), Some(0));
+        assert_eq!(placed(&mut b, &mut seq, 200, 0), Some(0));
+        assert_eq!(placed(&mut b, &mut seq, 205, 10), Some(1));
+        let starts: Vec<_> = seq.video_tracks[0].items.iter().map(|i| i.start).collect();
+        assert_eq!(starts, [0, 50, 100, 200, 200].map(Tick));
     }
 
     #[trial]
