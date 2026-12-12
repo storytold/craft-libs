@@ -2208,6 +2208,54 @@ fn a_band_header_is_tighter_than_the_ruled_one() {
     assert!(band_title.center().y < band_body.top(), "the title stands over the body: {band_title:?} {band_body:?}");
 }
 
+#[trial]
+fn a_flat_header_keeps_dialog_content_in_place_and_its_close_keyboard_operable() {
+    use craft_ui::dialog::DialogHeaderLook;
+    let make = |look| {
+        let is_open = Rc::new(Cell::new(true));
+        let state = Rc::clone(&is_open);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = state.get();
+            Dialog::new("Paste Attributes").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(
+                ui,
+                |ui, _| {
+                    Text::new("Video Attributes").show(ui);
+                },
+            );
+            state.set(open);
+        });
+        fixture.root_value(look).settle();
+        (fixture, is_open)
+    };
+    let (ruled, _) = make(DialogHeaderLook::Ruled);
+    let (mut flat, is_open) = make(DialogHeaderLook::Flat);
+    let dialog = flat.by_role(craft_ui::contract::Role::DIALOG)[0].rect;
+    let close = flat.by_label("Close").expect("the window close action");
+    assert!((0.0..=2.0).contains(&(close.rect.top() - dialog.top())), "close is at the top edge: {close:?}, {dialog:?}");
+    assert!((0.0..=2.0).contains(&(dialog.right() - close.rect.right())), "close is at the end edge: {close:?}, {dialog:?}");
+    for label in ["Video Attributes", "OK"] {
+        assert_eq!(flat.by_label(label).expect(label).rect, ruled.by_label(label).expect(label).rect);
+    }
+    for _ in 0..4 {
+        if flat.tree().focused_key() == close.node {
+            break;
+        }
+        flat.key(egui::Key::Tab, Modifiers::NONE).settle();
+    }
+    assert_eq!(flat.tree().focused_key(), close.node, "Tab reaches the corner close button");
+    flat.key(egui::Key::Space, Modifiers::NONE).settle();
+    assert!(!is_open.get(), "Tab and Space activate the named corner close action");
+
+    let (mut flat, is_open) = make(DialogHeaderLook::Flat);
+    flat.key(egui::Key::Escape, Modifiers::NONE).settle();
+    assert!(!is_open.get(), "Escape still dismisses the dialog");
+
+    let (mut flat, is_open) = make(DialogHeaderLook::Flat);
+    let ok = flat.by_label("OK").expect("the footer button");
+    flat.click(&ok).settle();
+    assert!(!is_open.get(), "the footer OK button still closes the dialog");
+}
+
 /// The rects of a Save / Don't Save / Cancel dialog's buttons on Linux and the dialog's, with the app's
 /// `DialogFooterLook` when `look` names one, and the variants its buttons show.
 fn start_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, [Rect; 3], Vec<craft_theme::Variant>) {

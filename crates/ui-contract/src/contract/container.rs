@@ -521,6 +521,8 @@ pub struct HeaderRegion {
     /// rule. A stacked header with a rule and no fill stands centered between the container's top edge and the rule, with
     /// the room [`room`](Self::room) gives above and under its row.
     pub rule: bool,
+    /// Whether the rule under the header is invisible while retaining its layout space.
+    pub hide_rule: bool,
     /// The room above and under a ruled stacked header's row, as a share of the container's padding.
     pub room: HeaderRoom,
     /// The space between a stacked header and its rule, none by default: with it the rule stands off the header's
@@ -555,6 +557,7 @@ impl HeaderRegion {
         HeaderRegion {
             band: DragBand::None,
             rule: false,
+            hide_rule: false,
             rule_gap: None,
             heads: false,
             rule_above: false,

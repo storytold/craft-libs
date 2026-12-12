@@ -133,6 +133,8 @@ pub enum IconButtonShape {
     /// Fully rounded corners: a circle on a square button, such as a title row's bare close x, and a capsule on a wider
     /// one.
     Round,
+    /// A window close square rounded at its top reading-end corner, with a danger fill on hover and press.
+    WindowClose,
 }
 
 /// How an icon button's pointer press affects the focused control.
@@ -258,6 +260,22 @@ impl Component for IconButton<'_> {
         }
         if key.shape == IconButtonShape::Round {
             surface = surface.radius(UiTokens::corner(craft_theme::Radius::Full.px()));
+        }
+        if key.shape == IconButtonShape::WindowClose {
+            let tokens = &cx.tokens;
+            let bad = &tokens.color.status.bad;
+            let clear = cx.color(craft_theme::Rgba::TRANSPARENT);
+            let radius = UiTokens::corner((tokens.shape.radius.surface - tokens.stroke.thin).max(0.0)).ne;
+            let corners = if cx.direction == Direction::Rtl {
+                egui::CornerRadius { nw: radius, ..egui::CornerRadius::ZERO }
+            } else {
+                egui::CornerRadius { ne: radius, ..egui::CornerRadius::ZERO }
+            };
+            surface = SurfaceLook::new(Stateful::new(clear).off(States::new(clear, cx.color(bad.solid_hover), cx.color(bad.solid_pressed), clear)))
+                .radius(corners);
+            let on_danger = cx.color(tokens.color.text.on_status);
+            let off = glyph.color.off;
+            glyph.color = Stateful::new(off.rest).off(States::new(off.rest, on_danger, on_danger, off.disabled));
         }
         let group_mark_ink = glyph.color.on.as_ref().map_or(glyph.color.off.rest, |ink| ink.rest);
         let group_mark_on = States::new(group_mark_ink, group_mark_ink, group_mark_ink, group_mark_ink);

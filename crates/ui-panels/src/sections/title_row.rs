@@ -114,6 +114,8 @@ pub enum TitleActionLook {
     Plain,
     /// Outlined squares: an icon button whose edge shows at rest.
     Framed,
+    /// A bare close glyph in the window corner, with a solid danger fill under the pointer.
+    CornerClose,
 }
 
 /// What a title row's action parts ask the container to do.
@@ -652,6 +654,8 @@ impl Component for TitleRow<'_> {
             let button = match self.action_look {
                 TitleActionLook::Plain => button.shape(IconButtonShape::Round),
                 TitleActionLook::Framed => button.variant(Variant::SECONDARY),
+                TitleActionLook::CornerClose if *action == HeaderAction::Close => button.shape(IconButtonShape::WindowClose),
+                TitleActionLook::CornerClose => button.shape(IconButtonShape::Round),
             };
             ui.face(ACTION.at(at as u64), button);
         }
