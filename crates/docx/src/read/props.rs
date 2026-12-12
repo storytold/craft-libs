@@ -72,6 +72,11 @@ pub struct PropCtx {
 /// a document (`resolve_list_levels`).
 pub(crate) const LEVEL_ONLY: u32 = u32::MAX;
 
+/// A `w:numPr` that gives a list (`w:numId`) and no level (`w:ilvl`): the level is the one the
+/// list's level linked to the style names (ECMA-376 §17.9.23), else the based-on chain's. A
+/// placeholder while reading, never left in a document (`resolve_unset_level`).
+pub(crate) const LEVEL_UNSET: u8 = u8::MAX;
+
 /// The font Word draws a `minorBidi`/`majorBidi` theme slot in when the settings name no bidi
 /// language, or the theme has no font for it.
 const BIDI_THEME_FALLBACK_FONT: &str = "Times New Roman";
@@ -143,6 +148,38 @@ pub(crate) fn resolve_level_only(sheet: &craft_wordmodel::styles::StyleSheet, p:
             Some(num) => n.num = num,
             None => p.numbering = None,
         }
+    }
+}
+
+/// The level of list `num` for a `numPr` that names no level, in a paragraph or style whose style
+/// is `style`: the level linked to that style or one it is based on (`w:lvl/w:pStyle`, ECMA-376
+/// §17.9.23), else the nearest level the based-on chain gives, else 0. A style's own properties
+/// (`inherits_from_style` false) inherit only from the styles it is based on, not its current level.
+pub(crate) fn unset_level(
+    sheet: &craft_wordmodel::styles::StyleSheet,
+    numbering: &craft_wordmodel::numbering::Numbering,
+    num: u32,
+    style: &str,
+    inherits_from_style: bool,
+) -> u8 {
+    let chain = sheet.chain(style);
+    let linked =
+        chain.iter().rev().find_map(|s| (0..9u8).find(|&i| numbering.level(num, i).is_some_and(|l| l.style.as_deref() == Some(s.id.as_str()))));
+    let ancestors = if inherits_from_style { &chain[..] } else { chain.split_last().map_or(&[][..], |(_, rest)| rest) };
+    let inherited = || ancestors.iter().rev().filter_map(|s| s.para.numbering).map(|n| n.level).find(|l| *l != LEVEL_UNSET);
+    linked.or_else(inherited).unwrap_or(0)
+}
+
+/// Resolve a list without a level in `p` (see [`unset_level`]); `style` when `p` names none.
+pub(crate) fn resolve_unset_level(
+    sheet: &craft_wordmodel::styles::StyleSheet,
+    numbering: &craft_wordmodel::numbering::Numbering,
+    p: &mut ParaProps,
+    style: &str,
+) {
+    if let Some(n) = p.numbering.filter(|n| n.level == LEVEL_UNSET) {
+        let level = unset_level(sheet, numbering, n.num, p.style.as_deref().unwrap_or(style), true);
+        p.numbering = Some(NumRef { level, ..n });
     }
 }
 
@@ -404,11 +441,11 @@ impl PropCtx {
                     let ilvl_node = k.child("w:ilvl");
                     let ilvl =
                         ilvl_node.and_then(|node| node.attr("w:val")).and_then(int).filter(|level| (0..=8).contains(level)).map(|level| level as u32);
-                    // A missing level means level zero. A present but malformed/out-of-range
-                    // level invalidates this numbering reference instead of silently becoming
-                    // level zero; the latter can turn hostile input into a real list.
+                    // A missing level is resolved once the numbering is read. A present but
+                    // malformed/out-of-range level invalidates this numbering reference instead of
+                    // silently becoming level zero; the latter can turn hostile input into a real list.
                     if ilvl_node.is_none() || ilvl.is_some() {
-                        let level = ilvl.unwrap_or(0) as u8;
+                        let level = ilvl.map_or(LEVEL_UNSET, |l| l as u8);
                         match (num, ilvl) {
                             (Some(num), _) => p.numbering = Some(NumRef { num, level }),
                             // A level without a list: the list comes from the based-on style, as in
