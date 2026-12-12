@@ -1,14 +1,18 @@
 //! The tree section's and the model file's entities: part definitions, representation items,
 //! product occurrences and their transformations and entity references [WD 7.3, 7.4, 7.6].
 
+use super::light::{SceneLights, StoredView};
 use super::{
     ABSOLUTE_SCENE_FROM, BASE_WITH_GRAPHICS, CAMERA, CARTESIAN_TRANSFORMATION, ENTITY_REFERENCE, FILE_STRUCTURE, FILE_STRUCTURE_TREE, FILTER,
-    GENERAL_TRANSFORMATION, Graphics, Item, MAX_DEPTH, MODEL_FILE, Matrix, ModelFile, Override, PART_DEFINITION, PRODUCT_OCCURRENCE, Product,
-    REFERENCE_ON_PRC_BASE, REFERENCE_ON_TOPOLOGY, REMOVED, RI_BREP_MODEL, RI_COORDINATE_SYSTEM, RI_CURVE, RI_DIRECTION, RI_PLANE, RI_POINT_SET,
-    RI_POLY_BREP_MODEL, RI_POLY_WIRE, RI_SET, SCENE_DISPLAY_PARAMETERS, SHOW, SUPPRESSED, Target, Tree, UniqueId, Vec3,
+    GENERAL_TRANSFORMATION, Graphics, Item, MAX_DEPTH, MAX_LIGHTS, MODEL_FILE, Matrix, ModelFile, Override, PART_DEFINITION, PRODUCT_OCCURRENCE,
+    Product, REFERENCE_ON_PRC_BASE, REFERENCE_ON_TOPOLOGY, REMOVED, RI_BREP_MODEL, RI_COORDINATE_SYSTEM, RI_CURVE, RI_DIRECTION, RI_PLANE,
+    RI_POINT_SET, RI_POLY_BREP_MODEL, RI_POLY_WIRE, RI_SET, SCENE_DISPLAY_PARAMETERS, SHOW, SUPPRESSED, Target, Tree, UniqueId, Vec3,
 };
 use crate::PrcError;
 use crate::entity::{Ctx, malformed};
+
+/// A part definition's drawable items, name and views that carry a scene.
+type PartRead = (Vec<Item>, Option<String>, Vec<StoredView>);
 
 impl Ctx<'_, '_> {
     pub(super) fn vector3(&mut self) -> Result<Vec3, PrcError> {
@@ -216,16 +220,23 @@ impl Ctx<'_, '_> {
         Ok(None)
     }
 
-    /// `SceneDisplayParameters` (741) [WD 7.5.19]: read past, lights and clipping planes
-    /// included.
+    /// `SceneDisplayParameters` (741) [WD 7.5.19]: its lights (if [`Ctx::light_room`] keeps them),
+    /// whether it is active and whether they are absolute; the camera, clipping planes and styles read past.
     // prc-rs: the scene's field order, and `is_absolute` from version 8137.
-    pub(super) fn scene_display_parameters(&mut self) -> Result<(), PrcError> {
+    pub(super) fn scene_display_parameters(&mut self) -> Result<SceneLights, PrcError> {
         self.expect_type(SCENE_DISPLAY_PARAMETERS)?;
         self.content_prc_ref_base()?;
-        self.r.bit()?; // is_active
+        let mut out = SceneLights { active: self.r.bit()?, ..SceneLights::default() };
         let n = self.count(1, "scene lights")?;
+        if let Some(room) = &mut self.light_room {
+            // Charged before any is stored; a scene with none costs one, as in `Walk::charge_lights`.
+            *room = room.checked_sub(n.max(1)).ok_or_else(|| malformed(format!("more than {MAX_LIGHTS} lights")))?;
+        }
         for _ in 0..n {
-            self.light()?;
+            let light = self.light()?;
+            if self.light_room.is_some() {
+                out.lights.push(light);
+            }
         }
         if self.r.bit()? {
             self.camera()?;
@@ -245,9 +256,10 @@ impl Ctx<'_, '_> {
             self.r.unsigned_integer()?; // style + 1
         }
         if self.version >= ABSOLUTE_SCENE_FROM {
-            self.r.bit()?; // is_absolute
+            out.absolute = self.r.bit()?;
         }
-        self.schema.skip_added_fields(SCENE_DISPLAY_PARAMETERS, &mut self.r)
+        self.schema.skip_added_fields(SCENE_DISPLAY_PARAMETERS, &mut self.r)?;
+        Ok(out)
     }
 
     /// `Camera` (742) [WD 7.5.20]: read past.
@@ -334,11 +346,11 @@ impl Ctx<'_, '_> {
         self.user_data()
     }
 
-    /// `PartDefinition` (311): its drawable items and its name.
-    fn part_definition(&mut self) -> Result<(Vec<Item>, Option<String>), PrcError> {
+    /// `PartDefinition` (311): its drawable items, its name and its views that carry a scene.
+    fn part_definition(&mut self) -> Result<PartRead, PrcError> {
         self.expect_type(PART_DEFINITION)?;
         let (hidden, own) = self.base_with_graphics()?;
-        let name = self.name.clone();
+        let name = self.name.as_deref().map(str::to_owned);
         self.vector3()?; // bounding box
         self.vector3()?;
         let n = self.count(1, "representation items")?;
@@ -348,13 +360,13 @@ impl Ctx<'_, '_> {
             self.representation_item(&at, &mut items, 0)?;
         }
         self.markup_data()?;
-        self.views()?;
+        let views = self.views()?;
         self.schema.skip_added_fields(PART_DEFINITION, &mut self.r)?;
         self.user_data()?;
         if hidden {
             items.clear();
         }
-        Ok((items, name))
+        Ok((items, name, views))
     }
 
     /// `FileIdentifier` [WD 7.3.10.2.2]: `None` for the same structure.
@@ -366,7 +378,8 @@ impl Ctx<'_, '_> {
     fn product_occurrence(&mut self) -> Result<Product, PrcError> {
         self.expect_type(PRODUCT_OCCURRENCE)?;
         let (hidden, graphics) = self.base_with_graphics()?;
-        let mut p = Product { hidden, graphics, name: self.name.clone(), part: self.r.unsigned_integer()?, ..Product::default() };
+        let mut p =
+            Product { hidden, graphics, name: self.name.as_deref().map(str::to_owned), part: self.r.unsigned_integer()?, ..Product::default() };
         p.prototype = self.r.unsigned_integer()?;
         if p.prototype != 0 {
             p.prototype_fs = self.file_identifier()?;
@@ -390,7 +403,7 @@ impl Ctx<'_, '_> {
             p.overrides.extend(self.entity_reference()?);
         }
         self.markup_data()?;
-        self.views()?;
+        p.views = self.views()?;
         if self.r.bit()? {
             self.filter()?;
         }
@@ -400,7 +413,7 @@ impl Ctx<'_, '_> {
         }
         let n = self.count(1, "scene display parameters")?;
         for _ in 0..n {
-            self.scene_display_parameters()?;
+            p.scenes.push(self.scene_display_parameters()?);
         }
         self.schema.skip_added_fields(PRODUCT_OCCURRENCE, &mut self.r)?;
         self.user_data()?;
@@ -414,9 +427,10 @@ impl Ctx<'_, '_> {
         let n = self.count(1, "part definitions")?;
         let mut tree = Tree::default();
         for _ in 0..n {
-            let (items, name) = self.part_definition()?;
+            let (items, name, views) = self.part_definition()?;
             tree.parts.push(items);
             tree.part_names.push(name);
+            tree.part_views.push(views);
         }
         let n = self.count(1, "product occurrences")?;
         for _ in 0..n {

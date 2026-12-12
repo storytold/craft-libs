@@ -17,6 +17,8 @@ FileStructure::schema() -> Result<Schema, PrcError>                // the global
 FileStructure::tessellations() -> Result<Vec<Tessellation>, PrcError> // meshes, wires, markups, compressed meshes
 PrcFile::placements() / placements_with(StyleAlpha, EntityOverrides) -> Result<Vec<Placement>, PrcError>
 PrcFile::model_tree() -> Result<Vec<ModelNode>, PrcError>         // the assembly tree as a model-tree panel lists it
+PrcFile::lights() -> Result<Vec<ModelLight>, PrcError>            // the occurrences' active scene lights, in model space
+PrcFile::view_lights() -> Result<Vec<ViewLights>, PrcError>       // each view's own scene lights, in model space
 Placement::triangle_colours(&TriangleMesh) -> Option<Vec<Option<Rgba>>>
 TriangleMesh::transformed(&Matrix) -> TriangleMesh
 Schema::read(&mut BitReader) / Schema::skip_added_fields(entity_type, &mut BitReader)
@@ -38,7 +40,10 @@ BitReader: bit, bits, character, unsigned_integer, integer, integer_vbn, double_
   A prototype's part is coloured by its own file structure's styles. Each `ModelNode` lists its name, where the name
   came from, its visibility and the range of placements it drew.
 - Occurrence and prototype cycles are `Malformed`; the walk is capped at depth 64, 2^20 visits and `MAX_PLACEMENTS`.
-- A tree's markups (PMI), views, scene lights and clipping planes are read past, not modelled; so are textures.
+- Lights (ambient, point, directional, spot) are kept from occurrences' and views' scene display parameters: colours from
+  the file's palette, positions and directions placed by the occurrence unless the scene is absolute, spot angles in radians.
+  Each names its assembly-tree node; listing stops at `MAX_LIGHTS` (2^16) with `Malformed`.
+- A tree's markups (PMI), the rest of its views and clipping planes are read past, not modelled; so are textures.
 - Not yet in the crate: stored-normal or one-status compressed mesh reconstruction, textures.
 - The `Double` code table's rows come from [prc-rs](https://github.com/ralovich/prc-rs) (MIT); its notice is in `src/acof/table.rs`.
   A few reading choices also follow prc-rs; each is marked `// prc-rs:` in the source.

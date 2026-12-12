@@ -107,7 +107,7 @@ impl Globals {
     /// The colour a style or material names by `biased` (`index + 1`). Stored indices count
     /// the colour array's doubles, so `colours[i]` is stored as `3i + 1`; an index that is
     /// not of that form names nothing.
-    fn colour(&self, biased: u32) -> Option<Rgba> {
+    pub(super) fn colour(&self, biased: u32) -> Option<Rgba> {
         let i = biased.checked_sub(1)?;
         // pdf-issues #816: a colour index counts doubles, three per colour.
         if i % 3 != 0 {

@@ -1,7 +1,8 @@
-//! What a tree carries beside its geometry, read past and not modelled: markup data (PMI)
-//! and views [WD 7.3.10.4, 7.7], and a scene's lights and clipping planes [WD 7.5.15-7.5.18,
-//! 7.11.13]. The tree section has no length to skip by, so each is read field by field.
+//! What a tree carries beside its geometry: markup data (PMI) and views [WD 7.3.10.4, 7.7],
+//! read past but for a view's scene, and a scene's lights [WD 7.5.15-7.5.18]. The tree
+//! section has no length to skip by, so each is read field by field.
 
+use super::light::{LightKind, StoredLight, StoredView, direction};
 use super::{
     AMBIENT_LIGHT, ANNOTATION_ITEM, ANNOTATION_REFERENCE, ANNOTATION_SET, DIRECTIONAL_LIGHT, LIGHT_INTENSITY_FROM, MARKUP_LINKED_ITEM, MAX_DEPTH,
     MKP_LEADER, MKP_MARKUP, MKP_VIEW, POINT_LIGHT, SPOT_LIGHT, SURF_PLANE, VIEW_FLAGS_FROM,
@@ -31,13 +32,14 @@ impl Ctx<'_, '_> {
         Ok(())
     }
 
-    /// A counted list of `MKP_View`s.
-    pub(super) fn views(&mut self) -> Result<(), PrcError> {
+    /// A counted list of `MKP_View`s: those that carry scene display parameters.
+    pub(super) fn views(&mut self) -> Result<Vec<StoredView>, PrcError> {
         let n = self.count(1, "views")?;
+        let mut lit = Vec::new();
         for _ in 0..n {
-            self.view()?;
+            lit.extend(self.view()?);
         }
-        Ok(())
+        Ok(lit)
     }
 
     /// A counted list of `ReferenceOnPRCBase`s.
@@ -123,21 +125,21 @@ impl Ctx<'_, '_> {
         self.user_data()
     }
 
-    /// `MKP_View` (501) [WD 7.7.3].
+    /// `MKP_View` (501) [WD 7.7.3]: its name, default flag and scene, when it has a scene.
     // prc-rs: the view's field order, and its flags, linked items and filters from version
     // 8137.
-    fn view(&mut self) -> Result<(), PrcError> {
+    fn view(&mut self) -> Result<Option<StoredView>, PrcError> {
         self.expect_type(MKP_VIEW)?;
         self.base_with_graphics()?;
+        let name = self.name.clone();
         self.references("view annotations")?;
         self.plane()?;
-        if self.r.bit()? {
-            self.scene_display_parameters()?;
-        }
+        let scene = if self.r.bit()? { Some(self.scene_display_parameters()?) } else { None };
+        let mut default = false;
         if self.version >= VIEW_FLAGS_FROM {
-            for _ in 0..3 {
-                self.r.bit()?; // annotation view, default view, direction
-            }
+            self.r.bit()?; // annotation view
+            default = self.r.bit()?;
+            self.r.bit()?; // direction
             self.references("view linked items")?;
             let n = self.count(1, "view filters")?;
             for _ in 0..n {
@@ -145,7 +147,8 @@ impl Ctx<'_, '_> {
             }
         }
         self.schema.skip_added_fields(MKP_VIEW, &mut self.r)?;
-        self.user_data()
+        self.user_data()?;
+        Ok(scene.map(|scene| StoredView { name, default, scene }))
     }
 
     /// `SURF_Plane` (86) [WD 7.11.13; pdf-issues #658]: `ContentSurface` [WD 7.11.3.2], a
@@ -166,34 +169,41 @@ impl Ctx<'_, '_> {
         self.schema.skip_added_fields(SURF_PLANE, &mut self.r)
     }
 
-    /// A light (731-734) [WD 7.5.15-7.5.18].
+    /// A light (731-734) [WD 7.5.15-7.5.18], type code first: three colour indices, then its
+    /// own fields. The fall-off angle is stored in degrees.
     // prc-rs: the lights' field orders, and a directional light's intensity from version 8030
     // (pdf-issues #745).
-    pub(super) fn light(&mut self) -> Result<(), PrcError> {
+    pub(super) fn light(&mut self) -> Result<StoredLight, PrcError> {
         let t = self.r.unsigned_integer()?;
         if !(AMBIENT_LIGHT..=SPOT_LIGHT).contains(&t) {
             return Err(malformed(format!("entity type {t} as a light")));
         }
         self.content_prc_ref_base()?;
-        for _ in 0..3 {
-            self.r.unsigned_integer()?; // ambient, diffuse, specular colour + 1
+        let name = self.name.clone();
+        let mut colours = [0; 3];
+        for c in &mut colours {
+            *c = self.r.unsigned_integer()?; // ambient, diffuse, specular colour + 1
         }
-        if matches!(t, POINT_LIGHT | SPOT_LIGHT) {
-            self.vector3()?; // location
-            for _ in 0..3 {
-                self.r.double()?; // attenuation
+        let mut intensity = 1.0;
+        let kind = match t {
+            POINT_LIGHT => LightKind::Point { position: self.vector3()?.0, attenuation: self.vector3()?.0 },
+            DIRECTIONAL_LIGHT => {
+                let d = direction(self.vector3()?.0);
+                if self.version >= LIGHT_INTENSITY_FROM {
+                    intensity = self.r.double()?;
+                }
+                LightKind::Directional { direction: d }
             }
-        }
-        if matches!(t, DIRECTIONAL_LIGHT | SPOT_LIGHT) {
-            self.vector3()?; // direction
-        }
-        if t == DIRECTIONAL_LIGHT && self.version >= LIGHT_INTENSITY_FROM {
-            self.r.double()?;
-        }
-        if t == SPOT_LIGHT {
-            self.r.double()?; // fall-off angle
-            self.r.double()?; // fall-off exponent
-        }
-        self.schema.skip_added_fields(t, &mut self.r)
+            SPOT_LIGHT => LightKind::Spot {
+                position: self.vector3()?.0,
+                attenuation: self.vector3()?.0,
+                direction: direction(self.vector3()?.0),
+                angle: self.r.double()?.to_radians(),
+                exponent: self.r.double()?,
+            },
+            _ => LightKind::Ambient,
+        };
+        self.schema.skip_added_fields(t, &mut self.r)?;
+        Ok(StoredLight { kind, colours, intensity, name })
     }
 }

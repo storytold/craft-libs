@@ -2,7 +2,8 @@
 //! coordinate systems (303) and the model file (301), walked into placed tessellations
 //! [WD 7.3.3-7.3.11, 7.5, 7.6].
 //!
-//! Markups (PMI), views, scene lights and clipping planes are read past and not modelled.
+//! Scene lights are kept ([`ModelLight`], [`ViewLights`]); markups (PMI), views' other
+//! content, cameras and clipping planes are read past and not modelled.
 
 // prc-rs: where the working draft leaves an entity's field order open, the order here is
 // prc-rs's format description's; each such entity's reader carries its own marker.
@@ -15,6 +16,7 @@ use crate::entity::{Ctx, malformed};
 use crate::geometry::{Matrix, Vec3};
 use crate::{PrcError, PrcFile, Schema, SectionKind, UniqueId};
 
+mod light;
 mod markup;
 mod node;
 mod overrides;
@@ -22,13 +24,15 @@ mod read;
 mod style;
 mod walk;
 
+pub use light::{LightKind, ModelLight, ViewLights};
+use light::{SceneLights, StoredView};
 pub use node::{ModelNode, NameSource};
 pub use overrides::EntityOverrides;
 use overrides::{Override, Target};
 pub(crate) use style::Graphics;
 use style::{Globals, Paint, resolve_style};
 pub use style::{Rgba, StyleAlpha};
-use walk::{At, Walk};
+use walk::{At, Walk, Walked};
 
 const BASE_WITH_GRAPHICS: u32 = 2;
 const MODEL_FILE: u32 = 301;
@@ -93,6 +97,10 @@ const MAX_DEPTH: usize = 64;
 const MAX_VISITS: usize = 1 << 20;
 /// Ceiling on placements one walk yields.
 pub const MAX_PLACEMENTS: usize = 1 << 20;
+/// Ceiling on the lights, and lit views, one call to [`PrcFile::lights`] or
+/// [`PrcFile::view_lights`] lists: prototypes share subtrees, so a small file can repeat one
+/// occurrence's lights many times. It also caps the lights the file itself stores, drawn or not.
+pub const MAX_LIGHTS: usize = 1 << 16;
 
 /// `GraphicsContent` behaviour bits [WD 7.2.4.2].
 const SHOW: u16 = 0x0001;
@@ -206,6 +214,10 @@ struct Product {
     name: Option<String>,
     /// Its entity references that name a target.
     overrides: Vec<Override>,
+    /// Its scene display parameters.
+    scenes: Vec<SceneLights>,
+    /// Its views that carry a scene.
+    views: Vec<StoredView>,
 }
 
 /// One file structure's tree section.
@@ -214,6 +226,8 @@ struct Tree {
     parts: Vec<Vec<Item>>,
     /// Each part definition's name, parallel to `parts`.
     part_names: Vec<Option<String>>,
+    /// Each part definition's views that carry a scene, parallel to `parts`.
+    part_views: Vec<Vec<StoredView>>,
     products: Vec<Product>,
 }
 
@@ -300,17 +314,45 @@ impl PrcFile {
         Ok((mm.is_finite() && mm > 0.0).then_some(ModelUnits { mm_per_unit: mm, from_cad_file: model.units_from_cad_file }))
     }
 
+    /// The model's own lights: those of every active scene display parameters entity on an
+    /// occurrence the model file's roots reach [WD 7.5.15-7.5.19], in model space (a scene
+    /// that is not absolute is placed by its occurrence's location), in walk order. A view's
+    /// own lights are in [`Self::view_lights`]. Empty when the file stores no tree.
+    ///
+    /// # Errors
+    /// As [`Self::placements`], and [`PrcError::Malformed`] past [`MAX_LIGHTS`].
+    pub fn lights(&self) -> Result<Vec<ModelLight>, PrcError> {
+        Ok(self.walked(StyleAlpha::default(), EntityOverrides::default(), Budget::FULL, true)?.lights)
+    }
+
+    /// The lights of every view (`MKP_View`) that carries scene display parameters, on an
+    /// occurrence the model file's roots reach or on the part it draws, in model space, in
+    /// walk order. Empty when the file stores no tree.
+    ///
+    /// # Errors
+    /// As [`Self::lights`].
+    pub fn view_lights(&self) -> Result<Vec<ViewLights>, PrcError> {
+        Ok(self.walked(StyleAlpha::default(), EntityOverrides::default(), Budget::FULL, true)?.views)
+    }
+
     fn walk(&self, rule: StyleAlpha, scope: EntityOverrides) -> Result<(Vec<Placement>, Vec<ModelNode>), PrcError> {
         self.walk_within(rule, scope, Budget::FULL)
     }
 
     /// [`Self::walk`] with `budget` shared by all its readers.
     pub(crate) fn walk_within(&self, rule: StyleAlpha, scope: EntityOverrides, budget: Budget) -> Result<(Vec<Placement>, Vec<ModelNode>), PrcError> {
+        let w = self.walked(rule, scope, budget, false)?;
+        Ok((w.placements, w.nodes))
+    }
+
+    /// [`Self::walk_within`], also listing the lights when `lit`.
+    fn walked(&self, rule: StyleAlpha, scope: EntityOverrides, budget: Budget, lit: bool) -> Result<Walked, PrcError> {
         if !self.stores_tree() {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(Walked::default());
         }
         // One allowance for the whole walk, so many sections cannot each spend a full one.
         let mut left = budget;
+        let mut light_room = lit.then_some(MAX_LIGHTS);
         let mut trees = Vec::with_capacity(self.file_structures.len());
         for fs in &self.file_structures {
             // The globals open with the schema every reader of this structure uses: read it
@@ -319,8 +361,10 @@ impl PrcFile {
             let schema = Schema::read(&mut globals_reader)?;
             left = globals_reader.budget();
             let mut ctx = Ctx::new(BitReader::with_budget(fs.section(SectionKind::Tree), left), &schema, fs.authoring_version);
+            ctx.light_room = light_room;
             let tree = ctx.file_structure_tree()?;
             left = ctx.r.budget();
+            light_room = ctx.light_room;
             // The globals carry the coordinate systems and the colours; colours alone are not
             // worth refusing the placements over.
             let mut ctx = Ctx::new(globals_reader.with_remaining(left), &schema, fs.authoring_version);
@@ -337,13 +381,14 @@ impl PrcFile {
         let schema = Schema::read(&mut r)?;
         let model = Ctx::new(r, &schema, self.header.authoring_version).model_file()?;
         let mut walk = Walk::new(trees.iter().map(|(id, t, g)| (*id, t, g)).collect(), rule, scope);
+        walk.lit = lit;
         for (id, root) in model.roots {
             let fs = trees.iter().position(|t| t.0 == id).ok_or_else(|| malformed("a root names an unknown file structure".into()))?;
             if let Some(index) = root.checked_sub(1) {
                 walk.occurrence(fs, offset(index), &Matrix::IDENTITY, &[], At::ROOT)?;
             }
         }
-        Ok((walk.out, walk.nodes))
+        Ok(walk.finish())
     }
 }
 
@@ -366,6 +411,8 @@ impl PrcFile {
     }
 }
 
+#[cfg(test)]
+mod light_tests;
 #[cfg(test)]
 mod markup_tests;
 #[cfg(test)]
