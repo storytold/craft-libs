@@ -198,8 +198,9 @@ simplex/duplex and grayscale requests before sending. Collation must be retained
 the page count and copy count exceed one. A driver that offers one of these options and drops
 or changes it is refused; select supported options or flatten grayscale into the print-ready
 page content. A queue with no duplex feature accepts simplex. A queue with no colour feature
-accepts grayscale. When the driver exposes no collation control, craft-print sets the ticket to
-one copy and orders the pages itself. Collated copies repeat the document. Uncollated copies
+accepts grayscale. When the driver exposes no collation control for several pages, prints fewer
+copies than the job asks for, or drops the copy count, craft-print sets the ticket to one copy
+and arranges the copies itself. Collated copies repeat the document. Uncollated copies
 repeat each sheet, keeping its front and back together. On duplex jobs an odd page count gets a
 blank back wherever another sheet follows. If one job can't safely hold the ordered sheets
 (for example, due to annotations, encryption, or finishing settings), craft-print sends collated
