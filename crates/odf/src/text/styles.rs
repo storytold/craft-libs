@@ -34,6 +34,14 @@ impl FmtDelta {
         self.underline == Some(true)
     }
 
+    fn font_size(&self, inherited: Option<f32>) -> Option<f32> {
+        let size = self.size.or(inherited);
+        match self.size_pct {
+            Some(percent) => Some((size.unwrap_or(12.0) * percent / 100.0).clamp(1.0, 1638.0)),
+            None => size,
+        }
+    }
+
     fn apply(&self, f: &mut Fmt) {
         macro_rules! set {
             ($($k:ident),*) => { $( if let Some(v) = self.$k.clone() { f.$k = v; } )* };
@@ -65,12 +73,7 @@ impl FmtDelta {
         if self.background.is_some() {
             f.background = self.background;
         }
-        if self.size.is_some() {
-            f.size = self.size;
-        }
-        if let Some(p) = self.size_pct {
-            f.size = Some((f.size.unwrap_or(12.0) * p / 100.0).clamp(1.0, 1638.0));
-        }
+        f.size = self.font_size(f.size);
         if let Some(fam) = &self.font {
             f.font = Some(fam.clone());
         }
@@ -249,6 +252,8 @@ struct StyleInfo {
     display: Option<String>,
     auto: bool,
     fmt: FmtDelta,
+    /// A common paragraph or text style's signed point offset from its parent.
+    relative_size: Option<f32>,
     align: Option<Align>,
     page_break: bool,
     /// `fo:break-before="column"`: its paragraphs start a column.
@@ -935,6 +940,8 @@ fn text_properties(a: &Attrs, style: &mut StyleInfo, faces: &HashMap<String, Str
         fmt.size_pct = Some(pct.min(10_000.0));
     } else if let Some(size) = get(a, "fo:font-size").and_then(length).filter(|size| (1.0..=1638.0).contains(size)) {
         fmt.size = Some(size);
+    } else if !style.declared_auto && matches!(style.family.as_deref(), Some("paragraph" | "text")) {
+        style.relative_size = get(a, "style:font-size-rel").and_then(length).filter(|size| size.is_finite());
     }
     if let Some(family) = family_of(a, faces) {
         let family = family.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']).to_string();
@@ -1379,6 +1386,43 @@ impl Styles {
             cur = s.parent.as_deref();
         }
         out
+    }
+
+    /// Resolve parent-relative sizes before building the document's style definitions. Its
+    /// model stores point sizes, so a relative text style uses its style parent even when
+    /// applied over a paragraph with a different size.
+    pub(super) fn resolve_relative_sizes(&mut self) {
+        let sizes: Vec<_> = self
+            .map
+            .iter()
+            .filter(|(_, style)| style.relative_size.is_some())
+            .filter_map(|(name, style)| self.relative_size(name, style).map(|size| (name.clone(), size)))
+            .collect();
+        for (name, size) in sizes {
+            if let Some(style) = self.map.get_mut(&name) {
+                style.fmt.size = Some(size);
+            }
+        }
+    }
+
+    fn relative_size(&self, name: &str, style: &StyleInfo) -> Option<f32> {
+        let chain = self.chain(name);
+        if chain.len() < 2
+            || chain.last()?.1.parent.is_some()
+            || chain.iter().any(|(_, parent)| parent.declared_auto || parent.family != style.family)
+        {
+            return None;
+        }
+        let mut size = if style.family.as_deref() == Some("paragraph") { self.default_size } else { None };
+        for (_, level) in chain.into_iter().rev() {
+            size = level.fmt.font_size(size);
+            if level.parent.is_some()
+                && let Some(delta) = level.relative_size
+            {
+                size = size.map(|points| (points + delta).clamp(1.0, 1638.0));
+            }
+        }
+        size
     }
 
     /// Text formatting of a text style (whole chain).
