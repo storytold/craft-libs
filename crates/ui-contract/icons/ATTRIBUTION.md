@@ -20,11 +20,13 @@ The transform and layout files added for the flip, scale, skew, padding and gap 
 `phosphor/` also holds drawings made for the suite, for glyphs the pinned Phosphor release lacks. They follow Phosphor's regular style (256 view box, 16-unit round-capped strokes, some converted to filled outlines), take their shapes from PhotoCraft's glyphs, and carry the suite's own licence:
 
 - `bandage-sparkle`, `brush-replace`, `clip-below`, `clip-release`, `convert-point`, `direct-select`, `eraser-background`, `eraser-magic`, `font-similar`
+- `folder-up` (a folder with an arrow up in it: up to the parent folder; own work)
 - `phosphor/bug.svg` (Bug, original SVG drawn for the Craft suite's report dialog, MIT OR Apache-2.0)
 - `distribute-*`, `symmetry-*`, `painting-symmetry` (the symmetry glyphs follow PhotoCraft's axis icons)
 - `lasso`, `lasso-magnetic`, `lasso-select`, `adjustment-layer`, `layer-mask`, `lollipop`, `marquee-column`, `marquee-row`, `pen-add-anchor`, `pen-curvature`, `pen-delete-anchor`, `pen-freeform`, `quick-selection` (the pen nib and the quick-selection brush follow Lucide's `pen-tool` and `paintbrush`, ISC)
 - `gradient-linear`, `gradient-radial`, `gradient-angle`, `gradient-reflected`, `gradient-diamond`, `gradient-swatch` (the Gradient tool: PhotoCraft's rounded swatch with an opacity ramp), `fx` (the layer-style button)
 - `adjustment-*` (the Adjustments panel's buttons and an adjustment layer's row in the Layers panel, one glyph per adjustment; first drawn by kobaltgit for PhotoCraft on Lucide's 24 px grid)
+- `layer-kind-adjustment`, `layer-kind-shape`, `layer-kind-smart-object` (the Layers panel's filter buttons for adjustment, shape and smart object layers: a ring with the lower-right half filled along the diagonal, a path box with a hollow handle on each corner, and a page with a folded corner and a filled square over its lower-left corner; drawn for the suite from a written description of the marks, own work)
 - `protractor` (the Ruler tool's pointer over an end point with Alt, which starts the protractor arm)
 - `question-mark` (the colour well of a target whose colour does not apply: a hook, a stem and a point, drawn for the suite as its own plain rounded question mark rather than taken from any other product)
 - `stroke-align-*`, `stroke-cap-*`, `stroke-join-*`, `route-straight`, `route-elbow`, `route-curved` (the stroke editor's and connector bar's segments; the other packs have no matching glyph and draw these)

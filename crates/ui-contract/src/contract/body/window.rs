@@ -749,9 +749,12 @@ impl BodyHooks<'_> {
             _ => Some(GesturePhase::Commit),
         };
         if let Some(ended) = ended {
-            if ended == GesturePhase::Cancel && !moving.from_press {
-                windows::act(&ctx, viewport, WindowAction::SetOuterPosition(moving.start.min));
-                moving.at = moving.start;
+            if ended == GesturePhase::Cancel {
+                crate::runtime::drag::cancel_from(&ctx, core.id, craft_behavior::CancelReason::Escape);
+                if !moving.from_press {
+                    windows::act(&ctx, viewport, WindowAction::SetOuterPosition(moving.start.min));
+                    moving.at = moving.start;
+                }
             } else if moving.tracked && moving.begun {
                 moving.at = outer;
             } else if moving.begun
@@ -776,6 +779,7 @@ impl BodyHooks<'_> {
                 self.reports.push(change(moving.at, ended));
             }
             windows::note_moved_pointer(&ctx, viewport, None);
+            windows::end_tracked_move(&ctx, viewport);
             self.mode.moving = None;
             return;
         }

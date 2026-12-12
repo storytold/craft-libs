@@ -282,7 +282,7 @@ pub(super) fn show_list(ui: &mut Ui, stack: &mut BodyCx<'_>, selected: &RefCell<
                 let _ = Text::new(comment).show(ui);
             });
         }
-        build_row(cx, item.at)
+        build_row(cx, item.at).cells(item.cells()).state(item.row.clone())
     });
 
     let mut steps = Steps::default();

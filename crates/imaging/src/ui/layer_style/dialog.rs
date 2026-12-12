@@ -432,6 +432,7 @@ impl Work {
                     self.next.add_instance(kind, &defaults(kind));
                 }
                 ListAction::Copy(id) => self.next.copy_instance(id),
+                ListAction::AddCopy(id) => self.next.add_copy(id),
                 ListAction::Remove(id) => self.next.remove_instance(id),
                 ListAction::Move(id, by) => {
                     self.next.move_instance(id, by);
