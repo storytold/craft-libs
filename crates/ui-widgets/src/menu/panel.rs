@@ -144,7 +144,11 @@ impl PanelMenu {
                 if let Some(key) = key {
                     item = item.automation_key(key);
                 }
-                item.show(ui);
+                let head = item.show(ui);
+                if head.submenu_open && crate::runtime::measure::effect(ui.ctx(), "menu::note_submenu") {
+                    head.note_submenu(false, head.frame);
+                    crate::runtime::frame::request_repaint(ui.ctx());
+                }
             }
             PanelRow::Alternated(command, alternate) => {
                 // The alternate swaps the command only; the salt is the row's own command, so hover and focus stay
