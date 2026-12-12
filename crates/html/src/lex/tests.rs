@@ -229,6 +229,37 @@ fn svg_title_and_html_integration_points_use_their_own_text_context() {
 }
 
 #[test]
+fn closing_an_svg_link_keeps_the_svg_title_context() {
+    // The SVG link has the same name as its HTML ancestor, but closes inside SVG.
+    let src = "<a><svg><g><a><circle/></a></g><title><!-- diagram label -->Diagram</title></svg></a>";
+    let expected = ["<a>", "<svg>", "<g>", "<a>", "<circle>", "</a>", "</g>", "<title>", "T:Diagram", "</title>", "</svg>", "</a>"];
+    assert_eq!(show(Lexer::with_html_text(src, Options::default())), expected);
+    assert_eq!(show(Lexer::new(src)), expected);
+}
+
+#[test]
+fn closing_an_html_link_inside_svg_keeps_the_integration_point() {
+    let src = "<svg><a><foreignObject><a>Label</a><textarea>Draft <!-- note --></textarea></foreignObject></a></svg>";
+    assert_eq!(
+        show(Lexer::with_html_text(src, Options::default())),
+        [
+            "<svg>",
+            "<a>",
+            "<foreignobject>",
+            "<a>",
+            "T:Label",
+            "</a>",
+            "<textarea>",
+            "T:Draft <!-- note -->",
+            "</textarea>",
+            "</foreignobject>",
+            "</a>",
+            "</svg>",
+        ],
+    );
+}
+
+#[test]
 fn svg_breakout_and_unquoted_slash_select_the_correct_text_context() {
     let src = "<svg data=diagram/><title><b>SVG title</b></title><table><textarea><table>example</table></textarea></table>";
     assert_eq!(
