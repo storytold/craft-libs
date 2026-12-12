@@ -5,7 +5,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,9 @@ use crate::wire::{self, LineReader, MAX_LINE};
 
 const READ_POLL: Duration = Duration::from_millis(250);
 const REFUSE_WRITE: Duration = Duration::from_secs(2);
+/// The most bytes one write call hands to a connection's socket. The server checks its stop flag
+/// before each chunk.
+const WRITE_CHUNK: usize = 64 * 1024;
 
 #[cfg(windows)]
 pub(super) type Listener = PipeListener<Bytes, Bytes>;
@@ -281,7 +284,8 @@ fn accept_local(stream: Stream, hub: &Arc<Hub>) {
         (Box::new(reader), Box::new(writer))
     };
     #[cfg(not(windows))]
-    let (reader, writer): (Box<dyn Read + Send>, Box<dyn Write + Send>) = (Box::new(stream), Box::new(writer_stream));
+    let (reader, writer): (Box<dyn Read + Send>, Box<dyn Write + Send>) =
+        (Box::new(stream), Box::new(Stoppable { inner: writer_stream, stop: HubStop(Arc::clone(hub)) }));
     spawn(slot, Arc::clone(hub), BufReader::new(reader), Arc::new(std::sync::Mutex::new(writer)), true);
 }
 
@@ -304,7 +308,7 @@ fn accept_tcp(mut stream: std::net::TcpStream, hub: &Arc<Hub>) {
         return;
     };
     let reader: Box<dyn Read + Send> = Box::new(stream);
-    let writer: Box<dyn Write + Send> = Box::new(writer_stream);
+    let writer: Box<dyn Write + Send> = Box::new(Stoppable { inner: writer_stream, stop: HubStop(Arc::clone(hub)) });
     spawn(slot, Arc::clone(hub), BufReader::new(reader), Arc::new(std::sync::Mutex::new(writer)), true);
 }
 
@@ -524,6 +528,42 @@ fn overlong() -> String {
 fn write_value(writer: &Arc<std::sync::Mutex<Box<dyn Write + Send>>>, value: &Value) -> Result<(), LinkError> {
     let mut guard = lock(writer);
     wire::write_reply_line(&mut *guard, value)
+}
+
+/// The server's stop flag, read through the hub a connection already holds.
+struct HubStop(Arc<Hub>);
+
+impl std::ops::Deref for HubStop {
+    type Target = AtomicBool;
+
+    fn deref(&self) -> &AtomicBool {
+        &self.0.stop
+    }
+}
+
+/// The write half of a socket or TCP connection. Each call hands the stream at most
+/// [`WRITE_CHUNK`] bytes and fails with `ConnectionAborted` once the server is stopping.
+///
+/// The send timeout bounds each wait for buffer space, not a whole reply. A peer that keeps reading
+/// a little of a large reply or frame would otherwise hold the connection thread, and with it
+/// [`super::Server::shutdown`], until the last byte. Windows pipes are not wrapped: `PipeTransport`
+/// bounds a whole write itself.
+struct Stoppable<W, S> {
+    inner: W,
+    stop: S,
+}
+
+impl<W: Write, S: std::ops::Deref<Target = AtomicBool>> Write for Stoppable<W, S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "server is stopping"));
+        }
+        self.inner.write(&buf[..buf.len().min(WRITE_CHUNK)])
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 /// Retries reads that time out, retaining a split record while enforcing its completion deadline.
@@ -759,6 +799,76 @@ mod tests {
             std::thread::yield_now();
         };
         assert_a_large_write_waits_for_its_reader(accepted, peer);
+    }
+
+    /// Takes every byte it is handed and sets the stop flag on its `stop_after`th call: a peer that
+    /// keeps reading while the server stops.
+    struct Draining {
+        seen: usize,
+        calls: usize,
+        stop_after: usize,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Write for Draining {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.calls += 1;
+            self.seen += buf.len();
+            if self.calls == self.stop_after {
+                self.stop.store(true, Ordering::SeqCst);
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_large_write_stops_at_the_next_chunk_once_the_server_stops() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let inner = Draining { seen: 0, calls: 0, stop_after: 2, stop: Arc::clone(&stop) };
+        let mut writer = Stoppable { inner, stop: Arc::clone(&stop) };
+        let err = writer.write_all(&vec![0u8; 16 * WRITE_CHUNK]).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::ConnectionAborted);
+        assert_eq!(writer.inner.calls, 2, "no chunk is handed to the stream after the stop");
+        assert_eq!(writer.inner.seen, 2 * WRITE_CHUNK);
+    }
+
+    #[test]
+    fn a_stopping_server_leaves_a_reply_that_a_peer_still_reads() {
+        use super::super::tcp;
+
+        let bound = tcp::bind_loopback(0).unwrap();
+        let mut peer = std::net::TcpStream::connect(("127.0.0.1", bound.port)).unwrap();
+        let accepted = loop {
+            if let Some(stream) = tcp::poll_accept(&bound.listener).unwrap() {
+                break stream;
+            }
+            std::thread::yield_now();
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut writer = Stoppable { inner: accepted, stop: Arc::clone(&stop) };
+        // Far more than the loopback buffers hold, so the write is still running when the peer starts reading.
+        let sent = vec![7u8; 32 * 1024 * 1024];
+        let mut seen = Vec::new();
+        let wrote = std::thread::scope(|scope| {
+            let writing = scope.spawn(|| {
+                let wrote = writer.write_all(&sent);
+                drop(writer);
+                wrote
+            });
+            // The peer reads the first bytes, the server stops, and the peer keeps reading to the end.
+            let mut first = [0u8; 1];
+            peer.read_exact(&mut first).unwrap();
+            stop.store(true, Ordering::SeqCst);
+            seen.extend_from_slice(&first);
+            peer.read_to_end(&mut seen).unwrap();
+            writing.join().unwrap()
+        });
+        assert_eq!(wrote.unwrap_err().kind(), std::io::ErrorKind::ConnectionAborted, "the write ran to the end after the stop");
+        assert!(seen.len() < sent.len(), "the peer read the whole reply: {} bytes", seen.len());
     }
 
     #[test]
