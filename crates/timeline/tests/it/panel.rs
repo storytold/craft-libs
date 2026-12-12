@@ -2333,3 +2333,87 @@ fn a_locked_clip_is_picked_only_where_the_app_lets_locked_clips_be_picked() {
         assert_eq!(panel.committed_move(), None, "pickable {pickable}: the locked clip does not move");
     }
 }
+
+/// The time shift and track shift of the last committed move.
+fn committed_shift(panel: &Panel) -> Option<(Tick, i32)> {
+    panel.clip_events().into_iter().rev().find_map(|event| match event {
+        EditEvent::Commit { after: ClipEdit::Move { delta, track_delta, .. }, .. } => Some((delta, track_delta)),
+        _ => None,
+    })
+}
+
+/// From clip 1's body on V1 to V2's row, two seconds later.
+fn up_and_later(panel: &Panel) -> (Pos2, Pos2) {
+    (panel.at(V1, CLIP_START_SECONDS + 1.0), panel.at(V2, CLIP_START_SECONDS + 3.0))
+}
+
+#[trial]
+fn a_drag_to_another_track_moves_the_clip_in_time_as_well() {
+    let mut panel = panel();
+    let (from, to) = up_and_later(&panel);
+    panel.fixture.drag_hold_at(from, to - from);
+    panel.fixture.release_at(to);
+    let (delta, track_delta) = committed_shift(&panel).expect("the drag commits a move");
+    assert_ne!(track_delta, 0, "premise: the drag reaches another track");
+    assert_ne!(delta, Tick::ZERO, "premise: without Shift the pointer's time counts");
+}
+
+#[trial]
+fn a_shift_drag_moves_a_clip_to_another_track_without_changing_its_time() {
+    let mut panel = panel();
+    let (from, to) = up_and_later(&panel);
+    panel.fixture.hold(Modifiers::SHIFT);
+    panel.fixture.drag_hold_at(from, to - from);
+    panel.fixture.release_at(to);
+    panel.fixture.hold(Modifiers::NONE);
+    let (delta, track_delta) = committed_shift(&panel).expect("the drag commits a move");
+    assert_ne!(track_delta, 0, "the clip changes track");
+    assert_eq!(delta, Tick::ZERO, "and keeps its time");
+}
+
+#[trial]
+fn releasing_shift_during_a_drag_frees_the_time_again() {
+    let mut panel = panel();
+    let (from, to) = up_and_later(&panel);
+    panel.fixture.hold(Modifiers::SHIFT);
+    panel.fixture.drag_hold_at(from, to - from);
+    panel.fixture.hold(Modifiers::NONE);
+    let on = to + Vec2::new(8.0, 0.0);
+    panel.fixture.frame(vec![moved(on)]);
+    panel.fixture.release_at(on);
+    let (delta, _) = committed_shift(&panel).expect("the drag commits a move");
+    assert_ne!(delta, Tick::ZERO, "with Shift up, the pointer's time counts again");
+}
+
+#[trial]
+fn a_shift_drag_never_changes_the_selection() {
+    for selected in [vec![ClipId(3)], vec![ClipId(1), ClipId(3)]] {
+        let mut panel = panel();
+        let held = selected.clone();
+        panel.set(move |sequence| {
+            sequence.clips.push((ClipId(3), V1, span(9.0, 12.0)));
+            sequence.selection = held;
+        });
+        let (from, to) = up_and_later(&panel);
+        panel.fixture.hold(Modifiers::SHIFT);
+        panel.fixture.drag_hold_at(from, to - from);
+        panel.fixture.release_at(to);
+        panel.fixture.hold(Modifiers::NONE);
+        assert_eq!(panel.selection(), selected, "a drag with Shift held selects and deselects nothing");
+        assert!(panel.committed_move().is_some_and(|clips| clips.contains(&ClipId(1))), "and still moves the pressed clip");
+    }
+}
+
+#[trial]
+fn a_shift_click_still_adds_to_the_selection() {
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips.push((ClipId(3), V1, span(9.0, 12.0)));
+        sequence.selection = vec![ClipId(3)];
+    });
+    let on = panel.at(V1, CLIP_START_SECONDS + 1.0);
+    panel.fixture.hold(Modifiers::SHIFT);
+    panel.fixture.click_at(on);
+    panel.fixture.hold(Modifiers::NONE);
+    assert_eq!(panel.selection(), vec![ClipId(1), ClipId(3)]);
+}
