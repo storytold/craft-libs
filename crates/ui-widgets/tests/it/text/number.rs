@@ -947,6 +947,47 @@ fn a_drag_along_a_restoring_popup_slider_with_a_step_lands_on_the_step() {
     assert!(held > 50.0 && (held / 10.0).fract() == 0.0, "the drag moved the value along the step's stops: {held}");
 }
 
+/// A restoring popup slider whose step has a stop off the commit decimals keeps the pointer on those decimals: with a
+/// step of zero (no stops) or an end off the whole numbers, a drag that sweeps towards the end and back still runs, in
+/// whole numbers, and ends where the pointer is.
+#[trial]
+fn a_restoring_popup_slider_with_a_step_off_the_commit_decimals_follows_the_pointer() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::pointer;
+    fn field(ui: &mut Ui, data: &mut craft_ui::testing::StoryData, step: f64, end: f64) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Opacity", data.bind("value", Some(10.0)))
+            .range(0.0..=100.0)
+            .commit_decimals(0)
+            .step(step)
+            .popup_slider(0.0..=end)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    type Show = fn(&mut Ui, &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput;
+    let cases: [(f64, f64, Show); 2] = [(0.0, 100.0, |ui, data| field(ui, data, 0.0, 100.0)), (10.0, 99.5, |ui, data| field(ui, data, 10.0, 99.5))];
+    for (step, end, show) in cases {
+        let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_off_grid_step", show));
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        fixture.click(&chevron).settle();
+        let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+        let at = |fraction: f32| egui::pos2(track.left() + track.width() * fraction, track.center().y);
+        fixture.drag_hold_at(at(0.23), at(0.85) - at(0.23));
+        // Through the last stops before the end, where a step's stop can lie off the whole numbers, and back.
+        for hundredth in 86..=93 {
+            fixture.frame(vec![pointer::moved(at(hundredth as f32 / 100.0))]);
+        }
+        fixture.frame(vec![pointer::moved(at(0.5))]);
+        fixture.settle();
+        let held: f64 = fixture.data().value("value", Some(10.0)).expect("a value");
+        assert!(
+            (30.0..70.0).contains(&held) && held.fract() == 0.0,
+            "step {step} to {end}: the drag still followed the pointer back to the middle, in whole numbers: {held}"
+        );
+    }
+}
+
 /// A glyph label inside the field is a scrub handle at the field's start: it lies before the text without
 /// overlapping it, and a drag on it scrubs the value, in edit too.
 #[trial]
