@@ -725,8 +725,22 @@ fn decode_run<const P: u8>(
 
 /// Decode a lossless JPEG stream. `max_samples` bounds the allocation (hostile headers).
 pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
+    decode_frame(d, max_samples, false)
+}
+
+/// A self-contained scan, including EOI. In a Canon maker-note TIFF
+/// the stream can run up to EOF without a separate strip byte count.
+#[cfg(feature = "cr2")]
+pub(crate) fn decode_complete(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
+    decode_frame(d, max_samples, true)
+}
+
+fn decode_frame(d: &[u8], max_samples: usize, complete: bool) -> Result<Frame, RawError> {
     let h = parse_header(d)?;
     check_full_resolution(&h)?;
+    if complete && (h.predictor == 8 || h.restart != 0) {
+        return Err(err("expected a single uninterrupted JPEG scan"));
+    }
     if h.predictor == 8 {
         return hasselblad_frame(d, &h, max_samples);
     }
@@ -814,6 +828,12 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
         first_line = false;
         if br.overrun > 64 * 8 {
             return Err(err("entropy data exhausted"));
+        }
+    }
+    if complete {
+        br.fill();
+        if br.marker != Some(0xd9) || br.overrun > br.bits || br.bits - br.overrun >= 8 {
+            return Err(err("incomplete lossless JPEG scan"));
         }
     }
     if h.pt > 0 {

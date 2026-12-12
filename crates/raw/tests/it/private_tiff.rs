@@ -1,0 +1,175 @@
+//! Synthetic containers plus optional CC0 raw.pixls.us files. See docs/private-tiff.md.
+use craft_raw::{Limits, RawData, RawError, RawFormat, Rect, decode, decode_with, ljpeg, probe_info, probe_info_with};
+use craft_tiff::{ByteOrder, IfdBuilder, ImageData, Tiff, TiffWriter, Value, tags as t};
+use sha2::{Digest, Sha256};
+
+fn image(w: u32, h: u32, planes: u16, data: Vec<Vec<u8>>) -> IfdBuilder {
+    let mut i = IfdBuilder::new();
+    i.set(t::IMAGE_WIDTH, Value::Long(vec![w]));
+    i.set(t::IMAGE_LENGTH, Value::Long(vec![h]));
+    i.set(t::BITS_PER_SAMPLE, Value::Short(vec![8; planes as usize]));
+    i.set(t::SAMPLES_PER_PIXEL, Value::Short(vec![planes]));
+    i.set(t::PHOTOMETRIC, Value::Short(vec![if planes == 1 { 1 } else { 2 }]));
+    i.set_image(ImageData::Strips { rows_per_strip: h, strips: data });
+    i
+}
+
+fn canon(stream: &[u8], end: bool, width: u32) -> Vec<u8> {
+    let mut root = image(4, 2, 3, vec![vec![42; 24]]);
+    root.set(t::MAKE, Value::Ascii("Canon".into()));
+    let mut exif = IfdBuilder::new();
+    exif.set(t::PIXEL_X_DIMENSION, Value::Long(vec![width]));
+    exif.set(t::PIXEL_Y_DIMENSION, Value::Long(vec![12]));
+    let mut note = IfdBuilder::new();
+    note.set(0x81, Value::Long(vec![0]));
+    if end {
+        note.set(0x82, Value::Long(vec![0]));
+    }
+    let writer = TiffWriter::new(ByteOrder::Little, false);
+    exif.set(t::MAKER_NOTE, Value::Undefined(writer.write(&[note]).unwrap()[8..].to_vec()));
+    root.set_child(t::EXIF_IFD, exif);
+    let mut bytes = writer.write(&[root]).unwrap();
+    let offset = Tiff::parse(&bytes).unwrap().exif().unwrap().get(t::MAKER_NOTE).unwrap().offset as usize;
+    bytes.extend([0; 37]);
+    let start = bytes.len() as u32;
+    bytes[offset + 10..offset + 14].copy_from_slice(&start.to_le_bytes());
+    bytes.extend(stream);
+    if end {
+        let stop = bytes.len() as u32;
+        bytes[offset + 22..offset + 26].copy_from_slice(&stop.to_le_bytes());
+        bytes.extend([0xff, 0xd8, 0xff, 0xd9]);
+    }
+    bytes
+}
+
+fn check_limits(bytes: &[u8], n: usize) {
+    let mut limits = Limits::default();
+    limits.max_samples = n - 1;
+    assert!(matches!(decode_with(bytes, &limits), Err(RawError::Limit(_))));
+    assert!(matches!(probe_info_with(bytes, &limits), Err(RawError::Limit(_))));
+}
+
+#[test]
+fn canon_two_rows_per_scanline_and_absolute_end() {
+    let pixels: Vec<_> = (0..32 * 16).map(|v| (v * 7) as u16).collect();
+    let stream = ljpeg::encode(&pixels, 32, 8, 2, 12, 1, 0);
+    for end in [false, true] {
+        let bytes = canon(&stream, end, 24);
+        let raw = decode(&bytes).unwrap();
+        assert_eq!((raw.width, raw.height), (32, 16));
+        assert_eq!(raw.crop, Rect::new(4, 2, 24, 12));
+        assert_eq!(raw.data, RawData::U16(pixels.clone()));
+        check_limits(&bytes, pixels.len());
+        for cut in [0, stream.len() / 2, stream.len() - 2, stream.len() - 1] {
+            assert!(decode(&canon(&stream[..cut], end, 24)).is_err());
+        }
+    }
+    // A premature EOI (even with a real EOI later) must not supply
+    // synthetic zero bits to finish the last predictors.
+    let mut cut = stream.clone();
+    let n = cut.len();
+    cut[n - 6..n - 4].copy_from_slice(&[0xff, 0xd9]);
+    assert!(decode(&canon(&cut, true, 24)).is_err());
+    let mut file = canon(&stream, true, 24);
+    let offset = Tiff::parse(&file).unwrap().exif().unwrap().get(t::MAKER_NOTE).unwrap().offset as usize;
+    file[offset + 22..offset + 26].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(decode(&file).is_err());
+    assert!(decode(&canon(&stream, true, 33)).is_err());
+    assert!(decode(&canon(&ljpeg::encode(&pixels, 32, 16, 1, 12, 1, 0), false, 24)).is_err());
+}
+
+fn kodak(table: Vec<u16>, data: Vec<u8>, planar: bool) -> Vec<u8> {
+    let mut root = image(4, 2, 1, vec![vec![55; 8]]);
+    root.set(t::MAKE, Value::Ascii("KODAK".into()));
+    root.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![1]));
+    root.set(0x123, Value::Short(table));
+    if planar {
+        let mut preview = image(4, 2, 3, vec![vec![55; 8]; 3]);
+        preview.set(t::PLANAR_CONFIGURATION, Value::Short(vec![2]));
+        root.add_sub_ifd(preview);
+    }
+    let mut sensor = image(32, 16, 1, vec![data]);
+    sensor.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![0]));
+    root.add_sub_ifd(sensor);
+    TiffWriter::new(ByteOrder::Little, false).write(&[root]).unwrap()
+}
+
+#[test]
+fn kodak_uses_parent_curve_and_skips_rgb_planes() {
+    let table: Vec<u16> = (0..256).map(|v| v * 30).collect();
+    let data: Vec<u8> = (0..512).map(|i| i as u8).collect();
+    let bytes = kodak(table.clone(), data.clone(), true);
+    let raw = decode(&bytes).unwrap();
+    assert_eq!(raw.data, RawData::U16(data.iter().map(|&v| table[v as usize]).collect()));
+    assert_eq!((raw.white, raw.bits), (vec![7650.0], 13));
+    assert_eq!(raw.active_area, Rect::new(2, 0, 28, 16));
+    check_limits(&bytes, 512);
+    assert!(decode(&kodak(table.clone(), data[..511].to_vec(), true)).is_err());
+    assert!(decode(&kodak(table.clone(), data.clone(), false)).is_err());
+    assert!(decode(&kodak(table[..255].to_vec(), data.clone(), true)).is_err());
+    let mut broken = table;
+    broken[4] = 0;
+    assert!(decode(&kodak(broken, data, true)).is_err());
+}
+
+#[test]
+fn public_sensor_buffers() {
+    let Some(dir) = std::env::var_os("CRAFT_RAW_PRIVATE_TIFF_DIR") else { return };
+    for (id, w, h, area, wb, hash) in [
+        (
+            1958,
+            2496,
+            1662,
+            Rect::new(16, 6, 2464, 1648),
+            Some([829. / 512., 1., 700. / 512.]),
+            "ae88c83cbedb7ae0a1b2134a394074a4289e3696afef5c79e4cec7f5e597ee2d",
+        ),
+        (
+            3194,
+            4082,
+            2718,
+            Rect::new(8, 6, 4064, 2704),
+            Some([807. / 512., 1., 632. / 512.]),
+            "7481a1c264e097282cebae680fae766d81d937bd4a3d64996fb178cdd6c507e4",
+        ),
+        (2465, 1280, 1024, Rect::new(2, 0, 1276, 1024), None, "4f7b19d85abceba7b66776b06a166328902fc7844132db03ed80dcfef73844c5"),
+    ] {
+        let file = std::fs::read(std::path::Path::new(&dir).join(format!("{id}.TIF"))).unwrap();
+        let raw = decode(&file).unwrap();
+        let header = probe_info(&file).unwrap();
+        assert_eq!((raw.width, raw.height), (w, h));
+        assert_eq!(raw.format, if id == 2465 { RawFormat::KodakDcs } else { RawFormat::Cr2 });
+        assert_eq!(raw.cfa.as_ref().unwrap().name(), "GRBG");
+        assert_eq!(header.cfa, raw.cfa);
+        assert_eq!(header.wb_multipliers, wb);
+        assert_eq!(raw.wb_multipliers, wb);
+        assert_eq!(header.crop, raw.crop);
+        assert_eq!(header.active_area, raw.active_area);
+        assert_eq!(Rect::new(raw.active_area.x + raw.crop.x, raw.active_area.y + raw.crop.y, raw.crop.width, raw.crop.height), area);
+        assert_eq!(raw.white, vec![if id == 2465 { 7855. } else { 4095. }]);
+        assert_eq!(raw.black.mean(), 0.);
+        let RawData::U16(p) = raw.data else { panic!() };
+        if id == 2465 {
+            // Each preview byte is a direct site sample. Verify channel
+            // order independently of the pinned hash, after linearization.
+            let tiff = Tiff::parse(&file).unwrap();
+            let rgb = &tiff.ifds[0].sub_ifds[0];
+            let offsets = rgb.u64s(t::STRIP_OFFSETS).unwrap();
+            let curve = raw.linearization_table.unwrap();
+            assert!(raw.linearized);
+            for (k, dx, dy) in [(0, 3, 4), (1, 4, 4), (2, 4, 5)] {
+                for y in 0..128 {
+                    for x in 0..160 {
+                        let code = file[offsets[k] as usize + y * 160 + x];
+                        assert_eq!(p[(8 * y + dy) * w + 8 * x + dx], curve[code as usize]);
+                    }
+                }
+            }
+        }
+        let mut digest = Sha256::new();
+        for chunk in p.chunks(8192) {
+            digest.update(chunk.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+        }
+        assert_eq!(format!("{:x}", digest.finalize()), hash);
+    }
+}

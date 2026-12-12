@@ -32,6 +32,7 @@
 //!   the whole area or no tag.
 //! - sRAW / mRAW (raw IFD tag `0xc6c5` = 4) hold subsampled YCbCr instead of a mosaic: see [`sraw`].
 
+pub(crate) mod legacy;
 mod sraw;
 
 use crate::shared::{active_rows, black_from_columns_sourced, white_from_data_sourced};
@@ -235,7 +236,10 @@ fn masked_columns(data: &[u16], width: usize, active: Rect, white: f32) -> Range
 pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> {
     let tiff = Tiff::parse(bytes)?;
     let ifd0 = tiff.ifds.first().ok_or_else(|| RawError::Corrupt("TIFF without IFDs".into()))?;
-    let raw = raw_ifd(&tiff).ok_or_else(|| RawError::Corrupt("CR2 without raw IFD".into()))?;
+    let Some(raw) = raw_ifd(&tiff) else {
+        let layout = legacy::layout(&tiff, bytes).ok_or_else(|| RawError::Corrupt("Canon TIFF without raw image".into()))?;
+        return layout.decode(ifd0, mode, limits);
+    };
     match raw.u32(SRAW_TYPE) {
         Some(SRAW_YCC) => return sraw::decode(bytes, &tiff, raw, mode, limits),
         Some(v) if v != 1 => return Err(RawError::Unsupported(format!("Canon raw type {v}"))),

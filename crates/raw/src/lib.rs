@@ -27,11 +27,11 @@
 //! | `dng` | Adobe DNG: uncompressed (any depth, packed), lossless JPEG, lossy JPEG, Deflate (integer and floating point), strips and tiles, CFA and LinearRaw, DNG 1.7 interleaved storage; reading and writing |
 //! | `jxl` | JPEG XL compressed DNG (DNG 1.7, compression 52546) through `jxl-oxide`; implies `dng` |
 //! | `crw` | Canon CRW (CIFF), decoded by `craft-crw` and returned through this crate's types |
-//! | `cr2` | Canon CR2: the sliced lossless-JPEG mosaic, and sRAW / mRAW (subsampled YCbCr) as linear RGB |
+//! | `cr2` | Canon TIFF: maker-note lossless JPEG, sliced CR2, and sRAW / mRAW (subsampled YCbCr) as linear RGB |
 //! | `mrw` | Minolta / Konica Minolta MRW: 12-bit packed and 16-bit word mosaics in the `\0MRM` block container |
 //! | `erf` | Epson ERF (R-D1 family): 12-bit samples in 16-byte blocks |
 //! | `mef` | Mamiya MEF (ZD): uncompressed 12-bit packed |
-//! | `kodak` | Kodak DCS520C TIFF: two-component lossless JPEG with a response curve |
+//! | `kodak` | Kodak DCS TIFF: uncompressed bytes or two-component lossless JPEG with a response curve |
 //! | `nef` | Nikon NEF and NRW: uncompressed, packed, Nikon's Huffman coding (lossless and lossy, 12 and 14 bits), small raw |
 //! | `rw2` | Panasonic RW2, Leica RWL and the older Panasonic / Leica RAW: packed, formats 4 and 6, format 8 prefix-coded strips, 16-bit words |
 //! | `raf` | Fujifilm RAF: uncompressed Bayer and X-Trans, Fujifilm's lossless and lossy compression, lens corrections |
@@ -359,6 +359,7 @@ pub type Result<T> = std::result::Result<T, RawError>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RawFormat {
     Dng,
+    /// Canon lossless-JPEG TIFF family, including pre-CR2 maker-note streams.
     Cr2,
     Cr3,
     Nef,
@@ -379,7 +380,7 @@ pub enum RawFormat {
     /// full-resolution CFA image with black/white levels, a default crop and `AsShotNeutral`):
     /// Hasselblad 3FR and FFF. Read by `vendor::hasselblad` (the DNG reader plus what Hasselblad adds).
     CfaTiff,
-    /// Kodak DCS520C TIFF: a two-component lossless JPEG CFA sub-IFD with a response curve (`vendor::kodak`).
+    /// Kodak DCS TIFF with a companded mosaic in a sub-IFD.
     KodakDcs,
     /// Epson ERF: a CFA sub-IFD of 12-bit samples in 16-byte blocks (`vendor::erf`).
     Erf,
@@ -462,6 +463,10 @@ pub fn probe(bytes: &[u8]) -> Option<RawFormat> {
         || ifd0.u64s(craft_tiff::tags::BITS_PER_SAMPLE).is_some_and(|b| b.iter().any(|v| matches!(v, 12 | 14)))
         || (model == "DSLR-A100" && ifd0.u16(craft_tiff::tags::COMPRESSION) == Some(6) && ifd0.contains(craft_tiff::tags::SUB_IFDS));
     if make.starts_with("CANON") && t.ifds.len() >= 4 && t.ifds[3].u16(craft_tiff::tags::COMPRESSION) == Some(6) {
+        return Some(RawFormat::Cr2);
+    }
+    #[cfg(feature = "cr2")]
+    if make.starts_with("CANON") && cr2::legacy::layout(&t, bytes).is_some() {
         return Some(RawFormat::Cr2);
     }
     if make.starts_with("NIKON") && has_cfa {

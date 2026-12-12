@@ -2,6 +2,8 @@
 # "verified" means a real file from this body decoded from sensor data in a corpus test or a recorded bulk check (source column).
 maker	camera	status	source
 Apple	iPhone 12 Pro Rear Wide Camera	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES)
+Canon	EOS-1D	verified	corpus: crates/raw/tests/it/private_tiff.rs (pinned sensor hash, camera preview check, docs/private-tiff.md)
+Canon	EOS-1Ds	verified	corpus: crates/raw/tests/it/private_tiff.rs (pinned sensor hash, camera preview check, docs/private-tiff.md)
 Canon	EOS 40D	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES)
 Canon	EOS 550D (EOS Digital Rebel T2i, EOS Kiss X4 Digital)	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES)
 Canon	EOS 5D Mark II	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES)
