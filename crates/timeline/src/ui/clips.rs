@@ -497,6 +497,8 @@ pub struct ClipLaneEvents {
     pub context: Option<(ContextTarget, Rect, Option<Pos2>)>,
     /// An edge click picked this edit point; `true` when Shift adds it to the selection.
     pub edit_point: Option<(EditPointInfo, bool)>,
+    /// The edit point whose edge was double-clicked.
+    pub open_edit_point: Option<EditPointInfo>,
     /// A click on the lane's backdrop picked the gap at this time.
     pub gap: Option<Tick>,
     /// A Track Select press at this time; `true` for the backward tool.
@@ -724,8 +726,9 @@ pub enum ClipFill {
 ///   `Pressed`, #259).
 /// - A click picks a clip: a click replaces, Shift toggles, Cmd/Ctrl toggles without linked partners (Premiere's),
 ///   reported as a [`SelectionChange`]; a double-click and a secondary click are reported. A click on an edge picks
-///   that edit point (Shift adds). A click on empty space picks the gap there and clears the selection (Shift or
-///   Cmd/Ctrl keeps it); a drag from it sweeps a marquee (Alt leaves the linked partners out).
+///   that edit point (Shift adds), and a double-click opens it. A click on empty space picks the gap there and clears
+///   the selection, the edit points' too (Shift or Cmd/Ctrl keeps it); a drag from it sweeps a marquee (Alt leaves the
+///   linked partners out).
 /// - Track Select reports the press time and moves what the host picked; Hand and a middle drag pan; Zoom reports a
 ///   click's time (Alt: out); Pen adds keys on the value lines.
 /// - A locked track draws stripes over its clips (over its whole lane under [`TimelineLook::Video`]) and its clips take
@@ -1079,7 +1082,10 @@ impl<'a> ClipLane<'a> {
                     pressing = Some((Some(clip), result.press));
                 }
                 if result.press.double_pressed() {
-                    events.open = Some(clip);
+                    // A double click on an edge opens its edit point, unless the press grabs the clip there.
+                    let picks = key != CLIP && self.tool.picks() && !result.press.mods.shift;
+                    events.open_edit_point = if picks { geometry.edit_point(&result.press) } else { None };
+                    events.open = events.open_edit_point.is_none().then_some(clip);
                 }
             }
         }
@@ -1333,7 +1339,7 @@ impl<'a> ClipLane<'a> {
             {
                 events.gap = Some(geometry.axis.tick_at(pos.x, geometry.lane.left()));
             }
-            if !press.mods.shift && !press.mods.cmd && !self.selection.is_empty() {
+            if !press.mods.shift && !press.mods.cmd && !(self.selection.is_empty() && self.edit_points.is_empty()) {
                 events.select = Some(SelectionChange::Clear);
             }
             return;
@@ -1346,11 +1352,7 @@ impl<'a> ClipLane<'a> {
             .filter_map(|part| cx.part_if_declared(part).map(|result| result.press))
             .find(primary_click);
         if let Some(press) = edge_click.filter(|_| picks) {
-            if let Some(start) = press.phase.start()
-                && let Grab::Edge { clip, edge, kind, .. } = geometry.grab(start.origin.x, press.mods)
-            {
-                events.edit_point = Some((EditPointInfo::new(clip, edge, kind), press.mods.shift));
-            }
+            events.edit_point = geometry.edit_point(&press).map(|point| (point, press.mods.shift));
             return;
         }
         for clip in &self.clips {
@@ -1901,6 +1903,14 @@ impl Lane<'_> {
                     }
             })
             .map(|other| other.id)
+    }
+
+    /// The edit point that `press` grabbed where it went down, of the kind its trim would be.
+    fn edit_point(&self, press: &PressState) -> Option<EditPointInfo> {
+        match self.grab(press.phase.start()?.origin.x, press.mods) {
+            Grab::Edge { clip, edge, kind, .. } => Some(EditPointInfo::new(clip, edge, kind)),
+            _ => None,
+        }
     }
 
     /// What a press of the tool at `x` grabs (FilmCraft `timeline_hit.rs:283` `grab_at`): the edge and the trim
