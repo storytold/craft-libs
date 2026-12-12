@@ -7,7 +7,7 @@ use super::host::desktop_scale_of;
 use super::native::{WindowAction, act};
 use super::shell::{base_shell, os_of};
 use super::viewport::{ViewportOpen, show_viewport, take_close_request};
-use super::{Record, WindowHost, WindowLevel, WindowSpec, app_away, is_document, opens_over, shared};
+use super::{FOCUS_HANDOFF_WAIT, Record, WindowHost, WindowLevel, WindowSpec, app_away, is_document, opens_over, shared};
 use crate::runtime::egui::{areas, input as raw_input, pass, viewports};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::memory::sub;
@@ -26,8 +26,12 @@ pub(crate) struct LiftOpen {
     pub rect: Rect,
     /// Its opacity after the open or close fade and the overlay's own opacity.
     pub opacity: f32,
-    /// A tooltip takes no pointer, and is lifted only over a layer that is.
+    /// Whether it fades in or out in this pass.
+    pub fading: bool,
+    /// A tooltip is lifted only over a layer that is.
     pub tooltip: bool,
+    /// Whether the layer takes the pointer; the window of one that does not lets it through.
+    pub takes_pointer: bool,
 }
 
 /// A layer shown in a window above the palettes.
@@ -44,11 +48,9 @@ struct Lift {
     frame: u64,
     /// The root frame in which this lift first showed.
     since: u64,
-    /// The windows it goes above that were shown then, the palettes and the lifted windows of the layers around it: one
-    /// that appears after comes up in front.
+    /// The windows it goes above that had come in front in an earlier frame, the palettes and the lifted windows of the
+    /// layers around it: this window comes in front of one that joins them.
     below: Vec<ViewportId>,
-    /// Tracks whether the app was away when this layer was last lifted.
-    app_away: bool,
     /// The buttons pressed in the lifted window that have not come up, and where the pointer last was, in the owner's
     /// points: a window that closes under a press gets no release.
     down: Vec<PointerButton>,
@@ -60,7 +62,8 @@ struct Lift {
 }
 
 impl Lift {
-    /// Whether the layer is still lifted in `frame`: it was shown in it or in the one before.
+    /// Whether the window's input still counts in `frame`: it was shown in it or in the one before. Whether the layer
+    /// is above the palettes now is [`Lifts::stands`].
     fn live(&self, frame: u64) -> bool {
         self.frame + 1 >= frame
     }
@@ -72,6 +75,12 @@ pub(super) struct Lifts {
     shown: Vec<Lift>,
     /// Keeps layers whose windows could not open, with their owner and last shown root frame.
     failed: Vec<(ViewportId, Id, u64)>,
+    /// The layers that show in no window above the palettes while the app is away or they fade, with their owner and the
+    /// root frame they were last shown in. The palettes stay as they are for them.
+    resting: Vec<(ViewportId, Id, u64)>,
+    /// The pass time until which the focus may be on its way between a lifted window and its owner
+    /// ([`focus_on_its_way`]).
+    focus_until: f64,
     /// The events of the lifted windows on their way to the window their layer is in.
     events: Vec<(ViewportId, Event)>,
     /// For each owner, the window of its own or of a lifted layer of it that the pointer was last reported in. A leave
@@ -93,6 +102,17 @@ struct Waiting {
 }
 
 impl Lifts {
+    /// Whether the window of the layer `id` of `owner` could not open the last time the layer tried.
+    fn refused(&self, owner: ViewportId, id: Id) -> bool {
+        self.failed.iter().any(|(of, layer, _)| *of == owner && *layer == id)
+    }
+
+    /// Whether `lift` shows its layer above the palettes in the root frame `frame`: its window was shown in it and did
+    /// not fail after. The record of a window shown before stays for its pending releases and drops ([`Lift::live`]).
+    fn stands(&self, lift: &Lift, frame: u64) -> bool {
+        lift.frame == frame && !self.refused(lift.owner, lift.layer)
+    }
+
     /// Whether `event`, reported by `window`, stands for `owner`: a leave does only while the pointer is in `window`.
     fn follow_pointer(&mut self, owner: ViewportId, window: ViewportId, event: &Event) -> bool {
         let inside = self.pointer.iter().position(|(of, _)| *of == owner);
@@ -122,6 +142,7 @@ pub(super) fn drop_closed_owners(ctx: &Context) {
         let lifts = &mut shared.lifts;
         open.extend(lifts.shown.iter().filter(|lift| lift.live(frame)).map(|lift| lift.owner));
         open.extend(lifts.failed.iter().filter(|(_, _, shown)| *shown + 1 >= frame).map(|(owner, _, _)| *owner));
+        lifts.resting.retain(|(_, _, shown)| *shown + 1 >= frame);
         lifts.shown.retain(|lift| open.contains(&lift.owner));
         lifts.failed.retain(|(owner, _, shown)| open.contains(owner) && *shown + 1 >= frame);
         lifts.events.retain(|(owner, _)| open.contains(owner));
@@ -138,7 +159,7 @@ pub(crate) fn has_lift_state(ctx: &Context, owner: ViewportId) -> bool {
     shared(ctx, |shared| {
         let lifts = &shared.lifts;
         lifts.shown.iter().any(|lift| lift.owner == owner)
-            || lifts.failed.iter().any(|(of, _, _)| *of == owner)
+            || lifts.failed.iter().chain(&lifts.resting).any(|(of, _, _)| *of == owner)
             || lifts.events.iter().any(|(of, _)| *of == owner)
             || lifts.pointer.iter().any(|(of, _)| *of == owner)
             || lifts.waiting.iter().any(|waiting| waiting.owner == owner)
@@ -232,7 +253,7 @@ pub(crate) fn lift_layer(ctx: &Context, open: LiftOpen) {
 fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     let Waiting { owner, around, open } = waiting;
     let owner = *owner;
-    if shared(ctx, |shared| shared.lifts.failed.iter().any(|(of, layer, _)| *of == owner && *layer == open.id)) {
+    if shared(ctx, |shared| shared.lifts.refused(owner, open.id)) {
         return;
     }
     let facts = viewports::current(ctx);
@@ -240,7 +261,8 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     let frame = pass::root_frame_nr(ctx);
     // A layer opened from inside a lifted one goes above that one's window too.
     let over_lifted = shared(ctx, |shared| {
-        let lifted = |lift: &&Lift| lift.owner == owner && lift.live(frame) && around.contains(&lift.layer);
+        // The layers around it were decided first in this pass.
+        let lifted = |lift: &&Lift| lift.owner == owner && shared.lifts.stands(lift, frame) && around.contains(&lift.layer);
         shared.lifts.shown.iter().filter(lifted).map(|lift| lift.rect.intersects(open.rect)).reduce(|any, over| any || over)
     });
     if open.tooltip && over_lifted.is_none() {
@@ -248,6 +270,17 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     }
     let placed = on_desktop(open.rect.translate(origin), desktop_scale_of(ctx, &facts));
     if over_lifted != Some(true) && !palettes.iter().any(|palette| palette.place.is_none_or(|place| place.intersects(placed))) {
+        return;
+    }
+    // While the app is away the palettes stand among the ordinary windows, behind the other app's, and a window above
+    // them would stay over that app. A window on Windows has no transparency: a layer that fades shows over black in it.
+    // The layer shows in its own window alone meanwhile, and above the palettes after.
+    if app_away(ctx) || (open.fading && os_of(ctx) == Os::Windows) {
+        shared(ctx, |shared| {
+            let resting = &mut shared.lifts.resting;
+            resting.retain(|(of, layer, _)| (*of, *layer) != (owner, open.id));
+            resting.push((owner, open.id, frame));
+        });
         return;
     }
     let id = sub(open.id, "lifted");
@@ -275,9 +308,12 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         record.opener = Some(owner);
         record.lifted = true;
     });
-    // On macOS the window opens shown, as showing it later would give it the keys a second time.
+    // On macOS the window opens shown, as showing it later would give it the keys a second time. Elsewhere its first
+    // pass runs hidden: on Windows that pass routes the window's messages, so the window shows with a press in it
+    // already leaving the focus alone. Where the OS window is not found then, a press can activate it, and the owner
+    // takes the focus back below.
     let late = os_of(ctx) != Os::Mac;
-    let spec = WindowSpec::popup().takes_focus(false).passes_pointer(open.tooltip).shown_after_first_paint(late);
+    let spec = WindowSpec::popup().takes_focus(false).passes_pointer(!open.takes_pointer).shown_after_first_paint(late);
     // The title is never shown; the platform layer finds the OS window by it.
     let title = format!("layer {:x}", id.value());
     let place = on_desktop(open.rect.translate(origin), ratio);
@@ -292,6 +328,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         position: Some(place.min),
         resizable: false,
         moved_by_app: false,
+        app_modal: false,
     };
     let pointed = cursor::system_so_far(ctx);
     show_viewport(ctx, &mount, |ui| {
@@ -304,21 +341,28 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         shared(ctx, |shared| shared.lifts.failed.push((owner, open.id, frame)));
         return;
     }
-    let away = app_away(ctx);
+    // What one frame's output tells several windows reaches them in no set order. This window comes in front of another
+    // one in the frame after that one came in front, so it always ends above.
+    let outer: Vec<ViewportId> = shared(ctx, |shared| {
+        let outer = |lift: &&Lift| lift.owner == owner && shared.lifts.stands(lift, frame) && around.contains(&lift.layer);
+        shared.lifts.shown.iter().filter(outer).map(|lift| lift.window).collect()
+    });
+    let shown = palettes.iter().filter(|palette| palette.shown).map(|palette| palette.window);
+    let in_front = |window: &ViewportId| PerViewport::<Record>::with(ctx, *window, |record| record.in_front_since).is_some_and(|since| since < frame);
+    let (below, coming): (Vec<ViewportId>, Vec<ViewportId>) = shown.chain(outer).partition(in_front);
+    if !coming.is_empty() {
+        raw_input::request_repaint_of(ctx, owner);
+    }
     // The window is part of its owner, not one of the app's windows; one that could not open is not among the shown.
-    let mut below: Vec<ViewportId> = palettes.iter().filter(|palette| palette.shown).map(|palette| palette.window).collect();
     let opens = shared(ctx, |shared| {
         let before = shared.shown.len();
         shared.shown.retain(|shown| *shown != window);
         if shared.shown.len() == before {
             return None;
         }
-        let outer = |lift: &&Lift| lift.owner == owner && lift.frame == frame && around.contains(&lift.layer);
-        below.extend(shared.lifts.shown.iter().filter(outer).map(|lift| lift.window));
         match shared.lifts.shown.iter_mut().find(|lift| lift.window == window) {
             Some(lift) => {
-                let covered = below.iter().any(|window| !lift.below.contains(window)) || (lift.app_away && !away);
-                lift.app_away = away;
+                let covered = below.iter().any(|window| !lift.below.contains(window));
                 (lift.rect, lift.ratio, lift.frame, lift.below) = (open.rect, ratio, frame, below);
                 Some((false, covered))
             }
@@ -333,7 +377,6 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
                     frame,
                     since: frame,
                     below,
-                    app_away: away,
                     down: Vec::new(),
                     at,
                     hovered_files: Vec::new(),
@@ -347,9 +390,13 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     if open.opacity < 1.0 && on_screen {
         areas::clip_layer_out(ctx, open.layer, open.rect);
     }
-    // An app without the focus has its palettes, and this window, among the ordinary windows.
-    if covered && !away {
+    if covered {
         viewports::restack(ctx, window);
+    }
+    if opens && os_of(ctx) != Os::Windows && facts.focus_reported {
+        // The window system may give the new window the focus.
+        let until = pass::now(ctx) + FOCUS_HANDOFF_WAIT;
+        shared(ctx, |shared| shared.lifts.focus_until = until);
     }
     // The keys belong to the owner. A press may give the window the focus, and macOS gives it to a window that appears:
     // an owner that had the focus takes it back, in the same frame where the window appears in it.
@@ -390,13 +437,38 @@ fn palettes_beside(ctx: &Context, owner: ViewportId) -> Vec<PaletteAt> {
     viewports::reported(ctx).into_iter().filter(|(window, _)| *window != owner).filter_map(covering).collect()
 }
 
-/// Whether the layer `id` of the running viewport is lifted, in this root frame or the last.
+/// Whether the layer `id` of the running viewport, whose body ran in this pass, shows above the palettes, or only waits to
+/// ([`Lifts::resting`]).
 pub(super) fn is_lifted(ctx: &Context, id: Id) -> bool {
     let (owner, frame) = (pass::current_viewport(ctx), pass::root_frame_nr(ctx));
-    shared(ctx, |shared| shared.lifts.shown.iter().any(|lift| lift.layer == id && lift.owner == owner && lift.live(frame)))
+    shared(ctx, |shared| {
+        let lifts = &shared.lifts;
+        lifts.shown.iter().any(|lift| lift.layer == id && lift.owner == owner && lifts.stands(lift, frame))
+            || lifts.resting.contains(&(owner, id, frame))
+    })
 }
 
-/// The first step of the input hook. The pointer events of a lifted window go to the window its layer is in, at the
+/// The pass time until which the focus may be on its way between a lifted window and its owner, at the pass time `now`:
+/// [`FOCUS_HANDOFF_WAIT`] after such a window appeared where the window system may give it the focus, was last pressed or
+/// last had the focus. No window of the app reports the focus meanwhile, and the app is not away.
+pub(super) fn focus_on_its_way(ctx: &Context, now: f64) -> Option<f64> {
+    let frame = pass::root_frame_nr(ctx);
+    let live: Vec<(ViewportId, bool)> =
+        shared(ctx, |shared| shared.lifts.shown.iter().filter(|lift| lift.live(frame)).map(|lift| (lift.window, !lift.down.is_empty())).collect());
+    let has_focus = |window: ViewportId| {
+        PerViewport::<Record>::with_existing(ctx, window, |record| record.facts.is_some_and(|facts| facts.focus_reported)).unwrap_or(false)
+    };
+    let held = live.into_iter().any(|(window, pressed)| pressed || has_focus(window));
+    shared(ctx, |shared| {
+        let until = &mut shared.lifts.focus_until;
+        if held {
+            *until = now + FOCUS_HANDOFF_WAIT;
+        }
+        (now < *until).then_some(*until)
+    })
+}
+
+/// The first step of the input hook, ahead of the input filter. The pointer events of a lifted window go to the window its layer is in, at the
 /// same place, and so do its keys while it has the focus. They join that window's next input, ahead of its own events,
 /// which came later. While a lifted window has the focus, its owner reads as focused: the two are one window to the
 /// user. Files hovering over a lifted window repeat in the owner's inputs until they leave; drops move once.

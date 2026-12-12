@@ -1,7 +1,8 @@
-//! The kit's window driver gives focus and close requests to one child of several.
+//! The kit's window driver gives focus, close requests and files to one child of several, gives each child its window
+//! facts and tells which window came to the front last.
 
 use craft_ui_test_kit::windows::Windows;
-use egui::{ViewportBuilder, ViewportId, ViewportInfo};
+use egui::{Pos2, Rect, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo, WindowLevel};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -17,6 +18,78 @@ fn run(kit: &Windows) -> BTreeMap<&'static str, (bool, bool)> {
         }
     });
     seen.into_inner()
+}
+
+/// Opens children from the root as `builders` say and returns the facts each window reports after.
+fn open(kit: &Windows, builders: &[(&str, ViewportBuilder)]) -> Vec<ViewportInfo> {
+    kit.frame(Vec::new(), Vec::new(), |ui| {
+        for (name, builder) in builders {
+            ui.ctx().show_viewport_immediate(ViewportId::from_hash_of(name), builder.clone(), |_, _| {});
+        }
+    });
+    builders.iter().map(|(name, _)| kit.facts(ViewportId::from_hash_of(name))).collect()
+}
+
+/// A child of the root reports the facts `child_info` gave, a transparent one included, unless it is transparent, opens
+/// inactive and opens at a place: that one reports where its builder put it, without the focus.
+#[test]
+fn a_transparent_child_of_the_root_keeps_the_given_facts_unless_it_opens_placed_and_inactive() {
+    let kit = Windows::new();
+    let given = Rect::from_min_size(Pos2::new(30.0, 40.0), Vec2::new(200.0, 100.0));
+    kit.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(given), outer_rect: Some(given), ..ViewportInfo::default() });
+    let transparent = || ViewportBuilder::default().with_transparent(true);
+    let placed = Rect::from_min_size(Pos2::new(5.0, 6.0), Vec2::new(70.0, 80.0));
+    let own = transparent().with_active(false).with_position(placed.min).with_inner_size(placed.size());
+    let facts = open(
+        &kit,
+        &[("plain", transparent()), ("inactive", transparent().with_active(false)), ("active", transparent().with_active(true)), ("own", own)],
+    );
+    for shared in &facts[..3] {
+        assert_eq!((shared.inner_rect, shared.focused), (Some(given), Some(false)), "the given facts");
+    }
+    assert_eq!((facts[3].inner_rect, facts[3].focused), (Some(placed), Some(false)), "the builder's place");
+}
+
+/// Files over a named child reach only that child, though another child's pass runs before its own.
+#[test]
+fn files_over_a_named_child_reach_only_it() {
+    let kit = Windows::new();
+    let seen = RefCell::new(BTreeMap::new());
+    let hovered = vec![egui::HoveredFile::default()];
+    kit.frame_with_files_over(Vec::new(), ViewportId::from_hash_of("b"), hovered, vec!["file.png".to_owned()], |ui| {
+        let files = |ui: &egui::Ui| ui.ctx().input(|input| (input.raw.hovered_files.len(), input.raw.dropped_files.len()));
+        seen.borrow_mut().insert("root", files(ui));
+        for name in ["a", "b", "c"] {
+            ui.ctx().show_viewport_immediate(ViewportId::from_hash_of(name), ViewportBuilder::default(), |ui, _| {
+                seen.borrow_mut().insert(name, files(ui));
+            });
+        }
+    });
+    assert_eq!(seen.into_inner(), BTreeMap::from([("root", (0, 0)), ("a", (0, 0)), ("b", (1, 1)), ("c", (0, 0))]));
+}
+
+/// The window that came above the ordinary ones last is in front; one that leaves their level is behind, and windows
+/// raised by one pass's output have no order.
+#[test]
+fn the_window_raised_last_is_in_front() {
+    let kit = Windows::new();
+    let top = || ViewportBuilder::default().with_always_on_top();
+    let (a, b) = (ViewportId::from_hash_of("a"), ViewportId::from_hash_of("b"));
+    let raise = |raised: &[(ViewportId, WindowLevel)]| {
+        kit.frame(Vec::new(), Vec::new(), |ui| {
+            for (name, builder) in [("a", top()), ("b", top())] {
+                ui.ctx().show_viewport_immediate(ViewportId::from_hash_of(name), builder, |_, _| {});
+            }
+            for (window, level) in raised {
+                ui.ctx().send_viewport_cmd_to(*window, ViewportCommand::WindowLevel(*level));
+            }
+        });
+        (kit.in_front(a, b), kit.in_front(b, a))
+    };
+    assert_eq!(raise(&[]), (false, true), "b opened last");
+    assert_eq!(raise(&[(a, WindowLevel::AlwaysOnTop)]), (true, false), "a was raised");
+    assert_eq!(raise(&[(a, WindowLevel::Normal)]), (false, true), "a left the level");
+    assert_eq!(raise(&[(a, WindowLevel::AlwaysOnTop), (b, WindowLevel::AlwaysOnTop)]), (false, false), "one output raises both");
 }
 
 #[test]

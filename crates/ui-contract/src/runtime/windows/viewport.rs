@@ -35,6 +35,8 @@ pub(crate) struct ViewportOpen<'a> {
     pub resizable: bool,
     /// Whether the app moves the window from its move band, from the container's overlay (`Overlay::moved_by_app`).
     pub moved_by_app: bool,
+    /// Whether the window holds an app-modal layer, which lowers the palettes: the window appears once they are.
+    pub app_modal: bool,
 }
 
 /// Opens the OS viewport of a mount and runs `body` once for each pass it gets: with the saved placement, the OS
@@ -80,6 +82,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let (chrome, captions) = frame_of_spec(ctx, spec);
     let tool_window = spec.kind == WindowKind::Tool && !spec.taskbar;
     let owner = crate::runtime::egui::pass::current_viewport(ctx);
+    let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+    let waits = open.app_modal && !opened && palette_on_top(ctx, viewport);
     let (standing, window_state) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let recreated = tool_window_recreated(os, record.tool_window, tool_window);
         // A window saved maximized opens maximized, over the saved normal size it opens at, which it comes back to when
@@ -100,7 +104,10 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         record.min_size = open.limits.0;
         record.moved_by_app = open.moved_by_app;
         record.cancel_to = cancel_to;
-        record.awaiting_first_paint |= spec.shown_after_first_paint && record.facts.is_none();
+        if waits && record.facts.is_none() {
+            record.awaits_palettes = Some(frame + PALETTES_LOWER_WITHIN);
+        }
+        record.awaiting_first_paint |= (spec.shown_after_first_paint || record.awaits_palettes.is_some()) && record.facts.is_none();
         if record.title.as_deref() != Some(open.title) {
             record.title = Some(open.title.to_owned());
             // A routed window keeps its handle: the title the system shows changes after this pass.
@@ -111,15 +118,21 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         }
         (record.level.get_or_insert(spec.level).standing(viewport, state, os), window_state)
     });
-    if standing.lowered {
-        shared(ctx, |shared| shared.lowered = true);
-    }
     // A palette also yields to the root window's layers: hidden while an app-modal layer shows, or while a popup over
     // its window shows.
     let yields = yields_to_root_layers(ctx, viewport);
     let hidden = !standing.shown || yields;
+    let newly = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let before = std::mem::replace(&mut record.lowered, standing.lowered);
+        !before || (record.hidden && !hidden)
+    });
+    if standing.lowered {
+        shared(ctx, |shared| {
+            shared.lowered = true;
+            shared.lowered_anew |= newly;
+        });
+    }
     let yields_to_popup = standing.shown && yields && !shared(ctx, |shared| shared.palettes_yield.all);
-    let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
     let appeared = PerViewport::<Record>::with(ctx, viewport, |record| {
         let shown = record.level == Some(WindowLevel::Palette) && record.opener.is_none() && standing.shown;
         record.palette_shown_since = shown.then(|| record.palette_shown_since.unwrap_or(frame));
@@ -223,12 +236,22 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         ctx.request_repaint();
     }
     // A window opened hidden appears once its first pass ran; a window the app's state hides goes and comes back with
-    // it. The builder's visibility only opens the window: egui sends no change of it once the window is open.
+    // it. The builder's visibility only opens the window: egui sends no change of it once the window is open. A dialog's
+    // window waits for the palettes it lowers too, so it never shows under one.
+    let on_top = PerViewport::<Record>::with(ctx, viewport, |record| record.awaits_palettes.is_some_and(|until| frame < until))
+        && palette_on_top(ctx, viewport);
     let (reveal, changed) = PerViewport::<Record>::with(ctx, viewport, |record| {
-        let first = std::mem::take(&mut record.awaiting_first_paint);
         let changed = std::mem::replace(&mut record.hidden, hidden) != hidden;
+        if on_top {
+            return (false, changed);
+        }
+        record.awaits_palettes = None;
+        let first = std::mem::take(&mut record.awaiting_first_paint);
         (first || changed, changed)
     });
+    if on_top {
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
     if hidden && changed {
         PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = None);
         viewports::set_visible(ctx, viewport, false);
@@ -244,6 +267,30 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         }
         viewports::set_visible(ctx, viewport, true);
     }
+    PerViewport::<Record>::with(ctx, viewport, |record| {
+        let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
+        record.in_front_since = match record.in_front_since {
+            _ if hidden || on_top => None,
+            Some(since) if !reveal && !leveled => Some(since),
+            _ => Some(frame),
+        };
+    });
+}
+
+/// The root frames within which the palettes leave their level for an app-modal window that opens: its window shows after
+/// them in any case.
+const PALETTES_LOWER_WITHIN: u64 = 4;
+
+/// Whether a palette window other than `viewport` shows above every ordinary window, as it was last built. A Wayland
+/// compositor gives an app's windows no such level.
+fn palette_on_top(ctx: &Context, viewport: ViewportId) -> bool {
+    let on_top = |window: ViewportId| {
+        PerViewport::<Record>::with_existing(ctx, window, |record| {
+            record.level == Some(WindowLevel::Palette) && !record.hidden && !record.lifted && record.stood_at == Some(egui::WindowLevel::AlwaysOnTop)
+        })
+        .unwrap_or(false)
+    };
+    base_shell(ctx).window_positions() && viewports::reported(ctx).into_iter().any(|(window, _)| window != viewport && on_top(window))
 }
 
 /// Gives the focus back to the window that had it when the app's state showed `viewport` again, once `viewport`
@@ -393,6 +440,7 @@ pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&
         position: open.rect.map(|rect| rect.min),
         resizable: false,
         moved_by_app: false,
+        app_modal: false,
     };
     show_viewport(ctx, &mount, body);
 }

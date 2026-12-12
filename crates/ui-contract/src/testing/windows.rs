@@ -32,6 +32,11 @@ pub fn has_lift_state(ctx: &egui::Context, owner: egui::ViewportId) -> bool {
     crate::runtime::windows::has_lift_state(ctx, owner)
 }
 
+/// Whether a pass of `viewport` looked for its OS window, which the routing of the window's messages on Windows needs.
+pub fn sought_native(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    crate::runtime::windows::sought_native(ctx, viewport)
+}
+
 /// Whether the app runs the move of `viewport`'s window from its move band (`Overlay::moved_by_app`), as the window
 /// host knows it in the running pass.
 pub fn moved_by_app(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {

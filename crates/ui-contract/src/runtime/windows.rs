@@ -133,6 +133,8 @@ pub(crate) struct Shared {
     end_pending: bool,
     /// Whether a palette window stood lowered under an app-modal layer in this frame.
     lowered: bool,
+    /// Whether one came to stand so in this frame: it was lowered, opened or shown again.
+    lowered_anew: bool,
     /// Where the raise of the modal's window above the palettes it lowered stands.
     raise: Raise,
     /// The pass time at which the modal's window takes the keyboard from a window it blocks, until then.
@@ -187,6 +189,13 @@ pub(crate) struct Record {
     /// Whether the window is hidden because the app's state hides it (a palette while the main window is minimized or
     /// the root window shows an app-modal layer or a popup over it).
     hidden: bool,
+    /// Whether the window stood lowered under an app-modal layer when it was last built.
+    lowered: bool,
+    /// The level the window was last built at.
+    stood_at: Option<egui::WindowLevel>,
+    /// The root frame in which the window last came in front of the other windows at its level: it appeared or took the
+    /// level. `None` while the window is hidden.
+    in_front_since: Option<u64>,
     /// The root frame in which a palette without an opener became shown by the app's state.
     palette_shown_since: Option<u64>,
     /// The root frame since which only a popup of the root window over the window hides it: it shows again once the
@@ -211,6 +220,9 @@ pub(crate) struct Record {
     resizable: Option<bool>,
     /// Whether the window was opened hidden and its first pass has not run yet.
     awaiting_first_paint: bool,
+    /// For a window that opened with an app-modal layer while a palette stood above the ordinary windows: it stays hidden
+    /// until the palettes are lowered, at the latest until this root frame.
+    awaits_palettes: Option<u64>,
     /// The last OS move or resize the window was handed.
     handoff: Option<HandOff>,
     /// The geometry last written to the placement store, so an unchanged window writes nothing.
@@ -271,7 +283,7 @@ enum Raise {
     Waiting,
     /// A palette stood lowered in the last frame: the modal's window is raised in this one.
     Due,
-    /// The modal's window was raised.
+    /// The modal's window was raised. It is raised again for a palette that comes to stand lowered after.
     Done,
 }
 
@@ -307,6 +319,12 @@ fn shared<R>(ctx: &Context, f: impl FnOnce(&mut Shared) -> R) -> R {
 #[cfg(feature = "testing")]
 pub(crate) fn take_sent(ctx: &Context) -> Vec<(ViewportId, WindowAction)> {
     shared(ctx, |shared| std::mem::take(&mut shared.sent))
+}
+
+/// Whether a pass of `viewport` looked for its OS window ([`native::native_of`]).
+#[cfg(feature = "testing")]
+pub(crate) fn sought_native(ctx: &Context, viewport: ViewportId) -> bool {
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| record.native.is_some() || record.searched.is_some()).unwrap_or(false)
 }
 
 /// Whether the OS resizes `viewport`'s window from a frame of its own: it draws the frame (macOS `Inset`, a titled
@@ -902,6 +920,11 @@ fn in_family(ctx: &Context, viewport: ViewportId, window: ViewportId) -> bool {
     false
 }
 
+/// Whether [`show_viewport`] opened `viewport`'s window: not the root's or one the app opens itself.
+fn mounted(ctx: &Context, viewport: ViewportId) -> bool {
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| record.kind.is_some()).unwrap_or(false)
+}
+
 /// Whether no window of the app has focus, as the last root frame's windows reported ([`follow_activity`]).
 pub(crate) fn app_away(ctx: &Context) -> bool {
     shared(ctx, |shared| shared.app.away)
@@ -1233,8 +1256,8 @@ fn flush_store(_ctx: &Context) {}
 /// of them reports that it has no focus: the batch that took focus from one window gave it to no other. A window
 /// with no facts yet is unknown, and the app is not away while one is.
 ///
-/// Once a palette has stood lowered under an app-modal layer, the modal's window is raised above it, once per modal.
-/// A window that has the keyboard when a modal comes to block it drops the keys the modal needs, so the modal's window
+/// Each time a palette comes to stand lowered under an app-modal layer (the modal opens, the palette opens or shows
+/// again under it, the app gets the focus back), the modal's window is raised above it. A window that has the keyboard when a modal comes to block it drops the keys the modal needs, so the modal's window
 /// takes the keyboard from it ([`focus_modal`]).
 fn follow_activity(ctx: &Context) {
     let shown = shared(ctx, |shared| std::mem::take(&mut shared.shown));
@@ -1246,7 +1269,13 @@ fn follow_activity(ctx: &Context) {
         windows.iter().map(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.map(|facts| facts.focused))).collect();
     let unfocused = focus.iter().all(|focus| *focus == Some(false));
     let focused: Vec<ViewportId> = windows.iter().zip(&focus).filter(|(_, focus)| **focus == Some(true)).map(|(viewport, _)| *viewport).collect();
-    let modal = overlay::app_modal_viewport(ctx);
+    // The root's input lists a window that opened in this frame, and leaves out one that closed in it, only from the
+    // next frame on. The palettes follow a modal in such a window at once, in the frame the change asks for.
+    let live: Vec<ViewportId> = viewports::reported(ctx).into_iter().map(|(viewport, _)| viewport).collect();
+    let opened = windows.iter().copied().filter(|viewport| !live.contains(viewport));
+    let open: Vec<ViewportId> =
+        live.iter().copied().filter(|viewport| windows.contains(viewport) || !mounted(ctx, *viewport)).chain(opened).collect();
+    let modal = overlay::app_modal_among(ctx, open);
     // A windowless root is never minimized: the app is minimized when every document window is.
     let minimized = if root::windowless(ctx) {
         let documents: Vec<bool> = windows
@@ -1269,7 +1298,9 @@ fn follow_activity(ctx: &Context) {
         .copied()
         .filter(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported)))
         .collect();
-    let live: Vec<ViewportId> = viewports::reported(ctx).into_iter().map(|(viewport, _)| viewport).collect();
+    // A window that shows a layer above the palettes may take the focus as it appears or is pressed, and its owner takes
+    // it back: the app is not away meanwhile either.
+    let lifting = lift::focus_on_its_way(ctx, now);
     let handoff = shared(ctx, |shared| {
         if shared.tracked_move.is_some_and(|tracked| !windows.contains(&tracked)) {
             shared.tracked_move = None;
@@ -1288,7 +1319,7 @@ fn follow_activity(ctx: &Context) {
         shared.focus_return_pending.retain(&returns);
         let opening = shared.focus_opening.iter().map(|(_, due)| *due);
         let returning = shared.focus_returning.iter().map(|(_, _, due)| *due);
-        shared.focus_handoff.into_iter().chain(opening).chain(returning).filter(|due| now < *due).reduce(f64::max)
+        shared.focus_handoff.into_iter().chain(opening).chain(returning).chain(lifting).filter(|due| now < *due).reduce(f64::max)
     });
     if let Some(due) = handoff.filter(|_| unfocused) {
         repaint::request_after(ctx, ViewportId::ROOT, due - now);
@@ -1303,11 +1334,15 @@ fn follow_activity(ctx: &Context) {
         if modal_changed {
             shared.modal_focus = app.modal.map(|_| now + MODAL_FOCUS_WAIT);
         }
-        let (step, raise) = match shared.raise {
-            _ if modal_changed => (Raise::Waiting, None),
-            Raise::Waiting if lowered => (Raise::Due, None),
-            Raise::Due => (Raise::Done, app.modal),
-            step => (step, None),
+        let anew = std::mem::take(&mut shared.lowered_anew);
+        let raise = app.modal.filter(|_| shared.raise == Raise::Due && !modal_changed);
+        let step = match shared.raise {
+            _ if modal_changed => Raise::Waiting,
+            Raise::Waiting if lowered => Raise::Due,
+            Raise::Waiting => Raise::Waiting,
+            // A palette lowered in the frame of the raise, or after it, gets a raise in the next frame.
+            Raise::Due | Raise::Done if anew => Raise::Due,
+            Raise::Due | Raise::Done => Raise::Done,
         };
         shared.raise = step;
         let changed = std::mem::replace(&mut shared.app, app) != app;
@@ -1376,10 +1411,12 @@ fn follow_overlays(ctx: &Context) {
     let origin = root.inner.map(|inner| inner.min.to_vec2());
     let scale = host::desktop_scale_of(ctx, &root);
     let placed = |rect: Rect| {
-        let desktop = rect.translate(origin.filter(|_| rect.is_positive() && rect.is_finite())?);
+        let desktop = rect.translate(origin.filter(|_| rect.is_finite())?);
         Some(Rect::from_min_max(desktop.min * scale, desktop.max * scale))
     };
-    let rects: Option<Vec<Rect>> = popups.into_iter().filter(|(id, _)| !lift::is_lifted(ctx, *id)).map(|(_, rect)| placed(rect)).collect();
+    // A popup without a size yet (a submenu in the pass that opens it) covers nothing.
+    let covers = |(id, rect): &(Id, Rect)| (rect.is_positive() || !rect.is_finite()) && !lift::is_lifted(ctx, *id);
+    let rects: Option<Vec<Rect>> = popups.into_iter().filter(covers).map(|(_, rect)| placed(rect)).collect();
     let shows = match rects {
         Some(popups) if !modal => PalettesYield { all: false, popups },
         _ => PalettesYield { all: true, popups: Vec::new() },

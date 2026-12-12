@@ -870,8 +870,6 @@ fn effective_mode(ctx: &Context) -> Mode {
 /// records keyed by `input.viewport_id`.
 pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     let viewport = input.viewport_id;
-    // H0: the events of a window that shows a layer above the palettes go to the layer's own window.
-    windows::lifted_input(ctx, input);
     // H0a: the next injected step joins the input and passes the stages below like real input.
     let injected = crate::runtime::egui::injected::input_hook(ctx, input);
     // H0c: the legacy pinch fold, the text cap and the Control-click mapping, on injected and real input alike, before

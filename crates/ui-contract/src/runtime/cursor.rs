@@ -227,7 +227,8 @@ pub fn current(ctx: &Context) -> Option<Cursor> {
 }
 
 /// The system cursor for a window that shows part of the running viewport and has no pointer of its own to paint at:
-/// the one that wins among the pass's requests so far, the text cursor for a painted I-beam. `None` is the arrow.
+/// the one that wins among the pass's requests so far, the text cursor for a painted I-beam, and no pointer for a hidden
+/// one where the shell can hide it ([`paints`]). `None` is the arrow.
 pub(crate) fn system_so_far(ctx: &Context) -> Option<CursorIcon> {
     let won = PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
         pick_index(&state.requests).and_then(|at| state.requests.get(at)).map(|(cursor, _)| cursor.clone())
@@ -236,6 +237,7 @@ pub(crate) fn system_so_far(ctx: &Context) -> Option<CursorIcon> {
         Cursor::System(icon) => Some(icon),
         Cursor::Painted(PaintedCursor::IBeam) => Some(CursorIcon::Text),
         Cursor::Painted(PaintedCursor::Badged { base, .. }) => Some(base),
+        Cursor::Painted(PaintedCursor::Hidden) if paints(ctx) => Some(CursorIcon::None),
         _ => None,
     }
 }

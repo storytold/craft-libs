@@ -1730,6 +1730,111 @@ fn a_palette_stands_behind_the_window_that_holds_a_modal() {
     assert_eq!(frame(false), (on_top, vec![]), "the modal closed: the palette stands above again");
 }
 
+/// A dialog that opens in a window of its own stands above a palette within the frames the app asks for, so an idle app
+/// leaves no palette over the dialog. A menu that showed above the palette before it, or was open as the dialog opened,
+/// changes nothing about that.
+#[trial]
+fn a_palette_stands_behind_a_dialogs_own_window_once_the_app_is_idle() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Before {
+        NoMenu,
+        MenuClosed,
+        MenuOpen,
+    }
+    for before in [Before::NoMenu, Before::MenuClosed, Before::MenuOpen] {
+        let windows = on_x11();
+        let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+        let place = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0)));
+        let frame = |menu: bool, dialog: bool| {
+            windows.child_info(ViewportInfo { focused: Some(false), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                if menu {
+                    Modal { common: Common::new(), props: menu_layer() }.id_salt("menu").show(ui, |_, _| {});
+                }
+                if dialog {
+                    let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+                    Modal { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
+                }
+            })
+        };
+        for _ in 0..4 {
+            frame(false, false);
+        }
+        for _ in 0..6 {
+            frame(before != Before::NoMenu, false);
+        }
+        for _ in 0..20 {
+            frame(before == Before::MenuOpen, false);
+        }
+        // What the palette's and the dialog's windows are told about their levels and whether they show, in order, until
+        // the app asks for no more frames.
+        let settle = |dialog: bool| {
+            let mut told = Vec::new();
+            let mut opens = None;
+            for _ in 0..60 {
+                let out = frame(false, dialog);
+                let tool = builder_titled(&out, "tool").0;
+                let own = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("dialog"));
+                opens = opens.or(own.map(|(_, builder)| builder.visible));
+                told.extend(out.commands.iter().filter_map(|(id, command)| {
+                    let name = if *id == tool { "palette" } else { own.filter(|(own, _)| own == id).map(|_| "dialog")? };
+                    matches!(command, ViewportCommand::WindowLevel(_) | ViewportCommand::Visible(_)).then(|| (name, command.clone()))
+                }));
+                if !out.root_repaint.is_zero() {
+                    break;
+                }
+            }
+            (opens, told)
+        };
+        let level = ViewportCommand::WindowLevel;
+        let (on_top, normal) = (egui::WindowLevel::AlwaysOnTop, egui::WindowLevel::Normal);
+        let (opens, told) = settle(true);
+        assert_eq!(opens, Some(Some(false)), "{before:?}: the dialog's window opens hidden while the palette stands above it");
+        assert_eq!(
+            told,
+            [("palette", level(normal)), ("dialog", ViewportCommand::Visible(true)), ("dialog", level(on_top)), ("dialog", level(normal))],
+            "{before:?}: the palette leaves its level, then the dialog's window shows and comes in front of it"
+        );
+        assert_eq!(settle(false).1, [("palette", level(on_top))], "{before:?}: the palette stands above again once the dialog closed");
+    }
+}
+
+/// The window of an open dialog comes in front again of a palette that came to its level after it: one that opens under
+/// the dialog, and every one as the app gets the focus back.
+#[trial]
+fn a_dialogs_own_window_stays_above_palettes_lowered_after_it_opened() {
+    let windows = on_x11();
+    let frame = |dialog: bool, second: bool| {
+        let out = windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if second {
+                Palette::new("second", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            }
+            if dialog {
+                let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+                Modal { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
+            }
+        });
+        let own = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("dialog")).map(|(id, _)| *id);
+        let raise = (own, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        out.commands.iter().filter(|(id, command)| (Some(*id), command) == (raise.0, &raise.1)).count()
+    };
+    let raises = |frames: usize, second: bool| (0..frames).map(|_| frame(true, second)).sum::<usize>();
+    windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+    windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+    for _ in 0..4 {
+        frame(false, false);
+    }
+    assert_eq!(raises(8, false), 1, "raised once above the palette the dialog lowered");
+    assert_eq!(raises(8, true), 1, "raised once more above the palette that opened under it");
+    windows.root_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+    assert_eq!(raises(8, true), 0, "nothing is raised while the app is away");
+    windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+    assert_eq!(raises(8, true), 1, "raised once above the palettes as the app gets the focus back");
+}
+
 /// A palette's window is hidden while the main window is minimized and shown again at its place when the main window
 /// is restored, on Windows and Linux; a document window stays. On macOS a minimized main window leaves the app active,
 /// and its palettes stay.
@@ -3514,10 +3619,26 @@ fn a_palette_under_a_menu_of_the_root_hides_until_it_closes_where_windows_have_n
 }
 
 /// The window of a menu above a palette asks for the cursor what is under the pointer in the menu asks for: the main
-/// window's own choice, the system text cursor for a painted I-beam, and the base cursor of a badged cursor.
+/// window's own choice, the system text cursor for a painted I-beam, the base cursor of a badged cursor, and no pointer
+/// for a hidden cursor. Where the shell cannot hide the pointer, the arrow stays, as in the main window.
 #[trial]
 fn a_root_menu_above_a_palette_shows_its_cursor() {
     use craft_behavior::{CursorBadge, PaintedCursor};
+    for hides in [true, false] {
+        let shell = ShellInfo::default().backend(Backend::X11);
+        let caps = if hides { shell.caps.union(Caps::SYSTEM_CURSOR) } else { shell.caps.difference(Caps::SYSTEM_CURSOR) };
+        let bed = MenuUnderPalette::in_windows(Windows::with(InstallSpec::new(shell.caps(caps), Arc::new(FakeSystem::new()))));
+        bed.open.set(true);
+        bed.frame(vec![]);
+        bed.frame(vec![]);
+        let window = bed.window();
+        bed.cursor.replace(Some(Cursor::Painted(PaintedCursor::Hidden)));
+        let out = bed.frame(vec![]);
+        let asked = |viewport: ViewportId| out.cursors.iter().rev().find(|(id, _)| *id == viewport).map(|(_, icon)| *icon);
+        let expected = if hides { egui::CursorIcon::None } else { egui::CursorIcon::Default };
+        assert_eq!(asked(window), Some(expected), "the menu window's pointer where the shell hides it: {hides}");
+        assert_eq!(asked(ViewportId::ROOT), Some(expected), "the main window's pointer where the shell hides it: {hides}");
+    }
     let bed = MenuUnderPalette::open();
     let window = bed.window();
     let asked = |cursor: Cursor| {
@@ -3556,20 +3677,15 @@ fn a_palette_opened_under_an_open_menu_of_the_root_shows() {
     }
     let first = frame(true);
     let (tool, builder) = builder_titled(&first, "tool");
-    let mut shown = builder.visible != Some(false);
-    // Whether the menu's window came in front of the others at its level after the palette last appeared.
-    let mut in_front = false;
-    for out in [first].into_iter().chain((0..5).map(|_| frame(true))) {
-        for (id, command) in out.commands {
-            match command {
-                ViewportCommand::Visible(visible) if id == tool => (shown, in_front) = (visible, false),
-                ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop) if id != tool => in_front = true,
-                _ => {}
-            }
-        }
+    let mut shown = MenuUnderPalette::palette_shown(&first, builder.visible != Some(false));
+    let mut menu = None;
+    for _ in 0..5 {
+        let out = frame(true);
+        shown = MenuUnderPalette::palette_shown(&out, shown);
+        menu = MenuUnderPalette::lifted(&out).map(|(window, _)| window);
     }
     assert!(shown, "the palette shows under the menu");
-    assert!(in_front, "the menu's window comes in front of the palette");
+    assert!(menu.is_some_and(|menu| windows.in_front(menu, tool)), "the menu's window comes in front of the palette");
 }
 
 /// The main window with a menu that holds a clickable row, and a palette window at `palette` on the desktop.
@@ -3638,13 +3754,14 @@ impl MenuUnderPalette {
     }
 
     fn frame(&self, root: Vec<Event>) -> Out {
-        self.frame_with_files(root, FilesOver::Root, Vec::new(), Vec::new())
+        self.frame_with_files(root, None, Vec::new(), Vec::new())
     }
 
-    fn frame_with_files(&self, root: Vec<Event>, over: FilesOver, hovered: Vec<egui::HoveredFile>, dropped: Vec<String>) -> Out {
+    /// A frame with files over the child `over`'s window, or the main window's for `None`.
+    fn frame_with_files(&self, root: Vec<Event>, over: Option<ViewportId>, hovered: Vec<egui::HoveredFile>, dropped: Vec<String>) -> Out {
         let palette = Some(self.palette.get());
         self.windows.child_info(ViewportInfo { focused: Some(false), inner_rect: palette, outer_rect: palette, ..ViewportInfo::default() });
-        self.windows.frame_with_files(root, vec![], over, hovered, dropped, |ui| {
+        let ui = |ui: &mut egui::Ui| {
             ui.ctx().input(|input| {
                 self.events.borrow_mut().extend(input.events.iter().cloned());
                 self.down.set(input.pointer.primary_down());
@@ -3675,7 +3792,20 @@ impl MenuUnderPalette {
                     }
                 });
             }
-        })
+        };
+        match over {
+            Some(window) => self.windows.frame_with_files_over(root, window, hovered, dropped, ui),
+            None => self.windows.frame_with_files(root, vec![], FilesOver::Root, hovered, dropped, ui),
+        }
+    }
+
+    /// Whether the palette shows after the commands of `out`, when it did before them if `shown`.
+    fn palette_shown(out: &Out, shown: bool) -> bool {
+        let (tool, _) = builder_titled(out, "tool");
+        let last = |(id, command): &(ViewportId, ViewportCommand)| {
+            if let (true, ViewportCommand::Visible(on)) = (*id == tool, command) { Some(*on) } else { None }
+        };
+        out.commands.iter().filter_map(last).next_back().unwrap_or(shown)
     }
 
     /// The window that shows the menu above the palette, with its builder.
@@ -3968,13 +4098,21 @@ fn a_document_menu_in_a_settled_view_lifts_when_a_palette_opens() {
     );
 }
 
-/// A menu away from every palette opens no window, and a palette moved over it later puts it in one.
+/// A menu that opens away from every palette opens no window in any frame, and a palette moved over it later puts it in
+/// one.
 #[trial]
 fn a_root_menu_opens_a_window_only_under_a_palette() {
-    let bed = MenuUnderPalette::open();
+    let bed = MenuUnderPalette::in_windows(on_x11());
     bed.palette.set(Rect::from_min_size(Pos2::new(700.0, 400.0), Vec2::splat(100.0)));
-    bed.frame(vec![]);
-    assert!(MenuUnderPalette::lifted(&bed.frame(vec![])).is_none(), "the menu stays in the main window alone");
+    for _ in 0..2 {
+        bed.frame(vec![]);
+    }
+    bed.open.set(true);
+    for frame in 0..4 {
+        let out = bed.frame(vec![]);
+        assert!(MenuUnderPalette::lifted(&out).is_none(), "the menu stays in the main window alone in frame {frame} after it opens");
+        assert!(texts_of(&out, ViewportId::ROOT).iter().any(|(text, _)| text == "Item"), "the menu is open in frame {frame}");
+    }
     bed.palette.set(Rect::from_min_size(Pos2::ZERO + MenuUnderPalette::ORIGIN, Vec2::splat(300.0)));
     bed.frame(vec![]);
     assert!(MenuUnderPalette::lifted(&bed.frame(vec![])).is_some(), "the menu shows above the palette");
@@ -4042,7 +4180,7 @@ fn files_over_a_root_menu_above_a_palette_reach_its_row() {
         }
         let hover = || vec![egui::HoveredFile { path: Some("image.png".into()), ..Default::default() }];
         for _ in 0..3 {
-            bed.frame_with_files(vec![], FilesOver::Viewport(window), hover(), vec![]);
+            bed.frame_with_files(vec![], Some(window), hover(), vec![]);
         }
         assert!(drag::active::<OsFiles>(&bed.windows.ctx).is_some(), "the owner's file hover remains active across inputs");
         assert_eq!(
@@ -4064,9 +4202,9 @@ fn files_over_a_root_menu_above_a_palette_reach_its_row() {
             bed.windows.send(window, vec![moved(bed.row_in(window))]);
         }
         for _ in 0..3 {
-            bed.frame_with_files(vec![], FilesOver::Viewport(window), hover(), vec![]);
+            bed.frame_with_files(vec![], Some(window), hover(), vec![]);
         }
-        bed.frame_with_files(vec![], FilesOver::Viewport(window), vec![], vec!["image.png".to_owned()]);
+        bed.frame_with_files(vec![], Some(window), vec![], vec!["image.png".to_owned()]);
         assert!(
             bed.windows.ctx.input_for(window, |input| input.raw.dropped_files.is_empty()),
             "the lifted window gives its dropped files to the owner"
@@ -4076,7 +4214,7 @@ fn files_over_a_root_menu_above_a_palette_reach_its_row() {
         }
         assert_eq!(*bed.files.borrow(), [vec!["image.png".to_owned()]], "the popup's row receives the drop exactly once");
         assert!(bed.closed.borrow().is_empty(), "dragging files leaves the menu open");
-        bed.frame_with_files(vec![], FilesOver::Viewport(window), hover(), vec![]);
+        bed.frame_with_files(vec![], Some(window), hover(), vec![]);
         let passes = Cell::new(0);
         bed.windows.frame(vec![], vec![], |ui| {
             assert_eq!(ui.ctx().input(|input| input.raw.hovered_files.len()), 1, "each owner input keeps the lifted window's hover state");
@@ -4111,9 +4249,9 @@ fn files_over_a_root_menu_above_a_palette_paint_its_drop_mark() {
     bed.windows.send(window, vec![moved(bed.row_in(window))]);
     let hover = || vec![egui::HoveredFile { path: Some("image.png".into()), ..Default::default() }];
     for _ in 0..3 {
-        bed.frame_with_files(vec![], FilesOver::Viewport(window), hover(), vec![]);
+        bed.frame_with_files(vec![], Some(window), hover(), vec![]);
     }
-    let out = bed.frame_with_files(vec![], FilesOver::Viewport(window), hover(), vec![]);
+    let out = bed.frame_with_files(vec![], Some(window), hover(), vec![]);
     let owner = marks(&out, ViewportId::ROOT);
     let lifted = marks(&out, window);
     assert!(!owner.is_empty(), "the target paints a drop mark in its owner");
@@ -4139,6 +4277,62 @@ fn files_over_a_root_menu_above_a_palette_paint_its_drop_mark() {
     assert!(marks(&out, ViewportId::ROOT).is_empty(), "leaving clears the owner's drop mark");
     assert!(marks(&out, window).is_empty(), "leaving clears the lifted window's drop mark");
     assert!(!out.root_repaint.is_zero(), "the cleared ghost paint does not keep the idle owner repainting");
+}
+
+/// Events and files a menu's window above a palette got while window input was live do not reach the main window in a
+/// frame that drops window input. Injected input still does.
+#[trial]
+fn dropped_window_input_drops_what_a_root_menu_above_a_palette_queued() {
+    use craft_ui::runtime::frame::WindowInput;
+    for policy in [WindowInput::Live, WindowInput::Dropped] {
+        let live = policy == WindowInput::Live;
+        let bed = MenuUnderPalette::open();
+        let window = bed.window();
+        let at = bed.row_in(window);
+        bed.windows.send(window, vec![moved(at), press(at), release(at)]);
+        let hover = vec![egui::HoveredFile { path: Some("image.png".into()), ..Default::default() }];
+        bed.frame_with_files(vec![], Some(window), hover, vec!["image.png".to_owned()]);
+        bed.windows.window_input(policy);
+        bed.events.borrow_mut().clear();
+        bed.frame(vec![]);
+        let raw = bed.windows.ctx.input_for(ViewportId::ROOT, |input| (input.raw.hovered_files.len(), input.raw.dropped_files.len()));
+        assert_eq!(raw, if live { (1, 1) } else { (0, 0) }, "{policy:?}: the files hovering and dropped");
+        let pressed = bed.events.borrow().iter().any(|event| matches!(event, Event::PointerButton { .. }));
+        assert_eq!(pressed, live, "{policy:?}: the queued click reaches the main window");
+        for _ in 0..3 {
+            bed.frame(vec![]);
+        }
+        assert_eq!(bed.row.borrow().activations, u32::from(live), "{policy:?}: the queued click runs the row");
+        assert_eq!(bed.files.borrow().len(), usize::from(live), "{policy:?}: the queued drop reaches the row");
+        bed.row.borrow_mut().activations = 0;
+        let row = bed.row.borrow().rect.center();
+        WindowHost::of(&bed.windows.ctx).inject_click(ViewportId::ROOT, row, PointerButton::Primary, 1, Mods::NONE, false);
+        for _ in 0..8 {
+            bed.frame(vec![]);
+        }
+        assert_eq!(bed.row.borrow().activations, 1, "{policy:?}: an injected click runs the row");
+    }
+}
+
+/// A press in a menu's window above a palette closes the platform's menu that is open over the main window, as a press
+/// in the main window does, and goes no further.
+#[trial]
+fn a_press_in_a_root_menu_above_a_palette_closes_the_platform_menu() {
+    let bed = MenuUnderPalette::open();
+    let window = bed.window();
+    let at = bed.row_in(window);
+    let host = WindowHost::of(&bed.windows.ctx);
+    host.menu_open(ViewportId::ROOT, true);
+    for events in [vec![moved(at)], vec![press(at), release(at)]] {
+        bed.windows.send(window, events);
+        bed.frame(vec![]);
+    }
+    bed.frame(vec![]);
+    assert!(host.take_menu_close(ViewportId::ROOT), "the main window's platform menu is asked to close");
+    for _ in 0..2 {
+        bed.frame(vec![]);
+    }
+    assert_eq!(bed.row.borrow().activations, 0, "the press belongs to the platform's menu");
 }
 
 /// The pointer crossing between the main window and the menu's window above a palette is one pointer to the main
@@ -4301,36 +4495,73 @@ fn a_menu_above_a_palette_leaves_its_minimized_owner_alone() {
     assert_eq!(focus_requests(&out, ViewportId::ROOT), 0, "the minimized owner receives no focus request");
 }
 
-/// Returning to the app restacks a lifted menu above palettes that take their level back earlier in mount order.
+/// While another app has the focus, a menu above a palette shows in the main window alone, so nothing of it stays over
+/// the other app, and the palette neither hides nor moves the menu. The menu shows above the palette again once the app
+/// is back, in front of the palette that took its level back.
 #[trial]
-fn a_menu_above_a_palette_restacks_when_the_app_returns() {
+fn a_menu_above_a_palette_leaves_the_desktop_while_the_app_is_away() {
+    for (os, gone_within) in [(Os::Windows, 2), (Os::Linux, 34), (Os::Mac, 34)] {
+        let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+        let bed = MenuUnderPalette::in_windows(Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new()))));
+        bed.open.set(true);
+        for _ in 0..3 {
+            bed.frame(vec![]);
+        }
+        let window = bed.window();
+        let root = |focused| ViewportInfo {
+            focused: Some(focused),
+            inner_rect: Some(Rect::from_min_size(Pos2::ZERO + MenuUnderPalette::ORIGIN, Vec2::new(800.0, 600.0))),
+            ..ViewportInfo::default()
+        };
+        bed.windows.root_info(root(false));
+        let mut shown = true;
+        let mut away = |frames: usize| {
+            let mut last = None;
+            for _ in 0..frames {
+                let out = bed.frame(vec![]);
+                shown = MenuUnderPalette::palette_shown(&out, shown);
+                assert!(shown, "{os:?}: the palette stays shown while the app is away");
+                last = Some(out);
+            }
+            last.expect("a frame ran")
+        };
+        away(gone_within);
+        let out = away(1);
+        assert!(MenuUnderPalette::lifted(&out).is_none(), "{os:?}: the menu's window goes with the app's focus");
+        assert!(texts_of(&out, ViewportId::ROOT).iter().any(|(text, _)| text == "Item"), "{os:?}: the menu stays open in the main window");
+        assert!(bed.closed.borrow().is_empty(), "{os:?}: nothing closed the menu");
+        assert_ne!(builder_titled(&out, "tool").1.window_level, Some(egui::WindowLevel::AlwaysOnTop), "{os:?}: the palette leaves its level");
+        bed.windows.root_info(root(true));
+        for _ in 0..3 {
+            assert!(MenuUnderPalette::palette_shown(&bed.frame(vec![]), true), "{os:?}: the palette stays shown as the app returns");
+        }
+        let tool = builder_titled(&bed.frame(vec![]), "tool").0;
+        assert_eq!(bed.window(), window, "{os:?}: the menu shows above the palette again");
+        assert!(bed.windows.in_front(window, tool), "{os:?}: the menu's window is in front of the palette again");
+    }
+}
+
+/// A press that gives the menu's window above a palette the focus does not count as leaving the app, though neither it nor
+/// the main window reports the focus for some frames: the menu's window stays.
+#[trial]
+fn a_menu_above_a_palette_stays_while_the_focus_moves_between_its_windows() {
     let bed = MenuUnderPalette::open();
     let window = bed.window();
-    let root = |focused| ViewportInfo {
-        focused: Some(focused),
-        inner_rect: Some(Rect::from_min_size(Pos2::ZERO + MenuUnderPalette::ORIGIN, Vec2::new(800.0, 600.0))),
-        ..ViewportInfo::default()
-    };
-    bed.windows.root_info(root(false));
-    for _ in 0..4 {
+    for _ in 0..40 {
         bed.frame(vec![]);
     }
-    let away = bed.frame(vec![]);
-    assert_eq!(builder_titled(&away, "tool").1.window_level, Some(egui::WindowLevel::Normal), "the inactive palette leaves its level");
-    bed.windows.root_info(root(true));
-    let outs: Vec<_> = (0..3).map(|_| bed.frame(vec![])).collect();
-    assert!(
-        outs.iter().any(|out| {
-            let commands: Vec<_> = out.commands.iter().filter(|(id, _)| *id == window).map(|(_, command)| command).collect();
-            commands.windows(2).any(|pair| {
-                matches!(
-                    pair,
-                    [ViewportCommand::WindowLevel(egui::WindowLevel::Normal), ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)]
-                )
-            })
-        }),
-        "the menu leaves and retakes its level after the app returns"
-    );
+    let at = bed.row_in(window);
+    bed.windows.send(window, vec![moved(at), press(at)]);
+    bed.frame(vec![]);
+    bed.windows.root_info(ViewportInfo {
+        focused: Some(false),
+        inner_rect: Some(Rect::from_min_size(Pos2::ZERO + MenuUnderPalette::ORIGIN, Vec2::new(800.0, 600.0))),
+        ..ViewportInfo::default()
+    });
+    for frame in 0..5 {
+        let out = bed.frame(vec![]);
+        assert!(MenuUnderPalette::lifted(&out).is_some(), "the menu's window stays in frame {frame} without the focus");
+    }
 }
 
 /// A refused lifted window is tried once while its layer stays open, hides the palette, and is tried again after reopening.
@@ -4367,6 +4598,59 @@ fn a_refused_menu_window_above_a_palette_waits_until_the_layer_reopens() {
     assert_eq!(bed.windows.refused_attempts(window), 2, "reopening the layer makes one new attempt");
 }
 
+/// A menu's window that showed above a palette and cannot show any more hides the palette in the next frame, which the
+/// failing one schedules, and ends the press the window held.
+#[trial]
+fn a_menu_window_lost_above_a_palette_hides_the_palette_at_once() {
+    let bed = MenuUnderPalette::open();
+    let window = bed.window();
+    let at = bed.row_in(window);
+    bed.windows.send(window, vec![moved(at), press(at)]);
+    let shown = MenuUnderPalette::palette_shown(&bed.frame(vec![]), true);
+    assert!(MenuUnderPalette::palette_shown(&bed.frame(vec![]), shown), "the palette shows under the lifted menu");
+    assert!(bed.down.get(), "the main window holds the press");
+    bed.windows.refuse(window);
+    let failing = bed.frame(vec![]);
+    assert!(failing.root_repaint.is_zero(), "the failed window schedules the frame that hides the palette");
+    assert!(!MenuUnderPalette::palette_shown(&bed.frame(vec![]), true), "the palette hides in the frame after the failed one");
+    bed.frame(vec![]);
+    assert!(!bed.down.get(), "the press of the lost window ended");
+}
+
+/// A tooltip of a menu whose window above a palette cannot show any more shows in no window either, from that frame on.
+#[trial]
+fn a_tooltip_over_a_lost_menu_window_shows_in_no_window() {
+    let windows = on_x11();
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    let palette = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+    let frame = || {
+        windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            Modal { common: Common::new(), props: menu_layer() }.id_salt("menu").show(ui, |ui, _| {
+                let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(Overlay::tooltip())));
+                Modal { common: Common::new(), props }.id_salt("tip").show(ui, |_, _| {});
+            });
+        })
+    };
+    let passes = |out: &Out| -> Vec<(ViewportId, bool)> {
+        let layer = |id: ViewportId| {
+            out.builders.iter().find(|(of, builder)| *of == id && builder.title.as_deref().is_some_and(|title| title.starts_with("layer ")))
+        };
+        out.trees.iter().filter_map(|(id, _)| layer(*id)).map(|(id, builder)| (*id, builder.mouse_passthrough == Some(true))).collect()
+    };
+    for _ in 0..4 {
+        frame();
+    }
+    let shown = passes(&frame());
+    let [(menu, false), (_, true)] = shown[..] else { panic!("the menu and its tooltip show above the palette: {shown:?}") };
+    windows.refuse(menu);
+    for lost in 0..3 {
+        assert_eq!(passes(&frame()), [], "frame {lost} without the menu's window shows no tooltip window");
+    }
+}
+
 /// A menu's window above a palette that a press gave the focus hands it back to the main window, which reads as focused
 /// meanwhile and gets the keys.
 #[trial]
@@ -4392,7 +4676,7 @@ fn a_root_menu_above_a_palette_leaves_the_keys_with_the_main_window() {
 }
 
 /// macOS gives a window that appears the focus: the main window asks for it back in the frame its menu's window opens
-/// in, and an app without the focus asks for none.
+/// in, and an app without the focus opens no such window and asks for nothing.
 #[trial]
 fn a_root_menu_above_a_palette_leaves_the_focus_with_the_main_window_on_macos() {
     for focused in [true, false] {
@@ -4403,11 +4687,48 @@ fn a_root_menu_above_a_palette_leaves_the_focus_with_the_main_window_on_macos() 
         bed.frame(vec![]);
         bed.open.set(true);
         let outs: Vec<Out> = (0..4).map(|_| bed.frame(vec![])).collect();
-        let Some(opens) = outs.iter().position(|out| MenuUnderPalette::lifted(out).is_some()) else { panic!("the menu shows above the palette") };
+        let opens = outs.iter().position(|out| MenuUnderPalette::lifted(out).is_some());
+        assert_eq!(opens.is_some(), focused, "the menu's window opens while the app has the focus");
         let asked: Vec<usize> = outs.iter().map(|out| focus_requests(out, ViewportId::ROOT)).collect();
-        assert_eq!(asked[opens], usize::from(focused), "asked in the opening frame with the main window's focus {focused}: {asked:?}");
-        assert_eq!(asked.iter().sum::<usize>(), asked[opens], "and in no other: {asked:?}");
+        let expected: Vec<usize> = (0..outs.len()).map(|frame| usize::from(opens == Some(frame))).collect();
+        assert_eq!(asked, expected, "asked in the opening frame alone, with the main window's focus {focused}");
     }
+}
+
+/// On Windows the menu's window above a palette opens hidden and shows after its first pass, which already looks for the
+/// OS window to route its presses: no press reaches the window before its routing was tried.
+#[trial]
+fn a_root_menu_above_a_palette_is_routed_before_it_shows_on_windows() {
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let scaled = |focused, rect| ViewportInfo {
+        focused: Some(focused),
+        inner_rect: Some(rect),
+        outer_rect: Some(rect),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    };
+    windows.root_info(scaled(true, desktop));
+    let frame = |menu: bool| {
+        windows.child_info(scaled(false, Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0))));
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if menu {
+                Modal { common: Common::new(), props: menu_layer() }.id_salt("menu").show(ui, |_, _| {});
+            }
+        })
+    };
+    for _ in 0..3 {
+        frame(false);
+    }
+    let Some((out, (window, builder))) = (0..4).map(|_| frame(true)).find_map(|out| MenuUnderPalette::lifted(&out).map(|lifted| (out, lifted)))
+    else {
+        panic!("the menu shows above the palette")
+    };
+    assert_eq!(builder.visible, Some(false), "the window opens hidden");
+    assert!(out.commands.contains(&(window, ViewportCommand::Visible(true))), "it shows after its first pass");
+    assert!(craft_ui::testing::windows::sought_native(&windows.ctx, window), "that pass looked for the OS window to route");
 }
 
 /// The menu's window above a palette is not one of the app's windows: the main window is the one under its place, and a
@@ -4538,22 +4859,73 @@ fn the_pointer_leaves_one_windows_menu_above_a_palette_for_anothers() {
     assert_eq!(pointer.get(), None, "the pointer left the main window's menu");
 }
 
+/// `overlay` placed over [`menu_layer`].
+fn layer_at_the_menu(overlay: Overlay) -> Overlay {
+    use craft_behavior::overlay::{Align, Side};
+    use craft_ui::contract::overlay::{Anchor, Place};
+    let anchor = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::splat(10.0));
+    overlay.place(Place::anchored(Anchor::Rect(anchor), Side::Below, Align::Start))
+}
+
+/// The window of a popup that takes no pointer lets it through and takes no focus, whether a palette covers the popup in
+/// the main window or it opens from a palette's window. A menu's window in the same places takes the pointer.
+#[trial]
+fn a_passive_popups_window_lets_the_pointer_through() {
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let passive = || {
+        let mut overlay = Overlay::status(desktop, egui::Align2::LEFT_TOP);
+        overlay.rank = craft_ui::runtime::overlay::Rank::Popup;
+        overlay
+    };
+    for from_palette in [false, true] {
+        for takes_pointer in [false, true] {
+            let windows = on_x11();
+            windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+            let place = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0)));
+            let frame = || {
+                windows.child_info(ViewportInfo { focused: Some(false), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
+                let popup = |ui: &mut egui::Ui| {
+                    let overlay = layer_at_the_menu(if takes_pointer { Overlay::menu() } else { passive() });
+                    let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                    Modal { common: Common::new(), props }.id_salt("popup").show(ui, |_, _| {});
+                };
+                windows.frame(vec![], vec![], |ui| {
+                    Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                        if from_palette {
+                            popup(ui);
+                        }
+                    });
+                    if !from_palette {
+                        popup(ui);
+                    }
+                })
+            };
+            let outs: Vec<Out> = (0..5).map(|_| frame()).collect();
+            let Some((_, builder)) = outs.iter().rev().find_map(MenuUnderPalette::lifted) else {
+                panic!("the popup shows in a window, from a palette {from_palette}, taking the pointer {takes_pointer}")
+            };
+            assert_eq!(
+                builder.mouse_passthrough == Some(true),
+                !takes_pointer,
+                "the pointer goes through, from a palette {from_palette}, taking the pointer {takes_pointer}"
+            );
+            assert!(takes_pointer || builder.active == Some(false), "a passive popup's window opens without the focus");
+        }
+    }
+}
+
 /// A layer opened from a menu that shows above a palette shows above the menu's window where it covers it, and a
 /// tooltip there lets the pointer through. A tooltip of the main window itself opens no window.
 #[trial]
 fn a_layer_over_a_root_menu_above_a_palette_shows_above_it() {
-    use craft_behavior::overlay::{Align, Side};
-    use craft_ui::contract::overlay::{Anchor, Place};
     let windows = on_x11();
     let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
     windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
     let palette = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
     let frame = |menu: bool| {
         windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() });
-        let anchor = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::splat(10.0));
-        let tip = || Overlay::tooltip().place(Place::anchored(Anchor::Rect(anchor), Side::Below, Align::Start));
         let tooltip = |ui: &mut egui::Ui| {
-            let props = ContainerProps::new().mount(Mount::Layer(tip()));
+            let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(Overlay::tooltip())));
             Modal { common: Common::new(), props }.id_salt("tip").show(ui, |_, _| {});
         };
         windows.frame(vec![], vec![], |ui| {
@@ -4611,12 +4983,56 @@ fn a_menu_opened_from_a_menu_stays_above_it_when_the_outer_one_is_lifted_later()
     }
     let inner = lifted(&frame(beside));
     assert_eq!(inner.len(), 1, "only the inner menu lies under the palette");
-    let outs: Vec<Out> = (0..3).map(|_| frame(desktop)).collect();
-    assert!(outs.iter().all(|out| lifted(out).len() == 2), "both menus show above the palette");
-    let in_front = |(id, command): &(ViewportId, ViewportCommand)| {
-        inner.contains(id) && matches!(command, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop))
+    let inner = inner[0];
+    for later in 0..3 {
+        let both = lifted(&frame(desktop));
+        let Some(outer) = both.iter().copied().find(|id| *id != inner).filter(|_| both.len() == 2) else {
+            panic!("both menus show above the palette: {both:?}")
+        };
+        // The frame that shows the outer window raises the inner one in no set order; the next one raises it above.
+        assert!(later == 0 || windows.in_front(inner, outer), "the inner menu's window is in front in frame {later} after the outer one's opened");
+    }
+}
+
+/// A menu and the submenu opened from it in a later frame both show above a palette that they cover. The palette stays
+/// shown in every frame: as the submenu opens, as another one takes its place, and as both close.
+#[trial]
+fn a_palette_stays_shown_under_a_menu_and_the_submenus_it_opens() {
+    use craft_behavior::overlay::{Align, Side};
+    use craft_ui::contract::overlay::{Anchor, Place};
+    let windows = on_x11();
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    let frame = |menu: bool, submenu: Option<usize>| {
+        windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(desktop), outer_rect: Some(desktop), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if menu {
+                Modal { common: Common::new(), props: menu_layer() }.id_salt("menu").show(ui, |ui, _| {
+                    if let Some(at) = submenu {
+                        let row = Rect::from_min_size(Pos2::new(60.0, 40.0 + 30.0 * at as f32), Vec2::splat(10.0));
+                        let overlay = Overlay::menu().place(Place::anchored(Anchor::Rect(row), Side::End, Align::Start));
+                        let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                        Modal { common: Common::new(), props }.id_salt(("submenu", at)).show(ui, |_, _| {});
+                    }
+                });
+            }
+        })
     };
-    assert!(outs.iter().flat_map(|out| &out.commands).any(in_front), "the inner menu's window comes in front of the outer one's");
+    for _ in 0..4 {
+        frame(false, None);
+    }
+    let mut shown = true;
+    for (menu, submenu, lifts) in [(true, None, 1), (true, Some(0), 2), (true, Some(1), 2), (true, None, 1), (true, Some(0), 2), (false, None, 0)] {
+        for step in 0..4 {
+            let out = frame(menu, submenu);
+            shown = MenuUnderPalette::palette_shown(&out, shown);
+            assert!(shown, "menu {menu}, submenu {submenu:?}: the palette shows in frame {step}");
+            let layers = out.builders.iter().filter(|(_, builder)| builder.title.as_deref().is_some_and(|title| title.starts_with("layer "))).count();
+            // A layer that opens has its size, and with it its window, from its second frame on.
+            assert!(step == 0 || layers == lifts, "menu {menu}, submenu {submenu:?}: {layers} windows above the palette in frame {step}");
+        }
+    }
 }
 
 /// A menu of the root window closes on a press in a palette window shown beside it.
@@ -4804,7 +5220,6 @@ fn a_palette_opened_as_the_roots_modal_or_popup_closes_appears() {
     for _ in 0..3 {
         frame(true, false);
     }
-    frame(false, false);
     let out = frame(false, true);
     let (tool, builder) = builder_titled(&out, "tool");
     let mut shown = builder.visible != Some(false);

@@ -199,14 +199,8 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     let adopted = overlay::adopted_parent(ctx, overlay.rank);
     let parent = adopted.or_else(|| overlay::drawing_parent(ctx));
     let scope = (overlay.focus != FocusPolicy::NONE).then_some(overlay.focus);
-    let mut spec = LayerSpec {
-        id: area,
-        tier,
-        at: placed.at,
-        size: layer.size.and(size),
-        interactable: overlay.rank != Rank::Tooltip && !layer.exiting && !overlay.passive_input,
-        root: None,
-    };
+    let mut spec =
+        LayerSpec { id: area, tier, at: placed.at, size: layer.size.and(size), interactable: overlay.takes_pointer() && !layer.exiting, root: None };
     // A popup's or a modal's layer, and any layer while it fades out, has a root node, made before its `Area` shows so
     // egui hangs the layer's content below it. A sizing pass of the `Area` reports nothing.
     if layer.exiting || matches!(overlay.rank, Rank::Popup | Rank::Modal { .. }) {
@@ -298,7 +292,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
                 layer: shown.layer,
                 rect: shown.rect,
                 opacity: layer.fade * overlay.opacity,
+                fading: layer.fade < 1.0,
                 tooltip: overlay.rank == Rank::Tooltip,
+                takes_pointer: overlay.takes_pointer(),
             },
         );
     }
@@ -346,7 +342,8 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
 ///
 /// A layer whose size its container measured is placed before the window opens. A layer without one (a tooltip) is
 /// laid out in the popup's pass first, in the room its unplaced form has, and placed by the size it took there.
-/// A popup that takes keys (a menu, a flyout) takes the OS focus; a tooltip takes none and lets the pointer through.
+/// A popup that takes keys (a menu, a flyout) takes the OS focus; a tooltip and a passive layer take none and let the
+/// pointer through ([`Overlay::takes_pointer`]).
 fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut dyn FnMut(&mut Ui)) -> LayerOut {
     // The layer's body runs in the popup window's pass, which no record of the opener's holds: a replay of a record
     // around the opener would show no window, so egui closes it, and its input never reaches the body.
@@ -376,8 +373,8 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     }
     // The body reports in its parent's space: the popup's points are the opener's screen less the layer's place.
     let to_parent = overlay::parent_space(ctx, layer.id);
-    let tooltip = overlay.rank == Rank::Tooltip;
-    let spec = WindowSpec::popup().takes_focus(!tooltip && (scope.is_some() || overlay.rank.takes_keys())).passes_pointer(tooltip);
+    let takes_pointer = overlay.takes_pointer();
+    let spec = WindowSpec::popup().takes_focus(takes_pointer && (scope.is_some() || overlay.rank.takes_keys())).passes_pointer(!takes_pointer);
     let known = measured.map(|size| Rect::from_min_size(unplaced.at, size));
     let open = PopupOpen { id: layer.id, spec: &spec, rect: known.map(|rect| rect.translate(popup.origin.to_vec2())) };
     let mut shown = None;
@@ -461,7 +458,7 @@ fn show_in_popup(
         tier,
         at: window.min,
         size: layer.size.map(|size| Vec2::new(size.x.max(min_width), size.y)),
-        interactable: overlay.rank != Rank::Tooltip && !layer.exiting && !overlay.passive_input,
+        interactable: overlay.takes_pointer() && !layer.exiting,
         root: None,
     };
     // The layer's root node, made before its `Area` shows, as in `host`.
