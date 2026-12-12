@@ -305,6 +305,54 @@ fn liquify_backdrop_opacity_fades_a_premultiplied_picture() {
     }
 }
 
+/// At the slider endpoints, a fully faded layer contributes no texels and need not be read.
+#[trial]
+fn liquify_backdrop_opacity_endpoints_skip_invisible_inputs() {
+    use std::cell::Cell;
+
+    struct Counted {
+        colour: Color32,
+        reads: Cell<usize>,
+    }
+
+    impl RasterSource for Counted {
+        fn size(&self) -> PixelSize {
+            PixelSize::new(4, 4)
+        }
+
+        fn revision(&self) -> Revision {
+            Revision::new(1)
+        }
+
+        fn damage(&self, _: Revision) -> Option<PixelRect> {
+            None
+        }
+
+        fn read(&self, _: PixelRect, _: u32, out: &mut ColorImage) {
+            self.reads.set(self.reads.get() + 1);
+            out.pixels.fill(self.colour);
+        }
+    }
+
+    let picture = Counted { colour: premultiplied(70, 40, 210, 128), reads: Cell::new(0) };
+    let backdrop = Counted { colour: premultiplied(200, 90, 60, 170), reads: Cell::new(0) };
+    for (mode, opacity, visible, hidden) in [
+        (BackdropMode::InFront, 0.0, &picture, &backdrop),
+        (BackdropMode::Behind, 0.0, &backdrop, &picture),
+        (BackdropMode::Blend, 0.0, &picture, &backdrop),
+        (BackdropMode::Blend, 100.0, &backdrop, &picture),
+    ] {
+        let read_before = visible.reads.get();
+        let hidden_before = hidden.reads.get();
+        let layer = LayeredImage::new(&picture, &backdrop, BackdropLayering::of(true, mode, opacity));
+        let mut out = ColorImage::filled([4, 4], Color32::WHITE);
+        layer.read(PixelRect::new(0, 0, 4, 4), 1, &mut out);
+        assert!(out.pixels.iter().all(|pixel| *pixel == visible.colour), "{mode:?} at {opacity}");
+        assert_eq!(visible.reads.get(), read_before + 1);
+        assert_eq!(hidden.reads.get(), hidden_before, "{mode:?} at {opacity}");
+    }
+}
+
 /// Fading is a scale of the premultiplied texel, so the picture fades towards the backdrop rather
 /// than gaining brightness: over black at half opacity it is darker than the picture at full.
 #[trial]
