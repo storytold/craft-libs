@@ -328,7 +328,7 @@ impl<'a> Reader<'a, '_> {
         self.budget.work(12)?;
         let mut cursor = Cursor { b: raw, pos: start, wide: false };
         let kind = cursor.u32().map_err(|_| Failure::Stop(StopReason::Malformed))?;
-        if !(1..=3).contains(&kind) {
+        if kind > 3 {
             return Err(StopReason::Malformed.into());
         }
         let mut point = Point::default();
@@ -362,10 +362,19 @@ impl<'a> Reader<'a, '_> {
         }
         let tattoo = if version >= 3 { self.word()? } else { 0 };
         let raw_points = self.take(points.checked_mul(12).ok_or(Failure::Stop(StopReason::Malformed))?)?;
+        // PROP_PATHS documents 0/1. Some producers wrote 1/2, including the
+        // GIMP 2.10.32 fixture in PROVENANCE.md. A record starts with an anchor,
+        // so the shared code 1 has only one meaning once its dialect is chosen.
+        let documented = match raw_points.first_chunk::<4>().copied().map(u32::from_be_bytes) {
+            None | Some(0) => true,
+            Some(1 | 3) => false,
+            _ => return Err(StopReason::Malformed.into()),
+        };
+        let (anchor_kind, control_kind) = if documented { (0, 1) } else { (1, 2) };
         let mut strokes = Vec::new();
         let mut first = 0;
         for end in 1..=points {
-            if end != points && self.legacy_point(raw_points, end, version)?.0 != 3 {
+            if end != points && (self.legacy_point(raw_points, end, version)?.0 != 3 || documented) {
                 continue;
             }
             let count = end - first;
@@ -379,18 +388,18 @@ impl<'a> Reader<'a, '_> {
             let mut knots = Vec::new();
             for index in (first..end).step_by(3) {
                 let (kind, anchor) = self.legacy_point(raw_points, index, version)?;
-                if !matches!(kind, 1 | 3) {
+                if kind != anchor_kind && (documented || kind != 3) {
                     return Err(StopReason::Malformed.into());
                 }
                 let (kind, outgoing) = self.legacy_point(raw_points, index + 1, version)?;
-                if kind != 2 {
+                if kind != control_kind {
                     return Err(StopReason::Malformed.into());
                 }
                 let incoming = if index == first && !closed {
                     anchor
                 } else {
                     let (kind, point) = self.legacy_point(raw_points, if index == first { end - 1 } else { index - 1 }, version)?;
-                    if kind != 2 {
+                    if kind != control_kind {
                         return Err(StopReason::Malformed.into());
                     }
                     point
@@ -810,6 +819,70 @@ mod tests {
         bad[15] = 0;
         bad[13] = 0;
         assert_eq!(legacy(&bad, 0, Limits::default(), &mut Budget::default(), &|| true).unwrap().stopped.unwrap().reason, StopReason::Malformed);
+    }
+
+    // The public PROP_PATHS table uses 0 for anchors and 1 for handles.
+    fn documented_legacy(version: u32, closed: bool) -> Vec<u8> {
+        let mut bytes = legacy_bytes(version, closed);
+        let point_bytes = if closed { 36 } else { 24 };
+        let start = bytes.len() - point_bytes;
+        for (i, point) in bytes[start..].as_chunks_mut::<12>().0.iter_mut().enumerate() {
+            point[..4].copy_from_slice(&u32::from(i != 0).to_be_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn legacy_documented_point_codes_keep_geometry_and_the_next_path() {
+        for version in 1..=3 {
+            for closed in [false, true] {
+                let mut bytes = documented_legacy(version, closed);
+                bytes[4..8].copy_from_slice(&2u32.to_be_bytes());
+                // Each record selects its own dialect. The next uses the historic 1/2 codes.
+                bytes.extend_from_slice(&legacy_bytes(3, true)[8..]);
+                let scan = legacy(&bytes, 0, Limits::default(), &mut Budget::default(), &|| true).unwrap();
+                assert_eq!(scan.stopped, None);
+                assert_eq!(scan.records.len(), 2);
+                let stroke = &scan.records[0].strokes[0];
+                assert_eq!(stroke.closed, closed);
+                let knot = &stroke.knots[0];
+                assert_eq!(knot.anchor.position, [-4.0, 2.0]);
+                assert_eq!(knot.incoming.position, if closed { [8.0, 9.0] } else { [-4.0, 2.0] });
+                assert_eq!(knot.outgoing.position, [6.0, 7.0]);
+                assert_eq!(scan.records[1].strokes[0].knots[0].anchor.position, [-4.0, 2.0]);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_mixed_codes_stop_after_the_valid_prefix() {
+        let mut bytes = documented_legacy(3, true);
+        bytes[4..8].copy_from_slice(&2u32.to_be_bytes());
+        let mut mixed = documented_legacy(3, false);
+        let a_handle = mixed.len() - 12;
+        mixed[a_handle..a_handle + 4].copy_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&mixed[8..]);
+        let scan = legacy(&bytes, 0, Limits::default(), &mut Budget::default(), &|| true).unwrap();
+        assert_eq!(scan.records.len(), 1);
+        assert_eq!(scan.stopped.unwrap().reason, StopReason::Malformed);
+    }
+
+    #[test]
+    fn legacy_alternate_dialect_retains_the_existing_stroke_delimiter() {
+        let mut bytes = legacy_bytes(3, true);
+        // The original fixture has three points. Append a second triple with
+        // a kind-3 anchor, which the alternate dialect treats as a split.
+        let count_at = 25;
+        assert_eq!(&bytes[count_at..count_at + 4], &3u32.to_be_bytes());
+        bytes[count_at..count_at + 4].copy_from_slice(&6u32.to_be_bytes());
+        let orig = legacy_bytes(3, true);
+        let mut second = orig[orig.len() - 36..].to_vec();
+        second[..4].copy_from_slice(&3u32.to_be_bytes());
+        bytes.extend(second);
+        let scan = legacy(&bytes, 0, Limits::default(), &mut Budget::default(), &|| true).unwrap();
+        assert_eq!(scan.stopped, None);
+        assert_eq!(scan.records[0].strokes.len(), 2);
+        assert!(scan.records[0].strokes.iter().all(|stroke| stroke.closed && stroke.knots[0].anchor.position == [-4.0, 2.0]));
     }
 
     #[test]

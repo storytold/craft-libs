@@ -149,6 +149,29 @@ ownership, release licence or the observations supporting the precision facts
 above. It therefore does not repeat that claim as verified. The original-file
 provenance and original-author reading declaration remain outstanding.
 
+## Legacy path point codes
+
+The public [XCF PROP_PATHS table](https://developer.gimp.org/core/standards/xcf/#image-properties)
+describes anchor code 0 and control-point code 1 for record versions 1 through 3.
+The repository's hand-authored tests cover both point roles, open and closed
+paths, and a following path in the same property.
+
+The original [PhotoCraft corpus fixture](https://github.com/storytold/photocraft-corpus/blob/eb8d6b8991366507f2261da062d4bcb0b0096a07/gimp/historical-2-10-32-legacy-text-path.xcf)
+was saved and reopened with stock GIMP 2.10.32. Its [generation receipt](https://github.com/storytold/photocraft-corpus/blob/eb8d6b8991366507f2261da062d4bcb0b0096a07/tools/gimp-xcf/historical_2_10_32.provenance.json)
+records the authoring and readback steps. At XCF byte offset 75, the original
+file (SHA-256 `5521681dc818c95de8dade800812a57306a680ebc661e3179521221f64953626`)
+contains property 23 with a 132-byte payload. Its single closed version-3
+record has two anchor/control/control triples with codes 1/2/2. This is
+evidence for the alternate numeric mapping in that producer and record version.
+
+Each path record selects its mapping at its first anchor and uses it for
+the entire record. A mixed record is rejected without dropping paths
+already decoded. The previous 1/2 mapping remains available for all
+three record layouts. The kind-3 stroke delimiter remains accepted only
+in that alternate mapping as an existing compatibility policy. The
+fixture does not verify that delimiter or the earlier record layouts.
+No corpus binary is added to this crate.
+
 ## Text records and sample-transfer evidence still required
 
 The [text evidence review](clean-room/text-evidence.md) describes the permitted
