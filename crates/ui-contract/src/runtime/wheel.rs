@@ -412,8 +412,21 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let press_mods = input::pass_held_mods(ctx, input::HeldSpan::ToPress);
     let wheel_before_press = input::wheel_before_press(ctx);
     // A Ctrl+wheel the input layer folded into a pinch is wheel input too, for a modal's hold on the turn.
-    let pinched = ctx.input(|input| input.raw.events.iter().any(|event| matches!(event, egui::Event::Zoom(_))));
-    let (zoom_lines, zoom_fine) = input::zoom_wheel_lines(ctx);
+    let (pinched, pinch_zoom) = ctx.input(|input| {
+        let mut pinched = false;
+        let mut factor = 1.0_f32;
+        for event in &input.raw.events {
+            if let egui::Event::Zoom(zoom) = event {
+                pinched = true;
+                if zoom.is_finite() && *zoom > 0.0 {
+                    factor *= *zoom;
+                }
+            }
+        }
+        // Keep explicit pinch provenance: frame.zoom also contains the modifier wheel's exponential factor.
+        (pinched, factor.is_finite() && factor > 0.0 && factor != 1.0)
+    });
+    let (zoom_lines, zoom_fine, scroll_fine) = input::zoom_wheel_lines(ctx);
     let now = crate::runtime::frame::clock(ctx);
     let focused = focus::focused_stop(ctx).map(|(owner, _)| owner);
     // A text field the app drew itself holds key focus: it reads its own wheel.
@@ -570,8 +583,10 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                 let share = Wheel::new(scroll, mods, unit, phase)
                     .source(source)
                     .zoom(zoom)
+                    .pinch_zoom(pinch_zoom)
                     .zoom_lines(zoom_lines)
                     .zoom_fine(zoom_fine)
+                    .scroll_fine(scroll_fine)
                     .touch_zoom(touch_zoom)
                     .rotation(frame.rotation)
                     .touch_rotation(touch_rotation)

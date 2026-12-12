@@ -8,7 +8,7 @@
 use super::{NavigationOptions, WheelScheme};
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::{Rect as DocRect, Size};
-use craft_behavior::{CanvasView, GESTURE_GAP, Wheel, WheelNotch, WheelUnit, ZoomScheme};
+use craft_behavior::{CanvasView, GESTURE_GAP, Wheel, WheelNotch, WheelSource, WheelUnit, ZoomScheme};
 use craft_keymap::{Mods, Platform};
 use egui::{Pos2, Vec2};
 
@@ -123,6 +123,9 @@ pub struct WheelNavigation {
     fine_zoom: bool,
     /// When the last pass with zoom-modifier wheel motion came, in seconds.
     last_zoom_wheel: Option<f64>,
+    /// Separate from the broad sideways option: raw scroll carriers can contain fine motion too.
+    fine_page_wheel: bool,
+    last_page_wheel: Option<f64>,
 }
 
 impl WheelNavigation {
@@ -136,6 +139,19 @@ impl WheelNavigation {
     /// last such motion starts a new gesture, which forgets whether the previous one had motion finer than a notch.
     /// Fine events in this pass count before their lines were summed (`Wheel::zoom_fine`).
     pub fn note_pass(&mut self, wheel: &Wheel, now: f64) {
+        let lines = if wheel.zoom_lines != Vec2::ZERO { wheel.zoom_lines } else { wheel.lines };
+        if now.is_finite() && (lines != Vec2::ZERO || wheel.zoom_fine || wheel.scroll_fine) {
+            if self.last_page_wheel.is_none_or(|last| !(0.0..=GESTURE_GAP).contains(&(now - last))) {
+                self.fine_page_wheel = false;
+            }
+            self.last_page_wheel = Some(now);
+            self.fine_page_wheel |= wheel.zoom_fine
+                || wheel.scroll_fine
+                || wheel.source.fingers()
+                || !lines.is_finite()
+                || lines.x.fract() != 0.0
+                || lines.y.fract() != 0.0;
+        }
         if (wheel.zoom_lines == Vec2::ZERO && !wheel.zoom_fine) || !now.is_finite() {
             return;
         }
@@ -147,10 +163,53 @@ impl WheelNavigation {
     }
 
     /// The view change for `wheel`, given to a taker whose wheel line is `line` points, on `os`, under `options`, if
-    /// any.
+    /// any. For the viewport-sized Ctrl+Shift wheel pan, use [`Self::read_for_view`].
     pub fn read(&mut self, wheel: &Wheel, line: f32, os: Platform, options: &NavigationOptions) -> Option<WheelAction> {
         self.fine_zoom |= wheel.zoom_fine;
         self.classify(WheelInput::of(wheel, line, os), options)
+    }
+
+    /// Reads `wheel` for `view`, using its width for a Ctrl+Shift wheel pan. Under Scroll on Windows/Linux,
+    /// `ctrl_shift_wheel_pages` independently enables this gesture for a discrete vertical mouse wheel.
+    /// `ctrl_wheel_sideways` alone, horizontal wheels, macOS, trackpads, fine gestures and other modifiers keep the
+    /// action from [`Self::read`].
+    pub fn read_for_view(&mut self, wheel: &Wheel, line: f32, os: Platform, options: &NavigationOptions, view: &CanvasView) -> Option<WheelAction> {
+        let action = self.read(wheel, line, os, options);
+        let width = view.rect.width();
+        // Win/Linux usually cannot identify a physical wheel, so whole vertical Line events with an unknown source
+        // count too. Read the actual carrier: the service may route Ctrl+wheel through zoom, or leave it as scroll.
+        let lines = if wheel.zoom_lines != Vec2::ZERO { wheel.zoom_lines } else { wheel.lines };
+        self.fine_page_wheel |=
+            wheel.zoom_fine || wheel.scroll_fine || wheel.source.fingers() || !lines.is_finite() || lines.x.fract() != 0.0 || lines.y.fract() != 0.0;
+        let narrow_page = options.ctrl_shift_wheel_pages
+            // A modifier wheel contributes to zoom too; only explicit pinch provenance excludes this pass.
+            && !wheel.pinch_zoom
+            && !self.fine_page_wheel
+            && !wheel.zoom_fine
+            && matches!(wheel.source, WheelSource::Unknown | WheelSource::Wheel)
+            && wheel.unit == WheelUnit::Line
+            && wheel.zoom_lines.x == 0.0
+            && wheel.lines.x == 0.0
+            && lines.y.is_finite()
+            && lines.y != 0.0
+            && lines.y.fract() == 0.0
+            && wheel.touch_zoom == 1.0
+            && wheel.touch_pan == Vec2::ZERO
+            && wheel.touch_rotation == 0.0
+            && wheel.rotation == 0.0;
+        if narrow_page
+            && options.wheel == WheelScheme::Scroll
+            && matches!(os, Platform::Windows | Platform::Linux)
+            && (wheel.mods.cmd || wheel.mods.ctrl)
+            && wheel.mods.shift
+            && !wheel.mods.alt
+            && width.is_finite()
+        {
+            // A viewport narrower than the overlap must not reverse the wheel's direction.
+            let page = (width - 16.0).max(0.0);
+            return Some(WheelAction::Pan(Vec2::new(lines.y * page, 0.0)));
+        }
+        action
     }
 
     /// The degrees `input` adds to the view's rotation: the trackpad's with `trackpad_rotate`, the fingers' twist with

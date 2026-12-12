@@ -940,8 +940,8 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<WheelRea
 /// scroll, and the Ctrl+wheel steps `fold_legacy_pinch` turned into pinch steps in the same input. A line event counts
 /// its lines, a point event its points over egui's line scroll speed and a page event its page's points over it. Zero
 /// when there were none; a delta that is not finite is left out. Also returns whether any event was finer than a
-/// whole line before summing, or was folded into a pinch.
-pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool) {
+/// whole line before summing, or was folded into a pinch, followed by whether raw scroll events were fine.
+pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool, bool) {
     let (zoom_modifier, line) = ctx.options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed));
     let page = ctx.content_rect().height();
     let speed = crate::runtime::frame::root_input(ctx).wheel;
@@ -951,12 +951,18 @@ pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool) {
         (lines, !state.folded.is_empty())
     });
     ctx.input(|input| {
-        input.raw.events.iter().fold(folded, |(sum, fine), event| match event {
-            Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.matches_any(zoom_modifier) => {
+        input.raw.events.iter().fold((folded.0, folded.1, false), |(sum, zoom_fine, scroll_fine), event| match event {
+            Event::MouseWheel { unit, delta, modifiers, .. } => {
                 let lines = wheel_lines(*unit, unscaled(*unit, *delta, modifiers, speed), line, page);
-                (sum + lines, fine || lines.x.fract() != 0.0 || lines.y.fract() != 0.0)
+                // Preserve each event's resolution before fractional raw scroll events can sum to a whole notch.
+                let fine = lines.x.fract() != 0.0 || lines.y.fract() != 0.0;
+                if modifiers.matches_any(zoom_modifier) {
+                    (sum + lines, zoom_fine || fine, scroll_fine)
+                } else {
+                    (sum, zoom_fine, scroll_fine || fine)
+                }
             }
-            _ => (sum, fine),
+            _ => (sum, zoom_fine, scroll_fine),
         })
     })
 }
