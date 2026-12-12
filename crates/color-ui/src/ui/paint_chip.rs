@@ -25,6 +25,7 @@ use craft_ui::layout_components::Row;
 use craft_ui::patterns::presets::{DefaultOpen, PresetBrowser, PresetEvent, PresetRowMenu, PresetState};
 use craft_ui::primitives::textures::CachedTexture;
 use craft_ui::primitives::{ContentPainterCx, FacePaint, MixedMark, PaintShape, StrokeWidth};
+use craft_ui::rails::RailDensity;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::style::{
@@ -217,8 +218,9 @@ pub enum PaintChipSize {
     /// A square well of `size.icon.md` in a slot a control high and `space.gap.item` wider than the well: a chip among
     /// a bar's buttons, as a contextual task bar's Fill and Stroke.
     Compact,
-    /// A square that opens no popover, sized so that three of them a `space.gap.tight` apart fill a one-column tool
-    /// rail's cell (`size.rail.button` less `space.gap.tight`): a tool rail's Color, Gradient and None, three to a row.
+    /// A square that opens no popover, the most whole points at which three of them a `space.gap.tight` apart fit a
+    /// one-column tool rail's cell ([`RailDensity::button`], at the density of the rail the chip is in): a tool rail's
+    /// Color, Gradient and None, three to a row.
     Swatch,
 }
 
@@ -646,10 +648,11 @@ impl Component for PaintChip<'_> {
                 (well, vec2(well.x + cx.tokens.space.gap.item, metrics.side))
             }
             PaintChipSize::Swatch => {
-                // The cell is `rail.button` less one tight gap, and the row between the chips takes two more. At least
-                // one point, as a theme's tight gap can reach a third of a small rail button.
-                let gap = cx.tokens.space.gap.tight;
-                let side = ((cx.tokens.size.rail.button - (SWATCHES_PER_RAIL_BUTTON * gap)) / SWATCHES_PER_RAIL_BUTTON).max(1.0);
+                // The cell is a rail button at the density the rail publishes, and the gaps between the chips take the
+                // rest of it. Whole points, as a row rounds a fraction up and the last chip would wrap. At least one
+                // point, as a theme's tight gap can reach a third of a small rail button.
+                let (cell, gap) = (cx.env::<RailDensity>().button(cx.tokens), cx.tokens.space.gap.tight);
+                let side = ((cell - (SWATCHES_PER_RAIL_BUTTON - 1.0) * gap) / SWATCHES_PER_RAIL_BUTTON).floor().max(1.0);
                 let well = egui::Vec2::splat(side);
                 (well, well)
             }

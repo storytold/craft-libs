@@ -39,7 +39,7 @@ pub(super) enum ListAction {
     CheckAbsent(EffectKind, bool),
     /// A click on an absent effect's row, or `+`: [`LayerStyleDraft::add_instance`].
     Add(EffectKind),
-    /// The selected Stroke row’s plus button or key command.
+    /// The selected Stroke or Inner Shadow row’s plus button or key command: [`LayerStyleDraft::copy_instance`].
     Copy(EffectId),
     /// `−`: [`LayerStyleDraft::remove_instance`].
     Remove(EffectId),
@@ -265,7 +265,9 @@ pub(super) fn effect_list(
     let add = |row: &EffectRow| {
         let kind = kind_of(row)?;
         match row {
-            EffectRow::Instance(id) if kind == EffectKind::Stroke && draft.page == LayerStylePage::Effect(*id) => Some(ListAction::Copy(*id)),
+            EffectRow::Instance(id) if matches!(kind, EffectKind::Stroke | EffectKind::InnerShadow) && draft.page == LayerStylePage::Effect(*id) => {
+                Some(ListAction::Copy(*id))
+            }
             _ => Some(ListAction::Add(kind)),
         }
     };

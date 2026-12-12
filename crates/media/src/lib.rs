@@ -14,6 +14,8 @@
 //! - `mpegts` (feature `mpegts`): a clean-room MPEG-2 Systems demuxer (transport streams and
 //!   program streams) and transport stream writer.
 //! - `vmd` (feature `vmd`): a clean-room Sierra VMD (Video and Music Data) demuxer.
+//! - `dolby_vision` (no feature): what a Dolby Vision decoder configuration record says (profile,
+//!   level, layers, and what the base layer shows as), whichever container carries it.
 //! - `interleave` (no feature): a bounded interleaver that merges live streams' packets into
 //!   the time order muxers take.
 //! - [`Container`] and [`CodecId`] (no feature): the identifiers the codec crates report a file's
@@ -30,6 +32,7 @@ pub mod avi;
 pub mod bink;
 #[cfg(feature = "bitstream")]
 pub mod bitstream;
+pub mod dolby_vision;
 #[cfg(not(target_arch = "wasm32"))]
 mod file;
 mod id;

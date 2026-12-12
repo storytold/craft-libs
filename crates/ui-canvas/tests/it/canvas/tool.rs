@@ -4157,3 +4157,136 @@ fn invalid_or_nonfinite_zoom_schemes_do_not_report_selected_clicks() {
         assert!(rig.steps.borrow().is_empty(), "malformed scheme data cannot masquerade as a bounded selected click");
     }
 }
+
+/// A stable, modifier-qualified region is recorded before either the key or the pointer arrives.
+fn primary_alt_region_fixture() -> (ToolFixture<RegionRecorder>, Rc<RefCell<craft_behavior::geometry::CropBox>>, Rc<Cell<bool>>) {
+    let crop = Rc::new(RefCell::new(craft_behavior::geometry::CropBox::upright(craft_behavior::kurbo::Rect::new(100.0, 80.0, 300.0, 220.0))));
+    let value = Rc::clone(&crop);
+    let hovered = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&hovered);
+    let region = ToolRegion::polygon(vec![Point::new(85.0, 65.0), Point::new(115.0, 65.0), Point::new(115.0, 95.0), Point::new(85.0, 95.0)])
+        .primary_modifiers(Mods::ALT);
+    let tool = RegionRecorder { region, recorder: Recorder::default() };
+    let fixture = ToolFixture::with_view(
+        "Qualified document",
+        tool,
+        |rect| CanvasView::new(rect, Point::new(200.0, 150.0), 1.0),
+        move |ui, body| {
+            let out = CropOverlay::new("Qualified crop", Bind::bound(&mut *value.borrow_mut())).show_at(ui, body.rect);
+            seen.set(out.hovered.is_some());
+        },
+    );
+    (fixture, crop, hovered)
+}
+
+struct RegionRecorder {
+    region: ToolRegion,
+    recorder: Recorder,
+}
+
+impl CanvasTool for RegionRecorder {
+    fn regions(&self) -> Vec<ToolRegion> {
+        vec![self.region.clone()]
+    }
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        self.recorder.press(pointer, cx)
+    }
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.recorder.drag(pointer, cx);
+    }
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.recorder.release(pointer, cx);
+    }
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.recorder.cancel(reason, cx);
+    }
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.recorder.paint(draw, cx);
+    }
+    fn command_form(&self) -> ToolPath {
+        self.recorder.command_form()
+    }
+}
+
+fn raw_button(at: Pos2, pressed: bool, modifiers: Modifiers) -> Event {
+    Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers }
+}
+
+#[trial]
+fn a_qualified_region_takes_a_same_batch_alt_click_without_an_earlier_modifier_pass() {
+    for alt_released_before_button in [false, true] {
+        let (mut fixture, crop, _) = primary_alt_region_fixture();
+        let before = *crop.borrow();
+        let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+        let mut events = vec![Event::ModifiersChanged(Modifiers::ALT), pointer::moved(at), raw_button(at, true, Modifiers::ALT)];
+        if alt_released_before_button {
+            events.push(Event::ModifiersChanged(Modifiers::NONE));
+        }
+        events.push(raw_button(at, false, if alt_released_before_button { Modifiers::NONE } else { Modifiers::ALT }));
+        events.push(Event::ModifiersChanged(Modifiers::NONE));
+        fixture.fixture().frame(events).settle();
+        let tool = fixture.tool();
+        assert_eq!(tool.recorder.count(Call::Press), 1, "released Alt first: {alt_released_before_button}");
+        assert_eq!(tool.recorder.count(Call::Release), 1);
+        assert_eq!(*crop.borrow(), before, "the covered control receives no edit");
+    }
+}
+
+#[trial]
+fn a_qualified_region_keeps_ordinary_and_other_modified_presses_on_the_control() {
+    for mods in [Modifiers::NONE, Modifiers::ALT | Modifiers::SHIFT, Modifiers::ALT | Modifiers::CTRL] {
+        let (mut fixture, crop, _) = primary_alt_region_fixture();
+        let before = *crop.borrow();
+        let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+        fixture.fixture().hold(mods).frame(vec![Event::ModifiersChanged(mods), pointer::moved(at), raw_button(at, true, mods)]);
+        fixture.move_to(at + Vec2::new(30.0, 20.0)).release_at(at + Vec2::new(30.0, 20.0));
+        assert_eq!(fixture.tool().recorder.count(Call::Press), 0, "{mods:?}: the exact qualifier refuses other chords");
+        if mods == Modifiers::NONE {
+            assert_ne!(*crop.borrow(), before, "an ordinary drag still edits the covered control");
+        }
+    }
+}
+
+#[trial]
+fn a_qualified_regions_hover_follows_held_modifiers_and_returns_to_the_control() {
+    let (mut fixture, _, hovered) = primary_alt_region_fixture();
+    let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+    fixture.fixture().hold(Modifiers::NONE).frame(vec![pointer::moved(at)]).settle();
+    assert!(hovered.get(), "the stable region does not hide ordinary control hover");
+    fixture.fixture().hold(Modifiers::ALT).frame(vec![Event::ModifiersChanged(Modifiers::ALT)]).settle();
+    assert!(!hovered.get(), "the matching region owns Alt hover");
+    fixture.fixture().hold(Modifiers::NONE).frame(vec![Event::ModifiersChanged(Modifiers::NONE)]).settle();
+    assert!(hovered.get(), "releasing Alt restores ordinary hover without a press");
+    assert_eq!(fixture.tool().recorder.count(Call::Press), 0);
+}
+
+#[trial]
+fn a_qualified_regions_started_drag_keeps_its_owner_after_alt_is_released() {
+    let (mut fixture, crop, _) = primary_alt_region_fixture();
+    let before = *crop.borrow();
+    let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+    fixture.fixture().hold(Modifiers::ALT).frame(vec![
+        Event::ModifiersChanged(Modifiers::ALT),
+        pointer::moved(at),
+        raw_button(at, true, Modifiers::ALT),
+    ]);
+    fixture.fixture().hold(Modifiers::NONE).frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+    fixture.move_to(at + Vec2::new(90.0, 60.0)).release_at(at + Vec2::new(90.0, 60.0));
+    let tool = fixture.tool();
+    assert_eq!(tool.recorder.count(Call::Press), 1);
+    assert!(tool.recorder.count(Call::Drag) > 0);
+    assert_eq!(tool.recorder.count(Call::Release), 1);
+    assert_eq!(*crop.borrow(), before);
+}
+
+#[trial]
+fn a_qualified_region_does_not_steal_a_controls_drag_when_alt_is_pressed_later() {
+    let (mut fixture, crop, _) = primary_alt_region_fixture();
+    let before = *crop.borrow();
+    let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+    fixture.fixture().hold(Modifiers::NONE).frame(vec![pointer::moved(at), raw_button(at, true, Modifiers::NONE)]);
+    fixture.fixture().hold(Modifiers::ALT).frame(vec![Event::ModifiersChanged(Modifiers::ALT)]);
+    fixture.move_to(at + Vec2::new(30.0, 20.0)).release_at(at + Vec2::new(30.0, 20.0));
+    assert_eq!(fixture.tool().recorder.count(Call::Press), 0);
+    assert_ne!(*crop.borrow(), before, "the control that received the ordinary press finishes its drag");
+}

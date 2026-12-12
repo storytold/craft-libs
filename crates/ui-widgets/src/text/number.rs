@@ -307,8 +307,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// 2.5 commits 3.
     #[prop(flag)]
     step_keeps_decimals: bool,
-    /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
-    /// decimals of its own shows none when this is 0 ("10%").
+    /// The decimals a committed value is rounded to, and a scrubbed one where the field would scrub finer; the display
+    /// keeps the codec's, except that a percent field with no decimals of its own shows none when this is 0 ("10%").
     #[prop]
     commit_decimals: Option<usize>,
     /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
@@ -1227,8 +1227,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
         // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
         // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
-        // moves by a share of it.
+        // moves by a share of it. A field that commits fewer decimals (`commit_decimals`, `whole_only`) scrubs to those,
+        // so a host that keeps only them writes back the scrub's own value and the drag runs on: a half-point move on
+        // a whole-number field gives 12, not an 11.5 that the host's 12 would read as an outside change.
         let decimals = self.decimals().max(decimals_for_step(rule.step));
+        let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
         let scale = self.scale;
         let shown_rule = rule.clone();
         let clamp_display = self.clamp_display;
