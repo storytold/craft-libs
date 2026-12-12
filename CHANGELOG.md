@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform: custom clipboard formats on the system clipboard
+
+- `SystemClipboard` writes an app's own flavour (`ClipItem::custom` in craft-ui-contract, any `Flavor` whose MIME type
+  is not one the crate names, `is_custom`) beside the text, HTML or bitmap of the same copy, and `read` answers it by
+  its MIME type, in place of dropping it on a write and answering `None`. It is the format of that name on Wayland
+  (`data-control` and `wl_data_device`), the pasteboard type of that name on macOS and a registered format on Windows,
+  named by the MIME type or by the new `SystemClipboard::custom_format(mime, windows_name)` (WordCraft's
+  `application/x-wordcraft-fragment` as `WordCraft Fragment`). `has` and `formats` list it too.
+- A custom flavour is capped at the new `CUSTOM_BYTES` (128 MiB) on a read and on a write, and
+  `Clipboard::custom_limit` sets another cap; over it, a write fails with `TooLarge` before anything is offered and a
+  read fails with `TooLarge`. A read's limit for a mix of types is now the largest of each type's.
+- Not done: X11 does not offer a custom type on a write (arboard owns the selection and serves only its own targets;
+  reads of another app's work); Wayland `data-control` drops it beside a copied-file list; custom flavours alone are
+  `NoFormat`. Windows may return a few zero bytes past the bytes written.
+
 ### X11 tool windows stay off the taskbar
 
 - Repinned egui at `131f0f905fe8836407e92f2d7a3628133e2bcb6e`, the head of egui's `next` branch and

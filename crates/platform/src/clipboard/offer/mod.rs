@@ -6,7 +6,8 @@
 //! (beside a bitmap) PNG and HTML, after arboard's write; on Wayland everything in one offer. On
 //! X11 a native offer serves text and HTML, the bitmap as PNG, or a prepared file list. Reading another program's RTF, SVG and PDF works on all four
 //! (PDF except on Windows), and the PNG a write added beside its bitmap reads back on Windows,
-//! macOS and Wayland.
+//! macOS and Wayland. An app's own type (`is_custom`) goes beside them under its own name (a registered format on
+//! Windows), on every platform but X11.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -31,14 +32,14 @@ use std::borrow::Cow;
 use super::backend::{Decode, system_error};
 use super::convert::{parse_uri_list, rgba8_image};
 use super::facade::image_signature;
-use super::types::{ClipboardError, ClipboardImage, EMF, EPS, Flavor, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
+use super::types::{ClipboardError, ClipboardImage, EMF, EPS, Flavor, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST, is_custom};
 
 #[cfg(target_os = "linux")]
 pub(super) type WaylandClient = std::sync::Arc<craft_wayland::clipboard::WaylandClipboard>;
 #[cfg(not(target_os = "linux"))]
 pub(super) type WaylandClient = ();
 
-/// The platform's cached clipboard readers and ownership state.
+/// The platform's cached clipboard readers, ownership state and the names Windows registers custom formats under.
 pub(super) struct Offer {
     state: platform::State,
 }
@@ -56,6 +57,15 @@ impl Offer {
         self.state.set_deferred(deferred);
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         let _ = deferred;
+    }
+
+    /// Registers `windows_name` as the clipboard format a custom `mime` goes under on Windows; elsewhere the MIME type
+    /// itself is the name and this does nothing.
+    pub(super) fn custom_format(&mut self, mime: &str, windows_name: &str) {
+        #[cfg(windows)]
+        self.state.name_custom(mime, windows_name);
+        #[cfg(not(windows))]
+        let _ = (mime, windows_name);
     }
 
     pub(super) fn begin_read(&mut self) {
@@ -114,6 +124,12 @@ struct FileList {
     paths: Vec<std::path::PathBuf>,
 }
 
+/// One custom flavour a write offers: an app's own type, put on the clipboard under its own name beside the rest.
+struct Custom<'a> {
+    mime: &'a str,
+    data: &'a [u8],
+}
+
 /// The types a write adds as their own bytes beside arboard's bitmap or text: SVG markup and a PDF.
 const ENCODED: [&str; 2] = [SVG, PDF];
 
@@ -134,6 +150,10 @@ struct Plan<'a> {
     /// The first SVG and the first PDF, in [`ENCODED`]'s order. They go beside the bitmap or the
     /// text and never decide the shape of the write.
     encoded: Vec<Encoded<'a>>,
+    /// The first non-empty flavour of each custom type ([`is_custom`]). They go beside the bitmap, the text or, where the
+    /// platform allows, the file list, and never decide the shape of the write: a copy of custom flavours alone is
+    /// [`ClipboardError::NoFormat`].
+    custom: Vec<Custom<'a>>,
 }
 
 /// Which of a plan's shapes a write takes: a bitmap, rich text or a file list, one of them.
@@ -172,7 +192,13 @@ impl<'a> Plan<'a> {
             .into_iter()
             .filter_map(|mime| flavors.iter().find(|flavor| flavor.mime == mime).map(|flavor| Encoded { mime, data: &flavor.data }))
             .collect();
-        Self { text: part(TEXT), html: part(HTML), rtf: part(RTF), mathml: part(MATHML), picture, files, encoded }
+        let mut custom: Vec<Custom<'a>> = Vec::new();
+        for flavor in flavors.iter().filter(|flavor| is_custom(&flavor.mime) && !flavor.data.is_empty()) {
+            if !custom.iter().any(|seen| seen.mime.eq_ignore_ascii_case(&flavor.mime)) {
+                custom.push(Custom { mime: &flavor.mime, data: &flavor.data });
+            }
+        }
+        Self { text: part(TEXT), html: part(HTML), rtf: part(RTF), mathml: part(MATHML), picture, files, encoded, custom }
     }
 
     /// The shape of the write: whichever of the bitmap, the HTML or text and the file list the caller put first.
@@ -353,6 +379,15 @@ pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64) -> Result<
         return Ok(None);
     }
     platform::encoded(&mut offer.state, mime, limit)
+}
+
+/// The bytes of the custom type `mime` ([`is_custom`]), at most `limit` of them, exactly as the clipboard holds them
+/// (Windows may hold a few zero bytes past what was put in). `None` for any other type.
+pub(super) fn read_custom(offer: &mut Offer, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    if !is_custom(mime) {
+        return Ok(None);
+    }
+    platform::custom(&mut offer.state, mime, limit)
 }
 
 /// The clipboard's text, at most `limit` bytes of UTF-8, read in one opening of the clipboard with the size of its

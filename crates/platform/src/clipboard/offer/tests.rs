@@ -733,3 +733,58 @@ fn wayland_html_bom_and_image_decoding_respect_limits() {
         Err(ClipboardError::Other("portal down".to_owned()))
     );
 }
+
+const FRAGMENT: &str = "application/x-wordcraft-fragment";
+
+// An app's own type rides in the write beside the text or bitmap that decides its shape, and never decides it itself.
+#[test]
+fn a_custom_flavour_is_planned_beside_the_text_and_never_alone() {
+    use super::{Plan, Primary};
+    use crate::clipboard::types::Flavor;
+
+    let flavors = [
+        Flavor::text("hi"),
+        Flavor::new(FRAGMENT, b"{}".to_vec()),
+        Flavor::new(FRAGMENT, b"second".to_vec()),
+        Flavor::new(FRAGMENT.to_uppercase(), b"x".to_vec()),
+    ];
+    let plan = Plan::new(&flavors, None);
+    assert_eq!(plan.primary(), Some(Primary::Rich));
+    let custom: Vec<(&str, &[u8])> = plan.custom.iter().map(|custom| (custom.mime, custom.data)).collect();
+    assert_eq!(custom, vec![(FRAGMENT, &b"{}"[..])], "the first of each type is taken");
+
+    let flavors = [Flavor::new(FRAGMENT, b"{}".to_vec())];
+    assert_eq!(Plan::new(&flavors, None).primary(), None, "custom flavours alone are no write");
+    let flavors = [Flavor::text("hi"), Flavor::new(FRAGMENT, Vec::new())];
+    assert!(Plan::new(&flavors, None).custom.is_empty(), "an empty flavour is not offered");
+}
+
+// A Wayland copy offers the app's own type under its own name beside the text, ahead of the owner marker.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_wayland_offer_carries_the_custom_flavour_beside_the_text() {
+    use super::Plan;
+    use super::unix::wayland_offer;
+    use crate::clipboard::types::{Flavor, HTML};
+
+    let flavors = [Flavor::new(HTML, b"<b>hi</b>".to_vec()), Flavor::text("hi"), Flavor::new(FRAGMENT, b"{\"a\":1}".to_vec())];
+    let (first, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
+    assert_eq!(first, 0);
+    let served = |name: &str| offer.iter().find(|&&(mime, _)| mime == name).map(|(_, data)| data.clone());
+    assert_eq!(served(FRAGMENT).as_deref(), Some(&b"{\"a\":1}"[..]));
+    assert_eq!(served("text/plain").as_deref(), Some(&b"hi"[..]), "the text is kept");
+    assert_eq!(offer.last().map(|(mime, _)| *mime), Some("application/x-craft-clipboard-owner"));
+
+    let flavors = [Flavor::new(FRAGMENT, b"{}".to_vec())];
+    assert!(wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").is_none(), "custom alone is no offer");
+}
+
+// An app's own type on offer is found under its own name, in any letter case, and no other type is taken for it.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_custom_type_is_found_on_offer_by_its_name() {
+    use super::unix::offered_has;
+    let offered = vec!["text/plain".to_owned(), "Application/X-WordCraft-Fragment".to_owned()];
+    assert!(offered_has(&offered, FRAGMENT, false));
+    assert!(!offered_has(&["text/plain".to_owned()], FRAGMENT, false));
+}

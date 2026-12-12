@@ -24,6 +24,7 @@ use super::{Plan, Primary, arboard_write};
 use crate::clipboard::convert::{FILE_LIST_BYTES, uri_list};
 use crate::clipboard::facade::hash_bytes;
 use crate::clipboard::reopen::{Asker, Reopen};
+use crate::clipboard::types::is_custom;
 use crate::clipboard::types::{
     BITMAP, ClipboardError, ClipboardImage, EMF, EPS, GNOME_COPIED_FILES, HTML, MATHML, PDF, PNG, PORTAL_FILE_TRANSFER, RGBA8, RTF, SVG, TEXT,
     URI_LIST,
@@ -319,7 +320,8 @@ pub(super) fn offered_has(offered: &[String], mime: &str, data_device: bool) -> 
         BITMAP | RGBA8 | PNG => any(&[PNG]),
         // GNOME Files' own list and Flatpak FileTransfer portal keys read as copied files too.
         URI_LIST => any(&[URI_LIST, GNOME_COPIED_FILES, PORTAL_FILE_TRANSFER]),
-        _ => false,
+        // An app's own type is on offer under its own name.
+        _ => is_custom(mime) && any(&[mime]),
     }
 }
 
@@ -493,20 +495,24 @@ fn encode_png(pixels: &ClipboardImage) -> Result<Vec<u8>, ClipboardError> {
 }
 
 /// A Wayland offer's MIME types with their bytes, in the order offered.
-type WaylandOffer = Vec<(&'static str, Vec<u8>)>;
+type WaylandOffer<'a> = Vec<(&'a str, Vec<u8>)>;
 
 /// The plan as one Wayland offer with the owner marker, and the index of the first flavour
 /// written. A bitmap given as pixels only is encoded as PNG here, and a failed encoding is the
 /// write's error. The plain-text names ([`TEXT_ALIASES`]) hold the copy's text, or without text
 /// its HTML, RTF or MathML, the first of them the copy has; a copy with none of these offers no
 /// plain text. `None` when the plan needs arboard (a file list) or offers nothing.
-pub(super) fn wayland_offer(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<(usize, WaylandOffer)>, ClipboardError> {
+pub(super) fn wayland_offer<'a>(plan: &Plan<'a>, owner: &[u8]) -> Result<Option<(usize, WaylandOffer<'a>)>, ClipboardError> {
     build_wayland_offer(plan, owner, false)
 }
 
-pub(super) fn build_wayland_offer(plan: &Plan<'_>, owner: &[u8], include_files: bool) -> Result<Option<(usize, WaylandOffer)>, ClipboardError> {
+pub(super) fn build_wayland_offer<'a>(
+    plan: &Plan<'a>,
+    owner: &[u8],
+    include_files: bool,
+) -> Result<Option<(usize, WaylandOffer<'a>)>, ClipboardError> {
     let text = |part: &Option<super::Part<'_>>, mime: &'static str| part.as_ref().map(|part| (part.index, mime, part.text.as_bytes().to_vec()));
-    let parts: Vec<(usize, &'static str, Vec<u8>)> = match plan.primary() {
+    let parts: Vec<(usize, &str, Vec<u8>)> = match plan.primary() {
         Some(Primary::Picture) => {
             let Some(picture) = plan.picture.as_ref() else { return Ok(None) };
             let png = match picture.png {
@@ -527,7 +533,7 @@ pub(super) fn build_wayland_offer(plan: &Plan<'_>, owner: &[u8], include_files: 
     };
     let Some(first) = parts.iter().map(|&(index, _, _)| index).min() else { return Ok(None) };
     let plain = [&plan.text, &plan.html, &plan.rtf, &plan.mathml].into_iter().flatten().next().map(|part| part.text.as_bytes().to_vec());
-    let mut offer: WaylandOffer = parts.into_iter().map(|(_, mime, data)| (mime, data)).collect();
+    let mut offer: WaylandOffer<'a> = parts.into_iter().map(|(_, mime, data)| (mime, data)).collect();
     if let Some(plain) = plain {
         for alias in TEXT_ALIASES {
             if !offer.iter().any(|&(mime, _)| mime == alias) {
@@ -537,6 +543,14 @@ pub(super) fn build_wayland_offer(plan: &Plan<'_>, owner: &[u8], include_files: 
     }
     // SVG and PDF go beside the bitmap or the text, after them.
     offer.extend(plan.encoded.iter().map(|encoded| (encoded.mime, encoded.data.to_vec())));
+    // An app's own types go beside the rest, under their own names, before the marker.
+    let custom: WaylandOffer<'a> = plan
+        .custom
+        .iter()
+        .filter(|custom| !offer.iter().any(|&(mime, _)| mime.eq_ignore_ascii_case(custom.mime)))
+        .map(|custom| (custom.mime, custom.data.to_vec()))
+        .collect();
+    offer.extend(custom);
     offer.push((OWNER_MIME, owner.to_vec()));
     Ok(Some((first, offer)))
 }
@@ -880,6 +894,11 @@ pub(super) fn probe_offered(state: &mut State) -> Offered {
 
 pub(super) fn formats(state: &mut State) -> Vec<String> {
     offered_for(state, Asker::User).formats
+}
+
+/// The bytes of the custom type `mime`, read by the name the source offers it under, as [`encoded`] reads any type.
+pub(super) fn custom(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    encoded(state, mime, limit)
 }
 
 /// `None` for every type but [`URI_LIST`] on X11: [`encoded`] reads only a type that [`formats`]
