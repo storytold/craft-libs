@@ -230,14 +230,17 @@ fn gop_headers_open_gops_and_a_head_without_a_picture_is_none() {
 }
 
 #[test]
-fn clean_closed_gop_reads_from_the_gop_header() {
-    assert_eq!(scan_access_unit(&order_head(Some(true), 2, 1)).opens_clean_closed_gop(), Some(true));
-    assert_eq!(scan_access_unit(&order_head(Some(false), 2, 1)).opens_clean_closed_gop(), Some(false));
-    assert_eq!(scan_access_unit(&order_head(None, 2, 1)).opens_clean_closed_gop(), None);
-    // a broken link leaves even a closed GOP's leading B pictures without their reference
+fn closed_gop_reads_from_the_gop_header() {
+    assert_eq!(scan_access_unit(&order_head(Some(true), 2, 1)).opens_closed_gop(), Some(true));
+    assert_eq!(scan_access_unit(&order_head(Some(false), 2, 1)).opens_closed_gop(), Some(false));
+    assert_eq!(scan_access_unit(&order_head(None, 2, 1)).opens_closed_gop(), None);
+    // a broken link keeps a closed GOP's leading B pictures: they predict only from its I picture
     let mut broken = order_head(Some(true), 2, 1);
     broken[7] |= 0x20;
-    assert_eq!(scan_access_unit(&broken).opens_clean_closed_gop(), Some(false));
+    assert_eq!(scan_access_unit(&broken).opens_closed_gop(), Some(true));
+    let mut open_broken = order_head(Some(false), 2, 1);
+    open_broken[7] |= 0x20;
+    assert_eq!(scan_access_unit(&open_broken).opens_closed_gop(), Some(false));
 }
 
 #[test]
