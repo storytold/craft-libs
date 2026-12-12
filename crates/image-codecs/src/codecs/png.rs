@@ -184,6 +184,11 @@ impl<B: AsRef<[u8]>> AsRef<[u8]> for SharedInput<B> {
 ///
 /// An interlaced (Adam7) PNG decodes in a single step: its passes land at stride positions all
 /// over the image, so no row is final before the last pass.
+///
+/// A file cut off inside its image data, after at least one whole row, decodes with
+/// [`DecodeWarning::Truncated`]: the rows that decoded, the rest zero (opaque black, or
+/// transparent when the output has alpha). Damaged data (a bad deflate stream, filter byte or
+/// CRC) stays an error, as does a cut-off interlaced file.
 pub struct PngDecodeRows<B: AsRef<[u8]>> {
     reader: png::Reader<Tracked<SharedInput<B>>>,
     at: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -202,6 +207,9 @@ pub struct PngDecodeRows<B: AsRef<[u8]>> {
     /// For [`PngDecodeRows::step_stream`]: the first row of the group held in `buf`.
     group_start: usize,
     interlaced: bool,
+    /// The image data ended (the file was cut off): the rows from then on are filled with zero
+    /// samples (opaque black, or transparent when it has alpha) without reading the file again.
+    truncated: bool,
     images: u64,
     /// The chunks after the pixels: scanned from `text_at` up to `text_end`, a batch at a time,
     /// with `text` keeping what was accepted and the decompressor's state.
@@ -297,7 +305,8 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
         // doesn't zero-fill the whole image (a stall on the web build). Only as much as the IDAT
         // data can inflate to: a 1-bit image expands up to 32 times, so a few dozen kilobytes may
         // declare gigabytes of output. A real one (a solid or sparse 1-bit image) grows the buffer
-        // as its rows decode; a forged one fails on its first rows without the reservation.
+        // as its rows decode. A forged one that ends early is zero-filled to its declared size
+        // (bounded by `check_inflatable` and the limits) a row at a time, without this reservation.
         let mut buf = Vec::new();
         if reserve {
             let first = size.min(usize::try_from(inflate_capacity(idat)).unwrap_or(usize::MAX));
@@ -319,6 +328,7 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
             rows: 0,
             group_start: 0,
             interlaced,
+            truncated: false,
             images,
             text_at: 8,
             text_end: 0,
@@ -436,9 +446,25 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
                     self.buf.resize(end, 0);
                 }
                 let row = self.buf.get_mut(at..end).ok_or_else(|| err("the image data is longer than the image"))?;
-                self.reader.read_row(row).map_err(map_png_err)?.ok_or_else(|| err("the image data ended early"))?;
-                if self.sample == SampleType::U16 {
-                    to_native_endian(row);
+                // Once the file is cut off, the rows it lacks are zero (opaque black, or
+                // transparent with alpha), one row per turn of this loop like a decoded row: a
+                // large image's fill never blocks a step that `more()` asks to stop.
+                if !self.truncated {
+                    match self.reader.read_row(row) {
+                        Ok(Some(_)) => {
+                            if self.sample == SampleType::U16 {
+                                to_native_endian(row);
+                            }
+                        }
+                        Ok(None) => return Err(err("the image data ended early")),
+                        // A file cut off inside its image data keeps the rows that decoded, as Word
+                        // draws it; damaged data (deflate, filter, checksum) stays an error.
+                        Err(png::DecodingError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof && self.rows > 0 => {
+                            row.fill(0);
+                            self.truncated = true;
+                        }
+                        Err(e) => return Err(map_png_err(e)),
+                    }
                 }
                 self.rows += 1;
                 if self.rows < self.height && !more() {
@@ -450,9 +476,15 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
                 {
                     self.pixel_finalizations += 1;
                 }
-                // No row is left: this reads on to the end of the image data.
-                if self.reader.read_row(&mut []).map_err(map_png_err)?.is_some() {
-                    return Err(err("the image has more rows than its header declares"));
+                // No row is left: this reads on to the end of the image data, which a file cut
+                // off right after its last row doesn't reach.
+                if !self.truncated {
+                    match self.reader.read_row(&mut []) {
+                        Ok(None) => {}
+                        Ok(Some(_)) => return Err(err("the image has more rows than its header declares")),
+                        Err(png::DecodingError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => self.truncated = true,
+                        Err(e) => return Err(map_png_err(e)),
+                    }
                 }
                 self.buf.truncate(self.line.saturating_mul(self.height));
             }
@@ -476,7 +508,8 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
     /// return, and the decoder keeps only that group. Decodes at least one row, then goes on while
     /// `more()` returns true; `Some` with the extras once the file is read to its end, with the
     /// resolution a format that lacks one takes from its EXIF or XMP. A damaged file fails with
-    /// the error `decode` gives, after however many rows were delivered. An orientation (an
+    /// the error `decode` gives, after however many rows were delivered; so does a file cut off
+    /// inside its image data, which `decode` fills in. An orientation (an
     /// `eXIf` after the image data may set one) is for the caller to apply. A new group size
     /// must exceed any partial group retained from an earlier yield; otherwise this returns
     /// an error without consuming another row.
@@ -777,6 +810,9 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
         img.cicp = extras.cicp;
         img.meta = extras.meta;
         img.warnings = extras.warnings;
+        if self.truncated {
+            img.warnings.push(DecodeWarning::Truncated { format: F });
+        }
         Ok(img)
     }
 }
@@ -830,7 +866,7 @@ pub type PngRowSink<'a, E> = dyn FnMut(u32, &[u8]) -> Result<(), E> + 'a;
 /// has been read to its end, or `None` (having called neither closure) when the rows can't be
 /// had in final order: an interlaced (Adam7) file, and an APNG, whose first frame may be a
 /// sub-rectangle. A damaged file fails with the error [`decode`] gives, after however many rows
-/// were delivered. The limits are checked before the first row; an orientation, which an `eXIf`
+/// were delivered; so does a file cut off inside its image data, which [`decode`] fills in. The limits are checked before the first row; an orientation, which an `eXIf`
 /// after the image data may set, is for the caller to apply.
 pub(crate) fn decode_rows<E: From<CodecError>>(
     bytes: &[u8],

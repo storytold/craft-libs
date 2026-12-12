@@ -294,8 +294,9 @@ fn finish_format(format: Format, bytes: &[u8], mut img: Image, opts: &DecodeOpti
 /// samples [`decode`] would return. The result is the metadata, complete once the file is read.
 ///
 /// `Ok(None)`, with no row delivered, means the rows can't be had in final order (an
-/// interlaced or animated PNG) or `begin` returned false: use [`decode_as_with`]. Damaged files fail as [`decode_as_with`]
-/// fails them, possibly after some rows. The limits are checked before the first row; the
+/// interlaced or animated PNG) or `begin` returned false: use [`decode_as_with`]. Damaged files fail, possibly
+/// after some rows; a file cut off inside its image data fails here too, while [`decode_as_with`] returns its rows
+/// with [`DecodeWarning::Truncated`]. The limits are checked before the first row; the
 /// orientation is not applied, so [`PngExtras::orientation`] other than 1 is for the caller to
 /// handle (or to fall back to [`decode_as_with`], which turns the image upright).
 pub fn decode_png_rows<E: From<CodecError>>(
