@@ -9,6 +9,8 @@
 //! - [`blip`]: the BLIP store and its pictures, and a decode budget.
 //! - [`dib`]: device-independent bitmaps as PNG files.
 //! - [`wmf`]: Windows metafiles with their placeable header put back.
+//! - [`publisher`]: what Publisher's `.pub` files do differently: the drawing index between
+//!   top-level containers, and the (id, value) pairs of its client records.
 //!
 //! Everything here reads hostile bytes: a length past the end is clipped, every read is checked,
 //! and sizes and counts are bounded.
@@ -22,6 +24,7 @@ struct ReadmeExamples;
 pub mod blip;
 pub mod dib;
 pub mod props;
+pub mod publisher;
 pub mod record;
 pub mod rt;
 pub mod wmf;

@@ -38,6 +38,9 @@ assert!(Records::new(&fopt[..5]).next().is_none());
 - `dib`: a DIB decoded within limits and re-encoded as a PNG, or kept as a BMP placeholder.
 - `wmf`: a WMF's placeable header, which the BLIP store leaves out, rebuilt from the BLIP's
   metafile header.
+- `publisher`: Publisher's `.pub` layout (Publisher 2002 and later): `Drawings` walks an
+  `EscherStm`'s top level past the drawing index Publisher writes between containers, and `pairs`
+  reads the (id, value) pairs of its client anchor, client data and client textbox records.
 
 All three readers read BLIPs, property tables and drawings with these rules and limits, and make
 the same files of them: a DIB decoded as a PNG (a BMP when it can't be), a WMF with its placeable
