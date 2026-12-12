@@ -1948,7 +1948,8 @@ impl Laid<'_, '_> {
                 marquee.re_anchor(at);
                 at
             }
-            None => cursor,
+            // The movement came with the release, after the press was gone: the rect still has the corner it began at.
+            None => Pos2::new(pos.min.x + pos.max.x - cursor.x, pos.min.y + pos.max.y - cursor.y),
         };
         let home = self.pane(report.side);
         let area = marquee.rect();
@@ -1966,7 +1967,9 @@ impl Laid<'_, '_> {
             }
         });
         let (from, to) = (origin.y.min(reach), origin.y.max(reach));
-        let swept = TimeRange::from_bounds(axis.tick_at(area.left(), lane_left), axis.tick_at(area.right(), lane_left));
+        // A marquee straight up or down covers no time, and nothing overlaps an empty range.
+        let start = axis.tick_at(area.left(), lane_left);
+        let swept = TimeRange::from_bounds(start, axis.tick_at(area.right(), lane_left).max(start + Tick(1)));
         let mut items = Vec::new();
         for (side, _) in self.panes {
             let (Some(pane), Some(home)) = (self.pane(*side), home) else { continue };

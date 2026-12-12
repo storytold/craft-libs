@@ -20,7 +20,7 @@ use craft_ui::buttons::{Button, IconButton, SwitchTones, ToggleButton};
 use craft_ui::contract::{DragPreview, OsFiles, Props as _, Role, Show as _};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::with_env;
-use craft_ui::testing::pointer::{middle, moved, secondary, wheel};
+use craft_ui::testing::pointer::{middle, moved, press, release, secondary, wheel};
 use craft_ui::testing::{Fixture, Frames, Target, trial};
 use egui::{CursorIcon, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 
@@ -2515,6 +2515,36 @@ fn a_clip_drag_held_at_the_right_edge_scrolls_time_and_carries_the_clip() {
     panel.fixture.release_at(edge);
     let (delta, _) = committed_shift(&panel).expect("the drag commits a move");
     assert!(delta > secs(12.0), "the clip goes where the view went: {:?}", delta.seconds());
+}
+
+/// A marquee dragged straight down covers no time, yet it crosses the clip at that time; the host gives only what the
+/// asked range holds.
+#[trial]
+fn a_marquee_straight_down_picks_the_clip_it_crosses() {
+    // Several places: the rounding of one may leave the marquee a hair wide.
+    for right in 0..12 {
+        let mut panel = long_panel();
+        panel.fixture.settle();
+        let from = panel.at(V2, 3.0).round() + Vec2::new(right as f32, 0.0);
+        let to = Pos2::new(from.x, panel.at(V1, 3.0).y);
+        panel.fixture.drag_at(from, to - from);
+        assert_eq!(panel.selection(), vec![ClipId(1)], "{right} points on");
+    }
+}
+
+/// A marquee whose only movement arrives with its release picks the rows between its corners, not only the last one.
+#[trial]
+fn a_marquee_swept_in_one_frame_picks_the_rows_it_crosses() {
+    let mut panel = long_panel();
+    let from = panel.at(V2, 1.0);
+    let below = panel.shown_row(V1).rect;
+    let to = Pos2::new(panel.at(V1, 4.0).x, panel.shown_row(A1).rect.center().y);
+    assert!(below.top() > from.y && below.bottom() < to.y, "premise: V1 lies between the corners");
+    panel.fixture.frame(vec![moved(from)]);
+    panel.fixture.frame(vec![press(from)]);
+    panel.fixture.frame(vec![moved(to), release(to)]);
+    panel.fixture.settle();
+    assert!(panel.selection().contains(&ClipId(1)), "{:?}", panel.selection());
 }
 
 #[trial]
