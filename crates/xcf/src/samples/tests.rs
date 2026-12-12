@@ -2862,3 +2862,88 @@ fn legacy_mask_and_channel_reject_hierarchy_dimension_mismatches_without_chargin
         }
     }
 }
+
+#[test]
+fn recognized_path_terminator_is_never_a_drawable_tile_after_a_backward_entry() {
+    let mut file = W::new(18);
+    for word in [2, 1, 0, 150] {
+        file.u32(word);
+    }
+    file.prop(17, &[0]);
+    file.end();
+    file.ptr(0); // Layers.
+    file.ptr(0); // Channels.
+    file.ptr(1); // Malformed backward path offset.
+    let path_slot = file.slot();
+    let terminator = file.out.len();
+    file.ptr(0);
+    let path = file.out.len();
+    file.patch(path_slot, path);
+    file.string("Path");
+    file.u32(16);
+    file.end();
+    file.u32(1);
+    file.u32(0);
+    let pointer = hierarchy(&mut file, 2, 1, 4, &[1; 8], Compression::None);
+    let reader = Xcf::parse(&file.out).unwrap();
+    let level = reader.c.at(pointer + 12).ptr().unwrap();
+    file.patch(level + 8, terminator);
+    let reader = Xcf::parse(&file.out).unwrap();
+    assert!(reader.hierarchy(pointer, 4, false, &mut 32, GO).is_err());
+    let target = VisitTarget {
+        pointer,
+        channels: 4,
+        indexed: false,
+        dimensions: Some((2, 1)),
+        coverage: false,
+        transfer_is_assumed: false,
+        excluded_source: &[],
+    };
+    assert!(reader.visit_hierarchy(target, SampleOptions::default(), &mut 8, GO, |_| panic!("table bytes delivered")).is_err());
+}
+
+#[test]
+fn unterminated_path_table_does_not_claim_a_pointer_shaped_drawable_tile() {
+    let mut file = W::new(18);
+    for word in [2, 1, 0, 150] {
+        file.u32(word);
+    }
+    file.prop(17, &[0]);
+    file.end();
+    file.ptr(0); // Layers.
+    file.ptr(0); // Channels.
+    let path_slot = file.slot();
+    let tile = file.slot();
+    let path = file.out.len();
+    file.patch(path_slot, path);
+    file.patch(tile, path); // A full tile whose sample bytes resemble another path pointer.
+    file.string("Path");
+    file.u32(16);
+    file.end();
+    file.u32(1);
+    file.u32(0);
+    let pointer = hierarchy(&mut file, 2, 1, 4, &[0; 8], Compression::None);
+    let reader = Xcf::parse(&file.out).unwrap();
+    let level = reader.c.at(pointer + 12).ptr().unwrap();
+    file.patch(level + 8, tile);
+    let reader = Xcf::parse(&file.out).unwrap();
+    let expected = (path as u64).to_be_bytes();
+    assert_eq!(reader.hierarchy(pointer, 4, false, &mut 32, GO).unwrap().data, expected.map(|v| f32::from(v) / 255.0));
+    let target = VisitTarget {
+        pointer,
+        channels: 4,
+        indexed: false,
+        dimensions: Some((2, 1)),
+        coverage: false,
+        transfer_is_assumed: false,
+        excluded_source: &[],
+    };
+    let mut bytes = Vec::new();
+    reader
+        .visit_hierarchy(target, SampleOptions::default(), &mut 8, GO, |tile| {
+            bytes.extend_from_slice(tile.data);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(bytes, expected);
+}
