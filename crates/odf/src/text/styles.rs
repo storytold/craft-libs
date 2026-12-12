@@ -1345,9 +1345,9 @@ impl Styles {
         self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.fmt.font.as_deref().map(str::to_string)).or_else(|| self.default_font.clone())
     }
 
-    /// The document's default paragraph spacing: the default style's, with the Standard
-    /// paragraph style's over it, on ODF's initial values (no margins, single lines).
-    pub(super) fn doc_spacing(&self) -> Spacing {
+    /// The default style's paragraph spacing on ODF's initial values (no margins, single
+    /// lines): what a common style with no parent inherits (ODF 1.3 §16.2).
+    fn default_style_spacing(&self) -> Spacing {
         let mut sp = Spacing {
             before: Some(0.0),
             after: Some(0.0),
@@ -1358,7 +1358,15 @@ impl Styles {
             ..Default::default()
         };
         overlay_spacing(&mut sp, &self.default_spacing);
-        if let Some(s) = self.map.get("Standard").filter(|s| !s.auto) {
+        sp
+    }
+
+    /// The document's default paragraph spacing: the default style's, with the Standard
+    /// paragraph style's over it, on ODF's initial values (no margins, single lines). Should
+    /// Standard have a parent, what Standard leaves unset comes from that parent first (§16.2).
+    pub(super) fn doc_spacing(&self) -> Spacing {
+        let mut sp = self.default_style_spacing();
+        for (_, s) in self.chain("Standard").iter().rev().filter(|(_, s)| !s.auto) {
             overlay_spacing(&mut sp, &s.spacing);
         }
         sp
@@ -1714,11 +1722,23 @@ impl Styles {
                 fmt.extra.get_or_insert_with(Default::default).lang_bidi = Some(l);
             }
         }
+        // Its spacing too: what it leaves unset is the default style's, where Standard's differs.
+        let mut spacing = s.spacing;
+        if s.parent.is_none() {
+            let (base, doc) = (self.default_style_spacing(), self.doc_spacing());
+            let pick = |own: Option<f32>, base: Option<f32>, doc: Option<f32>| own.or(base.filter(|_| base != doc));
+            spacing.before = pick(spacing.before, base.before, doc.before);
+            spacing.after = pick(spacing.after, base.after, doc.after);
+            spacing.left = pick(spacing.left, base.left, doc.left);
+            spacing.right = pick(spacing.right, base.right, doc.right);
+            spacing.first = pick(spacing.first, base.first, doc.first);
+            spacing.line = spacing.line.or(base.line.filter(|_| base.line != doc.line));
+        }
         let look = ParaLook {
             align: s.align,
             keep_next: s.keep_next == Some(true),
             fmt,
-            spacing: s.spacing,
+            spacing,
             tabs: s.tabs.clone(),
             borders: s.para_borders.filter(|b| b.takes_room()),
             shading: s.para_shading.flatten(),
@@ -1777,9 +1797,16 @@ impl Styles {
         let rule = chain.iter().any(|(_, s)| s.border_bottom);
         let mut f = Fmt::default();
         let mut spacing = Spacing::default();
-        for (_, s) in chain.iter().take(kind_at).rev().filter(|(n, s)| s.auto || *n != "Standard") {
-            s.fmt.apply(&mut f);
-            overlay_spacing(&mut spacing, &s.spacing);
+        for (n, s) in chain.iter().take(kind_at).rev() {
+            let standard = !s.auto && *n == "Standard";
+            if !standard {
+                s.fmt.apply(&mut f);
+            }
+            // Standard's spacing is the document's, so it's nothing of the paragraph's own, unless
+            // the paragraph takes its style from Standard's parent, which Standard's goes over.
+            if !standard || named_at.is_some() {
+                overlay_spacing(&mut spacing, &s.spacing);
+            }
         }
         // Like the text formatting, the kind style's own `fo:keep-with-next` (a heading's) is the kind's look, not direct formatting.
         let keep_next = chain.iter().take(kind_at).find_map(|(_, s)| s.keep_next).unwrap_or(false);
