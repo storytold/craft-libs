@@ -218,7 +218,10 @@ fn plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     if !w.want(0, 16) {
         return w.into_plan().unwrap_or(HeaderPlan::Whole("file too short"));
     }
-    if crate::probe(bytes) == Some(RawFormat::Cr3) {
+    // Only the signature is loaded here. Do not run a statistical
+    // headerless probe over the zero-filled holes.
+    let signature = crate::probe(&bytes[..bytes.len().min(16)]);
+    if signature == Some(RawFormat::Cr3) {
         #[cfg(feature = "cr3")]
         return if is_cr3(bytes) { cr3_plan(bytes, loaded, preview) } else { HeaderPlan::Whole("CR3 structure") };
         #[cfg(not(feature = "cr3"))]
@@ -237,6 +240,7 @@ fn plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
         tiff_plan(bytes, loaded, preview)
     } else {
         if !preview
+            && signature.is_none()
             && crate::headerless::ranges(bytes.len(), |a, b| {
                 w.want(a as u64, b as u64);
             })

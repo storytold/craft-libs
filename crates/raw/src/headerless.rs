@@ -491,4 +491,17 @@ mod tests {
         assert_eq!(probe(&b), None);
         Ok(())
     }
+
+    #[test]
+    fn container_signatures_win_at_registered_lengths() {
+        use crate::sparse::{HeaderPlan, Ranges, header_plan};
+        let mut loaded = Ranges::new();
+        loaded.insert(0, 16);
+        let l = LAYOUTS[0];
+        let mut bytes = vec![0; l.stride() * l.height];
+        for head in [b"\0MRM".as_slice(), b"FOVb", b"II\x1a\0\0\0HEAPCCDR"] {
+            bytes[..head.len()].copy_from_slice(head);
+            assert!(matches!(header_plan(&bytes, &loaded), HeaderPlan::Whole(_)));
+        }
+    }
 }
