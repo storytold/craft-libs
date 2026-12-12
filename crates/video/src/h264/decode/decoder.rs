@@ -6,7 +6,7 @@
 //! jobs of later pictures block per row on the reference data they need, so several pictures decode
 //! concurrently (frame-level parallelism).
 
-use crate::h264::decode::dpb::{Dpb, Output, OutputMeta, RefMark};
+use crate::h264::decode::dpb::{DecodedField, Dpb, Output, OutputMeta, RefMark};
 use crate::h264::decode::error::{Error, Result, ensure, invalid, unsupported};
 use crate::h264::decode::params::{Pps, Sps};
 use crate::h264::decode::picture::{Frame, FrameRef, MbKind, MbState, Planes, RefPic, RefSrc, Stored, chroma_crop};
@@ -648,7 +648,8 @@ impl Decoder {
             fields[parity] = Some(frame.clone());
             let size = (frame.mb_w, frame.mb_h());
             let fits = |stored: &Stored| stored.pictures().all(|f| (f.mb_w, f.mb_h()) == size);
-            self.dpb.store_field(&first, Stored::Fields(fields), parity, fpoc, limits, meta, &mut outs, fits, |stored, _| {
+            let field = DecodedField { frame: Stored::Fields(fields), poc: fpoc, meta };
+            self.dpb.store_field(&first, field, limits, &mut outs, fits, |stored, _| {
                 if let Stored::Fields(f) = stored {
                     f[parity] = Some(frame);
                 }
