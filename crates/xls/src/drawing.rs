@@ -191,13 +191,17 @@ fn shape(sp: &[u8], budget: &mut usize, cut: &mut bool) -> Option<PictureShape> 
 }
 
 /// Adds the pictures `shapes` show to a sheet's `pictures`, keeping at most `cap`, and whether
-/// a shape's picture was left out: unreadable, or past the cap.
+/// a shape's picture was left out: unreadable, or past the cap. A shape past the cap asks the
+/// store for nothing, so a picture the sheet can't keep costs none of the workbook's allowance.
 pub(crate) fn add_pictures(store: &BlipStore, shapes: Vec<PictureShape>, pictures: &mut Vec<Picture>, cap: usize) -> bool {
     let mut skipped = false;
     for shape in shapes {
+        if pictures.len() >= cap {
+            return true;
+        }
         match store.get(shape.pib) {
-            Some((data, mime)) if pictures.len() < cap => pictures.push(Picture { anchor: shape.anchor, data, mime }),
-            _ => skipped = true,
+            Some((data, mime)) => pictures.push(Picture { anchor: shape.anchor, data, mime }),
+            None => skipped = true,
         }
     }
     skipped
