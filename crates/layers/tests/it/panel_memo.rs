@@ -349,3 +349,60 @@ fn the_active_layers_blend_mode_runs_the_blend_rows() {
     rig.frame();
     assert_eq!(rig.host_runs(), (0, 1), "and the panel replays after it");
 }
+
+/// The pointer moving over the layer rows runs the panel's list but replays its filter bar and footer alongside the
+/// blend rows, under the replay audit (photocraft#17131).
+#[trial]
+fn a_pointer_over_the_rows_replays_the_filter_bar_and_the_footer() {
+    let mut rig = rig(FakeLayers::fifty());
+    craft_ui::testing::audit_replays(rig.fixture.ctx(), true);
+    for step in 0..3 {
+        rig.fixture.frame(vec![pointer::moved(egui::Pos2::new(100.0, 300.0 + step as f32))]);
+        assert_eq!(rig.host_runs().0, 1, "step {step}: the pointer runs the panel");
+        assert_eq!(rig.view_runs("FilterProps"), (0, 1), "step {step}: the filter bar replays");
+        assert_eq!(rig.view_runs("BlendProps"), (0, 1), "step {step}: the blend rows replay");
+        assert_eq!(rig.view_runs("FooterProps"), (0, 1), "step {step}: the footer replays");
+    }
+    craft_ui::testing::audit_replays(rig.fixture.ctx(), false);
+}
+
+/// Editing the filter criteria runs the filter bar while replaying the footer, and changing the selection's footer
+/// state runs the footer while replaying the filter bar; clicking a footer button still delivers its event once.
+#[trial]
+fn filter_and_footer_changes_run_only_their_own_views() {
+    let mut rig = rig(FakeLayers::fifty());
+    craft_ui::testing::audit_replays(rig.fixture.ctx(), true);
+    {
+        let mut filter = rig.filter.borrow_mut();
+        filter.by = FilterBy::Name;
+        filter.name = String::from("mark");
+    }
+    rig.frame();
+    assert_eq!(rig.real_runs("FilterProps"), 1, "the filter edit runs the filter bar");
+    assert_eq!(rig.view_runs("FooterProps").0, 0, "and never runs the footer");
+    assert!(rig.view_runs("FooterProps").1 >= 1, "the footer replays");
+    rig.frame();
+    assert_eq!(rig.host_runs(), (0, 1), "the panel settles after the filter edit");
+
+    {
+        let mut tree = rig.tree.borrow_mut();
+        let ids: Vec<u32> = tree.layers.iter().take(2).map(|layer| layer.id).collect();
+        tree.selection = LayerSelection::new(ids.clone(), ids.first().copied(), LayerPart::Pixels);
+    }
+    rig.frame();
+    assert_eq!(rig.real_runs("FooterProps"), 1, "selecting two layers updates Link Layers and runs the footer");
+    assert_eq!(rig.view_runs("FilterProps").0, 0, "while never running the filter bar");
+    assert!(rig.view_runs("FilterProps").1 >= 1, "the filter bar replays");
+    rig.frame();
+    assert_eq!(rig.host_runs(), (0, 1), "the panel settles after the selection edit");
+
+    let new_layer = rig.fixture.by_label("Create a new layer").expect("the footer's New Layer button is in the access tree");
+    rig.seen.borrow_mut().clear();
+    rig.fixture.click(&new_layer).idle(2);
+    assert!(
+        rig.seen.borrow().iter().any(|event| matches!(event, LayersEvent::Footer(_))),
+        "clicking a memoized footer button delivers its footer event: {:?}",
+        rig.seen.borrow()
+    );
+    craft_ui::testing::audit_replays(rig.fixture.ctx(), false);
+}

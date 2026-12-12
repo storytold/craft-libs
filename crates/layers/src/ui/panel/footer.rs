@@ -1,17 +1,19 @@
 //! The footer: `LayersFooterButton`, `LayersFooterAction`, the press menus and the footer drops.
 
 use craft_behavior::IconId;
-use craft_ui::contract::{PopupKind, Trigger};
+use craft_ui::contract::{MemoProps, Outbox, PopupKind, Trigger};
 use craft_ui::menu::Menu;
 use craft_ui::primitives::IconSpec;
+use craft_ui::runtime::env::Env;
 use craft_ui::sections::{FooterAction, FooterBar};
 use egui::Ui;
+use std::fmt::Debug;
+use std::hash::Hash;
 
 use super::LayersPanelWords;
-use super::context::PanelContext;
 use super::drag::LayersDrag;
 use super::events::LayersEvent;
-use crate::ui::tree::{LayerRowKey, LayerTree};
+use crate::ui::tree::{LayerRowKey, LayersFooterState};
 
 /// The footer buttons that take dropped rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -104,10 +106,25 @@ pub(super) fn accepts_footer_drop<K>(button: LayersFooterButton, drag: &LayersDr
     }
 }
 
-pub(super) fn show_footer<T: LayerTree>(ui: &mut Ui, cx: &PanelContext<'_, T>, words: &LayersPanelWords) -> Vec<LayersEvent<T::Id>> {
-    let state = cx.tree.footer();
-    let list = cx.list;
-    let takes = |button: LayersFooterButton| move |drag: &LayersDrag<T::Id>| accepts_footer_drop(button, drag, list);
+/// The footer's buttons, drop slots and press menus as a memoized view: they show [`LayersFooterState`], the list id
+/// that drop predicates match against, and whether the selection holds an active layer or multiple layers (for New
+/// Group), so a frame whose pointer moves over the layer rows or elsewhere replays the footer instead of rebuilding
+/// its actions and menus (photocraft#17131).
+#[derive(MemoProps)]
+pub(super) struct FooterProps<'a, Id> {
+    pub(super) state: LayersFooterState,
+    pub(super) list: egui::Id,
+    pub(super) has_active: bool,
+    pub(super) multi_selected: bool,
+    #[memo_props(covered_by = "list", reason = "an outbox is write-only and feeds nothing into the key")]
+    pub(super) events: Outbox<'a, LayersEvent<Id>>,
+}
+
+pub(super) fn show_footer<Id: Clone + Eq + Hash + Debug + Send + Sync + 'static>(props: &mut FooterProps<'_, Id>, ui: &mut Ui) {
+    let words = Env::of(ui).words::<LayersPanelWords>();
+    let state = &props.state;
+    let list = props.list;
+    let takes = |button: LayersFooterButton| move |drag: &LayersDrag<Id>| accepts_footer_drop(button, drag, list);
     let icon = |name: &'static str| IconSpec::svg(IconId::new(name));
     let mask_name = state.mask_label.clone().map_or_else(|| words.add_mask.clone(), craft_ui::runtime::env::Label::from);
     let actions = [
@@ -124,36 +141,33 @@ pub(super) fn show_footer<T: LayerTree>(ui: &mut Ui, cx: &PanelContext<'_, T>, w
     ];
     let out = FooterBar::actions(actions).show_footer(ui);
 
-    let mut events = Vec::new();
     if let Some(at) = out.picked {
         let mods = out.mods;
-        let group_selection = (mods.shift || cx.selection.layers.len() > 1) && cx.selection.active.is_some();
-        events.extend(
-            match at {
-                LINK => Some(LayersFooterAction::Link),
-                MASK => Some(LayersFooterAction::AddMask { invert: mods.alt }),
-                GROUP => Some(LayersFooterAction::NewGroup { from_selection: group_selection, ask: mods.alt, below: mods.cmd }),
-                LAYER => Some(LayersFooterAction::NewLayer { ask: mods.alt, below: mods.cmd }),
-                DELETE => Some(LayersFooterAction::Delete { confirm: !mods.alt }),
-                _ => None,
-            }
-            .map(LayersEvent::Footer),
-        );
+        let group_selection = (mods.shift || props.multi_selected) && props.has_active;
+        if let Some(action) = match at {
+            LINK => Some(LayersFooterAction::Link),
+            MASK => Some(LayersFooterAction::AddMask { invert: mods.alt }),
+            GROUP => Some(LayersFooterAction::NewGroup { from_selection: group_selection, ask: mods.alt, below: mods.cmd }),
+            LAYER => Some(LayersFooterAction::NewLayer { ask: mods.alt, below: mods.cmd }),
+            DELETE => Some(LayersFooterAction::Delete { confirm: !mods.alt }),
+            _ => None,
+        } {
+            props.events.send(LayersEvent::Footer(action));
+        }
     }
     if let Some(dropped) = &out.dropped
-        && let (Some(button), Some(drag)) = (button_at(dropped.index), dropped.payload::<LayersDrag<T::Id>>())
+        && let (Some(button), Some(drag)) = (button_at(dropped.index), dropped.payload::<LayersDrag<Id>>())
     {
-        events.push(LayersEvent::footer_drop_with_mods(button, drag.keys.clone(), out.mods));
+        props.events.send(LayersEvent::footer_drop_with_mods(button, drag.keys.clone(), out.mods));
     }
     if let Some(response) = out.responses.get(STYLE)
         && let Some(chosen) = Menu::new(words.add_style.clone()).opened_by(response, Trigger::Press).pick(ui, &state.style_menu).picked
     {
-        events.push(LayersEvent::Footer(LayersFooterAction::Style(chosen)));
+        props.events.send(LayersEvent::Footer(LayersFooterAction::Style(chosen)));
     }
     if let Some(response) = out.responses.get(ADJUSTMENT)
         && let Some(chosen) = Menu::new(words.add_adjustment.clone()).opened_by(response, Trigger::Press).pick(ui, &state.adjustment_menu).picked
     {
-        events.push(LayersEvent::Footer(LayersFooterAction::Adjustment(chosen)));
+        props.events.send(LayersEvent::Footer(LayersFooterAction::Adjustment(chosen)));
     }
-    events
 }

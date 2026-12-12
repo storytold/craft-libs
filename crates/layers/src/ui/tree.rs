@@ -616,7 +616,7 @@ impl LayerProperties {
 }
 
 /// What the footer shows, from [`LayerTree::footer`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
 pub struct LayersFooterState {
     /// Link Layers is enabled (two or more layers selected, PhotoCraft).
