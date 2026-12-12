@@ -267,8 +267,10 @@ pub enum MNode {
         /// `None`: Word's default (integrals take sub/sup limits, the rest under/over).
         #[serde(default)]
         lim_loc: Option<LimLoc>,
-        #[serde(default)]
-        grow: bool,
+        /// `m:grow`: `None` when the file doesn't say (Word then grows a display operator to its
+        /// operand); `Some` keeps an explicit on or off.
+        #[serde(default, with = "nary_grow")]
+        grow: Option<bool>,
         #[serde(default)]
         sub_hide: bool,
         #[serde(default)]
@@ -360,6 +362,55 @@ pub enum MNode {
 
 fn yes() -> bool {
     true
+}
+
+/// The saved form of an n-ary operator's `grow`: `null` (unsaid), `true`, and `"off"` for an
+/// explicit off. Before `grow` kept an explicit off apart from unsaid, every operator without
+/// `m:grow` was saved as `false`, so a bare `false` in old data means unsaid and reads as `None`;
+/// an explicit off is written as `"off"` to stay apart from it.
+mod nary_grow {
+    use serde::de::{self, Visitor};
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(grow: &Option<bool>, s: S) -> Result<S::Ok, S::Error> {
+        match grow {
+            None => s.serialize_none(),
+            Some(true) => s.serialize_bool(true),
+            Some(false) => s.serialize_str("off"),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+        struct V;
+        impl Visitor<'_> for V {
+            type Value = Option<bool>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("null, a boolean, \"on\" or \"off\"")
+            }
+
+            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(v.then_some(true))
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                match v {
+                    "on" => Ok(Some(true)),
+                    "off" => Ok(Some(false)),
+                    _ => Err(E::invalid_value(de::Unexpected::Str(v), &self)),
+                }
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 /// A row holds an equation-number mark (`#`) in a top-level run.
@@ -1073,7 +1124,7 @@ mod tests {
             vec![MNode::Nary {
                 chr: '∑',
                 lim_loc: None,
-                grow: false,
+                grow: None,
                 sub_hide: false,
                 sup_hide: false,
                 sub: vec![run("ij")],
