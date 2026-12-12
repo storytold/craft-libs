@@ -50,6 +50,24 @@ fn rle_runs_and_raw_packets_cross_lines() {
 }
 
 #[test]
+fn packets_that_hold_more_pixels_than_the_picture_has_are_rejected() {
+    // 1 × 1 24-bit: a run packet and a raw packet that each claim three pixels.
+    let overrun = || Err(Error::Malformed("run-length packet overruns the picture"));
+    let mut f = header(10, 1, 1, 24, 0);
+    f.extend_from_slice(&[0x82, 10, 20, 30]);
+    assert_eq!(dec(&f), overrun());
+    let mut f = header(10, 1, 1, 24, 0);
+    f.extend_from_slice(&[0x02, 10, 20, 30, 40, 50, 60, 70, 80, 90]);
+    assert_eq!(dec(&f), overrun());
+    // The last packet may hold exactly the pixels that remain; one more is rejected.
+    for (count, accepted) in [(4u8, true), (5, false)] {
+        let mut f = header(11, 2, 2, 8, 0);
+        f.extend_from_slice(&[0x80 | (count - 1), 9]);
+        assert_eq!(dec(&f).is_ok(), accepted, "a run packet of {count} pixels in a 2 × 2 picture");
+    }
+}
+
+#[test]
 fn colour_map_and_16_bit_alpha() {
     let mut f = header(1, 2, 1, 8, 0x20);
     f[1] = 1; // colour map present
@@ -74,6 +92,18 @@ fn colour_map_and_16_bit_alpha() {
     f.extend_from_slice(&[7, 9]);
     let r = dec(&f).unwrap();
     assert_eq!((r.rgba.as_slice(), r.layout, r.has_alpha), (&[7, 7, 7, 9][..], Layout::GrayAlpha, true));
+}
+
+#[test]
+fn five_bit_channels_scale_to_eight_bits() {
+    // Blue 4 in one pixel; red 24, green 8, blue 4 in the next.
+    let mut f = header(2, 2, 1, 16, 0x20);
+    f.extend_from_slice(&4u16.to_le_bytes());
+    f.extend_from_slice(&((24u16 << 10) | (8 << 5) | 4).to_le_bytes());
+    let r = dec(&f).unwrap();
+    // Pillow 9.0.1 reads a 5-bit channel as c * 255 / 31, truncated: 4 -> 32, 8 -> 65,
+    // 24 -> 197. Repeating the top bits would read 33, 66 and 198.
+    assert_eq!(r.rgba, [0, 0, 32, 255, 197, 65, 32, 255]);
 }
 
 #[test]
@@ -266,4 +296,49 @@ fn aggregate_decode_budget_counts_raw_and_palette_storage() {
     assert_eq!(decode(&file, &limits), Err(Error::LimitExceeded("decode allocation bytes")));
     limits.max_decoded_bytes = 9;
     assert_eq!(decode(&file, &limits).unwrap().rgba, [255, 0, 0, 255]);
+}
+
+#[test]
+fn raw_top_left_matches_previous_sequence_encoder_for_every_layout() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use image::{ExtendedColorType, ImageEncoder, codecs::tga::TgaEncoder};
+
+    // Original generated samples, with distinguishing rows and non-opaque alpha.
+    for (layout, color, data) in [
+        (Layout::Gray, ExtendedColorType::L8, &[9, 19, 40, 80][..]),
+        (Layout::Rgb, ExtendedColorType::Rgb8, &[3, 5, 8, 13, 21, 34, 55, 89, 144, 150, 190, 247][..]),
+        (Layout::Rgba, ExtendedColorType::Rgba8, &[3, 5, 8, 13, 21, 34, 55, 89, 144, 150, 190, 247, 17, 31, 127, 1][..]),
+    ] {
+        let mut legacy = Vec::new();
+        TgaEncoder::new(&mut legacy).disable_rle().write_image(data, 2, 2, color)?;
+        let mut shared = Vec::new();
+        write_top_left_raw(&mut shared, 2, 2, layout, data)?;
+        assert_eq!(shared, legacy, "{layout:?}");
+        assert_eq!(shared.len(), 18 + data.len(), "no footer");
+    }
+    Ok(())
+}
+
+#[test]
+fn raw_top_left_rejects_bad_input_before_touching_the_sink() {
+    let mut output = Vec::new();
+    for (w, h, layout, data) in [
+        (0, 1, Layout::Gray, &[][..]),
+        (1, 0, Layout::Gray, &[][..]),
+        (u32::from(u16::MAX) + 1, 1, Layout::Rgb, &[][..]),
+        (u32::from(u16::MAX), u32::from(u16::MAX), Layout::Rgba, &[][..]),
+        (1, 1, Layout::GrayAlpha, &[1, 2][..]),
+        (1, 1, Layout::Rgba, &[0; 3][..]),
+        (1, 1, Layout::Rgba, &[0; 5][..]),
+    ] {
+        assert!(write_top_left_raw(&mut output, w, h, layout, data).is_err());
+    }
+    assert!(output.is_empty());
+}
+
+#[test]
+fn raw_top_left_reports_header_and_pixel_write_errors() {
+    for size in [17, 20] {
+        let mut bytes = [0; 20];
+        assert!(matches!(write_top_left_raw(&mut bytes[..size], 1, 1, Layout::Rgb, &[9, 19, 40]), Err(Error::Encode(_))));
+    }
 }

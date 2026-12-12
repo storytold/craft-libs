@@ -1,6 +1,6 @@
 //! DOCX reader and writer (ECMA-376 / ISO/IEC 29500 WordprocessingML).
 //!
-//! [`read`] turns a `.docx` package into a [`craft_wordmodel::Document`]; [`write`] does the
+//! [`read`] turns a `.docx` package into a [`craft_wordmodel::Document`]; [`fn@write`] does the
 //! reverse. Both are written from the public specification. The reader is lenient (unknown
 //! markup is skipped, bad numbers fall back to defaults) and bounded (zip entry sizes, total
 //! decompressed size, XML depth, element counts per part and a package-wide element budget are
@@ -51,7 +51,7 @@ pub use crypt::{
 };
 pub use flat::{XmlKind, sniff_xml, write as write_flat, write_with_options as write_flat_with_options};
 pub use fonts::{EmbeddedFont, embedded_fonts};
-pub use read::{AltChunk, ChunkImporter, ReadOptions, read};
+pub use read::{AltChunk, ChunkImporter, ReadOptions, lang_script, read};
 pub use smart_art::smart_art_items;
 pub use wordml2003_write::write as write_wordml2003;
 pub use write::{WriteOptions, write, write_as, write_as_with_options};
@@ -205,4 +205,9 @@ pub enum DocxError {
     /// The retained mail-merge settings cannot be written with their original source.
     #[error("mail merge: {0}")]
     MailMerge(String),
+    /// ODT radio groups need an explicit, warned conversion to non-interactive text.
+    #[error(
+        "radio groups cannot be written as editable DOCX controls; save as ODT to retain them, or explicitly enable WriteOptions::flatten_radio_controls and warn about the loss of interactivity"
+    )]
+    RadioControls,
 }

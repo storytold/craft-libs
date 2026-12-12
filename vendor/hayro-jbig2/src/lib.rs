@@ -72,16 +72,11 @@ mod symbol_id_decoder;
 #[cfg(test)]
 mod pdfcraft_tests;
 
+pub use bitmap::Limits;
 use error::bail;
-pub use error::{
-    DecodeError, FormatError, HuffmanError, OverflowError, ParseError, RegionError, Result,
-    SegmentError, SymbolError, TemplateError,
-};
+pub use error::{DecodeError, FormatError, HuffmanError, OverflowError, ParseError, RegionError, Result, SegmentError, SymbolError, TemplateError};
 
-use crate::file::{
-    FileOrganization, SegmentCount, after_file_header, parse_segments_random_access,
-    parse_segments_sequential,
-};
+use crate::file::{FileOrganization, SegmentCount, after_file_header, parse_segments_random_access, parse_segments_sequential};
 use bitmap::Bitmap;
 use decode::CombinationOperator;
 use decode::generic;
@@ -108,6 +103,8 @@ pub struct Image<'a> {
     height: u32,
     /// The height determined from `EndOfStripe` segments, if applicable.
     height_from_stripes: Option<u32>,
+    /// Craft patch: the bounds the image is opened and decoded within.
+    limits: Limits,
 }
 
 impl<'a> Image<'a> {
@@ -117,7 +114,7 @@ impl<'a> Image<'a> {
     /// as defined in Annex D.1 and D.2.
     pub fn new(data: &'a [u8]) -> Result<Self> {
         let file = parse_file(data)?;
-        Self::from_segments(file.segments)
+        Self::from_segments(file.segments, Limits::default())
     }
 
     /// Parse an embedded JBIG2 image with optional global segments.
@@ -127,6 +124,12 @@ impl<'a> Image<'a> {
     /// is read past it, in the organization it declares, as Acrobat and PDFBox
     /// draw such streams; its segments still count together with the globals'.
     pub fn new_embedded(data: &'a [u8], globals: Option<&'a [u8]>) -> Result<Self> {
+        Self::new_embedded_with_limits(data, globals, Limits::default())
+    }
+
+    /// Craft patch: [`Image::new_embedded`] within `limits` instead of the defaults. The page is
+    /// checked against them when it is opened, and the image decodes within them.
+    pub fn new_embedded_with_limits(data: &'a [u8], globals: Option<&'a [u8]>, limits: Limits) -> Result<Self> {
         let mut segments = Vec::new();
         let mut count = SegmentCount::default();
         if let Some(globals_data) = globals {
@@ -149,10 +152,10 @@ impl<'a> Image<'a> {
 
         segments.sort_by_key(|seg| seg.header.segment_number);
 
-        Self::from_segments(segments)
+        Self::from_segments(segments, limits)
     }
 
-    fn from_segments(segments: Vec<segment::Segment<'a>>) -> Result<Self> {
+    fn from_segments(segments: Vec<segment::Segment<'a>>, limits: Limits) -> Result<Self> {
         // Pre-scan for stripe height from EndOfStripe segments.
         let height_from_stripes = segments
             .iter()
@@ -161,10 +164,7 @@ impl<'a> Image<'a> {
             .max();
 
         // Find and parse page information to extract dimensions.
-        let page_info_seg = segments
-            .iter()
-            .find(|s| s.header.segment_type == SegmentType::PageInformation)
-            .ok_or(FormatError::MissingPageInfo)?;
+        let page_info_seg = segments.iter().find(|s| s.header.segment_type == SegmentType::PageInformation).ok_or(FormatError::MissingPageInfo)?;
 
         let mut reader = Reader::new(page_info_seg.data);
         let page_info = parse_page_information(&mut reader)?;
@@ -172,23 +172,14 @@ impl<'a> Image<'a> {
         // "A page's bitmap height may be declared in its page information segment
         // to be unknown (by specifying a height of 0xFFFFFFFF). In this case, the
         // page must be striped." (7.4.8.2)
-        let height = if page_info.height == 0xFFFF_FFFF {
-            height_from_stripes.ok_or(FormatError::UnknownPageHeight)?
-        } else {
-            page_info.height
-        };
+        let height = if page_info.height == 0xFFFF_FFFF { height_from_stripes.ok_or(FormatError::UnknownPageHeight)? } else { page_info.height };
 
         if page_info.width == 0 || height == 0 {
             bail!(FormatError::EmptyPage);
         }
-        bitmap::check_page_size(page_info.width, height)?;
+        bitmap::check_page_size(page_info.width, height, limits.max_pixels())?;
 
-        Ok(Self {
-            segments,
-            width: page_info.width,
-            height,
-            height_from_stripes,
-        })
+        Ok(Self { segments, width: page_info.width, height, height_from_stripes, limits })
     }
 
     /// The width of the image in pixels.
@@ -213,8 +204,8 @@ impl<'a> Image<'a> {
     /// This is useful in case you want to convert multiple JBIG2 images,
     /// as it allows `hayro-jbig2` to reuse allocations during decoding.
     pub fn decode_with<D: Decoder>(&self, decoder: &mut D, ctx: &mut DecoderContext) -> Result<()> {
-        let mut work_left = bitmap::MAX_WORK;
-        decode_segments(&self.segments, self.height_from_stripes, ctx, &mut work_left)?;
+        let mut work_left = self.limits.work();
+        decode_segments(&self.segments, self.height_from_stripes, ctx, &mut work_left, self.limits)?;
         emit_bitmap(&ctx.page_bitmap, decoder);
 
         Ok(())
@@ -224,21 +215,22 @@ impl<'a> Image<'a> {
     /// across a run of images. An image spends what it took, failing or not, starting with its
     /// page's pixels, which whoever asked for them will go through, and its segments, so images
     /// that decode nothing add up too. On top of that, it takes at most [`bitmap::MAX_WORK`]
-    /// whatever `work` says. One that `work` can't pay for spends all of it, so a run ends rather
-    /// than trying every image it has left. Reading the stream comes before this and is charged
-    /// by [`charge_reading`].
+    /// (Craft patch: the work of the image's [`Limits`]) whatever `work` says. One that `work`
+    /// can't pay for spends all of it, so a run ends rather than trying every image it has left.
+    /// Reading the stream comes before this and is charged by [`charge_reading`].
     pub fn decode_within<D: Decoder>(&self, decoder: &mut D, work: &mut u64) -> Result<()> {
         let start = bitmap::decode_work(self.width, self.height).saturating_add(self.segments.len() as u64);
         if charge_work(work, start).is_err() {
             *work = 0;
             bail!(OverflowError::DecodingWork);
         }
-        let allowed = bitmap::MAX_WORK.min(*work);
+        let most = self.limits.work();
+        let allowed = most.min(*work);
         let mut left = allowed;
         let mut ctx = DecoderContext::default();
-        let decoded = decode_segments(&self.segments, self.height_from_stripes, &mut ctx, &mut left);
+        let decoded = decode_segments(&self.segments, self.height_from_stripes, &mut ctx, &mut left, self.limits);
         let refused = decoded == Err(OverflowError::DecodingWork.into());
-        *work = if refused && allowed < bitmap::MAX_WORK { 0 } else { *work - (allowed - left) };
+        *work = if refused && allowed < most { 0 } else { *work - (allowed - left) };
         decoded?;
         emit_bitmap(&ctx.page_bitmap, &mut *decoder);
 
@@ -334,8 +326,8 @@ fn region_work(region: &decode::RegionSegmentInfo) -> u64 {
 /// PdfCraft patch: the page restricted to a refinement's area, its reference when it refers to no
 /// other region (7.4.7.4). Copying it a word at a time costs less than the region's own decoding,
 /// already charged, and it is held, as large as the region, only while the region decodes.
-fn page_area(page: &Bitmap, region: &decode::RegionSegmentInfo) -> Result<Bitmap> {
-    page.area(region.x_location, region.y_location, region.width, region.height)
+fn page_area(page: &Bitmap, region: &decode::RegionSegmentInfo, max_pixels: u64) -> Result<Bitmap> {
+    page.area(region.x_location, region.y_location, region.width, region.height, max_pixels)
 }
 
 fn decode_segments(
@@ -343,19 +335,13 @@ fn decode_segments(
     height_from_stripes: Option<u32>,
     decoder_ctx: &mut DecoderContext,
     work_left: &mut u64,
+    limits: Limits,
 ) -> Result<()> {
+    let max_pixels = limits.max_pixels();
     // Find and parse page information segment first.
-    if let Some(page_info) = segments
-        .iter()
-        .find(|s| s.header.segment_type == SegmentType::PageInformation)
-    {
+    if let Some(page_info) = segments.iter().find(|s| s.header.segment_type == SegmentType::PageInformation) {
         let mut reader = Reader::new(page_info.data);
-        init_page(
-            &mut reader,
-            height_from_stripes,
-            &mut decoder_ctx.page_state,
-            &mut decoder_ctx.page_bitmap,
-        )?;
+        init_page(&mut reader, height_from_stripes, &mut decoder_ctx.page_state, &mut decoder_ctx.page_bitmap, limits)?;
     } else {
         bail!(FormatError::MissingPageInfo);
     }
@@ -380,7 +366,7 @@ fn decode_segments(
                 if page_state.can_decode_directly(page_bitmap, &header.region_info, false) {
                     generic::decode_into(&header, page_bitmap, scratch_buffers)?;
                 } else {
-                    let region = generic::decode(&header, scratch_buffers)?;
+                    let region = generic::decode(&header, scratch_buffers, max_pixels)?;
                     page_bitmap.combine_region(&region.bitmap, region.combination_operator);
                 }
                 page_state.page_pristine = false;
@@ -389,13 +375,13 @@ fn decode_segments(
                 // Intermediate segments cannot have unknown length.
                 let header = generic::parse(&mut reader, false)?;
                 charge_work(work_left, region_work(&header.region_info))?;
-                let region = generic::decode(&header, scratch_buffers)?;
+                let region = generic::decode(&header, scratch_buffers, max_pixels)?;
                 page_state.store_region(seg.header.segment_number, region.bitmap)?;
             }
             SegmentType::PatternDictionary => {
                 let header = pattern::parse(&mut reader)?;
                 charge_work(work_left, header.work())?;
-                let dictionary = pattern::decode(&header, scratch_buffers, page_state.retained_room())?;
+                let dictionary = pattern::decode(&header, scratch_buffers, page_state.retained_room(), max_pixels)?;
                 page_state.store_pattern_dictionary(seg.header.segment_number, dictionary)?;
             }
             SegmentType::SymbolDictionary => {
@@ -406,13 +392,8 @@ fn decode_segments(
                 charge_work(work_left, input_symbols.len() as u64)?;
 
                 // Collect Huffman tables from referred table segments.
-                let referred_tables: Vec<HuffmanTable> = seg
-                    .header
-                    .referred_to_segments
-                    .iter()
-                    .filter_map(|&num| page_state.get_huffman_table(num))
-                    .cloned()
-                    .collect();
+                let referred_tables: Vec<HuffmanTable> =
+                    seg.header.referred_to_segments.iter().filter_map(|&num| page_state.get_huffman_table(num)).cloned().collect();
 
                 // Get retained contexts from the last referred symbol dictionary (7.4.2.2 step 3).
                 let retained_contexts = seg
@@ -431,6 +412,7 @@ fn decode_segments(
                     retained_contexts,
                     page_state.retained_room(),
                     work_left,
+                    max_pixels,
                 )?;
                 page_state.store_symbol_dictionary(seg.header.segment_number, dictionary)?;
             }
@@ -442,13 +424,8 @@ fn decode_segments(
                 // Collect Huffman tables from referred table segments.
                 // "These user-supplied Huffman decoding tables may be supplied either
                 // as a Tables segment..." (7.4.3.1.6)
-                let referred_tables: Vec<HuffmanTable> = seg
-                    .header
-                    .referred_to_segments
-                    .iter()
-                    .filter_map(|&num| page_state.get_huffman_table(num))
-                    .cloned()
-                    .collect();
+                let referred_tables: Vec<HuffmanTable> =
+                    seg.header.referred_to_segments.iter().filter_map(|&num| page_state.get_huffman_table(num)).cloned().collect();
 
                 let header = text::parse(&mut reader, symbols.len() as u32)?;
                 charge_work(work_left, bitmap::copy_work(header.region_info.width, header.region_info.height))?;
@@ -457,11 +434,7 @@ fn decode_segments(
                     charge_work(work_left, (symbols.len() as u64).saturating_mul(bitmap::HUFFMAN_LINE_WORK))?;
                 }
 
-                if page_state.can_decode_directly(
-                    page_bitmap,
-                    &header.region_info,
-                    header.flags.default_pixel,
-                ) {
+                if page_state.can_decode_directly(page_bitmap, &header.region_info, header.flags.default_pixel) {
                     text::decode_into(
                         &header,
                         &symbols,
@@ -470,16 +443,11 @@ fn decode_segments(
                         page_bitmap,
                         scratch_buffers,
                         work_left,
+                        max_pixels,
                     )?;
                 } else {
-                    let region = text::decode(
-                        &header,
-                        &symbols,
-                        &referred_tables,
-                        &page_state.standard_tables,
-                        scratch_buffers,
-                        work_left,
-                    )?;
+                    let region =
+                        text::decode(&header, &symbols, &referred_tables, &page_state.standard_tables, scratch_buffers, work_left, max_pixels)?;
                     page_bitmap.combine_region(&region.bitmap, region.combination_operator);
                 }
                 page_state.page_pristine = false;
@@ -490,13 +458,8 @@ fn decode_segments(
                 charge_work(work_left, symbols.len() as u64)?;
 
                 // Collect Huffman tables from referred table segments.
-                let referred_tables: Vec<HuffmanTable> = seg
-                    .header
-                    .referred_to_segments
-                    .iter()
-                    .filter_map(|&num| page_state.get_huffman_table(num))
-                    .cloned()
-                    .collect();
+                let referred_tables: Vec<HuffmanTable> =
+                    seg.header.referred_to_segments.iter().filter_map(|&num| page_state.get_huffman_table(num)).cloned().collect();
 
                 let header = text::parse(&mut reader, symbols.len() as u32)?;
                 charge_work(work_left, bitmap::copy_work(header.region_info.width, header.region_info.height))?;
@@ -504,14 +467,7 @@ fn decode_segments(
                     // Its symbol ID table has a line for each symbol.
                     charge_work(work_left, (symbols.len() as u64).saturating_mul(bitmap::HUFFMAN_LINE_WORK))?;
                 }
-                let region = text::decode(
-                    &header,
-                    &symbols,
-                    &referred_tables,
-                    &page_state.standard_tables,
-                    scratch_buffers,
-                    work_left,
-                )?;
+                let region = text::decode(&header, &symbols, &referred_tables, &page_state.standard_tables, scratch_buffers, work_left, max_pixels)?;
                 page_state.store_region(seg.header.segment_number, region.bitmap)?;
             }
             SegmentType::ImmediateHalftoneRegion | SegmentType::ImmediateLosslessHalftoneRegion => {
@@ -522,17 +478,13 @@ fn decode_segments(
                     .and_then(|&num| page_state.get_pattern_dictionary(num))
                     .ok_or(SegmentError::MissingPatternDictionary)?;
 
-                let header = halftone::parse(&mut reader)?;
+                let header = halftone::parse(&mut reader, limits)?;
                 charge_work(work_left, halftone::work(&header, pattern_dict))?;
 
-                if page_state.can_decode_directly(
-                    page_bitmap,
-                    &header.region_info,
-                    header.flags.initial_pixel_color,
-                ) {
-                    halftone::decode_into(&header, pattern_dict, page_bitmap, scratch_buffers)?;
+                if page_state.can_decode_directly(page_bitmap, &header.region_info, header.flags.initial_pixel_color) {
+                    halftone::decode_into(&header, pattern_dict, page_bitmap, scratch_buffers, limits)?;
                 } else {
-                    let region = halftone::decode(&header, pattern_dict, scratch_buffers)?;
+                    let region = halftone::decode(&header, pattern_dict, scratch_buffers, limits)?;
                     page_bitmap.combine_region(&region.bitmap, region.combination_operator);
                 }
                 page_state.page_pristine = false;
@@ -545,18 +497,14 @@ fn decode_segments(
                     .and_then(|&num| page_state.get_pattern_dictionary(num))
                     .ok_or(SegmentError::MissingPatternDictionary)?;
 
-                let header = halftone::parse(&mut reader)?;
+                let header = halftone::parse(&mut reader, limits)?;
                 charge_work(work_left, halftone::work(&header, pattern_dict))?;
-                let region = halftone::decode(&header, pattern_dict, scratch_buffers)?;
+                let region = halftone::decode(&header, pattern_dict, scratch_buffers, limits)?;
                 page_state.store_region(seg.header.segment_number, region.bitmap)?;
             }
             SegmentType::IntermediateGenericRefinementRegion => {
                 // Same logic as immediate refinement, but store result instead of combining.
-                let referred_segment = seg
-                    .header
-                    .referred_to_segments
-                    .first()
-                    .and_then(|&num| page_state.get_referred_segment(num));
+                let referred_segment = seg.header.referred_to_segments.first().and_then(|&num| page_state.get_referred_segment(num));
 
                 let header = generic_refinement::parse(&mut reader)?;
                 charge_work(work_left, region_work(&header.region_info))?;
@@ -565,25 +513,20 @@ fn decode_segments(
                 let reference = match referred_segment {
                     Some(region) => region,
                     None => {
-                        area = page_area(page_bitmap, &header.region_info)?;
+                        area = page_area(page_bitmap, &header.region_info, max_pixels)?;
                         &area
                     }
                 };
-                let region = generic_refinement::decode(&header, reference, scratch_buffers)?;
+                let region = generic_refinement::decode(&header, reference, scratch_buffers, max_pixels)?;
                 page_state.store_region(seg.header.segment_number, region.bitmap)?;
             }
-            SegmentType::ImmediateGenericRefinementRegion
-            | SegmentType::ImmediateLosslessGenericRefinementRegion => {
+            SegmentType::ImmediateGenericRefinementRegion | SegmentType::ImmediateLosslessGenericRefinementRegion => {
                 // "3) Determine the buffer associated with the region segment that
                 // this segment refers to." (7.4.7.5)
                 //
                 // With no region segment referred to, the reference is the page restricted to
                 // this segment's area (7.4.7.4).
-                let referred_segment = seg
-                    .header
-                    .referred_to_segments
-                    .first()
-                    .and_then(|&num| page_state.get_referred_segment(num));
+                let referred_segment = seg.header.referred_to_segments.first().and_then(|&num| page_state.get_referred_segment(num));
 
                 let header = generic_refinement::parse(&mut reader)?;
                 charge_work(work_left, region_work(&header.region_info))?;
@@ -591,23 +534,18 @@ fn decode_segments(
                 if let Some(referred_segment) = referred_segment
                     && page_state.can_decode_directly(page_bitmap, &header.region_info, false)
                 {
-                    generic_refinement::decode_into(
-                        &header,
-                        referred_segment,
-                        page_bitmap,
-                        scratch_buffers,
-                    )?;
+                    generic_refinement::decode_into(&header, referred_segment, page_bitmap, scratch_buffers)?;
                 } else {
                     // PdfCraft patch: a refinement of the page refines its area (`Bitmap::area`).
                     let area;
                     let reference = match referred_segment {
                         Some(region) => region,
                         None => {
-                            area = page_area(page_bitmap, &header.region_info)?;
+                            area = page_area(page_bitmap, &header.region_info, max_pixels)?;
                             &area
                         }
                     };
-                    let region = generic_refinement::decode(&header, reference, scratch_buffers)?;
+                    let region = generic_refinement::decode(&header, reference, scratch_buffers, max_pixels)?;
                     page_bitmap.combine_region(&region.bitmap, region.combination_operator);
                 }
                 page_state.page_pristine = false;
@@ -631,16 +569,28 @@ fn decode_segments(
 }
 
 /// PdfCraft patch: the words a stored item costs in its list, at least, apart from what it holds.
-const ENTRY_WORDS: u64 = 32;
+pub(crate) const ENTRY_WORDS: u64 = 32;
 
 /// PdfCraft patch: the most words a page's segments may hold for later ones, 64 MiB: two square
 /// bitmaps of 16,384 a side (`bitmap::MAX_PIXELS`). Each stored item is bounded on its own, but without a
 /// bound on all of them a stream of a few dozen bytes a segment held 33 MB each (a 16,384-sample
 /// square region of typical rows), and a few kilobytes could exhaust memory. A segment being
 /// decoded takes more for a while, within its own bounds: the page bitmap isn't counted, nor is
-/// what a region or a grid uses until it is stored or freed.
-const MAX_RETAINED_WORDS: u64 =
-    2 * (bitmap::MAX_PIXELS / bitmap::WORD_BITS as u64 + bitmap::BITMAP_WORDS as u64 + ENTRY_WORDS);
+/// what a region or a grid uses until it is stored or freed. Craft patch: the bitmaps have
+/// `max_pixels` pixels each (see [`Limits::max_pixels`]), so the 64 MiB is the bound at the
+/// default [`Limits`], apart from row padding. Each row of a bitmap is padded to a whole word, up
+/// to 31 bits more a row, so a bitmap counts the padding of as many rows as it may have: a narrow
+/// or row-padded one within the limit still fits.
+const fn max_retained_words(max_pixels: u64) -> u64 {
+    let word_bits = bitmap::WORD_BITS as u64;
+    let rows = if max_pixels < bitmap::MAX_DIMENSION as u64 { max_pixels } else { bitmap::MAX_DIMENSION as u64 };
+    let words = max_pixels.saturating_add(rows * (word_bits - 1)).div_ceil(word_bits);
+    (words + bitmap::BITMAP_WORDS as u64 + ENTRY_WORDS).saturating_mul(2)
+}
+
+/// Craft patch: [`max_retained_words`] at the default [`Limits`].
+#[cfg(test)]
+const MAX_RETAINED_WORDS: u64 = max_retained_words(bitmap::MAX_PIXELS);
 
 /// PdfCraft patch: the most symbols one segment may refer to, 2^20, far beyond the 65,535 a
 /// dictionary may export. References may repeat, so each names the same symbols again: without
@@ -664,14 +614,17 @@ pub(crate) struct PageState {
     /// "Tables – see 7.4.13." (type 53)
     pub(crate) huffman_tables: Vec<(u32, HuffmanTable)>,
     /// PdfCraft patch: the words the regions, dictionaries and tables above hold, at most
-    /// [`MAX_RETAINED_WORDS`].
+    /// [`max_retained_words`] of the page's limits.
     pub(crate) retained_words: u64,
+    /// Craft patch: the limits the page decodes within, which set the bound on `retained_words`.
+    pub(crate) limits: Limits,
     /// Standard Huffman tables (`TABLE_A` through `TABLE_O`).
     pub(crate) standard_tables: StandardHuffmanTables,
 }
 
 impl PageState {
-    fn reset(&mut self, page_info: PageInformation) {
+    fn reset(&mut self, page_info: PageInformation, limits: Limits) {
+        self.limits = limits;
         self.page_info = page_info;
         self.page_pristine = true;
         self.referred_segments.clear();
@@ -683,12 +636,7 @@ impl PageState {
     }
 
     /// Check if an immediate region can be decoded directly into the page bitmap.
-    fn can_decode_directly(
-        &self,
-        page_bitmap: &Bitmap,
-        region_info: &decode::RegionSegmentInfo,
-        region_default_pixel: bool,
-    ) -> bool {
+    fn can_decode_directly(&self, page_bitmap: &Bitmap, region_info: &decode::RegionSegmentInfo, region_default_pixel: bool) -> bool {
         if !self.page_pristine {
             return false;
         }
@@ -718,14 +666,14 @@ impl PageState {
 
     /// PdfCraft patch: the words the page may still hold for later segments.
     fn retained_room(&self) -> u64 {
-        MAX_RETAINED_WORDS.saturating_sub(self.retained_words)
+        max_retained_words(self.limits.max_pixels()).saturating_sub(self.retained_words)
     }
 
     /// PdfCraft patch: count a stored item holding `words` for later segments, refusing past
-    /// [`MAX_RETAINED_WORDS`].
+    /// [`max_retained_words`] of the page's limits.
     fn retain(&mut self, words: usize) -> Result<()> {
         self.retained_words = self.retained_words.saturating_add(words as u64).saturating_add(ENTRY_WORDS);
-        if self.retained_words > MAX_RETAINED_WORDS {
+        if self.retained_words > max_retained_words(self.limits.max_pixels()) {
             bail!(OverflowError::RetainedBitmaps);
         }
         Ok(())
@@ -740,10 +688,7 @@ impl PageState {
 
     /// Look up a referred segment by number.
     fn get_referred_segment(&self, segment_number: u32) -> Option<&Bitmap> {
-        self.referred_segments
-            .binary_search_by_key(&segment_number, |(num, _)| *num)
-            .ok()
-            .map(|idx| &self.referred_segments[idx].1)
+        self.referred_segments.binary_search_by_key(&segment_number, |(num, _)| *num).ok().map(|idx| &self.referred_segments[idx].1)
     }
 
     /// Store a decoded pattern dictionary for later reference.
@@ -755,10 +700,7 @@ impl PageState {
 
     /// Look up a pattern dictionary by segment number.
     fn get_pattern_dictionary(&self, segment_number: u32) -> Option<&PatternDictionary> {
-        self.pattern_dictionaries
-            .binary_search_by_key(&segment_number, |(num, _)| *num)
-            .ok()
-            .map(|idx| &self.pattern_dictionaries[idx].1)
+        self.pattern_dictionaries.binary_search_by_key(&segment_number, |(num, _)| *num).ok().map(|idx| &self.pattern_dictionaries[idx].1)
     }
 
     /// Store a decoded symbol dictionary for later reference.
@@ -772,9 +714,7 @@ impl PageState {
     /// [`MAX_REFERRED_SYMBOLS`] before anything is collected.
     fn referred_symbols(&self, segments: &[u32]) -> Result<Vec<&Bitmap>> {
         let dictionaries = || segments.iter().filter_map(|&num| self.get_symbol_dictionary(num));
-        let count = dictionaries()
-            .map(|dictionary| dictionary.exported_symbols.len() as u64)
-            .fold(0, u64::saturating_add);
+        let count = dictionaries().map(|dictionary| dictionary.exported_symbols.len() as u64).fold(0, u64::saturating_add);
         if count > MAX_REFERRED_SYMBOLS {
             bail!(OverflowError::SymbolCount);
         }
@@ -783,10 +723,7 @@ impl PageState {
 
     /// Look up a symbol dictionary by segment number.
     fn get_symbol_dictionary(&self, segment_number: u32) -> Option<&SymbolDictionary> {
-        self.symbol_dictionaries
-            .binary_search_by_key(&segment_number, |(num, _)| *num)
-            .ok()
-            .map(|idx| &self.symbol_dictionaries[idx].1)
+        self.symbol_dictionaries.binary_search_by_key(&segment_number, |(num, _)| *num).ok().map(|idx| &self.symbol_dictionaries[idx].1)
     }
 
     /// Store a decoded Huffman table for later reference.
@@ -798,37 +735,25 @@ impl PageState {
 
     /// Look up a Huffman table by segment number.
     fn get_huffman_table(&self, segment_number: u32) -> Option<&HuffmanTable> {
-        self.huffman_tables
-            .binary_search_by_key(&segment_number, |(num, _)| *num)
-            .ok()
-            .map(|idx| &self.huffman_tables[idx].1)
+        self.huffman_tables.binary_search_by_key(&segment_number, |(num, _)| *num).ok().map(|idx| &self.huffman_tables[idx].1)
     }
 }
 
 /// Parse page information and initialize the page bitmap.
-fn init_page(
-    reader: &mut Reader<'_>,
-    height_from_stripes: Option<u32>,
-    page: &mut PageState,
-    bitmap: &mut Bitmap,
-) -> Result<()> {
+fn init_page(reader: &mut Reader<'_>, height_from_stripes: Option<u32>, page: &mut PageState, bitmap: &mut Bitmap, limits: Limits) -> Result<()> {
     let page_info = parse_page_information(reader)?;
 
     // "A page's bitmap height may be declared in its page information segment
     // to be unknown (by specifying a height of 0xFFFFFFFF). In this case, the
     // page must be striped." (7.4.8.2)
-    let height = if page_info.height == 0xFFFF_FFFF {
-        height_from_stripes.ok_or(FormatError::UnknownPageHeight)?
-    } else {
-        page_info.height
-    };
+    let height = if page_info.height == 0xFFFF_FFFF { height_from_stripes.ok_or(FormatError::UnknownPageHeight)? } else { page_info.height };
 
     // "Bit 2: Page default pixel value. This bit contains the initial value
     // for every pixel in the page, before any region segments are decoded
     // or drawn." (7.4.8.5)
-    bitmap.reinitialize(page_info.width, height, page_info.flags.default_pixel != 0)?;
+    bitmap.reinitialize(page_info.width, height, page_info.flags.default_pixel != 0, limits.max_pixels())?;
 
-    page.reset(page_info);
+    page.reset(page_info, limits);
 
     Ok(())
 }
@@ -852,6 +777,43 @@ mod tests {
         assert!(Image::new_embedded(&stream(16385, 16384), None).is_err());
         assert!(Image::new_embedded(&stream(65536, 1), None).is_err(), "too wide, though few pixels");
         assert!(Image::new_embedded(&stream(1 << 20, 1 << 20), None).is_err());
+        // Craft patch: within a raised limit, a page past 2^28 pixels opens.
+        let raised = Limits::with_max_pixels(1 << 29);
+        assert!(Image::new_embedded_with_limits(&stream(32768, 16384), None, Limits::default()).is_err());
+        assert!(Image::new_embedded_with_limits(&stream(32768, 16384), None, raised).is_ok());
+        assert!(Image::new_embedded_with_limits(&stream(65536, 1), None, raised).is_err(), "a side is still at most 65535");
+    }
+
+    /// Craft patch: the page and its regions follow the image's limits. A 9 × 8 generic region on an
+    /// 8 × 8 page is decoded into a bitmap of its own, which a limit of 64 pixels refuses and one of
+    /// 72 allows; the page alone opens within 64 and not within 63.
+    #[test]
+    fn the_page_and_its_regions_follow_the_limits() {
+        let mut region: Vec<u8> = [9u32, 8, 0, 0].iter().flat_map(|v| v.to_be_bytes()).collect();
+        region.push(OR);
+        region.extend_from_slice(GENERIC);
+        region.extend_from_slice(&[0x5a; 16]);
+        let stream = [page_of_8(), segment(1, 38, &[], &region)].concat();
+        struct Count(u32);
+        impl Decoder for Count {
+            fn push_pixel(&mut self, _: bool) {
+                self.0 += 1;
+            }
+            fn push_pixel_chunk(&mut self, _: bool, chunks: u32) {
+                self.0 += 8 * chunks;
+            }
+            fn next_line(&mut self) {}
+        }
+        let decoded = |max_pixels: u64| {
+            let mut count = Count(0);
+            Image::new_embedded_with_limits(&stream, None, Limits::with_max_pixels(max_pixels))
+                .and_then(|image| image.decode(&mut count))
+                .map(|()| count.0)
+        };
+        assert_eq!(decoded(1 << 28), Ok(64));
+        assert_eq!(decoded(72), Ok(64));
+        assert_eq!(decoded(64), Err(OverflowError::BitmapLimit.into()));
+        assert_eq!(decoded(63), Err(OverflowError::BitmapLimit.into()));
     }
 
     /// Segment `number` of `kind` on page 1, referring to `refers_to`.
@@ -908,10 +870,7 @@ mod tests {
                 // An immediate refinement of the page, which reads the page at its own location (7.4.7.4).
                 vec![segment(1, 42, &[], &region_of_4(x, y, REPLACE, REFINEMENT))],
                 // An immediate refinement of an intermediate region at the same place (7.4.7.5).
-                vec![
-                    segment(1, 36, &[], &region_of_4(x, y, OR, GENERIC)),
-                    segment(2, 42, &[1], &region_of_4(x, y, OR, REFINEMENT)),
-                ],
+                vec![segment(1, 36, &[], &region_of_4(x, y, OR, GENERIC)), segment(2, 42, &[1], &region_of_4(x, y, OR, REFINEMENT))],
             ];
             forms.map(|form| {
                 let stream = [page_of_8(), form.concat()].concat();
@@ -1008,7 +967,9 @@ mod tests {
         // A page of bit(1, ..), and over it at 41, 4 the area refined from it.
         const PAGE: &str = "000000003000010000001300000070000000180000000000000000420000000000012600010000016f00000070000000180000000000000000040003fffdff02fefefefb5d354db053c2a984c01af66c619b02c245055be23a2a431b04c60325c88676f6ff1b0a68c873ad9011a27a89fc99abc7db2e8f529ecf198ff8c6a726ddcb746dc51f3812e365e74ee668fa02f59182cae39f0ef43b3201da1bcd43a21f449889e15ba0ba1a9344da1bdb9dcb4015279a39d944509febc622a235fa2c623acb443f0c10dabf7fba5e9d6fef2f1289dfd0a6a3801d036f21a62045074f5d3158ab0373ad2334102ef867dc3132dc8d02fe517771c419cdbad47d67d409ec89d0425d1f51a48af6ba3bee6e0701185bfa5f46b347b0ec39e744b665d1e8aac868838d3db25162d65534ff4771d9c0d657bd48d5814fa7cc184d0e961defab2d75a79a88345cdae5546a54221a22ddfe9c8a0514f32ac9de806fbc5fb4f5275c79d679f0258f77900daaa273cee50e50c958f323414670d7761418639342fdb2082eac5e7934f1a06169991452b1a042eaee7871ffac000000022a000100000091000000400000001000000029000000040400ffffffffd24567306e52f57232cefa9800db00fb60c21b30b0e53d9fac8a1f863a580a7cc49ab401934ac8be3a18e2dc0f01774b76c3e9196283cb5504742c763a867bc1aae8c48d74d194dacda03ce7e91904897ab61add273d9188fda65dc6fefb995d85f48142e43c1970bedb9c5f4be3cb00d458e9f4ee9714a61fffac";
         let page: Vec<Vec<u8>> = (0..24)
-            .map(|y| (0..112).map(|x| bit(1, x, y) ^ if (41..105).contains(&x) && (4..20).contains(&y) { flipped(10, x - 41, y - 4) } else { 0 }).collect())
+            .map(|y| {
+                (0..112).map(|x| bit(1, x, y) ^ if (41..105).contains(&x) && (4..20).contains(&y) { flipped(10, x - 41, y - 4) } else { 0 }).collect()
+            })
             .collect();
         // A symbol of bit(3, ..), and a text instance refined from it, 70 narrower with RDX 0.
         const TEXT: &str = "0000000030000100000013000000460000000c000000000000000042000000000001000001000000ed000003fffdff02fefefe00000001000000013f4efc0ce48e6b5c00246a648400fb605a44d542ed29da2b9b55c01f4e5af9842dd70c88f4913c7f552503ba52a5d7b5d9fd08ff5794b4dbfb3df7bafcf9c43d04154c1cefa181ca1aba5da826a4e4229858bd0950442df69c098ab3b61a32f71b136974b96bcb5306f3e75af1a4ef51b8f56a355acb8b69915cfa623f5a21933be8c056a348783a116ea914e886af2c64bf3b23e5610726c981092220f05411857529861fbf4c630a15fd00b081d2351279e06602f4408b25dc1d01c223027ecb8c87c4b1d76e3882a759c1adaf749f0e20735f8bd5a7306fffac000000020620010100000085000000460000000c0000000000000000040012ffffffff00000001a967c0b129999147062a4766ce10bc3dae7f1daf43dda1427d31203a1bc9fa021e0504e0a4b01739952970b54ad11ac08c0684d2f556a1843eb01dc75b963be6237b7f02fdfe17ccf7f061de310a936fd08c5ddea47609789e55f7cbca81ae38219c4abc5f9eff47ffac";
@@ -1027,9 +988,9 @@ mod tests {
     /// that padding (patch 13), so the page's words are set to all 1s, padding included.
     #[test]
     fn a_page_area_is_the_page_inside_it_and_0_outside() {
-        let mut page = Bitmap::new_with(40, 3, 0, 0, true).unwrap();
+        let mut page = Bitmap::new_with(40, 3, 0, 0, true, bitmap::MAX_PIXELS).unwrap();
         page.data.fill(!0);
-        let area = |x, y, width, height| page.area(x, y, width, height).unwrap().data;
+        let area = |x, y, width, height| page.area(x, y, width, height, bitmap::MAX_PIXELS).unwrap().data;
         assert_eq!(area(30, 1, 20, 3), [0xFFC0_0000, 0xFFC0_0000, 0], "10 columns and 2 rows of the page");
         assert_eq!(area(0, 0, 33, 1), [!0, 0x8000_0000], "the whole of a word, and none of the area's padding");
         assert_eq!(area(36, 0, 8, 1), [0xF000_0000], "4 columns, and none of the page's padding");
@@ -1088,9 +1049,8 @@ mod tests {
         let flipped = |seed: u32, x: u32, y: u32| bit(seed, x, y) & bit(seed + 1, x, y) & bit(seed + 2, x, y);
         // A symbol of bit(2, ..), and a text instance refined from it, 4 wider with RDX 0.
         const TEXT: &str = "0000000030000100000013000000680000000c000000000000000042000000000001000001000000b1000003fffdff02fefefe00000001000000013f525ad7118f669a303f1b11efa5210e9765b834b1831c650f3a3d325dbd7317379ea4fb573b09a20c362f065d8f9301e74cbbc50c69910641c0e0eea7c2fd1e831ca1459a943be55ed8e074b426ad7ff1e8d8ff6f1aa44684de5da4b4c3483911604412e00e96a0db6ec7103feb2bc4301ae98d3f9c23078ae72dc46f76e9dfea209d39187f1194f7b9285cd6e7b2dc7abb5def43ff0abe2df554fc55ffac0000000206200101000000af000000680000000c0000000000000000040012ffffffff00000001a96b5febebec5a68693b51f5db25ddf176d4aae89904a71d1690f12888e10b038db723ac59941f76c2844b739ce524d9563f4005e1edbabf2e323e8e9ac1a3b9060587c3010e7d6bcf90c00dbf9000a2f17b1d9b598e01b9158dc16a63f4388a6f647b99dc7118aa09e08d59fba1bc24e3a0f1ebb0cae636b6bedbb65b01945228d3e5d2980a0ad6290c13d2f34f5c861415ffac";
-        let picture: Vec<Vec<u8>> = (0..12)
-            .map(|y| (0..104).map(|x| (if (2..102).contains(&x) { bit(2, x - 2, y) } else { 0 }) ^ flipped(20, x, y)).collect())
-            .collect();
+        let picture: Vec<Vec<u8>> =
+            (0..12).map(|y| (0..104).map(|x| (if (2..102).contains(&x) { bit(2, x - 2, y) } else { 0 }) ^ flipped(20, x, y)).collect()).collect();
         let stream: Vec<u8> = (0..TEXT.len() / 2).map(|i| u8::from_str_radix(&TEXT[i * 2..i * 2 + 2], 16).unwrap()).collect();
         let mut rows = Rows::default();
         Image::new_embedded(&stream, None).unwrap().decode(&mut rows).unwrap();
@@ -1107,6 +1067,58 @@ mod tests {
         assert_eq!(page.retained_room(), MAX_RETAINED_WORDS - 1000 - ENTRY_WORDS);
         page.retained_words = MAX_RETAINED_WORDS;
         assert_eq!(page.retained_room(), 0);
+        // Craft patch: the bound follows the page's limits.
+        page.limits = Limits::with_max_pixels(1 << 30);
+        assert_eq!(page.retained_room(), max_retained_words(1 << 30) - MAX_RETAINED_WORDS);
+        assert!(max_retained_words(1 << 30) > 4 * ((1 << 28) / 32));
+    }
+
+    /// Craft patch: a pattern dictionary keeps its shifted copies only when the page can store
+    /// them with the entry charge. One word short of that, it is decoded without them and stored.
+    #[test]
+    fn shifted_copies_leave_room_for_the_entry_charge() {
+        let header = pattern::PatternDictionaryHeader {
+            mmr: false,
+            template: decode::Template::Template0,
+            pattern_width: 8,
+            pattern_height: 8,
+            num_patterns: 1,
+            data: &[],
+        };
+        let decode_within = |room| pattern::decode(&header, &mut ScratchBuffers::default(), room, bitmap::MAX_PIXELS).unwrap();
+        let cached = decode_within(u64::MAX);
+        assert!(cached.shifted_pattern(0, 0).is_some());
+        let needed = cached.words() as u64 + ENTRY_WORDS;
+        for (room, keeps_copies) in [(needed - 1, false), (needed, true)] {
+            let mut page = PageState { retained_words: MAX_RETAINED_WORDS - room, ..Default::default() };
+            let dictionary = decode_within(page.retained_room());
+            assert_eq!(dictionary.shifted_pattern(0, 0).is_some(), keeps_copies, "room {room}");
+            assert!(page.store_pattern_dictionary(0, dictionary).is_ok(), "room {room}");
+        }
+    }
+
+    /// Craft patch: a region of one column within a low limit takes a word a row, and the page
+    /// can still store it.
+    #[test]
+    fn a_narrow_region_within_a_low_limit_can_be_stored() {
+        let max_pixels = u64::from(bitmap::MAX_DIMENSION);
+        let mut page = PageState { limits: Limits::with_max_pixels(max_pixels), ..Default::default() };
+        let region = Bitmap::new(1, bitmap::MAX_DIMENSION, max_pixels).unwrap();
+        assert!(page.store_region(0, region).is_ok());
+    }
+
+    /// Craft patch: two regions within the limit whose rows are padded to whole words can both be
+    /// stored, at a raised limit and at the default one.
+    #[test]
+    fn two_row_padded_regions_within_the_limit_can_be_stored() {
+        for (max_pixels, width, height) in [(10_000_000, 153, 65_359), (bitmap::MAX_PIXELS, 4097, 65_520)] {
+            assert!(u64::from(width) * u64::from(height) <= max_pixels);
+            let mut page = PageState { limits: Limits::with_max_pixels(max_pixels), ..Default::default() };
+            for segment in 0..2 {
+                let region = Bitmap::new(width, height, max_pixels).unwrap();
+                assert!(page.store_region(segment, region).is_ok(), "{width} x {height} within {max_pixels}");
+            }
+        }
     }
 
     /// Pixels past a bitmap's edge are 0 (6.3.5.2), and a refinement reads its reference a word at
@@ -1114,11 +1126,12 @@ mod tests {
     /// the next image.
     #[test]
     fn a_bitmap_of_1s_has_nothing_past_its_width() {
-        assert_eq!(Bitmap::new_with(33, 2, 0, 0, true).unwrap().data, [!0, 1 << 31, !0, 1 << 31]);
-        let mut page = Bitmap::new_with(40, 1, 0, 0, false).unwrap();
-        page.reinitialize(7, 2, true).unwrap();
+        let max = bitmap::MAX_PIXELS;
+        assert_eq!(Bitmap::new_with(33, 2, 0, 0, true, max).unwrap().data, [!0, 1 << 31, !0, 1 << 31]);
+        let mut page = Bitmap::new_with(40, 1, 0, 0, false, max).unwrap();
+        page.reinitialize(7, 2, true, max).unwrap();
         assert_eq!(page.data, [0xFE00_0000, 0xFE00_0000]);
-        assert_eq!(Bitmap::new_with(64, 1, 0, 0, true).unwrap().data, [!0, !0], "words filled whole");
-        assert!(Bitmap::new_with(0, 3, 0, 0, true).unwrap().data.is_empty(), "no width");
+        assert_eq!(Bitmap::new_with(64, 1, 0, 0, true, max).unwrap().data, [!0, !0], "words filled whole");
+        assert!(Bitmap::new_with(0, 3, 0, 0, true, max).unwrap().data.is_empty(), "no width");
     }
 }

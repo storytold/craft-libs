@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::parts::push_part;
 use super::{CT_WML, Document, PartRels, W, Writer, math, rt, story, xml};
 
@@ -53,6 +55,13 @@ pub(super) fn settings_xml(doc: &Document, footnotes: bool, endnotes: bool, temp
     // CT_Settings order: after `w:mirrorMargins`, before `w:attachedTemplate`.
     if s.gutter_at_top {
         w.empty("w:gutterAtTop", &[]);
+    }
+    // After `w:gutterAtTop` and before `w:proofState` in CT_Settings.
+    if s.hide_spelling_errors {
+        w.empty("w:hideSpellingErrors", &[]);
+    }
+    if s.hide_grammar_errors {
+        w.empty("w:hideGrammaticalErrors", &[]);
     }
     if let Some(id) = template_rel {
         w.empty("w:attachedTemplate", &[("r:id", id)]);
@@ -144,6 +153,13 @@ fn write_note_settings(
 }
 
 fn write_compatibility_settings(w: &mut W, doc: &Document) {
+    let has_compat = doc.settings.do_not_expand_shift_return
+        || doc.settings.sum_paragraph_spacing
+        || doc.settings.allow_space_of_same_style_in_table
+        || doc.settings.compat_mode.is_some();
+    if !has_compat {
+        return;
+    }
     w.open("w:compat", &[]);
     // CT_Compat: the older switches come before the `w:compatSetting`s.
     if doc.settings.do_not_expand_shift_return {
@@ -155,14 +171,30 @@ fn write_compatibility_settings(w: &mut W, doc: &Document) {
     if doc.settings.allow_space_of_same_style_in_table {
         w.empty("w:allowSpaceOfSameStyleInTable", &[]);
     }
-    let mode = doc.settings.compat_mode.clamp(11, 15).to_string();
-    w.empty("w:compatSetting", &[("w:name", "compatibilityMode"), ("w:uri", "http://schemas.microsoft.com/office/word"), ("w:val", &mode)]);
+    if let Some(mode) = doc.settings.compat_mode {
+        let mode = mode.clamp(11, 15).to_string();
+        w.empty("w:compatSetting", &[("w:name", "compatibilityMode"), ("w:uri", "http://schemas.microsoft.com/office/word"), ("w:val", &mode)]);
+    }
     w.close("w:compat");
 }
 
 /// Is `d` a usable `w16cid:durableId`: 1–8 hex digits, below 0x7FFFFFFF, not 0?
 pub(crate) fn durable_id_ok(d: &str) -> bool {
     d.len() <= 8 && u32::from_str_radix(d, 16).is_ok_and(|v| v != 0 && v < 0x7FFF_FFFF)
+}
+
+/// Whether `id` was already given to a comment written before.
+fn durable_id_used(used: &HashSet<String>, id: &str) -> bool {
+    #[cfg(test)]
+    super::save_cost::step(&super::save_cost::DURABLE_ID_USED_STEPS);
+    used.contains(id)
+}
+
+/// Whether `id` is a durable id some comment carries from the file.
+fn durable_id_reserved(reserved: &HashSet<&str>, id: &str) -> bool {
+    #[cfg(test)]
+    super::save_cost::step(&super::save_cost::DURABLE_ID_RESERVED_STEPS);
+    reserved.contains(id)
 }
 
 /// `commentsIds.xml` (paragraph id → durable id) and `commentsExtensible.xml` (durable id → UTC
@@ -180,19 +212,19 @@ pub(super) fn write_comment_ids(
         return;
     }
     // Keep the existing exact-string reservation rule, including comments without a written part.
-    let reserved: std::collections::HashSet<&str> = doc.comments.values().filter_map(|c| c.durable_id.as_deref()).collect();
-    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let reserved: HashSet<&str> = doc.comments.values().filter_map(|c| c.durable_id.as_deref()).collect();
+    let mut used = HashSet::new();
     let mut next = 0x1000_0000u32;
-    let mut rows: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut rows: Vec<(String, String, Option<String>, Option<String>)> = Vec::new();
     for (cid, pid) in comment_paras {
         let Some(c) = doc.comments.get(cid) else { continue };
         let kept = c.durable_id.as_deref().filter(|d| durable_id_ok(d)).map(|d| format!("{:08X}", u32::from_str_radix(d, 16).unwrap_or(0)));
-        let durable = match kept.filter(|d| !used.contains(d)) {
+        let durable = match kept.filter(|d| !durable_id_used(&used, d)) {
             Some(d) => d,
             None => loop {
                 next = next.saturating_add(1);
                 let d = format!("{next:08X}");
-                if !used.contains(&d) && !reserved.contains(d.as_str()) {
+                if !durable_id_used(&used, &d) && !durable_id_reserved(&reserved, &d) {
                     break d;
                 }
             },
@@ -201,7 +233,8 @@ pub(super) fn write_comment_ids(
         // Only a known UTC time: `w:date` is local time, often with a `Z` it doesn't mean.
         // Remove date and time on save (#1062): no comment date here either.
         let utc = if doc.settings.remove_date_time { None } else { c.date_utc.clone() };
-        rows.push((pid.clone(), durable, utc));
+        let ext = c.extensions.as_deref().and_then(|x| comment_extensions(x, doc.settings.remove_personal_info, doc.settings.remove_date_time));
+        rows.push((pid.clone(), durable, utc, ext));
     }
     let mc = "http://schemas.openxmlformats.org/markup-compatibility/2006";
     let mut w = W::new();
@@ -209,7 +242,7 @@ pub(super) fn write_comment_ids(
         "w16cid:commentsIds",
         &[("xmlns:mc", mc), ("xmlns:w16cid", "http://schemas.microsoft.com/office/word/2016/wordml/cid"), ("mc:Ignorable", "w16cid")],
     );
-    for (pid, durable, _) in &rows {
+    for (pid, durable, ..) in &rows {
         w.empty("w16cid:commentId", &[("w16cid:paraId", pid), ("w16cid:durableId", durable)]);
     }
     w.close("w16cid:commentsIds");
@@ -221,15 +254,46 @@ pub(super) fn write_comment_ids(
         "w16cex:commentsExtensible",
         &[("xmlns:mc", mc), ("xmlns:w16cex", "http://schemas.microsoft.com/office/word/2018/wordml/cex"), ("mc:Ignorable", "w16cex")],
     );
-    for (_, durable, utc) in &rows {
-        match utc {
-            Some(d) => w.empty("w16cex:commentExtensible", &[("w16cex:durableId", durable), ("w16cex:dateUtc", d)]),
-            None => w.empty("w16cex:commentExtensible", &[("w16cex:durableId", durable)]),
+    for (_, durable, utc, ext) in &rows {
+        let mut a = vec![("w16cex:durableId", durable.as_str())];
+        if let Some(d) = utc {
+            a.push(("w16cex:dateUtc", d.as_str()));
+        }
+        match ext {
+            Some(x) => {
+                w.open("w16cex:commentExtensible", &a);
+                w.raw(x);
+                w.close("w16cex:commentExtensible");
+            }
+            None => w.empty("w16cex:commentExtensible", &a),
         }
     }
     w.close("w16cex:commentsExtensible");
     rels.add(rt::COMMENTS_EXTENSIBLE, "commentsExtensible.xml", false);
     push_part(entries, overrides, "word/commentsExtensible.xml", w.into_bytes(), &format!("{CT_WML}commentsExtensible+xml"), PartRels::default());
+}
+
+/// A comment's kept extension list ([`craft_wordmodel::Comment::extensions`]) as markup to write
+/// inside its `w16cex:commentExtensible`: read back strictly and written again, so only a
+/// well-formed `extLst` goes out (not one with a duplicate attribute), within the limits it was
+/// read with. Its reactions name the people who
+/// reacted, so none goes out when personal information is removed on save; when dates and times
+/// are, its `dateUtc`s are left out (a namespace declaration named `dateUtc` stays).
+fn comment_extensions(markup: &str, names: bool, dates: bool) -> Option<String> {
+    fn drop_dates(e: &mut craft_xml::El) {
+        e.attrs.retain(|(k, _)| k.starts_with("xmlns:") || k.rsplit(':').next() != Some("dateUtc"));
+        for kid in e.elements_mut() {
+            drop_dates(kid);
+        }
+    }
+    if names {
+        return None;
+    }
+    let mut el = xml::parse_as_written_strict(markup.as_bytes()).ok().filter(|e| e.local() == "extLst")?;
+    if dates {
+        drop_dates(&mut el);
+    }
+    Some(el.to_xml())
 }
 
 pub(super) fn theme_xml(doc: &Document) -> Vec<u8> {

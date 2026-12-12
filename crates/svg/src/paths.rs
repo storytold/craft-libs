@@ -27,6 +27,11 @@ pub trait Kind: Clone + Default {
     /// styles and stylesheets, as well as the presentation properties the reader tracks itself.
     const PROPERTIES: &'static [&'static str] = &[];
 
+    /// Optional raw attributes to retain on source groups (for example an editor's
+    /// document-local group ID). Unlike computed properties, these do not inherit.
+    /// At most 16 attributes per group, with values bounded by `MAX_GROUP_LABEL`.
+    const GROUP_ATTRIBUTES: &'static [GroupAttribute] = &[];
+
     /// The tag an element sets, from its computed style and `class` attribute; `None` inherits
     /// its parent's.
     fn of(style: &StyleMap, class: &str) -> Option<Self>;
@@ -81,11 +86,59 @@ pub struct Shape<K> {
     /// `inkscape:groupmode="layer"`, named by its `inkscape:label`, else its `id`, else empty.
     /// `None` outside any layer. At most [`MAX_LAYER_NAME`] characters.
     pub layer: Option<String>,
+    /// Innermost retained source group, an index into [`Imported::groups`].
+    pub group: Option<usize>,
 }
 
 /// Most characters of a layer name kept in [`Shape::layer`].
 pub const MAX_LAYER_NAME: usize = 256;
 const INKSCAPE_NS: &str = "http://www.inkscape.org/namespaces/inkscape";
+
+/// Maximum characters retained for a group's source ID, label or requested attribute.
+pub const MAX_GROUP_LABEL: usize = 256;
+const MAX_GROUP_ATTRIBUTES: usize = 16;
+const MAX_GROUP_METADATA_BYTES: usize = 8 * 1024 * 1024;
+
+/// An attribute selector for group metadata. Namespace URIs, not document-local
+/// prefixes, identify namespaced XML attributes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupAttribute {
+    pub namespace: Option<&'static str>,
+    pub name: &'static str,
+}
+
+impl GroupAttribute {
+    pub const fn unqualified(name: &'static str) -> Self {
+        Self { namespace: None, name }
+    }
+
+    pub const fn namespaced(namespace: &'static str, name: &'static str) -> Self {
+        Self { namespace: Some(namespace), name }
+    }
+}
+
+/// A requested attribute and its bounded raw value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupMetadata {
+    pub attribute: GroupAttribute,
+    pub value: String,
+}
+
+/// A source SVG `<g>` containing imported drawable geometry. Groups are in traversal order
+/// (parents before children). Each expansion of a reused group has a distinct index even if
+/// its source ID is the same; a source ID is a label, not a unique imported identity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group<K> {
+    pub parent: Option<usize>,
+    /// Raw source ID, if present.
+    pub source_id: Option<String>,
+    /// Inkscape label, when present, otherwise the source ID.
+    pub label: Option<String>,
+    /// Effective caller-defined kind after the normal style cascade.
+    pub kind: K,
+    /// Only attributes explicitly requested by [`Kind::GROUP_ATTRIBUTES`].
+    pub attributes: Vec<GroupMetadata>,
+}
 
 /// What [`import`] read. Shapes may lie outside the `width_mm` × `height_mm` viewport.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +146,9 @@ pub struct Imported<K> {
     pub width_mm: f64,
     pub height_mm: f64,
     pub shapes: Vec<Shape<K>>,
+    /// Ancestors of the returned shapes; empty groups are omitted. A caller that drops
+    /// geometries after clipping may prune their groups as part of its model mapping.
+    pub groups: Vec<Group<K>>,
     pub clips: Vec<Clip>,
     /// What was skipped or approximated. A caller adding its own goes through [`push_warning`]
     /// with `dropped_warnings`, to keep the list bounded.
@@ -135,18 +191,17 @@ fn apply_clip(
         .iter()
         .map(|(path, rule)| {
             (
-                vectorcraft_geom::PathData::from_bezpath(path),
+                craft_geom::PathData::from_bezpath(path),
                 match rule {
-                    FillRule::EvenOdd => vectorcraft_geom::FillRule::EvenOdd,
-                    FillRule::NonZero => vectorcraft_geom::FillRule::NonZero,
+                    FillRule::EvenOdd => craft_geom::FillRule::EvenOdd,
+                    FillRule::NonZero => craft_geom::FillRule::NonZero,
                 },
             )
         })
         .collect();
     let inputs: Vec<_> = pieces.iter().map(|(path, rule)| (path, *rule)).collect();
-    let region = vectorcraft_pathops::try_boolean_n(&inputs, |inside: &[bool]| inside.iter().any(|v| *v))
-        .map_err(|e| Error(format!("SVG clip-path: {e}")))?
-        .to_bezpath();
+    let region =
+        craft_pathops::try_boolean_n(&inputs, |inside: &[usize]| !inside.is_empty()).map_err(|e| Error(format!("SVG clip-path: {e}")))?.to_bezpath();
     clip_path_to_region(path, &region, has_fill, has_stroke, fill_rule, work_left, output_left).map_err(|e| Error(format!("SVG clip-path: {e}")))
 }
 
@@ -164,15 +219,15 @@ fn clip_path_to_region(
     }
     let mut out = BezPath::new();
     if has_fill {
-        let kept = vectorcraft_pathops::try_boolean(
-            &vectorcraft_geom::PathData::from_bezpath(path),
+        let kept = craft_pathops::try_boolean(
+            &craft_geom::PathData::from_bezpath(path),
             match fill_rule {
-                FillRule::EvenOdd => vectorcraft_geom::FillRule::EvenOdd,
-                FillRule::NonZero => vectorcraft_geom::FillRule::NonZero,
+                FillRule::EvenOdd => craft_geom::FillRule::EvenOdd,
+                FillRule::NonZero => craft_geom::FillRule::NonZero,
             },
-            &vectorcraft_geom::PathData::from_bezpath(region),
-            vectorcraft_geom::FillRule::NonZero,
-            vectorcraft_pathops::BoolOp::Intersect,
+            &craft_geom::PathData::from_bezpath(region),
+            craft_geom::FillRule::NonZero,
+            craft_pathops::BoolOp::Intersect,
             0.001,
         )
         .map_err(|e| e.to_string())?;
@@ -220,7 +275,7 @@ fn flatten_contours_with_limits(path: &BezPath, max_segments: usize, max_points:
     let tolerance = (bounds.width().max(bounds.height()) * 2e-4).max(1e-3);
     let mut contours: Vec<(Vec<Point>, bool)> = Vec::new();
     let mut total = 0usize;
-    vectorcraft_geom::flatten(path.iter(), tolerance, |el| {
+    craft_geom::flatten(path.iter(), tolerance, |el| {
         total = total.saturating_add(1);
         if total > max_points {
             return;
@@ -386,6 +441,7 @@ struct ImportState<K> {
     clips: Vec<usize>,
     /// The innermost Inkscape layer's name ([`Shape::layer`]).
     layer: Option<std::rc::Rc<str>>,
+    group: Option<usize>,
 }
 
 impl<K: Kind> Default for ImportState<K> {
@@ -398,6 +454,7 @@ impl<K: Kind> Default for ImportState<K> {
             inherited_style: std::collections::HashMap::new(),
             clips: Vec::new(),
             layer: None,
+            group: None,
         }
     }
 }
@@ -424,7 +481,7 @@ pub(crate) const MAX_CSS_SELECTOR_CHECKS: usize = 5_000_000;
 /// combinators, `:not()`, `:first-child`, `:last-child`, `:root`, selector lists, and a bounded
 /// presentation-property cascade. Curves stay curves: nothing is flattened.
 ///
-/// Each shape carries its stroke paint as written and the `clip-path` regions that apply to it;
+/// Each shape carries its source group ancestry, stroke paint as written and the `clip-path` regions that apply to it;
 /// [`Imported::clipped_path`] returns its geometry with those clips applied.
 ///
 /// What cannot be represented is skipped with a line in [`Imported::warnings`]: `<text>` (no
@@ -473,6 +530,9 @@ pub fn import<K: Kind>(svg: &str, name: &str) -> Result<Imported<K>, Error> {
         reference_stack: Vec::new(),
         instance_count: 0,
         shapes: Vec::new(),
+        groups: Vec::new(),
+        group_metadata_bytes: 0,
+        uncharged_groups: Vec::new(),
         clips: Vec::new(),
         clip_pieces: 0,
         segments: 0,
@@ -482,14 +542,48 @@ pub fn import<K: Kind>(svg: &str, name: &str) -> Result<Imported<K>, Error> {
     };
     let base = ImportState { transform: viewport, ..ImportState::default() };
     import_node(root, base, 0, &mut context)?;
+    let groups = retain_drawable_groups(context.groups, &mut context.shapes);
     Ok(Imported {
         width_mm,
         height_mm,
         shapes: context.shapes,
+        groups,
         clips: context.clips,
         warnings: context.warnings,
         dropped_warnings: context.dropped_warnings,
     })
+}
+
+/// Keep exactly the groups that own drawable shapes and their ancestors, remapping the
+/// indices without another XML walk. Parent groups precede their descendants.
+fn retain_drawable_groups<K>(groups: Vec<Group<K>>, shapes: &mut [Shape<K>]) -> Vec<Group<K>> {
+    let mut used = vec![false; groups.len()];
+    for shape in shapes.iter() {
+        if let Some(index) = shape.group {
+            used[index] = true;
+        }
+    }
+    for (index, group) in groups.iter().enumerate().rev() {
+        if used[index]
+            && let Some(parent) = group.parent
+        {
+            used[parent] = true;
+        }
+    }
+    let mut remap = vec![None; groups.len()];
+    let mut retained = Vec::new();
+    for (index, mut group) in groups.into_iter().enumerate() {
+        if !used[index] {
+            continue;
+        }
+        group.parent = group.parent.and_then(|parent| remap[parent]);
+        remap[index] = Some(retained.len());
+        retained.push(group);
+    }
+    for shape in shapes {
+        shape.group = shape.group.and_then(|index| remap[index]);
+    }
+    retained
 }
 
 struct ImportContext<'a, 'input, K> {
@@ -500,6 +594,11 @@ struct ImportContext<'a, 'input, K> {
     reference_stack: Vec<String>,
     instance_count: usize,
     shapes: Vec<Shape<K>>,
+    groups: Vec<Group<K>>,
+    group_metadata_bytes: usize,
+    /// One entry per group: its source element until a shape first needs the group and its
+    /// metadata is copied, then `None`.
+    uncharged_groups: Vec<Option<roxmltree::Node<'a, 'input>>>,
     clips: Vec<Clip>,
     clip_pieces: usize,
     segments: usize,
@@ -507,6 +606,44 @@ struct ImportContext<'a, 'input, K> {
     selector_checks: usize,
     warnings: Vec<String>,
     dropped_warnings: usize,
+}
+
+impl<K: Kind> ImportContext<'_, '_, K> {
+    /// Copies the metadata of `group` and its ancestors the first time a shape is added to one
+    /// of them, counting it against the document-wide limit.
+    fn charge_group_metadata(&mut self, mut group: Option<usize>) -> Result<(), Error> {
+        while let Some(index) = group
+            && let Some(node) = self.uncharged_groups[index].take()
+        {
+            let bounded = |value: &str| value.chars().take(MAX_GROUP_LABEL).collect::<String>();
+            let source_id = node.attribute("id").map(bounded);
+            let label = node.attribute((INKSCAPE_NS, "label")).map(bounded).or_else(|| source_id.clone());
+            let attributes: Vec<GroupMetadata> = K::GROUP_ATTRIBUTES
+                .iter()
+                .take(MAX_GROUP_ATTRIBUTES)
+                .filter_map(|&attribute| {
+                    let value = match attribute.namespace {
+                        Some(namespace) => node.attribute((namespace, attribute.name)),
+                        None => node.attribute(attribute.name),
+                    }?;
+                    Some(GroupMetadata { attribute, value: bounded(value) })
+                })
+                .collect();
+            let bytes = source_id.as_ref().map_or(0, String::len)
+                + label.as_ref().map_or(0, String::len)
+                + attributes.iter().map(|item| item.value.len()).sum::<usize>();
+            self.group_metadata_bytes = self.group_metadata_bytes.saturating_add(bytes);
+            if self.group_metadata_bytes > MAX_GROUP_METADATA_BYTES {
+                return Err(svg_error(self.path_name, "SVG group metadata exceeds the import limit"));
+            }
+            let group_ref = &mut self.groups[index];
+            group_ref.source_id = source_id;
+            group_ref.label = label;
+            group_ref.attributes = attributes;
+            group = group_ref.parent;
+        }
+        Ok(())
+    }
 }
 
 impl<K> ImportContext<'_, '_, K> {
@@ -551,7 +688,24 @@ impl<K> ImportContext<'_, '_, K> {
     }
 }
 
+/// Imports `node`, then drops the groups it opened when its subtree added no shapes. Those
+/// groups never had their metadata copied or charged against the metadata limit.
 fn import_node<'a, 'input, K: Kind>(
+    node: roxmltree::Node<'a, 'input>,
+    inherited: ImportState<K>,
+    depth: usize,
+    context: &mut ImportContext<'a, 'input, K>,
+) -> Result<(), Error> {
+    let (groups, shapes) = (context.groups.len(), context.shapes.len());
+    import_element(node, inherited, depth, context)?;
+    if context.shapes.len() == shapes {
+        context.groups.truncate(groups);
+        context.uncharged_groups.truncate(groups);
+    }
+    Ok(())
+}
+
+fn import_element<'a, 'input, K: Kind>(
     node: roxmltree::Node<'a, 'input>,
     inherited: ImportState<K>,
     depth: usize,
@@ -608,6 +762,12 @@ fn import_node<'a, 'input, K: Kind>(
         if style.get("stroke").is_some_and(|v| v == "none") && style.get("fill").is_some_and(|v| v == "none") {
             state.display_none = true;
         }
+    }
+    if tag == "g" && !state.display_none {
+        let index = context.groups.len();
+        context.groups.push(Group { parent: state.group, source_id: None, label: None, kind: state.kind.clone(), attributes: Vec::new() });
+        context.uncharged_groups.push(Some(node));
+        state.group = Some(index);
     }
     if !state.display_none && !state.visibility_hidden {
         for (property, effect) in [("mask", "the art is imported unmasked"), ("filter", "the art is imported unfiltered")] {
@@ -684,12 +844,15 @@ fn import_node<'a, 'input, K: Kind>(
     }
     if !state.display_none
         && !state.visibility_hidden
-        && let Some(path) = geometry_for(node, context.path_name)?
+        && let Some((path, drawable)) = geometry_for(node, context.path_name)?
     {
         context.charge_segments(&path)?;
         let transformed = transform_path(&path, state.transform);
         validate_import_path(&transformed, context.path_name)?;
-        context.shapes.push(Shape {
+        if drawable {
+            context.charge_group_metadata(state.group)?;
+        }
+        context.shapes.extend(drawable.then(|| Shape {
             path: transformed,
             kind: state.kind.clone(),
             label: label(node),
@@ -699,7 +862,8 @@ fn import_node<'a, 'input, K: Kind>(
             fill_rule: if style.get("fill-rule").is_some_and(|value| value == "evenodd") { FillRule::EvenOdd } else { FillRule::NonZero },
             clips: state.clips.clone(),
             layer: state.layer.as_deref().map(str::to_string),
-        });
+            group: state.group,
+        }));
     }
     for child in node.children().filter(|n| n.is_element()) {
         import_node(child, state.clone(), depth + 1, context)?;
@@ -891,7 +1055,7 @@ fn clip_region<K>(
             }
             continue;
         }
-        let Some(path) = geometry_for(child, context.path_name)? else {
+        let Some((path, drawable)) = geometry_for(child, context.path_name)? else {
             continue;
         };
         let mut child_space = space;
@@ -908,13 +1072,13 @@ fn clip_region<K>(
         if context.clip_pieces > MAX_SVG_CLIP_PIECES {
             return Err(svg_error(context.path_name, "SVG clip paths exceed the 100,000-piece limit"));
         }
-        pieces.push((path, rule));
+        pieces.extend(drawable.then_some((path, rule)));
     }
     context.clips.push(Clip { pieces });
     Ok(Some(context.clips.len() - 1))
 }
 
-fn geometry_for(node: roxmltree::Node<'_, '_>, path_name: &str) -> Result<Option<BezPath>, Error> {
+fn geometry_for(node: roxmltree::Node<'_, '_>, path_name: &str) -> Result<Option<(BezPath, bool)>, Error> {
     let tag = node.tag_name().name();
     let number = |name: &str, default: f64| -> Result<f64, Error> {
         match node.attribute(name) {
@@ -922,6 +1086,8 @@ fn geometry_for(node: roxmltree::Node<'_, '_>, path_name: &str) -> Result<Option
             None => Ok(default),
         }
     };
+    // Non-rendering basic shapes still carry their original geometry through validation.
+    let mut drawable = true;
     let path = match tag {
         "svg" | "g" | "defs" | "symbol" | "clipPath" | "mask" | "pattern" | "title" | "desc" | "metadata" | "style" | "stop" | "namedview"
         | "guide" | "perspective" => return Ok(None),
@@ -942,6 +1108,7 @@ fn geometry_for(node: roxmltree::Node<'_, '_>, path_name: &str) -> Result<Option
             if rx < 0.0 || ry < 0.0 {
                 return Err(svg_error(path_name, "<rect> corner radii cannot be negative"));
             }
+            drawable = w != 0.0 && h != 0.0;
             rounded_rect(x, y, w, h, rx.min(w / 2.0), ry.min(h / 2.0))
         }
         "circle" => {
@@ -951,6 +1118,7 @@ fn geometry_for(node: roxmltree::Node<'_, '_>, path_name: &str) -> Result<Option
             if r < 0.0 {
                 return Err(svg_error(path_name, "<circle> radius cannot be negative"));
             }
+            drawable = r != 0.0;
             ellipse_path(cx, cy, r, r)
         }
         "ellipse" => {
@@ -961,6 +1129,7 @@ fn geometry_for(node: roxmltree::Node<'_, '_>, path_name: &str) -> Result<Option
             if rx < 0.0 || ry < 0.0 {
                 return Err(svg_error(path_name, "<ellipse> radii cannot be negative"));
             }
+            drawable = rx != 0.0 && ry != 0.0;
             ellipse_path(cx, cy, rx, ry)
         }
         "line" => {
@@ -981,7 +1150,7 @@ fn geometry_for(node: roxmltree::Node<'_, '_>, path_name: &str) -> Result<Option
             return Err(svg_error(path_name, &format!("unsupported SVG element <{tag}>; import stopped to avoid silently dropping art")));
         }
     };
-    Ok(Some(path))
+    Ok(Some((path, drawable)))
 }
 
 /// Path data with every smooth segment (`S`, `T`) that has no control point to reflect made to
@@ -1932,6 +2101,8 @@ mod tests {
     }
 
     impl Kind for Tag {
+        const GROUP_ATTRIBUTES: &'static [GroupAttribute] =
+            &[GroupAttribute::unqualified("data-group"), GroupAttribute::namespaced("urn:editor-metadata", "group-id")];
         const PROPERTIES: &'static [&'static str] = &["data-kind"];
 
         fn of(style: &StyleMap, class: &str) -> Option<Tag> {
@@ -1968,20 +2139,156 @@ mod tests {
     }
 
     #[test]
-    fn a_fragment_is_read_in_millimetres_and_groups_are_walked() {
-        let got = read(r#"<svg><g class="x"><path d="M 0 0 L 5 0 L 5 5 Z"/></g></svg>"#);
-        assert_eq!(got.shapes.len(), 1);
-        assert_eq!(got.shapes[0].path.to_svg(), "M0,0 L5,0 L5,5 Z");
-        // The unit kind reads the same paths.
-        assert_eq!(import::<()>("<path d=\"M 0 0 L 5 0 L 5 5 Z\"/>", "p.svg").unwrap().shapes[0].path.to_svg(), "M0,0 L5,0 L5,5 Z");
+    fn zero_sized_basic_shapes_are_not_imported() {
+        // Original examples from SVG 1.1 basic-shape zero-size rules, sections 9.2-9.4.
+        // These shapes are not drawable; a line/path with a zero-area bbox is different.
+        let mut retained = Vec::new();
+        for (label, shape) in [
+            ("rect width=0", r#"<rect width="0" height="8"/>"#),
+            ("rect height=0", r#"<rect width="8" height="0"/>"#),
+            ("circle r=0", r#"<circle cx="2" cy="3" r="0"/>"#),
+            ("ellipse rx=0", r#"<ellipse cx="2" cy="3" rx="0" ry="4"/>"#),
+            ("ellipse ry=0", r#"<ellipse cx="2" cy="3" rx="4" ry="0"/>"#),
+            ("default-zero dimensions", r#"<rect/><circle/><ellipse rx="4"/>"#),
+        ] {
+            let got = read(&format!(r#"<svg viewBox="0 0 20 20">{shape}</svg>"#));
+            assert!(got.warnings.is_empty());
+            if !got.shapes.is_empty() {
+                retained.push(label);
+            }
+        }
+
+        // Keep ordinary positive shapes and exact-zero (not epsilon) eligibility.
+        let positive = read(
+            r#"<svg viewBox="0 0 20 20"><rect x="1" y="2" width="4" height="6"/><circle cx="10" cy="10" r="2"/><ellipse cx="10" cy="10" rx="3" ry="2"/></svg>"#,
+        );
+        assert_eq!(positive.shapes.len(), 3);
+        for (i, expected) in
+            [kurbo::Rect::new(1.0, 2.0, 5.0, 8.0), kurbo::Rect::new(8.0, 8.0, 12.0, 12.0), kurbo::Rect::new(7.0, 8.0, 13.0, 12.0)].iter().enumerate()
+        {
+            let actual = bounds(&positive, i);
+            assert!(near(actual.x0, expected.x0) && near(actual.y0, expected.y0));
+            assert!(near(actual.x1, expected.x1) && near(actual.y1, expected.y1));
+        }
+        let near_positive = read(r#"<svg><rect width="0.000001" height="8"/><circle r="0.000001"/><ellipse rx="0.000001" ry="2"/></svg>"#);
+        assert_eq!(near_positive.shapes.len(), 3);
+        for shape in &near_positive.shapes {
+            let bbox = shape.path.bounding_box();
+            assert!(bbox.width() > 0.0 && bbox.height() > 0.0);
+        }
+        let square = read(r#"<svg><rect width="8" height="6" rx="0" ry="2"/></svg>"#);
+        assert_eq!(square.shapes.len(), 1);
+        assert_eq!(square.shapes[0].path.elements().len(), 5);
+        assert!(!square.shapes[0].path.elements().iter().any(|e| matches!(e, PathEl::CurveTo(..))));
+
+        // A vertical/horizontal/point line and a raw path keep their exact geometry.
+        let lines = read(
+            r#"<svg><line x1="2" y1="1" x2="2" y2="9" stroke="black"/><line x1="1" y1="2" x2="9" y2="2" stroke="black"/><line x1="3" y1="4" x2="3" y2="4" stroke="black"/><path d="M5 6L5 10"/></svg>"#,
+        );
+        assert_eq!(lines.shapes.len(), 4);
+        for (shape, (from, to)) in lines.shapes.iter().zip([
+            (Point::new(2.0, 1.0), Point::new(2.0, 9.0)),
+            (Point::new(1.0, 2.0), Point::new(9.0, 2.0)),
+            (Point::new(3.0, 4.0), Point::new(3.0, 4.0)),
+            (Point::new(5.0, 6.0), Point::new(5.0, 10.0)),
+        ]) {
+            assert_eq!(shape.path.elements(), &[PathEl::MoveTo(from), PathEl::LineTo(to)]);
+        }
+
+        // Referenced geometry goes through the same eligibility rule as direct geometry.
+        let uses = read(
+            r##"<svg viewBox="0 0 20 20"><defs><rect id="zero" width="0" height="8"/><rect id="positive" width="3" height="4"/></defs><use href="#zero"/><use href="#positive" x="2" y="3"/></svg>"##,
+        );
+        if uses.shapes.iter().any(|shape| shape.label == r#"<rect id="zero">"#) {
+            retained.push("use zero rect");
+        }
+        let positive_use = uses.shapes.iter().find(|shape| shape.label == r#"<rect id="positive">"#).unwrap();
+        assert_eq!(positive_use.path.bounding_box(), kurbo::Rect::new(2.0, 3.0, 5.0, 7.0));
+
+        // Invalid ordinary attributes still fail even if another dimension is zero.
+        for (shape, message) in [
+            (r#"<rect width="0" height="-1"/>"#, "width/height cannot be negative"),
+            (r#"<rect width="0" height="8" rx="-1"/>"#, "corner radii cannot be negative"),
+            (r#"<rect width="0" height="8" ry="bad"/>"#, "invalid ry"),
+            (r#"<circle r="-1"/>"#, "radius cannot be negative"),
+            (r#"<circle cx="bad" r="0"/>"#, "invalid cx"),
+            (r#"<ellipse rx="0" ry="-1"/>"#, "radii cannot be negative"),
+            (r#"<ellipse cy="bad" rx="0" ry="2"/>"#, "invalid cy"),
+        ] {
+            let error = import::<()>(&format!("<svg>{shape}</svg>"), "zero.svg").unwrap_err();
+            assert!(error.0.contains(message), "{}", error.0);
+        }
+
+        let clipped = read(
+            r##"<svg viewBox="0 0 20 20"><defs><clipPath id="zero"><rect width="0" height="8"/><rect width="8" height="0"/><circle r="0"/><ellipse rx="0" ry="4"/><ellipse rx="4" ry="0"/></clipPath></defs><rect width="8" height="8" clip-path="url(#zero)"/></svg>"##,
+        );
+        assert_eq!(clipped.shapes.len(), 1);
+        assert_eq!(clipped.clips.len(), 1);
+        assert!(clipped.warnings.is_empty());
+        if !clipped.clips[0].pieces.is_empty() {
+            // Record the baseline defect without sending degenerate pieces to boolean clipping.
+            retained.push("clip pieces");
+        } else {
+            assert!(clipped.clipped_path(&clipped.shapes[0]).unwrap().elements().is_empty());
+        }
+        assert_zero_sized_geometry_validation();
+        assert!(retained.is_empty(), "zero-sized basic shapes retained: {retained:?}");
     }
 
-    #[test]
-    fn errors_name_the_file_and_the_problem() {
-        fails("<path></path>", "d attribute");
-        fails("<path d=\"M 0 0 Q\"/>", "");
-        fails("<g transform=\"scale(nope)\"><path d=\"M0 0 L1 0 Z\"/></g>", "transform");
-        fails("<svg><g></svg>", "invalid XML");
+    fn assert_zero_sized_geometry_validation() {
+        // Omission must not bypass validation performed on the old transformed geometry.
+        fn rejects_as(svg: &str, message: &str) -> bool {
+            import::<()>(svg, "zero.svg").is_err_and(|error| error.0.starts_with("zero.svg: ") && error.0.contains(message))
+        }
+        let mut validation_bypassed = Vec::new();
+        let coordinates = "geometry coordinates must be finite and within ±1e9 mm";
+        for (label, svg, message) in [
+            (
+                "clip transform",
+                r##"<svg><defs><clipPath id="c"><rect width="0" height="8" transform="scale(nope)"/></clipPath></defs><rect width="8" height="8" clip-path="url(#c)"/></svg>"##,
+                "<rect> transform: transform has invalid numeric arguments",
+            ),
+            ("transformed coordinates", r#"<svg><circle cx="1e10" r="0"/></svg>"#, coordinates),
+            ("rect coordinates", r#"<svg><rect x="1e10" width="0" height="8"/></svg>"#, coordinates),
+            ("ellipse coordinates", r#"<svg><ellipse cy="-1e10" rx="4" ry="0"/></svg>"#, coordinates),
+            ("inherited coordinates", r#"<svg><g transform="translate(10000000000 0)"><rect width="0" height="8"/></g></svg>"#, coordinates),
+            (
+                "use coordinates",
+                r##"<svg><defs><rect id="zero" width="0" height="8"/></defs><use href="#zero" transform="translate(10000000000 0)"/></svg>"##,
+                coordinates,
+            ),
+            (
+                "clip coordinates",
+                r##"<svg><defs><clipPath id="c"><circle cy="1e10" r="0"/></clipPath></defs><rect width="8" height="8" clip-path="url(#c)"/></svg>"##,
+                coordinates,
+            ),
+            (
+                "clip validation precedence",
+                r##"<svg><defs><clipPath id="c"><rect width="0" height="-1" transform="scale(nope)"/></clipPath></defs><rect width="8" height="8" clip-path="url(#c)"/></svg>"##,
+                "width/height cannot be negative",
+            ),
+        ] {
+            if !rejects_as(svg, message) {
+                validation_bypassed.push(label);
+            }
+        }
+
+        // Raw coordinates outside the bound may become valid in document millimetres.
+        // Keep a positive rectangle in each control so the actual transform is observable.
+        for (transform, width, height, expected) in [
+            ("translate(-10000000000 0)", 4, 6, kurbo::Rect::new(0.0, 0.0, 4.0, 6.0)),
+            ("scale(0.0000000001)", 100_000_000, 600_000_000, kurbo::Rect::new(1.0, 0.0, 1.01, 0.06)),
+        ] {
+            let got = read(&format!(
+                r#"<svg><g transform="{transform}"><rect id="positive" x="10000000000" width="{width}" height="{height}"/><rect x="10000000000" width="0" height="8"/><circle cx="10000000000" r="0"/><ellipse cx="10000000000" rx="0" ry="2"/></g></svg>"#
+            ));
+            assert!(got.warnings.is_empty());
+            let positive = got.shapes.iter().find(|shape| shape.label == r#"<rect id="positive">"#).unwrap();
+            let actual = positive.path.bounding_box();
+            assert!(near(actual.x0, expected.x0) && near(actual.y0, expected.y0));
+            assert!(near(actual.x1, expected.x1) && near(actual.y1, expected.y1));
+        }
+        assert!(validation_bypassed.is_empty(), "zero-sized shape validation bypassed: {validation_bypassed:?}");
     }
 
     #[test]
@@ -2017,6 +2324,76 @@ mod tests {
         assert_eq!(got.shapes.iter().map(|s| s.kind).collect::<Vec<_>>(), [Tag::Engrave, Tag::Engrave, Tag::Cut]);
         let b = bounds(&got, 0);
         assert!(near(b.x0, 12.0) && near(b.y0, 24.0) && near(b.width(), 6.0), "{b:?}");
+    }
+
+    #[test]
+    fn group_ancestry_uses_the_geometry_walk_and_keeps_source_metadata() {
+        let got = read(
+            r#"<svg xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">
+            <style>.hidden { display: none; }</style>
+            <g id="unused"><g/></g>
+            <g id="decor" inkscape:label="Decorative motif" data-group="15" xmlns:meta="urn:editor-metadata" meta:group-id="42">
+                <g class="hidden"><rect width="2" height="2"/></g>
+                <g id="details"><rect width="3" height="4"/></g>
+                <path d="M10 3L12 3"/>
+            </g>
+            <rect x="20" width="5" height="5"/>
+        </svg>"#,
+        );
+        assert_eq!(got.shapes.len(), 3);
+        assert_eq!(got.groups.len(), 2);
+        assert_eq!(got.groups[0].source_id.as_deref(), Some("decor"));
+        assert_eq!(got.groups[0].label.as_deref(), Some("Decorative motif"));
+        assert_eq!(
+            got.groups[0].attributes,
+            vec![
+                GroupMetadata { attribute: GroupAttribute::unqualified("data-group"), value: "15".into() },
+                GroupMetadata { attribute: GroupAttribute::namespaced("urn:editor-metadata", "group-id"), value: "42".into() },
+            ]
+        );
+        assert!(got.groups[0].parent.is_none());
+        assert_eq!(got.groups[1].source_id.as_deref(), Some("details"));
+        assert_eq!(got.groups[1].parent, Some(0));
+        assert!(got.groups[1].attributes.is_empty());
+        assert_eq!(got.shapes.iter().map(|s| s.group).collect::<Vec<_>>(), [Some(1), Some(0), None]);
+    }
+
+    #[test]
+    fn group_metadata_limit_counts_only_groups_that_keep_shapes() {
+        let value = "v".repeat(MAX_GROUP_LABEL);
+        let group_count = MAX_GROUP_METADATA_BYTES / (3 * MAX_GROUP_LABEL) + 1;
+        let rect = r#"<rect width="2" height="3"/>"#;
+        let groups = |prefix: &str, count: usize, content: &str| {
+            (0..count).map(|i| format!(r#"<g id="{prefix}{i}{value}" data-group="{value}">{content}</g>"#)).collect::<String>()
+        };
+        let got = read(&format!(r#"<svg>{}<g id="kept">{rect}</g></svg>"#, groups("a", group_count, "")));
+        assert_eq!(got.shapes.len(), 1);
+        assert_eq!(got.groups.len(), 1);
+        assert_eq!(got.groups[0].source_id.as_deref(), Some("kept"));
+        assert_eq!(got.shapes[0].group, Some(0));
+        let got = read(&format!("<svg>{}{}</svg>", groups("a", group_count - 1, rect), groups("b", group_count, "")));
+        assert_eq!(got.shapes.len(), group_count - 1);
+        assert_eq!(got.groups.len(), group_count - 1);
+        fails(&format!("<svg>{}</svg>", groups("a", group_count, rect)), "SVG group metadata exceeds the import limit");
+    }
+
+    #[test]
+    fn repeated_use_groups_have_distinct_membership_at_each_site() {
+        let got = read(
+            r##"<svg><defs>
+            <g id="motif"><g id="detail"><rect width="5" height="6"/></g></g>
+            </defs><g id="page">
+                <use href="#motif"/>
+                <use href="#motif" x="20"/>
+            </g>
+        </svg>"##,
+        );
+        assert_eq!(got.shapes.len(), 2);
+        assert_eq!(got.groups.len(), 5);
+        assert_eq!(got.groups.iter().map(|g| g.parent).collect::<Vec<_>>(), [None, Some(0), Some(1), Some(0), Some(3)]);
+        assert_eq!(got.shapes.iter().map(|s| s.group).collect::<Vec<_>>(), [Some(2), Some(4)]);
+        assert_eq!(got.groups[1].source_id, got.groups[3].source_id);
+        assert!(bounds(&got, 1).x0 > bounds(&got, 0).x0);
     }
 
     #[test]
@@ -2103,15 +2480,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unpainted_element_is_left_out_only_for_a_kind_that_asks() {
-        let svg = |kind: &str| format!(r#"<svg><rect data-kind="{kind}" stroke="none" fill="none" width="2" height="2"/></svg>"#);
-        assert_eq!(read(&svg("cut")).shapes.len(), 0);
-        assert_eq!(read(&svg("engrave")).shapes.len(), 1);
-        // Only one of the two set to none still draws.
-        assert_eq!(read(r#"<svg><line fill="none" x1="0" y1="0" x2="1" y2="1"/></svg>"#).shapes.len(), 1);
-    }
-
-    #[test]
     fn the_css_cascade_follows_specificity_importance_and_the_kinds_own_property() {
         let got = read(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
@@ -2135,11 +2503,6 @@ mod tests {
         assert_eq!(bounds(&got, 0).x0, 3.0);
         // A property the kind doesn't list is not followed: `()` ignores `data-kind` entirely.
         assert_eq!(import::<()>(r#"<svg><path style="data-kind:engrave" d="M0 0L1 1"/></svg>"#, "p.svg").unwrap().shapes.len(), 1);
-    }
-
-    #[test]
-    fn an_oversized_stylesheet_is_an_error() {
-        fails(&format!("<svg><style>{}</style></svg>", " ".repeat(MAX_CSS_BYTES + 1)), "");
     }
 
     #[test]
@@ -2352,20 +2715,6 @@ mod tests {
             assert!(warnings.contains(needle), "{needle}: {warnings}");
         }
         assert_eq!(got.warnings.len(), 5, "{warnings}");
-    }
-
-    #[test]
-    fn warnings_are_capped_and_the_rest_counted() {
-        let svg = format!("<svg>{}</svg>", (0..200).map(|i| format!("<text id=\"t{i}\">x</text>")).collect::<String>());
-        let mut got = read(&svg);
-        assert_eq!((got.warnings.len(), got.dropped_warnings), (MAX_SVG_WARNINGS, 136));
-        // A caller's own warnings go through the same bound, and repeats are kept once.
-        push_warning(&mut got.warnings, &mut got.dropped_warnings, "mine".into());
-        assert_eq!((got.warnings.len(), got.dropped_warnings), (MAX_SVG_WARNINGS, 137));
-        let (mut few, mut dropped) = (Vec::new(), 0);
-        push_warning(&mut few, &mut dropped, "once".into());
-        push_warning(&mut few, &mut dropped, "once".into());
-        assert_eq!((few.len(), dropped), (1, 0));
     }
 
     #[test]

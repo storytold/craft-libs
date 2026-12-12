@@ -1,0 +1,381 @@
+//! `LinkedFields`: the ratio and equal rules, a typed edit keeping the gesture's starting ratio, a change of edit
+//! target dropping the typed value, and captions beside the fields joining the label column of the group around.
+
+use craft_behavior::{EditEvent, Mixed};
+use craft_ui::contract::{Bind, CaptionColumn, InspectorLabelColumn, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::form::{Field, FieldGroup};
+use craft_ui::layout_components::Row;
+use craft_ui::runtime::env::with_env;
+use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::NumberField;
+use craft_ui::text::{LinkMode, LinkedFields, LinkedLayout};
+use egui::{Key, Modifiers};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+type Parts = [Mixed<Option<f64>>; 2];
+type Values = Rc<Cell<Parts>>;
+
+/// Both fields shared.
+fn same(width: f64, height: f64) -> Parts {
+    Mixed::each([Some(width), Some(height)])
+}
+
+/// Linked width and height with the link on, the values kept in `values` between frames.
+fn rig(values: &Values) -> Fixture {
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shown.get();
+        LinkedFields::new("Size", Bind::bound(&mut current), Bind::given(true)).captions(["W", "H"]).show(ui);
+        shown.set(current);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture
+}
+
+/// Digits typed one by one into the width scale the height from the values the typing began with, not from the
+/// previous digit.
+#[trial]
+fn typing_into_a_linked_field_keeps_the_starting_ratio() {
+    let values: Values = Rc::new(Cell::new(same(500.0, 400.0)));
+    let mut fixture = rig(&values);
+    fixture.type_text("100");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(values.get(), same(100.0, 80.0));
+}
+
+/// Values and a link the host sets between frames apply as set: a link the host turned on and off again before the
+/// pass that sees it turn on sets no field to the first one's value.
+#[trial]
+fn an_equal_link_turned_off_again_leaves_the_values_alone() {
+    let values: Values = Rc::new(Cell::new(same(20.0, 20.0)));
+    let link = Rc::new(Cell::new(false));
+    let (shown, linked) = (values.clone(), link.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shown.get();
+        LinkedFields::new("Scale", Bind::bound(&mut current), Bind::given(linked.get())).mode(LinkMode::Equal).show(ui);
+        shown.set(current);
+    });
+    fixture.settle();
+    link.set(true);
+    fixture.idle(1);
+    values.set(same(20.0, 60.0));
+    link.set(false);
+    fixture.idle(2);
+    assert_eq!(values.get(), same(20.0, 60.0));
+}
+
+/// Percentage typing keeps the ratio after an unlocked edit, uses opening dimensions as its percentage base,
+/// and commits or cancels the whole pair once even when a frame reruns its pass.
+#[trial]
+fn scales_share_the_current_ratio_gesture_and_restore_both_dimensions_on_cancel() {
+    let opening = [100.0, 200.0];
+    let values: Values = Rc::new(Cell::new(same(opening[0], opening[1])));
+    let link = Rc::new(Cell::new(false));
+    let events = Rc::new(RefCell::new(Vec::<EditEvent<Parts>>::new()));
+    let (shown, linked, seen) = (values.clone(), link.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shown.get();
+        let mut lock = linked.get();
+        let out = LinkedFields::new("Size", Bind::bound(&mut current), Bind::bound(&mut lock))
+            .captions(["Height", "Width"])
+            .layout(LinkedLayout::Column)
+            .range(0.01..=1000.0)
+            .scales(opening, ["Scale Height".into(), "Scale Width".into()])
+            .show(ui);
+        shown.set(current);
+        linked.set(lock);
+        if !out.events.is_empty() {
+            craft_ui::runtime::frame::discard_pass(ui.ctx(), "show both dimension and percentage views after an edit");
+        }
+        seen.borrow_mut().extend(out.events.iter().cloned());
+    });
+    fixture.settle();
+    let width = fixture.by_label("Width").expect("dimension field");
+    fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("300").key(Key::Enter, Modifiers::NONE).settle();
+    let unlocked = numbers(values.get());
+    assert!(unlocked[1] > opening[1]);
+    assert_eq!(unlocked[0], opening[0], "unlocked width leaves height alone");
+
+    let toggle = fixture.by_label("Maintain aspect ratio").expect("the shared link");
+    fixture.click(&toggle).settle();
+    assert!(link.get());
+    assert_eq!(numbers(values.get()), unlocked, "locking adopts the current ratio without resizing");
+    events.borrow_mut().clear();
+
+    let scale = fixture.by_label("Scale Width").expect("percentage field");
+    fixture.click(&scale).key(Key::A, Modifiers::COMMAND);
+    for digit in ["3", "0", "0"] {
+        fixture.type_text(digit);
+    }
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let committed = numbers(values.get());
+    let expected_width = opening[1] * 3.0;
+    assert_eq!(committed[1], expected_width);
+    assert_eq!(committed[0], unlocked[0] * expected_width / unlocked[1]);
+    assert_ne!(committed[0] / opening[0], committed[1] / opening[1], "percentages keep their opening bases after the ratio changes");
+    {
+        let events = events.borrow();
+        let began = events.iter().filter(|event| matches!(event, EditEvent::Begin { .. })).count();
+        let commits = events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count();
+        assert_eq!(began, 1, "typing several digits shares one aggregate gesture");
+        assert_eq!(commits, began, "a second pass cannot repeat the commit");
+        for event in events.iter() {
+            if let Some(parts) = event.value() {
+                let proposed = numbers(*parts);
+                assert!((proposed[0] * unlocked[1] - proposed[1] * unlocked[0]).abs() < 1e-6, "each proposal keeps the starting ratio");
+            }
+        }
+    }
+
+    events.borrow_mut().clear();
+    let height_scale = fixture.by_label("Scale Height").expect("other percentage field");
+    fixture.click(&height_scale).key(Key::A, Modifiers::COMMAND).type_text("150");
+    assert_ne!(numbers(values.get()), committed, "the proposed scale previews both dimensions");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(numbers(values.get()), committed, "Escape restores the pair the gesture began with");
+    let events = events.borrow();
+    assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Cancel { .. })).count(), 1);
+    assert!(!events.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a cancelled scale commits neither dimension");
+}
+
+/// Fields whose edit target changes drop the value typed for the old target, even when the field has the same value
+/// for the new one, and keep the focus: a later Enter commits nothing, and the next value typed is built from the new
+/// target's values.
+#[trial]
+fn changing_the_edit_target_drops_the_typed_value_and_starts_from_the_new_values() {
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(same(20.0, 10.0)), Cell::new(same(20.0, 30.0))]);
+    let (shown_target, shown) = (target.clone(), values.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let mut parts = shown[current].get();
+        LinkedFields::new("Size", Bind::bound(&mut parts), Bind::given(false)).captions(["W", "H"]).edit_target(current).show(ui);
+        shown[current].set(parts);
+    });
+    fixture.settle();
+    let width = fixture.by_label("W").expect("the width field");
+    fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("10+").settle();
+    assert!(fixture.texts().iter().any(|text| text.text.starts_with("10+")), "the field shows the typed value");
+    let focus = fixture.focused();
+
+    target.set(1);
+    fixture.settle();
+    assert_eq!(fixture.focused(), focus, "the field keeps the focus");
+    assert!(!fixture.texts().iter().any(|text| text.text.starts_with("10+")), "the field drops the typed value");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!((values[0].get(), values[1].get()), (same(20.0, 10.0), same(20.0, 30.0)), "Enter after the change commits nothing");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("5+8").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!((values[0].get(), values[1].get()), (same(20.0, 10.0), same(13.0, 30.0)), "the new target keeps its own height");
+}
+
+/// Selecting an already linked target records its link state without equalizing its different or mixed values.
+#[trial]
+fn changing_the_edit_target_records_an_equal_link_without_editing_values() {
+    for parts in [same(30.0, 60.0), [Mixed::Same(Some(30.0)), Mixed::Mixed]] {
+        let target = Rc::new(Cell::new(0));
+        let values = Rc::new([Cell::new(same(20.0, 10.0)), Cell::new(parts)]);
+        let events = Rc::new(RefCell::new(Vec::<EditEvent<Parts>>::new()));
+        let (shown_target, shown, seen) = (target.clone(), values.clone(), events.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let mut parts = shown[current].get();
+            let out =
+                LinkedFields::new("Size", Bind::bound(&mut parts), Bind::given(current == 1)).mode(LinkMode::Equal).edit_target(current).show(ui);
+            shown[current].set(parts);
+            seen.borrow_mut().extend(out.events.iter().cloned());
+        });
+        fixture.settle();
+        events.borrow_mut().clear();
+
+        target.set(1);
+        fixture.idle(3).settle();
+        assert!(events.borrow().is_empty(), "selecting a linked target emits no edit");
+        assert_eq!(values[1].get(), parts, "the linked target keeps its own values");
+        assert_eq!(values[0].get(), same(20.0, 10.0));
+    }
+}
+
+/// In a field group, captions beside the fields take the group's label column: the linked fields start where the
+/// control of a field with a longer label does, and a field with a shorter label starts where the fields do, in a row
+/// that fills the width as well as directly in the group, in an inspector and in a form (whose captions draw a colon).
+/// The link stays after the fields, or in the gutter layout before the captions, each caption against its field.
+#[trial]
+fn captions_beside_the_fields_join_the_groups_label_column() {
+    let cases = [(["W", "H"], "Background"), (["Width", "Height"], "X")];
+    for ((captions, other), scheme) in cases.into_iter().flat_map(|case| [(case, LabelScheme::Inspector), (case, LabelScheme::Form)]) {
+        for layout in [LinkedLayout::Column, LinkedLayout::Columns, LinkedLayout::Gutter] {
+            for in_row in [false, true] {
+                let mut fixture = Fixture::new(move |ui| {
+                    FieldGroup::new("Canvas").labels(scheme).show(ui, |ui, _| {
+                        let linked = || {
+                            LinkedFields::new("Size", Bind::given(same(20.0, 10.0)), Bind::given(true))
+                                .captions(captions)
+                                .layout(layout)
+                                .sizing(Sizing::FillWidth)
+                        };
+                        if in_row {
+                            Row::new().fill_width().show(ui, |ui, _| linked().show(ui));
+                        } else {
+                            linked().show(ui);
+                        }
+                        Field::new(other).show(ui, |ui, _| {
+                            NumberField::new(other, Bind::given(Some(1.0))).show(ui);
+                        });
+                    });
+                });
+                fixture.settle();
+                let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name:?} names a control")).rect;
+                let edge = rect(other).min.x;
+                let first = rect(captions[0]);
+                let case = format!("{captions:?} with {other:?}, {scheme:?}, {layout:?}, in a row {in_row}");
+                assert!((first.min.x - edge).abs() <= 0.5, "{case}: the first field starts at the group's control edge: {first:?} {edge}");
+                let link = rect("Maintain aspect ratio");
+                if layout == LinkedLayout::Gutter {
+                    let caption = fixture.texts().iter().find(|run| run.text == captions[0]).map(|run| run.rect).expect("the caption is painted");
+                    assert!(link.max.x <= caption.min.x, "{case}: the link comes before the caption: {link:?} {caption:?}");
+                    assert!(first.min.x - caption.max.x < 12.0, "{case}: the caption sits against its field: {caption:?} {first:?}");
+                } else {
+                    assert!(link.min.x >= first.max.x, "{case}: the link stays after the fields: {link:?} {first:?}");
+                }
+            }
+        }
+    }
+}
+
+/// In a cell too narrow for the group's label column beside a field's least, a caption keeps its own width beside the
+/// field instead of stacking above it: the field stays on the caption's line, at its full height.
+#[trial]
+fn a_caption_too_wide_for_its_cell_keeps_its_own_width_beside_the_field() {
+    let mut fixture = Fixture::new(|ui| {
+        ui.allocate_ui(egui::vec2(180.0, 400.0), |ui| {
+            FieldGroup::new("Canvas").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                LinkedFields::new("Size", Bind::given(same(20.0, 10.0)), Bind::given(true))
+                    .captions(["W", "H"])
+                    .layout(LinkedLayout::Column)
+                    .sizing(Sizing::FillWidth)
+                    .show(ui);
+                Field::new("Background colour").show(ui, |ui, _| {
+                    NumberField::new("Background colour", Bind::given(Some(1.0))).show(ui);
+                });
+            });
+        });
+    });
+    fixture.settle();
+    let field = fixture.by_label("W").expect("the W field").rect;
+    let caption = fixture.texts().iter().find(|run| run.text == "W").map(|run| run.rect).expect("the W caption is painted");
+    let edge = fixture.by_label("Background colour").expect("the colour field").rect.min.x;
+    assert!(field.min.x < edge, "the cell has no room for the group's column: {field:?} {edge}");
+    assert!(field.min.x >= caption.max.x, "the field sits after its caption: {field:?} {caption:?}");
+    assert!(field.min.y < caption.max.y && caption.min.y < field.max.y, "the caption and the field share a line: {caption:?} {field:?}");
+    assert!(field.height() >= caption.height(), "the field keeps its height: {field:?}");
+}
+
+/// An inline form whose captions share a column draws a colon after each caption as a form does: the gutter layout
+/// measures the caption with it, so the first field still starts at the group's control edge.
+#[trial]
+fn an_inline_forms_shared_column_counts_the_captions_colon_in_the_gutter_layout() {
+    let mut fixture = Fixture::new(|ui| {
+        with_env(
+            ui,
+            |scope| {
+                scope.values.set(CaptionColumn::SHARED);
+            },
+            |ui| {
+                FieldGroup::new("Canvas").labels(LabelScheme::Inline).show(ui, |ui, _| {
+                    LinkedFields::new("Size", Bind::given(same(20.0, 10.0)), Bind::given(true))
+                        .captions(["Width", "Height"])
+                        .layout(LinkedLayout::Gutter)
+                        .sizing(Sizing::FillWidth)
+                        .show(ui);
+                    Field::new("X").show(ui, |ui, _| {
+                        NumberField::new("X", Bind::given(Some(1.0))).show(ui);
+                    });
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let edge = fixture.by_label("X").expect("the X field").rect.min.x;
+    let first = fixture.by_label("Width").expect("the Width field").rect;
+    assert!((first.min.x - edge).abs() <= 0.5, "the first field starts at the group's control edge: {first:?} {edge}");
+}
+
+/// In the gutter layout the fields start at the group's control edge also where the group's column is not the
+/// captions' natural width: an inspector column the app widens (`InspectorLabelColumn`), and a long label's column
+/// the group caps at half its room, where that label wraps.
+#[trial]
+fn the_gutter_layout_takes_the_groups_floor_and_capped_column() {
+    let cases = [("X", 120.0, 400.0), ("A rather long background colour label", 0.0, 300.0)];
+    for (other, floor, room) in cases {
+        let mut fixture = Fixture::new(move |ui| {
+            ui.allocate_ui(egui::vec2(room, 400.0), |ui| {
+                with_env(
+                    ui,
+                    |scope| {
+                        scope.values.set(InspectorLabelColumn::at_least(floor));
+                    },
+                    |ui| {
+                        FieldGroup::new("Canvas").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                            LinkedFields::new("Size", Bind::given(same(20.0, 10.0)), Bind::given(true))
+                                .captions(["W", "H"])
+                                .layout(LinkedLayout::Gutter)
+                                .sizing(Sizing::FillWidth)
+                                .show(ui);
+                            Field::new(other).show(ui, |ui, _| {
+                                NumberField::new(other, Bind::given(Some(1.0))).show(ui);
+                            });
+                        });
+                    },
+                );
+            });
+        });
+        fixture.settle();
+        let edge = fixture.by_label(other).unwrap_or_else(|| panic!("{other:?} names a field")).rect.min.x;
+        let first = fixture.by_label("W").expect("the W field").rect;
+        assert!((first.min.x - edge).abs() <= 0.5, "{other:?}: the first field starts at the group's control edge: {first:?} {edge}");
+        let text = |text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect).expect("the label is painted");
+        if floor > 0.0 {
+            assert!(text(other).width() < floor, "the floor is wider than the label: {:?}", text(other));
+        } else {
+            assert!(text(other).height() > text("W").height(), "the capped column wraps the long label: {:?}", text(other));
+        }
+    }
+}
+
+/// A caption wider than the column the group caps leaves the link its gutter: the caption keeps its own width after
+/// the link, and its field starts after the caption.
+#[trial]
+fn a_caption_wider_than_the_capped_column_stays_out_of_the_links_gutter() {
+    let mut fixture = Fixture::new(|ui| {
+        ui.allocate_ui(egui::vec2(300.0, 400.0), |ui| {
+            FieldGroup::new("Canvas").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                LinkedFields::new("Size", Bind::given(same(20.0, 10.0)), Bind::given(true))
+                    .captions(["A rather long width caption", "H"])
+                    .layout(LinkedLayout::Gutter)
+                    .sizing(Sizing::FillWidth)
+                    .show(ui);
+                Field::new("X").show(ui, |ui, _| {
+                    NumberField::new("X", Bind::given(Some(1.0))).show(ui);
+                });
+            });
+        });
+    });
+    fixture.settle();
+    let caption = fixture.texts().iter().find(|run| run.text == "A rather long width caption").map(|run| run.rect).expect("the caption is painted");
+    let link = fixture.by_label("Maintain aspect ratio").expect("the link").rect;
+    let first = fixture.by_label("A rather long width caption").expect("the first field").rect;
+    assert!(link.width() + caption.width() > 150.0, "the link and the caption are wider than half the room: {link:?} {caption:?}");
+    assert!(link.max.x <= caption.min.x, "the caption stays out of the link's gutter: {link:?} {caption:?}");
+    assert!(first.min.x >= caption.max.x, "the field starts after its caption: {first:?} {caption:?}");
+}
+
+fn numbers(parts: Parts) -> [f64; 2] {
+    parts.map(|part| match part {
+        Mixed::Same(Some(value)) => value,
+        _ => panic!("both dimensions are shared numbers"),
+    })
+}

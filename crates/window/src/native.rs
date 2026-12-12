@@ -1,0 +1,291 @@
+//! `NativeWindow`: the operating system's window behind an app window, for what egui has no command for: the
+//! Windows hit test of an app-drawn frame (snap layouts, native move and resize), keeping an app-drawn frame's window
+//! borderless on Windows, and a window's opacity.
+//!
+//! The hit test is answered by [`Hits`], which the app side implements from the exclusive parts of its last pass.
+//! The pure part (which zone is which `WM_NCHITTEST` value) is here and runs everywhere; the Win32 calls are in
+//! `win32.rs`, which calls craft-win32 for the `unsafe` ones.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// An edge or corner of a window that a resize starts from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Edge {
+    #[allow(missing_docs)]
+    Top,
+    #[allow(missing_docs)]
+    Bottom,
+    #[allow(missing_docs)]
+    Left,
+    #[allow(missing_docs)]
+    Right,
+    #[allow(missing_docs)]
+    TopLeft,
+    #[allow(missing_docs)]
+    TopRight,
+    #[allow(missing_docs)]
+    BottomLeft,
+    #[allow(missing_docs)]
+    BottomRight,
+}
+
+/// What the app draws at a point of the window frame, for the operating system's hit test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Zone {
+    /// The area that drags the window.
+    Move,
+    /// An edge or corner that resizes the window.
+    Edge(Edge),
+    /// A caption button.
+    Button(crate::Button),
+}
+
+/// What the pointer does at a caption button the operating system owns the pointer over (the maximize button, whose
+/// hit test answers `HTMAXBUTTON`: the pointer lies in the non-client area, so the app gets no client pointer there).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum CaptionEvent {
+    /// The pointer is over the button.
+    Hover(crate::Button),
+    /// The pointer left the button without a press ending on it.
+    Leave,
+    /// The primary button went down on the button.
+    Press(crate::Button),
+    /// The primary button went up on the button: a click when it went down there.
+    Release(crate::Button),
+    /// The press ended away from the button.
+    Cancel,
+    /// The primary button went down twice on the drag area, at this client pixel. The operating system's own
+    /// handling (it would maximize the window) is replaced by the app's.
+    BandDouble([f32; 2]),
+    /// The secondary button went up on the drag area, at this client pixel. The system menu does not open.
+    BandMenu([f32; 2]),
+}
+
+/// What a window procedure asks the app side.
+pub trait Hits: Send + Sync {
+    /// What the app draws at `pixel`, in physical pixels from the top left of the client area; `None` leaves the hit
+    /// test to the window's content.
+    fn zone_at(&self, pixel: [f32; 2]) -> Option<Zone>;
+
+    /// A caption button's pointer event, from any thread the window procedure runs on.
+    fn caption(&self, event: CaptionEvent);
+
+    /// The colour, as red, green and blue, that fills the window's own surface when its size changes, before the
+    /// app's next frame reaches the new area; `None` leaves the surface as it is.
+    fn background(&self) -> Option<[u8; 3]> {
+        None
+    }
+}
+
+/// The `WM_NCHITTEST` result for `zone`, or `None` for the default hit test. Only the maximize button is the
+/// operating system's (snap layouts show over it); the other buttons are answered in the client area.
+#[cfg(windows)]
+pub(crate) fn hit_code(zone: Option<Zone>) -> Option<u16> {
+    Some(match zone? {
+        Zone::Move => 2,
+        Zone::Edge(Edge::Left) => 10,
+        Zone::Edge(Edge::Right) => 11,
+        Zone::Edge(Edge::Top) => 12,
+        Zone::Edge(Edge::TopLeft) => 13,
+        Zone::Edge(Edge::TopRight) => 14,
+        Zone::Edge(Edge::Bottom) => 15,
+        Zone::Edge(Edge::BottomLeft) => 16,
+        Zone::Edge(Edge::BottomRight) => 17,
+        Zone::Button(crate::Button::Maximize) => 9,
+        Zone::Button(_) => return None,
+    })
+}
+
+/// What the app last stated with [`set_draws_through_opengl`]: 0 when it has stated nothing, 1 for no, 2 for yes.
+static DRAWS_THROUGH_OPENGL: AtomicU8 = AtomicU8::new(0);
+
+/// States whether the app's windows draw through OpenGL, for [`NativeWindow::keep_borderless`]. On Windows, `None`
+/// (the default, renderer unknown) and `Some(true)` make the guard strip the caption from every undecorated window.
+/// An app using Direct3D, Vulkan or wgpu calls this with `Some(false)` to have its windows animated. The guard keeps
+/// the caption unless the window's device context has a pixel format, which WGL sets, including when wgpu uses its
+/// OpenGL backend. A window the guard stripped before the call gets its caption back at its next pass.
+pub fn set_draws_through_opengl(opengl: Option<bool>) {
+    DRAWS_THROUGH_OPENGL.store(
+        match opengl {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// What the app last stated with [`set_draws_through_opengl`].
+#[cfg(any(windows, test))]
+pub(crate) fn stated_opengl() -> Option<bool> {
+    match DRAWS_THROUGH_OPENGL.load(Ordering::Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether a window's client origin lies within `slop` physical pixels of the one the app reported, on both axes.
+/// Any pair of `i32` points is compared without overflow, so a reported origin far off screen is simply not near.
+#[cfg(any(windows, test))]
+pub(crate) fn near_origin(origin: [i32; 2], reported: [i32; 2], slop: u32) -> bool {
+    origin[0].abs_diff(reported[0]) <= slop && origin[1].abs_diff(reported[1]) <= slop
+}
+
+/// The operating system window of an app window.
+#[derive(Clone, Debug)]
+pub struct NativeWindow {
+    #[cfg(windows)]
+    hwnd: crate::win32::Hwnd,
+    #[cfg(not(windows))]
+    title: String,
+}
+
+impl NativeWindow {
+    /// The window titled `title`. On Windows, among several with that title, only the one whose client area starts
+    /// within a pixel or two of `client_origin` (physical screen pixels) and that is not routed yet, and none when
+    /// that is not exactly one window (the caller tries again later); on macOS AppKit finds windows by title,
+    /// so two windows with one title share what is set on them. `None` where the platform has no such window, an
+    /// empty title, and platforms that do not support it.
+    pub fn titled(title: &str, client_origin: Option<[i32; 2]>) -> Option<Self> {
+        if title.is_empty() {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            let hwnd = crate::win32::find(title, client_origin)?;
+            Some(NativeWindow { hwnd })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = client_origin;
+            cfg!(all(feature = "appkit", target_os = "macos")).then(|| NativeWindow { title: title.to_owned() })
+        }
+    }
+
+    /// The window `handle` names (the root window's handle from eframe's `Frame`). `None` for a handle of another
+    /// platform.
+    #[cfg(windows)]
+    pub fn of_handle(handle: &impl raw_window_handle::HasWindowHandle) -> Option<Self> {
+        let raw = handle.window_handle().ok()?.as_raw();
+        let raw_window_handle::RawWindowHandle::Win32(win32) = raw else { return None };
+        Some(NativeWindow { hwnd: crate::win32::Hwnd::new(win32.hwnd.get()) })
+    }
+
+    /// The Win32 `HWND` value of the window, which a driver dialog takes as its owner; `None` on other platforms.
+    pub fn raw_handle(&self) -> Option<std::num::NonZeroIsize> {
+        #[cfg(windows)]
+        {
+            std::num::NonZeroIsize::new(self.hwnd.raw())
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    /// Sets the window's opacity, 1 being opaque. Returns whether the platform applied it: a layered window on
+    /// Windows, `NSWindow.alphaValue` on macOS, nothing elsewhere.
+    pub fn set_opacity(&self, opacity: f32) -> bool {
+        let opacity = opacity.clamp(0.0, 1.0);
+        #[cfg(windows)]
+        {
+            crate::win32::set_opacity(self.hwnd, opacity)
+        }
+        #[cfg(not(windows))]
+        {
+            crate::mac::set_opacity(&self.title, opacity)
+        }
+    }
+
+    /// Keeps an undecorated window (one the app draws the frame of) borderless: on Windows, takes off the caption and
+    /// border styles winit gives it when the renderer is unknown or uses OpenGL, where some systems still reserve
+    /// them for the window surface so the content draws offset from the pointer. The caption stays only when the app
+    /// stated `Some(false)` with [`set_draws_through_opengl`] and the window's device context has no pixel format.
+    /// The desktop needs the caption to animate minimize, maximize, restore, open and close. It also keeps a maximize
+    /// of it clear of the taskbar unless the window is in full screen (`fullscreen`), which covers the whole monitor.
+    /// winit puts the styles back when it changes the window's flags. Call this each pass on the thread that owns the
+    /// window. On Windows, a call from another thread leaves the caption styles alone. Returns whether it changed
+    /// the window. On other platforms, it returns false.
+    pub fn keep_borderless(&self, fullscreen: bool) -> bool {
+        #[cfg(windows)]
+        {
+            crate::win32::keep_borderless(self.hwnd, fullscreen)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = fullscreen;
+            false
+        }
+    }
+
+    /// Makes the window procedure answer the hit test from `hits` until the Windows window closes. Returns true
+    /// when hit-test routing is active. An existing app subclass handler keeps its registration, and routing returns false.
+    pub fn route_hits(&self, hits: Arc<dyn Hits>) -> bool {
+        #[cfg(windows)]
+        {
+            crate::win32::route(self.hwnd, hits)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = hits;
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod opengl_tests {
+    use super::{set_draws_through_opengl, stated_opengl};
+
+    #[test]
+    fn the_stated_renderer_is_kept_until_the_app_states_another() {
+        assert_eq!(stated_opengl(), None, "nothing stated");
+        set_draws_through_opengl(Some(true));
+        assert_eq!(stated_opengl(), Some(true));
+        set_draws_through_opengl(Some(false));
+        assert_eq!(stated_opengl(), Some(false));
+        set_draws_through_opengl(None);
+        assert_eq!(stated_opengl(), None, "back to an unknown renderer");
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::near_origin;
+
+    #[test]
+    fn a_window_is_near_a_reported_origin_within_the_slop_on_both_axes() {
+        assert!(near_origin([100, 200], [102, 198], 2));
+        assert!(!near_origin([100, 200], [103, 200], 2), "too far on x");
+        assert!(!near_origin([100, 200], [100, 197], 2), "too far on y");
+    }
+
+    #[test]
+    fn a_reported_origin_at_the_ends_of_the_range_is_not_near_and_does_not_overflow() {
+        assert!(!near_origin([-100, 0], [i32::MAX, 0], 2));
+        assert!(!near_origin([0, 100], [0, i32::MIN], 2));
+        assert!(!near_origin([i32::MIN, 0], [0, 0], 2));
+        assert!(near_origin([i32::MIN, i32::MAX], [i32::MIN, i32::MAX], 2));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::num::NonZeroIsize;
+
+    /// A driver dialog takes the main window's handle as its owner: a window with a Win32 handle gives that value,
+    /// a null handle gives none, so no dialog is owned by a window that is not there.
+    #[test]
+    fn a_window_gives_its_win32_handle_and_a_null_handle_gives_none() {
+        let window = NativeWindow { hwnd: crate::win32::Hwnd::new(0x1a2b) };
+        assert_eq!(window.raw_handle(), NonZeroIsize::new(0x1a2b));
+        let null = NativeWindow { hwnd: crate::win32::Hwnd::new(0) };
+        assert_eq!(null.raw_handle(), None);
+    }
+}

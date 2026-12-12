@@ -342,7 +342,7 @@ fn stream(r: &mut Reader<'_>, format: Format, len: u64) -> Option<Stream> {
         }
         units.push(u);
     }
-    Some(Stream { id, stream_type, codec, language, units, lpcm, pes_packets, skipped_bytes })
+    Some(Stream { id, stream_type, codec, language, units, lpcm, opus: None, av1c: None, pes_packets, skipped_bytes })
 }
 
 fn unit(r: &mut Reader<'_>) -> Option<Unit> {
@@ -475,7 +475,7 @@ mod tests {
     }
 
     fn stream(id: StreamId, codec: Codec, units: Vec<Unit>) -> Stream {
-        Stream { id, stream_type: 0x42, codec, language: None, units, lpcm: None, pes_packets: 3, skipped_bytes: 0 }
+        Stream { id, stream_type: 0x42, codec, language: None, units, lpcm: None, opus: None, av1c: None, pes_packets: 3, skipped_bytes: 0 }
     }
 
     /// Every codec the scanners give.

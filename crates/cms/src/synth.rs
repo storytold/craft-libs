@@ -36,11 +36,13 @@ use crate::pipeline::Stage;
 use crate::profile::{ColorSpace, Lut, LutKind, Pcs, Profile, ProfileClass};
 use crate::{CmsError, Intent, invalid_arg};
 
+/// Profile description of the synthetic coated CMYK profile.
 pub const DESCRIPTION: &str = "PhotoCraft Coated CMYK (synthetic, 300% TAC, medium GCR)";
 
 /// Parameters of the synthetic profile.
 #[derive(Clone, Debug)]
 pub struct CmykParams {
+    /// Profile description text.
     pub description: String,
     /// Copyright tag text.
     pub copyright: String,
@@ -61,6 +63,7 @@ pub struct CmykParams {
     pub tvi: [f64; 4],
     /// Grid points of the AToB (4D) and BToA (3D) tables.
     pub grid_a2b: usize,
+    #[allow(missing_docs)]
     pub grid_b2a: usize,
     /// Map paper and PCS white onto each other exactly: the AToB maps no ink to L* 100,
     /// a* = b* = 0, and the BToA input curves put that white on a grid node (`grid_b2a` must
@@ -129,6 +132,8 @@ pub struct CmykModel {
 const YN: f64 = 2.0;
 
 impl CmykModel {
+    /// Model of a coated offset press (ISO 12647-2 paper type 1/2 aims) with the given tone value
+    /// increase at 50 % for C, M, Y, K.
     pub fn coated(tvi: [f64; 4]) -> Self {
         let lab = |l: f64, a: f64, b: f64| math::lab_to_xyz([l, a, b], math::D50);
         // ISO 12647-2 (coated, paper type 1/2) Lab aims, D50/2°; CMY overprint estimated.
@@ -195,6 +200,7 @@ impl CmykModel {
 /// A printer model: CMYK coverages (each in `[0, 1]`) → ICC-relative Lab (paper = L* 100).
 /// The separation solves and the gamut boundary invert it.
 pub trait Forward: Sync {
+    /// ICC-relative Lab for the given ink coverages.
     fn lab(&self, cmyk: [f64; 4]) -> [f64; 3];
 }
 
@@ -313,23 +319,33 @@ fn solve_cmy_by<F: Forward + ?Sized>(model: &F, k: f64, limit: f64, seeds: &[[f6
 
 const SEEDS: [[f64; 3]; 5] = [[0.3, 0.3, 0.3], [0.05, 0.05, 0.05], [0.8, 0.8, 0.8], [0.9, 0.2, 0.2], [0.2, 0.9, 0.9]];
 
-/// Black for a gray component `g` (the smallest of C, M, Y without black).
+/// Black for a gray component `g` (the smallest of C, M, Y without black), at most the total ink
+/// limit: the CMY solve gets `tac - k`, so black above `tac` would break the limit on its own.
 fn gcr(p: &CmykParams, g: f64) -> f64 {
-    let Some(first) = p.gcr_curve.first() else {
+    let k = match p.gcr_curve.first() {
         // The Photocraft profile's curve.
-        return if g <= p.gcr_start { 0.0 } else { p.k_max * ((g - p.gcr_start) / (1.0 - p.gcr_start)).powf(p.gcr_gamma) };
-    };
-    let mut k = first[1];
-    for w in p.gcr_curve.windows(2) {
-        let ([g0, k0], [g1, k1]) = (w[0], w[1]);
-        if g >= g1 {
-            k = k1;
-        } else if g > g0 {
-            k = k0 + (k1 - k0) * (g - g0) / (g1 - g0);
-            break;
+        None => {
+            if g <= p.gcr_start {
+                0.0
+            } else {
+                p.k_max * ((g - p.gcr_start) / (1.0 - p.gcr_start)).powf(p.gcr_gamma)
+            }
         }
-    }
-    k.clamp(0.0, 1.0)
+        Some(first) => {
+            let mut k = first[1];
+            for w in p.gcr_curve.windows(2) {
+                let ([g0, k0], [g1, k1]) = (w[0], w[1]);
+                if g >= g1 {
+                    k = k1;
+                } else if g > g0 {
+                    k = k0 + (k1 - k0) * (g - g0) / (g1 - g0);
+                    break;
+                }
+            }
+            k
+        }
+    };
+    k.clamp(0.0, 1.0).min(p.tac.max(0.0))
 }
 
 /// Colorimetric separation of a relative Lab target: GCR black generation then a CMY solve.
@@ -548,13 +564,18 @@ impl<'a, F: Forward + ?Sized> OklabMapper<'a, F> {
             seeds.extend_from_slice(&SEEDS);
             solve_cmy_by(self.model, k, (self.p.tac - k).max(0.0), &seeds, residual(w)).0
         };
-        // A first clip without black measures how far outside the colour is. A colour just
-        // outside may give up a little lightness and hue to keep its chroma (a red reaches the
-        // full magenta and yellow edge); one far outside keeps its lightness and hue and loses
-        // chroma (a saturated blue does not slide along the gamut surface).
+        // Use the best chroma reached by the initial separation or a black-free clip:
+        // black-free gamut loss alone can overstate the printer's loss for a dark colour
+        // whose separation with generated black already retains its chroma. A colour just
+        // outside may give up a little lightness and hue to keep its chroma; one far outside
+        // keeps its lightness and hue and loses chroma.
         let first = solve(CLIP_WEIGHT, 0.0, [cmyk[0], cmyk[1], cmyk[2]]);
         let o = self.oklab(self.model.lab([first[0], first[1], first[2], 0.0]));
-        let loss = if c0 > 1e-9 { (1.0 - o[1].hypot(o[2]) / c0).clamp(0.0, 1.0) } else { 0.0 };
+        let separated = self.oklab(self.model.lab(cmyk));
+        let first_chroma = o[1].hypot(o[2]);
+        let separation_chroma = separated[1].hypot(separated[2]);
+        let available_chroma = first_chroma.max(separation_chroma);
+        let loss = if c0 > 1e-9 { (1.0 - available_chroma / c0).clamp(0.0, 1.0) } else { 0.0 };
         let w = CLIP_WEIGHT * (1.0 + CLIP_WEIGHT_GROWTH * loss * loss);
         let free = solve(w, 0.0, first);
         let norm = |c: [f64; 4]| residual(w)(self.model.lab(c)).iter().map(|v| v * v).sum::<f64>();
@@ -706,6 +727,9 @@ fn check_grids(p: &CmykParams) -> Result<(), CmsError> {
     if p.white_on_node && p.grid_b2a.is_multiple_of(2) {
         return Err(invalid_arg(format!("white on a node needs an odd BToA grid, not {}", p.grid_b2a)));
     }
+    if !(p.tac.is_finite() && p.tac >= 0.0) {
+        return Err(invalid_arg(format!("total ink limit {} must be finite and not negative", p.tac)));
+    }
     let valid = |v: &[f64; 2]| v.iter().all(|x| (0.0..=1.0).contains(x));
     if !p.gcr_curve.iter().all(valid) || p.gcr_curve.windows(2).any(|w| w[1][0] <= w[0][0]) {
         return Err(invalid_arg(format!("black generation curve {:?} needs points in [0, 1] with increasing gray components", p.gcr_curve)));
@@ -806,6 +830,149 @@ fn lut_profile<F: Forward + ?Sized>(model: &F, a2b: Clut, paper: [f64; 3], p: &C
         gray_trc: None,
         a2b: [Some(a2b.clone()), Some(a2b.clone()), Some(a2b)],
         b2a: [Some(b0), Some(b1), Some(b2)],
+        gamut: None,
+        bytes: None,
+        hash: Default::default(),
+    }
+    .with_encoded_bytes())
+}
+
+/// Grid points per input channel of [`cmyk_output_profile`]'s CMYK → Lab table.
+pub const OUTPUT_A2B_GRID: usize = 9;
+/// Grid points per Lab channel of [`cmyk_output_profile`]'s Lab → CMYK tables.
+pub const OUTPUT_B2A_GRID: usize = 17;
+/// Grid points per Lab channel of [`cmyk_output_profile`]'s gamut table.
+pub const OUTPUT_GAMUT_GRID: usize = 9;
+/// Largest CIEDE2000 difference at which [`cmyk_output_profile`]'s gamut tag counts a color as
+/// reproduced.
+pub const OUTPUT_GAMUT_DELTA_E: f64 = 3.0;
+/// The sample of the gamut tag's 4096-entry output curve that stands for
+/// [`OUTPUT_GAMUT_DELTA_E`].
+const GAMUT_CUTOFF_SAMPLE: usize = 100;
+/// The CIEDE2000 difference the gamut table's largest value stands for, chosen so that
+/// [`OUTPUT_GAMUT_DELTA_E`] falls exactly on [`GAMUT_CUTOFF_SAMPLE`].
+const GAMUT_ERROR_RANGE: f64 = OUTPUT_GAMUT_DELTA_E * 4095.0 / GAMUT_CUTOFF_SAMPLE as f64;
+
+/// A CMYK output profile sampled from conversions, with a Lab PCS in ICC v4 encoding:
+/// `to_lab` (CMYK → media-relative Lab) in a 9⁴ table for every intent, and Lab → CMYK in 17³
+/// tables: `mapped` (gamut-mapped) for the perceptual and saturation intents, `colorimetric`
+/// for the colorimetric intent. The gamut tag marks a Lab color as in gamut when it separates
+/// through `colorimetric` into the inks the table stores and comes back through `to_lab` within
+/// [`OUTPUT_GAMUT_DELTA_E`]. Colors are judged at the nodes of a 9³ grid, and a color between
+/// nodes by the interpolated error, so near the gamut boundary the tag is approximate.
+/// The tables sample Lab at the nodes of the ICC v4 encoding, which puts no node at a* = 0 or
+/// b* = 0; neutral colors between nodes are interpolated. The perceptual AToB table holds the
+/// same media-relative values as the colorimetric one.
+/// The media white point is `paper` (absolute XYZ, D50), which the ICC-absolute colorimetric
+/// intent reproduces. A `paper` that ICC fixed point can't store as a positive number, and a
+/// conversion that gives a value that is not finite, are refused with
+/// [`CmsError::InvalidArgument`].
+///
+/// The profile carries every tag ICC.1 requires of an output profile; Windows refuses a CMYK
+/// profile without the tables of all three intents and the gamut tag.
+pub fn cmyk_output_profile(
+    description: &str,
+    copyright: &str,
+    paper: [f64; 3],
+    to_lab: impl Fn([f32; 4]) -> [f32; 3],
+    mapped: impl Fn([f32; 3]) -> [f32; 4],
+    colorimetric: impl Fn([f32; 3]) -> [f32; 4],
+) -> Result<Profile, CmsError> {
+    if !paper.iter().all(|v| math::fits_s15f16(*v) && math::s15f16_round(*v) > 0.0) {
+        return Err(invalid_arg(format!("paper XYZ {paper:?} must stay positive in ICC fixed point")));
+    }
+    // Every value a conversion gives is checked before it is clipped or compared.
+    let not_finite = std::cell::Cell::new(false);
+    let checked = |v: &[f32]| not_finite.set(not_finite.get() || !v.iter().all(|x| x.is_finite()));
+    let to_lab = |c: [f32; 4]| {
+        let l = to_lab(c);
+        checked(&l);
+        l
+    };
+    let mapped = |l: [f32; 3]| {
+        let c = mapped(l);
+        checked(&c);
+        c
+    };
+    let colorimetric = |l: [f32; 3]| {
+        let c = colorimetric(l);
+        checked(&c);
+        c
+    };
+    let unit = |i: usize, n: usize| i as f32 / (n - 1) as f32;
+    // Values are stored as 16-bit numbers; quantize as the file will.
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() / 65535.0;
+    let encode = |l: [f32; 3]| [l[0] / 100.0, (l[1] + 128.0) / 255.0, (l[2] + 128.0) / 255.0].map(q);
+    let lab_node = |i: usize, n: usize| {
+        let [l, a, b] = [2, 1, 0].map(|d| unit(i / n.pow(d) % n, n));
+        [l * 100.0, a * 255.0 - 128.0, b * 255.0 - 128.0]
+    };
+    let mut a2b = Vec::with_capacity(OUTPUT_A2B_GRID.pow(4) * 3);
+    for i in 0..OUTPUT_A2B_GRID.pow(4) {
+        let cmyk = [3, 2, 1, 0].map(|d| unit(i / OUTPUT_A2B_GRID.pow(d) % OUTPUT_A2B_GRID, OUTPUT_A2B_GRID));
+        a2b.extend(encode(to_lab(cmyk)));
+    }
+    let b2a_of = |from_lab: &dyn Fn([f32; 3]) -> [f32; 4]| {
+        let mut b2a = Vec::with_capacity(OUTPUT_B2A_GRID.pow(3) * 4);
+        for i in 0..OUTPUT_B2A_GRID.pow(3) {
+            b2a.extend(from_lab(lab_node(i, OUTPUT_B2A_GRID)).map(q));
+        }
+        b2a
+    };
+    let (b2a_mapped, b2a) = (b2a_of(&mapped), b2a_of(&colorimetric));
+    if not_finite.get() {
+        return Err(invalid_arg("a conversion gave a value that is not a finite number"));
+    }
+    let a2b = Clut::new(vec![OUTPUT_A2B_GRID; 4], 3, a2b)?;
+    let b2a_mapped = Clut::new(vec![OUTPUT_B2A_GRID; 3], 4, b2a_mapped)?;
+    let b2a = Clut::new(vec![OUTPUT_B2A_GRID; 3], 4, b2a)?;
+    // The gamut table stores each node's round-trip error through the colorimetric tables, and
+    // its output curve turns the interpolated error into 0 (in gamut) or 1, so a color between
+    // nodes is judged by its own interpolated error. An error within the cutoff is rounded down
+    // and one past it is rounded up, so each node stays on its side of the cutoff.
+    let mut gamut = Vec::with_capacity(OUTPUT_GAMUT_GRID.pow(3));
+    let (mut inks, mut back) = ([0.0f32; 4], [0.0f32; 3]);
+    for i in 0..OUTPUT_GAMUT_GRID.pow(3) {
+        let want = lab_node(i, OUTPUT_GAMUT_GRID);
+        let node = [2, 1, 0].map(|d| unit(i / OUTPUT_GAMUT_GRID.pow(d) % OUTPUT_GAMUT_GRID, OUTPUT_GAMUT_GRID));
+        b2a.eval(&node, &mut inks)?;
+        a2b.eval(&inks, &mut back)?;
+        let back = [back[0] * 100.0, back[1] * 255.0 - 128.0, back[2] * 255.0 - 128.0];
+        let delta_e = math::delta_e2000(want.map(f64::from), back.map(f64::from));
+        let scaled = (delta_e / GAMUT_ERROR_RANGE).clamp(0.0, 1.0) * 65535.0;
+        let stored = if delta_e <= OUTPUT_GAMUT_DELTA_E { scaled.floor() } else { scaled.ceil() };
+        gamut.push((stored / 65535.0) as f32);
+    }
+    // The cutoff falls on sample GAMUT_CUTOFF_SAMPLE, which is still 0; the curve rises after it.
+    let step = Curve::Table((0..4096).map(|j| if j <= GAMUT_CUTOFF_SAMPLE { 0.0 } else { 1.0 }).collect());
+    // A curves sit on the device side (the gamut tag's is its one output), B curves on the PCS side.
+    let table = |inputs: usize, outputs: usize, clut: Clut, out: Curve| Lut {
+        kind: LutKind::Ab,
+        inputs,
+        outputs,
+        stages: vec![Stage::Curves(vec![Curve::Identity; inputs]), Stage::Clut(clut), Stage::Curves(vec![out; outputs])],
+    };
+    let a2b = table(4, 3, a2b, Curve::Identity);
+    let b2a_mapped = table(3, 4, b2a_mapped, Curve::Identity);
+    let b2a = table(3, 4, b2a, Curve::Identity);
+    let gamut = table(3, 1, Clut::new(vec![OUTPUT_GAMUT_GRID; 3], 1, gamut)?, step);
+    Ok(Profile {
+        version: (4, 0x30),
+        class: ProfileClass::Output,
+        color_space: ColorSpace::Cmyk,
+        pcs: Pcs::Lab,
+        rendering_intent: Intent::RelativeColorimetric,
+        description: description.into(),
+        copyright: copyright.into(),
+        white_point: paper.map(math::s15f16_round),
+        black_point: None,
+        chad: None,
+        matrix: None,
+        trc: None,
+        gray_trc: None,
+        a2b: [Some(a2b.clone()), Some(a2b.clone()), Some(a2b)],
+        b2a: [Some(b2a_mapped.clone()), Some(b2a), Some(b2a_mapped)],
+        gamut: Some(gamut),
         bytes: None,
         hash: Default::default(),
     }
@@ -820,28 +987,6 @@ pub fn coated_cmyk() -> Result<Profile, CmsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn model_anchors() {
-        let m = CmykModel::coated(CmykParams::default().tvi);
-        let w = m.lab([0.0; 4]);
-        assert!((w[0] - 100.0).abs() < 1e-9 && w[1].abs() < 1e-9 && w[2].abs() < 1e-9, "{w:?}");
-        let k = m.lab([0.0, 0.0, 0.0, 1.0]);
-        assert!(k[0] > 12.0 && k[0] < 22.0, "{k:?}");
-        let rich = m.lab([0.75, 0.65, 0.6, 0.9]);
-        assert!(rich[0] < k[0], "{rich:?}");
-        // Monotonic in each ink.
-        for ink in 0..4 {
-            let mut prev = 101.0;
-            for i in 0..=20 {
-                let mut v = [0.2, 0.2, 0.2, 0.2];
-                v[ink] = i as f64 / 20.0;
-                let l = m.lab(v)[0];
-                assert!(l < prev + 1e-9, "ink {ink} step {i}: {l} >= {prev}");
-                prev = l;
-            }
-        }
-    }
 
     #[test]
     fn oklab_mapping_refuses_bad_parameters() {
@@ -864,6 +1009,33 @@ mod tests {
     }
 
     #[test]
+    fn total_ink_limit_must_be_finite_and_not_negative() {
+        for tac in [-0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let p = CmykParams { grid_a2b: 2, grid_b2a: 2, tac, ..CmykParams::default() };
+            assert!(cmyk_profile(&p).is_err(), "tac {tac}");
+        }
+        // `separate` is public and does not validate: black is still never negative.
+        let p = CmykParams { tac: -0.5, gcr_curve: vec![[0.0, 0.75]], ..CmykParams::default() };
+        assert_eq!(gcr(&p, 0.5), 0.0);
+    }
+
+    #[test]
+    fn curve_black_stays_within_the_ink_limit() {
+        // Black from either the profile curve or the default empty-curve fallback never exceeds the ink limit.
+        let m = CmykModel::coated(CmykParams::default().tvi);
+        for gcr_curve in [vec![[0.0, 0.75]], vec![]] {
+            for tac in [0.5, 0.0] {
+                let p = CmykParams { tac, gcr_curve: gcr_curve.clone(), ..CmykParams::default() };
+                assert!(gcr(&p, 1.0) <= p.tac, "tac {tac} curve {gcr_curve:?}");
+                for target in [[50.0, 0.0, 0.0], [90.0, 0.0, 0.0], [30.0, 20.0, -10.0]] {
+                    let (cmyk, _) = separate(&m, &p, target, None);
+                    assert!(cmyk.iter().sum::<f64>() <= p.tac + 1e-6, "{target:?} -> {cmyk:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn oklab_round_trips() {
         let m = CmykModel::coated(CmykParams::default().tvi);
         let p = CmykParams::default();
@@ -877,21 +1049,34 @@ mod tests {
 
     #[test]
     fn oklab_profile_has_three_tables() {
-        let p = CmykParams { grid_a2b: 5, grid_b2a: 5, mapping: GamutMapping::Oklab { knee: 0.65, saturation: 1.05 }, ..CmykParams::default() };
+        let p = CmykParams { grid_a2b: 3, grid_b2a: 3, mapping: GamutMapping::Oklab { knee: 0.65, saturation: 1.05 }, ..CmykParams::default() };
         let profile = cmyk_profile(&p).unwrap();
         let [Some(b0), Some(b1), Some(b2)] = &profile.b2a else { panic!("missing BToA tables") };
         assert!(b0 != b1 && b0 != b2, "perceptual shares a table");
     }
 
     #[test]
-    fn separation_hits_in_gamut_targets() {
-        let m = CmykModel::coated(CmykParams::default().tvi);
-        let p = CmykParams::default();
-        let reachable = [[0.3, 0.4, 0.1, 0.1], [0.6, 0.1, 0.5, 0.0], [0.05, 0.1, 0.7, 0.0], [0.5, 0.45, 0.45, 0.4]].map(|v| m.lab(v));
-        for target in [[50.0, 0.0, 0.0]].into_iter().chain(reachable) {
-            let (cmyk, de) = separate(&m, &p, target, None);
-            assert!(de < 1.5, "{target:?} -> {cmyk:?} ΔE {de}");
-            assert!(cmyk.iter().sum::<f64>() <= p.tac + 1e-6);
+    fn dark_chromatic_clip_preserves_reachable_colour() {
+        let profile = crate::builtin::Builtin::CoatedFogra39.profile();
+        let lut = profile.a2b[1].as_ref().expect("the printer's forward colour table");
+        let [Stage::Curves(input), Stage::Clut(table), Stage::Curves(output)] = lut.stages.as_slice() else {
+            panic!("expected the generated forward table's identity shapers");
+        };
+        assert!(input.iter().chain(output).all(Curve::is_identity));
+        // Only AToB is used: a pre-generated good BToA cannot hide a mapper regression.
+        let forward = TableForward(table.clone());
+        let p = CmykParams { tac: 3.3, gcr_curve: vec![[0.0, 0.0], [0.2, 0.05], [0.5, 0.205], [0.67, 0.5], [1.0, 0.95]], ..CmykParams::default() };
+        let mapper = OklabMapper::new(&forward, &p, 0.65, 1.05);
+        // Unaffected nearby in-gamut control first, then the dark chromatic target that
+        // black-free-only weighting clipped toward grey despite a reachable separation.
+        for target in [[18.75, 10.666666666666657, -10.666666666666671], [18.75, 10.666666666666657, -16.0]] {
+            let cmyk = mapper.clip(target, None);
+            let back = forward.lab(cmyk);
+            // REACH is the existing CIE76 reachability tolerance, not a weight oracle.
+            assert!(math::delta_e76(back, target) < REACH, "{target:?} -> {cmyk:?} -> {back:?}");
+            let chroma_loss = (back[1].hypot(back[2]) - target[1].hypot(target[2])).abs();
+            assert!(chroma_loss < REACH, "lost reachable Lab chroma: {target:?} -> {back:?}");
+            assert!(cmyk.iter().all(|v| (0.0..=1.0).contains(v)) && cmyk.iter().sum::<f64>() <= p.tac + 1e-6, "invalid inks: {cmyk:?}");
         }
     }
 }

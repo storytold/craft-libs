@@ -1,7 +1,7 @@
 use super::parse::column_grid;
 use super::state::{
-    CellDef, CommentData, Dest, HeaderFooter, MARK_CLOSE, MARK_OPEN, MAX_GROUPS, MAX_NOTE_BLOCKS, MAX_NOTES, MAX_REV_AUTHORS, MAX_SECTIONS, NoteData,
-    Output, PageGeom, SecFmt, St, Sub,
+    CellDef, CommentData, Dest, HeaderFooter, ListLevel, MARK_CLOSE, MARK_OPEN, MAX_GROUPS, MAX_NOTE_BLOCKS, MAX_NOTES, MAX_REV_AUTHORS,
+    MAX_SECTIONS, NoteData, Output, PageGeom, SecFmt, St, Sub,
 };
 use super::styles::{StyleDef, drop_style_formatting, style_fmt};
 use super::{Arc, Cell, FBlock, FTable, Fmt, HashMap, HashSet, Inline, Kind, Meta, Para, Rgb, model};
@@ -48,9 +48,9 @@ pub(super) struct Reader {
     pub(super) style_def_cur: StyleDef,
     pub(super) meta: Meta,
     pub(super) info_text: String,
-    // Lists: list id → ordered per level; override ls → list id.
-    pub(super) lists: HashMap<i32, Vec<bool>>,
-    pub(super) list_cur: Vec<bool>,
+    // Lists: list id → its levels; override ls → list id.
+    pub(super) lists: HashMap<i32, Vec<ListLevel>>,
+    pub(super) list_cur: Vec<ListLevel>,
     pub(super) list_cur_id: i32,
     pub(super) overrides: HashMap<i32, i32>,
     pub(super) ov_list: i32,
@@ -94,6 +94,10 @@ pub(super) struct Reader {
     pub(super) defs: Vec<CellDef>,
     pub(super) def_cur: CellDef,
     pub(super) row_header: bool,
+    /// `\taprtl` (or `\rtlrow`) in the row definition: its cells run right to left.
+    pub(super) row_rtl: bool,
+    /// The table being read runs right to left (its first row does).
+    pub(super) table_rtl: bool,
     pub(super) created: Option<(u32, u32, u32, u32, u32)>,
     pub(super) rule_pending: bool,
     // Notes and comments (only when the caller wants them).
@@ -142,6 +146,8 @@ impl Reader {
         std::mem::swap(&mut o.defs, &mut self.defs);
         std::mem::swap(&mut o.def_cur, &mut self.def_cur);
         std::mem::swap(&mut o.row_header, &mut self.row_header);
+        std::mem::swap(&mut o.row_rtl, &mut self.row_rtl);
+        std::mem::swap(&mut o.table_rtl, &mut self.table_rtl);
         std::mem::swap(&mut o.rule_pending, &mut self.rule_pending);
         std::mem::swap(&mut o.table_rights, &mut self.table_rights);
         o
@@ -526,6 +532,9 @@ impl Reader {
         }
         if !out.is_empty() && self.table.len() < craft_wordmodel::table::MAX_ROWS {
             rights.truncate(out.len());
+            if self.table.is_empty() {
+                self.table_rtl = self.row_rtl;
+            }
             self.table.push(out);
             self.table_rights.push(rights);
         }
@@ -544,7 +553,8 @@ impl Reader {
             let rights = std::mem::take(&mut self.table_rights);
             let widths = column_grid(&mut rows, &rights);
             // Word draws only the borders the cells name: no grid style, each cell its own.
-            self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra: None, kept: None, wrap: None }));
+            let extra = std::mem::take(&mut self.table_rtl).then(|| Box::new(model::TableExtra { rtl: true, ..Default::default() }));
+            self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra, kept: None, wrap: None }));
         }
     }
 }

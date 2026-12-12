@@ -1,0 +1,132 @@
+//! Window › Arrange: the document arrangements over the floating document windows and
+//! the document tab groups, and the rects they produce.
+
+use emath::{Rect, vec2};
+
+/// One Window › Arrange entry. The n-up entries split the document area into that many
+/// cells and put one document group in each, and Tile All and Tile one cell per document; the
+/// rest act on windows and views. Saved under the command names (`"twoUpVertical"`, `"tile"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum Arrangement {
+    /// One cell per document across the document area, side by side, floating windows docked
+    /// first.
+    TileAllVertically,
+    /// One cell per document across the document area, stacked, floating windows docked first.
+    TileAllHorizontally,
+    /// Two cells, side by side.
+    TwoUpVertical,
+    /// Two cells, stacked.
+    TwoUpHorizontal,
+    /// Three cells in a row.
+    ThreeUpVertical,
+    /// Three cells in a column.
+    ThreeUpHorizontal,
+    /// Three cells: one large cell beside two stacked cells.
+    ThreeUpStacked,
+    /// Four cells in a 2 by 2 grid.
+    FourUp,
+    /// Six cells in a 3 by 2 grid.
+    SixUp,
+    /// Every document back into one tab group.
+    ConsolidateAllToTabs,
+    /// Floating windows stepped from the top left ([`cascade_rects`](crate::placement::cascade_rects)).
+    Cascade,
+    /// Every document in an even grid of cells, floating windows docked first.
+    Tile,
+    /// The active document into a floating window.
+    FloatInWindow,
+    /// Every document into its own floating window.
+    FloatAllInWindows,
+    /// A second view of the active document.
+    NewWindowForDocument,
+    /// Sets every document view to the active view's zoom.
+    MatchZoom,
+    /// Scrolls every document view to the active view's location.
+    MatchLocation,
+    /// Sets every document view to the active view's rotation.
+    MatchRotation,
+    /// Matches zoom, location and rotation together.
+    MatchAll,
+}
+
+impl Arrangement {
+    /// How many document groups an n-up or tile arrangement wants, `None` for the window and
+    /// view entries.
+    pub fn group_count(self, documents: usize) -> Option<usize> {
+        match self {
+            Self::TileAllVertically | Self::TileAllHorizontally | Self::Tile => Some(documents),
+            Self::TwoUpVertical | Self::TwoUpHorizontal => Some(2),
+            Self::ThreeUpVertical | Self::ThreeUpHorizontal | Self::ThreeUpStacked => Some(3),
+            Self::FourUp => Some(4),
+            Self::SixUp => Some(6),
+            _ => None,
+        }
+    }
+
+    /// Whether the entry is enabled with `documents` documents open, `groups` docked document groups and
+    /// `floating` floating document windows: 2-up needs two documents and 3-up three, 4-up and 6-up grey below four,
+    /// Consolidate All to Tabs and Match Zoom, Location and All work from one document, Cascade needs a floating
+    /// document window, Float in Window a docked one. No entry greys because of how the documents are split up, so
+    /// `groups` decides nothing: Consolidate All to Tabs is also enabled with a single tab group.
+    pub fn enabled(self, documents: usize, _groups: usize, floating: usize) -> bool {
+        match self {
+            Self::ConsolidateAllToTabs => documents > 0,
+            Self::FloatInWindow => documents > floating,
+            Self::NewWindowForDocument => documents > 0,
+            Self::TileAllVertically | Self::TileAllHorizontally | Self::Tile | Self::FloatAllInWindows => documents > 0,
+            // Cascade steps floating windows only: greyed while every document is tabbed or tiled.
+            Self::Cascade => floating > 0,
+            Self::TwoUpVertical | Self::TwoUpHorizontal => documents >= 2,
+            Self::ThreeUpVertical | Self::ThreeUpHorizontal | Self::ThreeUpStacked => documents >= 3,
+            // Measured greyed with three documents and enabled with six; four and five documents keep the state
+            // these entries had, which is why the threshold is four and not the number of cells.
+            Self::FourUp | Self::SixUp => documents >= 4,
+            // Not measured (a rotated view needs a GPU): Match Rotation keeps its rule of two documents.
+            Self::MatchRotation => documents > 1,
+            Self::MatchZoom | Self::MatchLocation | Self::MatchAll => documents > 0,
+        }
+    }
+}
+
+pub(super) fn tile_columns(panes: usize) -> usize {
+    (panes.max(1) as f32).sqrt().ceil() as usize
+}
+
+/// The cells of an n-up or Tile All arrangement inside `area`, in reading order. `Tile All
+/// Vertically` gives `n` columns, `Horizontally` `n` rows, 3-up Stacked one left cell and two
+/// stacked on the right, 4-up and 6-up grids of 2×2 and 3×2.
+pub fn arrange_rects(arrangement: Arrangement, area: Rect, n: usize) -> Option<Vec<Rect>> {
+    if n < 2 {
+        return None;
+    }
+    let grid = |cols: usize, rows: usize, count: usize| -> Vec<Rect> {
+        let (w, h) = (area.width() / cols as f32, area.height() / rows as f32);
+        (0..count.min(cols * rows)).map(|i| Rect::from_min_size(area.min + vec2((i % cols) as f32 * w, (i / cols) as f32 * h), vec2(w, h))).collect()
+    };
+    Some(match arrangement {
+        Arrangement::TileAllVertically => grid(n, 1, n),
+        Arrangement::TileAllHorizontally => grid(1, n, n),
+        Arrangement::TwoUpVertical => grid(2, 1, 2),
+        Arrangement::TwoUpHorizontal => grid(1, 2, 2),
+        Arrangement::ThreeUpVertical => grid(3, 1, 3),
+        Arrangement::ThreeUpHorizontal => grid(1, 3, 3),
+        Arrangement::ThreeUpStacked => {
+            let (w, h) = (area.width() / 2.0, area.height() / 2.0);
+            let right = area.min + vec2(w, 0.0);
+            vec![
+                Rect::from_min_size(area.min, vec2(w, area.height())),
+                Rect::from_min_size(right, vec2(w, h)),
+                Rect::from_min_size(right + vec2(0.0, h), vec2(w, h)),
+            ]
+        }
+        Arrangement::FourUp => grid(2, 2, 4),
+        Arrangement::SixUp => grid(3, 2, 6),
+        Arrangement::Tile => {
+            let cols = tile_columns(n);
+            grid(cols, n.div_ceil(cols), n)
+        }
+        _ => return None,
+    })
+}

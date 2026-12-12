@@ -3,9 +3,9 @@ name: Shared media
 on:
   push:
     branches: [main]
-    paths: ["crates/media/**", "crates/media-testkit/**", "Cargo.toml", "Cargo.lock", ".github/workflows/media.yml"]
+    paths: ["crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "Cargo.toml", "Cargo.lock", ".github/workflows/media.yml"]
   pull_request:
-    paths: ["crates/media/**", "crates/media-testkit/**", "Cargo.toml", "Cargo.lock", ".github/workflows/media.yml"]
+    paths: ["crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "Cargo.toml", "Cargo.lock", ".github/workflows/media.yml"]
   workflow_dispatch:
 
 permissions:
@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
@@ -46,6 +46,10 @@ jobs:
       - run: cargo clippy -p craft-media --all-targets --locked --no-default-features --features matroska -- -D warnings
       - run: cargo clippy -p craft-media --all-targets --locked --no-default-features --features ogg -- -D warnings
       - run: cargo clippy -p craft-media --all-targets --locked --no-default-features --features serde -- -D warnings
+      - name: Docs (links and missing docs)
+        run: cargo doc -p craft-media -p craft-media-testkit --all-features --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
       - run: cargo check -p craft-media --all-features --locked --target wasm32-unknown-unknown
   test:
     timeout-minutes: 15
@@ -53,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
