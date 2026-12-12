@@ -251,6 +251,7 @@ craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
+craft-collab = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -419,6 +420,8 @@ cms = ["dep:craft-cms"]
 cms-serde = ["cms", "craft-cms/serde"]
 
 codepage = ["dep:craft-codepage"]
+
+collab = ["dep:craft-collab"]
 
 color = ["dep:craft-color"]
 

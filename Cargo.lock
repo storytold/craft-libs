@@ -1741,6 +1741,7 @@ dependencies = [
  "craft-cloud-ui",
  "craft-cms",
  "craft-codepage",
+ "craft-collab",
  "craft-color",
  "craft-color-transform",
  "craft-color-ui",
@@ -2271,6 +2272,16 @@ name = "craft-codepage"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+]
+
+[[package]]
+name = "craft-collab"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "base64 0.23.1",
+ "getrandom 0.4.3",
+ "serde_json",
 ]
 
 [[package]]
