@@ -56,9 +56,10 @@ impl<W: Write> FragmentedWriter<W> {
         let mut b = BoxBuf::new();
         write_ftyp(&mut b, self.opts.brand, &self.opts.compatible_brands);
         let m = b.start(b"moov");
-        write_mvhd(&mut b, ts, 0, self.tracks.len() as u32 + 1);
+        let created = self.opts.creation_time.unwrap_or(0);
+        write_mvhd(&mut b, ts, created, 0, self.tracks.len() as u32 + 1);
         for t in &self.tracks {
-            write_trak(&mut b, t, ts, qt, 0, false)?;
+            write_trak(&mut b, t, ts, created, qt, 0, false)?;
         }
         let mv = b.start(b"mvex");
         for t in &self.tracks {

@@ -264,9 +264,10 @@ impl<W: Write + Seek> Mp4Writer<W> {
         let ts = self.opts.movie_timescale.max(1);
         let mut b = BoxBuf::new();
         let m = b.start(b"moov");
-        write_mvhd(&mut b, ts, movie_duration(&self.tracks, ts), self.tracks.len() as u32 + 1);
+        let created = self.opts.creation_time.unwrap_or(0);
+        write_mvhd(&mut b, ts, created, movie_duration(&self.tracks, ts), self.tracks.len() as u32 + 1);
         for t in &self.tracks {
-            write_trak(&mut b, t, ts, qt, shift, force_co64)?;
+            write_trak(&mut b, t, ts, created, qt, shift, force_co64)?;
         }
         write_udta(&mut b, &self.opts.metadata, &self.chapters, ts);
         b.end(m);
