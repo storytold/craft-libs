@@ -145,7 +145,8 @@ impl<'a> ListActions<'a> {
 }
 
 /// A field that shows the picked entry and opens a listbox of all of them. A press, Enter, Space or Alt+Down opens the
-/// listbox with the picked entry active, and typing opens it on the first entry the typed letters begin. The open list
+/// listbox with the picked entry active, and typing opens it on the first entry the typed letters begin; with
+/// [`enter_submits`](Select::enter_submits) the closed field leaves Enter to the enclosing dialog or form. The open list
 /// is one gesture: each entry the keys (Up, Down, Page keys, Home, End, type-ahead) make active is proposed as the
 /// value, Enter or a click picks, and Escape, Alt+Up or a press outside close it and put the value back. Closed, the
 /// arrow keys, Home and End step the pick through the stepped entries ([`Entry::stepped`]), and so does the wheel over
@@ -480,7 +481,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             .toggles("list");
     }
 
-    /// Enter and Space toggle the listbox; a press on the face toggles it through the part. While it is closed, typed
+    /// Enter and Space toggle the listbox, unless [`enter_submits`](Select::enter_submits) leaves closed-field Enter to the
+    /// enclosing dialog or form; a press on the face toggles it through the part. While it is closed, typed
     /// letters open it on the first entry they begin, the arrow keys, Home and End step the pick through the stepped
     /// entries, and AccessKit sets it; the wheel steps it open or closed. A proposal the list closed on without a pick
     /// is cancelled.
