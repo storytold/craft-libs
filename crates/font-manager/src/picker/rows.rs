@@ -133,6 +133,9 @@ struct Slots<'a> {
     slots: &'a [Slot],
     /// The family rows' height.
     row: f32,
+    /// Whether a family row can open its styles: the similar view lists families only, so there a family has no
+    /// children at all, for the keys as for the pointer.
+    opens: bool,
 }
 
 impl DisplayOrder<SlotKey> for Slots<'_> {
@@ -152,9 +155,10 @@ impl DisplayOrder<SlotKey> for Slots<'_> {
         usize::from(matches!(self.slots[at], Slot::Style { .. }))
     }
 
-    /// A family with several styles. A recent row has none: the family is listed again below the gap.
+    /// A family with several styles. A recent row has none: the family is listed again below the gap. The similar
+    /// view lists families only, so there no family has children.
     fn has_children(&self, at: usize) -> bool {
-        matches!(&self.slots[at], Slot::Family { row, .. } if row.styles > 1 && !row.recent)
+        self.opens && matches!(&self.slots[at], Slot::Family { row, .. } if row.styles > 1 && !row.recent)
     }
 
     fn open(&self, at: usize) -> bool {
@@ -292,15 +296,34 @@ fn format_label(format: FontFormat, words: &FontPickerWords) -> Label {
 /// offers scripts, and Clear All.
 fn filter_bar(ui: &mut egui::Ui, filters: &mut FontFilters, hide_classes: &mut bool, current: &str, scripts: &[FontScript], words: &FontPickerWords) {
     Row::new().show(ui, |ui, _| {
+        // The similar view ranks families, so it shows no classes and its own list of them would only mislead: the
+        // column is collapsed for the view and the toggles that narrow the plain list are off-limits. None of this
+        // touches the remembered collapse, which is the user's: the button is off-limits too, and its icon keeps
+        // saying what the user set.
+        let similar = filters.similar.is_some();
         let icon = if *hide_classes { "chevrons_right" } else { "chevrons_left" };
-        ToggleButton::new(words.collapse_classes.clone(), Bind::bound(hide_classes)).icon(IconId::new(icon)).icon_only().show(ui);
-        ToggleButton::new(words.variable_tip.clone(), Bind::bound(&mut filters.variable)).icon(IconId::new("font_variable")).icon_only().show(ui);
+        ToggleButton::new(words.collapse_classes.clone(), Bind::bound(hide_classes)).enabled(!similar).icon(IconId::new(icon)).icon_only().show(ui);
+        ToggleButton::new(words.variable_tip.clone(), Bind::bound(&mut filters.variable))
+            .enabled(!similar)
+            .icon(IconId::new("font_variable"))
+            .icon_only()
+            .show(ui);
         let star = if filters.favorites { "star_filled" } else { "star" };
-        ToggleButton::new(words.favorites.clone(), Bind::bound(&mut filters.favorites)).icon(IconId::new(star)).icon_only().show(ui);
+        ToggleButton::new(words.favorites.clone(), Bind::bound(&mut filters.favorites))
+            .enabled(!similar)
+            .icon(IconId::new(star))
+            .icon_only()
+            .show(ui);
         let mut similar = filters.similar.is_some();
         ToggleButton::new(words.similar.clone(), Bind::bound(&mut similar)).icon(IconId::new("font_similar")).icon_only().show(ui);
         if similar != filters.similar.is_some() {
-            filters.similar = similar.then(|| current.to_owned());
+            // A view needs a family to be similar to: an empty reference (no row under the lead and no family in
+            // the field) leaves the filter off rather than naming nobody.
+            filters.similar = similar.then_some(current).filter(|reference| !reference.trim().is_empty()).map(str::to_owned);
+        }
+        // The similar view lists families like one, so its filter row says which one the list starts from.
+        if let Some(reference) = filters.similar.as_ref() {
+            Text::new(Label::from(words.similar_header.fill(&[("family", reference.as_str())]))).show(ui);
         }
         if !scripts.is_empty() {
             let entries: Vec<Entry<Option<FontScript>>> = std::iter::once(Entry::new(None, words.all_scripts.clone()))
@@ -625,6 +648,25 @@ fn filter_chips(
     });
 }
 
+/// What the similar view needs is a family it can name: a blank reference, whether the host bound one or the field
+/// holds only spaces, is no family at all, so the filter reads as off everywhere the list looks at it.
+fn similar_off(filters: &mut FontFilters) {
+    if filters.similar.as_deref().is_some_and(|reference| reference.trim().is_empty()) {
+        filters.similar = None;
+    }
+}
+
+/// The filters the popup works with, with a blank reference read as the view being off. Read once here so the
+/// list, the header and the toggles cannot disagree about a reference that names nobody.
+fn narrowing_of(bound: Option<FontFilters>, held: Option<&mut FontFilters>) -> FontFilters {
+    let mut narrowing = bound.unwrap_or_default();
+    similar_off(&mut narrowing);
+    if let Some(filters) = held {
+        similar_off(filters);
+    }
+    narrowing
+}
+
 /// The filter area of a bound list: the `Chips` filters, or the filter bar with the property rows under it when
 /// `properties` is given.
 fn filter_area(
@@ -867,7 +909,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let on_white = settings.as_ref().is_some_and(|s| s.samples_on_white);
     let mut preview_size = settings.as_ref().map(|s| s.preview);
     let (sets, scripts, properties) = (picker.sets, picker.scripts, picker.properties);
-    let narrowing = bound_filters.unwrap_or_default();
+    let narrowing = narrowing_of(bound_filters, filters.as_mut());
     let catalog = picker.catalog;
     let infos = infos_of(&cx.response.ctx, cx.id, catalog);
     let language_code = ui_language(&cx.env);
@@ -881,7 +923,11 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         if open { ui_list(catalog, &infos, &listing, &language, cx) } else { closed_list(catalog, &infos, &listing, &language, cx) };
     let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len() };
     let shown_host = host_rows(picker.host, &query, &folder);
-    let slots = slots(catalog, picker.host, &shown_host, found, &expanded, &layout);
+    // The similar view ranks families, and a family's own styles would sit between the ranked rows: the toolbar
+    // picker's view lists families only, with nothing to open. The expanded set stays as it was for the plain view,
+    // and the `Plain` box and the `Chips` layout, which name their reference their own way, keep their tree.
+    let similar_view = !chips && !plain && narrowing.similar.is_some();
+    let slots = slots(catalog, picker.host, &shown_host, found, if similar_view { &[] } else { &expanded }, &layout);
     let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
     let empty_message = empty_message(&words, &narrowing, favorites_empty);
     announce_loading(cx, &words, open, information_loading, slots.is_empty().then_some(empty_message));
@@ -933,7 +979,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             }
             if let Some(filters) = filters.as_mut() {
                 let open = properties.then_some(&mut properties_open);
-                filter_area(ui, filters, chips, (sets, scripts), open, (&mut hide_classes, &family), &words);
+                filter_area(ui, filters, chips, (sets, scripts), open, (&mut hide_classes, &banner_family), &words);
             }
             let previews = chips && !plain && previews_shown(preview_size);
             if previews {
@@ -944,7 +990,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 Divider::horizontal().show(ui);
             }
             Row::new().show(ui, |ui, _| {
-                if let (Some(filters), false, false) = (filters.as_mut(), hide_classes, chips) {
+                // The similar view reads as its own collapsed column; Typing.hide_classes stays as the user left it.
+                let classes_off = hide_classes || filters.as_ref().is_some_and(|filters| filters.similar.is_some());
+                if let (Some(filters), false, false) = (filters.as_mut(), classes_off, chips) {
                     class_column(ui, filters, &words);
                 }
                 Stack::new().show(ui, |ui, _| {
@@ -963,7 +1011,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         message.show(ui);
                         return;
                     }
-                    let source = Slots { slots: &slots, row: sample_size.row };
+                    let source = Slots { slots: &slots, row: sample_size.row, opens: !similar_view };
                     // The library list keeps the disclosure column on every row, so names stay put while a query
                     // narrows the list; the plain list has no styles to open.
                     let leaves = if plain { TreeLeaves::Compact } else { TreeLeaves::Aligned };
