@@ -74,6 +74,7 @@ pub(super) fn nice_scale(dlo: f64, dhi: f64, zero: bool, min: Option<f64>, max: 
 struct Frame {
     plot: Rect,
     horiz: bool,
+    reverse_values: bool,
     n: usize,
     vs: Scale,
     xs: Option<Scale>,
@@ -97,7 +98,12 @@ impl Frame {
     /// A value's position along the value direction: y for columns, x for bars.
     fn val(&self, v: f64) -> f32 {
         let t = ((v - self.vs.lo) / (self.vs.hi - self.vs.lo)).clamp(0.0, 1.0) as f32;
-        if self.horiz { self.plot.x + t * self.plot.w } else { self.plot.bottom() - t * self.plot.h }
+        if self.horiz {
+            let t = if self.reverse_values { 1.0 - t } else { t };
+            self.plot.x + t * self.plot.w
+        } else {
+            self.plot.bottom() - t * self.plot.h
+        }
     }
 
     /// x of category `i` for line and area points.
@@ -201,6 +207,7 @@ fn fit_scale((dlo, dhi): (f64, f64), zero: bool, (min, max): (Option<f64>, Optio
 /// The room around the plot for axis labels, and the category labels as they'll be drawn.
 struct Margins {
     left: f32,
+    right: f32,
     /// Part of `left` taken by the rotated category-axis title (bars): the labels start after it.
     title: f32,
     top: f32,
@@ -214,23 +221,24 @@ struct Margins {
 /// The margins the axis labels need around the plot in `area`. Category labels under a column
 /// chart wrap to the band; labels that still don't fit show every k-th category. Hidden tick
 /// labels take no room; an axis title adds one line on its side.
-fn axis_margins(c: &Chart, ax: &Axes, area: Rect) -> Margins {
+fn axis_margins(c: &Chart, ax: &Axes, area: Rect, reverse_values: bool) -> Margins {
     let fs = c.text_size;
     let lh = fs * LINE;
     let scatter = c.kind.xy();
     let (cat_on, val_on) = (!c.cat.deleted, !c.val.deleted);
     let (cat_labels, val_labels) = (cat_on && c.cat.labels, val_on && c.val.labels);
-    let title = title_left(c, cat_on, val_on, area.w);
-    let left = if c.horizontal {
+    let title = vertical_title_width(c, cat_on, val_on, area.w);
+    let side = if c.horizontal {
         if cat_labels { widest(&c.cats, fs).min(area.w * 0.4) + GAP } else { 0.0 }
     } else if val_labels {
         ax.vticks.iter().map(|(_, s)| text_w(s, fs)).fold(0.0, f32::max) + GAP
     } else {
         0.0
     } + title;
-    let band_w = (area.w - left).max(1.0) / c.n as f32;
+    let (left, right) = if reverse_values { (0.0, side) } else { (side, 0.0) };
+    let band_w = (area.w - side).max(1.0) / c.n as f32;
     let wrapped: Vec<Vec<String>> = if cat_labels && !scatter {
-        let width = if c.horizontal { left - title - GAP } else { band_w };
+        let width = if c.horizontal { side - title - GAP } else { band_w };
         c.cats.iter().map(|s| wrap(s, width, fs)).collect()
     } else {
         Vec::new()
@@ -246,14 +254,14 @@ fn axis_margins(c: &Chart, ax: &Axes, area: Rect) -> Margins {
         0.0
     }) + title_bottom(c, cat_on, val_on, lh);
     let top = if !c.horizontal && val_labels { lh / 2.0 } else { 0.0 };
-    Margins { left, title, top, bottom, wrapped, skip }
+    Margins { left, right, title, top, bottom, wrapped, skip }
 }
 
-/// Room for the vertical axis title on the plot's left: one line when the axis that sits there
+/// Room for the vertical axis title beside the plot: one line when the axis that sits there
 /// (the value axis for columns, the category axis for bars) has a title.
 /// A horizontal title (`rot="0"`) gets a strip as wide as its wrapped lines, at most a quarter of
 /// `area_w`, so the plot keeps its room.
-fn title_left(c: &Chart, cat_on: bool, val_on: bool, area_w: f32) -> f32 {
+fn vertical_title_width(c: &Chart, cat_on: bool, val_on: bool, area_w: f32) -> f32 {
     let side = if c.horizontal { cat_on && c.cat.title.is_some() } else { val_on && c.val.title.is_some() };
     if !side {
         return 0.0;
@@ -264,16 +272,16 @@ fn title_left(c: &Chart, cat_on: bool, val_on: bool, area_w: f32) -> f32 {
     }
 }
 
-/// The wrapped lines of the left axis's title when the file keeps it horizontal (`rot="0"`).
+/// The wrapped lines of the vertical axis's title when the file keeps it horizontal (`rot="0"`).
 fn flat_title_lines(c: &Chart, area_w: f32) -> Option<Vec<String>> {
-    let left = if c.horizontal { &c.cat } else { &c.val };
-    let r = left.title_rot?.rem_euclid(360.0);
+    let axis = if c.horizontal { &c.cat } else { &c.val };
+    let r = axis.title_rot?.rem_euclid(360.0);
     // Only near-zero rotations fit the horizontal strip; non-finite rotations do not.
     if !r.is_finite() || (1.0..=359.0).contains(&r) {
         return None;
     }
     let width = if area_w.is_finite() { (area_w * 0.18).max(1.0) } else { 1.0 };
-    left.title.as_ref().map(|t| wrap(t, width, c.text_size))
+    axis.title.as_ref().map(|t| wrap(t, width, c.text_size))
 }
 
 /// Room for the horizontal axis title under the plot: one line when the axis that sits there
@@ -288,10 +296,11 @@ pub(super) fn cartesian(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect) {
     if c.n == 0 {
         return;
     }
-    let inner = |m: &Margins| Rect { x: area.x + m.left, y: area.y + m.top, w: area.w - m.left, h: area.h - m.top - m.bottom };
+    let reverse_values = c.horizontal && c.val.reversed;
+    let inner = |m: &Margins| Rect { x: area.x + m.left, y: area.y + m.top, w: area.w - m.left - m.right, h: area.h - m.top - m.bottom };
     let bubbles = if c.kind == Kind::Bubble { bubble_list(c, area) } else { Vec::new() };
     let mut ax = Axes::of(c);
-    let mut m = axis_margins(c, &ax, area);
+    let mut m = axis_margins(c, &ax, area, reverse_values);
     // Room for the bubbles at this plot's size, then the margins the new tick labels need, until
     // the plot keeps its size (a few rounds; what still crosses the plot's edge is cut).
     let mut fitted = (0.0, 0.0);
@@ -302,13 +311,13 @@ pub(super) fn cartesian(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect) {
         }
         fitted = (p.w, p.h);
         ax = Axes::fitting(c, &bubbles, p.w, p.h);
-        m = axis_margins(c, &ax, area);
+        m = axis_margins(c, &ax, area, reverse_values);
     }
     let plot = inner(&m);
     if plot.w < 1.0 || plot.h < 1.0 {
         return;
     }
-    let g = Frame { plot, horiz: c.horizontal, n: c.n, vs: ax.vs, xs: ax.xs, mid: c.val.mid };
+    let g = Frame { plot, horiz: c.horizontal, reverse_values, n: c.n, vs: ax.vs, xs: ax.xs, mid: c.val.mid };
     if c.val.grid {
         draw_grid(out, &g, &ax.vticks);
     }
@@ -327,8 +336,7 @@ pub(super) fn cartesian(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect) {
     draw_axes(out, c, &g);
     draw_data_labels(out, &labels, c.text_size, g.horiz && c.kind == Kind::Bar);
     if !c.val.deleted && c.val.labels {
-        let room = title_left(c, !c.cat.deleted, true, area.w);
-        draw_value_labels(out, c, &g, &ax.vticks, Rect { x: area.x + room, w: m.left - room, ..area });
+        draw_value_labels(out, c, &g, &ax.vticks, Rect { x: area.x + m.title, w: m.left - m.title, ..area });
     }
     if !c.cat.deleted && c.cat.labels {
         draw_category_labels(out, c, &g, &ax.xticks, &m, area);
@@ -336,32 +344,30 @@ pub(super) fn cartesian(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect) {
     draw_axis_titles(out, c, &g, area);
 }
 
-/// The axis titles, one line: the title of the vertical axis (the value axis for columns, the
-/// category axis for bars) is turned 90° on the plot's left; the horizontal axis's title sits
-/// under the plot.
+/// The vertical axis title sits beside the plot; the horizontal axis title sits under it.
 fn draw_axis_titles(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, area: Rect) {
     let lh = c.text_size * LINE;
-    // The axis drawn along the plot's left (the value axis for columns, the category axis for
-    // bars) gets its title rotated there; the other axis's title sits under the plot.
-    let (left, bottom) = if c.horizontal { (&c.cat, &c.val) } else { (&c.val, &c.cat) };
+    let (vertical, bottom) = if c.horizontal { (&c.cat, &c.val) } else { (&c.val, &c.cat) };
+    let side_x = |width| if g.reverse_values { area.right() - width } else { area.x };
     // Word turns the vertical axis's title counter-clockwise (reading upwards) unless the file
     // turns it the other way or keeps it horizontal (`rot="0"`, wrapped in its own strip); any
     // other rotation would not fit the strip and is read as counter-clockwise.
-    let up = if left.title_rot.is_some_and(|r| (r.rem_euclid(360.0) - 90.0).abs() < 1.0) { 90.0 } else { -90.0 };
-    if !left.deleted
+    let up = if vertical.title_rot.is_some_and(|r| (r.rem_euclid(360.0) - 90.0).abs() < 1.0) { 90.0 } else { -90.0 };
+    if !vertical.deleted
         && let Some(lines) = flat_title_lines(c, area.w)
     {
-        let strip = (g.plot.x - area.x - GAP).max(1.0);
+        let room = if g.reverse_values { area.right() - g.plot.right() } else { g.plot.x - area.x };
+        let strip = (room - GAP).max(1.0);
         let top = g.plot.y + g.plot.h / 2.0 - lines.len() as f32 * lh / 2.0;
         for (k, l) in lines.iter().enumerate() {
             let l = clip_text(l, strip, c.text_size);
-            text_angle(out, Rect { x: area.x, y: top + k as f32 * lh, w: strip, h: lh }, &l, c.text_size, TextAlign::Center, false, 0.0);
+            text_angle(out, Rect { x: side_x(strip), y: top + k as f32 * lh, w: strip, h: lh }, &l, c.text_size, TextAlign::Center, false, 0.0);
         }
-    } else if !left.deleted
-        && let Some(t) = &left.title
+    } else if !vertical.deleted
+        && let Some(t) = &vertical.title
     {
         let t = clip_text(t, g.plot.h, c.text_size);
-        text_angle(out, Rect { x: area.x, y: g.plot.y, w: lh, h: g.plot.h }, &t, c.text_size, TextAlign::Center, false, up);
+        text_angle(out, Rect { x: side_x(lh), y: g.plot.y, w: lh, h: g.plot.h }, &t, c.text_size, TextAlign::Center, false, up);
     }
     if !bottom.deleted
         && let Some(t) = &bottom.title
@@ -411,7 +417,9 @@ fn draw_cat_grid(out: &mut Vec<GraphicItem>, g: &Frame, xticks: &[(f64, String)]
 fn draw_axes(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame) {
     let plot = g.plot;
     if !c.cat.deleted && c.cat.line {
-        let segs = if g.horiz { seg(plot.x, plot.y, plot.x, plot.bottom()) } else { seg(plot.x, plot.bottom(), plot.right(), plot.bottom()) };
+        // The reversed horizontal axis uses the same clamped zero as the bars.
+        let x = if g.reverse_values { g.val(0.0) } else { plot.x };
+        let segs = if g.horiz { seg(x, plot.y, x, plot.bottom()) } else { seg(plot.x, plot.bottom(), plot.right(), plot.bottom()) };
         stroke(out, segs, AXIS, 0.75);
     }
     if let Some(color) = c.plot_border {
@@ -437,7 +445,7 @@ fn draw_value_labels(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, ticks: &[
     }
 }
 
-/// Category labels: scatter x ticks under the plot, bar labels in the left margin, column
+/// Category labels: scatter x ticks under the plot, bar labels beside the plot, column
 /// labels under their bands (every `m.skip`-th).
 fn draw_category_labels(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, xticks: &[(f64, String)], m: &Margins, area: Rect) {
     let (fs, lh) = (c.text_size, c.text_size * LINE);
@@ -447,10 +455,15 @@ fn draw_category_labels(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, xticks
             text_at(out, g.scat_x(*t), plot.bottom() + GAP / 2.0, s, fs);
         }
     } else if g.horiz {
+        let (x, w, align) = if g.reverse_values {
+            (plot.right() + GAP, m.right - m.title - GAP, TextAlign::Left)
+        } else {
+            (area.x + m.title, m.left - m.title - GAP, TextAlign::Right)
+        };
         for (i, lines) in m.wrapped.iter().enumerate() {
             let top = g.band_start(i) + g.band() / 2.0 - lines.len() as f32 * lh / 2.0;
             for (k, s) in lines.iter().enumerate() {
-                text(out, Rect { x: area.x + m.title, y: top + k as f32 * lh, w: m.left - m.title - GAP, h: lh }, s, fs, TextAlign::Right, false);
+                text(out, Rect { x, y: top + k as f32 * lh, w, h: lh }, s, fs, align, false);
             }
         }
     } else {
@@ -537,8 +550,8 @@ fn bars(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, labels: &mut Vec<DataL
                 (b, *q)
             };
             let a = g.band_start(i) + (band - group) / 2.0 + slot * thick * (1.0 - ov);
-            let (p0, p1) = (g.val(v0), g.val(v1));
-            let (p0, p1) = (p0.min(p1), p0.max(p1));
+            let (start, end) = (g.val(v0), g.val(v1));
+            let (p0, p1) = (start.min(end), start.max(end));
             let segs = if g.horiz { rect_segs(p0, a, p1, a + thick) } else { rect_segs(a, p0, a + thick, p1) };
             if !s.no_fill {
                 fill(out, segs.clone(), c.point_colour(j, i));
@@ -550,14 +563,10 @@ fn bars(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, labels: &mut Vec<DataL
             }
             if let Some(text) = label_of(s, i) {
                 let mid = a + thick / 2.0;
-                let (x, y) = match (g.horiz, stacked) {
-                    (true, true) => ((p0 + p1) / 2.0, mid),
-                    (false, true) => (mid, (p0 + p1) / 2.0),
-                    // Beyond the bar's end: right of a positive bar, above a positive column.
-                    (true, false) => (if v >= 0.0 { p1 } else { p0 }, mid),
-                    (false, false) => (mid, if v >= 0.0 { p0 } else { p1 }),
-                };
-                labels.push(DataLabel { x, y, text, inside: stacked, pos: LabelPos::Above, off: 0.0 });
+                let along = if stacked { (p0 + p1) / 2.0 } else { end };
+                let (x, y) = if g.horiz { (along, mid) } else { (mid, along) };
+                let (pos, off) = if g.reverse_values && !stacked && v >= 0.0 { (LabelPos::Left, GAP / 2.0) } else { (LabelPos::Above, 0.0) };
+                labels.push(DataLabel { x, y, text, inside: stacked, pos, off });
             }
         }
     }

@@ -524,6 +524,7 @@ pub(super) fn axis(a: Option<&El>) -> Axis {
         mid: a.child("c:crossBetween").and_then(|c| c.attr("val")) == Some("midCat"),
         min: num("c:min"),
         max: num("c:max"),
+        reversed: scaling.and_then(|s| s.child("c:orientation")).and_then(|o| o.attr("val")) == Some("maxMin"),
         fmt: a
             .child("c:numFmt")
             .filter(|f| f.attr("sourceLinked") != Some("1"))
