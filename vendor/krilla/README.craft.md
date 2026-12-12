@@ -29,6 +29,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/17-color-precision.patch` | Color precision | `graphics/{color,shading_function}.rs` |
 | `patches/18-subset-os2.patch` | Embedding permissions in TrueType subsets | `text/cid.rs` |
 | `patches/19-image-row-prediction.patch` | Sampled-image row prediction | `graphics/image.rs`, `stream.rs` |
+| `patches/21-actualtext-interword-space.patch` | Keep a mapped space between forward replacement spans | `content.rs`, `text/group.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)

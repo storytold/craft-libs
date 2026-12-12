@@ -12,24 +12,33 @@ where
     T: Glyph,
 {
     Unspanned(&'a [T]),
-    Spanned(&'a [T], &'a str),
+    Spanned {
+        glyphs: &'a [T],
+        text: &'a str,
+        trailing_space: Option<&'a [T]>,
+    },
 }
 
-impl<T> GlyphSpan<'_, T>
+impl<'a, T> GlyphSpan<'a, T>
 where
     T: Glyph,
 {
-    pub(crate) fn glyphs(&self) -> &[T] {
-        match self {
-            GlyphSpan::Unspanned(glyphs) => glyphs,
-            GlyphSpan::Spanned(glyphs, _) => glyphs,
-        }
+    pub(crate) fn glyph_runs(&self) -> impl Iterator<Item = &'a [T]> {
+        let (glyphs, trailing_space) = match self {
+            GlyphSpan::Unspanned(glyphs) => (*glyphs, None),
+            GlyphSpan::Spanned {
+                glyphs,
+                trailing_space,
+                ..
+            } => (*glyphs, *trailing_space),
+        };
+        std::iter::once(glyphs).chain(trailing_space)
     }
 
     pub(crate) fn actual_text(&self) -> Option<&str> {
         match self {
             GlyphSpan::Unspanned(_) => None,
-            GlyphSpan::Spanned(_, text) => Some(text),
+            GlyphSpan::Spanned { text, .. } => Some(text),
         }
     }
 }
@@ -144,6 +153,7 @@ where
 
         let mut use_span = None;
         let mut count = 1;
+        let mut trailing_space = false;
 
         let mut iter = self.slice.iter();
 
@@ -196,9 +206,22 @@ where
                 // We are currently building a spanned range, and all glyphs
                 // are part of the same cluster.
                 Some(true) => {
-                    // If the next glyph is not part of the same cluster, terminate the current
-                    // span and don't include the next one.
                     if prev_range != next_range {
+                        // PDFium can discard a space between two replacement spans. Include a
+                        // directly adjacent space before another multi-glyph cluster in this
+                        // span's text, while keeping the space's original drawing operation.
+                        if !self.reversed
+                            && !next_incompatible
+                            && prev_range.end == next_range.start
+                            && &self.text[next_range.clone()] == " "
+                            && matches!(self.slice.get(count + 1..), Some([first, second, ..])
+                                if first.text_range().start == next_range.end
+                                    && first.text_range() == second.text_range())
+                        {
+                            prev_range = next_range;
+                            count += 1;
+                            trailing_space = true;
+                        }
                         break;
                     }
                 }
@@ -247,7 +270,14 @@ where
         self.slice = tail;
 
         let fragment = match use_span.unwrap_or(false) {
-            true => GlyphSpan::Spanned(head, &self.text[first_range]),
+            true => {
+                let (glyphs, space) = head.split_at(count - usize::from(trailing_space));
+                GlyphSpan::Spanned {
+                    glyphs,
+                    text: &self.text[first_range.start..prev_range.end],
+                    trailing_space: trailing_space.then_some(space),
+                }
+            }
             false => GlyphSpan::Unspanned(head),
         };
 

@@ -11,6 +11,11 @@ use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask, TransformExt,
     font::Glyph,
 };
+use hayro_syntax::{
+    Pdf,
+    content::ops::TypedInstruction,
+    object::{Object, String as PdfString},
+};
 use kurbo::{Affine, BezPath, Rect};
 
 #[cfg(craft_pdf_unicode_fixtures)]
@@ -96,6 +101,42 @@ fn embedded_unicode_mappings_survive_serialization_and_reopen_as_page_text() {
         assert_eq!(device.text, text, "saved page text must preserve every requested character");
         assert_eq!(device.visible_glyphs, text.chars().filter(|c| !c.is_whitespace()).count());
     }
+}
+
+#[test]
+fn actual_text_keeps_the_space_between_forward_multi_glyph_clusters() {
+    // Reuse the original synthetic fonts-build fixture. Assign cluster ranges explicitly so the
+    // regression needs neither system fonts nor a shaping engine.
+    let font_bytes = include_bytes!("../../fonts-build/tests/fixture/subset/Tiny-glyf.ttf");
+    let face = ttf_parser::Face::parse(font_bytes, 0).unwrap();
+    let text = "é ñ x";
+    let glyphs = [('A', 0..2, 0.5), ('、', 0..2, 0.0), (' ', 2..3, 0.25), ('あ', 3..5, 0.5), ('一', 3..5, 0.0), (' ', 5..6, 0.25), ('！', 6..7, 0.5)]
+        .map(|(character, range, advance)| {
+            let id = face.glyph_index(character).unwrap();
+            KrillaGlyph::new(GlyphId::new(u32::from(id.0)), advance, 0.0, 0.0, 0.0, range, None)
+        });
+    let font = write::font(font_bytes, 0, None).unwrap();
+    let mut writer = Writer::new(backend::SerializeSettings::default(), Metadata::default());
+    let mut page = writer.document_mut().start_page_with(PageSettings::from_wh(200.0, 100.0).unwrap());
+    let mut surface = page.surface();
+    surface.draw_glyphs(Point::from_xy(20.0, 50.0), &glyphs, font, text, 18.0, false);
+    surface.finish();
+    page.finish();
+
+    let output = Pdf::new(std::sync::Arc::new(writer.finish().unwrap())).unwrap();
+    let mut operations = output.pages()[0].typed_operations();
+    let mut replacements = Vec::new();
+    while let Some(operation) = operations.next() {
+        if let TypedInstruction::BeginMarkedContentWithProperties(bdc) = operation
+            && let Object::Dict(properties) = bdc.1
+            && let Some(text) = properties.get::<PdfString<'_>>(b"ActualText")
+        {
+            replacements.push(text.as_bytes().to_vec());
+        }
+    }
+    // The space between marked clusters belongs to the first replacement. Keep the second
+    // space, before ordinary text, on its regular Unicode mapping.
+    assert_eq!(replacements, [b"\xfe\xff\x00\xe9\x00\x20".as_slice(), b"\xfe\xff\x00\xf1"]);
 }
 
 fn reopened_text(bytes: &[u8]) -> TextDevice {

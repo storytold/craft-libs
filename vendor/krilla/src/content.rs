@@ -794,7 +794,9 @@ impl ContentBuilder {
 
         // Segment into glyph runs that can be encoded in one go using a PDF
         // text showing operator (i.e. no y shift, same Type3 font, etc.)
-        let segmented = GlyphGrouper::new(font_container.clone(), context_color, fragment.glyphs());
+        let segmented = fragment
+            .glyph_runs()
+            .flat_map(|glyphs| GlyphGrouper::new(font_container.clone(), context_color, glyphs));
 
         for glyph_group in segmented {
             self.fill_stroke_glyph_group(
