@@ -195,7 +195,7 @@ impl<'a> LutPicker<'a> {
         self
     }
 
-    fn entries(&self, words: &LutWords, current: Option<&LutChoice>, files: &FolderFiles) -> Vec<Entry<Row>> {
+    fn entries(&self, words: &LutWords, current: Option<&LutChoice>, files: &FolderFiles, can_clear: bool) -> Vec<Entry<Row>> {
         let mut entries = vec![Entry::new(Row::Load, words.load.clone()).stepped(false)];
         let none = || Entry::new(Row::Choice(LutChoice::None), words.none.clone());
         if self.load_prompt {
@@ -222,7 +222,7 @@ impl<'a> LutPicker<'a> {
             let text = words.custom.fill(&[("name", name), ("size", &size.to_string())]);
             entries.push(Entry::new(Row::Choice(current.cloned().unwrap_or(LutChoice::None)), Label::from(text)).stepped(false));
         }
-        if self.load_prompt && current != Some(&LutChoice::None) {
+        if self.load_prompt && can_clear {
             entries.push(none().stepped(false));
         }
         entries
@@ -263,7 +263,7 @@ impl Component for LutPicker<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let words = cx.words::<LutWords>();
-        let entries = self.entries(&words, cx.value(), &Vec::new());
+        let entries = self.entries(&words, cx.value(), &Vec::new(), cx.value() != Some(&LutChoice::None));
         let mut select = self.select(&words, Mixed::Mixed, &entries);
         cx.child("select", &mut select, Proposal::Ideal)
     }
@@ -341,7 +341,10 @@ impl Component for LutPicker<'_> {
         let words = cx.words::<LutWords>();
         let state = cx.recall::<LutState>();
         let current = Self::shown_choice(cx.value(), &state.files);
-        let entries = self.entries(&words, current.as_ref(), &state.files);
+        // A keyboard preview can reach None before its activation. Build the clear row from the
+        // gesture's starting choice so the row remains reachable until the gesture ends.
+        let can_clear = self.load_prompt && cx.gesture_before().as_ref().map_or(cx.value(), Mixed::same) != Some(&LutChoice::None);
+        let entries = self.entries(&words, current.as_ref(), &state.files, can_clear);
         let shown = current.map_or(Mixed::Mixed, |value| Mixed::Same(Row::Choice(value)));
         let out = ui.child("select", cx.rect, self.select(&words, shown, &entries));
         let mut adopted = EditEvents::new();
@@ -406,21 +409,23 @@ pub(crate) mod tests {
         let none = LutChoice::None;
         let warm = LutChoice::Builtin("warm");
         let picker = LutPicker::new(Bind::given(none.clone()));
-        let entries = picker.entries(&words, Some(&none), &files);
+        let entries = picker.entries(&words, Some(&none), &files, false);
         assert_eq!(entries[0].value(), Some(&Row::Load));
         assert_eq!(entries[1].value(), Some(&Row::Choice(none.clone())));
         assert!(entries[1].is_stepped());
 
         let picker = picker.load_prompt();
-        let entries = picker.entries(&words, Some(&none), &files);
+        let entries = picker.entries(&words, Some(&none), &files, false);
         assert_eq!(entries[0].value(), Some(&Row::Load));
         assert!(!entries[0].is_stepped());
         assert!(entries[1].is_separator());
         assert_eq!(entries[2].value(), Some(&Row::Choice(warm.clone())));
         assert_eq!(entries.last().unwrap().value(), Some(&Row::Choice(LutChoice::Folder(path))));
-        let with_choice = picker.entries(&words, Some(&warm), &files);
+        let with_choice = picker.entries(&words, Some(&warm), &files, true);
         let clear = with_choice.last().unwrap();
-        assert_eq!(clear.value(), Some(&Row::Choice(none)));
+        assert_eq!(clear.value(), Some(&Row::Choice(none.clone())));
         assert!(!clear.is_stepped());
+        let previewing_clear = picker.entries(&words, Some(&none), &files, true);
+        assert_eq!(previewing_clear.last().unwrap().value(), Some(&Row::Choice(none)));
     }
 }

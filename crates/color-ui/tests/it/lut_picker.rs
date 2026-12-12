@@ -8,7 +8,7 @@ use craft_color_ui::ui::{LutChoice, LutPicker};
 use craft_host::{AppInfo, Host, ScriptedFiles};
 use craft_ui::contract::{Bind, Role, Show};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::vec2;
+use egui::{Key, Modifiers, vec2};
 
 /// A mouse click on a row reaches the picker as a set, not a commit: the click must still ask for the file, and
 /// leave the choice as it was.
@@ -68,4 +68,32 @@ fn load_prompt_is_the_empty_face_and_a_selected_lut_can_be_cleared() {
     fixture.click(&clear).settle();
     assert_eq!(*value.borrow(), LutChoice::None);
     assert!(fixture.texts().iter().any(|run| run.text == "Load 3D LUT…"), "clearing restores the load prompt");
+}
+
+#[trial]
+fn keyboard_clear_stays_available_until_the_pick_is_confirmed_or_cancelled() {
+    let value = Rc::new(RefCell::new(LutChoice::Builtin("warm")));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = LutPicker::new(Bind::bound(&mut *held.borrow_mut())).load_prompt().show(ui);
+    });
+    fixture.room(vec2(500.0, 650.0)).settle();
+
+    let open = |fixture: &mut Fixture| {
+        let select = fixture.by_label("3D LUT File").expect("the select");
+        fixture.click(&select).settle();
+    };
+    open(&mut fixture);
+    fixture.key(Key::End, Modifiers::NONE).idle(3);
+    assert!(fixture.by_label("None").is_some(), "None stays in the open list after the keyboard reaches it");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), LutChoice::Builtin("warm"), "Escape restores the original preset");
+
+    open(&mut fixture);
+    fixture.key(Key::End, Modifiers::NONE).idle(3);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), LutChoice::None, "Enter commits the keyboard clear");
+    assert!(fixture.texts().iter().any(|run| run.text == "Load 3D LUT…"), "the empty face prompts to load");
+    open(&mut fixture);
+    assert!(fixture.by_label("None").is_none(), "an empty picker has no clear row");
 }
