@@ -29,6 +29,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `PanelSpec::limits`. A minimized group, a group the host's `group_view` shows and a `host_body` panel are not
   measured, and a stepped column (one with steps and a valid `PanelSpec::grid`) keeps the widths of its steps.
 
+### craft-color-ui, craft-ui-panels: a swatch pair can fill its width
+
+- `SwatchPair::fill_width(true)` grows the two wells, in proportion, to take the width of a room wider than their full
+  size, such as under a two-column tool rail. The Default and Swap buttons and the widths of the outlines, the gap and
+  the frame stay. It is off by default.
+- Round wells drawn smaller or larger than their full size keep corners of half their drawn side.
+- A `ToolRail` with `footer_scrolls` measures a footer item whose height follows its width, as this pair's does, at the
+  width the rail gives it.
+
 ### X11 tool windows stay off the taskbar
 
 - Repinned egui at `131f0f905fe8836407e92f2d7a3628133e2bcb6e`, the head of egui's `next` branch and
