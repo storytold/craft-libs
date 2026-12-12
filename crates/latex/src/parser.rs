@@ -1,5 +1,5 @@
 use super::lex::{Tok, accent_mark, compose, ligatures, text_symbol, tokenize};
-use super::limits::{MAX_ANCHOR_RUN, MAX_NEST, MAX_SOURCE, MAX_SPEC};
+use super::limits::{MAX_ANCHOR_RUN, MAX_NEST, MAX_SOURCE, MAX_SPEC, MAX_THEOREM_NAME, MAX_THEOREMS};
 use super::table::{raw_text, source_text, table};
 use super::units::{length_pt, parse_color, size_of};
 use super::{Align, Document, FBlock, Flow, Fmt, Inline, Kind, ListInfo, Para, model};
@@ -171,6 +171,9 @@ struct Ctx {
     align: Option<Align>,
 }
 
+/// The document's `\newtheorem` display names, shared by the parsers of its table cells.
+pub(super) type Theorems = std::rc::Rc<std::collections::HashMap<String, String>>;
+
 pub(super) struct Parser<'a> {
     pub(super) t: &'a [Tok],
     pub(super) pos: usize,
@@ -190,9 +193,18 @@ pub(super) struct Parser<'a> {
     meta: model::Meta,
     /// Sectioning levels in use: `\part`/`\chapter` push `\section` down.
     top: u8,
+    /// Display names of the document's `\newtheorem` environments, by environment name.
+    theorems: Theorems,
 }
 
 impl<'a> Parser<'a> {
+    /// A parser for part of the same document (a table cell), which knows its `\newtheorem` names.
+    pub(super) fn with_theorems(t: &'a [Tok], depth: usize, theorems: &Theorems) -> Parser<'a> {
+        let mut p = Parser::new(t, depth);
+        p.theorems = Theorems::clone(theorems);
+        p
+    }
+
     pub(super) fn new(t: &'a [Tok], depth: usize) -> Parser<'a> {
         Parser {
             t,
@@ -207,6 +219,7 @@ impl<'a> Parser<'a> {
             depth,
             meta: Default::default(),
             top: 0,
+            theorems: std::rc::Rc::default(),
         }
     }
 
@@ -296,6 +309,15 @@ impl<'a> Parser<'a> {
 
     /// The tokens of an optional `[…]` argument, if one follows.
     pub(super) fn opt_arg(&mut self) -> Option<String> {
+        self.opt_arg_in(false)
+    }
+
+    /// [`Self::opt_arg`] that keeps inline and display math as `$…$`, for a title shown as text.
+    fn opt_arg_with_math(&mut self) -> Option<String> {
+        self.opt_arg_in(true)
+    }
+
+    fn opt_arg_in(&mut self, keep_math: bool) -> Option<String> {
         let t = self.t;
         let mut out = String::new();
         if let Some(p) = self.pending.take() {
@@ -340,13 +362,25 @@ impl<'a> Parser<'a> {
                 }
                 Tok::Open => out.push('{'),
                 Tok::Close => out.push('}'),
+                Tok::Math(m, _) if keep_math => {
+                    out.push('$');
+                    out.push_str(m);
+                    out.push('$');
+                }
                 // A control space (`\ `, or `\` before a tab or a line end) is a space, as TeX
                 // sets it in a label.
                 Tok::Cmd(c) if c == " " => out.push(' '),
                 Tok::Cmd(c) => {
                     out.push('\\');
                     out.push_str(c);
+                    // The lexer dropped the space after a control word; without one, `\itshape`
+                    // and the text after it would read back as one unknown command.
+                    if keep_math && c.ends_with(|ch: char| ch.is_ascii_alphabetic()) && matches!(t.get(self.pos), Some(Tok::Text(_))) {
+                        out.push(' ');
+                    }
                 }
+                // A no-break space separates words in a title.
+                Tok::Tie if keep_math => out.push('~'),
                 _ => {}
             }
         }
@@ -427,13 +461,7 @@ impl<'a> Parser<'a> {
     /// An argument's text as it would be shown (formatting dropped): titles and authors.
     fn arg_text(&mut self) -> String {
         let toks = self.arg_tokens();
-        let mut sub = Parser::new(toks, self.depth + 1);
-        if self.depth < MAX_NEST {
-            sub.run(None);
-        }
-        let (blocks, _) = sub.finish();
-        let text: Vec<String> = blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.text()) } else { None }).collect();
-        squash(&text.join(" "))
+        shown_text(toks, self.depth + 1)
     }
 
     /// Parse `toks` inline into the current paragraph with formatting `f` applied.
@@ -927,7 +955,7 @@ impl<'a> Parser<'a> {
                 let spec: String = self.arg_source().chars().take(MAX_SPEC).collect();
                 let toks = self.until_end(name);
                 self.flush();
-                let t = table(toks, &spec, self.depth);
+                let t = table(toks, &spec, self.depth, &self.theorems);
                 if !t.rows.is_empty() {
                     self.blocks.push(FBlock::Table(t));
                 }
@@ -943,36 +971,8 @@ impl<'a> Parser<'a> {
             }
             "minipage" | "figure" | "figure*" | "table" | "table*" | "wrapfigure" | "subfigure" | "titlepage" | "multicols" | "multicols*"
             | "small" | "footnotesize" | "large" | "theorem" | "lemma" | "proof" | "definition" | "example" | "remark" | "corollary"
-            | "proposition" => {
-                // Floats and boxes: their content, in order.
-                let _ = self.opt_arg();
-                if name == "minipage" {
-                    // `[position][height][inner position]`.
-                    let _ = self.opt_arg();
-                    let _ = self.opt_arg();
-                }
-                if matches!(name, "minipage" | "subfigure" | "multicols" | "multicols*") {
-                    let _ = self.arg_raw();
-                }
-                if name == "wrapfigure" {
-                    let _ = self.arg_raw();
-                    let _ = self.arg_raw();
-                }
-                self.flush();
-                if matches!(name, "theorem" | "lemma" | "proof" | "definition" | "example" | "remark" | "corollary" | "proposition") {
-                    let mut label: String = name.chars().take(1).flat_map(char::to_uppercase).chain(name.chars().skip(1)).collect();
-                    label.push_str(". ");
-                    self.para.push_text(&label, &Fmt { bold: name != "proof", italic: name == "proof", ..Default::default() });
-                }
-                let (saved_fmt, saved_ctx) = (self.fmt.clone(), self.ctx);
-                if let Some(s) = size_of(name) {
-                    self.fmt.size = (s > 0.0).then_some(s);
-                }
-                self.run(Some(name));
-                self.flush();
-                self.fmt = saved_fmt;
-                self.ctx = saved_ctx;
-            }
+            | "proposition" => self.boxed(name),
+            _ if self.theorems.contains_key(name) => self.boxed(name),
             _ => {
                 // Unknown environment: its content.
                 let _ = self.opt_arg();
@@ -983,6 +983,57 @@ impl<'a> Parser<'a> {
             }
         }
         self.depth -= 1;
+    }
+
+    /// A float, box or theorem-like environment: its content in order, after the heading a
+    /// theorem-like one gets.
+    fn boxed(&mut self, name: &str) {
+        let opt = self.opt_arg_with_math();
+        if name == "minipage" {
+            // `[position][height][inner position]`.
+            let _ = self.opt_arg();
+            let _ = self.opt_arg();
+        }
+        if matches!(name, "minipage" | "subfigure" | "multicols" | "multicols*") {
+            let _ = self.arg_raw();
+        }
+        if name == "wrapfigure" {
+            let _ = self.arg_raw();
+            let _ = self.arg_raw();
+        }
+        self.flush();
+        // A name the document gave with `\newtheorem` wins over the built-in one.
+        let heading = self.theorems.get(name).cloned().or_else(|| {
+            matches!(name, "theorem" | "lemma" | "proof" | "definition" | "example" | "remark" | "corollary" | "proposition")
+                .then(|| name.chars().take(1).flat_map(char::to_uppercase).chain(name.chars().skip(1)).collect())
+        });
+        if let Some(mut label) = heading {
+            let title = opt.map(|o| shown_text(&tokenize(&o), self.depth + 1));
+            let built_in_proof = name == "proof" && !self.theorems.contains_key(name);
+            if built_in_proof {
+                // amsthm: `\begin{proof}[Custom]` replaces the heading, `[]` removes it.
+                if let Some(t) = title {
+                    label = t;
+                }
+            } else if let Some(title) = title.filter(|t| !t.is_empty()) {
+                // `\begin{thm}[Univalence]`: the optional title follows the name.
+                label.push_str(" (");
+                label.push_str(&title);
+                label.push(')');
+            }
+            if !label.is_empty() {
+                label.push_str(". ");
+                self.para.push_text(&label, &Fmt { bold: !built_in_proof, italic: built_in_proof, ..Default::default() });
+            }
+        }
+        let (saved_fmt, saved_ctx) = (self.fmt.clone(), self.ctx);
+        if let Some(s) = size_of(name) {
+            self.fmt.size = (s > 0.0).then_some(s);
+        }
+        self.run(Some(name));
+        self.flush();
+        self.fmt = saved_fmt;
+        self.ctx = saved_ctx;
     }
 
     /// The tokens up to the matching `\end{name}` (consumed).
@@ -1014,6 +1065,55 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// `toks` as the text a reader sees (formatting dropped): titles, authors, theorem names.
+fn shown_text(toks: &[Tok], depth: usize) -> String {
+    let mut sub = Parser::new(toks, depth);
+    if depth <= MAX_NEST {
+        sub.run(None);
+    }
+    let (blocks, _) = sub.finish();
+    let text: Vec<String> = blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.text()) } else { None }).collect();
+    squash(&text.join(" "))
+}
+
+/// The display names `\newtheorem{name}[counter]{Title}[within]` and `\newtheorem*{name}{Title}` give.
+fn theorem_names(toks: &[Tok]) -> std::collections::HashMap<String, String> {
+    let mut names = std::collections::HashMap::new();
+    // Definitions are read in order and the scan resumes after the arguments one consumed, so a
+    // `\newtheorem` inside another's title is not a definition and no token is read twice. An
+    // unclosed title runs to the end and ends the scan.
+    let (mut i, mut count) = (0, 0);
+    while let Some(tok) = toks.get(i) {
+        i += 1;
+        let starred = match tok {
+            Tok::Cmd(c) if c == "newtheorem" => false,
+            Tok::Cmd(c) if c == "newtheorem*" => true,
+            _ => continue,
+        };
+        if count == MAX_THEOREMS {
+            break;
+        }
+        count += 1;
+        let mut p = Parser::new(toks.get(i..).unwrap_or_default(), 0);
+        let name = p.arg_raw();
+        if !starred {
+            let _ = p.opt_arg();
+        }
+        // A heading is short; the rest of a long title is dropped.
+        let title_toks = p.arg_tokens();
+        let mut title = shown_text(title_toks.get(..MAX_SPEC.min(title_toks.len())).unwrap_or_default(), 1);
+        // One contiguous text token can still be huge, and each use of the environment copies it.
+        if let Some((end, _)) = title.char_indices().nth(MAX_THEOREM_NAME) {
+            title.truncate(end);
+        }
+        i += p.pos;
+        if !name.is_empty() && !title.is_empty() {
+            names.insert(name, title);
+        }
+    }
+    names
+}
+
 /// Parse LaTeX source into a flow.
 pub fn parse(src: &str) -> Flow {
     let toks = tokenize(src);
@@ -1037,6 +1137,7 @@ pub fn parse(src: &str) -> Flow {
     }
     let mut p = Parser::new(body, 0);
     p.meta = meta;
+    p.theorems = std::rc::Rc::new(theorem_names(&toks));
     // `\part` and `\chapter` put `\section` one level down each.
     let uses = |names: [&str; 2]| body.iter().any(|t| matches!(t, Tok::Cmd(c) if names.contains(&c.as_str())));
     p.top = u8::from(uses(["part", "part*"])) + u8::from(uses(["chapter", "chapter*"]));

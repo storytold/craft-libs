@@ -660,7 +660,7 @@ fn a_tabular_row_keeps_the_cells_a_table_row_holds() {
     // document keeps MAX_COLS cells a row, so the rest are left out while parsing.
     let wide = vec!["\\multicolumn{63}{c}{x}"; 5000].join("&");
     let toks = tokenize(&format!("{wide}\\\\ a & b \\\\"));
-    let t = table::table(&toks, "", 0);
+    let t = table::table(&toks, "", 0, &Default::default());
     assert_eq!(t.rows.first().map(Vec::len), Some(craft_wordmodel::table::MAX_COLS));
     assert_eq!(t.rows.get(1).map(Vec::len), Some(2));
 }
@@ -699,4 +699,115 @@ fn a_starred_line_break_shows_no_star() {
     let Some(FBlock::Table(t)) = flow.blocks.first() else { panic!("{:?}", flow.blocks) };
     assert_eq!(t.rows.len(), 2, "{t:?}");
     assert_eq!(t.rows[1].iter().map(|c| c.text().trim().to_string()).collect::<Vec<_>>(), ["c", "d"]);
+}
+
+#[test]
+fn newtheorem_environments_get_their_heading_and_title() {
+    let src = "\\newtheorem{thm}{Theorem}[section]\n\\newtheorem{lem}[thm]{Lemma}\n\\newtheorem*{rmk}{Remark}\n\\begin{document}\n\\begin{thm}\\label{t1} Every $x$ is $x$.\\end{thm}\n\\begin{lem}[Small] A lemma.\\end{lem}\n\\begin{rmk} Note.\\end{rmk}\n\\begin{proof} Trivial. \\end{proof}\n\\end{document}";
+    let ps = texts(src);
+    assert_eq!(ps.len(), 4, "{ps:?}");
+    assert!(ps[0].starts_with("Theorem. ") && ps[0].contains("Every"), "{ps:?}");
+    assert!(ps[1].starts_with("Lemma (Small). ") && ps[1].ends_with("A lemma."), "{ps:?}");
+    assert!(ps[2].starts_with("Remark. "), "{ps:?}");
+    assert!(ps[3].starts_with("Proof. "), "{ps:?}");
+    // The heading is bold, as the built-in ones are.
+    let first = &paras(src)[0];
+    assert!(first.inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t.starts_with("Theorem") && f.bold)), "heading not bold");
+}
+
+#[test]
+fn a_proof_title_replaces_its_heading_and_an_empty_one_removes_it() {
+    let doc = |env: &str| texts(&format!("\\begin{{document}}{env}\\end{{document}}"));
+    let custom = doc("\\begin{proof}[Custom] Body.\\end{proof}");
+    assert!(custom[0].starts_with("Custom. ") && !custom[0].contains("Proof"), "{custom:?}");
+    let empty = doc("\\begin{proof}[] Body.\\end{proof}");
+    assert!(!empty[0].contains("Proof") && empty[0].contains("Body"), "{empty:?}");
+    let plain = doc("\\begin{proof} Body.\\end{proof}");
+    assert!(plain[0].starts_with("Proof. "), "{plain:?}");
+    // A theorem keeps its name and shows the note in parentheses.
+    let theorem = doc("\\begin{theorem}[Note] Body.\\end{theorem}");
+    assert!(theorem[0].starts_with("Theorem (Note). "), "{theorem:?}");
+}
+
+#[test]
+fn a_newtheorem_inside_another_ones_title_is_not_a_definition() {
+    let body = "\\begin{document}\\begin{inner} x\\end{inner}\\begin{outer} y\\end{outer}\\end{document}";
+    let nested = texts(&format!("\\newtheorem{{outer}}{{Outer \\newtheorem{{inner}}{{Inner}}}}{body}"));
+    let flat = texts(&format!("\\newtheorem{{outer}}{{Outer}}\\newtheorem{{inner}}{{Inner}}{body}"));
+    assert!(flat[0].starts_with("Inner. "), "{flat:?}");
+    assert!(!nested[0].starts_with("Inner. "), "{nested:?}");
+    assert!(nested[1].starts_with("Outer"), "{nested:?}");
+}
+
+#[test]
+fn many_nested_or_unclosed_newtheorems_stay_bounded() {
+    // Each definition sits in the title of the one before, and the last title never closes.
+    let n = 300;
+    let src = format!(
+        "{}x{}\\begin{{document}}\\begin{{t299}} y\\end{{t299}}\\end{{document}}",
+        (0..n).map(|i| format!("\\newtheorem{{t{i}}}{{T{i} ")).collect::<String>(),
+        "}".repeat(n / 2)
+    );
+    assert!(texts(&src).iter().any(|p| p.contains('y')));
+    // A title past the heading limit is cut, not rejected.
+    let long = format!("\\newtheorem{{big}}{{{}}}\\begin{{document}}\\begin{{big}} z\\end{{big}}\\end{{document}}", "w\\ ".repeat(10_000));
+    let ps = texts(&long);
+    assert!(ps[0].starts_with("w w") && ps[0].len() < 10_000, "{}", ps[0].len());
+}
+
+#[test]
+fn a_built_in_theorem_keeps_its_optional_title() {
+    let ps = texts("\\begin{document}\\begin{theorem}[Univalence] Equivalent types are equal.\\end{theorem}\\end{document}");
+    assert!(ps[0].starts_with("Theorem (Univalence). "), "{ps:?}");
+}
+
+#[test]
+fn a_theorem_title_keeps_its_math() {
+    let built_in = texts("\\begin{document}\\begin{theorem}[Lemma of $x$] Body.\\end{theorem}\\end{document}");
+    assert!(built_in[0].starts_with("Theorem (Lemma of x"), "{built_in:?}");
+    let declared = texts("\\newtheorem{thm}{Theorem}\\begin{document}\\begin{thm}[$y$] Body.\\end{thm}\\end{document}");
+    assert!(declared[0].starts_with("Theorem (y"), "{declared:?}");
+    // Other optional arguments still read as before: math in an item label is not shown as `$…$`.
+    let item = texts("\\begin{document}\\begin{itemize}\\item[$\\bullet$] a\\end{itemize}\\end{document}");
+    assert!(item.iter().all(|t| !t.contains('$')), "{item:?}");
+}
+
+#[test]
+fn a_theorem_title_keeps_its_word_separators() {
+    let doc = |title: &str| texts(&format!("\\begin{{document}}\\begin{{theorem}}[{title}] Body.\\end{{theorem}}\\end{{document}}"));
+    let tie = doc("Fixed~point");
+    assert!(tie[0].starts_with("Theorem (Fixed") && tie[0].contains("point)") && !tie[0].contains("Fixedpoint"), "{tie:?}");
+    let word = doc("\\itshape Univalence");
+    assert!(word[0].starts_with("Theorem (") && word[0].contains("Univalence)"), "{word:?}");
+    let braced = doc("\\textit{Univalence}");
+    assert!(braced[0].starts_with("Theorem (Univalence)"), "{braced:?}");
+}
+
+#[test]
+fn a_declared_proof_is_a_bold_theorem_heading() {
+    let declared = paras("\\newtheorem{proof}{Demonstration}\\begin{document}\\begin{proof}[Note] Body.\\end{proof}\\end{document}");
+    let heading = declared[0].inlines.iter().find_map(|i| match i {
+        Inline::Text(t, f) if t.starts_with("Demonstration") => Some(f.clone()),
+        _ => None,
+    });
+    let f = heading.expect("heading");
+    assert!(f.bold && !f.italic, "{f:?}");
+    let built_in = paras("\\begin{document}\\begin{proof} Body.\\end{proof}\\end{document}");
+    assert!(built_in[0].inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t.starts_with("Proof") && f.italic && !f.bold)));
+}
+
+#[test]
+fn a_long_theorem_name_is_cut_to_a_heading_length() {
+    let src = format!("\\newtheorem{{big}}{{{}}}\\begin{{document}}\\begin{{big}} z\\end{{big}}\\end{{document}}", "w".repeat(65_536));
+    let ps = texts(&src);
+    assert!(ps[0].len() < 300 && ps[0].starts_with("www"), "{}", ps[0].len());
+}
+
+#[test]
+fn a_declared_theorem_in_a_table_cell_keeps_its_heading() {
+    let src = "\\newtheorem{thm}{Theorem}\\begin{document}\\begin{tabular}{l}\\begin{thm} Cell body.\\end{thm}\\end{tabular}\\end{document}";
+    let flow = parse(src);
+    let Some(FBlock::Table(t)) = flow.blocks.first() else { panic!("{:?}", flow.blocks) };
+    let text = t.rows[0][0].text();
+    assert!(text.contains("Theorem") && text.contains("Cell body"), "{text:?}");
 }
