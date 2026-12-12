@@ -153,9 +153,9 @@ struct Presets<'a> {
 /// Whether every value a slider stepping by `step` over `range` lands on passes for a multiple of `grid`: the step is
 /// a usable one at least a grid wide, and the farthest such a value can lie from the grid passes for no distance at
 /// all. That distance adds up the ends' distance from the grid, the step's, once for each stop of the range, and the
-/// window near a stop in which the step snapping keeps a value as it is. The two stops either side of zero count as the
-/// snapping computes them from the range's start, with their own rounding: a stop far from zero has a tolerance that
-/// grows with its size, so only the stops near zero can lie further from the grid than passes for none.
+/// window near a stop in which the step snapping keeps a value as it is. The stops near zero count as the snapping
+/// computes them from the range's start, with their own rounding: a stop far from zero has a tolerance that grows with
+/// its size, so only the stops within the reach of that rounding can lie further from the grid than passes for none.
 fn stops_on_grid(step: f64, range: &RangeInclusive<f64>, grid: f64) -> bool {
     // How near a stop, in steps, `craft_behavior::snap_to_step` keeps a value as it is.
     const NEAR_STOP: f64 = 1e-9;
@@ -167,11 +167,28 @@ fn stops_on_grid(step: f64, range: &RangeInclusive<f64>, grid: f64) -> bool {
         (ticks - ticks.round()).abs() * grid
     };
     let stops = ((range.end() - range.start()).abs() / step).max(1.0);
-    // The stops either side of zero, as `snap_to_step` computes them from the range's lower end.
+    // The stops near zero, as `snap_to_step` computes them from the range's lower end. Its rounding is a few units in
+    // the last place of that end, and scatters over the stops: a stop passes for one on the grid within `same_in_f32`
+    // of its own size, so every stop within the size where that tolerance, `f32`'s epsilon times the size, falls below
+    // the rounding is checked, not only the two nearest zero. A window of more stops than a pass over is worth keeps
+    // the grid.
+    const WINDOW_STOPS: f64 = 10_000.0;
     let (low, high) = (range.start().min(*range.end()), range.start().max(*range.end()));
-    let at = (0.0f64.clamp(low, high) - low) / step;
-    let around = |count: f64| off((low + count * step).clamp(low, high));
-    let near_zero = around(at.floor()).max(around(at.ceil()));
+    if !(low.is_finite() && high.is_finite()) {
+        return false;
+    }
+    let reach = 1.0 + 2.0 * low.abs() * (f64::EPSILON / f64::from(f32::EPSILON));
+    let first = ((-reach - low) / step).floor().max(0.0);
+    let last = ((reach - low) / step).ceil().min(((high - low) / step).ceil());
+    if last - first + 1.0 > WINDOW_STOPS {
+        return false;
+    }
+    let mut near_zero = 0.0f64;
+    let mut count = first;
+    while count <= last {
+        near_zero = near_zero.max(off((low + count * step).clamp(low, high)));
+        count += 1.0;
+    }
     let farthest = off(*range.start()).max(off(*range.end())).max(near_zero) + off(step) * stops + NEAR_STOP * step;
     craft_behavior::same_in_f32(0.0, farthest)
 }
