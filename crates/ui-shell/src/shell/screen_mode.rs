@@ -165,6 +165,8 @@ pub(super) struct FollowBy {
     pub(super) set: ScreenModeSet,
     /// The mode a page holds the window in while it shows, without writing the binding.
     pub(super) held: Option<ScreenMode>,
+    /// Whether this app opts into the native Linux maximize/full-screen workaround.
+    pub(super) linux_fullscreen_keep_apart: bool,
 }
 
 /// The shell's record of how its window follows the screen mode, kept between passes.
@@ -181,7 +183,7 @@ pub(super) struct ScreenModeFollow {
     released: bool,
     /// The window was in OS full screen in the last pass that had its facts.
     os_full: bool,
-    /// The window was maximized when it went to full screen, and returns to it on Windows.
+    /// The window was maximized when it went to full screen, and returns to it where the states are kept apart.
     was_maximized: bool,
 }
 
@@ -198,7 +200,7 @@ impl ScreenModeFollow {
         name: Arc<str>,
         by: FollowBy,
     ) -> (ScreenMode, bool) {
-        let FollowBy { os, set, held } = by;
+        let FollowBy { os, set, held, linux_fullscreen_keep_apart } = by;
         let before = match bind.read(cx) {
             Some(Mixed::Same(held)) => held,
             _ => ScreenMode::default(),
@@ -213,7 +215,7 @@ impl ScreenModeFollow {
         }
         let mut target = if self.released { ScreenMode::Standard } else { held.unwrap_or(mode) };
         if os {
-            target = self.follow_window(ctx, target, held.is_some());
+            target = self.follow_window(ctx, target, held.is_some(), linux_fullscreen_keep_apart);
             if held.is_none() {
                 mode = target;
             }
@@ -228,7 +230,7 @@ impl ScreenModeFollow {
 
     /// An OS exit selects Standard as the window target, releasing an active hold without writing its binding.
     /// Sends the actions that bring the window to the target, keeping its maximized state through a full-screen hold.
-    fn follow_window(&mut self, ctx: &Context, mut target: ScreenMode, held: bool) -> ScreenMode {
+    fn follow_window(&mut self, ctx: &Context, mut target: ScreenMode, held: bool, linux_fullscreen_keep_apart: bool) -> ScreenMode {
         let host = WindowHost::of(ctx);
         let viewport = pass::current_viewport(ctx);
         let state = host.facts(viewport).map(|facts| facts.state);
@@ -247,7 +249,9 @@ impl ScreenModeFollow {
             }
         }
         if target.is_full_screen() != self.applied.is_full_screen() {
-            let keep_apart = os_of(ctx) == Os::Windows;
+            // Os::Linux also represents web, Android and other targets; keep the Linux workaround native.
+            let os = os_of(ctx);
+            let keep_apart = os == Os::Windows || (linux_fullscreen_keep_apart && cfg!(target_os = "linux") && os == Os::Linux);
             let (actions, was_maximized) = sequence(keep_apart, state.unwrap_or(WindowState::Normal), self.was_maximized, target.is_full_screen());
             self.was_maximized = was_maximized;
             for action in actions {
@@ -261,14 +265,15 @@ impl ScreenModeFollow {
 /// The window actions that bring a window in `state` to full screen (`enter`) or back, in the order they are sent in
 /// one pass, and whether the window is to be maximized again when it leaves full screen.
 ///
-/// With `keep_apart` (Windows), full screen and maximized never overlap: a maximized window is restored before it goes
+/// With `keep_apart` (Windows, and native Linux when opted in), full screen and maximized never overlap: a maximized window is restored before it goes
 /// full screen and maximized again after it leaves.
 ///
 /// WORKAROUND(winit#4756): winit on Windows keeps the maximized style on a window that goes full screen from
 /// maximized, and the shell then draws the taskbar black instead of hiding it; on the way out the window stays
 /// maximized at the monitor's full size, over the taskbar. Remove `keep_apart` once the winit in Cargo.lock has the
 /// fix; check first with the reproduction gist of that issue (`--max`, no `--fix`: full screen must have no
-/// WS_MAXIMIZE and hide the taskbar).
+/// WS_MAXIMIZE and hide the taskbar). On Linux this also avoids asking the window manager to
+/// handle fullscreen and maximized states together; compositor-specific exit behavior still needs native validation.
 fn sequence(keep_apart: bool, state: WindowState, was_maximized: bool, enter: bool) -> (Vec<WindowAction>, bool) {
     if enter {
         if keep_apart && state == WindowState::Maximized {
