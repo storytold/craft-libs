@@ -6,6 +6,7 @@ pub(crate) mod cx;
 mod key;
 mod look;
 mod paint;
+pub mod palette_file;
 mod replacements;
 mod span;
 mod state;
