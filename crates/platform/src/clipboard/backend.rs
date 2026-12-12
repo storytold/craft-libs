@@ -223,9 +223,10 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
 /// answers [`ClipboardError::Unavailable`] and [`unreadable`](Self::unreadable) turns true; a read of
 /// copied files that finds no list on offer is one of them. After a failure the handle is opened
 /// again at most once a second ([`Reopen`], asked as [`Asker::User`]), and the outage is logged once
-/// for every `SystemClipboard` in the process. On Wayland a
-/// bitmap arboard can't read (it asks for `image/png` only; a screenshot tool may offer only
-/// `image/jpeg` or `image/bmp`, storytold/photocraft#2546) reads as `None`.
+/// for every `SystemClipboard` in the process. On Linux and the BSDs arboard reads a bitmap only as
+/// `image/png`; one offered only as `image/jpeg`, `image/bmp` or another type (a screenshot tool or an
+/// image viewer, storytold/photocraft#2546) is read with the [`decoder`](Self::decoder), and reads as
+/// `None` without one.
 ///
 /// A write puts every flavour it can hold on the clipboard as one offer, tagged with a token that
 /// is unique to this `SystemClipboard`, so [`owns`](ClipboardBackend::owns) can tell its copy from
@@ -239,9 +240,10 @@ pub struct SystemClipboard {
     written_image: Option<u64>,
 }
 
-/// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]).
+/// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]), shared with the backend a deferred read
+/// opens.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
-pub(crate) type Decode = Box<dyn Fn(&[u8]) -> Option<ClipboardImage> + Send>;
+pub(crate) type Decode = std::sync::Arc<dyn Fn(&[u8]) -> Option<ClipboardImage> + Send + Sync>;
 
 /// A token no other process or `SystemClipboard` shares: random hasher keys, the process id and
 /// the time.
@@ -269,9 +271,12 @@ impl SystemClipboard {
 
     /// Decodes a `image/png` flavor to pixels for [`ClipboardBackend::write`](crate::clipboard::ClipboardBackend::write), which hands the
     /// platform pixels only. Without one, a PNG flavor gives a write no bitmap: that comes from an `RGBA8` flavor, if
-    /// there is one. A write of pixels may still offer them as PNG (on Wayland this crate encodes it).
-    pub fn decoder(mut self, decode: impl Fn(&[u8]) -> Option<ClipboardImage> + Send + 'static) -> Self {
-        self.decode = Some(Box::new(decode));
+    /// there is one. A write of pixels may still offer them as PNG (on Wayland this crate encodes it). On Linux and the
+    /// BSDs it also decodes a bitmap another program offers in a type other than PNG (`image/jpeg`, `image/bmp`…) for
+    /// [`read_image`](ClipboardBackend::read_image); it returns `None` for bytes it can't read, and should bound what
+    /// it allocates, since the bytes come from another program.
+    pub fn decoder(mut self, decode: impl Fn(&[u8]) -> Option<ClipboardImage> + Send + Sync + 'static) -> Self {
+        self.decode = Some(std::sync::Arc::new(decode));
         self
     }
 
@@ -305,6 +310,29 @@ impl SystemClipboard {
     fn open(&mut self) -> Result<&mut arboard::Clipboard, ClipboardError> {
         let open = || arboard::Clipboard::new().map_err(|error| error.to_string());
         self.handle.get(Asker::User, Instant::now, open, |_| "arboard").ok_or(ClipboardError::Unavailable)
+    }
+
+    /// Whether `mime` asks for a bitmap and the offer holds one only the decoder reads (Linux and the BSDs: a type other
+    /// than PNG, which arboard reads). `offered` caches the formats on offer as [`offer::holds`] does; `probe` lists
+    /// them as the paste probe does.
+    fn holds_decoded_bitmap(&mut self, mime: &str, offered: &mut Option<offer::Offered>, probe: bool) -> bool {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if self.decode.is_some() && matches!(mime, BITMAP | RGBA8) {
+            return offer::holds_other_bitmap(&mut self.offer, offered, probe);
+        }
+        let _ = (mime, offered, probe);
+        false
+    }
+
+    /// The bitmap on offer in a type neither arboard nor the `wl_data_device` reader decodes (`image/jpeg`,
+    /// `image/webp`…), read with the app's decoder on Linux and the BSDs; `None` without a decoder or elsewhere.
+    fn read_decoded_bitmap(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(decode) = self.decode.as_ref() {
+            return offer::read_other_bitmap(&mut self.offer, decode, limit);
+        }
+        let _ = limit;
+        Ok(None)
     }
 
     /// The copied files from the URI list on Linux and the BSDs, or arboard on Windows and macOS.
@@ -491,14 +519,19 @@ impl ClipboardBackend for SystemClipboard {
     // pc: apps/photocraft/src/services.rs:714 clipboard_get_image, :536 wayland_clipboard_image, :601 clipboard_read
     fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
         if let Some(read) = offer::read_wayland_image(&mut self.offer, limit) {
-            return read;
+            // The `wl_data_device` reader decodes PNG and BMP; another bitmap type on offer is left to the decoder.
+            return match read {
+                Ok(None) => self.read_decoded_bitmap(limit),
+                read => read,
+            };
         }
         // On Windows the bitmap is decoded here (`CF_DIB` too, and an untrusted header refused), not by arboard.
         self.open()?;
         if let Some(read) = offer::read_image(&mut self.offer, limit) {
             return read;
         }
-        let Some(image) = present(self.open()?.get_image(), false)? else { return Ok(None) };
+        // arboard reads only PNG on Linux and the BSDs; another bitmap type on offer is left to the decoder.
+        let Some(image) = present(self.open()?.get_image(), false)? else { return self.read_decoded_bitmap(limit) };
         if image.bytes.len() as u64 > limit {
             return Err(ClipboardError::TooLarge { limit });
         }
@@ -519,11 +552,15 @@ impl ClipboardBackend for SystemClipboard {
     // vectorcraft: crates/ui-egui/src/sysclip.rs:29 SystemClipboard::has
     fn has(&mut self, mimes: &[&str]) -> bool {
         let mut offered = None;
-        mimes.iter().any(|&mime| offer::holds(&mut self.offer, mime, &mut offered))
+        mimes.iter().any(|&mime| offer::holds(&mut self.offer, mime, &mut offered) || self.holds_decoded_bitmap(mime, &mut offered, false))
     }
 
     fn has_in_background(&mut self, mimes: &[&str]) -> bool {
-        offer::has(&mut self.offer, mimes)
+        if offer::has(&mut self.offer, mimes) {
+            return true;
+        }
+        let mut offered = None;
+        mimes.iter().any(|&mime| self.holds_decoded_bitmap(mime, &mut offered, true))
     }
 
     // arboard's get_image decodes the whole bitmap and copies it, and an RTF, SVG, PDF or PNG read waits for the source
@@ -533,6 +570,7 @@ impl ClipboardBackend for SystemClipboard {
     fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
         // The list of formats on offer, asked for once per call: an X11 owner that doesn't answer costs one wait.
         let mut offered = None;
+        let decode = self.decode.clone();
         let wayland_client = self.offer.wayland_client();
         read_later_deferring_bitmaps(
             self,
@@ -547,10 +585,10 @@ impl ClipboardBackend for SystemClipboard {
                 if !offer::uses_wayland_data_device(&mut clipboard.offer) {
                     clipboard.open()?;
                 }
-                Ok(offer::holds(&mut clipboard.offer, mime, &mut offered))
+                Ok(offer::holds(&mut clipboard.offer, mime, &mut offered) || clipboard.holds_decoded_bitmap(mime, &mut offered, false))
             },
             move || {
-                let mut clipboard = SystemClipboard::new();
+                let mut clipboard = SystemClipboard { decode, ..SystemClipboard::new() };
                 clipboard.offer.set_deferred(true);
                 if let Some(client) = wayland_client {
                     clipboard.offer.attach_wayland_client(client);

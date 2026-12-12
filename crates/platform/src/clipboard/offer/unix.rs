@@ -811,9 +811,10 @@ pub(super) fn rtf(state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, Clip
 }
 
 /// The name in `offered` that matches `mime` in any letter case, as [`offered_has`] matches it,
-/// spelled as the source offers it.
+/// spelled as the source offers it. A name spelled exactly as `mime` wins, so a type read by the
+/// name the offer lists is that one even when another spelling of it comes first.
 pub(super) fn offered_name<'a>(offered: &'a [String], mime: &str) -> Option<&'a str> {
-    offered.iter().find(|offer| offer.eq_ignore_ascii_case(mime)).map(String::as_str)
+    offered.iter().find(|offer| *offer == mime).or_else(|| offered.iter().find(|offer| offer.eq_ignore_ascii_case(mime))).map(String::as_str)
 }
 
 /// The X11 target a list of copied files is read by: the name `offered` lists for `mime`, or
