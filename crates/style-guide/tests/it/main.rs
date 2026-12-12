@@ -95,6 +95,9 @@ fn malformed_palette_color_attributes_report_the_slot() {
         r#"<a:sysClr val="windowText" lastClr="broken"/>"#,
         r#"<a:prstClr val="unknown"/>"#,
         r#"<a:scrgbClr r="0" g="0" b="NaN"/>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumMod/></a:srgbClr>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumMod val="broken"/></a:srgbClr>"#,
+        r#"<a:srgbClr val="FF0000"><a:lumMod val="NaN%"/></a:srgbClr>"#,
     ] {
         let result = guide_with_accent(color);
         assert!(matches!(result, Err(Error::Theme { file, reason }) if file == "house.thmx" && reason.contains("accent1")), "{color}");

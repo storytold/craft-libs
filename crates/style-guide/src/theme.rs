@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use craft_drawingml::color::{self, ColorScheme, Rgba, SchemeSlot};
+use craft_drawingml::color::{self, ColorScheme, ColorTransform, Rgba, SchemeSlot};
 use craft_drawingml::ns::NS_A;
 use craft_drawingml::part::NoSource;
 use craft_drawingml::read;
@@ -69,7 +69,14 @@ fn palette_color(slot: &El) -> Option<ColorRef> {
         }
         _ => false,
     };
-    valid.then(|| read::color_el(element)).flatten()
+    if !valid
+        || element.elements().any(|modifier| {
+            ColorTransform::from_xml(modifier.local(), None).and_then(|op| op.value()).is_some() && read::color_transform_amount(modifier).is_none()
+        })
+    {
+        return None;
+    }
+    read::color_el(element)
 }
 
 fn hex_rgb(value: &str) -> bool {

@@ -74,22 +74,18 @@ pub fn color_el(c: &El) -> Option<ColorRef> {
         }
         _ => return None,
     };
-    let mods = c
-        .elements()
-        .take(32)
-        .filter_map(|modifier| {
-            let kind = modifier.local();
-            let amount = modifier.attr_local("val").and_then(|val| {
-                if kind != "hueOff" && val.trim().ends_with('%') {
-                    pct(modifier, "val").map(|fraction| (fraction * 100_000.0).round() as i32)
-                } else {
-                    value::to_i32_lossy(val)
-                }
-            });
-            ColorTransform::from_xml(kind, amount)
-        })
-        .collect();
+    let mods = c.elements().take(32).filter_map(|m| ColorTransform::from_xml(m.local(), color_transform_amount(m))).collect();
     Some(ColorRef { base, mods })
+}
+
+/// A color transform's explicit amount in file units, or `None` if absent or unreadable.
+pub fn color_transform_amount(modifier: &El) -> Option<i32> {
+    let val = modifier.attr_local("val")?;
+    if modifier.local() != "hueOff" && val.trim().ends_with('%') {
+        pct(modifier, "val").map(|fraction| (fraction * 100_000.0).round() as i32)
+    } else {
+        value::to_i32_lossy(val)
+    }
 }
 
 /// The first colour child of a container (`solidFill`, `fgClr`, `lnRef`…).
