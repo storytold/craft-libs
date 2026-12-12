@@ -91,12 +91,13 @@ fn length(s: &str) -> Option<f64> {
     }
     Some(
         v * match unit.trim() {
-            "" | "px" | "mm" => 1.0,
-            "cm" => 10.0,
-            "in" => 25.4,
-            "pt" => 25.4 / 72.0,
-            "pc" => 25.4 / 6.0,
-            _ => 25.4 / 96.0,
+            "" | "px" => 1.0,
+            "mm" => 96.0 / 25.4,
+            "cm" => 96.0 / 2.54,
+            "in" => 96.0,
+            "pt" => 96.0 / 72.0,
+            "pc" => 96.0 / 6.0,
+            _ => 1.0,
         },
     )
 }
@@ -168,8 +169,7 @@ fn viewport(e: &BytesStart<'_>) -> [f64; 6] {
         if unit == "%" {
             return None;
         }
-        let mm = length(&raw)?;
-        Some(if matches!(unit, "" | "px") { mm * 25.4 / 96. } else { mm })
+        Some(length(&raw)? * 25.4 / 96.)
     };
     let unit = match (vb, root(b"width"), root(b"height")) {
         (Some((_, _, w, _)), Some(x), _) if x > 0. => x / w,
@@ -417,5 +417,41 @@ mod tests {
     fn refuses_excessive_nesting() {
         let s = format!("<svg>{}{}</svg>", "<g>".repeat(100), "</g>".repeat(100));
         assert!(import(&s).is_err());
+    }
+    #[test]
+    fn absolute_lengths_are_read_in_user_units() {
+        let d = import(r#"<svg viewBox="0 0 200 100"><rect width="1in" height="10mm"/><circle r="1in"/></svg>"#).unwrap();
+        let (rect_w, rect_h) = match &d.shapes[0].primitive {
+            Primitive::Rect { width, height, .. } => (*width, *height),
+            other => panic!("rect: {other:?}"),
+        };
+        let radius = match &d.shapes[1].primitive {
+            Primitive::Circle { radius, .. } => *radius,
+            other => panic!("circle: {other:?}"),
+        };
+        assert!((rect_w - 96.0).abs() < 1e-9, "1in rect width {rect_w}");
+        assert!((rect_h - 96.0 * 10.0 / 25.4).abs() < 1e-9, "10mm rect height {rect_h}");
+        assert!((radius - 96.0).abs() < 1e-9, "1in circle radius {radius}");
+        for (raw, expected) in
+            [("1cm", 96.0 / 2.54), ("1mm", 96.0 / 25.4), ("72pt", 96.0), ("6pc", 96.0), ("10px", 10.0), ("10", 10.0), ("10zz", 10.0)]
+        {
+            let d = import(&format!(r#"<svg viewBox="0 0 200 100"><rect width="{raw}" height="1"/></svg>"#)).unwrap();
+            let width = match &d.shapes[0].primitive {
+                Primitive::Rect { width, .. } => *width,
+                other => panic!("rect: {other:?}"),
+            };
+            assert!((width - expected).abs() < 1e-9, "{raw} rect width {width} expected {expected}");
+        }
+    }
+    #[test]
+    fn a_root_size_in_absolute_units_sets_the_viewport_scale() {
+        let mm = import(r#"<svg width="100mm" height="50mm" viewBox="0 0 200 100"><rect width="10" height="10"/></svg>"#).unwrap();
+        let px_w = 100.0 * 96.0 / 25.4;
+        let px_h = 50.0 * 96.0 / 25.4;
+        let px = import(&format!(r#"<svg width="{px_w}px" height="{px_h}px" viewBox="0 0 200 100"><rect width="10" height="10"/></svg>"#)).unwrap();
+        for (actual, expected) in mm.shapes[0].transform.iter().zip(px.shapes[0].transform.iter()) {
+            assert!((actual - expected).abs() < 1e-9, "mm transform {:?} px transform {:?}", mm.shapes[0].transform, px.shapes[0].transform);
+        }
+        assert!((mm.shapes[0].transform[0] - 0.5).abs() < 1e-9, "100mm over a 200-wide viewBox: {:?}", mm.shapes[0].transform);
     }
 }
