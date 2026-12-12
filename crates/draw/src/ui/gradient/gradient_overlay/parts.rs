@@ -1,5 +1,6 @@
 //! The overlay's parts in the canvas's arena: the line, the two ends, a disc per colour stop and a diamond per midpoint.
 
+use craft_behavior::hit::LINE_REACH;
 use craft_behavior::{CursorIcon, HitLevel, HitPriority, HitShape, NavShape, PartKey, PartRef, Roving, Sense};
 use craft_ui::canvas::canvas_space;
 use craft_ui::contract::PartsCx;
@@ -8,7 +9,7 @@ use egui::Pos2;
 
 use super::{GradientOverlay, screen_line};
 use crate::ui::gradient::gradient_line::{at_screen, midpoint_location};
-use crate::ui::gradient::{LineGradient, LinePart};
+use crate::ui::gradient::{GradientStyle, LineGradient, LinePart};
 use craft_color_ui::ui::gradient::{StopRef, StopRow};
 
 /// The line between the handles.
@@ -17,6 +18,8 @@ pub(super) const LINE: PartKey = PartKey::new("line");
 pub(super) const START: PartKey = PartKey::new("start");
 /// The end handle.
 pub(super) const END: PartKey = PartKey::new("end");
+/// The painted radial circle, an additional pointer target for the end.
+pub(super) const RADIUS: PartKey = PartKey::new("radius");
 /// Colour stop `i`: `STOP.at(i)`.
 pub(super) const STOP: PartKey = PartKey::new("stop");
 /// The diamond after colour stop `i`: `MIDPOINT.at(i)`.
@@ -109,8 +112,22 @@ impl GradientOverlay<'_> {
                 }
             }
         }
+        if self.style == GradientStyle::Radial {
+            let sense = if live { Sense::HOVER | Sense::DRAG } else { Sense::HOVER };
+            cx.part(RADIUS, radius_hit_shape(start, end))
+                .sense(sense)
+                .priority(HitPriority::new(HitLevel::Edge, 0))
+                .cursor(CursorIcon::Move)
+                .drag_cursor(CursorIcon::Grabbing);
+        }
         if live {
             cx.roving(Roving::new(NavShape::Flat).page(Some(1)));
         }
     }
+}
+
+fn radius_hit_shape(center: Pos2, end: Pos2) -> HitShape {
+    let radius = center.distance(end);
+    let outer = HitShape::circle(center, radius + LINE_REACH);
+    if radius > LINE_REACH { HitShape::excluding(outer, vec![(center, radius - LINE_REACH)]) } else { outer }
 }
