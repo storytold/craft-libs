@@ -422,6 +422,14 @@ impl PreviewPane<'_> {
         }
     }
 
+    fn wheel_zoom(&self, view: CanvasTransform, factor: f32, about: Vec2) -> CanvasTransform {
+        // Clamping to the interactive minimum from a smaller fit would zoom in.
+        if self.fit_below_min_zoom && factor < 1.0 && view.scale <= *self.view.range.start() {
+            return view;
+        }
+        Self::rescaled(view, view.scale * factor, &self.view.range, about)
+    }
+
     /// The zoom levels inside `range`, ascending: its ends and the base levels between them.
     fn levels(range: &RangeInclusive<f32>) -> Vec<f32> {
         let inside = ZOOM_STEPS.iter().copied().filter(|step| *step > *range.start() + ZOOM_EPSILON && *step < *range.end() - ZOOM_EPSILON);
@@ -608,7 +616,7 @@ impl Component for PreviewPane<'_> {
         if let Some(wheel) = cx.take_wheel() {
             if (wheel.zoom - 1.0).abs() > ZOOM_EPSILON {
                 let about = cx.hover_pos(WELL).map_or(Vec2::ZERO, |at| at - well.center());
-                next = Self::rescaled(next, next.scale * wheel.zoom, &self.view.range, about);
+                next = self.wheel_zoom(next, wheel.zoom, about);
             } else {
                 next.offset += wheel.scroll;
             }

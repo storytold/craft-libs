@@ -9,7 +9,7 @@ use craft_ui::patterns::form_dialogs::{
 };
 use craft_ui::runtime::requests::PathRequest;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -101,6 +101,14 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
         assert!(uv.width() > 0.99 && uv.height() > 0.99, "the complete picture is fitted: {uv:?}");
     };
     assert_whole_picture(&mut fixture);
+    let preview = fixture.by_label("Preview").expect("the preview well");
+    fixture.frame(vec![pointer::moved(preview.center())]);
+    fixture.frame(vec![pointer::zoom_wheel(-40.0)]).settle();
+    assert_whole_picture(&mut fixture);
+    fixture.frame(vec![pointer::zoom_wheel(40.0)]).settle();
+    let (_, uv) = painted(&mut fixture);
+    assert!(uv.width() < 0.99, "wheel zoom in still crops the picture: {uv:?}");
+
     let actual = fixture.by_label("Actual Pixels").expect("the real size control");
     fixture.click(&actual).settle();
     let (onscreen, uv) = painted(&mut fixture);
