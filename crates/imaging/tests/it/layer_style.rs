@@ -187,6 +187,36 @@ fn page_rig(kind: EffectKind, params: Option<StyleParams>) -> (Fixture, Rc<RefCe
     rig_of(host(draft, vec![spec]))
 }
 
+/// The Outer Glow page titles its rows in the reference application's three groups (storytold/photocraft#14944): each
+/// heading opens a named group holding its own controls and none of another group's, top to bottom.
+#[trial]
+fn outer_glow_shows_its_rows_in_titled_groups() {
+    let (fixture, _host) = page_rig(EffectKind::OuterGlow, None);
+    let tree = fixture.tree();
+    let within = |child: &Target, group: &Target| {
+        std::iter::successors(tree.parent_of_key(child.node), |node| tree.parent_of_key(*node)).any(|node| node == group.node)
+    };
+    let groups = [
+        ("Structure", vec![(Role::COMBO_BOX, "Blend Mode"), (Role::SLIDER, "Opacity"), (Role::SLIDER, "Noise"), (Role::COLOR_WELL, "Color")]),
+        ("Elements", vec![(Role::COMBO_BOX, "Technique"), (Role::SLIDER, "Spread"), (Role::SLIDER, "Size")]),
+        ("Quality", vec![(Role::SLIDER, "Range")]),
+    ];
+    let mut above = f32::NEG_INFINITY;
+    for (title, _) in &groups {
+        let group = one(&fixture, Role::GROUP, title);
+        let heading = one(&fixture, Role::HEADING, title);
+        assert!(within(&heading, &group), "the {title} heading titles its group");
+        assert!(heading.rect.top() > above, "{title} comes below the group before it");
+        above = heading.rect.top();
+        for (other, other_rows) in &groups {
+            for &(role, label) in other_rows {
+                let inside = within(&one(&fixture, role, label), &group);
+                assert_eq!(inside, other == title, "{label} is {}in the {title} group", if other == title { "" } else { "not " });
+            }
+        }
+    }
+}
+
 /// Bevel & Emboss offers the five styles in the reference application's menu order, and a stored Stroke Emboss shows
 /// by name rather than as a blank.
 #[trial]
