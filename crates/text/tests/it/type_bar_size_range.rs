@@ -194,7 +194,10 @@ fn a_clamped_size_is_reported_in_the_unit_the_field_shows() {
     let (start, end, kept) = (*report.range.start(), *report.range.end(), report.kept);
     assert!((start - 0.01 / 72.0).abs() < 1e-9 && (end - 18.0).abs() < 1e-9, "the ends are the bar's range, in inches: {start} to {end}");
     assert!((kept - start).abs() < 1e-12, "the kept value is that minimum: {kept}");
-    assert_eq!(report.decimals, 3..=3, "the unit's own decimals, which are more than the two the points range needs");
+    let places = *report.decimals.end();
+    assert_eq!(report.decimals, places..=places, "both ends are named at one count of decimals");
+    assert!(places >= 3, "at least the unit's own decimals: {places}");
+    assert!((start * 10f64.powi(places as i32)).round() != 0.0, "the minimum does not write as 0 at {places} decimals: {start}");
     assert!(!report.whole, "the ends are fractions, so a message built on this data does not say whole numbers");
 }
 
