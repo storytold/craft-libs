@@ -74,7 +74,7 @@ async-channel = { version = "2", optional = true }
 async-io = { version = "2", optional = true }
 async-process = { version = "2", optional = true }
 x11rb = { version = "0.13", default-features = false, features = ["image", "randr"], optional = true }
-getrandom = { version = "0.3", optional = true }
+getrandom = { version = "0.4", optional = true }
 libc = { version = "0.2", optional = true }
 
 # Wayland's offer list; the version arboard (feature `wayland-data-control`) already locks.
@@ -103,14 +103,14 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 
 # Diagnostics uses sysinfo (MIT) on the desktop. On macOS and Windows usage also reads the available memory through it.
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
-sysinfo = { version = "=0.39.6", default-features = false, features = ["system"], optional = true }
+sysinfo = { version = "=0.40.3", default-features = false, features = ["system"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = { version = "5.3.1", features = ["std"], optional = true }
 # The clipboard's enhanced metafile records (`GetEnhMetaFileBits`).
 craft-win32 = { workspace = true, optional = true }
 # The system's reduced-motion setting (`UISettings`).
-windows = { version = "0.62", features = ["UI_ViewManagement"], optional = true }
+windows = { version = "0.101", features = ["UI_ViewManagement"], optional = true }
 xcap = { version = "=0.9.8", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -118,7 +118,7 @@ wasm-bindgen = { version = "0.2", optional = true }
 js-sys = { version = "0.3", optional = true }
 web-sys = { version = "0.3", features = ["Window", "Document", "HtmlElement", "HtmlAnchorElement", "Blob", "BlobPropertyBag", "Url", "Node", "Element", "MediaQueryList", "File", "Performance"], optional = true }
 # `file-handle-inner`: a by-reference pick keeps the picked `web_sys::File` (`FileHandle::inner`).
-rfd = { version = "0.17.2", default-features = false, features = ["file-handle-inner"], optional = true }
+rfd = { version = "0.18.0", default-features = false, features = ["file-handle-inner"], optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 
 [dev-dependencies]

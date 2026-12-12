@@ -58,8 +58,8 @@ craft-ps = { path = "crates/ps", version = "=0.1.0" }
 craft-pdn = { path = "crates/pdn" }
 craft-plate-test = { path = "crates/plate-test" }
 pdf-writer = "0.15"
-miniz_oxide = "0.8"
-weezl = "0.1"
+miniz_oxide = "0.9"
+weezl = "0.2"
 skrifa = "0.47"
 krilla = { version = "=0.8.2", default-features = false, features = ["raster-images"] }
 hayro = { version = "=0.7.1", default-features = false }
@@ -293,7 +293,7 @@ egui = { version = "0.37", default-features = false }
 bitflags = "2"
 md5 = { package = "md-5", version = "0.10", default-features = false }
 jxl-oxide = { version = "0.12", default-features = false }
-jixel = "=0.3.4"
+jixel = "=0.5.15"
 rayon = "1"
 scoped-tls = "1"
 smallvec = "1"
@@ -306,8 +306,8 @@ encoding_rs = "0.8"
 # All date/time conversion goes through chrono (no hand-rolled calendar code beyond the 400-year range extension; AGENTS.md).
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 # Foundation crates for craft-gpu-wgpu. The versions match the ones the app repos already pin.
-pollster = "0.4"
-wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+pollster = "1.0"
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
