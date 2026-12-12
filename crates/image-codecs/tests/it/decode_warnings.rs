@@ -628,6 +628,18 @@ fn damaged_png_image_data_stays_an_error() {
     assert_eq!(decode(&good[..at + len * 3 / 4]).unwrap().warnings, [PNG_TRUNCATED], "the same cut of good data decodes");
     assert!(decode(&bad[..at + len * 3 / 4]).is_err(), "a bad filter byte");
 
+    // One whole row, then a filter byte and eight samples of the next, cut off inside a stored
+    // block: a bad filter byte in the unfinished row is damage too.
+    let rows = png_rows(64, 0, 8, 4);
+    for (filter, cut_ok) in [(0, true), (9, false)] {
+        let raw = [&rows[0][..], &[filter], &rows[1][1..9]].concat();
+        let block = [&[0x78, 0x01, 0x00][..], &130u16.to_le_bytes(), &(!130u16).to_le_bytes(), &raw].concat();
+        let png = png_file(64, 0, 8, &[], &[&block[..], &[0; 64]].concat());
+        let (at, _) = idat(&png);
+        let got = decode(&png[..at + block.len()]);
+        assert_eq!(got.as_ref().ok().map(|img| img.warnings.clone()), cut_ok.then(|| vec![PNG_TRUNCATED]), "filter {filter} in the cut row");
+    }
+
     // Ten rows in a stored block, then a block of the reserved type, cut off after it.
     let rows = png_rows(64, 0, 8, 5);
     let raw = rows[..10].concat();

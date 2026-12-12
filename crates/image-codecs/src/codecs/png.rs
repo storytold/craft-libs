@@ -16,23 +16,57 @@ const METERS_PER_INCH: f32 = 0.0254;
 /// Deflate's largest expansion: a 258-byte match coded in two bits, 1032 bytes out per byte in.
 const MAX_DEFLATE_RATIO: u64 = 1032;
 
-/// The bytes of the file's first run of IDAT chunks, as much of each chunk as the file holds. The image is inflated
+/// The data of the file's first run of IDAT chunks, as much of each chunk as the file holds. The image is inflated
 /// from these alone: ancillary chunks (text, ICC, an unused trailing run) hold no pixels, and the decoder refuses
 /// an IDAT after other chunks.
-fn idat_bytes(b: &[u8]) -> u64 {
-    let (mut p, mut total, mut in_run) = (8usize, 0u64, false);
-    while let (Some(len), Some(kind)) = (b.get(p..p.saturating_add(4)), b.get(p.saturating_add(4)..p.saturating_add(8))) {
-        let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
-        let data = p.saturating_add(8);
-        if kind == b"IDAT" {
-            in_run = true;
-            total = total.saturating_add(len.min(b.len().saturating_sub(data)) as u64);
-        } else if in_run {
-            break;
+fn idat_chunks(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let (mut p, mut in_run) = (8usize, false);
+    std::iter::from_fn(move || {
+        while let (Some(len), Some(kind)) = (b.get(p..p.saturating_add(4)), b.get(p.saturating_add(4)..p.saturating_add(8))) {
+            let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
+            let data = p.saturating_add(8);
+            p = data.saturating_add(len).saturating_add(4);
+            if kind == b"IDAT" {
+                in_run = true;
+                return Some(b.get(data..data.saturating_add(len).min(b.len())).unwrap_or_default());
+            } else if in_run {
+                break;
+            }
         }
-        p = data.saturating_add(len).saturating_add(4);
+        p = usize::MAX;
+        None
+    })
+}
+
+/// How many bytes [`idat_chunks`] holds.
+fn idat_bytes(b: &[u8]) -> u64 {
+    idat_chunks(b).map(|c| c.len() as u64).sum()
+}
+
+/// The decompressed image data's byte at `at` (the filter byte of a row the file was cut off in),
+/// if the file holds it. png checks a row's filter byte only once the row is whole.
+fn inflated_byte(b: &[u8], at: u64) -> Result<Option<u8>, CodecError> {
+    let mut z = flate2::Decompress::new(true);
+    let mut scratch = vec![0; 32 * 1024];
+    for mut input in idat_chunks(b) {
+        while !input.is_empty() {
+            let (before_in, before_out) = (z.total_in(), z.total_out());
+            // Never inflate past `at`, so the byte at `at` is the last one written.
+            let room = usize::try_from(at.saturating_add(1).saturating_sub(before_out)).unwrap_or(usize::MAX).min(scratch.len());
+            let out = scratch.get_mut(..room).unwrap_or_default();
+            let status = z.decompress(input, out, flate2::FlushDecompress::None).map_err(err)?;
+            let wrote = usize::try_from(z.total_out().saturating_sub(before_out)).unwrap_or(0);
+            if z.total_out() > at {
+                return Ok(wrote.checked_sub(1).and_then(|i| scratch.get(i).copied()));
+            }
+            let read = usize::try_from(z.total_in().saturating_sub(before_in)).unwrap_or(0);
+            if status == flate2::Status::StreamEnd || (read == 0 && wrote == 0) {
+                return Ok(None);
+            }
+            input = input.get(read..).unwrap_or_default();
+        }
     }
-    total
+    Ok(None)
 }
 
 /// The most bytes `idat` bytes of zlib data can inflate to, with the 1 MiB of slack
@@ -460,6 +494,11 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
                         // A file cut off inside its image data keeps the rows that decoded, as Word
                         // draws it; damaged data (deflate, filter, checksum) stays an error.
                         Err(png::DecodingError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof && self.rows > 0 => {
+                            let row_len = self.reader.info().raw_row_length_from_width(self.width) as u64;
+                            let filter_at = (self.rows as u64).saturating_mul(row_len);
+                            if let Some(filter @ 5..) = inflated_byte(self.bytes.as_ref(), filter_at)? {
+                                return Err(err(format!("unknown filter method {filter} in the row the file is cut off in")));
+                            }
                             row.fill(0);
                             self.truncated = true;
                         }
