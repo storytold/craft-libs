@@ -2,9 +2,41 @@
 //! and an open submenu stays open while the pointer heads for it across other rows.
 
 use craft_ui::buttons::Button;
-use craft_ui::contract::{MemoProps, MemoView, Show as _, ShowContainer as _, Trigger};
-use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::contract::{Entry, MemoProps, MemoView, PopupKind, Role, Show as _, ShowContainer as _, Trigger};
+use craft_ui::menu::{GroupItem, Menu, MenuItem, PanelMenu, PanelRow};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, pointer, trial};
+
+#[trial]
+fn a_disabled_panel_submenu_keeps_its_popup_semantics_without_opening() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Panel").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            PanelMenu::new(
+                vec![
+                    PanelRow::DisabledSubmenu("Unavailable".into()),
+                    PanelRow::Submenu("Available".into(), vec![PanelRow::Item(Entry::new(GroupItem::ClosePanel, "Close"))]),
+                ],
+                Vec::new(),
+            )
+            .show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the panel menu opener");
+    fixture.click(&opener).settle();
+
+    let unavailable = fixture.by_label("Unavailable").expect("the disabled submenu");
+    assert!(fixture.tree().is_disabled_key(unavailable.node));
+    assert_eq!(fixture.tree().has_popup_of(unavailable.node), Some(PopupKind::Menu));
+    let open_menus = fixture.by_role(Role::MENU).len();
+    fixture.click(&unavailable).settle();
+    assert_eq!(fixture.by_role(Role::MENU).len(), open_menus, "the disabled row opens no submenu");
+    assert!(fixture.by_label("Unavailable").is_some(), "the parent menu stays open");
+
+    let available = fixture.by_label("Available").expect("the enabled submenu");
+    fixture.frame(vec![pointer::moved(available.center())]).idle(1);
+    assert!(fixture.by_label("Close").is_some(), "an enabled panel submenu still opens");
+}
 
 /// A menu with two submenu rows, Recent and Templates, the first with a submenu taller than the rows below it.
 fn open_menu() -> Fixture {

@@ -44,6 +44,8 @@ pub enum PanelRow {
     Item(Entry<GroupItem>),
     /// A row that opens a submenu.
     Submenu(Label, Vec<PanelRow>),
+    /// An unavailable submenu. The row keeps its submenu arrow and is exposed as disabled.
+    DisabledSubmenu(Label),
     /// A command row that runs its alternate's command while the alternate's modifiers are held, as the bar's rows do.
     Alternated(CommandRef, super::Alternate),
     /// A command row that shows the caller's shortcut text in place of its command's chord: a row that runs one
@@ -137,6 +139,13 @@ impl PanelMenu {
                     Menu::submenu_row(ui, label.clone(), |ui, _| Self::rows(ui, rows, picked));
                 }
             },
+            PanelRow::DisabledSubmenu(label) => {
+                let mut item = MenuItem::submenu(label.clone()).enabled(false);
+                if let Some(key) = key {
+                    item = item.automation_key(key);
+                }
+                item.show(ui);
+            }
             PanelRow::Alternated(command, alternate) => {
                 // The alternate swaps the command only; the salt is the row's own command, so hover and focus stay
                 // on the row through the swap.
