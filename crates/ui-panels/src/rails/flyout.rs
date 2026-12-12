@@ -378,12 +378,16 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             if !own.is_empty() {
                 face.tooltip(Label::from(own));
             }
-        } else if let Some(resolved) = self.lead(&laid).filter(|_| !tipped) {
-            let title = Self::face_title(&laid, resolved);
-            face.tooltip(match &resolved.chord_text {
-                Some(chord) => Label::from(format!("{title} ({chord})")),
-                None => Label::Shared(title),
-            });
+        } else if let Some(resolved) = self.lead(&laid) {
+            if !tipped {
+                let title = Self::face_title(&laid, resolved);
+                face.tooltip(match &resolved.chord_text {
+                    Some(chord) => Label::from(format!("{title} ({chord})")),
+                    None => Label::Shared(title),
+                });
+            }
+        } else if !own.is_empty() && !tipped {
+            face.tooltip(Label::from(own));
         }
         if self.has_flyout() {
             // The corner square holds the painted triangle and its inset. Its padding around them ends where the
