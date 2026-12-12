@@ -53,6 +53,8 @@ On macOS and Windows the windowing library drops some of the pen's fields, and t
 With the `egui` feature, `egui::Tablet` starts the reader that fits an egui app's main window and, from
 `raw_input_hook`, gives each frame the pen's pressure (`egui::pen_force`), on native Wayland (with the `wayland`
 feature as well) the pen's moves and presses as pointer input, and every sample to an optional callback.
+In a browser (wasm32), `egui::Tablet::start_web` listens to the page canvas's pointer events (`web`), whose
+`PointerEvent.pressure` eframe's egui events leave out, and gives each frame that pressure the same way.
 
 The macOS and WinTab readers report the same `Sample` type as the X11 reader, with tilt and rotation in radians
 (rotation −π..=π) and `wheel: None`.
