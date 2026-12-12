@@ -288,6 +288,34 @@ fn a_new_empty_group_takes_a_center_drop_and_a_plain_layer_does_not() {
     );
 }
 
+/// An empty group whose effects rows show still takes a drop on its middle inside it: the effects rows under it are not
+/// a place beside the group. (storytold/photocraft#21728)
+#[trial]
+fn an_empty_group_with_open_effects_takes_a_center_drop() {
+    let mut tree = FakeLayers::default();
+    let group = tree.add(None, LayerInfo::new("Styled group", LayerKind::Group), false);
+    tree.layer_mut(group).info.has_effects = true;
+    tree.layer_mut(group).effects_open = true;
+    tree.layer_mut(group).effects = Some(craft_layers::ui::mock::effects(&["Drop Shadow"]));
+    tree.add(None, LayerInfo::new("Plain layer", LayerKind::Pixel), false);
+    let source = tree.add(None, LayerInfo::new("Dragged layer", LayerKind::Pixel), false);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged layer").center();
+
+    let to = at(&row(&fixture, "Styled group"), 0.5);
+    assert_eq!(
+        dropped(&mut fixture, &app, from, to),
+        Some((vec![source], group, LayerPosition::Into, false)),
+        "the middle of an empty group with open effects lands inside it"
+    );
+    let to = at(&row(&fixture, "Styled group"), 0.1);
+    assert_eq!(
+        dropped(&mut fixture, &app, from, to),
+        Some((vec![source], group, LayerPosition::Before, false)),
+        "its top edge still lands before it"
+    );
+}
+
 /// With the rows focused on a layer that has effects, Shift+Right opens its effects and Shift+Left closes them.
 #[trial]
 fn shift_right_and_left_open_and_close_the_active_layers_effects() {

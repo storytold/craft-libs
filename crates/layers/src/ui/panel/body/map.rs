@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use super::super::Session;
 use super::super::context::PanelContext;
-use super::super::drag::{LayersDrag, drop_event, host_drop_place, part_drop_event};
+use super::super::drag::{LayersDrag, drop_event, holds_layers, host_drop_place, part_drop_event};
 use super::super::events::{ActivateOn, LayerColumn, LayerSelect, LayerToggle, LayersEvent, MenuTarget};
 use super::super::menu::{OpenMenu, shared_label};
 use super::super::row::{EYE, FX_PART, LOCK_PART, NAME, OPTIONS_PART};
@@ -30,6 +30,7 @@ pub(super) fn map_events<T: LayerTree>(
     events: &mut Vec<LayersEvent<T::Id>>,
 ) {
     let tree = cx.tree;
+    let holds = |id: &T::Id| holds_layers(tree, id);
     let clicks: Vec<(LayerRowKey<T::Id>, ThumbTarget, Mods, u32)> = list
         .iter()
         .filter_map(|event| match event {
@@ -127,12 +128,12 @@ pub(super) fn map_events<T: LayerTree>(
             CollectionEvent::EmptyContextMenu { .. } => {
                 session.menu = Some(OpenMenu::Row(MenuTarget { row: None, part: None, on_selection: false }));
             }
-            CollectionEvent::Reorder(edit) => events.extend(drop_event(edit, order, parent_of, filtered)),
+            CollectionEvent::Reorder(edit) => events.extend(drop_event(edit, order, parent_of, &holds, filtered)),
             CollectionEvent::Dropped { at, op, payload, .. } => match payload.get::<LayersDrag<T::Id>>() {
                 Some(drag) => events.extend(part_drop_event(cx.list, drag, &at, op, Arc::from(cx.words.list.as_str()))),
                 // Only the host's payload type is taken besides the panel's own drag.
                 None => {
-                    if let Some((target, position)) = host_drop_place(order, parent_of, &at) {
+                    if let Some((target, position)) = host_drop_place(order, parent_of, &holds, &at) {
                         events.push(LayersEvent::host_drop(payload, target, position, op == DropOperation::Copy));
                     }
                 }

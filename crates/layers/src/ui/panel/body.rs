@@ -23,7 +23,7 @@ use egui::Ui;
 
 use super::Session;
 use super::context::PanelContext;
-use super::drag::{LayersDrag, accepts_drop, accepts_part_drop, clip_cursor, host_drop_place, layer_drop};
+use super::drag::{LayersDrag, accepts_drop, accepts_part_drop, clip_cursor, holds_layers, host_drop_place, layer_drop};
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
 use crate::ui::tree::{LayerRowKey, LayerTree};
@@ -67,9 +67,10 @@ pub(super) fn show_body<T: LayerTree>(
     }
     columns.push(ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)));
     let parent_of = |id: &T::Id| tree.parent(id);
+    let holds = |id: &T::Id| holds_layers(tree, id);
     let ctx = ui.ctx().clone();
     let list_id = cx.list;
-    let host_place = |at: &DropAt<LayerRowKey<T::Id>>| host_drop_place(order, &parent_of, at);
+    let host_place = |at: &DropAt<LayerRowKey<T::Id>>| host_drop_place(order, &parent_of, &holds, at);
 
     let mut list = List::new(cx.words.list.clone())
         .id(cx.list)
@@ -137,7 +138,7 @@ pub(super) fn show_body<T: LayerTree>(
 
     let mut events: Vec<LayersEvent<T::Id>> = reveal.opens.iter().cloned().map(LayersEvent::Open).collect();
     let drop_preview = match &out.pending_drop {
-        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => match layer_drop(mv, order, &parent_of, filtered) {
+        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => match layer_drop(mv, order, &parent_of, &holds, filtered) {
             Some(LayerDrop::Layers(layers)) => Some(layers),
             _ => None,
         },

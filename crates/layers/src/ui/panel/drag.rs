@@ -67,6 +67,16 @@ fn sub_row_group<K>(key: &LayerRowKey<K>) -> Option<SubRowGroup> {
     }
 }
 
+/// Whether layer `id` holds layers or can take them, so the middle of its row drops inside it: a group, a sublayer
+/// under its parent, or a layer with children.
+pub(super) fn holds_layers<T: LayerTree>(tree: &T, id: &T::Id) -> bool {
+    match tree.info(id).kind {
+        LayerKind::Group => true,
+        LayerKind::Layer if tree.parent(id).is_some() => true,
+        _ => !tree.children(Some(id)).is_empty(),
+    }
+}
+
 /// The rows of `order` that stay once the rows `mv` moves are taken out, and the position `mv` lands at among them.
 fn landing<'o, K: PartialEq>(order: &'o [LayerRowKey<K>], mv: &ReorderMove<LayerRowKey<K>>) -> (Vec<&'o LayerRowKey<K>>, usize) {
     let remaining: Vec<&LayerRowKey<K>> = order.iter().filter(|key| !mv.keys.contains(key)).collect();
@@ -81,10 +91,17 @@ pub(super) fn host_place<K: Clone + PartialEq>(
     mv: &ReorderMove<LayerRowKey<K>>,
     order: &[LayerRowKey<K>],
     parent_of: &dyn Fn(&K) -> Option<K>,
+    holds: &dyn Fn(&K) -> bool,
     relaxed: bool,
 ) -> Option<(K, LayerPosition)> {
     let (remaining, to) = landing(order, mv);
     let parent = mv.parent.as_ref().map(|key| key.layer().clone());
+    // The place right below the row of the group it lands in is the group's first slot.
+    let first_slot = parent.clone().filter(|group| to > 0 && matches!(remaining[to - 1], LayerRowKey::Layer(id) if id == group));
+    // A layer that holds layers takes it even when its effects rows show between its row and its first child.
+    if let Some(group) = first_slot.clone().filter(|group| holds(group)) {
+        return Some((group, LayerPosition::Into));
+    }
     // A place beside a layer's effects or Smart Filter rows is below that layer. The list lays those rows under the
     // layer as its children, so the place has the layer as `parent` when it is above or between them.
     let sub_row_owner = [to.checked_sub(1).and_then(|at| remaining.get(at)), remaining.get(to)]
@@ -97,7 +114,7 @@ pub(super) fn host_place<K: Clone + PartialEq>(
     {
         return Some((owner.clone(), LayerPosition::After));
     }
-    if let Some(group) = parent.clone().filter(|group| to > 0 && matches!(remaining[to - 1], LayerRowKey::Layer(id) if id == group)) {
+    if let Some(group) = first_slot {
         return Some((group, LayerPosition::Into));
     }
     let fits = |id: &K| relaxed || parent_of(id) == parent;
@@ -123,11 +140,14 @@ pub(super) fn host_place<K: Clone + PartialEq>(
 pub(super) fn host_drop_place<K: Clone + PartialEq>(
     order: &[LayerRowKey<K>],
     parent_of: &dyn Fn(&K) -> Option<K>,
+    holds: &dyn Fn(&K) -> bool,
     at: &DropAt<LayerRowKey<K>>,
 ) -> Option<(K, LayerPosition)> {
     match at {
         DropAt::Onto(LayerRowKey::Layer(id)) => Some((id.clone(), LayerPosition::Into)),
-        DropAt::Gap { key: Some(key), insert, .. } => host_place(&ReorderMove::new(key.clone(), Vec::new(), *insert, false), order, parent_of, true),
+        DropAt::Gap { key: Some(key), insert, .. } => {
+            host_place(&ReorderMove::new(key.clone(), Vec::new(), *insert, false), order, parent_of, holds, true)
+        }
         _ => None,
     }
 }
@@ -139,6 +159,7 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
     mv: &ReorderMove<LayerRowKey<K>>,
     order: &[LayerRowKey<K>],
     parent_of: &dyn Fn(&K) -> Option<K>,
+    holds: &dyn Fn(&K) -> bool,
     relaxed: bool,
 ) -> Option<LayerDrop<K>> {
     if mv.keys.is_empty() {
@@ -146,7 +167,7 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
     }
     if mv.keys.iter().all(LayerRowKey::is_layer) {
         let layers: Vec<K> = mv.keys.iter().map(|key| key.layer().clone()).collect();
-        let (target, position) = host_place(mv, order, parent_of, relaxed)?;
+        let (target, position) = host_place(mv, order, parent_of, holds, relaxed)?;
         return Some(LayerDrop::Layers(LayerMove::new(layers, target, position, mv.copy)));
     }
     let (remaining, to) = landing(order, mv);
@@ -187,7 +208,8 @@ pub(super) fn accepts_drop<T: LayerTree>(
     let moved_before = order[..insert.min(order.len())].iter().filter(|key| drag.keys.contains(key)).count();
     let mv = ReorderMove::new(drag.grabbed.clone(), drag.keys.clone(), insert.saturating_sub(moved_before), mods.alt);
     let parent_of = |id: &T::Id| tree.parent(id);
-    match layer_drop(&mv, order, &parent_of, true) {
+    let holds = |id: &T::Id| holds_layers(tree, id);
+    match layer_drop(&mv, order, &parent_of, &holds, true) {
         Some(LayerDrop::Layers(layers)) => {
             let parent = match layers.position {
                 LayerPosition::Into => Some(layers.target.clone()),
@@ -268,11 +290,12 @@ pub(super) fn drop_event<K: Clone + PartialEq>(
     edit: EditEvent<ReorderMove<LayerRowKey<K>>>,
     order: &[LayerRowKey<K>],
     parent_of: &dyn Fn(&K) -> Option<K>,
+    holds: &dyn Fn(&K) -> bool,
     relaxed: bool,
 ) -> Option<LayersEvent<K>> {
     match edit {
         EditEvent::Set { after, label, .. } => {
-            let drop = layer_drop(&after, order, parent_of, relaxed)?;
+            let drop = layer_drop(&after, order, parent_of, holds, relaxed)?;
             Some(LayersEvent::Drop(EditEvent::set(Mixed::Mixed, drop, label, None)))
         }
         _ => None,
