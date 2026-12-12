@@ -1,5 +1,6 @@
 use super::{Align, FBlock, FTable, Fmt, HashMap, Inline, Kind, Para, RevMark, Rgb, VAlign, mime_of, model};
 use craft_wordmodel::control::ControlKind;
+use craft_wordmodel::numbering::{LevelSuffix, Numbering};
 use craft_wordmodel::props::{Border, BorderStyle, Borders, LineSpacing};
 
 mod charts;
@@ -31,6 +32,7 @@ struct ListOut {
     ordered: bool,
     label: Option<model::Label>,
     start: u32,
+    suffix: LevelSuffix,
 }
 
 /// WordCraft number format → ODF's `style:num-format` (ODF 1.3 §19.500); formats ODF lacks are
@@ -97,13 +99,13 @@ pub(super) const GRAPHICS_PARENT: &str = "\u{0}graphics";
 /// level's kind as its first item there says. An item of another list, or (lists not told apart)
 /// a top-level item of the other kind, starts a new list; with section wrappers (`wraps`), so
 /// does an item opening a section, and one closing a section ends it.
-fn list_run(blocks: &[FBlock], start: usize, wraps: bool) -> (usize, [ListOut; 9], u32) {
+fn list_run(blocks: &[FBlock], start: usize, wraps: bool, numbering: &Numbering) -> (usize, [ListOut; 9], u32) {
     let p = match blocks.get(start) {
         Some(FBlock::Para(p)) => p,
-        _ => return (start.saturating_add(1), [ListOut { ordered: false, label: None, start: 1 }; 9], 0),
+        _ => return (start.saturating_add(1), [ListOut { start: 1, ..Default::default() }; 9], 0),
     };
     let mut id = p.list.map(|l| l.list);
-    let first = ListOut { ordered: p.list.is_some_and(|l| l.ordered), label: None, start: 1 };
+    let first = ListOut { ordered: p.list.is_some_and(|l| l.ordered), start: 1, ..Default::default() };
     let mut kinds = [first; 9];
     let mut seen = [false; 9];
     let mut i = start;
@@ -136,7 +138,10 @@ fn list_run(blocks: &[FBlock], start: usize, wraps: bool) -> (usize, [ListOut; 9
             && !*s
         {
             *s = true;
-            *k = ListOut { ordered: li.ordered, label: li.label, start: li.start };
+            // Flow retains the original list instance here even when its optional numbering
+            // counter ID is disabled. Resolve the effective level, including instance overrides.
+            let suffix = numbering.level(li.list, li.level.min(8)).map_or(LevelSuffix::Tab, |level| level.suffix);
+            *k = ListOut { ordered: li.ordered, label: li.label, start: li.start, suffix };
         }
         i += 1;
         if wrap.is_some_and(|w| w.1 > 0) {
@@ -242,7 +247,9 @@ pub(super) struct Writer {
     text_styles: Vec<(String, String)>,
     /// Automatic paragraph styles: (parent, properties XML, master page) → name.
     para_styles: Vec<((String, String, String), String)>,
-    /// List styles: each level's kind, label and start.
+    /// Original numbering for the list styles generated from Flow.
+    pub(super) numbering: std::sync::Arc<Numbering>,
+    /// List styles: each level's kind, label, start and separator.
     list_styles: Vec<[ListOut; 9]>,
     /// The `xml:id` of the first list written for each flow list number, so a list that shows
     /// up again continues it.
@@ -987,7 +994,7 @@ impl Writer {
                 }
                 FBlock::Para(p) if p.list.is_some() || model::continues_list(blocks, i).is_some() => {
                     let start = i;
-                    let (end, kinds, id) = list_run(blocks, start, self.wraps_at(depth));
+                    let (end, kinds, id) = list_run(blocks, start, self.wraps_at(depth), &self.numbering);
                     i = end;
                     // The sections kept as read its first item opens and its last closes, around it.
                     let wrap_of = |k: usize| match blocks.get(k) {
@@ -1156,8 +1163,13 @@ impl Writer {
                     Some(Align::Center) => " fo:text-align=\"center\"",
                     _ => "",
                 };
+                let followed_by = match out.suffix {
+                    LevelSuffix::Tab => "listtab",
+                    LevelSuffix::Space => "space",
+                    LevelSuffix::Nothing => "nothing",
+                };
                 let props = format!(
-                    "<style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"{align}><style:list-level-label-alignment text:label-followed-by=\"listtab\" text:list-tab-stop-position=\"{}\" fo:text-indent=\"{}\" fo:margin-left=\"{}\"/></style:list-level-properties>",
+                    "<style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"{align}><style:list-level-label-alignment text:label-followed-by=\"{followed_by}\" text:list-tab-stop-position=\"{}\" fo:text-indent=\"{}\" fo:margin-left=\"{}\"/></style:list-level-properties>",
                     pt(indent),
                     pt(-hanging),
                     pt(indent)

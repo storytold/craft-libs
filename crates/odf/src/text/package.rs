@@ -1111,6 +1111,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     // Paragraphs kept as read name their own automatic styles: WordCraft's take another prefix.
     let kept = doc.kept.of("odt");
     let mut w = if kept.is_some() { Writer::with_prefix(KEPT_PREFIX) } else { Writer::default() };
+    w.numbering = std::sync::Arc::clone(&doc.numbering);
     w.stacking = super::frames::stacking(doc)?;
     w.note_numbers = Some([false, true].map(|endnote| {
         let o = doc.note_options(&doc.last_section, endnote);
@@ -1244,6 +1245,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         )
     );
     let mut hw = Writer::with_prefix(if kept.is_some() { "wcM" } else { "M" });
+    hw.numbering = std::sync::Arc::clone(&w.numbering);
     // Headers' and footers' new pictures and objects skip the kept files' names too.
     hw.reserved = std::sync::Arc::clone(&w.reserved);
     hw.read_names = std::sync::Arc::clone(&w.read_names);

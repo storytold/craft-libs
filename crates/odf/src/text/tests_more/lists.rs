@@ -168,6 +168,54 @@ fn list_level_positions_are_read_and_written() {
 }
 
 #[test]
+fn generated_list_styles_preserve_the_effective_label_separator() {
+    use crate::text::tests::{content_of, export_model};
+    use craft_wordmodel::numbering::{Level, LevelSuffix};
+
+    let cases =
+        [("space", ["Harbor alpha", "Harbor beta"]), ("nothing", ["Meadow alpha", "Meadow beta"]), ("listtab", ["Orchard alpha", "Orchard beta"])];
+    let body: String = cases.iter().map(|(_, rows)| list("N", rows, "")).collect();
+    let mut d = doc(&number("N", "1", "", ".", ""), &body);
+    let nums = [0, 2, 4].map(|i| d.body[i].as_para().unwrap().props.numbering.unwrap().num);
+    assert!(nums[0] != nums[1] && nums[0] != nums[2] && nums[1] != nums[2]);
+
+    // Give all instances the same abstract tab setting. The first two override the effective
+    // level as a DOCX w:lvlOverride would, while the third inherits the abstract definition.
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    let abstract_id = numbering.num(nums[2]).unwrap().abstract_id;
+    let level = &mut numbering.abstracts.iter_mut().find(|a| a.id == abstract_id).unwrap().levels[0];
+    *level = Level { indent: 42.0, hanging: 12.0, ..Level::default() };
+    let level = level.clone();
+    for (num, suffix) in nums.into_iter().zip([LevelSuffix::Space, LevelSuffix::Nothing]) {
+        let instance = numbering.nums.iter_mut().find(|n| n.id == num).unwrap();
+        instance.abstract_id = abstract_id;
+        instance.level_overrides = vec![(0, Level { suffix, ..level.clone() })];
+    }
+
+    let content = content_of(&export_model(&d).unwrap());
+    let xml = craft_xml::parse(content.as_bytes()).unwrap();
+    let styles = xml.child("office:automatic-styles").unwrap();
+    let text = xml.child("office:body").unwrap().child("office:text").unwrap();
+    let lists: Vec<_> = text.els().filter(|node| node.name == "text:list").collect();
+    assert_eq!(lists.len(), cases.len());
+    for (list, (suffix, rows)) in lists.into_iter().zip(cases) {
+        let name = list.attr("text:style-name").unwrap();
+        let style = styles.els().find(|style| style.name == "text:list-style" && style.attr("style:name") == Some(name)).unwrap();
+        let level = style.els().find(|level| level.attr("text:level") == Some("1")).unwrap();
+        let alignment = level.child("style:list-level-properties").unwrap().child("style:list-level-label-alignment").unwrap();
+        assert_eq!(alignment.attr("text:label-followed-by"), Some(suffix), "{name}");
+        assert_eq!(alignment.attr("text:list-tab-stop-position"), Some("42pt"));
+        assert_eq!(alignment.attr("fo:margin-left"), Some("42pt"));
+        assert_eq!(alignment.attr("fo:text-indent"), Some("-12pt"));
+        let mut items = list.els().filter(|node| node.name == "text:list-item");
+        for row in rows {
+            assert_eq!(items.next().unwrap().child("text:p").unwrap().text(), row);
+        }
+        assert!(items.next().is_none());
+    }
+}
+
+#[test]
 fn a_list_items_further_paragraphs_are_paragraphs_with_no_number() {
     // LibreOffice writes an unnumbered entry as an item's second paragraph. It was joined to the
     // first by a line break, losing its paragraph, and so the first's markup too.
