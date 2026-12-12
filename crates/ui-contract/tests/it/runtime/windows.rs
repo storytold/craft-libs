@@ -2354,22 +2354,24 @@ fn a_window_work_area_uses_its_own_monitor_and_interface_zoom() {
     let second = Monitor::new(MonitorKey::new("second", [2560, 1600]), [1920, -400], [2560, 1600], 2.0).with_work_px([1984, -360], [2496, 1512]);
     system.set_monitors(vec![first, second]);
     let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system));
+    windows.root_env(RootEnv::new().scale(Scale::new(1.25)));
     let frame = || {
         windows.frame(vec![], vec![], |ui| {
             Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
         })
     };
     let (id, _) = builder_titled(&frame(), "tool");
-    windows.root_env(RootEnv::new().scale(Scale::new(1.25)));
-    frame();
     // With interface zoom this window starts at x=2250 px, on the second display. Native scale alone places it on the first.
-    let placed = Rect::from_min_size(Pos2::new(900.0, 80.0), Vec2::new(45.0, 60.0));
+    let placed = Rect::from_min_size(Pos2::new(900.0, 80.0), Vec2::new(300.0, 200.0));
     let reports =
         |scale| ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), native_pixels_per_point: Some(scale), ..ViewportInfo::default() };
     windows.child_info(reports(2.0));
     frame();
     frame();
     let host = WindowHost::of(&windows.ctx);
+    assert_eq!(windows.ctx.zoom_factor(), 1.25, "the kit reports the configured interface zoom");
+    assert_eq!(host.facts(id).and_then(|facts| facts.scale), Some(2.0), "the window reports its own display scale");
+    assert_eq!(host.monitor_of(id).map(|monitor| monitor.key.name).as_deref(), Some("second"));
     let expected = Rect::from_min_max(Pos2::new(1984.0, -360.0) / 2.5, Pos2::new(4480.0, 1152.0) / 2.5);
     assert_eq!(host.monitor_work_area(id), Some(expected));
     assert_eq!(host.monitors().len(), 2, "the work-area query keeps the regular monitor list");
@@ -2377,6 +2379,7 @@ fn a_window_work_area_uses_its_own_monitor_and_interface_zoom() {
     windows.child_info(reports(1.0));
     frame();
     frame();
+    assert_eq!(host.monitor_of(id).map(|monitor| monitor.key.name).as_deref(), Some("first"));
     assert_eq!(host.monitor_work_area(id), None, "known display bounds do not stand in for its unknown work area");
 }
 
