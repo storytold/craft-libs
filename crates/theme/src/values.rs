@@ -238,6 +238,9 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::SurfacePage => Same(T::SurfaceCanvas),
         T::SurfacePanel => Neutral(panel_step(mode)),
         T::SurfaceChrome => Same(T::SurfacePanel),
+        T::SurfaceLane => Same(T::SurfaceSunken),
+        // A step lighter than the panel in either mode, as a dialog's title strip stands apart from its body.
+        T::SurfaceTitle => Same(T::SurfaceRaised),
         T::SurfaceRaised => Anchored(pick(4, 1)),
         T::SurfaceSunken => Anchored(1),
         // A filled tile rests on the theme's own hover fill, so the pointer adds only its edge.
@@ -289,6 +292,8 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         // is seen without standing out like an icon (photocraft#16406).
         T::LineGrip => Anchored(pick(5, 4)),
         T::LineFocus => Accent(9),
+        // Half strength over whatever it stands on, as FilmCraft's ganged view outline.
+        T::LineFocusWeak => Faded(T::LineFocus, 0x80),
         T::AccentSolid => Accent(9),
         T::AccentHover => Accent(SOLID_HOVER),
         T::AccentPressed => AccentMix { from: pressed_from, to: pressed_to, t: pressed_t },
@@ -304,24 +309,28 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::AccentText => Accent(11),
         T::AccentOnSoft => Same(T::AccentText),
         T::StatusGoodFg => Status(Good, 11),
+        T::StatusGoodOnNeutral => Same(T::StatusGoodFg),
         T::StatusGoodBg => Status(Good, 3),
         T::StatusGoodBorder => Status(Good, 7),
         T::StatusGoodSolid => Status(Good, 9),
         T::StatusGoodSolidHover => Status(Good, SOLID_HOVER),
         T::StatusGoodSolidPressed => pressed(Good),
         T::StatusWarnFg => Status(Warn, 11),
+        T::StatusWarnOnNeutral => Same(T::StatusWarnFg),
         T::StatusWarnBg => Status(Warn, 3),
         T::StatusWarnBorder => Status(Warn, 7),
         T::StatusWarnSolid => Status(Warn, 9),
         T::StatusWarnSolidHover => Status(Warn, SOLID_HOVER),
         T::StatusWarnSolidPressed => pressed(Warn),
         T::StatusBadFg => Status(Bad, 11),
+        T::StatusBadOnNeutral => Same(T::StatusBadFg),
         T::StatusBadBg => Status(Bad, 3),
         T::StatusBadBorder => Status(Bad, 7),
         T::StatusBadSolid => Status(Bad, 9),
         T::StatusBadSolidHover => Status(Bad, SOLID_HOVER),
         T::StatusBadSolidPressed => pressed(Bad),
         T::StatusInfoFg => Status(Info, 11),
+        T::StatusInfoOnNeutral => Same(T::StatusInfoFg),
         T::StatusInfoBg => Status(Info, 3),
         T::StatusInfoBorder => Status(Info, 7),
         T::StatusInfoSolid => Status(Info, 9),
@@ -334,12 +343,15 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::StateSelectedHover => StateVariant { base: T::StateSelected, step: pick(7, 6) },
         T::StateDisabledFill => Same(T::SurfacePanel),
         T::StateTextSelection => Faded(T::AccentSolid, 0x46),
+        T::StateTextSelectionInk => Same(T::TextNormal),
         T::StateMatch => Faded(T::DataYellow, 0x5a),
         T::StateMatchCurrent => Faded(T::StatusWarnSolid, 0x6e),
         T::StateStripe => Faded(T::StateHover, 0x40),
         T::OverlayStroke => Accent(9),
         T::OverlayCursor => Same(T::OverlayStroke),
         T::OverlayLine => Same(T::AccentSolid),
+        T::OverlayGhost => Same(T::OverlayLine),
+        T::OverlayCaret => Same(T::OverlayStroke),
         T::OverlayHalo => Fixed(Rgba::BLACK.with_alpha(alpha(0.6))),
         T::OverlayHandleFill => Fixed(Rgba::WHITE),
         T::OverlayHandleStroke => Same(T::AccentSolid),
@@ -374,9 +386,19 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::DataScope => Fixed(Rgba::rgb(0x28, 0x28, 0x28)),
         T::DataBackdrop => Faded(T::TextMuted, 0x80),
         T::DataSelection => Faded(T::AccentSolid, 0x59),
+        // A muted lavender under light caption text, the same in every theme and mode: a clip body is data, not chrome.
+        T::DataClipCaption => Fixed(Rgba::rgb(0x6b, 0x4f, 0x8f)),
+        T::DataClipCaptionSelected => Fixed(Rgba::rgb(0x8c, 0x6c, 0xb4)),
+        T::DataClipNeutral => Same(T::SurfaceRaised),
+        T::DataPaneGap => Fixed(Rgba::BLACK),
         T::CaptionCloseHover => Fixed(Rgba::rgb(0xc4, 0x2b, 0x1c)),
         T::CaptionClosePressed => Faded(T::CaptionCloseHover, CAPTION_CLOSE_PRESSED_ALPHA),
         T::CaptionCloseText => Fixed(Rgba::WHITE),
+        // A dialog's close square is a clear red in every theme, lighter than the window caption's.
+        T::CaptionDialogClose => Fixed(Rgba::rgb(0xe7, 0x3b, 0x3b)),
+        T::CaptionDialogClosePressed => Faded(T::CaptionDialogClose, CAPTION_CLOSE_PRESSED_ALPHA),
+        // White on the close red in every theme; the contrast pass keeps it at 3:1 on a pinned red.
+        T::CaptionDialogCloseText => Fixed(Rgba::WHITE),
         T::CaptionDisc => Faded(T::TextNormal, CAPTION_DISC_ALPHA),
         T::CaptionInactive => Same(T::TextFaint),
         T::CaptionPressed => Same(T::TextMuted),
@@ -432,6 +454,8 @@ const TEXT_BGS: &[Bg] = &[
     Token(T::SurfaceChrome),
     Token(T::SurfaceRaised),
     Token(T::SurfaceSunken),
+    // A flat dialog's title strip: the title in `text.normal` stands on it.
+    Token(T::SurfaceTitle),
     Token(T::SurfaceControl),
     Token(T::StateHover),
     Token(T::StatePressed),
@@ -461,11 +485,14 @@ pub(super) const RULES: &[PairRule] = &[
     rule(&[T::TextFaint, T::TextMuted], &[Token(T::SurfaceChrome)], CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
     rule(&[T::TextOnSelected], SELECTED_BGS, TEXT_MIN.0, TEXT_MIN.1),
     rule(&[T::TextOnInverse], &[Token(T::SurfaceInverse)], TEXT_MIN.0, TEXT_MIN.1),
+    // The close x of a flat dialog title is a control's glyph on the close red.
+    rule(&[T::CaptionDialogCloseText], &[Token(T::CaptionDialogClose)], NON_TEXT_MIN.0, NON_TEXT_MIN.1),
     rule(&[T::AccentText], CONTROL_BGS, TEXT_MIN.0, TEXT_MIN.1),
     // After `accent.text`, which it starts from.
     rule(&[T::AccentOnSoft], &[Token(T::AccentSoft)], TEXT_MIN.0, TEXT_MIN.1),
     // High contrast only: where the text reaches no further than white, the soft fill moves.
     PairRule { on_solid: true, ..rule(&[T::AccentOnSoft], &[Token(T::AccentSoft)], 0.0, TEXT_MIN.1) },
+    rule(&[T::StatusGoodOnNeutral, T::StatusWarnOnNeutral, T::StatusBadOnNeutral, T::StatusInfoOnNeutral], TEXT_BGS, TEXT_MIN.0, TEXT_MIN.1),
     rule(&[T::StatusGoodFg], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusGoodBg)], TEXT_MIN.0, TEXT_MIN.1),
     rule(&[T::StatusWarnFg], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusWarnBg)], TEXT_MIN.0, TEXT_MIN.1),
     rule(&[T::StatusBadFg], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusBadBg)], TEXT_MIN.0, TEXT_MIN.1),
@@ -500,7 +527,7 @@ pub(super) const RULES: &[PairRule] = &[
             TEXT_MIN.1,
         )
     },
-    rule(&[T::OverlayStroke, T::OverlayCursor], HALO_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
+    rule(&[T::OverlayStroke, T::OverlayCursor, T::OverlayCaret], HALO_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
     // A selected anchor is a handle filled with its outline colour: the outline on the fill is the
     // only mark of the selection. Standard keeps the accent PhotoCraft outlines its handles in.
     rule(&[T::OverlayHandleStroke], &[Token(T::OverlayHandleFill)], STATE_CUE_MIN.0, STATE_CUE_MIN.1),
@@ -563,6 +590,14 @@ pub const MOTION_OUTLINE_MS: u32 = 120;
 /// Easing of a selection outline's glide. GridCraft's `ease_out` is `1 - (1 - t)^3` (0.875 at the
 /// half way); `Standard` reaches 0.878 there and is the closest of the three curves.
 pub const MOTION_OUTLINE_EASING: Easing = Easing::Standard;
+
+/// Duration of a canvas view's zoom step, in milliseconds: the reference application's animated zoom step lands
+/// 170-200 ms after its click or key, the same in and out (photocraft#18683).
+pub const MOTION_ZOOM_STEP_MS: u32 = 185;
+
+/// Easing of a canvas view's zoom step: it speeds up and stops at its zoom, as the reference application's step does
+/// (photocraft#18683).
+pub const MOTION_ZOOM_STEP_EASING: Easing = Easing::Accelerate;
 
 /// How far switched content slides in, in points (WordCraft's ribbon `CONTENT_SWITCH_SLIDE`, 14 points).
 pub const MOTION_SLIDE_PT: u32 = 14;

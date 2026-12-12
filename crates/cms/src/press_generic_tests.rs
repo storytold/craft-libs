@@ -165,6 +165,50 @@ fn generic_cmyk_tints_gain_like_tr001() {
     }
 }
 
+/// An ink with no increase at 50% still gains its 40% increase: with cyan's 50% value at 0 and its
+/// 40% value at 0.05, a 40% cyan prints as 45% and a 50% cyan as 50%.
+#[test]
+fn generic_cmyk_keeps_the_40_percent_gain_when_the_50_percent_gain_is_zero() {
+    let mut p = swop_like();
+    p.tvi50[0] = 0.0;
+    p.tvi40[0] = 0.05;
+    let g = GenericCmyk::new(p).unwrap();
+    assert!((g.gain(0, 0.4) - 0.45).abs() < 1e-5, "{}", g.gain(0, 0.4));
+    assert!((g.gain(0, 0.5) - 0.5).abs() < 1e-5, "{}", g.gain(0, 0.5));
+}
+
+/// A tone curve whose two measured points make it bend back never prints less ink for more: with
+/// cyan's 50% value at 0 and its 40% value at 0.098 (as a measured fit can give), the effective area
+/// does not fall anywhere on a 0.1% grid. A 40% value that overflows the curve is rejected.
+#[test]
+fn generic_cmyk_tone_curves_never_fall() {
+    let mut p = swop_like();
+    p.tvi50[0] = 0.0;
+    p.tvi40[0] = 0.098;
+    let g = GenericCmyk::new(p).unwrap();
+    let mut last = g.gain(0, 0.0);
+    for n in 1..=1000 {
+        let a = n as f32 / 1000.0;
+        let e = g.gain(0, a);
+        assert!(e >= last, "{a}: {e} < {last}");
+        last = e;
+    }
+    assert!((g.gain(0, 0.4) - 0.498).abs() < 1e-5, "{}", g.gain(0, 0.4));
+    let mut p = swop_like();
+    p.tvi40[0] = f32::MAX;
+    assert!(GenericCmyk::new(p).is_err());
+}
+
+/// A tone value increase whose curve overflows at no ink or full ink is rejected, so every model
+/// the constructor accepts gives paper white for no ink.
+#[test]
+fn generic_cmyk_rejects_a_tone_curve_that_overflows() {
+    let mut p = swop_like();
+    p.tvi50[0] = -2e38;
+    p.tvi40[0] = -2.3e38;
+    assert!(matches!(GenericCmyk::new(p), Err(CmsError::InvalidArgument(_))));
+}
+
 /// More of any ink never makes a Generic CMYK color lighter, in any XYZ channel: on a 10% grid of
 /// builds within the 300% ink limit, adding 10% of one ink keeps X, Y and Z or lowers them.
 #[test]
@@ -228,6 +272,7 @@ fn generic_cmyk_separates_nearby_colors_at_the_gamut_edge_alike() {
             let mut rgb = pink;
             rgb[0] = f32::from_bits(pink[0].to_bits().wrapping_add_signed(step));
             let ink = c.srgb_to_cmyk(rgb, Intent::RelativeColorimetric);
+            assert!(ink.iter().all(|v| v.is_finite()), "{rgb:?} separates to {ink:?}");
             for i in 0..4 {
                 lo[i] = lo[i].min(ink[i]);
                 hi[i] = hi[i].max(ink[i]);
@@ -253,6 +298,7 @@ fn generic_cmyk_separates_nearby_colors_with_inks_at_full_alike() {
     for step in -60i32..=60 {
         let blue = f32::from_bits(0.25f32.to_bits().wrapping_add_signed(step));
         let ink = c.srgb_to_cmyk([0.0, 0.0, blue], Intent::RelativeColorimetric);
+        assert!(ink.iter().all(|v| v.is_finite()), "{:?} separates to {ink:?}", [0.0, 0.0, blue]);
         for i in 0..4 {
             lo[i] = lo[i].min(ink[i]);
             hi[i] = hi[i].max(ink[i]);

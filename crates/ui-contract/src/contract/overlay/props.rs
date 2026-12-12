@@ -192,6 +192,10 @@ pub struct Overlay {
     /// The rect the layer is kept inside: where it is placed, hung or floated, and through the user's moves and
     /// resizes. In the layer's parent space.
     pub bounds: Option<Rect>,
+    /// Whether what the layer paints is clipped to its [`bounds`](Self::bounds), its surface's shadow included: a
+    /// flyout kept inside a dock's body paints nothing over the bar below the dock. Off by default; it does nothing
+    /// without `bounds`.
+    pub clip_to_bounds: bool,
     /// The layer's own opacity, below the open and close motion's.
     pub opacity: f32,
     /// Whether a container mounted as this layer scrolls its body vertically. Off for a layer whose body fills it and
@@ -217,6 +221,8 @@ pub struct Overlay {
     pub continue_move: Option<Vec2>,
     /// What the layer is for; a progress window is left out of `any_open`.
     pub role: LayerRole,
+    /// The layer's descendants do not take pointer input.
+    pub(super) passive_input: bool,
     /// The layer stands among the floating windows, in the order egui keeps for them, whatever its rank: the last of
     /// them shown, pressed or raised is on top, and the app's own egui windows stack with it. Unset, a `Rank::Popup`
     /// stands above every window instead; a collapsed dock column's flyout sets it.
@@ -224,6 +230,18 @@ pub struct Overlay {
     /// Whether an anchored layer stays `space.pad.regular` inside the room it is kept in, except where its anchor
     /// reaches nearer the edge: a dropdown list hung from a control near the window's edge.
     pub off_edge: bool,
+    /// The most width of a content-sized layer, from a size role: its body is offered no more room across, so its
+    /// content elides or wraps to it. `None` leaves the width to the content and the fit's cap.
+    pub most_width: Option<crate::contract::LeastWidth>,
+    /// `most_width` in points, as the theme the layer opens in names it (`opened_in`).
+    pub(crate) most_points: Option<f32>,
+    /// The least height of an `OverlayFit::ContentCapped` layer's cap, in points: the cap is the fit's share of the
+    /// window or this, whichever is taller, within the safe rect. A dropdown whose fixed parts fill its share keeps
+    /// room for a row of its list this way. `None` caps at the share.
+    pub cap_floor: Option<f32>,
+    /// The share of the viewport's height an `OverlayFit::Resizable` layer may take until it has a size: a dialog's.
+    /// `None` lets it take the whole safe rect.
+    pub(crate) opening_height: Option<f32>,
     /// Set only by [`Overlay::full_window`].
     full_window: bool,
 }
@@ -259,6 +277,7 @@ impl Overlay {
             placed: None,
             placed_at: None,
             bounds: None,
+            clip_to_bounds: false,
             opacity: 1.0,
             body_scroll: true,
             pad: POPUP_PAD,
@@ -266,8 +285,13 @@ impl Overlay {
             moved_by_app: false,
             continue_move: None,
             role: LayerRole::default(),
+            passive_input: false,
             among_windows: false,
             off_edge: false,
+            most_width: None,
+            most_points: None,
+            cap_floor: None,
+            opening_height: None,
             full_window: false,
         }
     }
@@ -283,6 +307,7 @@ impl Overlay {
         mapped.placed = mapped.placed.map(|rect| to_screen * rect);
         mapped.placed_at = mapped.placed_at.map(|pos| to_screen * pos);
         mapped.bounds = mapped.bounds.map(|rect| to_screen * rect);
+        mapped.cap_floor = mapped.cap_floor.map(|floor| floor * to_screen.scaling);
         match &mut mapped.place {
             Place::Float(FloatPlace { pos: Some(pos), .. }) => *pos = to_screen * *pos,
             // An offset is a vector: it scales with the layer's space and does not translate.
@@ -353,6 +378,7 @@ impl Overlay {
             OwnerClass::Dialog,
             FocusPolicy::DIALOG,
         );
+        overlay.opening_height = Some(DIALOG_SHARE.y);
         overlay.movable = true;
         overlay.resize = Resize::GRIPS;
         overlay.dismiss = Dismiss::new().outside(Outside::Keep);
@@ -403,6 +429,27 @@ impl Overlay {
         overlay
     }
 
+    /// A passive card at `edge` of `body`, placed as a toast is but with no focus: every pointer event passes through it.
+    pub fn status(body: Rect, edge: Align2) -> Overlay {
+        let (side, align) = match (edge.x(), edge.y()) {
+            (egui::Align::Min, egui::Align::Center) => (Side::End, Align::Center),
+            (egui::Align::Max, egui::Align::Center) => (Side::Start, Align::Center),
+            (x, y) => {
+                let align = match x {
+                    egui::Align::Min => Align::Start,
+                    egui::Align::Center => Align::Center,
+                    egui::Align::Max => Align::End,
+                };
+                (if y == egui::Align::Min { Side::Below } else { Side::Above }, align)
+            }
+        };
+        let place = Place::anchored(Anchor::Corner(body, edge), side, align);
+        let mut overlay = Overlay::base(Rank::Toast, place, OverlayFit::ContentCapped(NOTE_SHARE), OwnerClass::PassivePopup, FocusPolicy::NONE);
+        overlay.dismiss = Dismiss::new().outside(Outside::Keep);
+        overlay.passive_input = true;
+        overlay
+    }
+
     /// A floating panel or document window: a window-rank layer that is a pane of the app. F6 reaches it and Escape
     /// does not close it.
     pub fn floating() -> Overlay {
@@ -436,7 +483,7 @@ impl Overlay {
         self
     }
 
-    /// Sets where it sits.
+    /// Sets where it sits. A float given a position opens from its content without a dialog's opening height.
     pub fn place(mut self, place: Place) -> Overlay {
         self.place = place;
         self
@@ -498,6 +545,12 @@ impl Overlay {
         self
     }
 
+    /// Sets whether what the layer paints is clipped to its [`bounds`](Overlay::bounds) ([`Overlay::clip_to_bounds`]).
+    pub fn clip_to_bounds(mut self, on: bool) -> Overlay {
+        self.clip_to_bounds = on;
+        self
+    }
+
     /// Whether a container mounted as this layer scrolls its body vertically (default on).
     pub fn body_scroll(mut self, on: bool) -> Overlay {
         self.body_scroll = on;
@@ -524,6 +577,43 @@ impl Overlay {
 
     /// The narrowest the layer may be beside an anchor `anchor_width` wide, on the side its place prefers (below for
     /// a layer that is not anchored).
+    /// Sets the most width of a content-sized layer, from a size role: its content elides or wraps to it.
+    pub fn most_width(mut self, role: crate::contract::LeastWidth) -> Overlay {
+        self.most_width = Some(role);
+        self
+    }
+
+    /// The least height of a content-capped layer's cap, in points (the `cap_floor` field). A floor that is not
+    /// finite and positive leaves the cap at the fit's share.
+    #[must_use]
+    pub fn cap_floor(mut self, points: f32) -> Overlay {
+        self.cap_floor = (points.is_finite() && points > 0.0).then_some(points);
+        self
+    }
+
+    /// The height of the cap of a content-capped layer of `share` in a safe rect `height` high: the share, at least
+    /// the cap's floor, never more than the rect.
+    pub(crate) fn capped_height(&self, share: f32, height: f32) -> f32 {
+        let capped = height * share;
+        self.cap_floor.map_or(capped, |floor| capped.max(floor.min(height)))
+    }
+
+    /// The most a layer sized from its content takes of a safe rect of size `room`, by its fit: the share a
+    /// content-capped layer takes, or the whole rect. A resizable layer with no size of its own takes its opening
+    /// height, raised to its minimum height within the room. If the opening share would leave no more than the
+    /// screen inset `gap` above and below it, it takes the whole rect.
+    pub(crate) fn capped_size(&self, room: Vec2, gap: f32) -> Vec2 {
+        match (self.fit, self.opening_height) {
+            (OverlayFit::ContentCapped(share), _) => Vec2::new(room.x * share.x, self.capped_height(share.y, room.y)),
+            (OverlayFit::Resizable, Some(share)) if self.size.is_none() && self.placed_at.is_none() => {
+                let opening = room.y * share;
+                let height = if room.y - opening > 2.0 * gap { opening.max(self.size_limits.min.y).min(room.y) } else { room.y };
+                Vec2::new(room.x, height)
+            }
+            _ => room,
+        }
+    }
+
     pub(crate) fn least_width(&self, anchor_width: f32) -> f32 {
         let side = match &self.place {
             Place::Anchored { side, .. } => *side,
@@ -664,4 +754,48 @@ pub struct PlacementChange {
     /// The move continues a press that went down outside the overlay and was handed to its move band
     /// ([`Overlay::continue_move`]): a drag the host began elsewhere (a panel's tab) that the layer carries on.
     pub continued: bool,
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod opening_height_tests {
+    use super::{Overlay, OverlayFit, Pos2, Vec2};
+    use crate::testing::trial;
+
+    /// Synthetic window room for opening-height boundary checks.
+    const OPENING_ROOM: Vec2 = Vec2::new(800.0, 600.0);
+
+    #[trial]
+    fn a_dialog_opening_cap_gives_way_when_the_window_cannot_leave_a_gap() {
+        let overlay = Overlay::dialog().fit(OverlayFit::Resizable);
+        let room = OPENING_ROOM;
+        let gap = 20.0;
+        let capped = overlay.capped_size(room, gap);
+        assert!(capped.y < room.y && room.y - capped.y > 2.0 * gap);
+        assert_eq!(capped.x, room.x, "the opening cap only limits height");
+        let short = Vec2::new(room.x, gap);
+        assert_eq!(overlay.capped_size(short, gap), short, "a window without room for gaps offers its whole height");
+    }
+
+    #[trial]
+    fn a_dialog_opening_cap_respects_minimums_and_explicit_sizes() {
+        let mut overlay = Overlay::dialog().fit(OverlayFit::Resizable);
+        let room = OPENING_ROOM;
+        let gap = 20.0;
+        let capped = overlay.capped_size(room, gap);
+        overlay.size_limits.min.y = (capped.y + room.y) / 2.0;
+        let raised = overlay.capped_size(room, gap);
+        assert!(raised.y > capped.y && raised.y < room.y, "a minimum can exceed the opening cap");
+        overlay.size_limits.min.y = room.y * 2.0;
+        assert_eq!(overlay.capped_size(room, gap), room, "an oversized minimum stays inside the window");
+        overlay.size_limits.min = Vec2::ZERO;
+        overlay.size = Some(room);
+        assert_eq!(overlay.capped_size(room, gap), room, "an explicit size lifts the cap");
+        overlay.size = None;
+        overlay.placed_at = Some(Pos2::ZERO);
+        assert_eq!(overlay.capped_size(room, gap), room, "an explicit placed position lifts the cap");
+        overlay.placed_at = None;
+        assert_eq!(overlay.capped_size(room, gap), capped, "removing explicit geometry restores the cap");
+        overlay.opening_height = None;
+        assert_eq!(overlay.capped_size(room, gap), room, "an uncapped layer receives the whole room");
+    }
 }

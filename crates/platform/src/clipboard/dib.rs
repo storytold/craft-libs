@@ -146,12 +146,12 @@ fn decode(bytes: &[u8], format: image::ImageFormat, limit: u64) -> Decoded {
     }
 }
 
-/// Whether a DIB (after [`promote_alpha`]) is 32-bit `BI_BITFIELDS` with a V4 or V5 header whose
-/// alpha mask is set: its fourth byte is alpha.
+/// Whether a DIB (after [`promote_alpha`]) is 16- or 32-bit `BI_BITFIELDS` with a V4 or V5 header
+/// whose alpha mask is set: the bits under that mask are alpha.
 fn has_alpha_mask(dib: &[u8]) -> bool {
     let u32_at = |at: usize| dib.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
     u32_at(0).is_some_and(|header| header >= 108)
-        && dib.get(14..16) == Some(&[32, 0])
+        && matches!(dib.get(14..16), Some([16 | 32, 0]))
         && u32_at(16) == Some(3)
         && u32_at(52).is_some_and(|mask| mask != 0)
 }
@@ -202,9 +202,9 @@ pub(super) fn read_dibs(limit: u64, mut copy: impl FnMut(u32, u64) -> Copied) ->
 }
 
 /// What a read of the clipboard's bitmaps returns: the image; `TooLarge` when a format was over
-/// the limit (`too_large` counts the PNG); `Undecodable` when a bitmap format was there but none
-/// decoded (`present`); otherwise `busy`, the error that kept the clipboard from being opened, or
-/// no image.
+/// the limit (`too_large` counts the PNG); `busy`, the error that kept the clipboard from being
+/// opened for a bitmap format; `Undecodable` when a bitmap format was there but none decoded
+/// (`present`); otherwise no image.
 pub(super) fn read_result(
     read: Decoded,
     too_large: bool,
@@ -216,8 +216,11 @@ pub(super) fn read_result(
         Decoded::Image(image) => Ok(Some(image)),
         Decoded::TooLarge => Err(ClipboardError::TooLarge { limit }),
         Decoded::Unreadable if too_large => Err(ClipboardError::TooLarge { limit }),
-        Decoded::Unreadable if present => Err(ClipboardError::Undecodable),
-        Decoded::Unreadable => busy.map_or(Ok(None), Err),
+        Decoded::Unreadable => match busy {
+            Some(error) => Err(error),
+            None if present => Err(ClipboardError::Undecodable),
+            None => Ok(None),
+        },
     }
 }
 
@@ -343,6 +346,17 @@ mod tests {
     }
 
     #[test]
+    fn a_transparent_16_bit_dib_with_an_alpha_mask_stays_transparent() {
+        // A 4-4-4-4 V5 bitmap: one red pixel with alpha 0, its row padded to 4 bytes.
+        let mut d = dib(124, 1, -1, 16, 3, &[], &[0x00, 0x0F, 0, 0]);
+        for (at, mask) in [(40, 0x0F00u32), (44, 0x00F0), (48, 0x000F), (52, 0xF000)] {
+            d[at..at + 4].copy_from_slice(&mask.to_le_bytes());
+        }
+        let img = dib_image(&d).unwrap();
+        assert_eq!(pixels(&img), [[255, 0, 0, 0]]);
+    }
+
+    #[test]
     fn truncated_pixel_rows_are_refused_before_decoding() {
         // Two rows of two 32-bit pixels need 16 bytes; 12 are there.
         assert!(dib_file(&dib(40, 2, 2, 32, 0, &[], &bgra(&[RED; 3]))).is_none());
@@ -373,6 +387,8 @@ mod tests {
         assert!(matches!(read_result(Decoded::Unreadable, true, true, None, LIMIT), Err(ClipboardError::TooLarge { .. })));
         assert!(matches!(read_result(Decoded::Unreadable, false, false, Some(ClipboardError::Busy), LIMIT), Err(ClipboardError::Busy)));
         assert!(matches!(read_result(Decoded::Unreadable, false, false, None, LIMIT), Ok(None)));
+        // A PNG that did not decode, then a busy clipboard kept the bitmaps from being read.
+        assert!(matches!(read_result(Decoded::Unreadable, false, true, Some(ClipboardError::Busy), LIMIT), Err(ClipboardError::Busy)));
     }
 
     #[test]

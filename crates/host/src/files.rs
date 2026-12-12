@@ -70,6 +70,20 @@ pub struct PickRequest {
     pub fallback: bool,
     /// The save makes the document a new file on the host page; other services ignore it.
     pub save_as: bool,
+    /// The browser answers in [`Files::take_handles`] with files it holds and has not read; native services ignore it.
+    pub by_reference: bool,
+}
+
+/// A file the browser holds (picked by reference or dropped): its name and size, with no bytes read. `key` indexes the
+/// page table of craft-platform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileHandle {
+    /// The file's name.
+    pub name: String,
+    /// The file's size in bytes.
+    pub size: u64,
+    /// The index into the platform page table.
+    pub key: u64,
 }
 
 impl PickRequest {
@@ -86,6 +100,7 @@ impl PickRequest {
             suggested_extension: None,
             fallback: false,
             save_as: false,
+            by_reference: false,
         }
     }
 
@@ -156,6 +171,12 @@ impl PickRequest {
     /// never sent. Services without a host page ignore it.
     pub fn save_as(mut self, on: bool) -> Self {
         self.save_as = on;
+        self
+    }
+
+    /// Asks the browser for handles ([`Files::take_handles`]) instead of file contents; native services ignore it.
+    pub fn by_reference(mut self) -> Self {
+        self.by_reference = true;
         self
     }
 }
@@ -303,6 +324,14 @@ pub trait Files: Send + Sync {
     /// The answer of ticket `id`, once it has come; it is removed. Other tickets' answers stay
     /// where they are, so a feature that never asks for its answer blocks no other feature.
     fn take_answer(&self, id: PickId) -> Option<Picked>;
+    /// The files a [`by_reference`](PickRequest::by_reference) pick of ticket `id` chose, held by the browser and not
+    /// read, once they have come; they are removed. Such a pick that chose files answers here and never in
+    /// [`take_answer`](Files::take_answer); one that chose nothing, or failed, answers there as any pick does. A
+    /// service that never answers by reference keeps the default, `None`.
+    fn take_handles(&self, id: PickId) -> Option<Vec<FileHandle>> {
+        let _ = id;
+        None
+    }
     /// Drops ticket `id`: its answer, if it has come, and the answer that has yet to come. An
     /// owner that closes with a pick outstanding calls it.
     fn forget(&self, id: PickId);
@@ -481,6 +510,8 @@ struct ScriptState {
     browser: bool,
     /// Stands in for a page that hosts the app ([`ScriptedFiles::hosted`]).
     hosted: bool,
+    /// Picks answered by reference ([`ScriptedFiles::answer_handles`]), for [`Files::take_handles`].
+    handles: HashMap<PickId, Vec<FileHandle>>,
 }
 
 impl ScriptState {
@@ -583,6 +614,16 @@ impl ScriptedFiles {
         Some(id)
     }
 
+    /// Answers the newest open pick by reference, as a browser does for a [`PickRequest::by_reference`] pick: the
+    /// files reach [`Files::take_handles`] and [`Files::take_answer`] has nothing for it. Its ticket, or `None` when
+    /// none is open.
+    pub fn answer_handles(&self, handles: Vec<FileHandle>) -> Option<PickId> {
+        let mut state = self.state();
+        let (id, _) = state.open.pop()?;
+        state.handles.insert(id, handles);
+        Some(id)
+    }
+
     /// Answers the open pick `id`; `false` when it is not open.
     pub fn answer_to(&self, id: PickId, picked: Picked) -> bool {
         let mut state = self.state();
@@ -653,6 +694,11 @@ impl Files for ScriptedFiles {
         state.answered.retain(|a| a.id != id);
         state.open.retain(|(open, _)| *open != id);
         state.saves.remove(&id);
+        state.handles.remove(&id);
+    }
+
+    fn take_handles(&self, id: PickId) -> Option<Vec<FileHandle>> {
+        self.state().handles.remove(&id)
     }
 
     fn pending_pick(&self) -> Option<PendingPick> {

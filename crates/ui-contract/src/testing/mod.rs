@@ -56,6 +56,8 @@ pub use crate::fonts::document::set_budget as document_face_budget;
 pub use crate::primitives::sensing::known_part_lookups;
 pub use crate::runtime::audit::{in_run as in_audit_run, set as audit_replays};
 #[cfg(feature = "testing")]
+pub use crate::runtime::egui::repaint::{HeldWakes as HeldJobWakes, hold_wakes as hold_job_wakes};
+#[cfg(feature = "testing")]
 pub use crate::runtime::env::env_walks;
 #[cfg(feature = "testing")]
 pub use crate::runtime::env::reader_builds as unit_reader_builds;

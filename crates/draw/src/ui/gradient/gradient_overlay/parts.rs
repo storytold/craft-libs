@@ -102,7 +102,11 @@ impl GradientOverlay<'_> {
             let builder =
                 cx.part(part_ref(part), shape).sense(sense).priority(HitPriority::new(level, sub)).cursor(cursor).drag_cursor(CursorIcon::Grabbing);
             if live {
-                builder.focusable();
+                // A stop removes itself on Delete (`keys`): it declares it, so the app's routing reaches it either way.
+                let builder = builder.focusable();
+                if matches!(part, LinePart::Stop(_)) {
+                    builder.deletes();
+                }
             }
         }
         if live {

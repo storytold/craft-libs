@@ -7,6 +7,7 @@
 //! `win32.rs`, which calls craft-win32 for the `unsafe` ones.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// An edge or corner of a window that a resize starts from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +100,42 @@ pub(crate) fn hit_code(zone: Option<Zone>) -> Option<u16> {
     })
 }
 
+/// What the app last stated with [`set_draws_through_opengl`]: 0 when it has stated nothing, 1 for no, 2 for yes.
+static DRAWS_THROUGH_OPENGL: AtomicU8 = AtomicU8::new(0);
+
+/// States whether the app's windows draw through OpenGL, for [`NativeWindow::keep_borderless`]. On Windows, `None`
+/// (the default, renderer unknown) and `Some(true)` make the guard strip the caption from every undecorated window.
+/// An app using Direct3D, Vulkan or wgpu calls this with `Some(false)` to have its windows animated. The guard keeps
+/// the caption unless the window's device context has a pixel format, which WGL sets, including when wgpu uses its
+/// OpenGL backend. A window the guard stripped before the call gets its caption back at its next pass.
+pub fn set_draws_through_opengl(opengl: Option<bool>) {
+    DRAWS_THROUGH_OPENGL.store(
+        match opengl {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// What the app last stated with [`set_draws_through_opengl`].
+#[cfg(any(windows, test))]
+pub(crate) fn stated_opengl() -> Option<bool> {
+    match DRAWS_THROUGH_OPENGL.load(Ordering::Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether a window's client origin lies within `slop` physical pixels of the one the app reported, on both axes.
+/// Any pair of `i32` points is compared without overflow, so a reported origin far off screen is simply not near.
+#[cfg(any(windows, test))]
+pub(crate) fn near_origin(origin: [i32; 2], reported: [i32; 2], slop: u32) -> bool {
+    origin[0].abs_diff(reported[0]) <= slop && origin[1].abs_diff(reported[1]) <= slop
+}
+
 /// The operating system window of an app window.
 #[derive(Clone, Debug)]
 pub struct NativeWindow {
@@ -166,10 +203,14 @@ impl NativeWindow {
     }
 
     /// Keeps an undecorated window (one the app draws the frame of) borderless: on Windows, takes off the caption and
-    /// border styles winit gives it, which some systems still reserve for the window surface so the content draws
-    /// offset from the pointer, and keeps a maximize of it clear of the taskbar unless the window is in full screen
-    /// (`fullscreen`), which covers the whole monitor. winit puts the styles back when it changes the window's flags,
-    /// so a caller calls this each pass. Returns whether it changed the window: never on other platforms.
+    /// border styles winit gives it when the renderer is unknown or uses OpenGL, where some systems still reserve
+    /// them for the window surface so the content draws offset from the pointer. The caption stays only when the app
+    /// stated `Some(false)` with [`set_draws_through_opengl`] and the window's device context has no pixel format.
+    /// The desktop needs the caption to animate minimize, maximize, restore, open and close. It also keeps a maximize
+    /// of it clear of the taskbar unless the window is in full screen (`fullscreen`), which covers the whole monitor.
+    /// winit puts the styles back when it changes the window's flags. Call this each pass on the thread that owns the
+    /// window. On Windows, a call from another thread leaves the caption styles alone. Returns whether it changed
+    /// the window. On other platforms, it returns false.
     pub fn keep_borderless(&self, fullscreen: bool) -> bool {
         #[cfg(windows)]
         {
@@ -182,8 +223,8 @@ impl NativeWindow {
         }
     }
 
-    /// Makes the window procedure answer the hit test from `hits`. Returns whether the platform routes it: Windows
-    /// only. The routing ends with the window.
+    /// Makes the window procedure answer the hit test from `hits` until the Windows window closes. Returns true
+    /// when hit-test routing is active. An existing app subclass handler keeps its registration, and routing returns false.
     pub fn route_hits(&self, hits: Arc<dyn Hits>) -> bool {
         #[cfg(windows)]
         {
@@ -194,6 +235,42 @@ impl NativeWindow {
             let _ = hits;
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod opengl_tests {
+    use super::{set_draws_through_opengl, stated_opengl};
+
+    #[test]
+    fn the_stated_renderer_is_kept_until_the_app_states_another() {
+        assert_eq!(stated_opengl(), None, "nothing stated");
+        set_draws_through_opengl(Some(true));
+        assert_eq!(stated_opengl(), Some(true));
+        set_draws_through_opengl(Some(false));
+        assert_eq!(stated_opengl(), Some(false));
+        set_draws_through_opengl(None);
+        assert_eq!(stated_opengl(), None, "back to an unknown renderer");
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::near_origin;
+
+    #[test]
+    fn a_window_is_near_a_reported_origin_within_the_slop_on_both_axes() {
+        assert!(near_origin([100, 200], [102, 198], 2));
+        assert!(!near_origin([100, 200], [103, 200], 2), "too far on x");
+        assert!(!near_origin([100, 200], [100, 197], 2), "too far on y");
+    }
+
+    #[test]
+    fn a_reported_origin_at_the_ends_of_the_range_is_not_near_and_does_not_overflow() {
+        assert!(!near_origin([-100, 0], [i32::MAX, 0], 2));
+        assert!(!near_origin([0, 100], [0, i32::MIN], 2));
+        assert!(!near_origin([i32::MIN, 0], [0, 0], 2));
+        assert!(near_origin([i32::MIN, i32::MAX], [i32::MIN, i32::MAX], 2));
     }
 }
 

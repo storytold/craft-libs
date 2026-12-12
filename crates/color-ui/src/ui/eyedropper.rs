@@ -14,6 +14,8 @@
 //! if let Some(pick) = tool.take() {
 //!     *(if pick.background { &mut background } else { &mut foreground }) = pick.color;
 //! }
+//! // With `escape_dismisses`:
+//! if tool.cancelled() { dismiss_eyedropper(); }
 //! ```
 
 use std::f32::consts::{PI, TAU};
@@ -22,7 +24,7 @@ use craft_behavior::kurbo::Point;
 use craft_behavior::{CancelReason, Cursor, EditEvents, IconId, PaintedCursor};
 use craft_host::target::Os;
 use craft_theme::Srgba;
-use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
+use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, EditResponse, Entry, Outcome, Pattern, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Elide, Shade, Text};
@@ -30,10 +32,10 @@ use craft_ui::form::Field;
 
 use super::SampleSizeSelect;
 use craft_ui::pickers::Select;
-use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
+use craft_ui::primitives::{Draw, PaintShape};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::DataColor;
-use egui::{Color32, Pos2, Response, Ui, Vec2, vec2};
+use egui::{Color32, Pos2, Rect, Response, Ui, Vec2, vec2};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -52,8 +54,8 @@ craft_ui::words! {
         current_layer: "eyedropper.currentLayer" = "Current Layer";
         current_and_below: "eyedropper.currentAndBelow" = "Current & Below";
         all_layers: "eyedropper.allLayers" = "All Layers";
-        all_layers_no_adjustments: "eyedropper.allLayersNoAdjustments" = "All Layers No Adjustments";
-        current_and_below_no_adjustments: "eyedropper.currentAndBelowNoAdjustments" = "Current & Below No Adjustments";
+        all_layers_no_adjustments: "eyedropper.allLayersNoAdjustments" = "All Layers no Adjustments";
+        current_and_below_no_adjustments: "eyedropper.currentAndBelowNoAdjustments" = "Current & Below no Adjustments";
         show_ring: "eyedropper.showRing" = "Show Sampling Ring";
         /// `{key}` is the modifier that picks the background colour.
         hint: template "eyedropper.hint" = "Click to sample the foreground color  ·  {key}-click for background";
@@ -272,12 +274,22 @@ pub struct EyedropperRing {
 
 /// The pipette icon's tip, in the icon's own 24-unit box.
 pub(super) const HOTSPOT: [f32; 2] = [2.0, 22.0];
-/// The ring's outer radius in points.
-const RING_OUTER_RADIUS: f32 = 105.0;
-/// The width of each of the ring's two colour bands in points.
-const RING_BAND: f32 = 17.0;
+/// The radius of the ring's see-through centre in points.
+const RING_INNER_RADIUS: f32 = 71.0;
+/// Where the colour band ends and the grey band starts, in points.
+const RING_MID_RADIUS: f32 = 88.6;
+/// The ring's outer radius in points: 211 pixels across at 100 % display scaling.
+const RING_OUTER_RADIUS: f32 = 105.2;
+/// The outer band's flat neutral grey, the same over any document or interface colour.
+const RING_GREY: Color32 = Color32::from_gray(127);
+/// How far up and left of the pointer the ring's centre sits: the centre of the pixel up and left of the hotspot
+/// pixel, at 100 % display scaling.
+const RING_OFFSET: f32 = 0.5;
 /// How many segments approximate a ring.
 const RING_SEGMENTS: usize = 48;
+/// The most a drag past the edge of the image area scrolls per pointer move, in screen points: the reference
+/// application's cap, measured at 186 and 386 pixels past the edge.
+const SCROLL_STEP_MAX: f32 = 32.0;
 
 /// The Eyedropper tool: a press samples the foreground (Alt: the background) and a drag resamples. The sampling ring
 /// (the new colour over the current one) paints while the button is held.
@@ -286,14 +298,44 @@ pub struct EyedropperTool<'a> {
     sample: Box<dyn FnMut([f64; 2], SampleSize, SampleSource) -> Option<Srgba> + 'a>,
     held: Option<EyedropperRing>,
     picked: Option<EyedropperPick>,
+    dismissed: bool,
+    escape_dismisses: bool,
     foreground: Srgba,
+    crosshair: bool,
+    bars: bool,
 }
 
 impl<'a> EyedropperTool<'a> {
     /// A tool sampling through `sample` with the document point, the sample size and the source (`None` outside the
     /// document).
     pub fn new(options: EyedropperOptions, sample: impl FnMut([f64; 2], SampleSize, SampleSource) -> Option<Srgba> + 'a) -> Self {
-        EyedropperTool { options, sample: Box::new(sample), held: None, picked: None, foreground: Srgba::rgb(0.0, 0.0, 0.0) }
+        EyedropperTool {
+            options,
+            sample: Box::new(sample),
+            held: None,
+            picked: None,
+            dismissed: false,
+            escape_dismisses: false,
+            foreground: Srgba::rgb(0.0, 0.0, 0.0),
+            crosshair: false,
+            bars: false,
+        }
+    }
+
+    /// The tool takes Escape and reports it through [`cancelled`](Self::cancelled), for a host that puts the
+    /// eyedropper away on Escape. Without it Escape stays the canvas's, for the scopes around it.
+    #[must_use]
+    pub fn escape_dismisses(mut self) -> Self {
+        self.escape_dismisses = true;
+        self
+    }
+
+    /// Shows the crosshair over the canvas in place of the pipette, whatever the precise-cursor setting: a host whose
+    /// sampler points at a pixel grid (a video monitor) asks for it.
+    #[must_use]
+    pub fn crosshair(mut self) -> Self {
+        self.crosshair = true;
+        self
     }
 
     /// The current foreground colour: the lower half of the sampling ring.
@@ -311,6 +353,24 @@ impl<'a> EyedropperTool<'a> {
         self
     }
 
+    /// Whether the view shows a document window's scroll bars along its right and bottom edges, the theme's
+    /// `size.icon.md` thick (`CanvasScrollbars::document_chrome`): they lie outside the image area, so a drag over them
+    /// scrolls ([`CanvasTool::drag`]). Default: no.
+    #[must_use]
+    pub fn scroll_bars(mut self, shown: bool) -> Self {
+        self.bars = shown;
+        self
+    }
+
+    /// The image area on screen: the view without its scroll bars. A drag past its edge scrolls; `None` for a canvas
+    /// without a view or one too small to have an area.
+    pub fn image_area(&self, cx: &ToolContext<'_>) -> Option<Rect> {
+        let rect = cx.space()?.view.rect;
+        let inset = if self.bars { cx.icon_side() } else { 0.0 };
+        let area = Rect::from_min_max(rect.min, rect.max - Vec2::splat(inset));
+        area.is_positive().then_some(area)
+    }
+
     /// The ring while the button is held over the document; `None` once it is up or the gesture is cancelled.
     pub fn ring(&self) -> Option<EyedropperRing> {
         self.held
@@ -321,6 +381,31 @@ impl<'a> EyedropperTool<'a> {
         self.picked.take()
     }
 
+    /// Whether Escape dismissed the tool since the last call ([`escape_dismisses`](Self::escape_dismisses)).
+    pub fn cancelled(&mut self) -> bool {
+        std::mem::take(&mut self.dismissed)
+    }
+
+    /// Scrolls the view one step when `pointer` is past the edge of the image area (the view without its scroll bars;
+    /// the rulers and the rest of the window lie outside it too), as far as the scroll bars reach with Overscroll on.
+    /// Returns whether the view moved.
+    fn scroll_past_edge(&self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> bool {
+        let (Some(space), Some(area)) = (cx.space(), self.image_area(cx)) else { return false };
+        let mut view = space.view;
+        let step = scroll_step(area, pointer.pos);
+        if step == Vec2::ZERO {
+            return false;
+        }
+        let before = view.center;
+        view.center += view.unmap_vec(step);
+        cx.limit_to_scroll_range(&mut view);
+        if view.center == before || !(view.center.x.is_finite() && view.center.y.is_finite()) {
+            return false;
+        }
+        cx.set_view(view);
+        true
+    }
+
     fn sample_at(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
         let Some(space) = cx.space() else { return };
         let Point { x, y } = space.view.to_doc(pointer.pos);
@@ -329,9 +414,22 @@ impl<'a> EyedropperTool<'a> {
                 self.held = Some(EyedropperRing { center: pointer.pos, color });
                 self.picked = Some(EyedropperPick { color, background: pointer.mods.alt });
             }
-            None => self.held = None,
+            // Nothing to sample there (the pasteboard, a clear pixel of the sampled layer): the ring stays and follows
+            // the pointer, its top half the colour picked so far, else the previous colour.
+            None => {
+                let color = self.held.map_or(self.foreground, |ring| ring.color);
+                self.held = Some(EyedropperRing { center: pointer.pos, color });
+            }
         }
     }
+}
+
+/// One auto-scroll step of a drag at `pos` past the edge of the image area `area`, in screen points: on each axis half
+/// the distance past that edge, toward the pointer, at least 1 and at most [`SCROLL_STEP_MAX`]; zero inside.
+fn scroll_step(area: Rect, pos: Pos2) -> Vec2 {
+    let past = pos - area.clamp(pos);
+    let axis = |d: f32| if d == 0.0 || !d.is_finite() { 0.0 } else { d.signum() * (d.abs() / 2.0).clamp(1.0, SCROLL_STEP_MAX) };
+    vec2(axis(past.x), axis(past.y))
 }
 
 /// The points of the arc of `radius` from angle `from` to `to` around `center`.
@@ -359,48 +457,69 @@ impl CanvasTool for EyedropperTool<'_> {
         ToolAction::Claimed
     }
 
+    /// Resamples under the pointer. Past the edge of the image area each pointer move scrolls the view one step
+    /// first, as the reference application does: no timer, so a pointer held still does not scroll.
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if cx.pointer_moved() {
+            self.scroll_past_edge(pointer, cx);
+        }
         self.sample_at(pointer, cx);
         cx.request_repaint();
     }
 
-    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
+    /// A release past the edge of the image area scrolls one more step and samples there.
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if self.scroll_past_edge(pointer, cx) {
+            self.sample_at(pointer, cx);
+        }
         self.held = None;
     }
 
     fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {
         self.held = None;
         self.picked = None;
+        self.dismissed = false;
     }
 
-    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        let (true, Some(EyedropperRing { center, color: new }), Some(style)) = (self.options.show_ring, self.held, cx.style()) else { return };
-        let tokens = style.tokens;
-        let inner = RING_OUTER_RADIUS - 2.0 * RING_BAND;
-        band(draw, center, (inner, inner + RING_BAND), (PI, TAU), new);
-        band(draw, center, (inner, inner + RING_BAND), (0.0, PI), self.foreground);
-        let grey = style.color(tokens.color.overlay.grid);
-        let ring = |radius: f32| {
-            let mut points = arc(center, radius, 0.0, TAU);
-            points.truncate(RING_SEGMENTS);
-            points.push(points[0]);
-            PaintShape::Path(points)
+    fn key(&mut self, key: &ToolKey, _: &mut ToolContext<'_>) -> bool {
+        if self.escape_dismisses && matches!(key, ToolKey::Cancel) {
+            self.dismissed = true;
+            return true;
+        }
+        false
+    }
+
+    fn paint(&self, draw: &Draw<'_>, _: &ToolContext<'_>) {
+        let (true, Some(EyedropperRing { center, color: new })) = (self.options.show_ring, self.held) else { return };
+        let center = center - Vec2::splat(RING_OFFSET);
+        band(draw, center, (RING_INNER_RADIUS, RING_MID_RADIUS), (PI, TAU), new);
+        band(draw, center, (RING_INNER_RADIUS, RING_MID_RADIUS), (0.0, PI), self.foreground);
+        // Two unfeathered halves: the grey band's edges are hard, with no seam where the halves meet.
+        let half = |from: f32, to: f32| {
+            let mut outline = arc(center, RING_MID_RADIUS, from, to);
+            outline.extend(arc(center, RING_OUTER_RADIUS, from, to).into_iter().rev());
+            outline
         };
-        draw.stroke(&ring(inner + RING_BAND * 1.5), StrokeWidth::Thick, grey);
-        draw.stroke(&ring(RING_OUTER_RADIUS), StrokeWidth::Hairline, style.color(tokens.color.overlay.halo));
-        draw.stroke(&ring(inner), StrokeWidth::Hairline, style.color(tokens.color.overlay.halo));
+        draw.data_fill_tiled(&[half(0.0, PI), half(PI, TAU)], DataColor::new(RING_GREY));
     }
 
-    /// The pipette with its tip on the sampled pixel (the icon's lower left, in its 24-unit box).
+    /// The pipette with its tip on the sampled pixel (the icon's lower left, in its 24-unit box); the crosshair with
+    /// precise cursors or [`EyedropperTool::crosshair`].
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        if cx.precise() {
+        if self.crosshair || cx.precise() {
             return PaintedCursor::Crosshair.into();
         }
         PaintedCursor::tool(IconId::new("eyedropper"), Vec2::from(HOTSPOT), None).into()
     }
 
+    /// The drag scrolls by itself, one step per pointer move ([`CanvasTool::drag`]), not by the host's timer.
     fn autoscrolls(&self) -> bool {
         false
+    }
+
+    /// Every pointer move is a drag call, so each one scrolls a step past the edge.
+    fn takes_every_move(&self) -> bool {
+        true
     }
 
     fn command_form(&self) -> ToolPath {

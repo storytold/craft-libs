@@ -80,6 +80,15 @@ pub enum PresetEvent<K> {
     Footer(PresetFooterEvent<K>),
     /// An action row (`PresetBrowser::actions`) was clicked or took Enter: its index among the actions.
     Action(usize),
+    /// A press on a row's mark (`PresetBrowser::mark`): `on` is the state the toggle asks for. It does not select, pick or
+    /// activate.
+    #[non_exhaustive]
+    Mark {
+        /// The preset.
+        target: K,
+        /// The asked state.
+        on: bool,
+    },
     /// A row the host added to the context menu was chosen for `target`.
     #[non_exhaustive]
     Menu {

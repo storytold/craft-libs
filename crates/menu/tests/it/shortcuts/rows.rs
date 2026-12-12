@@ -269,6 +269,67 @@ fn own_areas_show_only_the_apps_entries_and_open_on_the_first() {
     assert_eq!(area(&rig), "all");
 }
 
+/// With `scope_areas`, Show lists Application and then each panel scope the keymap declares, in place of the built-in
+/// entries, and the dialog opens on Application.
+#[trial]
+fn scope_areas_list_application_then_the_panels() {
+    let rig = Rig::tuned(Platform::Mac, |options| {
+        options.area_tabs = true;
+        options.scope_areas = true;
+    });
+    let tabs = rig.names_with(Role::TAB, "");
+    assert_eq!(tabs.first().map(String::as_str), Some("Application"), "Application comes first: {tabs:?}");
+    assert!(tabs.iter().skip(1).all(|tab| tab.ends_with(" Panel")), "the panels follow it: {tabs:?}");
+    assert!(!tabs.iter().any(|tab| tab == "All Commands"), "no built-in entry: {tabs:?}");
+    assert_eq!(area(&rig), "application", "the dialog opens on Application");
+}
+
+/// With `scope_areas`, a panel's entry lists every command, the application's too, as its own panel's: it names a
+/// context, as production's Commands list did, so a panel with no commands of its own does not show an empty table.
+#[trial]
+fn scope_areas_list_every_command_under_a_panel() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| {
+        options.area_tabs = true;
+        options.scope_areas = true;
+    });
+    let rows = |rig: &Rig| rig.names_with(Role::ROW, "");
+    let application = rows(&rig);
+    rig.click("Timeline Panel");
+    assert_eq!(area(&rig), "panel.Timeline", "the Timeline entry is picked");
+    let timeline = rows(&rig);
+    assert!(timeline.iter().any(|row| row.starts_with("Save")), "an application command is listed under the panel: {timeline:?}");
+    assert!(timeline.iter().any(|row| row.starts_with("Loop")), "the panel's own command is listed: {timeline:?}");
+    assert!(application.iter().all(|row| timeline.contains(row)), "the panel lists what Application lists: {application:?} {timeline:?}");
+}
+
+/// A panel scope registered with a label is shown and searched by that label, and a binding made in it keeps the
+/// scope's id, so saved shortcuts do not change when the panel is renamed for its users.
+#[trial]
+fn a_labelled_panel_scope_shows_and_searches_its_label_and_keeps_its_id() {
+    let script = Scope::new("Script").expect("a scope name");
+    let catalog = vec![
+        CommandDef::new("script.addLine", "Add Line", script.clone()).with_default(Binding::parse("Cmd+L").expect("a chord")),
+        CommandDef::new("file.save", "Save", Scope::app()),
+    ];
+    let keymap = Keymap::new(catalog, Scopes::new().with_labelled_panel("Script", "Lined Script"), Platform::Mac);
+    let mut options = fixture::options();
+    options.area_tabs = true;
+    let mut rig = Rig::new(keymap, options, None);
+    let tabs = rig.names_with(Role::TAB, "");
+    assert!(tabs.iter().any(|tab| tab == "Lined Script Panel"), "Show names the panel by its label: {tabs:?}");
+    assert!(!tabs.iter().any(|tab| tab == "Script Panel"), "and not by its id: {tabs:?}");
+    let field = rig.find("Search:");
+    rig.fixture.click(&field);
+    rig.fixture.type_text("Lined");
+    rig.fixture.idle(2);
+    assert!(!rig.names_with(Role::ROW, "Add Line").is_empty(), "searching the label finds the panel's command");
+    assert!(rig.names_with(Role::ROW, "Save").is_empty(), "and not an application command");
+    let shared = rig.shared.borrow();
+    let bindings = shared.km.bindings(&CommandRef::from("script.addLine"));
+    assert!(!bindings.is_empty(), "the panel command keeps its binding");
+    assert!(shared.km.bindable(&CommandRef::from("script.addLine")).is_some_and(|b| b.scope.as_str() == "Script"), "its scope is still the id");
+}
+
 /// Show as tabs is a tab list named like the Show select it replaces.
 #[trial]
 fn area_tabs_are_named_show() {

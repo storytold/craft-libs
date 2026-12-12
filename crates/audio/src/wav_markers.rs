@@ -181,6 +181,8 @@ fn cue_markers(chunks: &[([u8; 4], &[u8])], rate: f64, limited: &mut bool) -> Ve
     'lists: for (_, list) in chunks.iter().filter(|(id, b)| id == b"LIST" && b.get(0..4) == Some(b"adtl")) {
         let mut at = 4usize;
         while let Some(head) = list.get(at..at.saturating_add(8)) {
+            #[cfg(test)]
+            tests::HEADERS_SEEN.with(|n| n.set(n.get() + 1));
             let (Ok(id), Some(size)) = (<[u8; 4]>::try_from(&head[..4]), u32_at(head, 4)) else { break };
             let start = at.saturating_add(8);
             let Some(end) = start.checked_add(size as usize) else { break };
@@ -201,6 +203,8 @@ fn cue_markers(chunks: &[([u8; 4], &[u8])], rate: f64, limited: &mut bool) -> Ve
                                 String::new()
                             });
                         name_bytes = without_old + text.len();
+                        #[cfg(test)]
+                        tests::NAMES_STORED.with(|n| n.set(n.get() + 1));
                         names.insert(cue_id, text);
                     }
                     // The first `ltxt` of a cue point gives its length.
@@ -611,22 +615,40 @@ mod tests {
         }
     }
 
+    thread_local! {
+        /// How many `adtl` record headers [`super::cue_markers`] has looked at on this thread.
+        pub(super) static HEADERS_SEEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// How many names [`super::cue_markers`] has stored on this thread.
+        pub(super) static NAMES_STORED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// `(markers, adtl record headers looked at, names stored)` for one read of `file`.
+    fn read_counted(file: &[u8]) -> (Vec<TimedMarker>, usize, usize) {
+        HEADERS_SEEN.with(|n| n.set(0));
+        NAMES_STORED.with(|n| n.set(0));
+        let m = read(file);
+        (m, HEADERS_SEEN.with(std::cell::Cell::get), NAMES_STORED.with(std::cell::Cell::get))
+    }
+
     #[test]
-    fn a_huge_adtl_list_is_read_in_linear_time_and_only_for_the_cue_points_that_exist() {
-        // Records for ids that have no cue point are skipped, not stored, and the number looked at is capped.
+    fn a_huge_adtl_list_is_read_up_to_the_record_cap_and_only_for_the_cue_points_that_exist() {
+        // Records for ids that have no cue point are skipped, not stored, and the number looked at is capped:
+        // reading stops by the first record past the cap.
         let junk = |n: u32| (1000..1000 + n).map(|id| labl(b"labl", id, "n")).collect::<Vec<_>>();
-        let started = std::time::Instant::now();
         // the real label comes first: read
         let mut subs = vec![labl(b"labl", 1, "Real")];
         subs.extend(junk(100_000));
-        let m = read(&wav(&[fmt(44100), cue(&[(1, 44100)]), adtl(&subs)]));
+        let (m, headers, stored) = read_counted(&wav(&[fmt(44100), cue(&[(1, 44100)]), adtl(&subs)]));
         assert_eq!(m[0].comment, "Real");
+        assert!(headers <= MAX_ADTL_RECORDS + 1, "100,001 records: {headers} record headers looked at");
+        assert_eq!(stored, 1, "100,001 records: names stored");
         // it comes after more records than are looked at: not read, and the marker is still there
         let mut subs = junk(MAX_ADTL_RECORDS as u32 + 10);
         subs.push(labl(b"labl", 1, "Too late"));
-        let m = read(&wav(&[fmt(44100), cue(&[(1, 44100)]), adtl(&subs)]));
+        let (m, headers, stored) = read_counted(&wav(&[fmt(44100), cue(&[(1, 44100)]), adtl(&subs)]));
         assert_eq!((m.len(), m[0].comment.as_str()), (1, ""));
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
+        assert!(headers <= MAX_ADTL_RECORDS + 1, "records past the cap: {headers} record headers looked at");
+        assert_eq!(stored, 0, "records past the cap: names stored");
     }
 
     #[test]

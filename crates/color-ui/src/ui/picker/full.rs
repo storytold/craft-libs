@@ -1,7 +1,7 @@
 //! The Full layout of `ColorPicker`: the Color Picker dialog's fixed arrangement.
 
 use craft_behavior::{ColumnWidth, Mixed, NavShape};
-use craft_theme::{ColorModel, HsbModel, RgbModel};
+use craft_theme::{ColorModel, HsbModel, LabModel, RgbModel};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{Bind, FieldLayout, FooterSlot, Gap, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft_ui::display::{Shade, Text};
@@ -9,12 +9,13 @@ use craft_ui::form::Field;
 use craft_ui::layout::{CellAlign, GridFit, RowAlign, empty_cell};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::runtime::env::{Env, Label, UnitKind};
-use craft_ui::text::{HexField, NumberField, UnitPlacement};
+use craft_ui::runtime::focus::{self, FocusTarget};
+use craft_ui::text::{HexField, HexPrefix, NumberField, UnitPlacement};
 use egui::Ui;
 
 use super::channel::{ChannelRule, ChannelUnit, channel_name};
 use super::compact::Body;
-use super::{Collected, ColorPicker, ColorPickerWords, Pass, PickedColor};
+use super::{Collected, ColorPicker, ColorPickerWords, HeldInput, Pass, PickedColor};
 use crate::ui::{AreaMode, AreaShape, CompareSwatch};
 
 /// Two columns that never stack: the two halves of the picker, the right half (compare block and actions over the two
@@ -121,7 +122,13 @@ impl<'a> Body<'a> {
                 self.model_rows(ui, pass, *model, choice, got);
             }
             if hex {
-                Text::new(Label::from(HexField::HASH)).shade(Shade::Muted).show(ui);
+                // The # stands in the letter column, unless the scope's hex fields write it in their text.
+                match Env::of(ui).get::<HexPrefix>() {
+                    HexPrefix::None => {
+                        Text::new(Label::from(HexField::HASH)).shade(Shade::Muted).show(ui);
+                    }
+                    _ => empty_cell(ui),
+                }
                 // Six digits wide from the letter column on; the content-sized row keeps it from stretching to the cell.
                 Row::new().show(ui, |ui, _| self.hex_field(ui, pass, choice.words, Some(Sizing::Content), got));
             }
@@ -130,10 +137,14 @@ impl<'a> Body<'a> {
 
     /// The rows of one model's channels, two cells each: the radio that chooses the area mode (empty where the channel
     /// offers none), then the channel's number field with its letter before it and its unit after it. The radio's
-    /// accessible name is the channel's name.
+    /// accessible name is the channel's name. A number typed outside the channel's range inserts the closest value and
+    /// is reported as [`HeldInput::Number`]. Up and Down step the channel's step and Shift+Up and Shift+Down ten
+    /// steps from the value itself (182 to 192, not to 190), as the reference does; the range holds the result.
     fn model_rows(&self, ui: &mut Ui, pass: &Pass<'a>, model: &'a dyn ColorModel, choice: ModelChoice<'_>, got: &mut Collected) {
         let ModelChoice { visible, offered, words } = choice;
         let values = pass.shown.values_in(model);
+        let lab_lightness_first = pass.lab_lightness_first && model.id() == LabModel.id();
+        let lab_as_shown = pass.lab_as_shown && model.id() == LabModel.id();
         for (i, channel) in model.channels().iter().enumerate() {
             let name = channel_name(model, i, visible);
             match offered.iter().find(|mode| mode.model().id() == model.id() && mode.strip() == i).copied() {
@@ -155,6 +166,7 @@ impl<'a> Body<'a> {
             let letter: &str = &letter;
             let rule = ChannelRule::in_model(model, channel);
             let value = f64::from(values.values[i]);
+            let step = rule.step;
             // The unit is the field's kind (typed units, decimals) and its text stands after the field.
             let (kind, unit) = match ChannelUnit::of(channel.unit) {
                 ChannelUnit::None => (None, None),
@@ -172,6 +184,7 @@ impl<'a> Body<'a> {
                         .range(rule.range.clone())
                         .round_trip_f32(rule.round_trip_f32)
                         .step(rule.step)
+                        .stepper(move |from: f64, notches: i32, scale: f64| from + f64::from(notches) * step * scale)
                         .snap_typed(true)
                         .commit_decimals(usize::from(rule.decimals))
                         .fixed_decimals(usize::from(rule.decimals))
@@ -181,15 +194,31 @@ impl<'a> Body<'a> {
                         Some(kind) => field.unit_kind(kind),
                         None => field,
                     };
-                    field.show(ui).edit
+                    let select = lab_lightness_first && i == 0;
+                    let field = if select { field.select_on_focus() } else { field };
+                    let shown = field.show(ui);
+                    if select && pass.initial_focus {
+                        focus::request(ui.ctx(), FocusTarget::Id(shown.edit.response.id));
+                    }
+                    (shown.edit, shown.out_of_range)
                 });
                 if let Some(unit) = &unit {
                     Text::new(Label::from(unit.clone())).shade(Shade::Muted).show(ui);
                 }
-                if let Some(edit) = edit.inner {
+                if let Some((edit, held)) = edit.inner {
+                    if let Some(mut alert) = held {
+                        // The reference names the range without the unit: "between 0 and 360", "between 0 and 100".
+                        alert.unit = None;
+                        alert.unit_kind = None;
+                        got.held = Some(HeldInput::Number(alert));
+                    }
                     got.adopt(edit, pass.shown, |v, mine| {
                         if let Some(v) = v {
-                            *mine = mine.with_channel(model, i, *v, &pass.rules);
+                            *mine = if lab_as_shown {
+                                mine.with_channel_as_shown(model, i, *v, &pass.rules)
+                            } else {
+                                mine.with_channel(model, i, *v, &pass.rules)
+                            };
                         }
                     });
                 }

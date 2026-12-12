@@ -53,5 +53,23 @@ fn without_an_opener_the_request_stays_for_the_integration() {
     craft_ui::install(&frames.ctx, install_spec()).expect("the runtime installs once");
     frames.idle(2, |_| {});
     frames.frame(Vec::new(), |ui| ask(ui, "https://example.com/help"));
-    assert_eq!(frames.opened(), [("https://example.com/help".to_owned(), true)], "the integration gets the request as it was asked");
+    assert_eq!(
+        frames.opened(),
+        [craft_ui::runtime::open::OpenRequest::url("https://example.com/help", true)],
+        "the integration gets the request as it was asked"
+    );
+}
+
+/// `open::run`, the runner of `Cx::open_url`'s requests, opens a URL through the installed opener and refuses any
+/// other scheme than `http`, `https` and `mailto`, as the opener's route for egui's own requests does.
+#[trial]
+fn a_requested_url_opens_through_the_installed_opener_and_another_scheme_is_refused() {
+    use craft_ui::runtime::open::{self, OpenRequest};
+    let (frames, opened) = recording();
+    for refused in ["javascript:alert(1)", "file:///etc/passwd", "FILE://host/share/run.lnk", "no-scheme"] {
+        assert!(open::run(&frames.ctx, &OpenRequest::url(refused, true)).is_err(), "{refused} is refused");
+    }
+    assert!(opened.lock().unwrap().is_empty(), "no refused URL reaches the opener");
+    open::run(&frames.ctx, &OpenRequest::url("HTTPS://example.com/help", true)).expect("an https link opens");
+    assert_eq!(*opened.lock().unwrap(), ["HTTPS://example.com/help"], "the installed opener gets the URL");
 }

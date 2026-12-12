@@ -207,6 +207,28 @@ fn a_double_click_on_a_colour_stop_requests_its_colour() {
     assert!(rect.center().y >= marker.rect.top(), "the picker anchor is not above the marker");
 }
 
+/// Without the fields, a double click on a color stop opens the editor's own popover only with `color_popover`;
+/// without it the request goes to the host alone.
+#[trial]
+fn a_double_click_without_fields_opens_the_popover_only_with_color_popover() {
+    for popover in [false, true] {
+        let stops = Rc::new(RefCell::new(three()));
+        let requested = Rc::new(RefCell::new(0));
+        let (shared, count) = (stops.clone(), requested.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut stops = shared.borrow_mut();
+            let out = GradientEditor::new("Gradient", Bind::bound(&mut stops)).fields(false).color_popover(popover).show(ui);
+            *count.borrow_mut() += usize::from(out.color_requested.is_some());
+        });
+        fixture.settle();
+        let marker = fixture.by_label("Color stop 2 of 3").expect("the marker is in the tree");
+        fixture.click(&marker).click(&marker).settle();
+        let shown = fixture.by_label("Stop color").is_some();
+        assert_eq!(shown, popover, "the editor's popover shows only with color_popover (color_popover {popover})");
+        assert_eq!(*requested.borrow(), usize::from(!popover), "the host is asked only without color_popover (color_popover {popover})");
+    }
+}
+
 /// The pointer drifting while the second press of a double click is held asks for the stop's color and leaves the
 /// stop where it was; the next drag moves it again.
 #[trial]

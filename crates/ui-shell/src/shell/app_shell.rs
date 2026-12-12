@@ -9,8 +9,8 @@ pub(crate) mod stories;
 pub use self::dialogs::{ShellDialogsCx, WindowDialogs};
 use super::canvas_shell::slots as keys;
 use super::options_place::{FloatingBar, OptionsBarDrag, OptionsBarPlace, PlaceTarget};
-use super::regions::{Claim, SlotSize, layout};
-use super::reveal::{Aim, Reveal, Tracking};
+use super::regions::{Claim, SlotSize, layout, layout_with_cover};
+use super::reveal::{Aim, Reveal, Tracking, clear_strips};
 use super::screen_mode::{FollowBy, ScreenMode, ScreenModeCommands, ScreenModeFollow, ScreenModeSet};
 use super::title_bar::PageBand;
 use super::words::ShellWords;
@@ -26,9 +26,9 @@ use crate::runtime::drag::zone_target;
 use crate::runtime::egui::pass;
 use crate::runtime::env::{AppValues, BodyMode, Env, Label, RevealEdge, ShellCx, ShellEntry, ShellRegions, SlotKey, WindowKey};
 use crate::runtime::focus::FocusPolicy;
-use crate::runtime::frame::{note_shell, shell_root, take_chrome_toggles};
+use crate::runtime::frame::{note_shell, request_repaint_after, shell_root, take_chrome_toggles};
 use crate::runtime::memory::{self, sub};
-use crate::runtime::overlay::{OpenFilter, any_open};
+use crate::runtime::overlay::{CloseReason, OpenFilter, any_open, open_popups, request_close_when_shown};
 use crate::runtime::pointer;
 use crate::runtime::windows::{WindowAction, WindowHost};
 use crate::shell::Slot;
@@ -83,8 +83,9 @@ struct SlotPlace {
     /// The floating options bar's top-left corner: the bar is a movable layer over the body, bounded by `room`.
     floating: Option<egui::Pos2>,
     label: Option<Label>,
-    /// The region the popups opened in a bottom slot stay inside: above the bottom slots outside it, so a status bar's
-    /// menu opens right above its control.
+    /// The region the popups opened in a top or bottom slot stay inside: for a bottom slot, above the bottom slots
+    /// outside it, so a status bar's menu opens right above its control; for a top slot, above every bottom slot, so
+    /// a title bar's menu drops over the slots below it. `None` keeps the body's region.
     popups: Option<Rect>,
 }
 
@@ -158,13 +159,18 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
 }
 
 /// Shows a slot at `place`, held to its room: as a memoized view while the host's `version` is given, else run in
-/// this pass.
-fn shown_slot<S>(ui: &mut Ui, place: SlotPlace, version: Option<u64>, add: &mut SlotFn<'_, S>, app: &mut S) -> (Rect, bool) {
+/// this pass. The view's content measures under the host's `layout` version when it gives one.
+fn shown_slot<S>(ui: &mut Ui, place: SlotPlace, (version, layout): (Option<u64>, Option<u64>), add: &mut SlotFn<'_, S>, app: &mut S) -> (Rect, bool) {
     let room = place.room;
     ui.scope_builder(UiBuilder::new().max_rect(room), |ui| match version {
         Some(version) => {
             let key = place.key;
-            MemoView::new(("slot", key), SlotView { version, place, add, app }, slot_view::<S>).show(ui).unwrap_or((room, false))
+            let view = MemoView::new(("slot", key), SlotView { version, place, add, app }, slot_view::<S>);
+            let view = match layout {
+                Some(layout) => view.layout_version(layout),
+                None => view,
+            };
+            view.show(ui).unwrap_or((room, false))
         }
         None => show_slot(ui, &place, add, app),
     })
@@ -348,6 +354,9 @@ struct Placed<'a, S> {
     /// The slot's name in the shell's words, for a slot of the canvas preset.
     named: Option<fn(&ShellWords) -> Label>,
     version: VersionFn<'a, S>,
+    /// The version of what decides the slot's layout, when the host gives one apart from `version`
+    /// ([`AppShell::options_bar_layout`]).
+    layout: Option<VersionFn<'a, S>>,
     add: SlotFn<'a, S>,
 }
 
@@ -596,6 +605,10 @@ pub struct AppShell<'a, S> {
     /// Whether the pointer at the top, start or end edge reveals the hidden bars in body-only mode.
     #[prop]
     edge_reveal: bool,
+    /// Whether pointer reveals at the start and end edges wait before showing or hiding.
+    /// Explicit reveal commands and the top edge keep their ordinary response.
+    #[prop]
+    delay_side_reveal: bool,
     /// The host's flag for the document tabs, read back through `ShellCx::tabs_visible`.
     #[prop]
     document_tabs: bool,
@@ -620,6 +633,10 @@ pub struct AppShell<'a, S> {
     /// call the bar is the top slot, as [`options_bar`](Self::options_bar) shows it.
     #[prop(name = "options_place")]
     place: Bind<'a, OptionsBarPlace>,
+    /// Whether a drop of the options bar in the bottom band docks it at the bottom. Off, only the top band docks it and a
+    /// drop anywhere else floats it.
+    #[prop(name = "options_bottom_dock")]
+    bottom_dock: bool,
     /// The body, shown in what the slots leave.
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>, &mut S)")]
     body: Option<SlotBody<'a, S>>,
@@ -644,6 +661,7 @@ impl<'a, S> AppShell<'a, S> {
             toast_alignment: None,
             allow_reveal: true,
             edge_reveal: true,
+            delay_side_reveal: false,
             document_tabs: true,
             title_follows_lights: false,
             window_title: None,
@@ -651,6 +669,7 @@ impl<'a, S> AppShell<'a, S> {
             title: None,
             slots: Vec::new(),
             place: Bind::kept(),
+            bottom_dock: true,
             body: None,
             page: None,
             page_kind: PageKind::default(),
@@ -686,6 +705,7 @@ impl<'a, S> AppShell<'a, S> {
             bars: false,
             named: None,
             version: Box::new(version),
+            layout: None,
             add: Box::new(add),
         });
         self
@@ -719,8 +739,20 @@ impl<'a, S> AppShell<'a, S> {
             bars: true,
             named: Some(|words| words.options.clone()),
             version: Box::new(version),
+            layout: None,
             add: Box::new(add),
         });
+        self
+    }
+
+    /// The options bar's layout version, beside the version of everything it shows: what decides which controls the bar
+    /// shows and how they lay out, not their values. While it holds, a run of the bar for new values (a transform's live
+    /// position and size fields during a drag) takes the measures of its last run instead of measuring the bar again
+    /// first. Call it after [`options_bar`](Self::options_bar).
+    pub fn options_bar_layout(mut self, layout: impl Fn(&S) -> Option<u64> + 'a) -> Self {
+        if let Some(placed) = self.slots.iter_mut().rev().find(|placed| placed.options) {
+            placed.layout = Some(Box::new(layout));
+        }
         self
     }
 
@@ -736,6 +768,7 @@ impl<'a, S> AppShell<'a, S> {
             bars: false,
             named: Some(|words| words.status.clone()),
             version: Box::new(version),
+            layout: None,
             add: Box::new(add),
         });
         self
@@ -784,7 +817,17 @@ impl<'a, S> AppShell<'a, S> {
         version: impl Fn(&S) -> Option<u64> + 'a,
         add: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut S) + 'a,
     ) -> Self {
-        self.slots.push(Placed { slot, edge, title: false, options: false, bars: true, named: None, version: Box::new(version), add: Box::new(add) });
+        self.slots.push(Placed {
+            slot,
+            edge,
+            title: false,
+            options: false,
+            bars: true,
+            named: None,
+            version: Box::new(version),
+            layout: None,
+            add: Box::new(add),
+        });
         self
     }
 
@@ -809,11 +852,13 @@ impl<'a, S> AppShell<'a, S> {
             content_room,
             mut screen_mode,
             mut place,
+            bottom_dock,
             mode_set,
             mut dropped,
             toast_alignment,
             allow_reveal,
             edge_reveal,
+            delay_side_reveal,
             document_tabs,
             title_follows_lights,
             window_title,
@@ -886,10 +931,30 @@ impl<'a, S> AppShell<'a, S> {
             // like they do in body-only mode, while the title and status slots and the body's own parts stay.
             let bars = kept.reveal.chrome_hidden();
             let pointer = pointer::frame(&ctx);
-            let frozen = !pointer.buttons.is_empty() || any_open(&ctx, OpenFilter::Keys);
+            // A held button or any modal, one contained in a region included, freezes the reveal; an open popup does
+            // when it was not opened from a revealed panel (`Reveal::track` decides). A floating window or bar, such as a
+            // canvas task bar, does not.
+            let frozen = !pointer.buttons.is_empty() || any_open(&ctx, OpenFilter::AnyModal);
+            let popups = open_popups(&ctx);
             let rtl = cx.env.direction().is_rtl();
-            if !paged {
-                kept.reveal.track(Tracking::new(only || bars, allow_reveal, edge_reveal), Aim::new(pointer.pos, frozen, cx.rect, rtl));
+            // The top strip reveals in body-only mode, but not in Full Screen nor after Tab in Standard: there only the
+            // start and end edges do, and the bars come back with Tab.
+            let top = only && mode != ScreenMode::FullScreen;
+            if paged {
+                kept.reveal.cancel_dwell();
+            } else if let Some(delay) = kept.reveal.track(
+                Tracking::new(only || bars, top, allow_reveal, edge_reveal),
+                Aim::new(pointer.pos, frozen, &popups, cx.rect, rtl),
+                delay_side_reveal,
+                mode,
+                ctx.input(|input| input.time),
+            ) {
+                request_repaint_after(&ctx, delay);
+            }
+            // A list or menu opened in a panel the pointer hid closes with it, choosing nothing. The panel does not run
+            // while hidden, so the close waits for it: the popup is closed when the panel shows again.
+            for popup in kept.reveal.take_closing() {
+                request_close_when_shown(&ctx, popup, CloseReason::Requested);
             }
 
             // Every shown slot's rect and the body's, before any slot runs. Slots that a reveal shows in body-only mode
@@ -916,10 +981,16 @@ impl<'a, S> AppShell<'a, S> {
                         overlay: !paged && covers(&placed.slot, only || (bars && placed.bars)),
                     })
                     .collect();
-                let regions = layout(cx.rect, &claims, rtl);
-                (visible, claims, regions)
+                let (mut regions, cover) = layout_with_cover(cx.rect, &claims, rtl);
+                // In standard screen mode the body leaves the edge reveal's strips free where they reveal hidden
+                // panels: both sides after Tab, the end after Shift+Tab.
+                if !paged && allow_reveal && mode == ScreenMode::Standard {
+                    let (start, end) = (bars, bars || kept.reveal.panels_hidden());
+                    regions.body = clear_strips(regions.body, cx.rect, start, end, rtl);
+                }
+                (visible, claims, regions, cover)
             };
-            let (mut visible, mut claims, mut regions) = plan(is_dropped);
+            let (mut visible, mut claims, mut regions, mut cover) = plan(is_dropped);
             // A press in the body folds the drop-down slot away; a press in the slot itself, which lies over the body,
             // is the slot's own. Only the pass that receives the press sees it: a rerun pass of the frame has none.
             if is_dropped
@@ -933,7 +1004,7 @@ impl<'a, S> AppShell<'a, S> {
                     .any(|(placed, _)| regions.slots.iter().any(|(key, rect)| *key == placed.slot.key() && rect.contains(press.origin)))
             {
                 is_dropped = false;
-                (visible, claims, regions) = plan(is_dropped);
+                (visible, claims, regions, cover) = plan(is_dropped);
             }
             if is_dropped != dropped_before {
                 let event = EditEvent::set(Mixed::Same(dropped_before), is_dropped, Arc::from(""), None);
@@ -957,7 +1028,12 @@ impl<'a, S> AppShell<'a, S> {
                 .with_tab_reveal(kept.reveal.tab())
                 .with_panels_hidden(chrome.panels_hidden)
                 .with_chrome_hidden(chrome.chrome_hidden)
+                .with_dock_flipped(kept.reveal.dock_flipped())
                 .with_reveals_key(sub(cx.id, "reveals"));
+            // Revealed panels start below the revealed bars that cover the body, not under them.
+            if only {
+                shell = shell.with_reveal_room(cover);
+            }
             // The room an embedded shell shows: its rect less what a scroll or a parent clips. Its dialogs are contained in
             // it.
             let region = cx.rect.intersect(ui.clip_rect());
@@ -984,10 +1060,24 @@ impl<'a, S> AppShell<'a, S> {
                     .fold(shell_rect.bottom(), f32::min);
                 Rect::from_min_max(shell_rect.min, pos2(shell_rect.right(), floor.max(shell_rect.top())))
             };
-            let popups = popups_above(&claims);
+            let above_bottom = popups_above(&claims);
+            // What the body, its docks and its side slots open also stays below every top slot the pass shows, so a
+            // tall menu stops under the title and options bars and scrolls there. A top slot's own popups keep the room
+            // above the bottom slots. When nothing is left below the top slots, the body's popups keep that room too.
+            let ceiling = claims
+                .iter()
+                .filter(|claim| claim.edge == PaneEdge::Top)
+                .filter_map(|claim| regions.slots.iter().find(|(key, _)| *key == claim.key).map(|(_, rect)| rect.bottom()))
+                .fold(above_bottom.top(), f32::max);
+            let below_top = Rect::from_min_max(pos2(above_bottom.left(), ceiling), above_bottom.max);
+            let popups = if below_top.is_positive() { below_top } else { above_bottom };
             let slot_popups = |key: SlotKey| {
-                let at = claims.iter().position(|claim| claim.key == key && claim.edge == PaneEdge::Bottom)?;
-                Some(popups_above(&claims[..at]))
+                let at = claims.iter().position(|claim| claim.key == key)?;
+                match claims[at].edge {
+                    PaneEdge::Bottom => Some(popups_above(&claims[..at])),
+                    PaneEdge::Top => Some(above_bottom),
+                    _ => None,
+                }
             };
             let bar_extent = slots.iter().find(|placed| placed.options).map(|placed| placed.extent(&tokens, &kept.measured));
             let mut landed = None;
@@ -1044,7 +1134,8 @@ impl<'a, S> AppShell<'a, S> {
                         };
                         // Read at the slot's turn, so it holds what the slots before it changed in this pass.
                         let version = (placed.version)(&*app);
-                        let (rect, real) = shown_slot(ui, place, version, &mut placed.add, app);
+                        let layout = placed.layout.as_ref().and_then(|layout| layout(&*app));
+                        let (rect, real) = shown_slot(ui, place, (version, layout), &mut placed.add, app);
                         if floats {
                             floated.extend(placed.edge.reveal_edge().map(|edge| (edge, rect)));
                             continue;
@@ -1102,7 +1193,7 @@ impl<'a, S> AppShell<'a, S> {
                     crate::runtime::egui::alloc::reach_down_to(ui, shown.output.response.rect.max.y + bottom);
                 }
                 if let Some(bar) = bar_extent.filter(|_| !bare) {
-                    let target = PlaceTarget { body: regions.body, bar, held };
+                    let target = PlaceTarget { body: regions.body, bar, held, bottom_dock };
                     let zone = DropZone::new(ui.layer_id(), regions.body);
                     landed = zone_target::<OptionsBarDrag, _>(ui, ui.scope_id().with("options_place"), zone, &target);
                 }

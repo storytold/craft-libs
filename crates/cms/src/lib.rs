@@ -10,6 +10,8 @@
 //! * [`builtin`] ships sRGB, Display P3, Adobe RGB (1998)-compatible, ProPhoto-compatible,
 //!   linear sRGB, Rec. 2020, Gray 2.2, sGray, Lab D50, a synthetic coated CMYK profile and a
 //!   Coated FOGRA39 profile fitted to Fogra's characterisation data.
+//! * [`measured`] computes CMYK press models from Fogra's FOGRA51 and FOGRA52
+//!   characterization data, which it embeds unmodified.
 //! * [`NamedColors`] reads a named-colour profile's spot colours and converts them into a
 //!   destination profile.
 //! * [`Lut3d`] samples a display transform into a 3D texture for the GPU canvas.
@@ -32,6 +34,7 @@ pub mod lab_f32;
 pub mod lut3d;
 pub mod lutfile;
 pub mod math;
+pub mod measured;
 pub mod named;
 mod normalize;
 pub mod palette;
