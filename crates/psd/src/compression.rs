@@ -532,15 +532,20 @@ pub fn read_rle_row_counts(data: &[u8], rows: usize, version: Version) -> Result
     Ok((counts, r.peek_rest()))
 }
 
+pub(crate) fn check_rle_expansion(encoded: usize, decoded: usize) -> Result<()> {
+    // PackBits expands at most 64x (2 input bytes -> 128 output bytes).
+    if decoded > encoded.saturating_mul(64) {
+        return Err(PsdError::Decompress("RLE data too short for declared size".into()));
+    }
+    Ok(())
+}
+
 fn decode_rle(data: &[u8], layout: &PlaneLayout, total: usize) -> Result<Vec<u8>> {
     let rows = layout.rows()?;
     let rb = layout.row_bytes();
     let (counts, rest) = read_rle_row_counts(data, rows, layout.version)?;
     let mut r = Reader::new(rest);
-    // PackBits expands at most 64x (2 input bytes -> 128 output bytes).
-    if (total as u64) > (r.remaining() as u64).saturating_mul(64) {
-        return Err(PsdError::Decompress("RLE data too short for declared size".into()));
-    }
+    check_rle_expansion(r.remaining(), total)?;
     // Up to MAX_DECODED_BYTES: report a machine without that much memory instead of aborting.
     let mut out = Vec::new();
     out.try_reserve_exact(total).map_err(|_| PsdError::OutOfMemory("not enough memory for the decoded channel data"))?;
