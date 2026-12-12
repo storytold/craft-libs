@@ -871,6 +871,9 @@ pub fn check_wide_fixture(name: &str) -> Result<bool, String> {
             }
         };
         compare_pictures(&pics, &reference, w, h, pix_fmt).map_err(|e| format!("{name} (threads {threads}): {e}"))?;
+        if pics.iter().any(|p| p.draft) {
+            return Err(format!("{name} (threads {threads}): draft picture without draft mode"));
+        }
         check_order(pics.iter().map(|p| (p.pts, p.key, p.poc))).map_err(|e| format!("{name} (threads {threads}): {e}"))?;
     }
     Ok(true)
