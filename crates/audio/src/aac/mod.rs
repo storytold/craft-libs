@@ -114,15 +114,17 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// Channel order for AAC surround (ISO/IEC 14496-3 Table 1.19, the decoder's element order: C, L R,
 /// surrounds, LFE): output channel → decoded channel, giving the WAV/SMPTE order (L R C LFE Ls Rs)
-/// the rest of craft-audio uses. Only the unambiguous channel configurations 3–6, 11 (6.1: … LFE,
-/// back centre, sides) and 12 (7.1: … LFE, backs, sides); 1, 2, 7 and PCE layouts keep the decoded
-/// order. From FilmCraft's `filmcraft-codecs`.
+/// the rest of craft-audio uses. Only the unambiguous channel configurations 3–6, 7 (7.1 wide: C,
+/// Lc Rc, L R, Ls Rs, LFE; the speakers of the encoder's 8 channels), 11 (6.1: … LFE, back centre,
+/// sides) and 12 (7.1: … LFE, backs, sides); 1, 2 and PCE layouts keep the decoded order. From
+/// FilmCraft's `filmcraft-codecs`.
 pub fn wav_order(channel_config: u8) -> Option<&'static [usize]> {
     Some(match channel_config {
         3 => &[1, 2, 0],
         4 => &[1, 2, 0, 3],
         5 => &[1, 2, 0, 3, 4],
         6 => &[1, 2, 0, 5, 3, 4],
+        7 => &[3, 4, 0, 7, 5, 6, 1, 2],
         11 => &[1, 2, 0, 6, 5, 3, 4],
         12 => &[1, 2, 0, 7, 5, 6, 3, 4],
         _ => return None,
@@ -130,11 +132,12 @@ pub fn wav_order(channel_config: u8) -> Option<&'static [usize]> {
 }
 
 /// The channel configuration whose speakers a stream has: its own, or for configuration 0 the
-/// configuration 3–6 that its program config element spells out. A program config element lists
-/// front, side, back and LFE elements in that order, so one that opens with a centre and a front
-/// pair and goes on with exactly the elements of a configuration has that configuration's speakers
-/// (and [`wav_order`]). Any other list has no speaker order that can be told, and gives 0: ffmpeg's
-/// 5.1(side), for one, lists the pair first and already decodes in WAV order.
+/// configuration 3–6 or 11 that its program config element spells out. A program config element
+/// lists front, side, back and LFE elements in that order, so one that opens with a centre and a
+/// front pair and goes on with exactly the elements of a configuration has that configuration's
+/// speakers (and [`wav_order`]); 7.1 is not in the list, as its elements fit configurations 7 and
+/// 12 alike. Any other list has no speaker order that can be told, and gives 0: ffmpeg's 5.1(side),
+/// for one, lists the pair first and already decodes in WAV order.
 #[cfg(feature = "aac-decode")]
 pub fn speaker_config(asc: &AudioSpecificConfig) -> u8 {
     if asc.channel_config != 0 {
@@ -146,13 +149,18 @@ pub fn speaker_config(asc: &AudioSpecificConfig) -> u8 {
     }
     let elements = asc.layout();
     let same = |config: &u8| config_layout(*config).is_some_and(|l| l.iter().map(|e| e.0).eq(elements.iter().map(|e| e.0)));
-    (3..=6).find(same).unwrap_or(0)
+    // Configuration 11's back centre sits behind its side pair; the same elements split another way
+    // (both in the side region, say) would send the side centre to the back.
+    let pce = asc.pce.as_ref();
+    let back_centre_behind_pair = pce.is_some_and(|p| p.side.iter().map(|e| e.0).eq([true]) && p.back.iter().map(|e| e.0).eq([false]));
+    (3..=6).chain(std::iter::once(11)).filter(|c| *c != 11 || back_centre_behind_pair).find(same).unwrap_or(0)
 }
 
 /// The order the [`Encoder`] takes its input in, from WAV order: for each encoder input channel
 /// (AAC element order, see [`EncoderConfig::channels`]), the WAV-order channel to feed it. The
 /// inverse of [`wav_order`] for 3 to 7 channels; `None` for mono and stereo (already in order) and
-/// for 8 channels, whose AAC layout (configuration 7) has no WAV equivalent.
+/// for 8 channels, whose configuration 7 order is not the inverse of a WAV layout's: the encoder's
+/// WAV input for 8 channels is L R C LFE Ls Rs Lc Rc.
 ///
 /// ```
 /// let wav: Vec<Vec<f32>> = vec![vec![0.0; 1024]; 6]; // L R C LFE Ls Rs
@@ -337,6 +345,23 @@ mod order_tests {
             ProgramConfig { front: vec![(false, 0), (true, 0)], side: vec![(true, 1)], back: vec![(true, 2)], lfe: vec![0], ..Default::default() };
         assert_eq!(speaker_config(&with(wide)), 0);
         assert_eq!(speaker_config(&AudioSpecificConfig::lc(3, 6)), 6);
+    }
+
+    /// The 6.1 program config element the encoder writes for 7 channels is configuration 11.
+    #[cfg(feature = "aac-decode")]
+    #[test]
+    fn a_6_1_program_config_element_is_configuration_11() {
+        let pce =
+            ProgramConfig { front: vec![(false, 0), (true, 0)], side: vec![(true, 1)], back: vec![(false, 1)], lfe: vec![0], ..Default::default() };
+        let asc = AudioSpecificConfig { pce: Some(pce), ..AudioSpecificConfig::lc(3, 0) };
+        assert_eq!(speaker_config(&asc), 11);
+        // the same elements with the centre in the side region, or the pair and centre swapped
+        // between side and back, are not the configuration's speakers
+        for (side, back) in [(vec![(true, 1), (false, 1)], vec![]), (vec![(false, 1)], vec![(true, 1)]), (vec![], vec![(true, 1), (false, 1)])] {
+            let pce = ProgramConfig { front: vec![(false, 0), (true, 0)], side, back, lfe: vec![0], ..Default::default() };
+            let asc = AudioSpecificConfig { pce: Some(pce), ..AudioSpecificConfig::lc(3, 0) };
+            assert_eq!(speaker_config(&asc), 0);
+        }
     }
 
     /// `aac_order` undoes `wav_order` for each channel count the encoder maps to a configuration

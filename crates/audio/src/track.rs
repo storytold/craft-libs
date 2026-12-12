@@ -1026,7 +1026,7 @@ pub(crate) fn pcm_kind(bits: u16, float: bool, big_endian: bool, unsigned: bool)
 
 #[cfg(feature = "aac-decode")]
 /// The speakers of an AAC channel configuration, in the WAV order [`aac::wav_order`] gives;
-/// configuration 7 and program-config layouts keep the decoded order and are unordered.
+/// program-config layouts that are not a configuration keep the decoded order and are unordered.
 pub(crate) fn aac_layout(channel_config: u8, channels: usize) -> ChannelLayout {
     match channel_config {
         1 => ChannelLayout::MONO,
@@ -1035,6 +1035,8 @@ pub(crate) fn aac_layout(channel_config: u8, channels: usize) -> ChannelLayout {
         4 => ChannelLayout::from_mask(0x107),
         5 => ChannelLayout::from_mask(0x607),
         6 => ChannelLayout::SURROUND_5_1_SIDE,
+        // 7.1 wide: C, Lc Rc, L R, Ls Rs, LFE
+        7 => ChannelLayout::from_mask(0xFF),
         11 => ChannelLayout::SURROUND_6_1,
         12 => ChannelLayout::SURROUND_7_1,
         _ => ChannelLayout::unordered(crate::layout::count(channels)),
