@@ -291,11 +291,15 @@ impl Bin<'_> {
                 Value::String(out)
             }
             0x8 => {
-                if lo > 7 {
+                let n = usize::from(lo) + 1;
+                let bytes = self.r.slice(at + 1, n).ok_or_else(|| FormatError::Truncated("uid".into()))?;
+                // A writer may store a UID up to 16 bytes wide. Leading zero bytes add width
+                // but no value, so only a non-zero byte above the low eight exceeds u64.
+                let excess = n.saturating_sub(8);
+                if bytes[..excess].iter().any(|&b| b != 0) {
                     return Err(FormatError::Malformed("uid width exceeds 64 bits".into()));
                 }
-                let n = usize::from(lo) + 1;
-                Value::Uid(read_be(&self.r, at + 1, n).ok_or_else(|| FormatError::Truncated("uid".into()))?)
+                Value::Uid(bytes[excess..].iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b)))
             }
             0xa | 0xc => {
                 let (n, s) = self.count(at, lo)?;

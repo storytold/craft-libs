@@ -20,6 +20,7 @@ pub(crate) mod drop;
 pub(crate) mod drop_preview;
 pub(crate) mod drop_session;
 
+pub(crate) mod docked_rail;
 pub(crate) mod float_order;
 pub(crate) mod floating;
 pub(crate) mod floating_area;

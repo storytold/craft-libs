@@ -319,6 +319,23 @@ impl<K: TextureKey> TextureLoader<K> {
         self.queue.runs_inline()
     }
 
+    /// Retire a document's queued, running and completed work as well as its uploaded pictures.
+    /// Late completions must not repopulate the store after a document switch.
+    pub fn retain(&self, ctx: &Context, mut keep: impl FnMut(&K) -> bool) {
+        let keys = self.with(ctx, |p| p.asked.keys().cloned().collect::<Vec<_>>());
+        let removed: std::collections::HashSet<_> = keys.into_iter().filter(|k| !keep(k)).collect();
+        self.with(ctx, |p| p.asked.retain(|k, _| !removed.contains(k)));
+        self.queue.reprioritize(|k, priority| (!removed.contains(k)).then_some(priority));
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        while let Some(finished) = self.queue.try_recv() {
+            let (revision, result, guard) = finished.result;
+            waiting.push((finished.key, revision, result, guard));
+        }
+        waiting.retain(|(k, _, _, _)| !removed.contains(k));
+        drop(waiting);
+        self.store.retain(ctx, keep);
+    }
+
     /// Stops the loader's queue: waiting jobs are dropped, running ones are cancelled, and the call waits up to
     /// `timeout` for them to end. Returns whether every job has. For an app about to exit the process.
     pub fn shutdown(&self, timeout: std::time::Duration) -> bool {

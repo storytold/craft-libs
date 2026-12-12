@@ -540,6 +540,8 @@ pub(crate) struct Offered {
     pub collate: Option<bool>,
     /// The driver advertises copy order but applies both document and page multiplication.
     pub software_copies: bool,
+    /// The most copies the driver prints of one job (the `MaxValue` of `JobCopiesAllDocuments`).
+    pub most_copies: Option<u32>,
 }
 
 /// What these PrintCapabilities offer ([`Offered`]); all unknown when the document is not
@@ -563,6 +565,11 @@ pub(crate) fn offered(capabilities_xml: &str) -> Offered {
         grey: Some(options("PageOutputColor").any(|n| named(n, "Monochrome") || named(n, "Grayscale"))),
         collate: Some(options("DocumentCollate").any(|n| named(n, "Collated"))),
         software_copies: root.children().any(unreliable_copy_provider),
+        most_copies: root
+            .children()
+            .find(|n| n.has_tag_name((NS_PSF, "ParameterDef")) && named(*n, "JobCopiesAllDocuments"))
+            .and_then(|def| def.children().find(|n| n.has_tag_name((NS_PSF, "Property")) && named_in(*n, NS_PSF, "MaxValue")))
+            .and_then(|most| resolved_value(&document, most)?.text()?.trim().parse().ok()),
     }
 }
 
@@ -583,10 +590,22 @@ fn unreliable_copy_provider(parameter: roxmltree::Node<'_, '_>) -> bool {
     parts.clone().count() == 4 && parts.all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-/// Whether the requested copies have a meaningful collation order.
-#[cfg(windows)]
-pub(crate) fn ordered_copies(job: &Job, pages: usize) -> bool {
-    job.copies > 1 && pages > 1
+/// Whether the job's copies are written as pages of a one-copy job, since the driver can't print
+/// them itself: it dropped the copy count from its validated ticket `xml`, it prints fewer copies
+/// than the job asks for, it multiplies them ([`Offered::software_copies`]), or it has no
+/// collation and the job has more than one page to order.
+#[cfg(any(test, windows))]
+pub(crate) fn arranges_copies(xml: &str, job: &Job, pages: usize, offered: Offered) -> bool {
+    let copies = job.copies.clamp(1, 999);
+    let kept = || {
+        crate::xml::parse(xml)
+            .is_ok_and(|document| integer(&document, document.root_element(), "ParameterInit", "JobCopiesAllDocuments") == Some(copies))
+    };
+    copies > 1
+        && (offered.software_copies
+            || offered.most_copies.is_some_and(|most| copies > most)
+            || (pages > 1 && offered.collate == Some(false))
+            || !kept())
 }
 
 /// Whether a repeated job's validated one-copy ticket ([`crate::sheets::Repeat`]) prints on

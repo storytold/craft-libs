@@ -352,20 +352,21 @@ pub(crate) fn place_controls(ctx: &Context, container: Id, top: f32, size: craft
 }
 
 /// Records the line of a control at `rect` in the innermost label scope: its first baseline, or for a control that
-/// paints no text its centre line. The label lines up with the first line of what it labels: a baseline counts from a
-/// control that starts above the bottom of the first control that reported, so text that wraps onto a later line (a
-/// note after a row of chips) does not move the label down; otherwise the label centres on the first control.
-pub(crate) fn record_line(ctx: &Context, rect: Rect, baseline: Option<f32>) {
+/// paints no text its centre line, `center` where it set one (`Draw::line_center`). The label lines up with the first
+/// line of what it labels: a baseline counts from a control that starts above the bottom of the first control that
+/// reported, so text that wraps onto a later line (a note after a row of chips) does not move the label down;
+/// otherwise the label centres on the first control.
+pub(crate) fn record_line(ctx: &Context, rect: Rect, baseline: Option<f32>, center: Option<f32>) {
     pass_state::with::<Stack, _>(ctx, |stack| {
         if let Some(scope) = stack.0.iter_mut().rev().find(|scope| matches!(scope.kind, Kind::Label(_))) {
             let first_bottom = *scope.first_bottom.get_or_insert(rect.bottom());
-            match baseline {
+            match baseline.filter(|_| center.is_none()) {
                 Some(baseline) if rect.top() < first_bottom => {
                     scope.baseline.get_or_insert(baseline);
                 }
                 Some(_) => {}
                 None => {
-                    scope.centre.get_or_insert(rect.center().y);
+                    scope.centre.get_or_insert(center.unwrap_or(rect.center().y));
                 }
             }
         }
@@ -710,7 +711,7 @@ pub(crate) fn finish(ctx: &Context, container: Id, merged: Option<Merged>) {
                 layout_memory::record_control_baseline(ctx, scope.container, scope.control_size, baseline - scope.control_top);
             }
             if let (None, Some(centre)) = (scope.baseline, scope.centre) {
-                layout_memory::record(ctx, sub(scope.container, "centre"), Vec2::new(0.0, centre - scope.control_top));
+                layout_memory::record_control_center(ctx, scope.container, centre - scope.control_top);
             }
             let slot = reset_slot(scope.container);
             match scope.reset {

@@ -112,7 +112,7 @@ pub use picture_fill::{PictureFill, PictureFillEditor, PictureFillOutput, Pictur
 pub use shape::{
     Arrowheads, ArrowheadsOutput, ArrowheadsPopover, LINE_WEIGHT_RANGE, RADIUS_RANGE, StrokeCells, StrokeCellsOutput, VectorMode, VectorModeSelect,
 };
-pub use shape::{BoxConstraintsOutput, BoxConstraintsPopover};
+pub use shape::{BoxConstraintsOutput, BoxConstraintsPopover, STAR_PATH_OPTIONS_COLOR_KEY, StarGearOptions, StarGearOutput, StarGearPopover};
 pub use shape::{
     ChipSetup, LiveShape, ShapeAppearance, ShapeBar, ShapeBarOutput, ShapeChange, ShapePaint, ShapePanel, ShapePanelOutput, ShapeToolSettings,
     ShapeWords,

@@ -1,8 +1,8 @@
 craft-tablet
 ============
 
-Pen input from a drawing tablet that the windowing library drops, on Linux (X11, Xwayland and native Wayland), macOS
-and Windows (Windows Ink and WinTab).
+Pen input from a drawing tablet that the windowing library drops, on Linux (X11, Xwayland and native Wayland), macOS,
+Windows (Windows Ink and WinTab) and the browser (WebAssembly).
 
 On X11 and Xwayland, winit reports the pen as a plain mouse. `spawn_pen` reads XInput2 raw events on a second, pure-Rust
 X connection (no libxcb) in a thread of its own and reports each pen event as a `Sample` (pressure 0..=1, tilt and
@@ -45,6 +45,10 @@ On macOS and Windows the windowing library drops some of the pen's fields, and t
   turned off, `wintab::install` opens a WinTab context on the app's window and `wintab::poll`, called once per frame on
   the same thread, reports a `Sample` for each queued packet and `None` once the pen leaves. The WinTab proximity
   messages reach it through the Windows Ink hooks, so the UI thread runs `windows_ink::Monitor` as well.
+- Browser, behind the `web` feature (`craft/tablet-web` in the facade): eframe's egui events carry no pen pressure, so
+  on wasm32 `web::install` listens to a canvas's pointer events and `web::take`, called once per frame, gives the latest
+  pressure of a pen's press. `web::PenPressure` is the pure mapping from pointer events (`pointer_type`, `Phase` and
+  pressure) to that pressure; it builds and is tested on every platform.
 
 With the `egui` feature, `egui::Tablet` starts the reader that fits an egui app's main window and, from
 `raw_input_hook`, gives each frame the pen's pressure (`egui::pen_force`), on native Wayland (with the `wayland`

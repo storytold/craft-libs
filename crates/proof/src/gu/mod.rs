@@ -61,9 +61,22 @@ pub fn is_correct_with(d: &AffixDict, word: &str) -> bool {
     check(d, word, &crate::Options::default())
 }
 
-/// [`is_correct_with_options`] against a given dictionary.
+/// [`is_correct_with_options`] against a given dictionary. A word with a vowel letter typed in
+/// parts (`અ` + `ા` for `આ`) is looked up as it should be typed: the grammar check reports the
+/// parts ([`crate::vowel_letters`]), so the word is not marked twice. It is tried as typed first,
+/// so a word added to the user dictionary (or ignored) typed in parts still matches. Each part of
+/// a hyphenated word may match either way on its own, unless the dictionary forbids the whole
+/// word, as typed or fixed.
 fn check(d: &AffixDict, word: &str, opts: &crate::Options) -> bool {
-    crate::script_checks::is_correct(&SCRIPT, d, word, opts)
+    use crate::script_checks::{forbidden, is_correct, trimmed};
+    let correct = |w: &str| is_correct(&SCRIPT, d, w, opts);
+    let fixed = crate::vowel_letters::compose(word, crate::vowel_letters::GUJARATI);
+    if correct(word) || fixed.as_deref().is_some_and(correct) {
+        return true;
+    }
+    let w = trimmed(&SCRIPT, word);
+    let whole_forbidden = forbidden(d, w) || fixed.as_deref().is_some_and(|f| forbidden(d, trimmed(&SCRIPT, f)));
+    w.contains('-') && !whole_forbidden && w.split('-').all(|part| check(d, part, opts))
 }
 
 /// Gujarati for the shared checks: the whole block is kept in words, its letters are everything
@@ -159,8 +172,8 @@ mod tests {
         assert!(!is_correct("પુસ્\u{200D}તકક"));
         let text = "ઘર\u{200D} ગામ";
         assert!(crate::words(text).contains(&(0, "ઘર".len())));
-        // A word with a joiner written twice is a repeated word.
-        let text = "પુસ્\u{200D}તક પુસ્\u{200D}તક";
+        // A word never doubled on purpose, with a joiner, written twice is a repeated word.
+        let text = "કિન્\u{200D}તુ કિન્\u{200D}તુ";
         let issues = crate::check_grammar_in(text, crate::ProofLang::Gu);
         assert!(issues.iter().any(|i| i.start == 0 && i.end == text.len()), "{issues:?}");
         // A word Gujarati repeats on purpose (`જલ્દી જલ્દી`) still is one when typed with a joiner.
@@ -174,6 +187,40 @@ mod tests {
     fn forbidden_words_are_rejected() {
         test_dict::install();
         assert!(!is_correct("zqપ્રતિબંધિત"));
+    }
+
+    /// A vowel letter typed in parts (`ઓ` as `અ` + `ો`) is one grammar issue whose suggestion is
+    /// the word typed right, and no spelling mark when that word is spelled right. A word still
+    /// misspelled once its letter is fixed keeps its spelling mark too.
+    #[test]
+    fn vowel_letters_typed_in_parts_are_reported_once() {
+        crate::hold_dictionary_tests();
+        test_dict::install();
+        let text = "ઘરઅો ગામ";
+        let word = "ઘરઅો";
+        let issues = crate::check_text(text, &[(0..text.len(), crate::ProofLang::Gu)]);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].kind, crate::IssueKind::Grammar);
+        assert_eq!(&text[issues[0].start..issues[0].end], word);
+        assert_eq!(issues[0].suggestions, ["ઘરઓ"]);
+        let text = "ઘરરઅો";
+        let issues = crate::check_text(text, &[(0..text.len(), crate::ProofLang::Gu)]);
+        assert!(issues.iter().any(|i| i.kind == crate::IssueKind::Spelling), "{issues:?}");
+        assert!(issues.iter().any(|i| i.kind == crate::IssueKind::Grammar && i.suggestions == ["ઘરરઓ"]), "{issues:?}");
+        // A word added to the user dictionary typed in parts is still spelled right.
+        assert!(!is_correct("નવોઅોશબ્દ"));
+        crate::add_word("નવોઅોશબ્દ");
+        assert!(is_correct("નવોઅોશબ્દ"));
+        // So is a compound of it and a word right once its letter is fixed.
+        assert!(is_correct("નવોઅોશબ્દ-ઘરઅો"));
+        assert!(!is_correct("નવોઅોશબ્દ-ઘરરઅો"));
+        // With a forbidden whole word, a compound typed in parts gets the answer the compound
+        // typed right gets, and a nukta part is not rescued by the per-part check.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "4\nઘરઓ\nફળ\nઘરઓ-ફળ/F\nઘરઓ-ફ\u{0ABC}ળ/F\n", &[]).unwrap();
+        for (typed, right) in [("ઘરઅો-ફળ", "ઘરઓ-ફળ"), ("ઘરઅો-ફ\u{0ABC}ળ", "ઘરઓ-ફ\u{0ABC}ળ")] {
+            assert_eq!(is_correct_with(&d, typed), is_correct_with(&d, right), "{typed:?}");
+        }
+        assert!(!is_correct_with(&d, "ઘરઅો-ફ\u{0ABC}ળ"));
     }
 
     #[test]

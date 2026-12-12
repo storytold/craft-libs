@@ -208,6 +208,53 @@ fn the_orientation_turns_the_built_in_cards() {
 }
 
 #[trial]
+fn replacing_hosted_saved_presets_keeps_the_draft() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let ctx = fixture.ctx().clone();
+    let mut saved = PresetLibrary::new();
+    saved.add(&GroupPath::root(), "Accepted", DocumentOptions::default()).unwrap();
+    let dialog =
+        HostedNewDocument::new(&ctx, DocumentOptions::default(), |options| NewDocumentDialog::new(Bind::bound(options))).saved(saved.clone());
+    host.borrow_mut().open(dialog);
+    fixture.idle(30);
+    save_preset(&mut fixture, "Rejected");
+    assert_eq!(card_selected(&fixture, "Rejected"), Some(true));
+
+    let draft = {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        assert!(matches!(dialog.take_preset_events().as_slice(), [NamedPresetEvent::Create { name, .. }] if name == "Rejected"));
+        let draft = dialog.options().clone();
+        dialog.set_saved_presets(saved.clone());
+        draft
+    };
+    fixture.idle(10);
+    assert_eq!(card_selected(&fixture, "Accepted"), Some(true));
+    assert!(!shows(&fixture, "Rejected"));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        assert_eq!(dialog.options(), &draft);
+        assert!(dialog.take_preset_events().is_empty());
+    }
+
+    save_preset(&mut fixture, "Superseded");
+    assert_eq!(card_selected(&fixture, "Superseded"), Some(true));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        dialog.set_saved_presets(saved);
+        assert!(dialog.take_preset_events().is_empty(), "replacement drops edits to the previous library");
+    }
+    fixture.idle(10);
+    assert_eq!(card_selected(&fixture, "Accepted"), Some(true));
+    assert!(!shows(&fixture, "Superseded"));
+}
+
+#[trial]
 fn a_saved_rows_delete_button_removes_that_preset() {
     let mut options = DocumentOptions::default();
     let mut fixture = Fixture::new(move |ui| {
@@ -986,6 +1033,45 @@ fn the_pixel_grids_keep_their_pixels_at_the_print_resolution() {
     assert_eq!((postcard.size.width, postcard.size.height, postcard.pixels_per_inch, postcard.unit), (800, 1200, 200.0, UnitKind::Inches));
     let video = standard_preset("art", "720p").options(200.0, 96.0);
     assert_eq!((video.size.width, video.size.height, video.pixels_per_inch, video.unit), (1280, 720, 96.0, UnitKind::Pixels));
+}
+
+/// An ISO preset shows its paper exactly in millimetres, though its pixels are rounded: A3 reads 297 x 420 mm, not
+/// 297.01 x 420.03, also turned to landscape and at another print resolution.
+#[trial]
+fn iso_presets_show_their_paper_exactly_in_millimetres() {
+    use craft_ui::patterns::form_dialogs::{LinkedSize, Orientation};
+    use craft_ui::runtime::env::UnitKind;
+    let a3 = standard_preset("print", "A3");
+    for (preset, print, (width, height)) in
+        [(a3.clone(), 300.0, (297.0, 420.0)), (a3.turned(Orientation::Landscape), 300.0, (420.0, 297.0)), (a3.clone(), 200.0, (297.0, 420.0))]
+    {
+        let options = preset.options(print, 72.0);
+        let mut size = LinkedSize::new(options.size).opening_resolution(options.pixels_per_inch).paper(options.paper);
+        size.set_unit(UnitKind::Millimetres);
+        let near = |actual: f64, expected: f64| (actual - expected).abs() < 1e-6;
+        assert!(near(size.width(), width) && near(size.height(), height), "{print} ppi: {} x {} mm", size.width(), size.height());
+    }
+
+    let mut options = a3.options(300.0, 72.0);
+    options.unit = UnitKind::Millimetres;
+    let mut tab = "print".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).tab(Bind::bound(&mut tab)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert!(shows(&fixture, "297 × 420 mm @ 300 ppi"), "the A3 card reads its paper in millimetres");
+    assert!(shows(&fixture, "210 × 297 mm @ 300 ppi"), "so does A4");
+
+    let mut options = DocumentOptions::default();
+    options.unit = UnitKind::Millimetres;
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    pick(&mut fixture, "Print", "A3");
+    fixture.idle(10);
+    assert!(shows(&fixture, "297") && shows(&fixture, "420"), "picking the A3 card fills the fields with its paper");
+    assert!(!shows(&fixture, "297.01"), "not its pixels converted");
 }
 
 #[trial]

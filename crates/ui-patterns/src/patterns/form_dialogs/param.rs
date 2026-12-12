@@ -613,6 +613,8 @@ pub(crate) struct RowOptions {
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
     pub(crate) popup_slider: bool,
+    /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
+    pub(crate) step_from_typed: bool,
     randomize: bool,
     eyedropper: bool,
     eyedropper_armed: bool,
@@ -702,6 +704,11 @@ pub(crate) struct RowOptions {
     step_arrows: Option<StepArrows>,
     /// A number row takes whole numbers only ([`Param::whole_only`]).
     whole_only: bool,
+    /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
+    refuse_typed_decimal: bool,
+    numeric_only: bool,
+    clamp_display: bool,
+    alert_decimals: Option<usize>,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
     keep_decimals: bool,
     /// An uncaptioned read-only row is the dialog's content, not a note ([`Param::content_line`]).
@@ -779,6 +786,11 @@ impl RowOptions {
     /// Whether a number row takes whole numbers only.
     pub(crate) fn whole_only(&self) -> bool {
         self.whole_only
+    }
+
+    /// Whether a number row ignores a typed decimal separator.
+    pub(crate) fn refuses_typed_decimal(&self) -> bool {
+        self.refuse_typed_decimal
     }
 
     /// Whether a number row writes every decimal of its step, zeros included.
@@ -1332,7 +1344,7 @@ impl Param {
         self
     }
 
-    /// Sets the `Number` row's codec.
+    /// Sets the codec of a `Number` row, or of a `Range` row with a popup slider.
     #[must_use]
     pub fn codec(mut self, codec: NumberCodec) -> Self {
         self.options.get_or_insert_default().codec = Some(codec);
@@ -1346,6 +1358,27 @@ impl Param {
         self
     }
 
+    /// Limits plain number-row insertions to decimal digits, the locale decimal mark and minus. The parser is unchanged.
+    #[must_use]
+    pub fn numeric_only(mut self) -> Self {
+        self.options.get_or_insert_default().numeric_only = true;
+        self
+    }
+
+    /// Shows a plain number row held to its bounds, retaining an untouched stored value in the result.
+    #[must_use]
+    pub fn clamp_display(mut self) -> Self {
+        self.options.get_or_insert_default().clamp_display = true;
+        self
+    }
+
+    /// Writes a plain number row's range-alert bounds with exactly these decimal places (at most twelve).
+    #[must_use]
+    pub fn alert_decimals(mut self, places: usize) -> Self {
+        self.options.get_or_insert_default().alert_decimals = Some(places.min(12));
+        self
+    }
+
     /// The `Number` row takes whole numbers only (`NumberField::whole_only`): a typed number with a fraction commits
     /// rounded to the nearest whole number with the range alert ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)), and the
     /// Enter that commits it leaves the dialog open, as one past the range does in such a row. It applies to a plain
@@ -1354,6 +1387,22 @@ impl Param {
     #[must_use]
     pub fn whole_only(mut self) -> Self {
         self.options.get_or_insert_default().whole_only = true;
+        self
+    }
+
+    /// A number row (and a range row with a popup slider) ignores a typed ".", "," or the Arabic decimal separator
+    /// (`NumberField::refuse_typed_decimal`).
+    /// A pasted fraction keeps its separator, so with [`Param::whole_only`] it still rounds on commit with the range
+    /// alert. Not implied by `whole_only`: a whole-only row without this takes the typed separator and rounds it. It
+    /// applies to a plain number row, one shown in a shared unit ([`Param::number_in_units`]), a row with a unit
+    /// menu of its own ([`Param::number_with_units`], through `UnitSelect::refuse_typed_decimal`) and a range row with a
+    /// popup slider; a range row without a popup slider (a `SliderField`) does not take it. A unit-menu row refuses the
+    /// typed separator but still ignores [`Param::whole_only`], so a pasted fraction there is not rounded, and a popup
+    /// range row does not wire `whole_only` either, so the rounding of a pasted fraction above holds for plain and
+    /// shared-unit number rows only.
+    #[must_use]
+    pub fn refuse_typed_decimal(mut self) -> Self {
+        self.options.get_or_insert_default().refuse_typed_decimal = true;
         self
     }
 
@@ -1571,6 +1620,15 @@ impl Param {
     #[must_use]
     pub fn popup_slider(mut self) -> Self {
         self.options.get_or_insert_default().popup_slider = true;
+        self
+    }
+
+    /// On a [`popup_slider`](Param::popup_slider) row, Up and Down pressed over typed, uncommitted text step from the
+    /// typed number (from blank for an empty field, from the applied value for text that is no number), and the whole
+    /// text is selected after each step, as `NumberField::step_from_typed`; other rows are unchanged.
+    #[must_use]
+    pub fn step_from_typed(mut self) -> Self {
+        self.options.get_or_insert_default().step_from_typed = true;
         self
     }
 
@@ -1943,6 +2001,18 @@ impl RowOptions {
     /// `None` for the controls' own.
     pub(crate) fn range_step(&self) -> Option<f64> {
         self.range_step.or_else(|| self.range_decimals.map(|places| 10f64.powi(-(places as i32))))
+    }
+
+    pub(crate) fn numeric_only(&self) -> bool {
+        self.numeric_only
+    }
+
+    pub(crate) fn clamp_display(&self) -> bool {
+        self.clamp_display
+    }
+
+    pub(crate) fn alert_decimals(&self) -> Option<usize> {
+        self.alert_decimals
     }
 
     /// Whether an int row has a Random button.

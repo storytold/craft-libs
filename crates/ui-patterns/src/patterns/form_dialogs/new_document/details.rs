@@ -245,6 +245,7 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
                     values.take_linked(&memory.size);
                     let PixelSize { width, height, .. } = values.size;
                     values.size = PixelSize::new(height, width);
+                    values.paper = values.paper.map(|[width, height]| [height, width]);
                     memory.size = values.linked(units.points_per_inch());
                 }
                 keep_selection = true;
