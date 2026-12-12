@@ -1624,16 +1624,21 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
     let config = scene.config;
     // Each dock row is keyed `<menu key>.<part>` under the group's panel-menu key.
     let command = |command: DockCommands| PanelRow::keyed(dock_row_part(command), PanelRow::Command(CommandRef::from(command)));
+    let close_only = panels.dock_menu_close_only(panel);
     let floating = matches!(scene.layout.place(panel), Some(PanelPlace::Floating { .. }));
-    let mut group = vec![command(DockCommands::FloatPanel)];
-    if floating {
-        group.push(command(DockCommands::DockPanel));
-    }
-    let targets = scene.layout.move_targets(panel, |other| scene.permissions(other));
-    if scene.permissions(panel).movable && !targets.is_empty() {
-        let rows = targets.iter().enumerate().map(|(at, target)| PanelRow::Item(Entry::new(GroupItem::MoveTo(at), scene.spec(target).label.clone())));
-        let name = Label::from(words.panel_move_to.as_str().to_owned());
-        group.push(PanelRow::keyed("moveTo", PanelRow::Submenu(name, rows.collect())));
+    let mut group = Vec::new();
+    if !close_only {
+        group.push(command(DockCommands::FloatPanel));
+        if floating {
+            group.push(command(DockCommands::DockPanel));
+        }
+        let targets = scene.layout.move_targets(panel, |other| scene.permissions(other));
+        if scene.permissions(panel).movable && !targets.is_empty() {
+            let rows =
+                targets.iter().enumerate().map(|(at, target)| PanelRow::Item(Entry::new(GroupItem::MoveTo(at), scene.spec(target).label.clone())));
+            let name = Label::from(words.panel_move_to.as_str().to_owned());
+            group.push(PanelRow::keyed("moveTo", PanelRow::Submenu(name, rows.collect())));
+        }
     }
     if config.close_menu_items {
         if panels.show_dock_menu_command(panel, DockCommands::ClosePanel) {
@@ -1641,18 +1646,20 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
         }
         group.push(command(DockCommands::CloseGroup));
     }
-    if config.group_order_items && matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) {
-        group.extend([command(DockCommands::ToggleMinimized), command(DockCommands::StepGroupUp), command(DockCommands::StepGroupDown)]);
-    }
-    group.push(command(DockCommands::FloatGroup));
-    if config.close_others_item && panels.show_dock_menu_command(panel, DockCommands::CloseOthers) {
-        group.push(command(DockCommands::CloseOthers));
-    }
-    if config.maximize_item {
-        // The row names what it does now: Restore Frame on the maximized panel's menu. A floating frame never maximizes.
-        let word = if scene.maximized == Some(panel) { &words.panel_restore_frame } else { &words.panel_maximize_frame };
-        let row = Entry::new(GroupItem::Maximize, Label::from(word.as_str().to_owned())).enabled(!floating);
-        group.push(PanelRow::keyed(dock_row_part(DockCommands::ToggleMaximize), PanelRow::Item(row)));
+    if !close_only {
+        if config.group_order_items && matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) {
+            group.extend([command(DockCommands::ToggleMinimized), command(DockCommands::StepGroupUp), command(DockCommands::StepGroupDown)]);
+        }
+        group.push(command(DockCommands::FloatGroup));
+        if config.close_others_item && panels.show_dock_menu_command(panel, DockCommands::CloseOthers) {
+            group.push(command(DockCommands::CloseOthers));
+        }
+        if config.maximize_item {
+            // The row names what it does now: Restore Frame on the maximized panel's menu. A floating frame never maximizes.
+            let word = if scene.maximized == Some(panel) { &words.panel_restore_frame } else { &words.panel_maximize_frame };
+            let row = Entry::new(GroupItem::Maximize, Label::from(word.as_str().to_owned())).enabled(!floating);
+            group.push(PanelRow::keyed(dock_row_part(DockCommands::ToggleMaximize), PanelRow::Item(row)));
+        }
     }
     let mut rows = panels.panel_rows(panel);
     let hosted = !rows.is_empty();
@@ -1667,13 +1674,13 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
         let (closing, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| rank(row) < 2);
         group.extend(closing);
         group.sort_by_key(rank);
-        if !rest.is_empty() {
+        if !group.is_empty() && !rest.is_empty() {
             group.push(PanelRow::Separator);
         }
         group.extend(rest);
         return (group, hosted);
     }
-    if hosted {
+    if hosted && !group.is_empty() {
         rows.push(PanelRow::Separator);
     }
     rows.extend(group);
