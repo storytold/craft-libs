@@ -20,7 +20,8 @@ display `name`, a sibling `theme` filename, and a `styles` object. Conventionall
 include `title`, `subtitle`, `heading1` through `heading3`, `body`, `caption` and `quote`. You can
 also define custom roles. Applications decide how to map those roles to elements in a document.
 
-- A role can specify page and slide sizes in points independently.
+- Each style role must be unique. Page and slide sizes are independent, positive point
+  values that must remain finite and positive at single precision.
 - A font role is `major` or `minor`. The default weight is 400. For page styles, weights other
   than 400 and 700 require an exact `faceName`. Optional `fontSources` entries for `major` and
   `minor` carry `publisherUrl`, `installNotes`, and `fallback` as informational strings.

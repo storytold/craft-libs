@@ -17,9 +17,47 @@ struct Version {
 pub(crate) struct Manifest {
     pub(crate) name: String,
     pub(crate) theme: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "font_sources")]
     pub(crate) font_sources: BTreeMap<ThemeFont, FontSource>,
+    #[serde(deserialize_with = "unique_roles")]
     styles: BTreeMap<String, Role>,
+}
+
+fn unique_roles<'de, D: serde::Deserializer<'de>>(input: D) -> Result<BTreeMap<String, Role>, D::Error> {
+    struct Roles;
+    impl<'de> serde::de::Visitor<'de> for Roles {
+        type Value = BTreeMap<String, Role>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an object with distinct style roles")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut roles = BTreeMap::new();
+            while let Some(name) = map.next_key::<String>()? {
+                if roles.contains_key(&name) {
+                    return Err(serde::de::Error::custom(format!("duplicate style role {name:?}")));
+                }
+                roles.insert(name, map.next_value()?);
+            }
+            Ok(roles)
+        }
+    }
+    input.deserialize_map(Roles)
+}
+
+// Optional metadata from future applications may have entirely different shapes.
+fn font_sources<'de, D: serde::Deserializer<'de>>(input: D) -> Result<BTreeMap<ThemeFont, FontSource>, D::Error> {
+    #[derive(Deserialize)]
+    struct Sources {
+        major: Option<FontSource>,
+        minor: Option<FontSource>,
+    }
+    let sources = Sources::deserialize(input)?;
+    Ok([(ThemeFont::Major, sources.major), (ThemeFont::Minor, sources.minor)]
+        .into_iter()
+        .filter_map(|(role, source)| source.map(|s| (role, s)))
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -73,8 +111,8 @@ impl Role {
         }
         let field = |path, reason| field(format!("styles.{name}.{path}"), reason);
         for (medium, value) in [("page.sizePt", &self.page), ("slide.sizePt", &self.slide)] {
-            if value.as_ref().is_some_and(|size| !size.size_pt.is_finite() || size.size_pt <= 0.0) {
-                return Err(field(medium, "use a positive size in points"));
+            if value.as_ref().is_some_and(|size| !(size.size_pt as f32).is_finite() || size.size_pt as f32 <= 0.0) {
+                return Err(field(medium, "use a positive size in points representable by the renderer"));
             }
         }
         if let Some(font) = &self.font {

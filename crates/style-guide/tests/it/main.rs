@@ -35,6 +35,52 @@ fn the_same_house_style_loads_for_pages_and_slides() {
 }
 
 #[test]
+fn a_theme_manager_can_link_only_to_an_internal_theme_part() {
+    use craft_opc::{PackageOut, RelsOut};
+    let package = |target: Option<bool>| {
+        let mut package = PackageOut::default();
+        let manager = "theme/theme/themeManager.xml";
+        let mut root = RelsOut::default();
+        root.add("officeDocument", manager, false);
+        package.rels("", &root);
+        package.xml_part(
+            manager,
+            "application/vnd.openxmlformats-officedocument.themeManager+xml",
+            br#"<a:themeManager xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>"#.to_vec(),
+        );
+        if let Some(external) = target {
+            let mut rels = RelsOut::default();
+            rels.add("theme", "theme1.xml", external);
+            package.rels(manager, &rels);
+        }
+        package.xml_part(
+            "theme/theme/theme1.xml",
+            "application/vnd.openxmlformats-officedocument.theme+xml",
+            fixture::HOUSE_THEME_XML.as_bytes().to_vec(),
+        );
+        load(fixture::MANIFEST, |_| Ok(Cursor::new(package.finish().unwrap())))
+    };
+    let managed = package(Some(false)).unwrap();
+    let direct = load(fixture::MANIFEST, |_| Ok(Cursor::new(fixture::house_theme().unwrap()))).unwrap();
+    assert_eq!(managed.theme.colors.colors, direct.theme.colors.colors);
+    assert_eq!(managed.theme.fonts.major.latin, direct.theme.fonts.major.latin);
+    for invalid in [None, Some(true)] {
+        assert!(matches!(package(invalid), Err(Error::Theme { .. })));
+    }
+}
+
+#[test]
+fn optional_font_sources_ignore_future_roles_and_validate_known_ones() {
+    let mut data: serde_json::Value = serde_json::from_slice(fixture::MANIFEST).unwrap();
+    data["fontSources"]["mono"] = json!({"fallback":"monospace"});
+    data["fontSources"]["future"] = json!(["metadata for another app"]);
+    let read = |data: &serde_json::Value| load(data.to_string().as_bytes(), |_| Ok(Cursor::new(fixture::house_theme().unwrap())));
+    assert_eq!(read(&data).unwrap().font_sources[&ThemeFont::Major].fallback.as_deref(), Some("sans-serif"));
+    data["fontSources"]["major"]["fallback"] = json!(123);
+    assert!(read(&data).is_err());
+}
+
+#[test]
 fn an_unsupported_version_is_reported_before_v1_fields_are_required() {
     let result = load(&br#"{"schemaVersion":2,"futureFormat":true}"#[..], |_| -> io::Result<io::Empty> {
         panic!("an unsupported manifest must not open a companion")
@@ -43,9 +89,17 @@ fn an_unsupported_version_is_reported_before_v1_fields_are_required() {
 }
 
 #[test]
+fn a_duplicate_role_cannot_silently_replace_the_first_one() {
+    let bytes = br#"{"schemaVersion":1,"name":"Guide","theme":"house.thmx","styles":{"title":{"page":{"sizePt":20}},"title":{}}}"#;
+    let error = load(bytes.as_slice(), |_| -> io::Result<io::Empty> { panic!("invalid manifest") }).unwrap_err();
+    assert!(error.to_string().contains("duplicate style role"));
+}
+
+#[test]
 fn invalid_fields_are_rejected_before_opening_a_companion() {
     for (value, pointer, field) in [
         (json!(0), "/styles/title/page/sizePt", "styles.title.page.sizePt"),
+        (json!(1e300), "/styles/title/slide/sizePt", "styles.title.slide.sizePt"),
         (json!(600), "/styles/title/font/weight", "styles.title.font.faceName"),
         (json!("phClr"), "/styles/title/color/slot", "styles.title.color.slot"),
         (json!(100001), "/styles/title/color/lumMod", "styles.title.color.lumMod"),
@@ -87,9 +141,35 @@ fn guide_with_accent(color: &str) -> Result<craft_style_guide::Guide, Error> {
 }
 
 #[test]
+fn foreign_font_shadowing_a_valid_font_is_rejected() {
+    let xml = fixture::HOUSE_THEME_XML.replacen("<a:majorFont>", r#"<other:majorFont xmlns:other="urn:other"/><a:majorFont>"#, 1);
+    let result = load(fixture::MANIFEST, |_| Ok(Cursor::new(fixture::theme_package(xml.as_bytes()).unwrap())));
+    assert!(matches!(result, Err(Error::Theme { .. })));
+}
+
+#[test]
+fn system_colors_need_a_known_value_or_a_valid_last_color() {
+    let get = |xml: &str| guide_with_accent(xml).map(|g| g.theme.colors.get(SchemeSlot::Accent1));
+    assert!(get(r#"<a:sysClr val="infoBk"/>"#).is_err());
+    assert_eq!(get(r#"<a:sysClr val="infoBk" lastClr="FFCCAA"/>"#).unwrap(), Rgba::rgb(255, 204, 170));
+    assert_eq!(get(r#"<a:sysClr val="window"/>"#).unwrap(), Rgba::rgb(255, 255, 255));
+}
+
+#[test]
+fn unsupported_transforms_do_not_silently_change_a_color() {
+    for op in ["lum", "gamma", "redOff", "lumMdo"] {
+        let result = guide_with_accent(&format!(r#"<a:srgbClr val="FF0000"><a:{op} val="25000"/></a:srgbClr>"#));
+        assert!(matches!(result, Err(Error::Theme { reason, .. }) if reason.contains("accent1")), "{op}");
+    }
+}
+
+#[test]
 fn malformed_palette_color_attributes_report_the_slot() {
     for color in [
         r#"<a:srgbClr/>"#,
+        r#"<a:scrgbClr r="300%" g="0" b="0"/>"#,
+        r#"<a:hslClr hue="0" sat="100%" lum="-1"/>"#,
+        r#"<a:srgbClr val="FF0000"><other:lumMod xmlns:other="urn:other" val="50000"/></a:srgbClr>"#,
         r#"<a:srgbClr val="ZZ"/>"#,
         r#"<a:srgbClr val="abc"/>"#,
         r#"<a:sysClr val="windowText" lastClr="broken"/>"#,

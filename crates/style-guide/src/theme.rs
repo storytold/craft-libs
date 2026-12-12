@@ -7,7 +7,7 @@ use craft_drawingml::read;
 use craft_drawingml::style::{ColorBase, ColorRef};
 use craft_drawingml::theme::read_theme;
 use craft_opc::{LazyPackage, Limits};
-use craft_xml::{Canonical, Doctype, El, Options};
+use craft_xml::{Canonical, Doctype, El, Local, Options};
 
 use crate::GuideTheme;
 
@@ -19,25 +19,31 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<GuideTheme, String> {
     let relationships = package.rels("").map_err(|error| error.to_string())?;
     let theme_part = relationships.first("officeDocument").filter(|rel| !rel.external).ok_or("the package has no internal theme relationship")?;
     let options = Options { doctype: Doctype::Reject, ..Options::canonical(&NAMES).strict() };
-    let root = package
-        .read_xml(&theme_part.target, &options)
-        .map_err(|error| error.to_string())?
-        .filter(|root| root.is("a:theme"))
-        .ok_or("the package's main part is missing or is not a DrawingML theme")?;
-    let elements = root.child("a:themeElements").ok_or("the theme has no themeElements")?;
-    let colors = elements.child("a:clrScheme").ok_or("the theme has no color scheme")?;
+    let mut root = package.read_xml(&theme_part.target, &options).map_err(|error| error.to_string())?.ok_or("the package's main part is missing")?;
+    // A theme package may point to a manager rather than directly to the theme.
+    // Resolve exactly one internal relationship relative to that manager.
+    if root.is("a:themeManager") {
+        let links = package.rels(&theme_part.target).map_err(|error| error.to_string())?;
+        let theme = links.first("theme").filter(|rel| !rel.external).ok_or("the theme manager has no internal theme relationship")?;
+        root = package.read_xml(&theme.target, &options).map_err(|error| error.to_string())?.ok_or("the managed theme is missing")?;
+    }
+    if !root.is("a:theme") {
+        return Err("the package does not point to a DrawingML theme".into());
+    }
+    let elements = drawing_child(&root, "themeElements").ok_or("the theme has no themeElements")?;
+    let colors = drawing_child(elements, "clrScheme").ok_or("the theme has no color scheme")?;
     let mut definitions = BTreeMap::new();
     for slot in SchemeSlot::THEME {
-        let slot_name = format!("a:{}", slot.xml_name());
+        let slot_name = slot.xml_name();
         let color =
-            colors.child(slot_name.as_str()).and_then(palette_color).ok_or_else(|| format!("the theme has no valid {} color", slot.xml_name()))?;
+            drawing_child(colors, slot_name).and_then(palette_color).ok_or_else(|| format!("the theme has no valid {} color", slot.xml_name()))?;
         definitions.insert(slot, color);
     }
-    let fonts = elements.child("a:fontScheme").ok_or("the theme has no font scheme")?;
-    for role in ["a:majorFont", "a:minorFont"] {
-        let latin = fonts.child(role).and_then(|font| font.child("a:latin")).and_then(|latin| latin.attr("typeface"));
+    let fonts = drawing_child(elements, "fontScheme").ok_or("the theme has no font scheme")?;
+    for role in ["majorFont", "minorFont"] {
+        let latin = drawing_child(fonts, role).and_then(|font| drawing_child(font, "latin")).and_then(|latin| latin.attr("typeface"));
         if latin.is_none_or(|name| name.trim().is_empty()) {
-            return Err(format!("the theme has no Latin typeface for {}", &role[2..]));
+            return Err(format!("the theme has no Latin typeface for {role}"));
         }
     }
     let mut theme = read_theme(&mut NoSource, &root);
@@ -50,6 +56,11 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<GuideTheme, String> {
     Ok(GuideTheme { name: theme.name, colors: theme.colors, fonts: theme.fonts, sys_colors: theme.sys_colors })
 }
 
+// Validate the same first child as the shared reader, including its namespace.
+fn drawing_child<'a>(parent: &'a El, name: &str) -> Option<&'a El> {
+    parent.child(Local(name)).filter(|child| child.name.starts_with("a:"))
+}
+
 fn palette_color(slot: &El) -> Option<ColorRef> {
     let mut children = slot.elements();
     let element = children.next()?;
@@ -57,16 +68,20 @@ fn palette_color(slot: &El) -> Option<ColorRef> {
         return None;
     }
     let val = element.attr("val");
+    let unit = |name| read::pct(element, name).is_some_and(|n| (0.0..=1.0).contains(&n));
     let valid = match element.name.as_str() {
         "a:srgbClr" => val.is_some_and(hex_rgb),
-        "a:sysClr" => val.is_some_and(color::is_system_name) && element.attr("lastClr").is_none_or(hex_rgb),
+        "a:sysClr" => val.is_some_and(|name| {
+            color::is_system_name(name)
+                && match element.attr("lastClr") {
+                    Some(last) => hex_rgb(last),
+                    None => color::system(name).is_some(),
+                }
+        }),
         "a:prstClr" => val.and_then(color::preset).is_some(),
         "a:schemeClr" => val.and_then(SchemeSlot::from_xml).is_some_and(|slot| slot != SchemeSlot::PhClr),
-        "a:scrgbClr" => ["r", "g", "b"].iter().all(|name| read::pct(element, name).is_some()),
-        "a:hslClr" => {
-            read::ang(element, "hue").is_some_and(|h| (0.0..360.0).contains(&h))
-                && ["sat", "lum"].iter().all(|name| read::pct(element, name).is_some())
-        }
+        "a:scrgbClr" => ["r", "g", "b"].into_iter().all(unit),
+        "a:hslClr" => read::ang(element, "hue").is_some_and(|h| (0.0..360.0).contains(&h)) && ["sat", "lum"].into_iter().all(unit),
         _ => false,
     };
     if !valid {
@@ -78,7 +93,8 @@ fn palette_color(slot: &El) -> Option<ColorRef> {
         if index >= read::MAX_COLOR_TRANSFORMS {
             return None;
         }
-        if ColorTransform::from_xml(modifier.local(), None).and_then(|op| op.value()).is_some() {
+        let name = modifier.name.strip_prefix("a:")?;
+        if ColorTransform::from_xml(name, None)?.value().is_some() {
             read::checked_color_transform_amount(modifier)?;
         }
     }

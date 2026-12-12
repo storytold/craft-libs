@@ -792,6 +792,15 @@ mod tests {
     }
 
     #[test]
+    fn color_transforms_read_percentage_and_integer_units_equally() {
+        let sample = |amount| {
+            let xml = format!(r#"<a:schemeClr xmlns:a="x" val="accent2"><a:lumMod val="{amount}"/></a:schemeClr>"#);
+            color_el(&parse(xml.as_bytes()).unwrap()).unwrap()
+        };
+        assert_eq!(sample("62.5%").mods, sample("62500").mods);
+    }
+
+    #[test]
     fn colors_and_transforms() {
         let d = parse(
             br#"<a:solidFill xmlns:a="x"><a:schemeClr val="accent2"><a:lumMod val="75000"/><a:alpha val="50000"/></a:schemeClr></a:solidFill>"#,
