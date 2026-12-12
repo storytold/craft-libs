@@ -583,6 +583,475 @@ fn an_injected_step_held_behind_a_press_arrives_in_an_injected_pass() {
     assert_eq!(carrying, [true], "one pass carries the text, and it is the client's: {log:?}");
 }
 
+/// What one pass saw while queued injected moves ran into a press of the user's.
+#[derive(Debug)]
+struct QueuePass {
+    /// The pass's input has a primary press.
+    pressed: bool,
+    /// How many of the injected moves (y = 250) its input has.
+    injected_moves: usize,
+    /// `injected_pass` read in the pass.
+    injected: bool,
+}
+
+/// The y of the injected moves; the user presses elsewhere.
+const QUEUED_Y: f32 = 250.0;
+
+/// Queues `count` injected moves along y = [`QUEUED_Y`] and runs one idle frame, so the first runs and the rest wait.
+fn queue_moves(frames: &mut Frames, count: u16, show: &mut impl FnMut(&mut Ui)) {
+    use craft_ui::runtime::windows::{InjectedPointer, WindowHost};
+    let host = WindowHost::of(&frames.ctx);
+    for i in 0..count {
+        let at = Pos2::new(20.0 + f32::from(i) * 12.0, QUEUED_Y);
+        host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::move_to(at, craft_keymap::Mods::NONE, None));
+    }
+    frames.idle(1, show);
+}
+
+/// What `ctx`'s running pass sees of the queue, as [`QueuePass`].
+fn queue_pass(ctx: &egui::Context) -> QueuePass {
+    let (pressed, injected_moves) = ctx.input(|input| {
+        let pressed = input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+        let moves = input.events.iter().filter(|event| matches!(event, egui::Event::PointerMoved(at) if (at.y - QUEUED_Y).abs() < 0.5)).count();
+        (pressed, moves)
+    });
+    QueuePass { pressed, injected_moves, injected: craft_ui::runtime::windows::WindowHost::of(ctx).injected_pass() }
+}
+
+/// The user presses in a frame whose input also takes the next of a queue of injected moves. The one-press rule holds
+/// the injected move back behind the press, so the pass that runs the press runs only the user's input: it does not
+/// act for the automation client (`injected_pass` false). The held move arrives in the next frame, whose pass does.
+/// The app asks whether the input is idle at each pass end, as a control channel does; that does not end the held
+/// step's flight before it ran.
+#[trial]
+fn a_user_press_in_a_frame_with_a_held_back_injected_step_is_the_users() {
+    let log: Rc<RefCell<Vec<QueuePass>>> = Rc::default();
+    let sink = log.clone();
+    let mut show = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        sink.borrow_mut().push(queue_pass(&ctx));
+        craft_ui::runtime::windows::WindowHost::of(&ctx).injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    queue_moves(&mut frames, 6, &mut show);
+    log.borrow_mut().clear();
+    let at = Pos2::new(300.0, 150.0);
+    frames.frame(vec![pointer::moved(at), pointer::press(at)], &mut show);
+    frames.frame(vec![pointer::moved(at + Vec2::new(4.0, 0.0))], &mut show);
+    let log = log.borrow();
+    let press = log.iter().position(|pass| pass.pressed).expect("a pass ran the press");
+    assert!(!log[press].injected, "the pass of the user's press acts for no client: {log:?}");
+    assert_eq!(log[press].injected_moves, 0, "the injected move waits behind the press: {log:?}");
+    let next = log.get(press + 1).expect("a pass follows the press");
+    assert!(next.injected && next.injected_moves == 1, "the held move arrives in the next pass, which is the client's: {log:?}");
+}
+
+/// The application cancels injected input when the user's press starts a gesture. The injected move the one-press rule
+/// held back behind that press goes with the queue: it never arrives, and no later pass acts for the client.
+#[trial]
+fn a_cancel_drops_the_injected_step_held_back_behind_a_press() {
+    let log: Rc<RefCell<Vec<QueuePass>>> = Rc::default();
+    let sink = log.clone();
+    let mut show = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        let pass = queue_pass(&ctx);
+        let host = craft_ui::runtime::windows::WindowHost::of(&ctx);
+        if pass.pressed {
+            host.cancel_injected();
+        }
+        sink.borrow_mut().push(pass);
+        host.injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    queue_moves(&mut frames, 6, &mut show);
+    log.borrow_mut().clear();
+    let at = Pos2::new(300.0, 150.0);
+    frames.frame(vec![pointer::moved(at), pointer::press(at)], &mut show);
+    frames.frame(vec![pointer::moved(at + Vec2::new(4.0, 0.0))], &mut show);
+    frames.frame(vec![pointer::release(at + Vec2::new(4.0, 0.0))], &mut show);
+    frames.idle(3, &mut show);
+    let log = log.borrow();
+    let press = log.iter().position(|pass| pass.pressed).expect("a pass ran the press");
+    let after = log.get(press..).unwrap_or_default();
+    assert!(after.iter().all(|pass| pass.injected_moves == 0 && !pass.injected), "no injected move arrives after the cancel: {log:?}");
+    assert!(craft_ui::runtime::windows::WindowHost::of(&frames.ctx).injected_idle(), "nothing stays queued or in flight");
+}
+
+/// The press frame runs twice (the app discards its first pass), and the application cancels injected input in the
+/// rerun. The injected move the one-press rule held back behind the press still waits then, so the cancel drops it: it
+/// never arrives, and nothing stays in flight.
+#[trial]
+fn a_cancel_in_a_rerun_of_the_press_frame_drops_the_held_back_step() {
+    let log: Rc<RefCell<Vec<QueuePass>>> = Rc::default();
+    let rerun = Rc::new(std::cell::Cell::new(false));
+    let (sink, discard) = (log.clone(), rerun.clone());
+    let mut show = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        let pass = queue_pass(&ctx);
+        let host = craft_ui::runtime::windows::WindowHost::of(&ctx);
+        if discard.get() {
+            if ctx.current_pass_index() == 0 {
+                ctx.request_discard("the press frame runs twice");
+            } else {
+                host.cancel_injected();
+            }
+        }
+        sink.borrow_mut().push(pass);
+        host.injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    queue_moves(&mut frames, 6, &mut show);
+    log.borrow_mut().clear();
+    let at = Pos2::new(300.0, 150.0);
+    rerun.set(true);
+    let passes = frames.frame(vec![pointer::moved(at), pointer::press(at)], &mut show);
+    rerun.set(false);
+    assert_eq!(passes, 2, "the press frame ran twice");
+    frames.frame(vec![pointer::moved(at + Vec2::new(4.0, 0.0))], &mut show);
+    frames.frame(vec![pointer::release(at + Vec2::new(4.0, 0.0))], &mut show);
+    frames.idle(3, &mut show);
+    let log = log.borrow();
+    let press = log.iter().position(|pass| pass.pressed).expect("a pass ran the press");
+    let after = log.get(press..).unwrap_or_default();
+    assert!(after.iter().all(|pass| pass.injected_moves == 0 && !pass.injected), "no injected move arrives after the cancel: {log:?}");
+    assert!(craft_ui::runtime::windows::WindowHost::of(&frames.ctx).injected_idle(), "nothing stays queued or in flight");
+}
+
+/// An injected move that rests, held back behind the user's press, arrives in the next frame and rests from there: the
+/// pass it arrives in asks for the pass that ends its rest, so a client waiting for the move's reply gets it without
+/// other input.
+#[trial]
+fn a_resting_step_held_back_behind_a_press_asks_for_the_pass_that_ends_its_rest() {
+    use craft_ui::runtime::windows::{InjectedPointer, WindowHost};
+    use std::sync::{Arc, Mutex, PoisonError};
+    const REST: f64 = 0.5;
+    let mut show = |ui: &mut Ui| {
+        WindowHost::of(ui.ctx()).injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    // Every repaint request with its delay, as the native event loop gets it.
+    let wakes: Arc<Mutex<Vec<f64>>> = Arc::default();
+    let sink = Arc::clone(&wakes);
+    frames.ctx.set_repaint_observer(move |info| sink.lock().unwrap_or_else(PoisonError::into_inner).push(info.delay.as_secs_f64()));
+    frames.idle(2, &mut show);
+    let host = WindowHost::of(&frames.ctx);
+    host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::move_resting(Pos2::new(20.0, QUEUED_Y), craft_keymap::Mods::NONE, None, REST));
+    let at = Pos2::new(300.0, 150.0);
+    frames.frame(vec![pointer::moved(at), pointer::press(at)], &mut show);
+    wakes.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    frames.frame(vec![], &mut show);
+    let asked = std::mem::take(&mut *wakes.lock().unwrap_or_else(PoisonError::into_inner));
+    assert!(!host.injected_idle(), "the move rests after it arrived");
+    assert!(asked.iter().any(|delay| (delay - REST).abs() < 1e-6), "the pass the move arrives in asks for the pass that ends its rest: {asked:?}");
+    frames.advance(REST);
+    frames.idle(2, &mut show);
+    assert!(host.injected_idle(), "the rest has ended");
+}
+
+/// A cancel takes out the injected step's own events, not a user's equal ones held with it: the user presses the
+/// pointer, then A, in the frame whose input also takes an injected press of A. The one-press rule holds both A presses
+/// behind the pointer press; after the cancel the next frame gets the user's A press and release, and no other.
+#[trial]
+fn a_cancel_leaves_the_users_equal_events_held_with_the_injected_step() {
+    use craft_ui::testing::input::key_press;
+    let a_events: Rc<RefCell<Vec<Vec<bool>>>> = Rc::default();
+    let sink = a_events.clone();
+    let mut show = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        let (pressed, keys) = ctx.input(|input| {
+            let pressed = input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+            let keys: Vec<bool> = input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::Key { key: egui::Key::A, pressed, .. } => Some(*pressed),
+                    _ => None,
+                })
+                .collect();
+            (pressed, keys)
+        });
+        if pressed {
+            craft_ui::runtime::windows::WindowHost::of(&ctx).cancel_injected();
+        }
+        sink.borrow_mut().push(keys);
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let host = craft_ui::runtime::windows::WindowHost::of(&frames.ctx);
+    host.inject_key(egui::ViewportId::ROOT, craft_keymap::Key::A, craft_keymap::Mods::NONE, true);
+    a_events.borrow_mut().clear();
+    let at = Pos2::new(300.0, 150.0);
+    let none = egui::Modifiers::NONE;
+    frames.frame(
+        vec![
+            pointer::moved(at),
+            pointer::press(at),
+            key_press(egui::Key::A, none),
+            egui::Event::Key { key: egui::Key::A, physical_key: Some(egui::Key::A), pressed: false, repeat: false, modifiers: none },
+        ],
+        &mut show,
+    );
+    frames.frame(vec![pointer::release(at)], &mut show);
+    frames.idle(2, &mut show);
+    let seen: Vec<bool> = a_events.borrow().iter().flatten().copied().collect();
+    assert_eq!(seen, [true, false], "the user's A press and release arrive, the injected press does not");
+}
+
+/// The frame after the press gets the injected move the one-press rule held back, and runs twice (the app discards
+/// its first pass). The rerun takes no next move: input enters a frame's first pass only, so the frame carries one
+/// injected move.
+#[trial]
+fn a_rerun_of_the_frame_a_held_back_step_arrives_in_takes_no_next_step() {
+    let log: Rc<RefCell<Vec<QueuePass>>> = Rc::default();
+    let rerun = Rc::new(std::cell::Cell::new(false));
+    let (sink, discard) = (log.clone(), rerun.clone());
+    let mut show = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        if discard.get() && ctx.current_pass_index() == 0 {
+            ctx.request_discard("the frame after the press runs twice");
+        }
+        sink.borrow_mut().push(queue_pass(&ctx));
+        craft_ui::runtime::windows::WindowHost::of(&ctx).injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    queue_moves(&mut frames, 6, &mut show);
+    let at = Pos2::new(300.0, 150.0);
+    frames.frame(vec![pointer::moved(at), pointer::press(at)], &mut show);
+    log.borrow_mut().clear();
+    rerun.set(true);
+    let passes = frames.frame(vec![], &mut show);
+    rerun.set(false);
+    assert_eq!(passes, 2, "the frame ran twice");
+    let log = log.borrow();
+    let moves: usize = log.iter().map(|pass| pass.injected_moves).sum();
+    assert_eq!(moves, 1, "the frame carries the held move and no other: {log:?}");
+    assert!(log.first().is_some_and(|pass| pass.injected_moves == 1), "the held move arrives in the first pass: {log:?}");
+}
+
+/// An injected move that rests has run; during its rest the user presses and then moves to the move's point, so the
+/// one-press rule holds the user's move for the next frame. That move is the user's: the pass it arrives in acts for no
+/// client.
+#[trial]
+fn a_users_held_event_equal_to_a_resting_step_that_ran_is_the_users() {
+    use craft_ui::runtime::windows::{InjectedPointer, WindowHost};
+    const REST: f64 = 0.5;
+    let log: Rc<RefCell<Vec<QueuePass>>> = Rc::default();
+    let sink = log.clone();
+    let mut show = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        sink.borrow_mut().push(queue_pass(&ctx));
+        WindowHost::of(&ctx).injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    frames.still_clock();
+    frames.idle(2, &mut show);
+    let host = WindowHost::of(&frames.ctx);
+    let target = Pos2::new(20.0, QUEUED_Y);
+    host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::move_resting(target, craft_keymap::Mods::NONE, None, REST));
+    frames.idle(1, &mut show);
+    assert!(log.borrow().iter().any(|pass| pass.injected && pass.injected_moves == 1), "the move ran: {:?}", log.borrow());
+    log.borrow_mut().clear();
+    let at = Pos2::new(300.0, 150.0);
+    frames.frame(vec![pointer::moved(at), pointer::press(at), pointer::moved(target)], &mut show);
+    frames.frame(vec![], &mut show);
+    assert!(log.borrow().iter().all(|pass| !pass.injected), "no pass after the move ran acts for the client: {:?}", log.borrow());
+    frames.frame(vec![pointer::release(target)], &mut show);
+    frames.advance(REST);
+    frames.idle(2, &mut show);
+    assert!(host.injected_idle(), "the rest has ended");
+}
+
+/// Off macOS a fractional Ctrl+wheel turn is a pinch step: the input hook makes it `Event::Zoom` before the one-press
+/// rule. An injected Ctrl+wheel turn held back behind the user's press is that step, so the cancel the press starts
+/// drops it: no zoom arrives, and nothing stays in flight.
+#[trial]
+fn a_cancel_drops_an_injected_ctrl_wheel_held_back_as_a_pinch() {
+    use craft_ui::runtime::windows::WindowHost;
+    let log: Rc<RefCell<Vec<(bool, usize, bool)>>> = Rc::default();
+    let sink = log.clone();
+    let mut show = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        let (pressed, wheels) = ctx.input(|input| {
+            let pressed = input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+            let wheels = input.events.iter().filter(|event| matches!(event, egui::Event::Zoom(_) | egui::Event::MouseWheel { .. })).count();
+            (pressed, wheels)
+        });
+        let host = WindowHost::of(&ctx);
+        if pressed {
+            host.cancel_injected();
+        }
+        sink.borrow_mut().push((pressed, wheels, host.injected_pass()));
+        host.injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    craft_ui::testing::windows::set_os(&frames.ctx, craft_host::target::Os::Windows);
+    frames.idle(2, &mut show);
+    let host = WindowHost::of(&frames.ctx);
+    let turn = Vec2::new(0.0, 0.4);
+    host.inject_wheel(egui::ViewportId::ROOT, Pos2::new(20.0, QUEUED_Y), turn, egui::MouseWheelUnit::Line, craft_keymap::Mods::CMD);
+    // The move to the wheel's point runs; the turn waits.
+    frames.idle(1, &mut show);
+    log.borrow_mut().clear();
+    let at = Pos2::new(300.0, 150.0);
+    frames.frame(vec![pointer::moved(at), pointer::press(at)], &mut show);
+    frames.frame(vec![pointer::release(at)], &mut show);
+    frames.idle(3, &mut show);
+    let log = log.borrow();
+    let press = log.iter().position(|(pressed, ..)| *pressed).expect("a pass ran the press");
+    let after = log.get(press..).unwrap_or_default();
+    assert!(after.iter().all(|(_, wheels, injected)| *wheels == 0 && !injected), "no zoom arrives after the cancel: {log:?}");
+    assert!(host.injected_idle(), "nothing stays queued or in flight");
+}
+
+/// What one pass saw while an injected step the key stage split ran.
+#[derive(Debug)]
+struct SplitPass {
+    /// The frame the pass belongs to.
+    frame: u64,
+    /// How many injected moves (y = [`QUEUED_Y`]) its input has.
+    moves: usize,
+    /// `injected_pass` read in the pass.
+    injected: bool,
+    /// The focus egui has in the pass.
+    focused: Option<egui::Id>,
+}
+
+/// What `ctx`'s running pass sees, as [`SplitPass`].
+fn split_pass(ctx: &egui::Context) -> SplitPass {
+    let moves = ctx
+        .input(|input| input.events.iter().filter(|event| matches!(event, egui::Event::PointerMoved(at) if (at.y - QUEUED_Y).abs() < 0.5)).count());
+    SplitPass {
+        frame: ctx.cumulative_frame_nr(),
+        moves,
+        injected: craft_ui::runtime::windows::WindowHost::of(ctx).injected_pass(),
+        focused: craft_ui::testing::focus::egui_focused(ctx),
+    }
+}
+
+/// Two focus stops, so Tab moves the focus between them rather than going to egui.
+fn two_stops(ui: &mut Ui) {
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::testing::focus::{Stop, named_id, register_stop, widget};
+    for name in ["first", "second"] {
+        widget(ui, named_id(name));
+        register_stop(ui.ctx(), Stop::new(named_id(name), KeyUse::of(craft_behavior::Input::Pointer)));
+    }
+}
+
+/// Queues an injected Shift+Tab held down and an injected move after it, then runs a frame in which the user types
+/// "a": the Shift+Tab step joins that frame as a Shift and a Tab press, and the key stage holds a Tab after key input
+/// for the next frame, so the step's Shift arrives and its Tab waits.
+fn split_shift_tab(frames: &mut Frames, show: &mut impl FnMut(&mut Ui)) -> usize {
+    use craft_ui::runtime::windows::{InjectedPointer, WindowHost};
+    use craft_ui::testing::input::{key_press, text};
+    let host = WindowHost::of(&frames.ctx);
+    host.inject_key(egui::ViewportId::ROOT, craft_keymap::Key::Tab, craft_keymap::Mods::SHIFT, true);
+    host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::move_to(Pos2::new(20.0, QUEUED_Y), craft_keymap::Mods::SHIFT, None));
+    frames.frame(vec![key_press(egui::Key::A, egui::Modifiers::NONE), text("a")], show)
+}
+
+/// Checks that the frame after the split one got the held Tab as the client's step and took no next step: the Tab
+/// moves the focus there, and the injected move comes one frame later still.
+fn assert_rest_carried_alone(log: &[SplitPass]) {
+    let split = log.first().expect("the split frame ran");
+    let (f, before) = (split.frame, split.focused);
+    assert!(log.iter().filter(|pass| pass.frame == f).all(|pass| pass.focused == before), "the Tab waits for the next frame: {log:?}");
+    let next: Vec<&SplitPass> = log.iter().filter(|pass| pass.frame == f + 1).collect();
+    assert!(!next.is_empty() && next.iter().all(|pass| pass.injected), "the frame that gets the Tab is the client's: {log:?}");
+    assert!(log.iter().any(|pass| pass.frame > f && pass.focused != before), "the held Tab arrives and moves the focus: {log:?}");
+    let moved = log.iter().find(|pass| pass.moves > 0).map(|pass| pass.frame);
+    assert_eq!(moved, Some(f + 2), "the frame that gets the Tab takes no next step, so the move comes a frame later: {log:?}");
+}
+
+/// An injected step the key stage split (its Shift arrived, its Tab waits) stays in flight past the pass end, where the
+/// app asks whether the input is idle as a control channel does: the frame that gets the Tab is the client's and takes
+/// no next step.
+#[trial]
+fn a_partly_held_injected_step_stays_in_flight_until_the_rest_arrives() {
+    let log: Rc<RefCell<Vec<SplitPass>>> = Rc::default();
+    let sink = log.clone();
+    let mut show = move |ui: &mut Ui| {
+        two_stops(ui);
+        let ctx = ui.ctx().clone();
+        sink.borrow_mut().push(split_pass(&ctx));
+        craft_ui::runtime::windows::WindowHost::of(&ctx).injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    log.borrow_mut().clear();
+    split_shift_tab(&mut frames, &mut show);
+    frames.idle(4, &mut show);
+    assert_rest_carried_alone(&log.borrow());
+}
+
+/// The frame an injected step the key stage split entered runs twice (the app discards its first pass): the rerun gets
+/// none of what waits, and the step stays in flight, so the frame that gets the Tab is the client's and takes no next
+/// step.
+#[trial]
+fn a_rerun_of_the_frame_that_split_an_injected_step_keeps_it_in_flight() {
+    let log: Rc<RefCell<Vec<SplitPass>>> = Rc::default();
+    let rerun = Rc::new(std::cell::Cell::new(false));
+    let (sink, discard) = (log.clone(), rerun.clone());
+    let mut show = move |ui: &mut Ui| {
+        two_stops(ui);
+        let ctx = ui.ctx().clone();
+        if discard.get() && ctx.current_pass_index() == 0 {
+            ctx.request_discard("the frame that split the step runs twice");
+        }
+        sink.borrow_mut().push(split_pass(&ctx));
+        craft_ui::runtime::windows::WindowHost::of(&ctx).injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    log.borrow_mut().clear();
+    rerun.set(true);
+    let passes = split_shift_tab(&mut frames, &mut show);
+    rerun.set(false);
+    assert_eq!(passes, 2, "the frame ran twice");
+    frames.idle(4, &mut show);
+    assert_rest_carried_alone(&log.borrow());
+}
+
+/// A cancel in the pass of the frame that split an injected step (its Shift arrived, its Tab waits) drops the waiting
+/// Tab: it never arrives, so the focus stays, and nothing stays in flight. What injected input holds is what was
+/// delivered: the Tab never went down, so a release of Tab has nothing to release.
+#[trial]
+fn a_cancel_drops_the_waiting_rest_of_a_partly_held_step_and_keeps_what_it_delivered() {
+    let log: Rc<RefCell<Vec<SplitPass>>> = Rc::default();
+    let cancel = Rc::new(std::cell::Cell::new(false));
+    let (sink, cancelling) = (log.clone(), cancel.clone());
+    let mut show = move |ui: &mut Ui| {
+        two_stops(ui);
+        let ctx = ui.ctx().clone();
+        let host = craft_ui::runtime::windows::WindowHost::of(&ctx);
+        if cancelling.get() {
+            host.cancel_injected();
+        }
+        sink.borrow_mut().push(split_pass(&ctx));
+        host.injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    log.borrow_mut().clear();
+    cancel.set(true);
+    split_shift_tab(&mut frames, &mut show);
+    cancel.set(false);
+    frames.idle(3, &mut show);
+    {
+        let log = log.borrow();
+        let before = log.first().expect("the split frame ran").focused;
+        assert!(log.iter().all(|pass| pass.focused == before && pass.moves == 0), "neither the Tab nor the move arrives: {log:?}");
+    }
+    let host = craft_ui::runtime::windows::WindowHost::of(&frames.ctx);
+    assert!(host.injected_idle(), "nothing stays queued or in flight");
+    host.inject_release(egui::ViewportId::ROOT, None, craft_ui::runtime::windows::Released::Key(craft_keymap::Key::Tab));
+    assert!(host.injected_idle(), "the Tab never went down, so its release queues nothing");
+}
+
 /// A step an app injects while a frame's first pass runs (eframe runs `App::logic`, where an app drains its control
 /// channel, inside the pass) waits for the next frame's first pass, though that frame reruns. Guards the step entering
 /// the rerun: that pass is the frame's last, so nothing the step changes could show in the frame, as for an automation
