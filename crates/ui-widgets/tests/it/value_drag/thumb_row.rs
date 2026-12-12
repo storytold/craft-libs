@@ -306,12 +306,15 @@ struct Locked {
     values: RefCell<[Mixed<f64>; 3]>,
     travel: Cell<Rangef>,
     off: OffThumbs,
+    /// The thumb each pass reported held, in order.
+    held: RefCell<Vec<Option<usize>>>,
 }
 
 impl Locked {
     /// The row at `LOCKED_AT` whose presses off the thumbs do `off`, shown and settled.
     fn rig(off: OffThumbs) -> (Rc<Locked>, Fixture) {
-        let locked = Rc::new(Locked { values: RefCell::new(Mixed::each(LOCKED_AT)), travel: Cell::new(Rangef::NOTHING), off });
+        let locked =
+            Rc::new(Locked { values: RefCell::new(Mixed::each(LOCKED_AT)), travel: Cell::new(Rangef::NOTHING), off, held: RefCell::new(Vec::new()) });
         let shown = Rc::clone(&locked);
         let mut fixture = Fixture::new(move |ui| shown.show(ui));
         fixture.motion(MotionMode::Off).settle();
@@ -322,12 +325,21 @@ impl Locked {
         let thumbs = [Thumb::new("low"), Thumb::new("driven").locked(true), Thumb::new("high")];
         let mut values = self.values.borrow_mut();
         let row = ThumbRow::new(Bind::bound(&mut *values), 0.0..=255.0).step(1.0).thumbs(thumbs).off_thumbs(self.off).label("Levels");
-        self.travel.set(row.show_at(ui, FIELD).travel);
+        let out = row.show_at(ui, FIELD);
+        self.travel.set(out.travel);
+        self.held.borrow_mut().push(out.held.map(|held| held.thumb));
     }
 
     fn at(&self, value: f64) -> Pos2 {
         let travel = self.travel.get();
         Pos2::new(travel.min + travel.span() * (value / 255.0) as f32, FIELD.center().y)
+    }
+
+    /// The thumbs reported held from the next pass on.
+    fn held_from(&self, fixture: &mut Fixture, act: impl FnOnce(&mut Fixture)) -> Vec<Option<usize>> {
+        let start = self.held.borrow().len();
+        act(fixture);
+        self.held.borrow()[start..].to_vec()
     }
 
     fn values(&self) -> [f64; 3] {
@@ -379,4 +391,29 @@ fn the_wheel_over_a_locked_thumb_moves_the_nearest_unlocked_one() {
     assert_eq!((driven, high), (LOCKED_AT[1], LOCKED_AT[2]), "the wheel over the locked thumb moved it or the far thumb");
     assert_ne!(low, LOCKED_AT[0], "the wheel over the locked thumb did not move the nearest unlocked one");
     assert_eq!(focused(&fixture), Some(0), "the wheel did not focus the thumb it moved");
+}
+
+/// A press on a locked thumb never reports it held, from the press through the drag (a row whose thumbs jump reports
+/// the unlocked thumb the drag moves instead), as a press on an unlocked thumb reports that thumb from the press on: an
+/// editor never shows what Alt means on a thumb the press does not move.
+#[trial]
+fn a_press_on_a_locked_thumb_never_reports_it_held() {
+    for off in [OffThumbs::Ignore, OffThumbs::Jump] {
+        let (row, mut fixture) = Locked::rig(off);
+        let on = row.at(LOCKED_AT[1]);
+        let held = row.held_from(&mut fixture, |fixture| {
+            fixture.frame(vec![pointer::moved(on)]).frame(vec![pointer::press(on)]).advance(1.0);
+            for step in 1..=4 {
+                fixture.frame(vec![pointer::moved(on + Vec2::new(30.0 * step as f32 / 4.0, 0.0))]);
+            }
+            fixture.frame(vec![pointer::release(on + Vec2::new(30.0, 0.0))]).settle();
+        });
+        assert!(held.iter().all(|thumb| *thumb != Some(1)), "{off:?}: a press and drag on the locked thumb reported it held: {held:?}");
+
+        let low = row.at(row.values()[0]);
+        let pressed = row.held_from(&mut fixture, |fixture| {
+            fixture.frame(vec![pointer::moved(low)]).frame(vec![pointer::press(low)]);
+        });
+        assert_eq!(pressed.last(), Some(&Some(0)), "{off:?}: the press on the low thumb did not report it held: {pressed:?}");
+    }
 }
