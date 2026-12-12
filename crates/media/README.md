@@ -297,9 +297,10 @@ indices as `samples`: all of them, unless the file was cut short. A player that 
 end of the track, and flushes the decoder there, plays a cut file to its last whole sample. The lookups
 by time (`sample_at_pts`, `sample_at_presentation_time`) go by these samples too, so a time after the
 cut gives the last picture the file holds. A sample past the end of the file with a later one inside it
-is damage, not a cut: it stays among them and fails to read. An app that opens only a file's headers
-(`ftyp` and `moov`) gets an empty `held_samples()`, and `samples`, durations and lookups as the headers
-declare them.
+is damage, not a cut: it stays among them and fails to read. Uncompressed audio reads as one sample per
+chunk, and a chunk the file ends inside as two: its whole frames in the file, which are held, and the
+rest. An app that opens only a file's headers (`ftyp` and `moov`) gets an empty `held_samples()`, and
+`samples`, durations and lookups as the headers declare them.
 
 ### Muxing
 
@@ -1269,8 +1270,9 @@ than the stream's previous packet.
   of the QuickTime terminator keeps the durations they declare, while any other trailer shorter than
   a box header counts as a cut; damage before the end of the file still fails to open, or stays listed.
 - `tests/held_samples.rs`: a progressive file cut at every length after its `moov` keeps its tables,
-  `held_samples` gives exactly the samples whose bytes are in it, and the lookups by time go by those;
-  a sample past the end of the file with later ones inside it is not a cut.
+  `held_samples` gives exactly the samples whose bytes are in it, and the whole frames in it of a chunk
+  of uncompressed audio, and the lookups by time go by those; a sample past the end of the file with
+  later ones inside it is not a cut.
 - `tests/oracle_demux.rs` and `tests/oracle_mux.rs` compare the demuxer and muxer with ffprobe and
   ffmpeg on generated fixtures in `target/fixtures/isobmff/` (`$CRAFT_MEDIA_FIXTURES_DIR`
   overrides it). Fixtures are never committed. `chapters_are_listed_by_ffprobe` checks that

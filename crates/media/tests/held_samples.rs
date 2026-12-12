@@ -85,3 +85,28 @@ fn a_sample_past_the_end_of_the_file_before_one_inside_it_is_not_a_cut() {
     assert_eq!(t.sample_at_pts(t.samples[lost].pts), Some(lost));
     assert!((0..t.samples.len()).all(|i| f.read_sample(file.as_slice(), 0, i).is_ok() == (i != lost)));
 }
+
+#[test]
+fn a_chunk_of_pcm_the_file_ends_inside_is_held_up_to_its_last_whole_frame() {
+    // Stereo 16-bit sound, 60 frames of 4 bytes in one chunk, which reads as one sample.
+    let pcm = PcmConfig { bits: 16, float: false, signed: true, big_endian: false, channels: 2, sample_rate: 48_000.0 };
+    let data: Vec<u8> = (0..240u8).collect();
+    let mut w = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
+    let a = w.add_track(TrackConfig::new(SampleEntry::pcm(pcm), 48_000)).unwrap();
+    w.write_sample(a, WriteSample { data: &data, duration: 60, composition_offset: 0, is_sync: true }).unwrap();
+    let file = w.finish_faststart().unwrap().into_inner();
+    let whole = open(file.as_slice()).unwrap();
+    let start = usize::try_from(whole.tracks[0].samples[0].offset).unwrap();
+    assert_eq!(whole.tracks[0].samples.len(), 1);
+    for len in cuts(&file) {
+        let cut = &file[..len];
+        let f = open(cut).unwrap();
+        let t = &f.tracks[0];
+        let held = (0..t.held_samples().len()).flat_map(|i| f.read_sample(cut, 0, i).unwrap()).collect::<Vec<_>>();
+        let frames = len.saturating_sub(start) / 4;
+        assert_eq!(held, data[..frames * 4], "cut at {len} of {}", file.len());
+        assert_eq!(t.held_samples().iter().map(|s| s.duration as usize).sum::<usize>(), frames);
+        // what the cut lost of the chunk follows it
+        assert!(t.samples.windows(2).all(|w| w[1].dts == w[0].dts + i64::from(w[0].duration) && w[1].offset == w[0].offset + u64::from(w[0].size)));
+    }
+}

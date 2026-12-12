@@ -116,6 +116,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Track::sample_at_pts`, `Track::sample_at_presentation_time` and `Mp4File::sample_at_pts` go by these samples in a
   file cut short: a time after the cut gives the last sample the file holds, not one that fails to read. Whole files,
   and files of which only the headers were opened, read as before.
+- A chunk of uncompressed audio that the file ends inside, read as one sample before, is now two: its whole frames in
+  the file, then the rest. ffmpeg writes the sound of an audio-only PCM MOV as one chunk, so a cut one held no sample.
 
 ### craft-media-source: a video stream's Dolby Vision configuration
 

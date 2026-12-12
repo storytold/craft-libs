@@ -165,7 +165,8 @@ pub struct Track {
     pub sdtp: Vec<u8>,
     /// Sample groups (`sbgp` with matching `sgpd`) of the track.
     pub sample_groups: Vec<SampleGroup>,
-    /// True if uncompressed audio samples were merged into one [`Sample`] per chunk.
+    /// True if uncompressed audio samples were merged into one [`Sample`] per chunk (several for a
+    /// large chunk, and two for one the file ends inside: its whole frames in the file, and the rest).
     pub pcm_chunked: bool,
     /// How many samples [`Track::held_samples`] gives.
     held: usize,
