@@ -24,6 +24,9 @@ pub(crate) mod zoom_min_toggle_tests;
 #[path = "../../../src/canvas/zoom_motion_scrub_shift_snap_tests.rs"]
 pub(crate) mod zoom_motion_scrub_shift_snap_tests;
 
+#[path = "../../../src/canvas/zoom_motion_scrub_slow_pass_tests.rs"]
+pub(crate) mod zoom_motion_scrub_slow_pass_tests;
+
 #[path = "../../../src/canvas/zoom_motion_scrub_start_tests.rs"]
 pub(crate) mod zoom_motion_scrub_start_tests;
 

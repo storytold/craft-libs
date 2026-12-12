@@ -62,9 +62,9 @@ impl Writer<'_> {
             InlineObject::Field { instr, result, locked, dirty, form, .. } => {
                 self.field(w, FieldData { instr, result, locked: *locked, dirty: *dirty, form }, props)
             }
-            InlineObject::FieldStart { instr, locked, dirty } => {
+            InlineObject::FieldStart { instr, locked, dirty, form } => {
                 self.rev_open(w, props);
-                self.field_start(w, instr, *locked, *dirty, "", props);
+                self.field_start(w, FieldData { instr, result: "", locked: *locked, dirty: *dirty, form }, props);
                 self.rev_close(w, props);
             }
             InlineObject::FieldEnd => {
@@ -106,6 +106,7 @@ impl Writer<'_> {
                 self.rpr(w, &p);
                 let tag = if foot { "w:footnoteReference" } else { "w:endnoteReference" };
                 if custom.is_empty() {
+                    self.numbered_notes.insert((foot, *id));
                     w.empty(tag, &[("w:id", &nid)]);
                 } else {
                     w.empty(tag, &[("w:customMarkFollows", "1"), ("w:id", &nid)]);
@@ -524,9 +525,10 @@ impl Writer<'_> {
             if let Some(inset) = &inset {
                 tb.push(("inset", inset));
             }
-            // Text direction as the VML reader takes it (stacked letters have no VML form).
+            // Text direction as the VML reader takes it (stacked letters have no VML form, and
+            // left-to-right vertical text falls back to the plain vertical flow).
             let mut tb_style = match body.vert {
-                craft_wordmodel::props::TextVert::Vert => vec!["layout-flow:vertical"],
+                craft_wordmodel::props::TextVert::Vert | craft_wordmodel::props::TextVert::VertLeftToRight => vec!["layout-flow:vertical"],
                 craft_wordmodel::props::TextVert::Vert270 => vec!["layout-flow:vertical", "mso-layout-flow-alt:bottom-to-top"],
                 craft_wordmodel::props::TextVert::Horz | craft_wordmodel::props::TextVert::Stacked => Vec::new(),
             };

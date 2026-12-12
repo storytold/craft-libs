@@ -9,7 +9,9 @@ use craft_geom::{Anchor, AnchorKind, Anchors, PathData, SubPath};
 use kurbo::{CubicBez, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Rect, Vec2};
 
 use crate::boolean::{Seg, segs_to_subpath};
-use crate::fit::{end_tangent, fit_cubics, fit_single, fit_single_from, is_straight, largest_second_difference, sample, start_tangent, unit};
+use crate::fit::{
+    end_tangent, fit_cubics_with_origin, fit_single, fit_single_from, is_straight, largest_second_difference, sample, start_tangent, unit,
+};
 
 /// Options for [`simplify_with`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -103,22 +105,68 @@ fn turn_deg(a: &Seg, b: &Seg) -> f64 {
 /// at a new anchor split into the refit at its point nearest there when the refit still has fewer
 /// anchors than the subpath with that one, and otherwise at the refit's anchor nearest there.
 pub fn simplify_with(path: &PathData, opts: &SimplifyOptions) -> PathData {
-    let mut out = Vec::new();
-    for sp in &path.subpaths {
-        if let Some(s) = simplify_subpath(sp, opts) {
-            out.push(s);
-        }
-    }
-    PathData::new(out)
+    PathData::new(path.subpaths.iter().filter_map(|sp| simplify_subpath(sp, opts, None)).collect())
 }
 
-/// [`simplify_with`] for one subpath; `None` when the refit leaves nothing of it. A closed refit
-/// starts where the subpath started ([`keep_start`]).
-fn simplify_subpath(sp: &SubPath, opts: &SimplifyOptions) -> Option<SubPath> {
-    refit_subpath(sp, opts).map(|fit| {
-        let n = fit.anchors.len();
-        keep_start(fit, sp, 0..n).0
-    })
+/// Refit whole subpaths with the surviving anchors' original indices.
+pub fn simplify_with_origin(path: &PathData, opts: &SimplifyOptions) -> SimplifiedPart {
+    let mut out = SimplifiedPart { path: PathData::default(), segments: BTreeSet::new(), anchors: BTreeMap::new() };
+    for (si, sp) in path.subpaths.iter().enumerate() {
+        if let Some((fit, kept)) = simplify_subpath_with_origin(sp, opts) {
+            let ni = out.path.subpaths.len();
+            out.anchors.extend(kept.into_iter().map(|(old, new)| ((si, old), (ni, new))));
+            out.segments.extend((0..fit.segment_count()).map(|seg| (ni, seg)));
+            out.path.subpaths.push(fit);
+        }
+    }
+    out
+}
+
+fn simplify_subpath_with_origin(sp: &SubPath, opts: &SimplifyOptions) -> Option<(SubPath, BTreeMap<usize, usize>)> {
+    let mut kept = BTreeMap::new();
+    let fit = simplify_subpath(sp, opts, Some(&mut kept))?;
+    Some((fit, kept))
+}
+
+fn simplify_subpath(sp: &SubPath, opts: &SimplifyOptions, mut kept: Option<&mut BTreeMap<usize, usize>>) -> Option<SubPath> {
+    let fit = refit_subpath(sp, opts, kept.as_deref_mut())?;
+    if fit == *sp {
+        if let Some(kept) = kept {
+            *kept = (0..sp.anchors.len()).map(|i| (i, i)).collect();
+        }
+        return Some(fit);
+    }
+    let n = fit.anchors.len();
+    let (out, cut, first) = keep_start(fit, sp, 0..n);
+    let Some(kept) = kept else { return Some(out) };
+    let len = out.anchors.len();
+    *kept = std::mem::take(kept)
+        .into_iter()
+        .filter_map(|(old, i)| {
+            let i = i + usize::from(cut.is_some_and(|c| i > c));
+            (len > 0).then(|| (old, (i + len - first) % len))
+        })
+        .collect();
+    // Map the original start to the restored start when no surviving anchor owns it.
+    if sp.closed
+        && !kept.contains_key(&0)
+        && !kept.values().any(|&new| new == 0)
+        && sp.anchors.first().zip(out.anchors.first()).is_some_and(|(old, new)| old.p.distance(new.p) <= 1e-9)
+    {
+        kept.insert(0, 0);
+    }
+    // Reserve an open subpath's endpoints for its original first and last anchors, where they stay.
+    if !sp.closed
+        && let Some((old_last, new_last)) = sp.anchors.len().checked_sub(1).zip(len.checked_sub(1))
+    {
+        for (old, new) in [(0, 0), (old_last, new_last)] {
+            if sp.anchors.get(old).zip(out.anchors.get(new)).is_some_and(|(a, b)| a.p == b.p) {
+                kept.retain(|_, at| *at != new);
+                kept.insert(old, new);
+            }
+        }
+    }
+    Some(out)
 }
 
 /// Distance (points) from an anchor within which a closed path restarted by [`start_nearest`]
@@ -185,6 +233,17 @@ pub fn start_nearest(sp: SubPath, start: Point, orig: &SubPath) -> SubPath {
     start_near(sp, start, orig, true, 0..n).0
 }
 
+/// Restart a closed subpath and map anchors through the same split and rotation.
+pub fn start_nearest_with_anchors(sp: SubPath, start: Point, orig: &SubPath, anchors: &mut [Option<usize>]) -> SubPath {
+    let n = sp.anchors.len();
+    let (out, cut, first) = start_near(sp, start, orig, true, 0..n);
+    let len = out.anchors.len();
+    for anchor in anchors {
+        *anchor = anchor.filter(|&i| i < n && len > 0).map(|i| (i + usize::from(cut.is_some_and(|c| i > c)) + len - first) % len);
+    }
+    out
+}
+
 /// [`start_nearest`] on the segments `within` alone, splitting a segment only when `split` is set;
 /// otherwise, when no anchor lies at the nearest point, the path starts at the anchor of those
 /// segments nearest `start`, with the same tie rule. → (the path, the segment split when one was,
@@ -248,7 +307,7 @@ fn keep_start(fit: SubPath, orig: &SubPath, within: Range<usize>) -> (SubPath, O
     }
 }
 
-/// [`simplify_subpath`] before the start is put back: a closed subpath whose refit is one segment,
+/// A subpath refit before the start is put back: a closed subpath whose refit is one segment,
 /// or lines that enclose no area, is refitted in two parts, cut at the point farthest from its
 /// start, or in three when two still give that. When three parts still give no area, straight lines
 /// follow the subpath within the tolerance, and without straight lines it
@@ -256,7 +315,8 @@ fn keep_start(fit: SubPath, orig: &SubPath, within: Range<usize>) -> (SubPath, O
 /// an area, it stays as it is, or with straight lines follows the lines between samples of each
 /// curved segment when the limits leave room for lines within the tolerance; one that is all in line
 /// keeps the refit.
-fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions) -> Option<SubPath> {
+fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions, kept: Option<&mut BTreeMap<usize, usize>>) -> Option<SubPath> {
+    let track = kept.is_some();
     let mut segs = subpath_segs(sp);
     let n = segs.len();
     if n == 0 || sp.closed && n < 2 {
@@ -264,17 +324,19 @@ fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions) -> Option<SubPath> {
     }
     let closed_opts = SimplifyOptions { free_start: false, free_end: false, ..*opts };
     let opts = if sp.closed { &closed_opts } else { opts };
+    let mut rotation = 0;
     if sp.closed {
         // Start the loop at its first corner, so no fit runs across one.
         let k = (0..n).find(|&i| turn_deg(&segs[(i + n - 1) % n], &segs[i]) > opts.corner_angle_deg).unwrap_or(0);
         segs.rotate_left(k);
+        rotation = k;
     }
     // A smoothed loop with no corner is fitted along one direction across its start, when no segment
     // stays as it is and the fit has one part. A nearly straight first or last curve becomes a line
     // along its chord, and `no_worse` can return the original subpath, so the start can keep a kink.
     let across = if sp.closed && opts.smooth > 0.0 { unit(end_tangent(&segs[n - 1].c) + start_tangent(&segs[0].c)) } else { None };
     let across = across.filter(|_| (0..n).all(|i| turn_deg(&segs[(i + n - 1) % n], &segs[i]) <= opts.corner_angle_deg));
-    let mut result = simplify_run_within(&segs, opts, MAX_RUN_SAMPLES, across);
+    let (mut result, mut origin) = simplify_run_with_origin(&segs, opts, MAX_RUN_SAMPLES, across, track);
     let in_line = |pts: &[Point]| {
         let Some(&a) = pts.first() else { return true };
         let far = pts.iter().map(|&p| p - a).max_by(|u, v| u.hypot2().total_cmp(&v.hypot2())).unwrap_or_default();
@@ -299,12 +361,21 @@ fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions) -> Option<SubPath> {
         let chord = at(j) - p0;
         let off_chord = |p: Point| if chord.hypot2() > 0.0 { chord.cross(p - p0).abs() } else { p.distance(p0) };
         let k = farthest(&off_chord, j).unwrap_or(m / 2);
-        let refit = |cuts: &[usize]| -> Vec<Seg> {
-            cuts.windows(2).flat_map(|w| simplify_run_within(&halves[w[0]..w[1]], opts, MAX_RUN_SAMPLES / 3, None)).collect()
+        let refit = |cuts: &[usize]| {
+            let (mut result, mut origin) = (Vec::new(), BTreeMap::new());
+            for w in cuts.windows(2) {
+                let (part, kept) = simplify_run_with_origin(&halves[w[0]..w[1]], opts, MAX_RUN_SAMPLES / 3, None, track);
+                origin.extend(kept.into_iter().filter_map(|(old, new)| {
+                    let old = w[0] + old;
+                    (old % 2 == 0).then_some((old / 2, result.len() + new))
+                }));
+                result.extend(part);
+            }
+            (result, origin)
         };
-        result = refit(&[0, j, m]);
+        (result, origin) = refit(&[0, j, m]);
         if flat(&result) && k != j {
-            result = refit(&[0, j.min(k), j.max(k), m]);
+            (result, origin) = refit(&[0, j.min(k), j.max(k), m]);
         }
         let ctrl: Vec<Point> = segs.iter().flat_map(|s| [s.c.p0, s.c.p1, s.c.p2]).collect();
         if flat(&result) && !in_line(&ctrl) {
@@ -324,19 +395,23 @@ fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions) -> Option<SubPath> {
                     break;
                 }
                 let at = |i: u32| f64::from(i) / f64::from(parts);
-                let pieces: Vec<CubicBez> = segs
-                    .iter()
-                    .flat_map(|s| {
-                        let count = if s.line { 1 } else { parts };
-                        (0..count).map(move |i| if s.line { s.c } else { s.c.subsegment(at(i)..at(i + 1)) })
-                    })
-                    .collect();
+                let mut pieces = Vec::new();
+                let mut origins = BTreeMap::new();
+                for (old, s) in segs.iter().enumerate() {
+                    if track {
+                        origins.insert(old, pieces.len());
+                    }
+                    let count = if s.line { 1 } else { parts };
+                    pieces.extend((0..count).map(|i| if s.line { s.c } else { s.c.subsegment(at(i)..at(i + 1)) }));
+                }
                 let lines: Vec<Seg> = pieces.iter().map(|c| Seg::line(c.p0, c.p3)).collect();
                 if pieces.iter().all(near) && !flat(&lines) {
                     if !opts.straight_lines {
                         return Some(sp.clone());
                     }
-                    return segs_to_subpath(&lines, true);
+                    let out = segs_to_subpath(&lines, true)?;
+                    record_origins(sp, &out, rotation, origins, kept);
+                    return Some(out);
                 }
             }
             if !opts.straight_lines {
@@ -346,7 +421,11 @@ fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions) -> Option<SubPath> {
                 return Some(sp.clone());
             };
             let mut lines: Vec<Seg> = Vec::new();
-            for s in &segs {
+            let mut origins = BTreeMap::new();
+            for (old, s) in segs.iter().enumerate() {
+                if track {
+                    origins.insert(old, lines.len());
+                }
                 if s.line {
                     lines.push(Seg::line(s.c.p0, s.c.p3));
                     continue;
@@ -358,11 +437,92 @@ fn refit_subpath(sp: &SubPath, opts: &SimplifyOptions) -> Option<SubPath> {
                 sample(&s.c, steps, &mut pts, true);
                 lines.extend(pts.windows(2).map(|p| Seg::line(p[0], p[1])));
             }
-            return segs_to_subpath(&lines, true);
+            let out = segs_to_subpath(&lines, true)?;
+            record_origins(sp, &out, rotation, origins, kept);
+            return Some(out);
         }
     }
     let s = segs_to_subpath(&result, sp.closed)?;
-    Some(if opts.straight_lines { s } else { no_worse(sp, s) })
+    let s = if opts.straight_lines { s } else { no_worse(sp, s) };
+    record_origins(sp, &s, rotation, origin, kept);
+    Some(s)
+}
+
+/// Record the source boundaries of a refit, rotating a closed run back to its original indices.
+fn record_origins(sp: &SubPath, fit: &SubPath, rotation: usize, origin: BTreeMap<usize, usize>, kept: Option<&mut BTreeMap<usize, usize>>) {
+    let Some(kept) = kept else { return };
+    let mut used: BTreeSet<usize> = kept.values().copied().collect();
+    let mut candidates: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (old, new) in origin {
+        let old = (old + rotation) % sp.anchors.len();
+        if sp.closed && new == fit.anchors.len() {
+            // The outgoing segment's source follows the folded closing endpoint in the candidate list.
+            candidates.entry(0).or_default().insert(0, old);
+        } else {
+            candidates.entry(new).or_default().push(old);
+        }
+    }
+    for (new, sources) in candidates {
+        let matches = |old| fit.anchors.get(new).is_some_and(|a| sp.anchors.get(old).is_some_and(|b| a.p == b.p));
+        let Some(old) = matching_origin(sources.iter().copied(), matches).or_else(|| sources.first().copied()) else { continue };
+        if matches(old) && used.insert(new) {
+            kept.insert(old, new);
+        }
+    }
+}
+
+/// Returns the last exact source in run order, which starts the outgoing segment or ends the run.
+fn matching_origin(sources: impl IntoIterator<Item = usize>, matches: impl Fn(usize) -> bool) -> Option<usize> {
+    sources.into_iter().filter(|&old| matches(old)).last()
+}
+
+#[derive(Default)]
+struct RunOrigins {
+    track: bool,
+    anchors: BTreeMap<usize, usize>,
+    candidates: BTreeMap<usize, BTreeSet<usize>>,
+    last_is_boundary: bool,
+}
+
+impl RunOrigins {
+    /// Resolves claims against the completed run, whose following segment determines each joint's position.
+    fn resolve(self, run: &[Seg], result: &[Seg]) -> BTreeMap<usize, usize> {
+        if !self.track {
+            return BTreeMap::new();
+        }
+        let mut winners: BTreeMap<usize, usize> = self.anchors.into_iter().map(|(old, new)| (new, old)).collect();
+        for (new, sources) in self.candidates {
+            let output = result.get(new).map(|s| s.c.p0).or_else(|| result.last().filter(|_| new == result.len()).map(|s| s.c.p3));
+            let matches = |old: usize| {
+                let source = run.get(old).map(|s| s.c.p0).or_else(|| run.last().filter(|_| old == run.len()).map(|s| s.c.p3));
+                output.is_some() && source == output
+            };
+            if let Some(old) = matching_origin(sources, matches) {
+                winners.insert(new, old);
+            }
+        }
+        winners.into_iter().map(|(new, old)| (old, new)).collect()
+    }
+}
+
+/// Records all claims and their fallback precedence: boundaries over joint samples, then the first source.
+fn record_origin(origin: &mut RunOrigins, old: usize, new: usize, boundary: bool) {
+    if !origin.track {
+        return;
+    }
+    if let Some((&previous, &output)) = origin.anchors.last_key_value()
+        && output == new
+    {
+        if previous != old {
+            origin.candidates.entry(new).or_default().extend([previous, old]);
+        }
+        if !boundary || origin.last_is_boundary {
+            return;
+        }
+        origin.anchors.remove(&previous);
+    }
+    origin.anchors.insert(old, new);
+    origin.last_is_boundary = boundary;
 }
 
 /// Most lines between samples of each of `curved` segments, so that they and the `kept` line segments
@@ -421,49 +581,57 @@ fn line_steps(c: &CubicBez, tol: f64) -> usize {
     (0.75 * largest_second_difference(c) / tol).sqrt().ceil() as usize
 }
 
-/// The refit of the consecutive segments `run`, split at its corners sharper than the threshold:
-/// it starts and ends where `run` does, leaving the same way.
-fn simplify_run(run: &[Seg], opts: &SimplifyOptions) -> Vec<Seg> {
-    simplify_run_within(run, opts, MAX_RUN_SAMPLES, None)
-}
-
-/// [`simplify_run`] with at most `budget` samples. A segment that needs more samples than
+/// Refit consecutive segments with at most `budget` samples. A segment that needs more samples than
 /// [`MAX_SEGMENT_SAMPLES`] or than the budget has left, or that comes after [`MAX_RUN_RESULT`] segments
 /// of result, stays as it is, and the segments on each side of it are refitted without it. With
 /// `straight_lines` such a segment becomes [`line_steps`] lines, or as many as those limits allow when
 /// that is fewer, and then it can pass the tolerance. `ends`, when the whole run is refitted as one
 /// part, is the direction the refit leaves and arrives along.
-pub(crate) fn simplify_run_within(run: &[Seg], opts: &SimplifyOptions, mut budget: usize, ends: Option<Vec2>) -> Vec<Seg> {
+#[cfg(test)]
+pub(crate) fn simplify_run_within(run: &[Seg], opts: &SimplifyOptions, budget: usize, ends: Option<Vec2>) -> Vec<Seg> {
+    simplify_run_with_origin(run, opts, budget, ends, false).0
+}
+
+fn simplify_run_with_origin(
+    run: &[Seg],
+    opts: &SimplifyOptions,
+    mut budget: usize,
+    ends: Option<Vec2>,
+    track: bool,
+) -> (Vec<Seg>, BTreeMap<usize, usize>) {
+    let mut origin = RunOrigins { track, ..Default::default() };
     let tol = opts.tolerance.max(1e-6);
     let mut cuts: Vec<usize> = (1..run.len()).filter(|&i| turn_deg(&run[i - 1], &run[i]) > opts.corner_angle_deg).collect();
     cuts.insert(0, 0);
     cuts.push(run.len());
     let mut result: Vec<Seg> = Vec::new();
     // Whether `part` starts where `run` does and whether it ends where `run` does, for the free ends.
-    let free = |part: &[(&Seg, usize)]| {
-        let starts = part.first().zip(run.first()).is_some_and(|((s, _), r)| std::ptr::eq(*s, r));
-        let ends = part.last().zip(run.last()).is_some_and(|((s, _), r)| std::ptr::eq(*s, r));
+    let free = |part: &[(&Seg, usize, usize)]| {
+        let starts = part.first().zip(run.first()).is_some_and(|((s, _, _), r)| std::ptr::eq(*s, r));
+        let ends = part.last().zip(run.last()).is_some_and(|((s, _, _), r)| std::ptr::eq(*s, r));
         [opts.free_start && starts, opts.free_end && ends]
     };
     for w in cuts.windows(2) {
         let piece = &run[w[0]..w[1]];
-        let mut part: Vec<(&Seg, usize)> = Vec::new();
+        let mut part: Vec<(&Seg, usize, usize)> = Vec::new();
         let mut part_samples = 0;
-        for s in piece {
+        for (offset, s) in piece.iter().enumerate() {
+            let source = w[0] + offset;
             let steps = sample_steps(&s.c, tol);
             if steps <= budget.min(MAX_SEGMENT_SAMPLES) && result.len() < MAX_RUN_RESULT {
                 if part_samples + steps > MAX_FIT_SAMPLES {
-                    refit_part(&part, opts, tol, None, free(&part), &mut result);
+                    refit_part(&part, opts, tol, None, free(&part), &mut result, &mut origin);
                     part.clear();
                     part_samples = 0;
                 }
                 budget -= steps;
                 part_samples += steps;
-                part.push((s, steps));
+                part.push((s, steps, source));
             } else {
                 part_samples = 0;
-                refit_part(&part, opts, tol, None, free(&part), &mut result);
+                refit_part(&part, opts, tol, None, free(&part), &mut result, &mut origin);
                 part.clear();
+                record_origin(&mut origin, source, result.len(), true);
                 if opts.straight_lines {
                     let room = MAX_RUN_RESULT.saturating_sub(result.len());
                     let lines = line_steps(&s.c, tol).min(budget.min(MAX_SEGMENT_SAMPLES)).min(room).max(1);
@@ -474,11 +642,13 @@ pub(crate) fn simplify_run_within(run: &[Seg], opts: &SimplifyOptions, mut budge
                 } else {
                     result.push(*s);
                 }
+                record_origin(&mut origin, source + 1, result.len(), true);
             }
         }
-        refit_part(&part, opts, tol, ends.filter(|_| part.len() == run.len()), free(&part), &mut result);
+        refit_part(&part, opts, tol, ends.filter(|_| part.len() == run.len()), free(&part), &mut result, &mut origin);
     }
-    result
+    let origin = origin.resolve(run, &result);
+    (result, origin)
 }
 
 /// Adds the refit of `part`, consecutive segments with no corner between them and the steps to
@@ -488,12 +658,26 @@ pub(crate) fn simplify_run_within(run: &[Seg], opts: &SimplifyOptions, mut budge
 /// the end of `part` are free ends of an open subpath: when it is smoothed, the refit leaves such a
 /// start and arrives at such an end along [`free_end_direction`], or along its first or last segment
 /// when that gives none or turns from the segment by 90° or more.
-fn refit_part(part: &[(&Seg, usize)], opts: &SimplifyOptions, tol: f64, mut ends: Option<Vec2>, free: [bool; 2], result: &mut Vec<Seg>) {
-    let (Some((first, _)), Some((last, _))) = (part.first(), part.last()) else { return };
+fn refit_part(
+    part: &[(&Seg, usize, usize)],
+    opts: &SimplifyOptions,
+    tol: f64,
+    mut ends: Option<Vec2>,
+    free: [bool; 2],
+    result: &mut Vec<Seg>,
+    origin: &mut RunOrigins,
+) {
+    let (Some((first, _, source_start)), Some((last, _, source_end))) = (part.first(), part.last()) else { return };
     let mut pts = Vec::new();
-    for (k, (s, steps)) in part.iter().enumerate() {
+    let mut sources = BTreeMap::new();
+    for (k, (s, steps, source)) in part.iter().enumerate() {
+        if origin.track {
+            sources.insert(pts.len().saturating_sub(usize::from(k > 0)), *source);
+        }
         sample(&s.c, *steps, &mut pts, k == 0);
     }
+    let from = result.len();
+    record_origin(origin, *source_start, from, true);
     let mut tol = tol;
     let (mut t0, mut t1) = (start_tangent(&first.c), end_tangent(&last.c));
     if opts.smooth > 0.0 {
@@ -521,8 +705,16 @@ fn refit_part(part: &[(&Seg, usize)], opts: &SimplifyOptions, tol: f64, mut ends
         pts = smoothed;
     }
     if opts.straight_lines {
-        let keep = rdp(&pts, tol * (1.0 - SAMPLE_GAP));
-        result.extend(keep.windows(2).map(|p| Seg::line(p[0], p[1])));
+        let keep = rdp_indices(&pts, tol * (1.0 - SAMPLE_GAP));
+        if origin.track {
+            for (new, sample) in keep.iter().enumerate() {
+                if let Some(&old) = sources.get(sample) {
+                    record_origin(origin, old, result.len() + new, false);
+                }
+            }
+        }
+        result.extend(keep.windows(2).filter_map(|w| Some(Seg::line(*pts.get(*w.first()?)?, *pts.get(*w.get(1)?)?))));
+        record_origin(origin, source_end + 1, result.len(), true);
         return;
     }
     // The fit may be `tol * 0.98` from the lines between the samples, those lines may be
@@ -531,8 +723,8 @@ fn refit_part(part: &[(&Seg, usize)], opts: &SimplifyOptions, tol: f64, mut ends
     // smoothly, so a curve becomes a line only when the line keeps both of its joins smooth. The last
     // curve of a loop fitted across its start leaves along the loop's first segment.
     let (t0, t1) = ends.map_or((t0, t1), |d| (d, d));
-    let fitted = fit_cubics(&pts, t0, t1, tol * 0.98);
-    let from = result.len();
+    let mut sample_ends = Vec::new();
+    let fitted = fit_cubics_with_origin(&pts, t0, t1, tol * 0.98, origin.track.then_some(&mut sample_ends));
     let mut arrive = t0;
     for (k, &c) in fitted.iter().enumerate() {
         let leave = match fitted.get(k + 1) {
@@ -543,7 +735,13 @@ fn refit_part(part: &[(&Seg, usize)], opts: &SimplifyOptions, tol: f64, mut ends
         let line = is_straight(&c, tol * 0.02) && line_keeps_joins(&c, arrive, leave);
         arrive = if line { unit(c.p3 - c.p0).unwrap_or(arrive) } else { end_tangent(&c) };
         result.push(if line { Seg::line(c.p0, c.p3) } else { Seg { c, line } });
+        if origin.track
+            && let Some(&old) = sample_ends.get(k).and_then(|end| sources.get(end))
+        {
+            record_origin(origin, old, result.len(), false);
+        }
     }
+    record_origin(origin, source_end + 1, result.len(), true);
 }
 
 /// Most degrees between the line from a refitted curve's start to its end and the directions the
@@ -824,9 +1022,34 @@ pub struct SimplifiedPart {
     pub path: PathData,
     /// The segments of the simplified runs, as (subpath, segment) in `path`.
     pub segments: BTreeSet<(usize, usize)>,
-    /// Where each anchor of the original path that is still there went: (subpath, anchor) in the
-    /// original → in `path`. Anchors inside a simplified run are gone; every other anchor is kept.
+    /// Each surviving original anchor's index in `path`, including corners inside refitted runs.
     pub anchors: BTreeMap<(usize, usize), (usize, usize)>,
+}
+
+/// Map a key through a refit, using a surviving coincident source in the same subpath when its own mapping is absent.
+pub fn refitted_key_anchor(original: &PathData, fitted: &SimplifiedPart, key: (usize, usize)) -> Option<(usize, usize)> {
+    refitted_key_anchor_where(original, fitted, key, |_| true)
+}
+
+/// Map a key through a refit, restricting coincident fallback outputs to those accepted by `accept`.
+pub fn refitted_key_anchor_where(
+    original: &PathData,
+    fitted: &SimplifiedPart,
+    key: (usize, usize),
+    accept: impl Fn((usize, usize)) -> bool,
+) -> Option<(usize, usize)> {
+    if let Some(&mapped) = fitted.anchors.get(&key) {
+        return Some(mapped);
+    }
+    let source = original.subpaths.get(key.0)?;
+    let point = source.anchors.get(key.1)?.p;
+    fitted.anchors.range((key.0, 0)..=(key.0, usize::MAX)).find_map(|(&(_, i), &mapped)| {
+        if !accept(mapped) || source.anchors.get(i)?.p != point {
+            return None;
+        }
+        let output = fitted.path.subpaths.get(mapped.0)?.anchors.get(mapped.1)?;
+        (output.p == point).then_some(mapped)
+    })
 }
 
 /// Simplify only the `segments` (subpath, segment) of `path`: each run of consecutive segments
@@ -849,7 +1072,8 @@ pub fn simplify_part(path: &PathData, segments: &BTreeSet<(usize, usize)>, opts:
             anchors.extend((0..sp.anchors.len()).map(|ai| ((si, ai), (ni, ai))));
             subpaths.push(sp.clone());
         } else if !picked.contains(&false) {
-            if let Some(s) = simplify_subpath(sp, opts) {
+            if let Some((s, kept)) = simplify_subpath_with_origin(sp, opts) {
+                anchors.extend(kept.into_iter().map(|(ai, i)| ((si, ai), (ni, i))));
                 runs.extend((0..s.segment_count()).map(|i| (ni, i)));
                 subpaths.push(s);
             }
@@ -891,12 +1115,20 @@ fn simplify_runs(sp: &SubPath, picked: &[bool], opts: &SimplifyOptions) -> (SubP
         let len = (k..n).take_while(|&i| picked[(start + i) % n]).count();
         let run: Vec<Seg> = (k..k + len).map(|i| (start + i) % n).map(|i| Seg { c: sp.segment(i), line: sp.segment_is_line(i) }).collect();
         let end = (start + k + len) % m;
-        let fitted = simplify_run(&run, opts);
+        let (fitted, origin) = simplify_run_with_origin(&run, opts, MAX_RUN_SAMPLES, None, true);
         let keep_original = fitted.is_empty() || !opts.straight_lines && fitted.len() > run.len();
         let first = anchors.len() - 1;
         if keep_original {
+            kept.extend((1..len).map(|i| (((start + k + i) % m), first + i)));
             anchors.extend((k + 1..k + len).map(|i| sp.anchors[(start + i) % m]));
         } else {
+            kept.extend(
+                origin
+                    .into_iter()
+                    .filter(|&(old, new)| old > 0 && old < len && new > 0 && new < fitted.len())
+                    .filter(|&(old, new)| run.get(old).zip(fitted.get(new)).is_some_and(|(source, output)| source.c.p0 == output.c.p0))
+                    .map(|(old, new)| ((start + k + old) % m, first + new)),
+            );
             let a = anchors[first];
             anchors[first] = with_handle(a, true, if fitted[0].line { a.p } else { fitted[0].c.p1 });
             for w in fitted.windows(2) {
@@ -930,19 +1162,33 @@ fn simplify_runs(sp: &SubPath, picked: &[bool], opts: &SimplifyOptions) -> (SubP
         }
         k += len;
     }
+    // Reserve an open subpath's endpoints for its original first and last anchors.
+    if !sp.closed
+        && let Some((old_last, new_last)) = m.checked_sub(1).zip(anchors.len().checked_sub(1))
+    {
+        kept.retain(|&(old, new)| old != 0 && old != old_last && new != 0 && new != new_last);
+        kept.extend([(0, 0), (old_last, new_last)]);
+    }
     // A closed subpath starts where it did: the walk already starts at its first anchor when that
     // stays, and otherwise the run that held it starts the path ([`keep_start`] on that run's
     // segments alone, so no other segment changes), with the runs and anchors kept renumbered.
     let Some(within) = start_run else { return (SubPath::new(anchors, sp.closed), runs, kept) };
     let (out, cut, first) = keep_start(SubPath::new(anchors, sp.closed), sp, within);
     let len = out.anchors.len();
-    if (cut, first) == (None, 0) || len == 0 {
+    if len == 0 {
         return (out, runs, kept);
     }
     let turned = |i: usize| (i + len - first) % len;
     let after_cut = |i: usize| i + usize::from(cut.is_some_and(|c| i > c));
     let runs = runs.into_iter().flat_map(|s| if cut == Some(s) { vec![s, s + 1] } else { vec![after_cut(s)] }).map(turned).collect();
-    let kept = kept.into_iter().map(|(old, new)| (old, turned(after_cut(new)))).collect();
+    let mut kept: Vec<_> = kept.into_iter().map(|(old, new)| (old, turned(after_cut(new)))).collect();
+    // Map the original start to the restored start when no surviving anchor owns it.
+    if sp.closed
+        && !kept.iter().any(|&(old, new)| old == 0 || new == 0)
+        && sp.anchors.first().zip(out.anchors.first()).is_some_and(|(old, new)| old.p.distance(new.p) <= 1e-9)
+    {
+        kept.push((0, 0));
+    }
     (out, runs, kept)
 }
 
@@ -956,9 +1202,9 @@ fn with_handle(a: Anchor, out: bool, h: Point) -> Anchor {
 
 /// Ramer–Douglas–Peucker polyline reduction. Each point dropped is within `tol` of the line segment
 /// that replaces it: a point beyond either end of the segment is measured to that end.
-fn rdp(pts: &[Point], tol: f64) -> Vec<Point> {
+fn rdp_indices(pts: &[Point], tol: f64) -> Vec<usize> {
     if pts.len() < 3 {
-        return pts.to_vec();
+        return (0..pts.len()).collect();
     }
     let mut keep = vec![false; pts.len()];
     keep[0] = true;
@@ -991,7 +1237,7 @@ fn rdp(pts: &[Point], tol: f64) -> Vec<Point> {
             stack.push((best.1, b));
         }
     }
-    pts.iter().zip(keep).filter(|(_, k)| *k).map(|(p, _)| *p).collect()
+    keep.into_iter().enumerate().filter_map(|(i, kept)| kept.then_some(i)).collect()
 }
 
 /// Object → Path → Smooth: pull handles towards Catmull-Rom-like tangents. `amount` ∈ [0, 1]
@@ -1059,16 +1305,41 @@ pub fn smooth_options(path: &PathData, level: f64) -> SimplifyOptions {
 /// it is. Closed subpaths stay closed, with no kink left where they start unless rounding it would
 /// pass the tolerance, and open ones keep their end points.
 pub fn smooth_level(path: &PathData, level: f64) -> PathData {
+    smooth_level_impl(path, level, None)
+}
+
+/// Smooth whole subpaths with the surviving anchors' original indices.
+pub fn smooth_level_with_origin(path: &PathData, level: f64) -> SimplifiedPart {
+    let mut out = SimplifiedPart { path: PathData::default(), segments: BTreeSet::new(), anchors: BTreeMap::new() };
+    out.path = smooth_level_impl(path, level, Some(&mut out.anchors));
+    out.segments = out.path.subpaths.iter().enumerate().flat_map(|(si, sp)| (0..sp.segment_count()).map(move |seg| (si, seg))).collect();
+    out
+}
+
+/// Each surviving original anchor `(subpath, anchor)` with its index in the refitted path.
+type AnchorOrigins = BTreeMap<(usize, usize), (usize, usize)>;
+
+fn smooth_level_impl(path: &PathData, level: f64, mut anchors: Option<&mut AnchorOrigins>) -> PathData {
     let opts = smooth_options(path, level);
-    if opts.tolerance <= 0.0 {
-        return path.clone();
+    let mut subpaths = Vec::new();
+    for (si, sp) in path.subpaths.iter().enumerate() {
+        let mut kept = BTreeMap::new();
+        let fit = if opts.tolerance > 0.0 { simplify_subpath(sp, &opts, anchors.as_ref().map(|_| &mut kept)) } else { None };
+        let mut fit = fit.unwrap_or_else(|| {
+            if anchors.is_some() {
+                kept = (0..sp.anchors.len()).map(|i| (i, i)).collect();
+            }
+            sp.clone()
+        });
+        if fit != *sp {
+            smooth_seam(&mut fit, sp, opts.tolerance);
+        }
+        if let Some(anchors) = anchors.as_deref_mut() {
+            anchors.extend(kept.into_iter().map(|(old, new)| ((si, old), (si, new))));
+        }
+        subpaths.push(fit);
     }
-    let smoothed = |sp: &SubPath| {
-        let Some(mut fit) = simplify_subpath(sp, &opts).filter(|f| f != sp) else { return sp.clone() };
-        smooth_seam(&mut fit, sp, opts.tolerance);
-        fit
-    };
-    PathData::new(path.subpaths.iter().map(smoothed).collect())
+    PathData::new(subpaths)
 }
 
 /// [`smooth_level`] keeps a corner only where the path turns by more than this (turns back).
@@ -1559,6 +1830,187 @@ fn end_point(sp: &SubPath, last: bool) -> Option<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simplify_tracking_preserves_geometry() {
+        let points =
+            [Point::ZERO, Point::new(10.0, 0.2), Point::new(20.0, 0.0), Point::new(20.0, 0.0), Point::new(20.0, 20.0), Point::new(0.0, 20.0)];
+        let curves = vec![
+            Anchor::with_handles(Point::ZERO, Point::new(-5.0, 10.0), Point::new(5.0, 10.0)),
+            Anchor::with_handles(Point::new(20.0, 0.0), Point::new(15.0, 10.0), Point::new(25.0, -10.0)),
+            Anchor::with_handles(Point::new(40.0, 0.0), Point::new(35.0, -10.0), Point::new(45.0, 10.0)),
+        ];
+        let paths = [
+            PathData::single(SubPath::polyline(&points, false)),
+            PathData::single(SubPath::polyline(&points, true)),
+            PathData::single(SubPath::new(curves.clone(), false)),
+            PathData::single(SubPath::new(curves, true)),
+            PathData::single(SubPath::new(
+                vec![
+                    Anchor::with_handles(Point::ZERO, Point::new(-10.0, 0.0), Point::new(10.0, 0.0)),
+                    Anchor::with_handles(Point::ZERO, Point::new(0.0, 10.0), Point::new(0.0, -10.0)),
+                ],
+                true,
+            )),
+            PathData::single(SubPath::polyline(&[Point::ZERO; 4], true)),
+        ];
+        for (i, path) in paths.iter().enumerate() {
+            for level in [0.0, 30.0, 100.0] {
+                assert_eq!(smooth_level(path, level), smooth_level_with_origin(path, level).path, "path {i}, level {level}");
+            }
+            for tolerance in [0.01, 1.0, 100.0] {
+                for straight_lines in [false, true] {
+                    for smooth in [0.0, 2.0] {
+                        let opts = SimplifyOptions { tolerance, straight_lines, smooth, ..Default::default() };
+                        assert_eq!(simplify_with(path, &opts), simplify_with_origin(path, &opts).path, "path {i}, {opts:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn curve_refit_maps_coincident_joints_by_source_sample() {
+        let points = [Point::ZERO, Point::ZERO, Point::new(100.0, 0.0), Point::ZERO, Point::new(100.0, 0.0), Point::ZERO];
+        let run: Vec<_> = points.windows(2).map(|p| Seg::line(p[0], p[1])).collect();
+        let part: Vec<_> = run.iter().enumerate().map(|(source, segment)| (segment, 1, source)).collect();
+        let mut result = Vec::new();
+        let mut origin = RunOrigins { track: true, ..Default::default() };
+        let opts = SimplifyOptions::default();
+        refit_part(&part, &opts, 1.0, None, [false; 2], &mut result, &mut origin);
+        let old = segs_to_subpath(&run, false).unwrap();
+        let new = segs_to_subpath(&result, false).unwrap();
+        assert!(new.anchors.len() < old.anchors.len());
+        let mut kept = BTreeMap::new();
+        record_origins(&old, &new, 0, origin.resolve(&run, &result), Some(&mut kept));
+        let joint = kept.get(&3).copied().unwrap();
+        assert!(joint > 0 && joint + 1 < new.anchors.len());
+        assert_eq!(new.anchors.get(joint).map(|a| a.p), Some(Point::ZERO));
+        assert!(!kept.contains_key(&1));
+    }
+
+    #[test]
+    fn curve_refit_keeps_corner_origin_after_nearby_joint_sample() {
+        let points = [Point::new(-100.0, 0.0), Point::new(-1e-13, 0.0), Point::ZERO, Point::new(0.0, 100.0)];
+        let run: Vec<_> = points.windows(2).map(|p| Seg::line(p[0], p[1])).collect();
+        let part: Vec<_> = run.iter().enumerate().map(|(source, segment)| (segment, 1, source)).collect();
+        let mut result = Vec::new();
+        let mut origin = RunOrigins { track: true, ..Default::default() };
+        let opts = SimplifyOptions::default();
+        refit_part(&part[..2], &opts, 1.0, None, [false; 2], &mut result, &mut origin);
+        let corner = result.len();
+        assert_eq!(result.last().map(|s| s.c.p3), Some(points[1]));
+        assert_eq!(origin.anchors.get(&2), Some(&corner));
+        assert!(!origin.anchors.contains_key(&1));
+        refit_part(&part[2..], &opts, 1.0, None, [false; 2], &mut result, &mut origin);
+        let old = segs_to_subpath(&run, false).unwrap();
+        let new = segs_to_subpath(&result, false).unwrap();
+        assert_eq!(new.anchors.get(corner).map(|a| a.p), Some(points[2]));
+        let mut kept = BTreeMap::new();
+        record_origins(&old, &new, 0, origin.resolve(&run, &result), Some(&mut kept));
+        assert_eq!(kept.get(&2), Some(&corner));
+        assert!(!kept.contains_key(&1));
+    }
+
+    #[test]
+    fn curve_refit_maps_the_surviving_corner_after_a_collapsed_span() {
+        let points = [Point::ZERO, Point::new(0.0, 10.0), Point::new(1e-13, 10.0), Point::new(1e-13, 20.0)];
+        let old = SubPath::polyline(&points, false);
+        let opts = SimplifyOptions::default();
+        let mut kept = BTreeMap::new();
+        let new = refit_subpath(&old, &opts, Some(&mut kept)).unwrap();
+        assert!(new.anchors.len() < old.anchors.len());
+        let corner = *kept.get(&2).unwrap();
+        assert_eq!(new.anchors.get(corner).map(|a| a.p), Some(points[2]));
+        assert!(!kept.contains_key(&1));
+
+        let mut partial = points.to_vec();
+        partial.push(Point::new(10.0, 20.0));
+        let partial = SubPath::polyline(&partial, false);
+        let (new, _, kept) = simplify_runs(&partial, &[true, true, true, false], &opts);
+        let corner = kept.iter().find_map(|&(old, new)| (old == 2).then_some(new)).unwrap();
+        assert_eq!(new.anchors.get(corner).map(|a| a.p), Some(points[2]));
+        assert!(!kept.iter().any(|&(old, _)| old == 1));
+    }
+
+    #[test]
+    fn curve_refit_maps_the_surviving_corner_after_two_collapsed_spans() {
+        let points = [Point::ZERO, Point::new(0.0, 10.0), Point::new(1e-13, 10.0), Point::new(1e-13, 10.0), Point::new(1e-13, 20.0)];
+        let mut old = SubPath::polyline(&points, false);
+        let handle = Point::new(1e-13, 10.0 + 1.1e-12);
+        old.anchors[2].h_out = handle;
+        old.anchors[3].h_in = handle;
+        let opts = SimplifyOptions::default();
+        let run = subpath_segs(&old);
+        // The tiny loop's vertical handles separate it from the short horizontal span at the default corner threshold.
+        assert!((1..run.len()).all(|i| turn_deg(&run[i - 1], &run[i]) > opts.corner_angle_deg));
+        // The short horizontal span and the following loop each refit to no segments.
+        for span in [&run[1..2], &run[2..3]] {
+            assert!(simplify_run_with_origin(span, &opts, MAX_RUN_SAMPLES, None, true).0.is_empty());
+        }
+        let mut kept = BTreeMap::new();
+        let new = refit_subpath(&old, &opts, Some(&mut kept)).unwrap();
+        assert_eq!(new.segment_count(), 2);
+        let corner = *kept.get(&3).unwrap();
+        assert_eq!(new.anchors.get(corner).map(|a| a.p), Some(points[3]));
+        assert!(!kept.contains_key(&1));
+        assert!(!kept.contains_key(&2));
+
+        kept.clear();
+        record_origins(&old, &new, 0, BTreeMap::from([(1, corner), (2, corner), (3, corner)]), Some(&mut kept));
+        assert_eq!(kept.get(&3), Some(&corner));
+        assert!(!kept.contains_key(&1));
+        assert!(!kept.contains_key(&2));
+
+        let mut partial = old.clone();
+        partial.anchors.push(Anchor::corner(Point::new(10.0, 20.0)));
+        let (new, _, kept) = simplify_runs(&partial, &[true, true, true, true, false], &opts);
+        let corner = kept.iter().find_map(|&(old, new)| (old == 3).then_some(new)).unwrap();
+        assert_eq!(new.anchors.get(corner).map(|a| a.p), Some(points[3]));
+        assert!(!kept.iter().any(|&(old, _)| old == 1 || old == 2));
+    }
+
+    #[test]
+    fn refitted_key_uses_only_exact_coincident_sources_in_its_subpath() {
+        let original = PathData::new(vec![
+            SubPath::polyline(&[Point::ZERO, Point::ZERO, Point::new(1e-13, 0.0)], false),
+            SubPath::polyline(&[Point::ZERO, Point::ZERO], false),
+        ]);
+        let mut fitted = SimplifiedPart {
+            path: PathData::single(SubPath::polyline(&[Point::ZERO, Point::new(10.0, 0.0)], false)),
+            segments: BTreeSet::new(),
+            anchors: AnchorOrigins::from([((0, 1), (0, 0))]),
+        };
+        assert_eq!(refitted_key_anchor(&original, &fitted, (0, 0)), Some((0, 0)));
+        assert_eq!(refitted_key_anchor(&original, &fitted, (0, 2)), None);
+        assert_eq!(refitted_key_anchor(&original, &fitted, (1, 0)), None);
+        fitted.anchors.insert((0, 0), (0, 1));
+        assert_eq!(refitted_key_anchor(&original, &fitted, (0, 0)), Some((0, 1)));
+        fitted.anchors.remove(&(0, 0));
+        fitted.anchors.insert((0, 1), (0, 1));
+        assert_eq!(refitted_key_anchor(&original, &fitted, (0, 0)), None);
+        fitted.anchors = AnchorOrigins::from([((1, 1), (0, 0))]);
+        assert_eq!(refitted_key_anchor(&original, &fitted, (1, 0)), Some((0, 0)));
+    }
+
+    #[test]
+    fn curve_refit_maps_either_coincident_anchor_at_a_collapsed_closed_seam() {
+        let points = [Point::ZERO, Point::ZERO, Point::new(100.0, 0.0), Point::new(100.0, 100.0), Point::new(0.0, 100.0)];
+        let old = SubPath::polyline(&points, true);
+        let mut kept = BTreeMap::new();
+        let new = refit_subpath(&old, &SimplifyOptions::default(), Some(&mut kept)).unwrap();
+        assert!(new.closed);
+        assert_eq!(new.anchors.len() + 1, old.anchors.len());
+        assert_eq!(new.anchors[0].p, points[1]);
+        assert!([0, 1].into_iter().any(|i| kept.get(&i) == Some(&0)));
+        let anchors: AnchorOrigins = kept.into_iter().map(|(old, new)| ((0, old), (0, new))).collect();
+        let fitted = SimplifiedPart { path: PathData::single(new), segments: BTreeSet::new(), anchors };
+        let original = PathData::single(old);
+        for i in [0, 1] {
+            assert_eq!(refitted_key_anchor(&original, &fitted, (0, i)), Some((0, 0)));
+            assert_eq!(fitted.path.subpaths[0].anchors[0].p, points[i]);
+        }
+    }
 
     std::thread_local! {
         /// Anchors moved within a subpath's anchor list by [`remove_anchor`] and [`remove_anchors`].

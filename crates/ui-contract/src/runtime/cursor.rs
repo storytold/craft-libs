@@ -8,7 +8,7 @@ use crate::runtime::frame::PerViewport;
 use crate::runtime::windows;
 use craft_behavior::cursor::pick_index;
 use craft_behavior::{Cursor, CursorIcon, CursorPriority, PaintedCursor};
-use craft_host::target::{Caps, Os};
+use craft_host::target::{Caps, Os, Runtime};
 use egui::{Context, Rect, ViewportId};
 use std::any::Any;
 use std::sync::Arc;
@@ -30,6 +30,30 @@ pub enum WindowsToolCursorScale {
     /// At default interface zoom, snap display scales from 100% through 175% to 1x below 150%
     /// and 2x at or above 150%.
     OneOrTwo,
+}
+
+/// What a text field asks for under the pointer in a native Windows window. Set this in `RootEnv::values`. Windows'
+/// own I-beam is a legacy inverting cursor, which a GPU-drawn window can show white over a light field; the painted
+/// I-beam is drawn in the theme's colors. Other platforms and the web keep the system text cursor either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum WindowsTextCursor {
+    /// The system text cursor.
+    #[default]
+    System,
+    /// The painted I-beam ([`PaintedCursor::IBeam`]).
+    Painted,
+}
+
+/// The cursor a text field asks for under the pointer: the painted I-beam where `env` chooses it
+/// ([`WindowsTextCursor::Painted`]) in a native Windows window, else the system text cursor.
+pub(crate) fn text_field_cursor(env: &crate::runtime::env::Env) -> Cursor {
+    let shell = env.view().shell();
+    if env.get::<WindowsTextCursor>() == WindowsTextCursor::Painted && shell.os == Os::Windows && shell.runtime == Runtime::Native {
+        Cursor::Painted(PaintedCursor::IBeam)
+    } else {
+        Cursor::System(CursorIcon::Text)
+    }
 }
 
 /// A cursor image in straight (not premultiplied) RGBA, row by row, its hotspot on the centre pixel.
@@ -124,7 +148,7 @@ fn push(ctx: &Context, cursor: Cursor, priority: CursorPriority, region: Option<
 }
 
 /// The end hook: records the pass's winner, which in a window an app-modal layer in another window blocks is the
-/// blocked cursor. A system cursor goes out through the viewport's output; a painted cursor hides the system one and
+/// blocked cursor (the crosshair while a window pick is armed, `sampler::arm_window_pick`). A system cursor goes out through the viewport's output; a painted cursor hides the system one and
 /// is left for the overlay host, which paints it or hands it back as an image ([`show_image`]), except a badged
 /// system cursor, which keeps its base and has only the badge painted. The window's image from the last pass is
 /// cleared: egui keeps it until it is replaced. Over the resize areas of a window the OS resizes from its own frame
@@ -137,6 +161,7 @@ pub(crate) fn end_pass(ctx: &Context) {
     let hides = paints(ctx);
     let won = PerViewport::<State>::with(ctx, viewport, |state| {
         let (won, region) = match pick_index(&state.requests) {
+            _ if blocked && crate::runtime::sampler::window_pick_armed(ctx) => (Some(Cursor::System(CursorIcon::Crosshair)), None),
             _ if blocked => (Some(Cursor::System(CursorIcon::NotAllowed)), None),
             _ if to_os => (Some(Cursor::System(CursorIcon::Default)), None),
             Some(at) => (state.requests.get(at).map(|(cursor, _)| cursor.clone()), state.regions.get(at).copied().flatten()),

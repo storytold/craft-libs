@@ -2,9 +2,11 @@
 //! boundaries, anchors and their handles, dragged by the pointer and moved from the keyboard.
 //!
 //! Beside it: the Warp group of the options bar ([`WarpFields`]), Puppet Warp ([`pin`]),
-//! Perspective Warp ([`perspective`]), the Cylinder warp's editor ([`CylinderWarp`]) and the one painter of a deformed mesh's lines
+//! Perspective Warp ([`perspective`]), the Cylinder warp's editor ([`CylinderWarp`]), a preset style's bend handle
+//! ([`WarpBend`]) and the one painter of a deformed mesh's lines
 //! (`MeshLines`).
 
+pub(crate) mod bend;
 pub(crate) mod cylinder;
 pub(crate) mod fields;
 pub(crate) mod grid;
@@ -15,6 +17,7 @@ pub mod pin;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+pub use bend::{WarpBend, WarpBendOutput, WarpBendRule, WarpBendStyle, WarpBendWords};
 pub use cylinder::{CylinderHandle, CylinderValues, CylinderWarp, CylinderWarpOutput, CylinderWarpStyle};
 pub use fields::{WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput, WarpFieldsWords, WarpGridChoice, WarpStyleEntry};
 pub use grid::{POINT, SURFACE, WarpGrid, WarpGridOutput, WarpGridStyle, WarpRule, WarpSurface, WarpWords};

@@ -238,3 +238,15 @@ fn a_token_file_create_that_runs_out_of_time_is_an_error() {
     assert_eq!(server_token_with(None, Some(&file), beaten).unwrap(), TOKEN);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[trial]
+fn a_token_file_failure_retains_its_io_kind_without_changing_the_public_error() {
+    let dir = scratch_dir("token-error-kind");
+    for kind in [std::io::ErrorKind::TimedOut, std::io::ErrorKind::PermissionDenied] {
+        let file = dir.join(format!("{kind:?}"));
+        let error = server_token_classified_with(None, Some(&file), |_, _| Err(std::io::Error::new(kind, "token create failed"))).unwrap_err();
+        assert_eq!(error.kind, Some(kind));
+        assert_eq!(error.error, AutomationError::Io("token create failed".into()));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

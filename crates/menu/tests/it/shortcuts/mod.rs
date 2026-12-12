@@ -394,6 +394,23 @@ fn a_read_only_dialog_opens_at_a_moderate_height() {
     assert!(close.rect.bottom() < 560.0, "the dialog's footer sits within a moderate height, not the 700-point window: {:?}", close.rect);
 }
 
+/// The editable dialog leaves part of the window in view above and below it, also when its table is taller than the
+/// window.
+#[trial]
+fn an_editable_dialog_leaves_room_above_and_below_it_in_a_small_window() {
+    let mut rig = Rig::new(sets::long_keymap(300), fixture::options(), None);
+    rig.fixture.window(egui::vec2(1024.0, 700.0)).settle();
+    let window = rig.fixture.ctx().content_rect();
+    let dialog = rig.fixture.by_role(Role::DIALOG).first().expect("the dialog").rect;
+    let inset = craft_ui::runtime::env::Env::of_root(rig.fixture.ctx()).tokens.space.inset.screen;
+    assert!(dialog.top() - window.top() > inset, "the window shows above the dialog: {dialog:?} in {window:?}");
+    assert!(window.bottom() - dialog.bottom() > inset, "the window shows below the dialog: {dialog:?} in {window:?}");
+    for label in ["OK", "Cancel"] {
+        let button = rig.fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+        assert!(dialog.contains_rect(button), "{label} stays inside the dialog: {button:?} in {dialog:?}");
+    }
+}
+
 /// The editable dialog's bounds, opened with `size` in the rig's 1000 by 700 point window.
 fn dialog_bounds(size: Option<egui::Vec2>) -> egui::Rect {
     let rig = Rig::tuned(Platform::Windows, |options| options.size = size);
