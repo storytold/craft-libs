@@ -6,7 +6,7 @@ use craft_behavior::IconId;
 use craft_keymap::CommandRef;
 use craft_ui::buttons::{Arrangement, Button, ControlPlace, IconButton};
 use craft_ui::contract::MemoProps;
-use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, scroll_extent};
+use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, scroll_extent, spec};
 use craft_ui::display::{Divider, Shade, Text};
 use craft_ui::layout::{RowAlign, levelled_unit};
 use craft_ui::layout_components::{Row, Stack};
@@ -14,7 +14,7 @@ use craft_ui::popover::Popover;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, EnvValue, Label, with_env};
 use craft_ui::runtime::memory::key_salt;
-use craft_ui::style::TypeRole;
+use craft_ui::style::{TypeRole, UiTokens};
 use egui::{Id, Pos2, Rect, Ui, Vec2};
 
 use super::{GroupLevel, RibbonFit, RibbonLook, RibbonRow};
@@ -154,7 +154,9 @@ impl<'a> RibbonGroup<'a> {
     /// sets the line its neighbours sit on: an open group stands at the row's top, and a collapsed group's button sits
     /// in the middle of its height. Returns the rect it took.
     fn unit(&self, ui: &mut Ui, id: Id, add: &mut dyn FnMut(&mut Ui), level: GroupLevel, room: &TitleRoom) -> Rect {
-        Stack::new()
+        // The glow paints behind the content, in a slot reserved before it and filled once the group's rect is known.
+        let behind = ui.painter().add(egui::Shape::Noop);
+        let rect = Stack::new()
             .id(id)
             .label(self.title.clone())
             .sizing(Sizing::FillHeight)
@@ -169,8 +171,24 @@ impl<'a> RibbonGroup<'a> {
                 });
             })
             .output
-            .rect
+            .rect;
+        let strength = glow(ui, id, rect);
+        if strength > 0.0 {
+            let fill = ui.visuals().selection.bg_fill.gamma_multiply(GLOW_ALPHA * strength);
+            ui.painter().set(behind, egui::Shape::rect_filled(rect.shrink(1.0), UiTokens::corner(Env::of(ui).tokens.shape.radius.sm), fill));
+        }
+        rect
     }
+}
+
+/// The peak opacity of a hovered group's glow.
+const GLOW_ALPHA: f32 = 0.14;
+
+/// The glow's strength, 0 to 1, eased toward whether the pointer is over `rect`. Motion off jumps to the settled value.
+fn glow(ui: &mut Ui, id: Id, rect: Rect) -> f32 {
+    let over = rect.is_finite() && ui.rect_contains_pointer(rect);
+    let motion = Env::of(ui).motion;
+    craft_ui::runtime::motion::anim_bool_at(ui.ctx(), id, id, motion, "ribbon.group.glow", over, spec::HOVER)
 }
 
 /// Where a group's title goes: at its foot, on a line `line` high.
