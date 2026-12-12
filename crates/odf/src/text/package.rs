@@ -166,17 +166,8 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
         if let Some(bg) = pp.shading {
             attrs.push_str(&format!(" fo:background-color=\"#{}\"", bg.hex().to_ascii_lowercase()));
         }
-        let tabs = pp
-            .tabs
-            .as_deref()
-            .map(|tabs| {
-                // From the style's indent where the document measures them so (as they are read).
-                let indent = if model::tabs_from_indent(doc) { pp.indent_left.unwrap_or(0.0) } else { 0.0 };
-                let tabs: Vec<_> =
-                    tabs.iter().map(|t| craft_wordmodel::props::TabStop { pos: (t.pos - indent).clamp(-1584.0, 1584.0), ..*t }).collect();
-                super::writer::tab_stops(&tabs)
-            })
-            .unwrap_or_default();
+        let tabs =
+            if pp.tabs.is_some() { super::writer::style_tabs(&doc.styles, &id, model::tabs_from_indent(doc), None, &[]) } else { String::new() };
         let parent = odf_parent(doc, st.based_on.as_deref());
         let outline = pp.outline_level.filter(|l| *l < 9).map(|l| outline_attrs(doc, l + 1, pp, on_outline.contains(&id))).unwrap_or_default();
         s.push_str(&format!(
@@ -1111,6 +1102,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     // Paragraphs kept as read name their own automatic styles: WordCraft's take another prefix.
     let kept = doc.kept.of("odt");
     let mut w = if kept.is_some() { Writer::with_prefix(KEPT_PREFIX) } else { Writer::default() };
+    w.tab_styles = Some((std::sync::Arc::clone(&doc.styles), model::tabs_from_indent(doc)));
     w.stacking = super::frames::stacking(doc)?;
     w.note_numbers = Some([false, true].map(|endnote| {
         let o = doc.note_options(&doc.last_section, endnote);
@@ -1246,6 +1238,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let mut hw = Writer::with_prefix(if kept.is_some() { "wcM" } else { "M" });
     // Headers' and footers' new pictures and objects skip the kept files' names too.
     hw.reserved = std::sync::Arc::clone(&w.reserved);
+    hw.tab_styles = w.tab_styles.clone();
     hw.read_names = std::sync::Arc::clone(&w.read_names);
     hw.stacking = w.stacking;
     hw.accents = accents;
