@@ -23,7 +23,7 @@ pub struct SliceInfo {
     pub alpha_offset: i32,
     pub beta_offset: i32,
     /// Unique ids of the pictures in RefPicList0/1.
-    pub ref_ids: [Vec<u32>; 2],
+    pub ref_ids: [Vec<u64>; 2],
     /// A field picture: its macroblocks are field macroblocks (8.7.2.1).
     pub field: bool,
 }
@@ -155,7 +155,7 @@ impl<T: Pixel> PicState<T> {
             let r = self.rows_published;
             let slices = &self.slices;
             let ids = |st: &MbState, l: usize, ri: i8| {
-                slices.get(st.slice_num as usize).and_then(|s| s.ref_ids[l].get(ri as usize).copied()).unwrap_or(u32::MAX)
+                slices.get(st.slice_num as usize).and_then(|s| s.ref_ids[l].get(ri as usize).copied()).unwrap_or(u64::MAX)
             };
             let row = Frame::make_row(&self.planes, r, &self.mbs, &ids);
             self.frame.publish(r, row);
@@ -642,8 +642,8 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
     /// Co-located motion for 4x4 block `raster` of the current MB (8.4.1.2.1): mvCol (unscaled),
     /// refIdxCol, the key that RefPicList0 must contain for MapColToList0 (8.4.1.2.3), and
     /// vertMvScale.
-    fn colocated(&self, raster: usize) -> ([i16; 2], i8, u32, VertMvScale) {
-        const NONE: ([i16; 2], i8, u32, VertMvScale) = ([0, 0], -1, u32::MAX, VertMvScale::OneToOne);
+    fn colocated(&self, raster: usize) -> ([i16; 2], i8, u64, VertMvScale) {
+        const NONE: ([i16; 2], i8, u64, VertMvScale) = ([0, 0], -1, u64::MAX, VertMvScale::OneToOne);
         let Some(col) = self.refs[1].first() else { return NONE };
         let (bx, by) = (raster & 3, raster >> 2);
         // (xCol, yCol): with direct_8x8_inference_flag the corner 4x4 block of each 8x8 quadrant
@@ -674,7 +674,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
         // the current field, or the frame or field pair containing the field.
         let key = match scale {
             VertMvScale::OneToOne => key,
-            VertMvScale::FrmToFld => (key & !3) | (self.sh.bottom_field as u32 + 1),
+            VertMvScale::FrmToFld => (key & !3) | (self.sh.bottom_field as u64 + 1),
             VertMvScale::FldToFrm => key & !3,
         };
         (m.mv[l][mb * 16 + (y_m / 4) * 4 + x_col / 4], m.ref_idx[l][b8], key, scale)

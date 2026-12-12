@@ -18,7 +18,7 @@ use crate::h264::decode::{ChromaFormat, ColorInfo, DecodedPicture, Picture};
 use craft_media::bitstream::{BitReader, annexb_nals, length_prefixed_nals, unescape_rbsp};
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Most pictures one `decode` call may start: a chunk is an access unit, or a few in a transport
@@ -89,6 +89,8 @@ struct Shared {
     pool_wide: Mutex<Vec<PicState<u16>>>,
     /// Set by [`Decoder::reset`]: jobs still running stop at the next macroblock row.
     cancel: Arc<AtomicBool>,
+    /// Jobs that panicked. Each also reports an internal error, which an earlier error can hide.
+    panics: AtomicU64,
 }
 
 /// H.264 decoder.
@@ -367,6 +369,12 @@ impl Decoder {
             f.wait_complete();
         }
         pics
+    }
+
+    /// Decoding jobs that panicked so far (counted when the job ends: call after [`Decoder::flush`]).
+    #[cfg(test)]
+    pub(crate) fn caught_panics(&self) -> u64 {
+        self.shared.panics.load(Ordering::Relaxed)
     }
 
     /// Statistics accumulated so far (macroblock counts include finished pictures only).
@@ -738,11 +746,6 @@ fn gap_frame<T: Pixel>(id: u32, last: Option<&Stored>, (mb_w, mb_h): (usize, usi
     Frame::from_planes(id, 0, &planes)
 }
 
-/// Pictures whose decoding panicked, in the whole test process. A test that must see every panic
-/// looks here: an error of its own can keep [`Decoder::decode`] from returning the one of the job.
-#[cfg(test)]
-pub(super) static JOB_PANICS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 /// Decode all slices of one picture and publish its rows.
 fn run_job(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, draft: bool) {
     // Buffers of the other sample type cannot be reused: free them when the stream switches type.
@@ -795,8 +798,7 @@ fn run_job_t<T: Pixel>(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, 
     let pic = match result {
         Ok(pic) => Some(pic),
         Err(_) => {
-            #[cfg(test)]
-            JOB_PANICS.fetch_add(1, Ordering::SeqCst);
+            shared.panics.fetch_add(1, Ordering::Relaxed);
             // (an error of damaged data must not hide this one)
             if let Ok(mut slot) = shared.error.lock() {
                 *slot = Some(Error::Invalid("internal error while decoding a picture".into()));
@@ -806,7 +808,7 @@ fn run_job_t<T: Pixel>(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, 
             let blank = vec![MbState::default(); frame.mb_w * frame.mb_h()];
             for r in 0..frame.mb_h() {
                 if !frame.is_published(r) {
-                    frame.publish(r, Frame::make_row(&fallback, r, &blank, &|_, _, _| u32::MAX));
+                    frame.publish(r, Frame::make_row(&fallback, r, &blank, &|_, _, _| u64::MAX));
                 }
             }
             None

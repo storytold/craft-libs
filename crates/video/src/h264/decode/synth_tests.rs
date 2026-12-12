@@ -6,10 +6,8 @@
 //! scan tests at the end code residual data and compare field pictures with progressive ones.
 
 use crate::h264::decode::cabac::{Cabac, NEXT_STATE, RANGE_TAB_LPS};
-use crate::h264::decode::decoder::JOB_PANICS;
 use crate::h264::decode::{ChromaFormat, DecodedPicture, Decoder, PictureStructure, Plane};
 use craft_media::bitstream::{BitWriter, escape_rbsp};
-use std::sync::atomic::Ordering;
 
 const MB_W: usize = 4;
 const MB_H: usize = 3;
@@ -1565,19 +1563,14 @@ fn hostile_field_pictures_never_panic() {
         decode_by_nal(&stream, threads, |e| assert!(e.is_none(), "{e:?}"), &intact);
         assert_eq!(intact.get(), if cabac { 6 } else { 5 });
         craft_media_testkit::hostile::hammer(if cabac { "h264 fields cabac" } else { "h264 fields cavlc" }, &stream, 2000, move |d| {
+            // errors are expected; a panic fails decode_by_nal
             decode_by_nal(d, threads, |_| {}, &std::cell::Cell::new(0));
-            no_job_panicked();
         });
     }
 }
 
-/// No picture job of a flushed decoder panicked (a job catches its panic and counts it before its
-/// picture comes out).
-fn no_job_panicked() {
-    assert_eq!(JOB_PANICS.swap(0, Ordering::SeqCst), 0, "a picture job panicked");
-}
-
 /// Decode `stream` NAL unit by NAL unit, passing every error to `check` and counting the pictures.
+/// No decoding job may panic (counted apart from the errors, which keep only the first one).
 fn decode_by_nal(stream: &[u8], threads: usize, check: impl Fn(Option<String>), pictures: &std::cell::Cell<usize>) {
     let mut dec = Decoder::with_threads(threads);
     dec.set_max_picture_luma_samples(1 << 18);
@@ -1591,6 +1584,8 @@ fn decode_by_nal(stream: &[u8], threads: usize, check: impl Fn(Option<String>), 
     }
     pictures.set(pictures.get() + dec.flush().len());
     check(dec.take_error().map(|e| e.to_string()));
+    // flush waited for every job
+    assert_eq!(dec.caught_panics(), 0, "a decoding job panicked");
 }
 
 /// Draft mode switched on between the two fields of a non-reference pair: the output pair says
