@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use craft_behavior::{CancelReason, EditEvent};
 use craft_color_ui::ui::{LutChoice, LutPicker};
 use craft_host::{AppInfo, Host, ScriptedFiles};
 use craft_ui::contract::{Bind, Role, Show};
@@ -74,8 +75,11 @@ fn load_prompt_is_the_empty_face_and_a_selected_lut_can_be_cleared() {
 fn keyboard_clear_stays_available_until_the_pick_is_confirmed_or_cancelled() {
     let value = Rc::new(RefCell::new(LutChoice::Builtin("warm")));
     let held = Rc::clone(&value);
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let reported = Rc::clone(&edits);
     let mut fixture = Fixture::new(move |ui| {
-        let _ = LutPicker::new(Bind::bound(&mut *held.borrow_mut())).load_prompt().show(ui);
+        let out = LutPicker::new(Bind::bound(&mut *held.borrow_mut())).load_prompt().show(ui);
+        reported.borrow_mut().extend(out.edit.events.iter().cloned());
     });
     fixture.room(vec2(500.0, 650.0)).settle();
 
@@ -83,15 +87,32 @@ fn keyboard_clear_stays_available_until_the_pick_is_confirmed_or_cancelled() {
         let select = fixture.by_label("3D LUT File").expect("the select");
         fixture.click(&select).settle();
     };
+    let preview_clear = |fixture: &mut Fixture| {
+        edits.borrow_mut().clear();
+        let proposed = |event: &EditEvent<LutChoice>| matches!(event, EditEvent::Update { value: LutChoice::None, .. });
+        for _ in 0..craft_cms::lutfile::BUILTIN.len() + 2 {
+            fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+            if edits.borrow().iter().any(proposed) {
+                break;
+            }
+        }
+        fixture.idle(3);
+        let edits = edits.borrow();
+        assert!(edits.iter().any(proposed), "keyboard navigation proposed None: {edits:?}");
+        assert!(!edits.iter().any(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. })));
+        assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "the list is still open before activation");
+    };
+
     open(&mut fixture);
-    fixture.key(Key::End, Modifiers::NONE).idle(3);
-    assert!(fixture.by_label("None").is_some(), "None stays in the open list after the keyboard reaches it");
+    preview_clear(&mut fixture);
     fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(edits.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { reason: CancelReason::Escape, .. })));
     assert_eq!(*value.borrow(), LutChoice::Builtin("warm"), "Escape restores the original preset");
 
     open(&mut fixture);
-    fixture.key(Key::End, Modifiers::NONE).idle(3);
+    preview_clear(&mut fixture);
     fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(edits.borrow().iter().any(|event| matches!(event, EditEvent::Commit { after: LutChoice::None, .. })));
     assert_eq!(*value.borrow(), LutChoice::None, "Enter commits the keyboard clear");
     assert!(fixture.texts().iter().any(|run| run.text == "Load 3D LUT…"), "the empty face prompts to load");
     open(&mut fixture);
