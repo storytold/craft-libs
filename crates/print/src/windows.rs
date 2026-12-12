@@ -23,9 +23,9 @@ use winprint::ticket::{
 };
 
 use crate::sheets::{self, Fit, SAME};
-use crate::submission::{Failure, JobId, NativeStatus, Outcome, Receipt};
+use crate::submission::{JobId, NativeStatus, Outcome, Receipt};
 use crate::ticket::{self, Paper};
-use crate::windows_route::{self, GdiStage, Route};
+use crate::windows_route::{self, CopyRefusal, GdiStage, Route};
 use crate::{Cancel, Error, Job, Printer, PrinterPaper, Scaling, WindowsPaperChoice, WindowsPaperForm, dev_mode, rgb};
 
 fn spool_error(e: impl std::fmt::Display) -> Error {
@@ -657,12 +657,12 @@ pub(crate) fn submit_observing(
                 ticket_job = Cow::Owned(single);
                 // Two-sided as the driver will print it, the queue's default included. A driver
                 // that only lacks collation and names no sides is taken as one-sided.
-                let copies = job.copies.clamp(1, 999);
+                let copies = job.copies.clamp(1, crate::MOST_COPIES);
                 let collation_only = !keep_one_job && count > 1 && offered.collate == Some(false);
                 match ticket::one_job_sides(xml, !collation_only && offered.duplex != Some(false)) {
                     Some(two_sided) => repeat = Some(sheets::Repeat { copies, two_sided, collate: job.collate }),
                     None if (job.collate || count == 1) && !keep_one_job => jobs = copies,
-                    None => return Err(copy_order_refusal(keep_one_job)),
+                    None => return Err(windows_route::copy_order_refusal(CopyRefusal::Layout, keep_one_job)),
                 }
             } else if checked.is_err() {
                 ticket::verify_job_options(xml, job, count, offered)?;
@@ -681,12 +681,12 @@ pub(crate) fn submit_observing(
         let edits = sheets::plan(&read.sheets, paper, fit)?;
         let mut updated = None;
         if let Some(r) = repeat {
-            updated = read.repeated(&edits, r)?;
-            if updated.is_none() {
-                if (!r.collate && count > 1) || keep_one_job {
-                    return Err(copy_order_refusal(keep_one_job));
+            match read.repeated(&edits, r)? {
+                Ok(repeated) => updated = Some(repeated),
+                Err(cause) if (!r.collate && count > 1) || keep_one_job => {
+                    return Err(windows_route::copy_order_refusal(CopyRefusal::Repeat(cause), keep_one_job));
                 }
-                (repeat, jobs) = (None, r.copies);
+                Err(_) => (repeat, jobs) = (None, r.copies),
             }
         }
         if updated.is_none() && !edits.is_empty() {
@@ -722,10 +722,15 @@ pub(crate) fn submit_observing(
         let jobs = jobs as usize;
         let mut accepted: Option<Receipt> = None;
         for copy in 0..jobs {
+            // A user's cancel while the copies are being sent stops before the next one.
+            crate::next_copy(copy, jobs, cancel, accepted.as_ref())?;
             // winprint converts the ticket to a DEVMODE through the provider before each job's
             // first progress report (on the GDI route, before its ticket hook), which releases
             // the guard.
             let mut provider = first.take().or_else(|| Some(print_ticket_provider()));
+            // Again after waiting for another job's hold on the provider: a cancel meanwhile
+            // stops this copy too.
+            crate::next_copy(copy, jobs, cancel, accepted.as_ref())?;
             let printer = match &printer {
                 RoutePrinter::Xps(printer) => printer,
                 RoutePrinter::Gdi(printer) => {
@@ -775,15 +780,7 @@ pub(crate) fn submit_observing(
                 let status = native_status(&e).or_else(|| latest.as_ref().and_then(|receipt| receipt.status));
                 let message = error_chain(&e);
                 let receipt = latest.filter(|receipt| receipt.job_id.is_some()).or(accepted);
-                return Err(if receipt.is_some() || copy > 0 {
-                    let receipt =
-                        receipt.or_else(|| Some(Receipt::message(format!("{copy} of {jobs} copies reached the queue, each as a job of its own"))));
-                    Failure::OutcomeUnknown { message, status, receipt }
-                } else if before_queue(&e) {
-                    Failure::not_submitted(message).with_status(status)
-                } else {
-                    Failure::unknown(message).with_status(status)
-                });
+                return Err(windows_route::xps_failure(message, status, receipt, before_queue(&e), copy, jobs));
             }
             if accepted.as_ref().is_none_or(|receipt| receipt.job_id.is_none()) {
                 accepted = latest.or(accepted);
@@ -808,15 +805,6 @@ pub(crate) fn submit_observing(
         message.push_str(" in grayscale; the driver kept color mode, so monochrome toner and charging are not guaranteed");
     }
     Ok(Receipt { message, ..accepted.unwrap_or_else(|| Receipt::message(String::new())) })
-}
-
-fn copy_order_refusal(keep_one_job: bool) -> Failure {
-    if keep_one_job {
-        return Failure::not_submitted(
-            "the printer's driver does not reliably order copies and the copies could not be arranged in one job; nothing was sent",
-        );
-    }
-    Failure::not_submitted("the printer's driver can't print these copies and the job could not be arranged in uncollated order; nothing was sent")
 }
 
 fn queue_receipt(status: JobStatus) -> Receipt {

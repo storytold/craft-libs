@@ -16,6 +16,22 @@ pub(crate) struct Repeat {
     pub(crate) collate: bool,
 }
 
+/// Why the copies of a [`Repeat`] can't be one PDF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotRepeated {
+    /// The PDF is encrypted: strings are encrypted with keys made from their object's number.
+    Encrypted,
+    /// A page has annotations: an annotation belongs to one page, and whether a renderer draws it
+    /// on others is unknown.
+    Annotated,
+    /// The trailer names no catalog to point at the copies' page tree.
+    NoCatalog,
+    /// The copies would take more than [`MAX_PAGES`] pages.
+    TooManyPages,
+    /// The copies' page objects would take more than [`MAX_REPEATED`] bytes.
+    TooLarge,
+}
+
 fn has_annotations(dict: &Dict) -> bool {
     get(dict, b"Annots").is_some_and(|a| !matches!(a, Obj::Null) && !matches!(a, Obj::Array(items) if items.is_empty()))
 }
@@ -51,23 +67,21 @@ impl Sheets<'_> {
     ///
     pub(crate) fn update(&self, edits: &[Edit]) -> Result<Vec<u8>, Error> {
         // Only a repeat can be turned down, so there is always a PDF.
-        Ok(self.write(edits, None)?.unwrap_or_else(|| self.data.to_vec()))
+        Ok(self.write(edits, None)?.unwrap_or_else(|_| self.data.to_vec()))
     }
 
     /// [`update`](Self::update) with every copy of `repeat` in the one PDF. The edited pages
     /// are not written in place: the update adds a page tree of its own, every copy's pages as
     /// new page objects that share the original content and resources, and a new version of
     /// the catalog pointing to it. Each new page carries the boxes, rotation and resources it
-    /// inherited, since its parent is the new tree. `None` when the copies can't be one PDF:
-    /// the PDF is encrypted (strings are encrypted with keys made from their object's number),
-    /// a page has annotations (an annotation belongs to one page; whether a renderer draws it on
-    /// others is unknown), or the job would be too large.
+    /// inherited, since its parent is the new tree. [`NotRepeated`] says why the copies can't be
+    /// one PDF.
     #[cfg(any(test, windows))]
-    pub(crate) fn repeated(&self, edits: &[Edit], repeat: Repeat) -> Result<Option<Vec<u8>>, Error> {
+    pub(crate) fn repeated(&self, edits: &[Edit], repeat: Repeat) -> Result<Result<Vec<u8>, NotRepeated>, Error> {
         self.write(edits, Some(repeat))
     }
 
-    pub(super) fn write(&self, edits: &[Edit], repeat: Option<Repeat>) -> Result<Option<Vec<u8>>, Error> {
+    pub(super) fn write(&self, edits: &[Edit], repeat: Option<Repeat>) -> Result<Result<Vec<u8>, NotRepeated>, Error> {
         let refuse = |why: &str| Error::Spool(format!("the print-ready PDF can't be fitted to the paper: {why}"));
         let mut out = self.data.to_vec();
         if !out.ends_with(b"\n") {
@@ -143,17 +157,20 @@ impl Sheets<'_> {
         }
         if let Some(Repeat { copies, two_sided, collate }) = repeat {
             let refuse = |why: &str| Error::Spool(format!("the copies can't be written: {why}"));
-            if get(&self.trailer, b"Encrypt").is_some() || self.sheets.iter().any(|s| s.annotated) {
-                return Ok(None);
+            if get(&self.trailer, b"Encrypt").is_some() {
+                return Ok(Err(NotRepeated::Encrypted));
+            }
+            if self.sheets.iter().any(|s| s.annotated) {
+                return Ok(Err(NotRepeated::Annotated));
             }
             let Some(&Obj::Ref(root, root_generation)) = get(&self.trailer, b"Root") else {
-                return Ok(None);
+                return Ok(Err(NotRepeated::NoCatalog));
             };
             let blank = two_sided && self.sheets.len() % 2 == 1;
             let per_copy = self.sheets.len() + usize::from(blank);
             let count =
                 usize::try_from(copies).ok().and_then(|c| per_copy.checked_mul(c)).map(|n| n - usize::from(blank)).filter(|&n| n <= MAX_PAGES);
-            let Some(count) = count else { return Ok(None) };
+            let Some(count) = count else { return Ok(Err(NotRepeated::TooManyPages)) };
             let tree = next;
             next = next.checked_add(1).ok_or_else(|| refuse("too many objects"))?;
             let parent = (b"Parent".to_vec(), Obj::Ref(tree, 0));
@@ -194,7 +211,7 @@ impl Sheets<'_> {
                                 out.extend_from_slice(b"\nendobj\n");
                                 once += out.len() - at;
                                 if !within(once, each) {
-                                    return Ok(None);
+                                    return Ok(Err(NotRepeated::TooLarge));
                                 }
                                 shared.insert(Arc::as_ptr(resources), Obj::Ref(num, 0));
                                 Obj::Ref(num, 0)
@@ -209,7 +226,7 @@ impl Sheets<'_> {
                 write_dict(&mut body, &dict);
                 each += body.len() + 64;
                 if !within(once, each) {
-                    return Ok(None);
+                    return Ok(Err(NotRepeated::TooLarge));
                 }
                 bodies.push(body);
                 last = dict;
@@ -255,7 +272,7 @@ impl Sheets<'_> {
             out.extend_from_slice(b"\nendobj\n");
         }
         if written.is_empty() {
-            return Ok(Some(self.data.to_vec()));
+            return Ok(Ok(self.data.to_vec()));
         }
         written.sort_by_key(|(num, _, _)| *num);
         let mut trailer: Dict = Vec::new();
@@ -302,6 +319,6 @@ impl Sheets<'_> {
             write_dict(&mut out, &trailer);
             out.extend_from_slice(format!("\nstartxref\n{at}\n%%EOF\n").as_bytes());
         }
-        Ok(Some(out))
+        Ok(Ok(out))
     }
 }

@@ -15,7 +15,7 @@ use crate::Error;
 
 /// Nesting of arrays and dictionaries, and of the page tree.
 const MAX_DEPTH: usize = 64;
-const MAX_PAGES: usize = 100_000;
+pub(crate) const MAX_PAGES: usize = 100_000;
 /// The most a cross-reference or object stream may inflate to.
 const MAX_STREAM: usize = 16 << 20;
 // A short compressed file can otherwise expand into millions of hash-map entries.
@@ -28,7 +28,7 @@ const MAX_OBJECT_NODES: usize = 32_000;
 const MAX_OBJECT_TOKENS: usize = 1 << 20;
 const MAX_SECTIONS: usize = 256;
 /// The most the page objects of repeated copies ([`Repeat`]) may take, in bytes.
-const MAX_REPEATED: usize = 64 << 20;
+pub(crate) const MAX_REPEATED: usize = 64 << 20;
 /// A page without a MediaBox (invalid, but readers accept it) is US Letter.
 const DEFAULT_MEDIA: [f64; 4] = [0.0, 0.0, 612.0, 792.0];
 /// Sheet sizes this close, in points (0.18 mm), are the same size.
@@ -47,7 +47,7 @@ mod xref;
 pub(crate) use plan::{Edit, Fit, plan};
 pub(crate) use read::{Sheet, Sheets, read};
 #[cfg(any(test, windows))]
-pub(crate) use update::Repeat;
+pub(crate) use update::{NotRepeated, Repeat};
 
 #[cfg(test)]
 #[path = "tests/pdf_bounds.rs"]

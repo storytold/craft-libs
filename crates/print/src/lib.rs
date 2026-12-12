@@ -27,6 +27,8 @@ pub mod raster;
 pub mod spool;
 pub mod submission;
 
+#[cfg(test)]
+pub(crate) mod copies_tests;
 pub(crate) mod dev_mode;
 #[cfg(any(test, windows))]
 pub(crate) mod progress;
@@ -166,6 +168,10 @@ pub enum Scaling {
     ShrinkToFit,
 }
 
+/// The most copies one job may ask for, as the reference print dialog allows: every backend sends at most this many.
+/// CUPS (its `MaxCopies` default), IPP and the Windows drivers take it.
+pub const MOST_COPIES: u32 = 9999;
+
 /// An explicit colour choice for one job. Leave it unset to keep the queue or driver choice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputColor {
@@ -198,7 +204,7 @@ pub enum WindowsRoute {
 pub struct Job {
     /// `None` = the system default printer.
     pub printer: Option<String>,
-    /// Number of copies; clamped to 1..=999 when sent.
+    /// Number of copies; clamped to 1..=[`MOST_COPIES`] when sent.
     pub copies: u32,
     /// Whether copies of a multi-page document come out as complete sets.
     pub collate: bool,
@@ -400,7 +406,7 @@ fn lp_args_for(job: &Job, apple: bool) -> Vec<String> {
     if let Some(p) = &job.printer {
         a.extend(["-d".to_string(), p.clone()]);
     }
-    a.extend(["-n".to_string(), job.copies.clamp(1, 999).to_string()]);
+    a.extend(["-n".to_string(), job.copies.clamp(1, MOST_COPIES).to_string()]);
     a.extend(["-t".to_string(), job.title.clone()]);
     let mut opt = |o: &str| a.extend(["-o".to_string(), o.to_string()]);
     opt(if job.collate { "collate=true" } else { "collate=false" });
@@ -734,6 +740,27 @@ pub(crate) fn dialog_via(
         Ok(None) => Ok(None),
         Err(e) => Err(Error::Spool(format!("the printer driver's settings dialog could not be shown: {e}"))),
     }
+}
+
+/// Whether copy `copy` (from 0) of `jobs` collated copies may be sent, for a driver that can't
+/// collate them and a document that can't hold them all, so each copy is a job of its own. A
+/// [`Cancel::cancel`] while the copies are being sent lets the copy under way complete and stops
+/// before the next: the error says how many copies reached the queue, with the queue's
+/// acknowledgement of them when there is one (`accepted`). A job that only lost whoever could
+/// cancel it ([`Cancel::cancel_unsent`], an app shutting down) sends every copy.
+#[cfg(any(test, windows))]
+pub(crate) fn next_copy(copy: usize, jobs: usize, cancel: &Cancel, accepted: Option<&submission::Receipt>) -> Result<(), submission::Failure> {
+    if copy == 0 || !cancel.stops_sending() {
+        return Ok(());
+    }
+    let receipt = accepted
+        .cloned()
+        .unwrap_or_else(|| submission::Receipt::message(format!("{copy} of {jobs} copies reached the queue, each as a job of its own")));
+    Err(submission::Failure::OutcomeUnknown {
+        message: format!("{copy} of {jobs} copies were sent, each as a job of its own, and the rest were cancelled"),
+        status: None,
+        receipt: Some(receipt),
+    })
 }
 
 /// The settings [`driver_settings_dialog`] opens the driver's dialog on.
@@ -1093,8 +1120,9 @@ pub struct Cancel(std::sync::Arc<std::sync::atomic::AtomicU8>);
 
 const PENDING: u8 = 0;
 const CANCELLED: u8 = 1;
-#[cfg(any(test, windows, all(unix, not(target_arch = "wasm32"))))]
 const SENDING: u8 = 2;
+/// Being sent, and cancelled meanwhile: the job under way completes, and no further job of it is sent.
+const STOPPED: u8 = 3;
 #[cfg(any(test, windows, all(unix, not(target_arch = "wasm32"))))]
 const CANCELLED_MESSAGE: &str = "the print job was cancelled before anything was sent to the printer";
 
@@ -1105,14 +1133,37 @@ impl Cancel {
     }
 
     /// Cancels the job unless it has started reaching the spooler. `true`: it will never be sent
-    /// (its submission returns an error instead). `false`: it was already being sent, which
-    /// completes as usual; a job already in the spooler is cancelled from the system's queue.
+    /// (its submission returns an error instead). `false`: it was already being sent, and the job
+    /// under way completes; a job already in the spooler is cancelled from the system's queue.
+    /// Collated copies sent as a job each (a Windows driver that can't collate them) stop there:
+    /// no further copy is sent, and the submission's error says how many were.
     pub fn cancel(&self) -> bool {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire};
+        match self.0.compare_exchange(PENDING, CANCELLED, AcqRel, Acquire) {
+            Ok(_) => true,
+            Err(CANCELLED) => true,
+            Err(_) => {
+                let _ = self.0.compare_exchange(SENDING, STOPPED, AcqRel, Acquire);
+                false
+            }
+        }
+    }
+
+    /// Cancels the job only while nothing of it has been sent: a job being sent keeps all its
+    /// copies. For a submitter that loses whoever could cancel it, and for an app shutting down.
+    #[cfg(any(test, windows))]
+    pub(crate) fn cancel_unsent(&self) -> bool {
         use std::sync::atomic::Ordering::{AcqRel, Acquire};
         match self.0.compare_exchange(PENDING, CANCELLED, AcqRel, Acquire) {
             Ok(_) => true,
             Err(state) => state == CANCELLED,
         }
+    }
+
+    /// Whether the job was cancelled while it was being sent: no further job of it is sent.
+    #[cfg(any(test, windows))]
+    pub(crate) fn stops_sending(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == STOPPED
     }
 
     #[cfg(any(test, windows))]
@@ -1126,7 +1177,7 @@ impl Cancel {
     pub(crate) fn start_sending(&self) -> Result<(), Error> {
         use std::sync::atomic::Ordering::{AcqRel, Acquire};
         match self.0.compare_exchange(PENDING, SENDING, AcqRel, Acquire) {
-            Ok(_) | Err(SENDING) => Ok(()),
+            Ok(_) | Err(SENDING | STOPPED) => Ok(()),
             Err(_) => Err(Error::Spool(CANCELLED_MESSAGE.into())),
         }
     }
@@ -1306,7 +1357,7 @@ fn windows_preview(job: &Job, default: Option<&str>) -> Vec<String> {
     let mut preview = vec![
         "xps-print".into(),
         format!("printer={}", job.printer.as_deref().unwrap_or("(default)")),
-        format!("copies={}", job.copies.clamp(1, 999)),
+        format!("copies={}", job.copies.clamp(1, MOST_COPIES)),
         format!("collate={}", job.collate),
         format!(
             "duplex={}",

@@ -475,8 +475,8 @@ pub fn submit_with_receipt_at(endpoints: &[Server], destination: &Destination, p
     if user.len() > MAX_JOB_NAME || user.chars().any(char::is_control) {
         return Err(Failure::not_submitted("invalid CUPS user name"));
     }
-    if job.copies == 0 || job.copies > 999 {
-        return Err(Failure::not_submitted("copies must be between 1 and 999"));
+    if job.copies == 0 || job.copies > crate::MOST_COPIES {
+        return Err(Failure::not_submitted(format!("copies must be between 1 and {}", crate::MOST_COPIES)));
     }
     // This transport builds fresh IPP job attributes; it cannot encode a driver DEVMODE,
     // password-protected print or a user-selected hold policy. Fail before opening a connection.
@@ -844,7 +844,7 @@ fn print_job_request_for(authority: &str, path: &str, pdf: &[u8], job: &Job, use
     r.attribute(TAG_NAME, "job-name", truncate_utf8(&job.title, MAX_JOB_NAME).as_bytes());
     r.attribute(TAG_MIME, "document-format", b"application/pdf");
     r.group(GROUP_JOB);
-    r.attribute(TAG_INTEGER, "copies", &job.copies.clamp(1, 999).to_be_bytes());
+    r.attribute(TAG_INTEGER, "copies", &job.copies.clamp(1, crate::MOST_COPIES).to_be_bytes());
     r.attribute(TAG_BOOLEAN, "collate", &[u8::from(job.collate)]);
     if let Some(duplex) = job.duplex {
         r.attribute(

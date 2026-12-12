@@ -3,6 +3,7 @@
 //! every platform; `windows.rs` holds the calls into the spooler.
 
 use crate::WindowsRoute;
+use crate::sheets::{MAX_PAGES, MAX_REPEATED, NotRepeated};
 use crate::submission::{Failure, JobId, NativeStatus, Receipt};
 
 /// The path a Windows job takes to the driver, settled before anything is sent.
@@ -67,6 +68,98 @@ pub(crate) fn gdi_failure(stage: GdiStage, message: String, status: Option<Nativ
     }
 }
 
+/// The failure of copy `copy` (counted from 0) of a job sent as `jobs` jobs on the XPS path, with the
+/// driver's `message` and `status` and the queue's acknowledgement so far (`receipt`, from this copy or
+/// an earlier one). After the first copy the earlier copies reached the queue, so the failure is
+/// [`Failure::OutcomeUnknown`] and its message starts by counting them, whether or not the queue
+/// acknowledged one; without an acknowledgement the receipt counts them too. A first copy with an
+/// acknowledgement is [`Failure::OutcomeUnknown`] as well. Otherwise it is [`Failure::NotSubmitted`]
+/// when the error came `before_queue`, else [`Failure::OutcomeUnknown`].
+pub(crate) fn xps_failure(
+    message: String,
+    status: Option<NativeStatus>,
+    receipt: Option<Receipt>,
+    before_queue: bool,
+    copy: usize,
+    jobs: usize,
+) -> Failure {
+    if copy > 0 {
+        let counted = format!("{copy} of {jobs} copies reached the queue, each as a job of its own");
+        let message = format!("{counted}; {message}");
+        let receipt = receipt.unwrap_or_else(|| Receipt::message(counted));
+        return Failure::OutcomeUnknown { message, status, receipt: Some(receipt) };
+    }
+    match receipt {
+        Some(receipt) => Failure::OutcomeUnknown { message, status, receipt: Some(receipt) },
+        None if before_queue => Failure::NotSubmitted { message, status },
+        None => Failure::OutcomeUnknown { message, status, receipt: None },
+    }
+}
+
+/// Why a job's copies could not be arranged for a driver that can't print them itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyRefusal {
+    /// The job's two-sided, pages-per-sheet, binding or stapling settings keep the copies from
+    /// sharing one job (`ticket::one_job_sides` is `None`).
+    Layout,
+    /// The copies can't be written into one PDF.
+    Repeat(NotRepeated),
+}
+
+/// The refusal, before anything is sent, of copies that must share one job and can't: why, and
+/// what the user can change. `keep_one_job` is a driver that multiplies copies, so every copy must
+/// be in one job and ticking Collate doesn't help; otherwise the job is uncollated, and Collate
+/// sends each copy as a job of its own. Printing fewer copies is suggested only where the copy
+/// count is the cause, and one copy at a time where only that helps.
+pub(crate) fn copy_order_refusal(cause: CopyRefusal, keep_one_job: bool) -> Failure {
+    let driver = if keep_one_job {
+        "the printer's driver doesn't reliably order copies, so they must be arranged in one job"
+    } else {
+        "the printer's driver can't print these copies itself, so uncollated copies must be arranged in one job"
+    };
+    let collate = if keep_one_job { "" } else { "tick Collate, " };
+    let (why, what) = match cause {
+        CopyRefusal::Layout => (
+            "this job's two-sided, pages-per-sheet, binding or stapling settings don't allow that".to_owned(),
+            format!("{collate}print one copy at a time, or change those settings"),
+        ),
+        CopyRefusal::Repeat(NotRepeated::TooManyPages) => (
+            format!("these copies would take more than {} pages, the most one job takes", grouped(MAX_PAGES)),
+            if keep_one_job { "print fewer copies".to_owned() } else { "tick Collate or print fewer copies".to_owned() },
+        ),
+        CopyRefusal::Repeat(NotRepeated::TooLarge) => (
+            format!("these copies would take more than {} MB of page data, the most one job takes", MAX_REPEATED >> 20),
+            if keep_one_job { "print fewer copies".to_owned() } else { "tick Collate or print fewer copies".to_owned() },
+        ),
+        CopyRefusal::Repeat(NotRepeated::Encrypted) => (
+            "an encrypted PDF's pages can't be copied into one job, whatever the number of copies".to_owned(),
+            format!("{collate}print one copy at a time, or print an unencrypted copy of the document"),
+        ),
+        CopyRefusal::Repeat(NotRepeated::Annotated) => (
+            "a page has annotations, which can't be copied into one job, whatever the number of copies".to_owned(),
+            format!("{collate}print one copy at a time, or flatten the annotations into the pages"),
+        ),
+        CopyRefusal::Repeat(NotRepeated::NoCatalog) => (
+            "the PDF doesn't name its catalog, so its pages can't be copied into one job".to_owned(),
+            if keep_one_job { "print one copy at a time".to_owned() } else { "tick Collate or print one copy at a time".to_owned() },
+        ),
+    };
+    Failure::not_submitted(format!("{driver}, but {why}; {what}. Nothing was sent"))
+}
+
+/// `n` with a comma between each group of three digits, as the messages write counts.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -107,6 +200,107 @@ pub(crate) mod tests {
             let Failure::OutcomeUnknown { receipt: Some(receipt), .. } = &failure else { panic!("{stage:?}: {failure:?}") };
             assert!(receipt.message.starts_with("2 of 3 copies printed"), "{stage:?}: {receipt:?}");
             assert_eq!(receipt.job_id, if stage == GdiStage::InJob(Some(9)) { Some(JobId::Windows(9)) } else { None });
+        }
+    }
+
+    /// CodeRabbit on #3736: a later copy's failure counts the copies that reached the queue, also
+    /// when an earlier copy left the queue's acknowledgement, which the failure keeps.
+    #[trial]
+    fn an_xps_failure_after_the_first_copy_counts_the_copies_sent() {
+        let queued = Receipt { message: "queued job 7".into(), job_id: Some(JobId::Windows(7)), status: None };
+        let status = Some(NativeStatus::WindowsHResult(0x8007_0005_u32 as i32));
+        let failure = xps_failure("the driver failed".into(), status, Some(queued.clone()), true, 999, 1000);
+        assert_eq!(
+            failure,
+            Failure::OutcomeUnknown {
+                message: "999 of 1000 copies reached the queue, each as a job of its own; the driver failed".into(),
+                status,
+                receipt: Some(queued),
+            }
+        );
+        let failure = xps_failure("the driver failed".into(), None, None, true, 2, 3);
+        let Failure::OutcomeUnknown { message, receipt: Some(receipt), .. } = failure else { panic!("{failure:?}") };
+        assert_eq!(message, "2 of 3 copies reached the queue, each as a job of its own; the driver failed");
+        assert_eq!(receipt.message, "2 of 3 copies reached the queue, each as a job of its own");
+    }
+
+    #[trial]
+    fn an_xps_failure_of_the_first_copy_keeps_the_drivers_message() {
+        let status = Some(NativeStatus::WindowsHResult(0x8007_0005_u32 as i32));
+        assert_eq!(xps_failure("refused".into(), status, None, true, 0, 3), Failure::NotSubmitted { message: "refused".into(), status });
+        assert_eq!(
+            xps_failure("lost".into(), None, None, false, 0, 3),
+            Failure::OutcomeUnknown { message: "lost".into(), status: None, receipt: None }
+        );
+        let queued = Receipt { message: "queued job 7".into(), job_id: Some(JobId::Windows(7)), status: None };
+        assert_eq!(
+            xps_failure("lost".into(), None, Some(queued.clone()), true, 0, 3),
+            Failure::OutcomeUnknown { message: "lost".into(), status: None, receipt: Some(queued) }
+        );
+    }
+
+    /// CodeRabbit on #3736: a refusal says why the copies can't be arranged and what to change.
+    /// Collate is offered only where it sends a job per copy, fewer copies only where the count is
+    /// the cause, and every refusal says nothing was sent.
+    #[trial]
+    fn a_copy_refusal_says_why_and_what_to_change() {
+        use NotRepeated::*;
+        let message = |cause, keep_one_job| match copy_order_refusal(cause, keep_one_job) {
+            Failure::NotSubmitted { message, status: None } => message,
+            other => panic!("{cause:?}: {other:?}"),
+        };
+        let cases: [(CopyRefusal, bool, &[&str], &[&str]); 12] = [
+            (CopyRefusal::Layout, false, &["binding or stapling", "tick Collate", "one copy at a time"], &["fewer"]),
+            (CopyRefusal::Layout, true, &["binding or stapling", "one copy at a time"], &["Collate", "fewer"]),
+            (CopyRefusal::Repeat(TooManyPages), false, &["more than 100,000 pages", "tick Collate or print fewer copies"], &[]),
+            (CopyRefusal::Repeat(TooManyPages), true, &["more than 100,000 pages", "; print fewer copies"], &["Collate"]),
+            (CopyRefusal::Repeat(TooLarge), false, &["more than 64 MB", "tick Collate or print fewer copies"], &[]),
+            (CopyRefusal::Repeat(TooLarge), true, &["more than 64 MB", "; print fewer copies"], &["Collate"]),
+            (
+                CopyRefusal::Repeat(Encrypted),
+                false,
+                &["encrypted", "copied into one job, whatever", "tick Collate", "unencrypted copy"],
+                &["fewer", "repeated"],
+            ),
+            (
+                CopyRefusal::Repeat(Encrypted),
+                true,
+                &["encrypted", "copied into one job, whatever", "one copy at a time", "unencrypted copy"],
+                &["Collate", "fewer", "repeated"],
+            ),
+            (CopyRefusal::Repeat(Annotated), false, &["annotations, which can't be copied", "tick Collate", "flatten"], &["fewer", "repeated"]),
+            (
+                CopyRefusal::Repeat(Annotated),
+                true,
+                &["annotations, which can't be copied", "one copy at a time", "flatten"],
+                &["Collate", "fewer", "repeated"],
+            ),
+            (CopyRefusal::Repeat(NoCatalog), false, &["doesn't name its catalog", "; tick Collate or print one copy at a time. "], &["fewer"]),
+            (CopyRefusal::Repeat(NoCatalog), true, &["doesn't name its catalog", "; print one copy at a time. "], &["Collate", "fewer"]),
+        ];
+        for (cause, keep_one_job, has, lacks) in cases {
+            let text = message(cause, keep_one_job);
+            assert!(text.ends_with(". Nothing was sent"), "{text}");
+            let driver = if keep_one_job { "doesn't reliably order copies" } else { "can't print these copies itself" };
+            assert!(text.contains(driver), "{text}");
+            for part in has {
+                assert!(text.contains(part), "{cause:?} {keep_one_job}: {part:?} in {text}");
+            }
+            for part in lacks {
+                assert!(!text.contains(part), "{cause:?} {keep_one_job}: no {part:?} in {text}");
+            }
+        }
+        assert_eq!(
+            message(CopyRefusal::Repeat(TooManyPages), false),
+            "the printer's driver can't print these copies itself, so uncollated copies must be arranged in one job, but these copies \
+             would take more than 100,000 pages, the most one job takes; tick Collate or print fewer copies. Nothing was sent"
+        );
+    }
+
+    #[trial]
+    fn counts_are_written_with_thousands_commas() {
+        for (n, text) in [(0, "0"), (999, "999"), (1000, "1,000"), (64_000, "64,000"), (100_000, "100,000"), (1_234_567, "1,234,567")] {
+            assert_eq!(grouped(n), text);
         }
     }
 }
