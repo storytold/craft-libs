@@ -207,6 +207,7 @@ impl Writer<'_> {
         // from another (Create Link) shows the rest of that box's text: it names the chain and
         // its place in it instead.
         let part = (*story).and_then(|id| self.doc.parts.get(&id).filter(|p| p.kind == craft_wordmodel::PartKind::TextBox).map(|p| (id, p)));
+        text_box_style(w, part.and_then(|(_, p)| p.body.auto_color));
         let link = part.and_then(|(id, _)| self.txbx_links.get(&id).copied());
         let mut content = None;
         if let Some((n, seq)) = link.filter(|(_, seq)| *seq > 0) {
@@ -383,6 +384,23 @@ pub(super) fn shape_name(kind: ShapeKind, freeform: Option<&craft_wordmodel::fre
         (Some(tool), None) => format!("Ink {} {id}", ink_name(tool)),
         (None, _) => format!("Shape {id}"),
     }
+}
+
+/// A text box's shape style (`wps:style`) carrying its resolved text colour in `a:fontRef`.
+fn text_box_style(w: &mut W, color: Option<Rgb>) {
+    let Some(color) = color else { return };
+    // Only the resolved text colour is known. Neutral style references and `none` retain
+    // the explicit shape formatting and leave the themed font family unspecified.
+    w.open("wps:style", &[]);
+    for tag in ["a:lnRef", "a:fillRef", "a:effectRef"] {
+        w.open(tag, &[("idx", "0")]);
+        w.empty("a:srgbClr", &[("val", "000000")]);
+        w.close(tag);
+    }
+    w.open("a:fontRef", &[("idx", "none")]);
+    w.empty("a:srgbClr", &[("val", &color.hex())]);
+    w.close("a:fontRef");
+    w.close("wps:style");
 }
 
 /// A freeform's geometry as DrawingML custom geometry (`a:custGeom`): each path in EMUs of its
