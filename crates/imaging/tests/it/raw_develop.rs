@@ -374,6 +374,52 @@ fn before_shows_the_before_picture_and_edits_nothing() {
     assert_eq!(exposure(&host), 0.0, "Before records no history step");
 }
 
+/// photocraft#23834: the Show Before button under the preview, and \, keep the before picture shown until pressed again.
+#[trial]
+fn show_before_keeps_the_before_picture_until_pressed_again() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    let source = Source::new();
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), source.clone()));
+    fixture.idle(10);
+    // Which pictures the canvas read while `act` ran and the frames after it settled: (before, after).
+    let read = |fixture: &mut Fixture, act: &dyn Fn(&mut Fixture)| {
+        let (before, after) = (source.before.reads.load(Ordering::Relaxed), source.after.reads.load(Ordering::Relaxed));
+        act(fixture);
+        fixture.idle(6);
+        (source.before.reads.load(Ordering::Relaxed) > before, source.after.reads.load(Ordering::Relaxed) > after)
+    };
+    let button = fixture.by_label("Show Before").expect("the Show Before button under the preview");
+
+    // A click is a press and a release: the before picture shows after both, where a held Before would end.
+    let click = |fixture: &mut Fixture| {
+        fixture.click(&button);
+    };
+    assert_eq!(read(&mut fixture, &click), (true, false), "a click on Show Before shows the before picture, and it stays");
+    assert!(read(&mut fixture, &click).1, "a second click shows the settings again");
+
+    focus_canvas(&mut fixture);
+    let backslash = |fixture: &mut Fixture| {
+        fixture.key(Key::Backslash, Modifiers::NONE);
+    };
+    assert_eq!(read(&mut fixture, &backslash), (true, false), "\\ shows the before picture, and it stays after the key is up");
+    let hold_y = |fixture: &mut Fixture| {
+        fixture.frame(vec![key_event(Key::Y, true)]).idle(2).frame(vec![key_event(Key::Y, false)]);
+    };
+    assert!(!read(&mut fixture, &hold_y).1, "a press and release of Y leaves Show Before on");
+    assert!(read(&mut fixture, &backslash).1, "\\ again shows the settings");
+
+    // The automation reply's `before` is the picture shown, Y's hold included; `showBefore` the toggle alone.
+    let field = |name: &str| {
+        let fields = host.borrow_mut().get_mut::<Hosted>().and_then(|hosted| hosted.workspace().json_fields(&**hosted.source()));
+        fields.and_then(|fields| fields.get(name).and_then(serde_json::Value::as_bool))
+    };
+    fixture.frame(vec![key_event(Key::Y, true)]).idle(2);
+    assert_eq!((field("before"), field("showBefore")), (Some(true), Some(false)), "Y held: the reply reports the before picture shown");
+    fixture.frame(vec![key_event(Key::Y, false)]).idle(2);
+    assert_eq!(field("before"), Some(false), "Y released: the reply reports the settings shown");
+}
+
 #[trial]
 fn a_sampler_reads_the_picture_on_show() {
     let host = Rc::new(RefCell::new(DialogHost::new()));
@@ -424,6 +470,24 @@ fn the_docked_histogram_stays_above_the_scrolling_settings() {
         assert!(slider(&fixture, "Contrast").rect.top() < contrast_row.top(), "the controls scroll");
         assert_eq!(fixture.by_label("Float").expect("histogram remains available").rect, float);
         assert_eq!(contrast(&host), before, "scrolling does not edit the settings");
+    }
+}
+
+/// photocraft#23834: the wheel or a trackpad over a slider the user just set scrolls the settings and leaves the value.
+#[trial]
+fn the_wheel_over_a_focused_slider_scrolls_the_settings_and_keeps_its_value() {
+    for turn in [pointer::wheel, pointer::trackpad] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+        fixture.room(Vec2::new(1100.0, 600.0));
+        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), Source::new()));
+        fixture.idle(10);
+        nudge(&mut fixture, "Contrast");
+        let (set, row) = (contrast(&host), slider(&fixture, "Contrast"));
+        assert!(set > 0.0, "the click set Contrast and focused its slider");
+        fixture.frame(vec![pointer::moved(row.center())]).frame(vec![turn(-160.0)]).idle(8);
+        assert!(slider(&fixture, "Contrast").rect.top() < row.rect.top(), "the settings scroll");
+        assert_eq!(contrast(&host), set, "the slider keeps its value");
     }
 }
 

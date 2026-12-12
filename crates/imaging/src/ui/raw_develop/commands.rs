@@ -15,6 +15,9 @@ pub enum RawDevelopCommands {
     /// Shows the picture before the settings while held.
     #[command(modal = "in_dialogs", label = "Before", kind = "momentary", default = "Y")]
     Before,
+    /// Shows the picture before the settings until pressed again: the button under the preview.
+    #[command(modal = "in_dialogs", label = "Show Before", kind = "toggle", default = "\\")]
+    ShowBefore,
     /// The sampler tool.
     #[command(modal = "in_dialogs", label = "Color Sampler Tool", default = "S")]
     SamplerTool,
