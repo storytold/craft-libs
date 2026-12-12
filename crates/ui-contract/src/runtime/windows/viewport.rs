@@ -311,9 +311,14 @@ pub(crate) fn recreated_window_state(recreated: bool, facts: Option<viewports::F
 
 /// Whether `viewport` is a palette window that the root window's layers hide ([`super::PalettesYield::hides`]), by its
 /// outer rect in the desktop space the app's windows share, as its last pass saw it. A popup window opened from a palette hides with the palette.
+///
+/// A document window at the palette level never hides: it holds the document a dialog of the main window may preview
+/// on, and a document view is too large to vanish under a menu. Under an app-modal layer it stands as an ordinary
+/// window, with the modal's window raised above it, as every palette does ([`WindowLevel::Palette`]).
 fn yields_to_root_layers(ctx: &Context, viewport: ViewportId) -> bool {
-    let (palette, opener, facts) =
-        PerViewport::<Record>::with(ctx, viewport, |record| (record.level == Some(WindowLevel::Palette), record.opener, record.facts));
+    let (palette, opener, facts) = PerViewport::<Record>::with(ctx, viewport, |record| {
+        (record.level == Some(WindowLevel::Palette) && record.kind != Some(WindowKind::Document), record.opener, record.facts)
+    });
     if !palette {
         return false;
     }
