@@ -402,6 +402,64 @@ fn flat_inline_pictures_keep_their_holder_and_unextracted_markup() {
 }
 
 #[test]
+fn flat_package_asset_links_resolve_their_namespace() {
+    let xlink = crate::office::XLINK_URI;
+    let office = crate::office::URI;
+    let linked = format!(r#"<draw:image ref:href="Pictures/external.png"><office:binary-data>{PNG_B64}</office:binary-data></draw:image>"#);
+    let collision = format!(
+        r#"<draw:image xmlns:xlink="urn:fixture:other" xmlns:odflink="urn:fixture:occupied" xlink:href="foreign" draw:name="A &gt; B"><office:binary-data xmlns:odflink1="urn:fixture:child">{PNG_B64}</office:binary-data></draw:image>"#
+    );
+    let object = r#"<draw:object xmlns:xlink="urn:fixture:other" xlink:href="foreign"><math:math><math:mi>x</math:mi></math:math></draw:object>"#;
+    let xml = format!(
+        r#"<office:document xmlns:office="{office}" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:math="http://www.w3.org/1998/Math/MathML" xmlns:ref='{xlink}' office:mimetype="{}"><office:body><office:text><text:p>{linked}{collision}{object}<draw:image><office:binary-data>{PNG_B64}</office:binary-data></draw:image></text:p></office:text></office:body></office:document>"#,
+        mime::TEXT,
+    );
+
+    let split = flat::split(xml.as_bytes(), &Limits::DEFAULT).unwrap();
+    assert!(split.content.contains(&linked), "an existing expanded-name link wins");
+    let paths: Vec<_> = split.files.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(paths, ["Pictures/flat1.png", "Object flat2/content.xml", "Pictures/flat3.png"]);
+    let canonical = craft_xml::Canonical::new(&[
+        ("office", office),
+        ("draw", "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"),
+        ("text", "urn:oasis:names:tc:opendocument:xmlns:text:1.0"),
+        ("xlink", xlink),
+        ("foreign", "urn:fixture:other"),
+        ("math", "http://www.w3.org/1998/Math/MathML"),
+    ]);
+    let parse = |xml: &[u8]| craft_xml::Options::canonical(&canonical).strict().parse(xml).unwrap();
+    let source = parse(split.content.as_bytes());
+    fn paragraph(root: &craft_xml::El) -> &craft_xml::El {
+        root.child("office:body").unwrap().child("office:text").unwrap().child("text:p").unwrap()
+    }
+    let packed = paragraph(&source);
+    let pictures: Vec<_> = packed.children("draw:image").collect();
+    assert_eq!(pictures[1].attr("xlink:href"), Some("Pictures/flat1.png"));
+    assert_eq!(pictures[1].attr("foreign:href"), Some("foreign"));
+    assert_eq!(pictures[2].attr("xlink:href"), Some("Pictures/flat3.png"));
+    let formula = packed.child("draw:object").unwrap();
+    assert_eq!(formula.attr("xlink:href"), Some("./Object flat2"));
+    assert_eq!(formula.attr("foreign:href"), Some("foreign"));
+
+    let package = flat::to_package(xml.as_bytes(), mime::TEXT, &Limits::DEFAULT).unwrap();
+    let saved = flat::from_package(&package, &Limits::DEFAULT).unwrap();
+    let source = parse(&saved);
+    let reopened = paragraph(&source);
+    let pictures: Vec<_> = reopened.children("draw:image").collect();
+    assert_eq!(pictures[0].attr("xlink:href"), Some("Pictures/external.png"));
+    for picture in &pictures[1..] {
+        assert_eq!(picture.attr("xlink:href"), None);
+        assert!(picture.child("office:binary-data").is_some());
+    }
+    assert_eq!(pictures[1].attr("foreign:href"), Some("foreign"));
+    assert_eq!(pictures[1].attr("draw:name"), Some("A > B"));
+    let formula = reopened.child("draw:object").unwrap();
+    assert_eq!(formula.attr("foreign:href"), Some("foreign"));
+    assert!(formula.child("math:math").is_some());
+    assert_eq!(flat::split(&saved, &Limits::DEFAULT).unwrap().files, split.files);
+}
+
+#[test]
 fn hostile_flat_documents_do_not_panic() {
     assert_eq!(flat::split(b"\xff\xfe", &Limits::DEFAULT), Err(Error::Flat("not UTF-8 text")));
     assert_eq!(flat::split(b"<html/>", &Limits::DEFAULT), Err(Error::Flat("no office:document")));

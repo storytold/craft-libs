@@ -7,6 +7,8 @@ use craft_xml::{Event, Events, Limits, Options};
 
 pub(crate) const URI: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
 
+pub(crate) const XLINK_URI: &str = "http://www.w3.org/1999/xlink";
+
 type Bindings = BTreeMap<String, String>;
 
 pub(crate) struct OfficeEvents<'a, 'i> {
@@ -73,8 +75,23 @@ impl<'a, 'i> OfficeEvents<'a, 'i> {
         &self.bindings
     }
 
+    pub(crate) fn namespace(&self, prefix: &str) -> Option<&str> {
+        self.bindings.get(prefix).or_else(|| self.inherited.and_then(|b| b.get(prefix))).map(String::as_str)
+    }
+
+    #[cfg(feature = "text")]
+    pub(crate) fn local_prefixes(&self) -> impl Iterator<Item = &str> {
+        let mark = self.levels.last().copied().unwrap_or(self.undo.len());
+        self.undo.iter().skip(mark).map(|(name, _)| name.as_str())
+    }
+
+    pub(crate) fn xlink_attribute<'n>(&self, name: &'n str) -> Option<&'n str> {
+        let (prefix, local) = name.split_once(':')?;
+        (prefix != "xmlns" && self.namespace(prefix).map_or(prefix == "xlink", |uri| uri == XLINK_URI)).then_some(local)
+    }
+
     fn office_prefix(&self, prefix: &str) -> bool {
-        match self.bindings.get(prefix).or_else(|| self.inherited.and_then(|b| b.get(prefix))) {
+        match self.namespace(prefix) {
             Some(uri) => uri == URI,
             // Older unbound fragments already accepted the literal prefix. An explicit
             // binding always takes precedence, even when it names a different namespace.

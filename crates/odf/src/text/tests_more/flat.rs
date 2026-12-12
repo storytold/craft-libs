@@ -109,6 +109,14 @@ fn packaged_office_body_uses_its_namespace_binding() {
 }
 
 #[test]
+fn word_processing_flat_images_read_generated_scoped_xlink() {
+    let original = flat();
+    let expected = summary(&import_flat(original.as_bytes()).unwrap());
+    let collision = original.replace("<draw:image>", r#"<draw:image xmlns:xlink="urn:fixture:other" xlink:href="foreign">"#);
+    assert_eq!(summary(&import_flat(collision.as_bytes()).unwrap()), expected);
+}
+
+#[test]
 fn a_flat_document_round_trips() {
     let d = import_flat(flat().as_bytes()).unwrap();
     let bytes = export_flat(&d).unwrap();

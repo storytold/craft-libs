@@ -8,6 +8,7 @@
 //! in; WordCraft's own automatic styles take another prefix, so names can't meet.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use super::xml::{Ev, events_at, events_at_scoped, get};
@@ -96,7 +97,7 @@ pub(super) fn defs(xml: &[u8], content: bool) -> Vec<(String, Arc<str>)> {
                 _ => None,
             };
             if key.as_deref() == Some("forms") {
-                form_decls = inherited_office_declarations(bindings, &a);
+                form_decls = inherited_form_declarations(bindings);
             }
             if let Some(key) = key {
                 open = Some((key, at.0, depth));
@@ -131,16 +132,17 @@ pub(super) fn defs(xml: &[u8], content: bool) -> Vec<(String, Arc<str>)> {
     out
 }
 
-/// Office declarations the retained form fragment needs after leaving its original scope.
-fn inherited_office_declarations(bindings: &BTreeMap<String, String>, attrs: &super::xml::Attrs) -> String {
+/// Namespace declarations needed after moving the retained form tree out of its original scope.
+fn inherited_form_declarations(reader: &crate::office::OfficeEvents<'_, '_>) -> String {
     let mut declarations = String::new();
-    for (prefix, uri) in bindings {
-        if prefix != "office" && uri == crate::office::URI && !attrs.iter().any(|(name, _)| crate::office::declaration(name) == Some(prefix.as_str()))
-        {
-            use std::fmt::Write as _;
-            let name = if prefix.is_empty() { "xmlns".to_string() } else { format!("xmlns:{prefix}") };
-            let _ = write!(declarations, " {name}=\"{uri}\"");
+    let local: BTreeSet<_> = reader.local_prefixes().collect();
+    let writer_namespaces = super::writer::NS.split_ascii_whitespace().filter_map(|s| s.strip_prefix("xmlns:")?.strip_suffix('"')?.split_once("=\""));
+    for (prefix, uri) in reader.bindings() {
+        if local.contains(prefix.as_str()) || writer_namespaces.clone().any(|(p, u)| p == prefix.as_str() && u == uri.as_str()) {
+            continue;
         }
+        let name = if prefix.is_empty() { "xmlns".to_string() } else { format!("xmlns:{prefix}") };
+        let _ = write!(declarations, " {name}=\"{}\"", super::writer::x(uri));
     }
     declarations
 }
@@ -727,23 +729,22 @@ fn children_at<'a>(xml: &'a str, at_depth: usize, inherited: &BTreeMap<String, S
 /// WordCraft doesn't model and so can't have changed: its other attributes (not its ids) and its
 /// properties and event listeners.
 fn with_unmodelled(ours: &str, theirs: &str, inherited: &BTreeMap<String, String>) -> String {
-    let attrs_of = |xml: &str, inherited: Option<&BTreeMap<String, String>>| {
-        let mut out: Vec<(String, String)> = Vec::new();
-        let mut first = true;
-        events_at_scoped(xml.as_bytes(), inherited, |ev, _, _| {
-            if let Ev::Start(_, a) = ev
-                && std::mem::take(&mut first)
-            {
-                out = a;
-            }
-        });
-        out
+    let keep_attrs = |xml: &str| {
+        let mut reader = craft_xml::Options::default().with_limits(super::xml::LIMITS).events(xml.as_bytes());
+        match reader.next() {
+            Ok(Some(craft_xml::Event::Start { attrs, .. })) => attrs,
+            _ => Vec::new(),
+        }
     };
-    let have: BTreeSet<String> = attrs_of(ours, None).into_iter().map(|(k, _)| k).collect();
-    let extra: String = attrs_of(theirs, Some(inherited))
-        .into_iter()
-        .filter(|(k, _)| !have.contains(k) && !matches!(k.as_str(), "form:id" | "xml:id" | "form:name") && !k.starts_with("xmlns"))
-        .map(|(k, v)| format!(" {k}=\"{}\"", super::writer::x(&v)))
+    let have: BTreeSet<String> = keep_attrs(ours).into_iter().map(|(key, _)| key).collect();
+    let original = keep_attrs(theirs);
+    let local_office = original.iter().find(|(key, _)| key == "xmlns:office").map(|(_, uri)| uri.as_str());
+    let extra: String = original
+        .iter()
+        .enumerate()
+        .filter(|(index, (key, _))| *index < super::xml::MAX_MODEL_ATTRS || crate::office::declaration(key).is_some())
+        .filter(|(_, (k, _))| !have.contains(k) && !matches!(k.as_str(), "form:id" | "xml:id" | "form:name"))
+        .map(|(_, (k, v))| format!(" {k}=\"{}\"", super::writer::x(v)))
         .collect();
     let kids: String = children_at(theirs, 2, inherited)
         .into_iter()
@@ -751,6 +752,13 @@ fn with_unmodelled(ours: &str, theirs: &str, inherited: &BTreeMap<String, String
         .filter(|(q, ..)| !ours.contains(&format!("<{q}")))
         .map(|(.., x)| x)
         .collect();
+    // A retained declaration may shadow the canonical prefix. Keep it for the original
+    // markup while protecting the generated multiline-control property.
+    let ours = if local_office.is_some_and(|uri| uri != crate::office::URI) && ours.contains("<form:property ") {
+        std::borrow::Cow::Owned(ours.replacen("<form:property ", &format!("<form:property xmlns:office=\"{}\" ", crate::office::URI), 1))
+    } else {
+        std::borrow::Cow::Borrowed(ours)
+    };
     // Into its start tag, and before its end (an empty one opened for them).
     let Some(end) = ours.find('>') else { return ours.to_string() };
     let (head, rest) = ours.split_at(end);
@@ -839,7 +847,7 @@ pub(super) fn merge_forms(orig: Option<&str>, ours: String, radio_forms: &std::c
     let mut inherited = BTreeMap::new();
     events_at_scoped(orig.as_bytes(), None, |ev, at, bindings| {
         if matches!(&ev, Ev::Start(q, _) if q == "office:forms") && at.0 == 0 {
-            inherited.clone_from(bindings);
+            inherited.clone_from(bindings.bindings());
         }
         if let Ev::Start(q, _) = ev
             && matches!(q.as_str(), "office:forms" | "form:form")
