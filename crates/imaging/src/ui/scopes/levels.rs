@@ -13,7 +13,7 @@ use craft_ui::primitives::{DocRun, DocText, HAlign, PaintShape, Revision, Stroke
 use craft_ui::runtime::access::Name;
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, SurfaceKind};
-use egui::{Color32, ColorImage, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
+use egui::{Color32, ColorImage, CornerRadius, Pos2, Rect, Response, TextureId, Vec2, pos2, vec2};
 
 // Match the vectorscope's graticule and default height range.
 const RING_ALPHA: f32 = 0.45;
@@ -156,6 +156,15 @@ enum LevelContent<'a> {
     /// A histogram's ribbons, levels bottom to top, as an editor's scopes panel stands its histogram on the
     /// waveform's scale.
     Histogram(&'a HistogramData),
+    /// A trace image whose texture is registered with the renderer by the caller.
+    Texture(TextureId, LevelTextureKind),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum LevelTextureKind {
+    Waveform,
+    Parade(u8),
+    Histogram,
 }
 
 /// A waveform or parade image, or a histogram, with a level graticule: lines and numbers at the levels of the scale,
@@ -185,6 +194,10 @@ impl<'a> LevelPlot<'a> {
     /// A plot of the histogram `data`, levels bottom to top, on the graticule of `scale`.
     pub fn histogram(label: impl Into<Label>, data: &'a HistogramData, scale: LevelScale) -> Self {
         Self { common: Common::new(), content: LevelContent::Histogram(data), scale, gain: 1.0, caption: None }.label(label)
+    }
+
+    pub(super) fn texture(label: impl Into<Label>, texture: TextureId, kind: LevelTextureKind, scale: LevelScale) -> Self {
+        Self { common: Common::new(), content: LevelContent::Texture(texture, kind), scale, gain: 1.0, caption: None }.label(label)
     }
 }
 
@@ -238,8 +251,9 @@ impl Component for LevelPlot<'_> {
         let words = cx.words::<ScopeWords>();
         let name = match self.content {
             LevelContent::Levels(frame) if frame.is_waveform() => &words.waveform,
-            LevelContent::Levels(_) => &words.parade,
-            LevelContent::Histogram(_) => &words.histogram,
+            LevelContent::Texture(_, LevelTextureKind::Waveform) => &words.waveform,
+            LevelContent::Levels(_) | LevelContent::Texture(_, LevelTextureKind::Parade(_)) => &words.parade,
+            LevelContent::Histogram(_) | LevelContent::Texture(_, LevelTextureKind::Histogram) => &words.histogram,
         };
         access.name(Name::Text(name.as_str().to_owned()));
         if matches!(self.scale, LevelScale::Nits { .. }) {
@@ -285,6 +299,13 @@ impl Component for LevelPlot<'_> {
                 let look = if data.is_ribbons() { HistogramLook::Rgb } else { HistogramLook::Tone };
                 paint_bins(&painter, plot, data, look, &style.inks, PlotOrientation { axis: HistogramAxis::LevelsUp, gain: self.gain });
                 1
+            }
+            LevelContent::Texture(texture, kind) => {
+                painter.picture(texture, plot, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), 0.0);
+                match kind {
+                    LevelTextureKind::Parade(channels) => usize::from(channels),
+                    LevelTextureKind::Waveform | LevelTextureKind::Histogram => 1,
+                }
             }
         };
         // A hairline on a pixel's centre covers that one row of pixels; between two rows it would smear over both at
