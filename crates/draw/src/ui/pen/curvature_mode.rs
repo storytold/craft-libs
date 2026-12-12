@@ -7,11 +7,17 @@ use super::tool::{Drag, Kind, PenEnd, PenEvent, PenStyle, paint_anchors, paint_c
 use crate::geometry::curvature::CURVATURE_T_RANGE;
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{BezPath, Point};
+use craft_keymap::Mods;
 use craft_ui::canvas::{ToolAction, ToolContext, ToolPointer};
 use craft_ui::primitives::{Dashes, Draw, StrokeWidth};
 use egui::Pos2;
 
 impl PenTool {
+    /// Alt overrides the usual anchor actions only while drawing a fresh, open curve.
+    pub(super) fn alt_corner(&self, draft: &EditSubpath, mods: Mods) -> bool {
+        mods == Mods::ALT && self.kept == 0 && !draft.closed
+    }
+
     /// A press in Curvature mode against the draft now:
     ///
     /// - with no draft, on the end point of an open path ([`ends`](PenTool::ends)): [`PenEvent::Resumed`], as the Pen;
@@ -29,9 +35,11 @@ impl PenTool {
     ///   [`kept`](PenTool::kept) knots' handles;
     /// - the second click of a double click on an anchor toggles it between smooth and corner and reflows; on empty
     ///   canvas the first click's anchor is under it, so a double click places a corner point.
+    /// - Alt alone toggles an existing anchor or puts a corner at the new or inserted anchor.
     pub(super) fn press_curve(&mut self, pointer: &ToolPointer, at: Point, view: &CanvasView, reach: f32) -> ToolAction {
         self.carry_on_selected(pointer.pos, view, reach);
         let mut draft = self.shown.clone();
+        let alt_corner = self.alt_corner(&draft, pointer.mods);
         let n = draft.knots.len();
         let under = draft
             .knots
@@ -47,7 +55,7 @@ impl PenTool {
             self.events.push(PenEvent::Resumed(path, knot));
             return ToolAction::Done;
         }
-        if under == Some(0) && n >= self.close_count() && !draft.closed {
+        if !alt_corner && under == Some(0) && n >= self.close_count() && !draft.closed {
             draft.closed = true;
             draft.reflow_kept(self.kept);
             self.change(draft);
@@ -63,7 +71,7 @@ impl PenTool {
         let under = under.filter(|&i| i >= self.kept || (i + 1 == self.kept && pointer.clicks == 2));
         let index = match under {
             Some(i) => {
-                if pointer.clicks == 2 {
+                if pointer.clicks == 2 || alt_corner {
                     let k = &mut draft.knots[i];
                     k.smooth = !k.smooth;
                     if !k.smooth {
@@ -73,10 +81,10 @@ impl PenTool {
                 }
                 i
             }
-            None => match self.insert_on_segment(&mut draft, pointer, view, reach) {
+            None => match self.insert_on_segment(&mut draft, pointer, view, reach, alt_corner) {
                 Some(inserted) => inserted,
                 None => {
-                    draft.knots.push(Knot { smooth: true, ..Knot::corner(at) });
+                    draft.knots.push(Knot { smooth: !alt_corner, ..Knot::corner(at) });
                     n
                 }
             },
@@ -95,20 +103,24 @@ impl PenTool {
     /// press then drags it. `None`, and nothing changed, when the press is off the curve, when `t` is not strictly
     /// inside the segment, and for the drafts and presses the ticket leaves unmeasured, which go on appending: a draft
     /// carried on from a selected end point (#10726, whose anchors are [`kept`](PenTool::kept)), a closed draft, a
-    /// draft of fewer than three anchors (its segments are still straight lines, not the curve), and a press with ⇧ or
-    /// ⌥ held (#12751 and #12700).
-    fn insert_on_segment(&self, draft: &mut EditSubpath, pointer: &ToolPointer, view: &CanvasView, reach: f32) -> Option<usize> {
-        if self.kept != 0 || draft.closed || draft.knots.len() < 3 || pointer.mods.shift || pointer.mods.alt {
+    /// draft of fewer than three anchors without Alt, or a press with Shift or an Alt combination. Alt alone can
+    /// also insert a corner on a straight segment of a fresh draft.
+    fn insert_on_segment(&self, draft: &mut EditSubpath, pointer: &ToolPointer, view: &CanvasView, reach: f32, alt_corner: bool) -> Option<usize> {
+        let min_knots = if alt_corner { 2 } else { 3 };
+        if self.kept != 0 || draft.closed || draft.knots.len() < min_knots || pointer.mods.shift || (pointer.mods.alt && !alt_corner) {
             return None;
         }
         let path = EditPath::new(0, vec![draft.clone()]);
         let found = BezierOverlay::hit_test(&[path], &PathSelection::default(), HandlesShown::Selected, view, pointer.pos, reach)?;
         let BezierHit::Segment { segment, t, .. } = found else { return None };
         let at = draft.insert_at(segment.knot, t.clamp(*CURVATURE_T_RANGE.start(), *CURVATURE_T_RANGE.end()))?;
-        // `insert_at` returns the index it put the new knot at, so `at` is in range here. As
-        // `PathEdit::InsertCurvature` does on a finished path, the Curvature Pen adds a smooth point, on a straight
-        // segment too, and the caller's reflow gives it its handles.
-        draft.knots[at].smooth = true;
+        let knot = &mut draft.knots[at];
+        if alt_corner {
+            *knot = Knot::corner(knot.anchor);
+        } else {
+            // Like insertion on a finished path, a plain press adds a smooth point even on a straight segment.
+            knot.smooth = true;
+        }
         Some(at)
     }
 
@@ -129,15 +141,17 @@ impl PenTool {
         let draft = &self.shown;
         paint_path(draw, look, view, draft);
         let pointer = cx.pointer.filter(|_| self.sensing).map(|pointer| pointer.pos);
+        let alt_corner = self.alt_corner(draft, cx.mods);
         if let Some(pointer) = pointer
             && self.drag.is_none()
             && !draft.closed
         {
-            let line = next_segment(draft, self.kept, view, pointer);
+            let line = next_segment(draft, self.kept, view, pointer, !alt_corner);
             draw.dashed(&line, Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
         }
         paint_anchors(draw, look, view, draft);
-        if let Some(pointer) = pointer
+        if !alt_corner
+            && let Some(pointer) = pointer
             && self.closes_at(draft, pointer, view, super::tool::reach(cx))
         {
             paint_close_cue(draw, look, view, draft);
@@ -147,9 +161,9 @@ impl PenTool {
 
 /// The screen line of the segment the next click would add: the curve through the anchors and the pointer, from the
 /// last anchor to the pointer.
-fn next_segment(draft: &EditSubpath, kept: usize, view: &CanvasView, pointer: Pos2) -> Vec<Pos2> {
+fn next_segment(draft: &EditSubpath, kept: usize, view: &CanvasView, pointer: Pos2, smooth: bool) -> Vec<Pos2> {
     let mut next = draft.clone();
-    next.knots.push(Knot { smooth: true, ..Knot::corner(view.to_doc(pointer)) });
+    next.knots.push(Knot { smooth, ..Knot::corner(view.to_doc(pointer)) });
     next.reflow_kept(kept);
     let mut line = Vec::new();
     if let [.., a, b] = next.knots.as_slice() {

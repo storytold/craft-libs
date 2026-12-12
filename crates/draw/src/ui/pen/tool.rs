@@ -209,7 +209,8 @@ struct Run {
 ///   follows the pointer while the button is down (past the click slop); a press on the first anchor of 3 or more
 ///   closes at once; a press on another anchor grabs and drags it; the second click of a double click on an anchor
 ///   toggles it between smooth and corner. Every change reflows the handles ([`EditSubpath::reflow_kept`] with
-///   [`kept`](Self::kept)). ⇧ and ⌥ do nothing; the keys and the gesture are the Pen's, and a press on an open path's
+///   [`kept`](Self::kept)). Option alone places, toggles, moves or inserts a corner while drawing a fresh curve. The
+///   keys and the gesture are the Pen's, and a press on an open path's
 ///   end point resumes it. Hover: with two or more anchors a dashed
 ///   preview of the curve the next click makes, with one a dashed line; always drawn, whatever the rubber band
 ///   setting.
@@ -689,11 +690,15 @@ impl PenTool {
             let mut draft = self.shown.clone();
             match drag.kind {
                 Kind::Move(index) => {
+                    let alt_corner = self.alt_corner(&draft, mods);
                     if let Some(k) = draft.knots.get_mut(index) {
                         let by = to - k.anchor;
                         k.anchor += by;
                         k.in_ctrl += by;
                         k.out_ctrl += by;
+                        if alt_corner && k.smooth {
+                            *k = Knot::corner(k.anchor);
+                        }
                         draft.reflow_kept(self.kept);
                         self.change(draft);
                     }
