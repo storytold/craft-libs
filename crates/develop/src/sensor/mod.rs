@@ -9,6 +9,7 @@ pub mod demosaic;
 pub mod gaintable;
 pub mod highlight;
 pub mod opcodes;
+mod saturation;
 pub mod spectral;
 
 pub use craft_color_transform::Mat3;
@@ -135,6 +136,7 @@ impl RawDevelopExt for RawImage {
                 code
             }
         };
+        let saturation = saturation::Saturation::detect(self);
         let scale: Vec<f32> = (0..cpp)
             .map(|s| {
                 let range = self.white_at(s) - self.black.mean();
@@ -152,6 +154,9 @@ impl RawDevelopExt for RawImage {
                     let n = (v - b) * scale[s];
                     row[x * cpp + s] = if n.is_finite() { n } else { 0.0 };
                 }
+            }
+            if let Some(saturation) = &saturation {
+                saturation.mark(row, a.x, a.y + y);
             }
         });
         let cfa = self.cfa.as_ref().map(|c| c.shifted(a.x, a.y));

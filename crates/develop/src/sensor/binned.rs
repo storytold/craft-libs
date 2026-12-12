@@ -84,6 +84,7 @@ fn bin_with_phase_budget(raw: &RawImage, k: usize, clip: f32, keep_max: bool, ph
     } else {
         Some(raw.normalized()?)
     };
+    let saturation = if norm.is_none() { super::saturation::Saturation::detect(raw) } else { None };
     let cfa = cfa.shifted(a.x, a.y);
     let range = raw.white_at(0) - raw.black.mean();
     let scale = if range > 0.0 { 1.0 / range } else { 1.0 };
@@ -114,6 +115,9 @@ fn bin_with_phase_budget(raw: &RawImage, k: usize, clip: f32, keep_max: bool, ph
                         *o = (data.get(base + x) - raw.black.at(c.x + x, y, 0, 1)) * scale;
                     }
                 }
+            }
+            if let Some(saturation) = &saturation {
+                saturation.mark(dst, a.x + c.x, a.y + y);
             }
         }
         let py = (c.y + by * k) % ph;
@@ -256,6 +260,121 @@ mod tests {
             .expect("the generated DNG has a WhiteLevel entry");
         dng.copy_within(white + 12..end + 4, white);
         dng[ifd..ifd + 2].copy_from_slice(&(count - 1).to_le_bytes());
+    }
+
+    fn plateau_dng() -> Vec<u8> {
+        let mosaic = Normalized { width: 128, height: 128, cpp: 1, data: vec![0.; 128 * 128], cfa: Cfa::bayer("RGGB") };
+        let mut raw = raw_from(&mosaic, 122., 4095.);
+        raw.bits = 12;
+        let mut data = vec![0; 128 * 128];
+        for (i, v) in data.iter_mut().enumerate() {
+            let (x, y) = (i % 128, i / 128);
+            *v = if (32..96).contains(&x) && (32..96).contains(&y) { [2959, 2972, 2989, 2980][(y % 2) * 2 + x % 2] } else { 200 + (i % 2101) as u16 };
+        }
+        data[0] = 4095; // one hot pixel is not the sensor saturation point
+        raw.data = RawData::U16(data);
+        let options = craft_raw::DngWriteOptions { compression: craft_raw::DngCompression::Lj92 { tile: 64 }, ..Default::default() };
+        craft_raw::write_dng(&raw, &options).unwrap()
+    }
+
+    #[test]
+    fn missing_dng_white_level_allows_clipped_highlights_to_reconstruct_neutral() {
+        let mut bytes = plateau_dng();
+        let tagged = craft_raw::decode(&bytes).unwrap();
+        omit_white_level(&mut bytes);
+        let raw = craft_raw::decode(&bytes).unwrap();
+        assert_eq!(raw.level_sources.white, craft_raw::LevelSource::Fallback);
+        assert_eq!(raw.white, [4095.]);
+        assert_eq!(raw.data, tagged.data);
+        let wb = [2., 1., 1.6];
+        let (mut rgb, mask) = raw.develop_balanced_masked(Method::Ahd, wb, 0.99).unwrap();
+        highlight::reconstruct(&mut rgb, wb, 0.99);
+        let p = rgb.get(64, 64);
+        assert!((p[0] * wb[0] - p[1]).abs() < 1e-4 && (p[2] * wb[2] - p[1]).abs() < 1e-4, "camera RGB {p:?} with gains {wb:?}");
+        assert_eq!(mask.unwrap()[64 * 128 + 64], highlight::CLIPPED_BITS[0]);
+        let (preview, mask) = raw.develop_binned_masked(2, 0.99).unwrap().unwrap();
+        assert_eq!(mask[32 * 64 + 32], 7);
+        assert_eq!(preview.get(32, 32), [1.; 3]);
+        let original = tagged.normalized().unwrap();
+        let adjusted = raw.normalized().unwrap();
+        assert!(original.data[64 * 128 + 64] < 0.75);
+        assert_eq!(adjusted.data[64 * 128 + 64], 1.);
+        for i in 0..128 * 128 {
+            if original.data[i] < 0.7 {
+                assert_eq!(adjusted.data[i], original.data[i]);
+            }
+        }
+    }
+
+    #[test]
+    fn fallback_white_requires_a_shared_terminal_spike() {
+        let mut bytes = plateau_dng();
+        omit_white_level(&mut bytes);
+        let mut raw = craft_raw::decode(&bytes).unwrap();
+        let unchanged = |raw: &RawImage| {
+            let mut tagged = raw.clone();
+            tagged.level_sources.white = craft_raw::LevelSource::Metadata;
+            assert!(raw.normalized().unwrap() == tagged.normalized().unwrap());
+            assert_eq!(raw.develop_binned_masked(2, 0.99).unwrap().unwrap().1, tagged.develop_binned_masked(2, 0.99).unwrap().unwrap().1);
+        };
+        let original = raw.data.clone();
+        for data in [
+            vec![2960; 128 * 128],
+            (0..128 * 128).map(|i| 500 + ((i / 2) % 80) as u16 * 32).collect(),
+            (0..128 * 128).map(|i| if i % 128 == 0 && i < 128 * 8 { 3000 } else { 500 }).collect(),
+            (0..128 * 128)
+                .map(|i| {
+                    if i < 8192 {
+                        500
+                    } else if i % 2 == 0 {
+                        2900
+                    } else {
+                        3500
+                    }
+                })
+                .collect(),
+            (0..128 * 128)
+                .map(|i| {
+                    if i < 8192 {
+                        500
+                    } else if i < 15000 {
+                        2900
+                    } else {
+                        3700 + (i % 300) as u16
+                    }
+                })
+                .collect(),
+        ] {
+            raw.data = RawData::U16(data);
+            unchanged(&raw);
+        }
+        raw.data = original;
+        raw.format = RawFormat::Nef;
+        unchanged(&raw);
+        raw.format = RawFormat::Dng;
+        raw.data = RawData::F32((0..128 * 128).map(|i| raw.data.get(i)).collect());
+        unchanged(&raw);
+    }
+
+    #[test]
+    fn fallback_white_uses_active_sites_and_keeps_phase_across_crop_offsets() {
+        let mut bytes = plateau_dng();
+        omit_white_level(&mut bytes);
+        let mut raw = craft_raw::decode(&bytes).unwrap();
+        raw.active_area = Rect::new(9, 7, 110, 112);
+        raw.crop = Rect::new(3, 5, 104, 100);
+        if let RawData::U16(d) = &mut raw.data {
+            d[..7 * 128].fill(4095);
+        }
+        let normalized = raw.normalized().unwrap();
+        let (preview, mask) = raw.develop_binned_masked(2, 0.99).unwrap().unwrap();
+        assert_eq!(mask[26 * 52 + 26], 7);
+        assert_eq!(preview.get(26, 26), [1.; 3]);
+        for y in 32..96 {
+            for x in 32..96 {
+                assert_eq!(normalized.data[(y - 7) * 110 + x - 9], 1.);
+            }
+        }
     }
 
     #[test]
