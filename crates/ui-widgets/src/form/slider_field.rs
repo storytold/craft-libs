@@ -99,6 +99,9 @@ pub struct SliderField<'a> {
     /// Range limits, typed-value snapping and model-unit steps still belong to this slider field.
     #[prop]
     number_codec: Option<NumberCodec>,
+    /// The field displays at most this many decimals, cut toward zero. Editing keeps the existing precision.
+    #[prop]
+    truncate_display: Option<usize>,
     /// The change of one arrow press, wheel notch or label scrub point, and by default the grid typed values snap to.
     #[prop(quantity = "step")]
     step: Option<f64>,
@@ -256,6 +259,7 @@ impl<'a> SliderField<'a> {
             layout: SliderFieldLayout::Stacked,
             scale: SliderScale::Linear,
             number_codec: None,
+            truncate_display: None,
             step: None,
             typed_decimals: None,
             round_trip_f32: false,
@@ -325,6 +329,7 @@ impl<'a> SliderField<'a> {
             numeric_range: self.numeric_range.clone(),
             scale: self.scale,
             number_codec: self.number_codec.clone(),
+            truncate_display: self.truncate_display,
             step: self.step,
             typed_decimals: self.typed_decimals,
             round_trip_f32: self.round_trip_f32,
@@ -372,6 +377,7 @@ struct Look {
     numeric_range: Option<RangeInclusive<f64>>,
     scale: SliderScale,
     number_codec: Option<NumberCodec>,
+    truncate_display: Option<usize>,
     step: Option<f64>,
     typed_decimals: Option<usize>,
     round_trip_f32: bool,
@@ -558,6 +564,7 @@ impl Look {
             Some(codec) => field.codec(codec.clone()),
             None => field,
         };
+        let field = if let Some(places) = self.truncate_display { field.truncate_display(places) } else { field };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };

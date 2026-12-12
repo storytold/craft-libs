@@ -266,13 +266,9 @@ impl<V: NumberValue> Ruled<V> {
     pub(super) fn samples(&self, current: &V, fit: super::NumberFit) -> impl Iterator<Item = String> {
         let ranged = fit == super::NumberFit::Range && self.rule.low.is_finite() && self.rule.high.is_finite();
         let samples: Vec<String> = if current.named().is_none() && ranged {
-            // A field that rounds what it commits shows no more places than that.
+            // Cap ordinary samples at the commit precision. A display override keeps its own precision.
             let codec = self.decimals.map_or_else(|| self.inner.clone(), |places| self.inner.clone().at_most(places));
-            let (low, high) = (self.rule.low, self.rule.high);
-            let place = 10f64.powi(-i32::try_from(codec.decimals()).unwrap_or(i32::MAX));
-            let inside = |end: f64, other: f64| (codec.decimals() > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
-            let written = |number: f64| self.written(codec.format(&Some(number)));
-            [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten().map(written).collect()
+            codec.range_samples(&(self.rule.low..=self.rule.high)).map(|text| self.written(text)).collect()
         } else {
             vec![self.format(current)]
         };

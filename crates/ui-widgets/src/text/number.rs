@@ -347,6 +347,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Relative text input still starts from that stored value, before display clamping.
     #[prop]
     clamp_display: bool,
+    /// The decimals shown with truncation. The field's edit precision and step stay as configured.
+    #[prop]
+    truncate_display: Option<usize>,
     /// An empty field means automatic: it shows the "Auto" word as its placeholder.
     #[prop]
     automatic: bool,
@@ -490,6 +493,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             refuse_typed_decimal: false,
             numeric_only: false,
             clamp_display: false,
+            truncate_display: None,
             fixed_decimals: None,
             explicit_plus: false,
             leading_plus_absolute: false,
@@ -790,6 +794,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// reads every length spelling).
     fn number_codec(&self, units: &Units) -> NumberCodec {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
+        let codec = if let Some(places) = self.truncate_display { codec.truncate_display(places) } else { codec };
         let codec = if self.numeric_only { codec.numeric_only() } else { codec };
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
