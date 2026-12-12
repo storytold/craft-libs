@@ -10,6 +10,7 @@ pub(super) struct Saturation<'a> {
     codes: &'a [u16],
     width: usize,
     points: [u16; 4],
+    repaired: Vec<u64>,
 }
 
 impl<'a> Saturation<'a> {
@@ -51,14 +52,24 @@ impl<'a> Saturation<'a> {
         // Independent scene colours can also have peaks. Only trust a
         // common ceiling, allowing a small spread between sensor sites.
         let spread = points.iter().max()? - points.iter().min()?;
-        (f32::from(spread) <= 0.03 * range).then_some(Self { codes, width: raw.width, points })
+        (f32::from(spread) <= 0.03 * range).then_some(Self { codes, width: raw.width, points, repaired: Vec::new() })
+    }
+
+    // Allocate a bit per stored site only on the first successful repair.
+    // Skipped opcodes and sites without usable neighbours still use their original codes.
+    pub(super) fn repaired(&mut self, x: usize, y: usize) {
+        if self.repaired.is_empty() {
+            self.repaired.resize(self.codes.len().div_ceil(64), 0);
+        }
+        let i = y * self.width + x;
+        self.repaired[i / 64] |= 1 << (i % 64);
     }
 
     /// Coordinates are relative to the stored raster, including masked borders.
     pub(super) fn mark(&self, row: &mut [f32], x: usize, y: usize) {
         let start = y * self.width + x;
         for (i, (v, &code)) in row.iter_mut().zip(&self.codes[start..]).enumerate() {
-            if code >= self.points[site(x + i, y)] {
+            if code >= self.points[site(x + i, y)] && (self.repaired.is_empty() || self.repaired[(start + i) / 64] & (1 << ((start + i) % 64)) == 0) {
                 *v = 1.0;
             }
         }

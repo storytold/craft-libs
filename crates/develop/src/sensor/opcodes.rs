@@ -63,7 +63,7 @@ pub(crate) fn max_radius(cx: f64, cy: f64, w: f64, h: f64) -> f64 {
 /// Most pixels one bad-pixel opcode repairs (the list is 64 MB, `fix_pixels`' set about twice that). Uncapped, a
 /// mosaic equal to `FixBadPixelsConstant`'s constant, or one `FixBadPixelsList` rectangle over the image, lists
 /// every pixel: tens of GB at [`crate::MAX_SAMPLES`]. Pixels past the cap, in list order, are left as they are.
-const MAX_BAD_PIXELS: usize = 1 << 22;
+pub(super) const MAX_BAD_PIXELS: usize = 1 << 22;
 
 /// Apply a list to an interleaved `w × h × cpp` buffer. `cfa` (when the data is a mosaic) is used by the
 /// bad-pixel opcodes. `scale` is the value of 1.0 in the buffer: 65535 for list 1 (raw 16-bit values), 1 for
@@ -100,12 +100,22 @@ fn op_cost(op: &Opcode, w: usize, h: usize, cpp: usize) -> usize {
 }
 
 pub fn apply_list(list: &[Opcode], buf: &mut [f32], w: usize, h: usize, cpp: usize, cfa: Option<&Cfa>, scale: f32) {
-    apply_list_capped(list, buf, w, h, cpp, cfa, scale, MAX_BAD_PIXELS);
+    apply_list_capped(list, buf, w, h, cpp, cfa, scale, MAX_BAD_PIXELS, |_, _| {});
 }
 
 /// [`apply_list`] with each bad-pixel opcode repairing at most `max_bad_pixels` pixels.
 #[allow(clippy::too_many_arguments)]
-fn apply_list_capped(list: &[Opcode], buf: &mut [f32], w: usize, h: usize, cpp: usize, cfa: Option<&Cfa>, scale: f32, max_bad_pixels: usize) {
+pub(super) fn apply_list_capped(
+    list: &[Opcode],
+    buf: &mut [f32],
+    w: usize,
+    h: usize,
+    cpp: usize,
+    cfa: Option<&Cfa>,
+    scale: f32,
+    max_bad_pixels: usize,
+    mut repaired: impl FnMut(usize, usize),
+) {
     let mut budget = w.saturating_mul(h).saturating_mul(cpp).max(1).saturating_mul(MAX_LIST_PASSES);
     for op in list {
         let cost = op_cost(op, w, h, cpp);
@@ -182,7 +192,7 @@ fn apply_list_capped(list: &[Opcode], buf: &mut [f32], w: usize, h: usize, cpp: 
                 let c = (*constant as f64 / 65535.0 * scale as f64) as f32;
                 let bad: Vec<(usize, usize)> =
                     (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| cpp == 1 && buf[y * w + x] == c).take(max_bad_pixels).collect();
-                fix_pixels(buf, w, h, cpp, cfa, &bad);
+                fix_pixels(buf, w, h, cpp, cfa, &bad, &mut repaired);
             }
             Opcode::FixBadPixelsList { points, rects, .. } => {
                 let mut bad: Vec<(usize, usize)> =
@@ -198,7 +208,7 @@ fn apply_list_capped(list: &[Opcode], buf: &mut [f32], w: usize, h: usize, cpp: 
                         }
                     }
                 }
-                fix_pixels(buf, w, h, cpp, cfa, &bad);
+                fix_pixels(buf, w, h, cpp, cfa, &bad, &mut repaired);
             }
             _ => {}
         }
@@ -206,7 +216,7 @@ fn apply_list_capped(list: &[Opcode], buf: &mut [f32], w: usize, h: usize, cpp: 
 }
 
 /// Replace listed pixels with the mean of the nearest same-colour neighbours that are not themselves bad.
-fn fix_pixels(buf: &mut [f32], w: usize, h: usize, cpp: usize, cfa: Option<&Cfa>, bad: &[(usize, usize)]) {
+fn fix_pixels(buf: &mut [f32], w: usize, h: usize, cpp: usize, cfa: Option<&Cfa>, bad: &[(usize, usize)], repaired: &mut impl FnMut(usize, usize)) {
     if bad.is_empty() {
         return;
     }
@@ -233,6 +243,7 @@ fn fix_pixels(buf: &mut [f32], w: usize, h: usize, cpp: usize, cfa: Option<&Cfa>
             }
             if n > 0 {
                 buf[(y * w + x) * cpp + p] = sum / n as f32;
+                repaired(x, y);
             }
         }
     }

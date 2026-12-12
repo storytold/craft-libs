@@ -136,7 +136,7 @@ impl RawDevelopExt for RawImage {
                 code
             }
         };
-        let saturation = saturation::Saturation::detect(self);
+        let mut saturation = saturation::Saturation::detect(self);
         let has_list2 = !self.opcodes.list2.is_empty();
         let scale: Vec<f32> = (0..cpp)
             .map(|s| {
@@ -161,7 +161,11 @@ impl RawDevelopExt for RawImage {
             }
         });
         let cfa = self.cfa.as_ref().map(|c| c.shifted(a.x, a.y));
-        opcodes::apply_list(&self.opcodes.list2, &mut out, a.width, a.height, cpp, cfa.as_ref(), 1.0);
+        opcodes::apply_list_capped(&self.opcodes.list2, &mut out, a.width, a.height, cpp, cfa.as_ref(), 1.0, opcodes::MAX_BAD_PIXELS, |x, y| {
+            if let Some(saturation) = &mut saturation {
+                saturation.repaired(a.x + x, a.y + y);
+            }
+        });
         // List2 can attenuate a value at white or mix it into neighbouring
         // samples. Finish the correction on the original exposure before
         // carrying the sensor clip decision into masks and demosaicing.

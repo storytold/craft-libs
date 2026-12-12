@@ -326,6 +326,23 @@ mod tests {
     }
 
     #[test]
+    fn list_two_repair_survives_saturation_marking() {
+        let mut bytes = plateau_dng();
+        omit_white_level(&mut bytes);
+        let mut raw = craft_raw::decode(&bytes).unwrap();
+        raw.opcodes.list2.push(Opcode::FixBadPixelsList { bayer_phase: 0, points: vec![(0, 0)], rects: vec![] });
+        let mut tagged = raw.clone();
+        tagged.level_sources.white = craft_raw::LevelSource::Metadata;
+        let repaired = tagged.normalized().unwrap().data[0];
+        assert!(repaired < 0.5);
+        assert_eq!(raw.normalized().unwrap().data[0], repaired);
+        let (preview, mask) = raw.develop_binned_masked(2, 0.99).unwrap().unwrap();
+        assert_eq!(mask[0], 0);
+        assert_eq!(preview.get(0, 0)[0], repaired);
+        assert_eq!(mask[32 * 64 + 32], 7);
+    }
+
+    #[test]
     fn list_two_scaling_preserves_sensor_clipping_and_unclipped_exposure() {
         use craft_raw::opcodes::Area;
 
