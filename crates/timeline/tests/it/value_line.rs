@@ -545,3 +545,16 @@ fn a_short_level_drag_commits_and_a_still_or_sideways_press_changes_nothing() {
         assert!(line_events(&seen.borrow()).is_empty(), "moved by {by:?}: the level is not touched");
     }
 }
+
+/// A level drag that runs when the tool changes to one that adds keys still ends as a level drag.
+#[trial]
+fn a_level_drag_ends_as_one_when_the_tool_changes_during_it() {
+    let (mut fixture, _, seen) = panel();
+    let from = Place::of(&fixture).at(4.0);
+    fixture.drag_hold_at(from, vec2(0.0, -3.0));
+    assert!(level(&seen.borrow()).is_some(), "premise: the drag runs");
+    seen.borrow_mut().tool = TimelineTool::Pen;
+    fixture.release_at(from + vec2(0.0, -3.0));
+    assert!(committed(&seen.borrow()).is_some(), "the level is committed");
+    assert!(sets(&seen.borrow()).is_empty(), "and no key is added");
+}

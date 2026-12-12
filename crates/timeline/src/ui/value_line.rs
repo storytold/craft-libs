@@ -466,11 +466,11 @@ impl<'a> ValueLine<'a> {
             } else {
                 match press.phase {
                     // A release within the click distance is still a click for the clip under the line.
-                    PressPhase::Release { start, click: true, .. } if !adding => {
-                        events.passed = Some((press.mods, start.origin));
+                    PressPhase::Release { start, click: true, .. } if !adding || level_held => {
+                        events.passed = (!adding).then_some((press.mods, start.origin));
                         events.edit = self.follow(cx, press.phase, axis, |grab| matches!(grab, Grab::Level { .. }));
                     }
-                    PressPhase::Release { start, click: true, .. } if adding => {
+                    PressPhase::Release { start, click: true, .. } => {
                         let at = axis.format.rate.snap_nearest(axis.tick_at(start.origin.x, self.band.left()));
                         let position = self.position_at(at).unwrap_or_else(|| self.position_of(start.origin.y));
                         let before = ValueLineEdit::DeleteKey { at };
