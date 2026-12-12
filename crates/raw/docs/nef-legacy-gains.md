@@ -78,7 +78,10 @@ prefixes fail closed. This is a structural check, not a checksum.
 Split the full mosaic according to its CFA, crop the four planes at the
 decoded crop boundaries divided by two (floor), box resize each and the
 JPEG to 96 by 64 (96 by 72 for Coolpix), and average the two green planes.
-Black was zero throughout. Keep cells with JPEG channels strictly between
+Use the largest embedded JPEG at its stored orientation. For reproducible
+cell counts use Pillow Image.Resampling.BOX on the 8-bit RGB JPEG and
+on each floating-point raw plane. Rounding the JPEG after resizing matters
+at the spread threshold. Black was zero throughout. Keep cells with JPEG channels strictly between
 48 and 235, spread at most 5, and raw R and B above 10. Use spread 20 for
 2996 and 5632, which have no cells at 5. Below, the first pair is the
 decoded R and B multipliers relative to green. The second gives median

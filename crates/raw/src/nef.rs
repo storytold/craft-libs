@@ -82,8 +82,22 @@ fn unmask_0205(payload: &[u8]) -> Option<[u8; 8]> {
 
 /// Older maker notes store big-endian gains inside opaque records even in a little-endian
 /// IFD. Match only measured layouts. Other versions and the NRW use of 0x0014 are unrelated.
-fn legacy_wb(ifd: &Ifd) -> Option<[f32; 3]> {
-    let [r, g, g2, b] = if let Some(craft_tiff::Value::Undefined(data)) = ifd.value(0x0097) {
+fn legacy_wb(mn: &makernote::MakerNote, note: &[u8]) -> Option<[f32; 3]> {
+    // The shared parser permits offsets into the enclosing file for other dialects.
+    // These records belong to a self-contained TIFF inside the Nikon note.
+    if !note.starts_with(b"Nikon\0\x02") {
+        return None;
+    }
+    let tiff = note.get(10..)?;
+    let relative = |offset: u64| usize::try_from(offset.checked_sub(mn.base)?).ok();
+    let dir = relative(mn.ifd.offset)?;
+    let count = usize::from(mn.order.read_u16(tiff, dir)?);
+    tiff.get(dir..)?.get(..2 + 12 * count + 4)?;
+    let entry = mn.ifd.get(0x0097).or_else(|| mn.ifd.get(NRW_DATA))?;
+    let craft_tiff::Value::Undefined(data) = &entry.value else { return None };
+    tiff.get(relative(entry.offset)?..)?.get(..data.len())?;
+
+    let [r, g, g2, b] = if entry.tag == 0x0097 {
         let words = |bytes: &[u8]| -> Option<[u16; 4]> {
             let bytes = bytes.get(..8)?;
             Some(std::array::from_fn(|i| u16::from_be_bytes([bytes[2 * i], bytes[2 * i + 1]])))
@@ -102,7 +116,6 @@ fn legacy_wb(ifd: &Ifd) -> Option<[f32; 3]> {
             _ => return None,
         }
     } else {
-        let craft_tiff::Value::Undefined(data) = ifd.value(NRW_DATA)? else { return None };
         if data.len() != 2560 || data[..12] != [0; 12] || data[12..14] != [2, 0] {
             return None;
         }
@@ -387,7 +400,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         .and_then(|m| m.ifd.f64s(WB_RB_LEVELS))
         .filter(|v| v.len() >= 2 && v[0] > 0.1 && v[1] > 0.1 && v[0] < 10.0 && v[1] < 10.0)
         .map(|v| [v[0] as f32, 1.0, v[1] as f32])
-        .or_else(|| legacy_wb(&mn.as_ref()?.ifd));
+        .or_else(|| legacy_wb(mn.as_ref()?, tiff.exif()?.bytes(t::MAKER_NOTE)?));
     // the converted CYGM data is already balanced
     let wb = if cygm { Some([1.0; 3]) } else { wb };
     let (cfa, assumed_cfa) = match (raw.u64s(t::CFA_REPEAT_PATTERN_DIM).as_deref(), raw.bytes(t::CFA_PATTERN_EP)) {
@@ -864,6 +877,49 @@ mod tests {
             pair.copy_from_slice(&value.to_be_bytes());
         }
         record
+    }
+
+    #[test]
+    fn legacy_wb_must_fit_the_declared_maker_note() {
+        let record = balance_record(b"0103", 140, 20, [512, 256, 384, 256]);
+        let note = balance_note(0x97, record);
+        let file = nef_in(ByteOrder::Little, 1, 12, vec![vec![0; 32]], 4, 4, 4, Some(note));
+        let tag = file.windows(4).position(|w| w == [0x7c, 0x92, 7, 0]).unwrap();
+        let at = u32::from_le_bytes(file[tag + 8..tag + 12].try_into().unwrap()) as usize;
+        let end = file.windows(4).position(|w| w == b"0103").unwrap() + 140;
+        for len in [end - at - 1, 18] {
+            // Leave the actual file intact, but cut off the gain record or the whole directory.
+            let mut short = file.clone();
+            short[tag + 4..tag + 8].copy_from_slice(&(len as u32).to_le_bytes());
+            for mode in [Mode::Header, Mode::Full] {
+                assert_eq!(decode(&short, mode, &Limits::default()).unwrap().wb_multipliers, None);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_wb_rejects_bad_lengths_and_versions_for_each_layout() {
+        for mut record in [
+            balance_record(b"0100", 156, 72, [512, 384, 256, 256]),
+            balance_record(b"0102", 264, 10, [512, 256, 256, 384]),
+            balance_record(b"0103", 140, 20, [512, 256, 384, 256]),
+            balance_record(b"0205", 284, 18, [512, 256, 256, 384]),
+            balance_record(&[0; 4], 2560, 12, [512, 512, 384, 509]),
+        ] {
+            let tag = if record[0] == 0 { 0x14 } else { 0x97 };
+            if record.starts_with(b"0205") {
+                // Zero mask, with the same clear prefix as a normally masked record.
+                record[4..12].copy_from_slice(&[1, 0, 1, 0, 1, 0, 1, 0]);
+            }
+            check_wb(balance_note(tag, record.clone()), Some([2.0, 1.0, 1.5]));
+            for len in [0, 3, 4, record.len() - 1, record.len() + 1] {
+                let mut malformed = record.clone();
+                malformed.resize(len, 0);
+                check_wb(balance_note(tag, malformed), None);
+            }
+            record[if tag == 0x14 { 12 } else { 3 }] ^= 0x80;
+            check_wb(balance_note(tag, record), None);
+        }
     }
 
     #[test]
