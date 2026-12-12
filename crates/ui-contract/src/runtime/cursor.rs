@@ -48,8 +48,7 @@ pub enum WindowsTextCursor {
 /// The cursor a text field asks for under the pointer: the painted I-beam where `env` chooses it
 /// ([`WindowsTextCursor::Painted`]) in a native Windows window, else the system text cursor.
 pub(crate) fn text_field_cursor(env: &crate::runtime::env::Env) -> Cursor {
-    let shell = env.view().shell();
-    if env.get::<WindowsTextCursor>() == WindowsTextCursor::Painted && shell.os == Os::Windows && shell.runtime == Runtime::Native {
+    if env.get::<WindowsTextCursor>() == WindowsTextCursor::Painted && env.os == Os::Windows && env.view().runtime() == Runtime::Native {
         Cursor::Painted(PaintedCursor::IBeam)
     } else {
         Cursor::System(CursorIcon::Text)

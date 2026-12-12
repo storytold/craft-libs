@@ -2,15 +2,18 @@
 //! only the views that read it. Count trials, as relations: how views took part in a pass (`last_pass_memo_runs`).
 
 use craft_keymap::Overrides;
+use craft_ui::bars::{BarItem, BarItems, ItemDisplay};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{ContainerProps, MemoProps, MemoView, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
-use craft_ui::runtime::commands::{self, CommandInput, CommandRef};
+use craft_ui::contract::{Bind, ContainerProps, MemoProps, MemoView, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_ui::display::Kbd;
+use craft_ui::runtime::commands::{self, CommandInput, CommandRef, EditCommands};
 use craft_ui::runtime::env::{Env, EnvValue, with_env};
 use craft_ui::runtime::{frame, pointer};
 use craft_ui::testing::in_audit_run;
 use craft_ui::testing::input::{key_press, text};
 use craft_ui::testing::layout::{in_region, scroll_anchor, scroll_area};
-use craft_ui::testing::{Frames, MemoRun, last_pass_memo_runs, trial};
+use craft_ui::testing::{Frames, MemoRun, audit_replays, last_pass_memo_runs, trial};
+use craft_ui::text::TextField;
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::windows::Windows;
 use egui::{Context, Key, Modifiers, Pos2, Rect, Ui, Vec2, ViewportInfo};
@@ -142,6 +145,51 @@ fn a_shell_change_runs_only_its_readers() {
     assert_eq!(runs_of(&windows.ctx, "Plain"), [MemoRun::Replayed], "a view that does not read the window facts replays");
     windows.frame(vec![], vec![], &mut show);
     assert_eq!(runs_of(&windows.ctx, "WindowState"), [MemoRun::Replayed], "the reader settles on the new facts");
+}
+
+/// Controls that depend on the OS or target runtime (`TextField` cursor policy, command shortcut chords, `Kbd` and
+/// `BarItems`), none of which depend on window geometry or window state.
+#[derive(MemoProps)]
+struct PlatformControls;
+
+fn platform_controls(_: &mut PlatformControls, ui: &mut Ui) {
+    TextField::new("Name", Bind::given(String::from("Layer 1"))).show(ui);
+    Button::new("Undo").command(EditCommands::Undo).show(ui);
+    Kbd::new("Undo").command(EditCommands::Undo).show(ui);
+    BarItems::new(vec![BarItem::new(EditCommands::Undo).display(ItemDisplay::Text)]).label("Edit").show(ui);
+}
+
+/// Resizing the window updates `Input::Shell` (via the safe rect), running views that read `EnvView::shell`, while
+/// views holding text fields, command buttons, shortcut badges and bar items replay without rebuilding.
+#[trial]
+fn a_window_resize_replays_fields_chord_buttons_kbd_and_bar_items() {
+    let controls_box = Rect::from_min_size(Pos2::new(10.0, 120.0), Vec2::new(260.0, 180.0));
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, region(0), |ui| {
+            ui.set_clip_rect(region(0));
+            MemoView::new("window", WindowState, window_state).show(ui);
+        });
+        in_region(ui, controls_box, |ui| {
+            ui.set_clip_rect(controls_box);
+            MemoView::new("controls", PlatformControls, platform_controls).show(ui);
+        });
+    };
+    let mut frames = Frames::new();
+    audit_replays(&frames.ctx, true);
+    frames.screen(Vec2::new(800.0, 600.0));
+    frames.frame(vec![pointer_away()], &mut show);
+    frames.idle(SETTLE, &mut show);
+    assert_eq!(runs_of(&frames.ctx, "PlatformControls"), [MemoRun::Replayed]);
+    assert_eq!(runs_of(&frames.ctx, "WindowState"), [MemoRun::Replayed]);
+
+    frames.screen(Vec2::new(960.0, 720.0));
+    frames.frame(vec![], &mut show);
+    assert_eq!(runs_of(&frames.ctx, "WindowState"), [MemoRun::Ran], "resizing the window moves Input::Shell for true shell readers");
+    assert_eq!(
+        runs_of(&frames.ctx, "PlatformControls"),
+        [MemoRun::Replayed],
+        "fields, command buttons, Kbd and BarItems do not subscribe to Input::Shell on window resize"
+    );
 }
 
 /// A view that shows the character the Q key types.
