@@ -3728,3 +3728,52 @@ fn a_thumbnail_shape_from_a_size_needs_two_positive_sides() {
         assert_eq!(ThumbAspect::of_size(width, height), ThumbAspect::SQUARE, "{width} by {height} is square");
     }
 }
+
+/// A trailing part that shows a state that holds (a layer's lock, photocraft#12662) rests in `text.normal`, not in the
+/// `text.faint` a rail action beside it rests in, so it does not read as disabled.
+#[trial]
+fn an_on_trailing_part_rests_in_full_ink_beside_a_faint_action() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::runtime::env::Env;
+    use egui::Color32;
+    use std::cell::Cell;
+    let inks = Rc::new(Cell::new((Color32::TRANSPARENT, Color32::TRANSPARENT)));
+    let held = inks.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let text = Env::of(ui).tokens.tokens().color.text;
+        let color = |[r, g, b, a]: [u8; 4]| Color32::from_rgba_unmultiplied(r, g, b, a);
+        held.set((color(text.normal.0), color(text.faint.0)));
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Layers").show_items(ui, &source, &mut |key, _| {
+            let (lock, action) = (TrailingPart::new(0), TrailingPart::new(1));
+            ListRow::new(NAMES[*key])
+                .trailing_part(action, TrailingFace::Icon(IconSpec::svg(craft_behavior::IconId::new("settings"))), "Action")
+                .trailing_part(lock, TrailingFace::Icon(IconSpec::svg(craft_behavior::IconId::new("lock"))), "Unlock")
+                .part_on(lock, true)
+        });
+    });
+    fixture.room(Vec2::new(320.0, 200.0));
+    fixture.settle();
+    let (normal, faint) = inks.get();
+    let lock = fixture.by_label("Unlock").expect("the lock is exposed").rect;
+    let action = fixture.by_label("Action").expect("the action is exposed").rect;
+    let shapes = fixture.frame_shapes();
+    let tints = |rect: egui::Rect| {
+        let mut tints: Vec<Color32> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if rect.contains(mesh.calc_bounds().center()) => Some(mesh.vertices.iter().map(|vertex| vertex.color)),
+                _ => None,
+            })
+            .flatten()
+            .filter(|color| color.a() > 0)
+            .collect();
+        tints.dedup();
+        tints
+    };
+    let (lock, action) = (tints(lock), tints(action));
+    assert!(!action.is_empty() && action.iter().all(|tint| *tint == faint), "the action rests in text.faint {faint:?}: {action:?}");
+    assert!(!lock.is_empty() && lock.iter().all(|tint| *tint == normal), "the on lock rests in text.normal {normal:?}: {lock:?}");
+}
