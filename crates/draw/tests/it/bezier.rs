@@ -847,24 +847,35 @@ fn a_wide_or_crossing_handle_of_the_edited_path_off_the_overlay_draws_without_ta
     );
 }
 
-// The feathered edge of a wide handle end paints half a pixel past its stroke, so another path's handle end whose
-// stroke stops a quarter point short of the overlay still draws.
+// Observe the other-path handle marks that survive culling, not the total mesh vertices: a selected anchor
+// can add vertices even when its handle was culled. Keep the selected geometry the same in both sides of each case.
 #[trial]
 fn the_feathered_edge_of_another_paths_handle_end_just_off_the_overlay_draws() {
+    use craft_draw::ui::pen::bezier::laid::take_other_marks;
     let sizes = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
-    let vertices = |listed: bool| {
+    let marks = |out_x: f64, feather_px: f32, layer_scale: f32, revision: Option<u64>| {
         let mut other = path_b();
-        other.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(-17.25, 200.0));
+        other.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(out_x, 200.0));
         let mut h = harness(vec![path_a(), other]);
-        let selection = if listed { sel(1, &[(0, 1)]).also(2, vec![kr(0)]) } else { sel(1, &[(0, 1)]) };
-        h.update(|st| st.selection = selection);
+        h.update(|st| (st.selection, st.revision) = (sel(1, &[(0, 1)]).also(2, vec![kr(0)]), revision));
         let mut root = craft_ui::runtime::env::RootEnv::default();
         root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
         h.fixture.root(root);
-        let shapes = h.fixture.frame_shapes();
-        shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
+        h.fixture.frame_shapes();
+        h.fixture.ctx().tessellation_options_mut(|options| options.feathering_size_in_pixels = feather_px);
+        if (layer_scale - 1.0).abs() > f32::EPSILON {
+            h.fixture.ctx().set_transform_layer(egui::LayerId::background(), egui::emath::TSTransform::from_scaling(layer_scale));
+        }
+        take_other_marks();
+        h.fixture.frame_shapes();
+        take_other_marks().expect("the overlay painted")
     };
-    assert!(vertices(true) > vertices(false), "the handle end 17.25 points off the overlay paints its feathered edge into it");
+    for revision in [None, Some(1)] {
+        assert_eq!(marks(-20.0, 1.0, 1.0, revision), 0, "{revision:?}: the ordinary feather cannot reach");
+        assert_eq!(marks(-20.0, 8.0, 1.0, revision), 1, "{revision:?}: a wider feather reaches the overlay");
+        assert_eq!(marks(-19.5, 1.0, 1.0, revision), 0, "{revision:?}: the ordinary scale cannot reach");
+        assert_eq!(marks(-19.5, 1.0, 0.25, revision), 1, "{revision:?}: shrinking the layer increases feather reach in its points");
+    }
 }
 
 // One anchor selected over all paths shows its handles; one in each path is two, so none.
