@@ -82,10 +82,7 @@ fn an_xyz_a2b_only_profile_round_trips_as_a_destination() {
 
 #[test]
 fn an_intent_specific_a2b_inverse_is_only_reported_for_its_own_intent() {
-    for (index, present, absent) in [
-        (1, Intent::RelativeColorimetric, Intent::Saturation),
-        (2, Intent::Saturation, Intent::RelativeColorimetric),
-    ] {
+    for (index, present, absent) in [(1, Intent::RelativeColorimetric, Intent::Saturation), (2, Intent::Saturation, Intent::RelativeColorimetric)] {
         let mut p = with_input_curves(Curve::Identity);
         p.a2b.swap(0, index);
         assert!(p.supports_intent(present, false));

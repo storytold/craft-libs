@@ -534,8 +534,7 @@ impl Profile {
         if self.b2a[i].is_some() || (self.a2b[i].is_some() && self.invertible_a2b(intent).is_some()) {
             return true;
         }
-        self.b2a.iter().all(Option::is_none)
-            && (self.color_space != ColorSpace::Rgb || (self.matrix.is_some() && self.trc.is_some()))
+        self.b2a.iter().all(Option::is_none) && (self.color_space != ColorSpace::Rgb || (self.matrix.is_some() && self.trc.is_some()))
     }
 
     /// Stages mapping normalised device values to the float PCS.
