@@ -738,7 +738,17 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 // Only table marks keep their table context; a plain paragraph would carry
                 // a `RowInfo` (about 300 bytes) it never uses.
                 let row = row.is_table().then(|| Box::new(row));
+                // A paragraph that changes only part of its style's frame keeps the rest of it.
+                if pb.props.frame.is_none() && sprm::iter(papx).any(|p| fmt::is_frame_sprm(p.op)) {
+                    pb.props.frame = pb.props.style.as_deref().and_then(|id| ctx.sheet.get(id)).and_then(|s| s.para.frame.clone());
+                }
                 apply_para_sprms(&mut pb.props, papx, ctx.revs);
+                fmt::settle_drop_cap(&mut pb.props);
+                // In a table, the frame sprms of the cells' paragraphs position the table, not
+                // the paragraph: Word gives such a paragraph no frame.
+                if row.is_some() {
+                    pb.props.frame = None;
+                }
                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
                 pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);

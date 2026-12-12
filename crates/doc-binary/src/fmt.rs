@@ -2,7 +2,8 @@
 
 use craft_wordmodel::Rgb;
 use craft_wordmodel::props::{
-    Align, Border, BorderStyle, Borders, CharProps, Highlight, LineSpacing, ParaProps, TabAlign, TabLeader, TabStop, TextColor, Underline, VertAlign,
+    Align, Border, BorderStyle, Borders, CharProps, Highlight, LineSpacing, ParaProps, TabAlign, TabLeader, TabStop, TextColor, TextFrame, Underline,
+    VertAlign,
 };
 use craft_wordmodel::styles::{Style, StyleKind, StyleSheet};
 
@@ -46,6 +47,17 @@ const P_KEEP: u16 = 0x2405; // keep lines together
 const P_KEEP_FOLLOW: u16 = 0x2406; // keep with next
 const P_PAGE_BREAK_BEFORE: u16 = 0x2407;
 const P_OUTLVL: u16 = 0x2640;
+// Frames and drop caps ([MS-DOC] §2.6.2): the anchors, position, size, wrapping, distances from
+// the text, and the drop cap.
+const P_PC: u16 = 0x261B;
+const P_DXA_ABS: u16 = 0x8418;
+const P_DYA_ABS: u16 = 0x8419;
+const P_DXA_WIDTH: u16 = 0x841A;
+const P_WR: u16 = 0x2423;
+const P_W_HEIGHT_ABS: u16 = 0x442B;
+const P_DCS: u16 = 0x442C;
+const P_DYA_FROM_TEXT: u16 = 0x842E;
+const P_DXA_FROM_TEXT: u16 = 0x842F;
 // Paragraph borders ([MS-DOC] §2.6.2). The 80 forms carry a Brc80 (palette colour), the
 // newer ones a BrcOperand: cb(1) + Brc(8, with a full COLORREF).
 const P_BRC_TOP80: u16 = 0x6424;
@@ -433,7 +445,104 @@ pub(crate) fn apply_para(p: &mut ParaProps, prl: &Prl) {
                 set_border(p, prl.op, b);
             }
         }
+        P_PC | P_DXA_ABS | P_DYA_ABS | P_DXA_WIDTH | P_WR | P_W_HEIGHT_ABS | P_DYA_FROM_TEXT | P_DXA_FROM_TEXT => apply_frame(p, prl),
+        // DCS: bits 0-2 the kind (1 dropped, 2 in the margin), bits 3-7 the lines.
+        P_DCS => {
+            if let Some(&b) = prl.operand.first() {
+                let (kind, lines) = (b & 7, (b >> 3) & 31);
+                if matches!(kind, 1 | 2) && lines > 0 {
+                    p.drop_cap = Some(lines.min(10));
+                    p.drop_cap_margin = (kind == 2).then_some(true);
+                } else if kind == 0 {
+                    p.drop_cap = Some(0);
+                    p.drop_cap_margin = None;
+                    p.drop_cap_distance = None;
+                }
+            }
+        }
         _ => {}
+    }
+}
+
+/// Whether `op` is a frame sprm (the drop cap's `sprmPDcs` is not one).
+pub(crate) fn is_frame_sprm(op: u16) -> bool {
+    matches!(op, P_PC | P_DXA_ABS | P_DYA_ABS | P_DXA_WIDTH | P_WR | P_W_HEIGHT_ABS | P_DYA_FROM_TEXT | P_DXA_FROM_TEXT)
+}
+
+/// A frame sprm changes the paragraph's frame, making one with Word's defaults (anchored to the
+/// margin and the column, wrapping automatically) when it has none.
+fn apply_frame(p: &mut ParaProps, prl: &Prl) {
+    let len = |v: i16| (f32::from(v) / 20.0).clamp(-1584.0, 1584.0);
+    let Some(v) = u16_of(prl) else {
+        // sprmPPc and sprmPWr have one-byte operands; a two-byte sprm cut short makes no frame.
+        let (Some(&b), P_PC | P_WR) = (prl.operand.first(), prl.op) else { return };
+        let f = p.frame.get_or_insert_with(default_frame);
+        match prl.op {
+            P_PC => {
+                match (b >> 4) & 3 {
+                    0 => f.v_anchor = "margin".into(),
+                    1 => f.v_anchor = "page".into(),
+                    2 => f.v_anchor = "text".into(),
+                    _ => {}
+                }
+                match (b >> 6) & 3 {
+                    0 => f.h_anchor = "text".into(),
+                    1 => f.h_anchor = "margin".into(),
+                    2 => f.h_anchor = "page".into(),
+                    _ => {}
+                }
+            }
+            P_WR => match b {
+                0 => f.wrap = "auto".into(),
+                1 => f.wrap = "notBeside".into(),
+                2 => f.wrap = "around".into(),
+                _ => {}
+            },
+            _ => {}
+        }
+        return;
+    };
+    let f = p.frame.get_or_insert_with(default_frame);
+    match prl.op {
+        P_DXA_ABS => match v as i16 {
+            -4 => (f.x_align, f.x) = (Some("center".into()), 0.0),
+            -8 => (f.x_align, f.x) = (Some("right".into()), 0.0),
+            -12 => (f.x_align, f.x) = (Some("inside".into()), 0.0),
+            -16 => (f.x_align, f.x) = (Some("outside".into()), 0.0),
+            x => (f.x_align, f.x) = (None, len(x)),
+        },
+        P_DYA_ABS => match v as i16 {
+            -4 => (f.y_align, f.y) = (Some("top".into()), 0.0),
+            -8 => (f.y_align, f.y) = (Some("center".into()), 0.0),
+            -12 => (f.y_align, f.y) = (Some("bottom".into()), 0.0),
+            y => (f.y_align, f.y) = (None, len(y)),
+        },
+        // 0 fits the text.
+        P_DXA_WIDTH => f.w = (v != 0).then(|| len((v as i16).saturating_abs())),
+        // Bit 15: at least, else exact; 0 fits the text.
+        P_W_HEIGHT_ABS => {
+            f.h = (v & 0x7FFF != 0).then(|| len((v & 0x7FFF) as i16));
+            f.h_exact = f.h.is_some() && v & 0x8000 == 0;
+        }
+        P_DYA_FROM_TEXT => f.v_space = len(v as i16).max(0.0),
+        P_DXA_FROM_TEXT => f.h_space = len(v as i16).max(0.0),
+        _ => {}
+    }
+}
+
+/// A frame before any sprm sets its parts.
+fn default_frame() -> TextFrame {
+    TextFrame { v_anchor: "margin".into(), h_anchor: "text".into(), wrap: "auto".into(), ..Default::default() }
+}
+
+/// After a grpprl: a paragraph that is a drop cap has no frame, and keeps the frame's distance
+/// from the text as the drop cap's (as the `.docx` reader reads a `w:framePr` with `w:dropCap`).
+pub(crate) fn settle_drop_cap(p: &mut ParaProps) {
+    if p.drop_cap.is_some_and(|n| n > 0)
+        && let Some(f) = p.frame.take()
+        && f.h_space > 0.0
+    {
+        p.drop_cap_distance = Some(f.h_space.min(craft_wordmodel::resolve::MAX_DROP_CAP_DISTANCE));
     }
 }
 
@@ -578,4 +687,5 @@ fn apply_chain_para(para: &mut ParaProps, grpprl: &[u8]) {
             apply_para(para, &prl);
         }
     }
+    settle_drop_cap(para);
 }

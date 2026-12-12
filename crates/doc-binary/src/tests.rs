@@ -847,6 +847,97 @@ fn paragraph_props_and_heading_style() {
     assert_eq!(p1.props.style.as_deref(), Some("Normal"));
 }
 
+/// Frames and drop caps (storytold/craft-libs#1821): a footer's page number set right in a frame,
+/// and a drop cap, are not text in the flow.
+#[test]
+fn frames_and_drop_caps_are_read() {
+    let frame = grpprl(&[
+        (0x261B, &[0x50]),
+        (0x8418, &(-8i16).to_le_bytes()),
+        (0x8419, &(-4i16).to_le_bytes()),
+        (0x841A, &1600i16.to_le_bytes()),
+        (0x2423, &[0x02]),
+        (0x442B, &0x812Cu16.to_le_bytes()),
+        (0x842E, &40i16.to_le_bytes()),
+        (0x842F, &20i16.to_le_bytes()),
+    ]);
+    let spec = RichSpec {
+        text: "12\rHi\rT\r",
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+        fonts: vec!["Times New Roman"],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![(0, 0, frame), (3, 0, Vec::new()), (6, 0, grpprl(&[(0x442C, &[0x19, 0x00])]))],
+    };
+    let doc = read(&rich_doc(&spec)).expect("opens");
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    let f = ps[0].props.frame.as_ref().expect("the page number is in a frame");
+    assert_eq!((f.v_anchor.as_str(), f.h_anchor.as_str(), f.wrap.as_str()), ("page", "margin", "around"));
+    assert_eq!((f.x_align.as_deref(), f.y_align.as_deref()), (Some("right"), Some("top")));
+    assert_eq!((f.w, f.h, f.h_exact), (Some(80.0), Some(15.0), false));
+    assert_eq!((f.v_space, f.h_space), (2.0, 1.0));
+    assert_eq!(ps[1].props.frame, None, "a paragraph with no frame sprm is not framed");
+    assert_eq!((ps[2].props.drop_cap, ps[2].props.frame.as_ref()), (Some(3), None));
+}
+
+/// A paragraph that changes part of its style's frame keeps the rest of it; a drop cap in the
+/// margin keeps its distance from the text, and its frame is none.
+#[test]
+fn a_paragraph_changes_only_part_of_its_styles_frame() {
+    let style_frame = grpprl(&[
+        (0x261B, &[0x50]),
+        (0x8418, &720i16.to_le_bytes()),
+        (0x8419, &1440i16.to_le_bytes()),
+        (0x841A, &2880i16.to_le_bytes()),
+        (0x442B, &0x0258u16.to_le_bytes()),
+    ]);
+    let spec = RichSpec {
+        text: "a\rb\rc\r",
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new()), (1, 0, "Boxed", style_frame, Vec::new())],
+        fonts: vec!["Times New Roman"],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![
+            (0, 1, grpprl(&[(0x8418, &(-4i16).to_le_bytes())])),
+            (2, 1, Vec::new()),
+            (4, 0, grpprl(&[(0x442C, &[0x12, 0x00]), (0x842F, &40i16.to_le_bytes())])),
+        ],
+    };
+    let doc = read(&rich_doc(&spec)).expect("opens");
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    let f = ps[0].props.frame.as_ref().expect("framed");
+    assert_eq!(f.x_align.as_deref(), Some("center"));
+    assert_eq!((f.y, f.w, f.h, f.h_exact), (72.0, Some(144.0), Some(30.0), true), "the rest is the style's");
+    assert_eq!((f.v_anchor.as_str(), f.h_anchor.as_str()), ("page", "margin"));
+    assert_eq!(ps[1].props.frame, None, "a paragraph that says nothing of it inherits the style's frame");
+    let p = &ps[2].props;
+    assert_eq!((p.drop_cap, p.drop_cap_margin, p.drop_cap_distance, &p.frame), (Some(2), Some(true), Some(2.0), &None));
+}
+
+/// In a table, the cells' frame sprms position the table: the cell paragraphs take no frame.
+#[test]
+fn a_paragraph_in_a_table_takes_no_frame() {
+    let framed = grpprl(&[(0x2416, &[0x01]), (0x261B, &[0x50]), (0x8418, &(-8i16).to_le_bytes())]);
+    let ttp: Vec<u8> = [grpprl(&[(0x2416, &[0x01]), (0x2417, &[0x01]), (0x261B, &[0x50])]), t_def_table(&[0, 2880])].concat();
+    let text = "a\u{7}\u{7}tail\r";
+    let spec = StructSpec {
+        text,
+        header_stories: vec![],
+        sections: vec![(text.chars().count() as u32, Vec::new())],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![(0, 0, framed), (2, 0, ttp), (3, 0, Vec::new())],
+        plf_lst: Vec::new(),
+        plf_lfo: Vec::new(),
+        note_stories: vec![],
+        endnote_stories: vec![],
+        extra_pairs: Vec::new(),
+        data_stream: Vec::new(),
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let tbl = doc.body.iter().find_map(|b| b.as_table()).expect("table");
+    let cell = tbl.rows[0].cells[0].blocks.iter().find_map(|b| b.as_para()).expect("cell paragraph");
+    assert_eq!(cell.text, "a");
+    assert_eq!(cell.props.frame, None);
+}
+
 /// #534: Chinese theses set a first-line indent of two characters (`sprmPDxaLeft1`, whose operand
 /// is two bytes, plus `sprmPDxcLeft1` in hundredths of a character), and exact line spacing as a
 /// negative LSPD `dyaLine`. Both were lost: the indent read as four bytes, and exact 20pt as
