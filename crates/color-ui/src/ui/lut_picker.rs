@@ -394,10 +394,11 @@ fn file_name(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use craft_ui::testing::trial;
 
-    #[test]
+    #[trial]
     fn load_prompt_separates_the_action_from_presets_and_folder_files() {
         let words = LutWords::default();
         let path = PathBuf::from("Film.cube");
