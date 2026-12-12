@@ -42,6 +42,7 @@
 //! | `srw` | Samsung SRW: the uncompressed variants (compression 32769 words, 32770 at 12 bits packed) |
 //! | `hasselblad` | Hasselblad 3FR and FFF (and other CFA TIFFs in the DNG layout without a DNG version): uncompressed and Hasselblad's lossless JPEG; implies `dng` |
 //!
+//! The `headerless` feature decodes verified CHDK sensor layouts.
 //! [`probe`] names every container it can tell apart whatever the features; [`RawFormat::is_supported`] says
 //! whether this build decodes one.
 //!
@@ -80,6 +81,7 @@ mod erf;
 pub mod gaintable;
 #[cfg(feature = "hasselblad")]
 mod hasselblad;
+mod headerless;
 // (the Huffman difference decoder Pentax, Nikon, Panasonic and Sony codings share)
 #[cfg(feature = "arw")]
 mod arw;
@@ -387,6 +389,8 @@ pub enum RawFormat {
     Mef,
     /// Another TIFF-based raw (3FR, IIQ, ERF, KDC, DCR, MOS, …).
     OtherTiff,
+    /// A measured, headerless sensor layout. Identification is statistical.
+    Headerless,
 }
 
 impl RawFormat {
@@ -395,6 +399,7 @@ impl RawFormat {
     pub fn is_supported(self) -> bool {
         (self == RawFormat::Dng && cfg!(feature = "dng"))
             || (self == RawFormat::Crw && cfg!(feature = "crw"))
+            || (self == RawFormat::Headerless && cfg!(feature = "headerless"))
             || (self == RawFormat::CfaTiff && cfg!(feature = "hasselblad"))
             || (self == RawFormat::KodakDcs && cfg!(feature = "kodak"))
             || (self == RawFormat::Mrw && cfg!(feature = "mrw"))
@@ -412,8 +417,14 @@ impl RawFormat {
     }
 }
 
-/// Recognise a raw file from its first bytes / TIFF structure.
+/// Recognise a raw file by signature or TIFF structure. For a known headerless size,
+/// test distributed samples of the full input (see docs/headerless.md).
 pub fn probe(bytes: &[u8]) -> Option<RawFormat> {
+    probe_layout(bytes, &mut None)
+}
+
+// Keep the matched sensor layout for decode so it never repeats the sample probe.
+fn probe_layout(bytes: &[u8], layout: &mut Option<headerless::Layout>) -> Option<RawFormat> {
     if bytes.len() >= 12 && &bytes[4..12] == b"ftypcrx " {
         return Some(RawFormat::Cr3);
     }
@@ -439,7 +450,10 @@ pub fn probe(bytes: &[u8]) -> Option<RawFormat> {
     if bytes.len() >= 10 && bytes.starts_with(b"II*\0") && &bytes[8..10] == b"CR" {
         return Some(RawFormat::Cr2);
     }
-    let (_, _) = Tiff::sniff(bytes)?;
+    if Tiff::sniff(bytes).is_none() {
+        *layout = headerless::identify(bytes);
+        return layout.map(|_| RawFormat::Headerless);
+    }
     let opts = craft_tiff::ParseOptions { max_ifds: 256, ..Default::default() };
     let t = Tiff::parse_with(bytes, &opts).ok()?;
     let ifd0 = t.ifds.first()?;
@@ -702,11 +716,14 @@ fn decode_in(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> {
 fn decode_format(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> {
     // (unused when every format feature is off)
     let _ = (mode, limits);
-    match probe(bytes).ok_or(RawError::NotRaw)? {
+    let mut layout = None;
+    match probe_layout(bytes, &mut layout).ok_or(RawError::NotRaw)? {
         #[cfg(feature = "dng")]
         RawFormat::Dng => dng::decode(bytes, mode, limits),
         #[cfg(feature = "crw")]
         RawFormat::Crw => crw::decode(bytes, mode, limits),
+        #[cfg(feature = "headerless")]
+        RawFormat::Headerless => headerless::decode(layout.ok_or(RawError::NotRaw)?, bytes, mode, limits),
         #[cfg(feature = "hasselblad")]
         RawFormat::CfaTiff => hasselblad::decode(bytes, mode, limits),
         #[cfg(feature = "kodak")]
