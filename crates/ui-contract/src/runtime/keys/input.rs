@@ -1074,23 +1074,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     if batch.refused {
         crate::runtime::frame::refuse(ctx);
     }
-    with(ctx, viewport, |stage| {
-        stage.releases = batch
-            .releases
-            .iter()
-            .map(|release| {
-                (
-                    release.key,
-                    super::KeyRelease {
-                        pointer: release.pointer,
-                        escape_before: batch.escapes.iter().any(|escape| !escape.repeat && escape.place < release.place),
-                        presses_before: batch.pointer_presses.iter().filter(|(place, _)| *place < release.place).map(|(_, pos)| *pos).collect(),
-                    },
-                )
-            })
-            .collect();
-        stage.batch = batch;
-    });
+    with(ctx, viewport, |stage| stage.batch = batch);
     (trimmed || events.len() != before, later, split)
 }
 

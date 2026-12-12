@@ -292,3 +292,24 @@ fn a_release_without_its_press_is_not_routed() {
     frames.idle(1, &mut show);
     assert!(log.borrow().is_empty(), "a key the window never saw go down reports no release: {:?}", log.borrow());
 }
+
+/// `keys::release` is the pass's own, as `pass_events` is: the pass egui discards and reruns reads no release.
+#[trial]
+fn a_release_is_read_in_the_pass_that_has_it_and_not_in_its_discard_rerun() {
+    let (mut frames, mut show, _log) = focused_reader();
+    let read: RefCell<Vec<(usize, bool, usize)>> = RefCell::new(Vec::new());
+    let events = vec![key_press(Key::ArrowRight, Modifiers::NONE), key_release(Key::ArrowRight, Modifiers::NONE)];
+    frames.frame(events, |ui| {
+        let ctx = ui.ctx().clone();
+        if ctx.current_pass_index() == 0 {
+            ctx.request_discard("the release frame runs twice");
+        }
+        show(ui);
+        let seen = craft_ui::runtime::keys::release(&ctx, KeymapKey::Right).is_some();
+        read.borrow_mut().push((ctx.current_pass_index(), seen, craft_ui::runtime::keys::pass_events(&ctx).len()));
+    });
+    let read = read.into_inner();
+    assert_eq!(read.len(), 2, "the frame runs a discard pass: {read:?}");
+    assert!(read[0].1 && read[0].2 > 0, "the first pass reads the release and its events: {read:?}");
+    assert!(!read[1].1 && read[1].2 == 0, "the rerun reads no release, as it reads no events: {read:?}");
+}
