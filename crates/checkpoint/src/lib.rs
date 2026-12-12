@@ -35,8 +35,17 @@ const MAX_STEPS: usize = 20_000_000;
 const MAX_STACK: usize = 1 << 20;
 const MAX_MEMO: usize = 1 << 22;
 const MAX_ITEMS: usize = 1 << 24;
-/// Most dictionaries and lists made: each is kept until the description is read, even once nothing refers to it.
-const MAX_CONTAINERS: usize = 1 << 20;
+/// Most bytes set aside for dictionaries and lists: each is kept until the description is read, even once nothing refers
+/// to it, and one that holds a single item has room for several.
+const MAX_RETAINED: usize = 256 << 20;
+/// Bytes charged for an empty dictionary or list, and for each item put in one: the most a container that doubles as it
+/// grows sets aside for it (a key index also keeps some of its slots free).
+const DICT: usize = 2 * (size_of::<Vec<(Value, Value)>>() + size_of::<HashMap<String, usize>>());
+const DICT_ITEM: usize = 2 * size_of::<(Value, Value)>() + 3 * (size_of::<(String, usize)>() + 1);
+const LIST: usize = 2 * size_of::<Vec<Value>>();
+const LIST_ITEM: usize = 2 * size_of::<Value>();
+/// Items charged on top when a container gets its first: it makes room for four at once.
+const FIRST: usize = 2;
 /// Most dimensions a tensor may have.
 const MAX_DIMS: usize = 8;
 /// Most files the archive may list (a checkpoint has one per storage, plus a few).
@@ -116,6 +125,14 @@ struct Machine<'a> {
     items: usize,
     /// Bytes copied by memo references and `DUP` so far.
     copied: usize,
+    /// Bytes charged for dictionaries and lists so far.
+    retained: usize,
+}
+
+/// Charge `bytes` to the budget of dictionaries and lists, before they are set aside.
+fn retain(retained: &mut usize, bytes: usize) -> Result<(), Error> {
+    *retained = retained.saturating_add(bytes);
+    if *retained > MAX_RETAINED { format("the description's dictionaries and lists take too much memory") } else { Ok(()) }
 }
 
 /// About how many bytes a copy of `v` takes: the value itself, and what it holds on the heap (dictionaries and lists are
@@ -134,7 +151,18 @@ fn cost(v: &Value) -> usize {
 
 impl<'a> Machine<'a> {
     fn new(code: &'a [u8]) -> Self {
-        Machine { code, at: 0, stack: Vec::new(), memo: HashMap::new(), dicts: Vec::new(), keys: Vec::new(), lists: Vec::new(), items: 0, copied: 0 }
+        Machine {
+            code,
+            at: 0,
+            stack: Vec::new(),
+            memo: HashMap::new(),
+            dicts: Vec::new(),
+            keys: Vec::new(),
+            lists: Vec::new(),
+            items: 0,
+            copied: 0,
+            retained: 0,
+        }
     }
 
     /// A tuple of `items`, refused when tuples are nested too deeply.
@@ -249,11 +277,14 @@ impl<'a> Machine<'a> {
             let mut it = items.into_iter();
             while let (Some(k), Some(v)) = (it.next(), it.next()) {
                 // a key set again replaces its value, as Python's SETITEM does
-                if let Value::Str(name) = &k {
-                    if let Some(slot) = keys.get(name).and_then(|&i| dict.get_mut(i)) {
-                        slot.1 = v;
-                        continue;
-                    }
+                let name = if let Value::Str(name) = &k { Some(name) } else { None };
+                if let Some(slot) = name.and_then(|n| keys.get(n)).and_then(|&i| dict.get_mut(i)) {
+                    slot.1 = v;
+                    continue;
+                }
+                let slots = if dict.is_empty() { 1 + FIRST } else { 1 };
+                retain(&mut self.retained, slots * DICT_ITEM + name.map_or(0, String::len))?;
+                if let Some(name) = name {
                     keys.insert(name.clone(), dict.len());
                 }
                 dict.push((k, v));
@@ -266,7 +297,10 @@ impl<'a> Machine<'a> {
     fn append(&mut self, items: Vec<Value>) -> Result<(), Error> {
         self.count(items.len())?;
         if let Value::List(l) = *self.top()? {
-            self.lists.get_mut(l).ok_or_else(|| Error::Format("a list is missing".into()))?.extend(items);
+            let list = self.lists.get_mut(l).ok_or_else(|| Error::Format("a list is missing".into()))?;
+            let slots = items.len().saturating_add(if list.is_empty() { FIRST } else { 0 });
+            retain(&mut self.retained, slots.saturating_mul(LIST_ITEM))?;
+            list.extend(items);
         }
         Ok(())
     }
@@ -350,18 +384,9 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// Room for one more dictionary or list.
-    fn container(&self) -> Result<(), Error> {
-        if self.dicts.len().saturating_add(self.lists.len()) >= MAX_CONTAINERS {
-            format("the description makes too many dictionaries and lists")
-        } else {
-            Ok(())
-        }
-    }
-
     fn new_dict(&mut self) -> Result<Value, Error> {
         self.count(1)?;
-        self.container()?;
+        retain(&mut self.retained, DICT)?;
         self.dicts.push(Vec::new());
         self.keys.push(HashMap::new());
         Ok(Value::Dict(self.dicts.len() - 1))
@@ -402,7 +427,7 @@ impl<'a> Machine<'a> {
                 }
                 b']' => {
                     self.count(1)?;
-                    self.container()?;
+                    retain(&mut self.retained, LIST)?;
                     self.lists.push(Vec::new());
                     self.push(Value::List(self.lists.len() - 1))?
                 }
@@ -953,10 +978,16 @@ mod tests {
         copies.extend(std::iter::repeat_n([b'h', 0], 400).flatten());
         copies.push(b'.');
         assert!(matches!(describe(&copies), Err(Error::Format(m)) if m.contains("copies")));
-        // dictionaries and lists made and dropped are still kept, so how many are made is bounded
-        let mut made = vec![0x80, 2];
-        made.extend(std::iter::repeat_n(*b"}0]0", 600_000).flatten());
-        made.push(b'.');
-        assert!(matches!(describe(&made), Err(Error::Format(m)) if m.contains("dictionaries and lists")));
+        // dictionaries and lists made and dropped are still kept, so the memory they take is bounded: many empty ones,
+        // and fewer that hold one item each (which make room for several)
+        let empty = (b"}0]0".as_slice(), 2_000_000);
+        let dicts = (b"}K\x00K\x00s0".as_slice(), 500_000);
+        let lists = (b"]K\x00a0".as_slice(), 800_000);
+        for (each, times) in [empty, dicts, lists] {
+            let made = [&[0x80, 2], each.repeat(times).as_slice(), b"}."].concat();
+            assert!(matches!(describe(&made), Err(Error::Format(m)) if m.contains("too much memory")));
+            let few = [&[0x80, 2], each.repeat(times / 100).as_slice(), b"}."].concat();
+            assert_eq!(describe(&few).map(|w| w.len()), Ok(0), "fewer of them are read");
+        }
     }
 }

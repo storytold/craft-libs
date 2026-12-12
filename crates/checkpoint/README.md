@@ -47,6 +47,6 @@ the application.
 | Files in the archive; bytes of its list of files | 65,535; 1 MiB |
 | Opcodes run | 20,000,000 |
 | Stack entries; memo entries; container items | 1,048,576; 4,194,304; 16,777,216 |
-| Dictionaries and lists made | 1,048,576 |
+| Memory set aside for dictionaries and lists | 256 MiB |
 | Bytes copied by memo references and `DUP` | 256 MiB |
 | Tuple nesting; tensor dimensions | 32; 8 |
