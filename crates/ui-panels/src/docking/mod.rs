@@ -448,8 +448,8 @@ impl<P: Clone + Send + Sync> SplitFrames<P> {
             })
             .collect();
         SplitFrames {
-            groups: SplitGroups { anchors: Arc::from(anchors), rects: Arc::from(rects) },
-            docks: SplitDocks { edges: Arc::from(edges), rects: Arc::from(dock_rects) },
+            groups: SplitGroups { owner: None, anchors: Arc::from(anchors), rects: Arc::from(rects) },
+            docks: SplitDocks { owner: None, edges: Arc::from(edges), rects: Arc::from(dock_rects) },
             handles,
         }
     }
@@ -463,14 +463,22 @@ impl<P: Clone + Send + Sync> SplitFrames<P> {
 /// body runs in: at the measuring run's rect, or at the real run's after its divider edits.
 #[derive(Clone, PartialEq, crate::contract::MemoProps)]
 struct SplitGroups<P: Send + Sync> {
-    #[memo_props(hash = "a split area's anchors are plain panel values it keys by their hash")]
+    owner: Option<egui::Id>,
+    #[memo_props(
+        covered_by = "owner",
+        reason = "only the split area's own body context reads its frames (`SplitFramesCx`), never a memoized view inside it"
+    )]
     anchors: Arc<[P]>,
+    #[memo_props(
+        covered_by = "owner",
+        reason = "only the split area's own body context reads its frames (`SplitFramesCx`), never a memoized view inside it"
+    )]
     rects: Arc<[Rect]>,
 }
 
 impl<P: Send + Sync> SplitGroups<P> {
     fn empty() -> Self {
-        SplitGroups { anchors: Arc::from(Vec::new()), rects: Arc::from(Vec::new()) }
+        SplitGroups { owner: None, anchors: Arc::from(Vec::new()), rects: Arc::from(Vec::new()) }
     }
 }
 
@@ -483,14 +491,22 @@ impl<P: Clone + PartialEq + Hash + Send + Sync + 'static> EnvValue for SplitGrou
 /// The docks of the innermost split area, each window edge with its rect, laid out as [`SplitGroups`] are.
 #[derive(Clone, PartialEq, crate::contract::MemoProps)]
 struct SplitDocks {
-    #[memo_props(hash = "a dock edge is a plain enum")]
+    owner: Option<egui::Id>,
+    #[memo_props(
+        covered_by = "owner",
+        reason = "only the split area's own body context reads its frames (`SplitFramesCx`), never a memoized view inside it"
+    )]
     edges: Arc<[DockEdge]>,
+    #[memo_props(
+        covered_by = "owner",
+        reason = "only the split area's own body context reads its frames (`SplitFramesCx`), never a memoized view inside it"
+    )]
     rects: Arc<[Rect]>,
 }
 
 impl EnvValue for SplitDocks {
     fn root() -> Self {
-        SplitDocks { edges: Arc::from(Vec::new()), rects: Arc::from(Vec::new()) }
+        SplitDocks { owner: None, edges: Arc::from(Vec::new()), rects: Arc::from(Vec::new()) }
     }
 }
 
@@ -508,11 +524,17 @@ pub trait SplitFramesCx {
 impl SplitFramesCx for BodyCx<'_> {
     fn group_frames<P: Clone + PartialEq + Hash + Send + Sync + 'static>(&self) -> Vec<(P, Rect)> {
         let groups = self.env.get::<SplitGroups<P>>();
+        if groups.owner != Some(self.resolved.id) {
+            return Vec::new();
+        }
         groups.anchors.iter().cloned().zip(groups.rects.iter().copied()).collect()
     }
 
     fn dock_frames(&self) -> Vec<(DockEdge, Rect)> {
         let docks = self.env.get::<SplitDocks>();
+        if docks.owner != Some(self.resolved.id) {
+            return Vec::new();
+        }
         docks.edges.iter().copied().zip(docks.rects.iter().copied()).collect()
     }
 }
@@ -645,8 +667,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
             Some(layout) => self.frames_of(&cx.core.ctx, cx.core.id, layout, cx.rect, &cx.style.sizes, cx.flow.is_rtl()),
             None => Arc::new(SplitFrames::none()),
         };
-        values.set(frames.groups.clone());
-        values.set(frames.docks.clone());
+        values.set(SplitGroups { owner: Some(cx.core.id), ..frames.groups.clone() });
+        values.set(SplitDocks { owner: Some(cx.core.id), ..frames.docks.clone() });
     }
 
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
