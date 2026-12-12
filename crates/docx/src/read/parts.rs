@@ -271,37 +271,9 @@ impl Reader<'_> {
         let Ok(Some(root)) = self.xml(path) else { return };
         self.pc.bidi_script = root.child("w:themeFontLang").and_then(|l| l.attr("w:bidi")).filter(|v| !v.trim().is_empty()).map(props::lang_script);
         let Some(m) = root.child("w:clrSchemeMapping") else { return };
-        let names = [
-            "dark1",
-            "light1",
-            "dark2",
-            "light2",
-            "accent1",
-            "accent2",
-            "accent3",
-            "accent4",
-            "accent5",
-            "accent6",
-            "hyperlink",
-            "followedHyperlink",
-        ];
-        let attrs = [
-            "w:t1",
-            "w:bg1",
-            "w:t2",
-            "w:bg2",
-            "w:accent1",
-            "w:accent2",
-            "w:accent3",
-            "w:accent4",
-            "w:accent5",
-            "w:accent6",
-            "w:hyperlink",
-            "w:followedHyperlink",
-        ];
         let mut map: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-        for (slot, a) in map.iter_mut().zip(attrs) {
-            if let Some(i) = m.attr(a).and_then(|v| names.iter().position(|n| *n == v)) {
+        for (slot, (attr, _)) in map.iter_mut().zip(COLOR_MAP_DEFAULTS) {
+            if let Some(i) = m.attr(attr).and_then(|v| COLOR_MAP_DEFAULTS.iter().position(|&(_, name)| name == v)) {
                 *slot = i as u8;
             }
         }
@@ -310,3 +282,20 @@ impl Reader<'_> {
         self.doc.settings.theme_color_map = Some(map);
     }
 }
+
+/// `w:clrSchemeMapping` attributes and their default scheme colours (ECMA-376 Part 1,
+/// §17.15.1.20), in the order of `Settings::theme_colors`. Also used to write the mapping.
+pub(crate) const COLOR_MAP_DEFAULTS: [(&str, &str); 12] = [
+    ("w:t1", "dark1"),
+    ("w:bg1", "light1"),
+    ("w:t2", "dark2"),
+    ("w:bg2", "light2"),
+    ("w:accent1", "accent1"),
+    ("w:accent2", "accent2"),
+    ("w:accent3", "accent3"),
+    ("w:accent4", "accent4"),
+    ("w:accent5", "accent5"),
+    ("w:accent6", "accent6"),
+    ("w:hyperlink", "hyperlink"),
+    ("w:followedHyperlink", "followedHyperlink"),
+];

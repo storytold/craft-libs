@@ -45,6 +45,7 @@ mod styles;
 mod toc;
 
 pub(crate) use meta::PROTECTION_HASH_ATTRS;
+pub(crate) use parts::COLOR_MAP_DEFAULTS;
 pub(crate) use styles::LOWER_NAMES;
 use toc::{is_toc, toc_control_to_toc, toc_field_to_heading, unstyle_toc_links};
 

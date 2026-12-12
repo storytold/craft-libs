@@ -121,8 +121,23 @@ pub(super) fn settings_xml(doc: &Document, footnotes: bool, endnotes: bool, temp
     if let Some(m) = &s.math {
         math::math_pr(&mut w, m);
     }
+    if let Some(map) = s.theme_color_map {
+        write_color_mapping(&mut w, map);
+    }
     w.close("w:settings");
     w.into_bytes()
+}
+
+/// A successful settings merge keeps the original mapping verbatim. When the generated
+/// part is used instead, the saved theme references still need the same mapping.
+fn write_color_mapping(w: &mut W, map: [u8; 12]) {
+    let mut attrs = crate::read::COLOR_MAP_DEFAULTS;
+    for ((_, color), slot) in attrs.iter_mut().zip(map) {
+        if let Some(&(_, name)) = crate::read::COLOR_MAP_DEFAULTS.get(usize::from(slot)) {
+            *color = name;
+        }
+    }
+    w.empty("w:clrSchemeMapping", &attrs);
 }
 
 fn write_note_settings(

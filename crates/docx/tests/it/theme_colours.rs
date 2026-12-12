@@ -336,6 +336,29 @@ fn each_form_of_a_theme_colour_is_saved_as_read() {
     assert_eq!(p.runs[0].props.color, Some(TextColor::Rgb(Rgb(0xA1, 0xB2, 0xC3))), "an unknown theme colour shows the stored one");
 }
 
+/// A different namespace prefix is legal in settings.xml. If the settings part has to be
+/// regenerated, keeping the run's reference alone would make text1 name a different colour.
+#[test]
+fn a_mapped_theme_colour_survives_an_edit_when_settings_are_regenerated() {
+    use craft_wordmodel::Pos;
+
+    let body = r#"<w:p><w:r><w:rPr><w:color w:val="123456" w:themeColor="text1" w:themeTint="80"/></w:rPr><w:t>Mapped</w:t></w:r></w:p>"#;
+    let settings = format!(r#"<s:settings xmlns:s="{W}"><s:clrSchemeMapping s:t1="accent2"/></s:settings>"#);
+    let unmapped = package(body, STYLES, true);
+    let input = rezip(&unmapped, "word/settings.xml", settings.as_bytes());
+    let mut doc = craft_docx::read(&input).unwrap();
+    let colour = run_props(&mut doc, "Mapped").color;
+    assert_ne!(colour, run_props(&mut craft_docx::read(&unmapped).unwrap(), "Mapped").color);
+    doc.format_range(&Pos::body(0, 0), &Pos::body(0, "Mapped".len()), &|c| c.bold = Some(true)).unwrap();
+
+    let out = craft_docx::write(&doc).unwrap();
+    assert_eq!(saved(&out, "Mapped", "w:color"), saved(&input, "Mapped", "w:color"));
+    let mut again = craft_docx::read(&out).unwrap();
+    let run = run_props(&mut again, "Mapped");
+    assert_eq!(run.bold, Some(true));
+    assert_eq!(run.color, colour, "the tint of accent2, not the tint of dark1");
+}
+
 /// The page colour (`w:background`, §17.2.1) follows its theme colour as text does, and is saved
 /// as read.
 #[test]
