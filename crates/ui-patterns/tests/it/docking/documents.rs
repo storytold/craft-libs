@@ -127,7 +127,7 @@ fn a_document_tab_dragged_past_its_neighbour_reports_its_new_place() {
         .collect();
     assert_eq!(moved.len(), 1, "one move is reported: {:?}", bed.events.borrow());
     assert_eq!(moved[0].0, 1, "it names the dragged document");
-    assert!(moved[0].1 > 0, "it lands after where it was: {moved:?}");
+    assert_eq!(moved[0].1, 1, "it lands after the other document: {moved:?}");
     assert_eq!(bed.workspace.borrow().layout(), &before, "the panels stay where they were");
     assert!(bed.actions.borrow().iter().all(|action| *action == Action::activate(TIMELINE)), "no panel moves: {:?}", bed.actions.borrow());
 }
