@@ -300,10 +300,14 @@ pub fn render_into<'a>(
         device.push_transparency_group(1.0, None, BlendMode::Normal);
     }
 
+    // PdfCraft patch (#7384): a skip left over from another page is not this page's.
+    renderer::take_skipped_unbounded_curve();
     interpret_page(page, &mut state, &mut device);
     // PdfCraft patch (31): what the rasterizer left out once its coverage was full (a page that
     // paints the same content millions of times over) is content left out, said as such.
-    if device.ctx.coverage_full() {
+    // PdfCraft patch (#7384): so is a curve too large to flatten. Both are budget skips, not
+    // the cycle skips that hayro-interpret (89) leaves unreported (craft-libs#778).
+    if device.ctx.coverage_full() | renderer::take_skipped_unbounded_curve() {
         (interpreter_settings.warning_sink)(hayro_interpret::InterpreterWarning::ContentTruncated);
     }
 
@@ -963,5 +967,195 @@ mod type3_one_bit_minification_tests {
         );
         let p = render_type3_glyph(&img);
         assert!(!has_ink_in_glyph_box(&p), "non-1-bit Type 3 glyph should keep Low sampling");
+    }
+}
+
+/// PdfCraft patch (#7384): a curved path whose device-space box is past
+/// `renderer::MAX_CURVE_EXTENT` is not drawn, a curved clip that large clips everything away,
+/// and the page reports either as `ContentTruncated`. Flattening one cubic reaching 10^18 user
+/// units asked for 17.9 GB at once and aborted the process (storytold/pdfcraft#7381); the
+/// refused curves here reach 10^12, which flattens in tens of megabytes without the patch, so a
+/// regression fails an assertion instead of exhausting memory.
+#[cfg(test)]
+mod huge_curve_tests {
+    use super::{InterpreterSettings, Pdf, Pixmap, RenderCache, RenderSettings, render};
+    use hayro_interpret::InterpreterWarning;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use vello_cpu::color::palette::css::WHITE;
+
+    /// A one-page 200 × 200 pt PDF whose content is `content`.
+    fn fixture(content: &str) -> Vec<u8> {
+        let objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(o);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes(),
+        );
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    /// `content` rendered at 72 dpi on white, and whether the page reported `ContentTruncated`.
+    fn render_reporting(content: &str) -> (Pixmap, bool) {
+        let truncated = Arc::new(AtomicBool::new(false));
+        let sink = truncated.clone();
+        let interpreter_settings = InterpreterSettings {
+            warning_sink: Arc::new(move |warning| {
+                if matches!(warning, InterpreterWarning::ContentTruncated) {
+                    sink.store(true, Ordering::Relaxed);
+                }
+            }),
+            ..InterpreterSettings::default()
+        };
+        let pdf = Pdf::new(fixture(content)).unwrap();
+        let cache = RenderCache::new();
+        let settings = RenderSettings {
+            bg_color: WHITE,
+            ..RenderSettings::default()
+        };
+        let pixmap = render(
+            pdf.pages().first().expect("the fixture has one page"),
+            &cache,
+            &interpreter_settings,
+            &settings,
+        );
+        (pixmap, truncated.load(Ordering::Relaxed))
+    }
+
+    /// Pixels that are mostly blue.
+    fn blue(pixmap: &Pixmap) -> usize {
+        pixmap
+            .data()
+            .iter()
+            .filter(|p| p.r < 64 && p.g < 64 && p.b > 192)
+            .count()
+    }
+
+    /// A curve too large to flatten is skipped and reported, filled or stroked. A rectangle
+    /// that large still paints (lines cost one segment each), and so does an ordinary curve.
+    /// So does a small curve drawn under a large scale, or under a shear that maps the corners
+    /// of its huge user-space box far wider apart than the curve itself.
+    #[test]
+    fn a_curve_too_large_to_flatten_is_skipped_and_reported() {
+        let huge = "100 100 m 1000000000000 1000000000000 -1000000000000 1000000000000 100 100 c";
+        let cases = [
+            ("a curve reaching 10^12", format!("{huge} f"), false, true),
+            (
+                "a stroked curve reaching 10^12",
+                format!("20 w {huge} S"),
+                false,
+                true,
+            ),
+            (
+                "a rectangle reaching 10^18",
+                "-1000000000000000000 -1000000000000000000 2000000000000000000 \
+                 2000000000000000000 re f"
+                    .to_string(),
+                true,
+                false,
+            ),
+            (
+                "an ordinary curve",
+                "20 20 m 180 20 180 180 20 180 c f".to_string(),
+                true,
+                false,
+            ),
+            // 160 pixels across, drawn in user units 10^12 times smaller.
+            (
+                "a small curve under a large scale",
+                "1000000000000 0 0 1000000000000 0 0 cm 0.00000000002 0.00000000002 m \
+                 0.00000000018 0.00000000002 0.00000000018 0.00000000018 0.00000000002 \
+                 0.00000000018 c f"
+                    .to_string(),
+                true,
+                false,
+            ),
+            // x' = 8x - 8y, y' = y / 2^20: the control points land within 256 × 224 units,
+            // while the corners of their user-space box land 1.9 × 10^9 apart.
+            (
+                "a small curve under a shear",
+                "8 0 -8 0.00000095367431640625 0 0 cm 33554432 33554432 m 33554464 33554432 \
+                 268435488 268435456 268435456 268435456 c f"
+                    .to_string(),
+                true,
+                false,
+            ),
+        ];
+        for (what, path, painted, reported) in cases {
+            let (pixmap, truncated) = render_reporting(&format!("0 0 1 rg 0 0 1 RG {path}"));
+            assert_eq!(blue(&pixmap) > 0, painted, "{what}: painted");
+            assert_eq!(truncated, reported, "{what}: reported");
+        }
+    }
+
+    /// A curved clip too large to flatten clips everything away and is reported: flattening it
+    /// costs as much as filling that curve, and skipping it would show what it hides. A
+    /// rectangle clip that large still clips (lines cost one segment each), and so does an
+    /// ordinary curve; what follows the clip's `Q` draws in every case.
+    #[test]
+    fn a_clip_too_large_to_flatten_clips_everything_and_is_reported() {
+        let cases = [
+            (
+                "a clip curve reaching 10^12",
+                "100 100 m 1000000000000 1000000000000 -1000000000000 1000000000000 100 100 c W n",
+                false,
+                true,
+            ),
+            (
+                "a clip rectangle reaching 10^18",
+                "-1000000000000000000 -1000000000000000000 2000000000000000000 \
+                 2000000000000000000 re W n",
+                true,
+                false,
+            ),
+            (
+                "an ordinary curved clip",
+                "20 20 m 180 20 180 180 20 180 c W n",
+                true,
+                false,
+            ),
+        ];
+        for (what, clip, painted, reported) in cases {
+            let (pixmap, truncated) = render_reporting(&format!(
+                "q {clip} 0 0 1 rg 0 0 200 200 re f Q 0 1 0 rg 0 190 10 10 re f"
+            ));
+            assert_eq!(
+                blue(&pixmap) > 0,
+                painted,
+                "{what}: what the clip shows is painted"
+            );
+            let after = pixmap.sample(5, 5);
+            assert!(
+                after.r < 64 && after.g > 192 && after.b < 64,
+                "{what}: what follows the clip draws"
+            );
+            assert_eq!(truncated, reported, "{what}: reported");
+        }
     }
 }
