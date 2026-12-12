@@ -3,7 +3,7 @@
 use std::ops::RangeInclusive;
 
 use crate::ui::length::{DocUnit, shown};
-use craft_behavior::{EditEvent, IconId};
+use craft_behavior::{ColumnWidth, EditEvent, IconId};
 use craft_theme::Srgba;
 use craft_ui::buttons::{IconButton, PopupMark};
 use craft_ui::choice::Swatch;
@@ -430,8 +430,12 @@ impl<'a> FormatText<'a> {
                 edits.extend(number_change(event, ParagraphChange::SpaceAfter).into_iter().map(|event| event.map(FormatTextChange::Paragraph)));
             });
 
-            // Horizontal scale and character spacing.
-            Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
+            // Each field needs a number cell, its inside glyph and its preset affordance.
+            // When a half row cannot hold those parts, give each field a full row.
+            const ONE_COLUMN: [ColumnWidth; 1] = [ColumnWidth::fill(1.0)];
+            let cell = env.tokens.size.length.number.md + env.tokens.size.control.md + 2.0 * env.tokens.space.pad.control;
+            let columns = if ui.available_width() < 2.0 * cell + env.tokens.space.gap.row { &ONE_COLUMN[..] } else { &TWO_COLUMNS[..] };
+            Grid::new(columns).fill_width().show(ui, |ui, _| {
                 let scale = PlainRow {
                     label: cw.horizontal_scale.clone(),
                     side: mark(GlyphLabel::text("↔T"), None, FieldLayout::Inside),
