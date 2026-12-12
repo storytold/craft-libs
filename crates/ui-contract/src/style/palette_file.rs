@@ -295,6 +295,8 @@ mod watch {
         /// The last problem reported (unreadable file or failed stat); the same problem is not reported again, and a
         /// file that failed to read is read again at the next check even when its stamp has not changed.
         error: Option<String>,
+        /// Set by [`reapply`](Self::reapply): the next check ignores the interval and reports the file as changed.
+        force: bool,
     }
 
     impl PaletteWatcher {
@@ -303,7 +305,7 @@ mod watch {
 
         /// Watches `path`.
         pub fn new(path: impl Into<PathBuf>) -> Self {
-            Self { path: path.into(), interval: Self::INTERVAL, next_check: None, stamp: None, error: None }
+            Self { path: path.into(), interval: Self::INTERVAL, next_check: None, stamp: None, error: None, force: false }
         }
 
         /// Watches the palette file of `app` (see [`palette_path`]), or `None` when there is no home folder.
@@ -319,7 +321,11 @@ mod watch {
         /// Checks the file when the interval since the last check has passed, and returns its new content when its
         /// modification time or size differs from the last check.
         pub fn poll_at(&mut self, now: Instant) -> Option<Source> {
-            if self.next_check.is_some_and(|next| now < next) {
+            let force = std::mem::take(&mut self.force);
+            if force {
+                self.stamp = None;
+                self.error = None;
+            } else if self.next_check.is_some_and(|next| now < next) {
                 return None;
             }
             self.next_check = Some(now + self.interval);
@@ -338,7 +344,7 @@ mod watch {
                 }
             };
             let unchanged = stamp == self.stamp;
-            if unchanged && self.error.is_none() {
+            if unchanged && self.error.is_none() && !force {
                 return None;
             }
             self.stamp = stamp;
@@ -356,6 +362,13 @@ mod watch {
                 self.error = None;
             }
             Some(source)
+        }
+
+        /// Call after the app changes preset: the next [`update`](Self::update) (or [`reload`](Self::reload)) rebuilds
+        /// the tokens from the given preset closure and re-applies the file, or returns the preset alone when there
+        /// is no file, even when the file is unchanged. It does not wait for the check interval.
+        pub fn reapply(&mut self) {
+            self.force = true;
         }
 
         /// [`poll_at`](Self::poll_at) and, on a change, the tokens `preset` builds with the file's overrides applied.

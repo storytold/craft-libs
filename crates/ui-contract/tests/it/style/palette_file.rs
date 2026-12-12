@@ -189,6 +189,39 @@ fn palette_file_watcher_reloads_on_change() {
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
 
+/// After a preset change, `reapply` makes the next reload rebuild from the new preset and re-apply the unchanged file
+/// (or give the new preset alone without a file), without waiting for the interval; without it nothing is reported.
+#[trial]
+fn palette_file_reapply_after_preset_change() {
+    let dir = std::env::temp_dir().join(format!("craft-palette-file-reapply-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("theme.json");
+    write(&path, r##"{ "radius": 12 }"##, 0);
+    let preset_a = Tokens::preset;
+    let preset_b =
+        || Tokens { panel: Rgba([0xf0, 0xf0, 0xf0, 255]), text: Rgba([0x10, 0x10, 0x10, 255]), accent: Rgba([0x00, 0x00, 0xff, 255]), radius: 8.0 };
+    let mut watcher = PaletteWatcher::new(&path);
+    let now = Instant::now();
+    let (tokens, _) = watcher.reload(now, preset_a, PAIRS).expect("first load");
+    assert_eq!(tokens.radius, 12.0);
+    assert!(watcher.reload(now + Duration::from_millis(1100), preset_b, PAIRS).is_none(), "unchanged file is not reported without reapply");
+
+    watcher.reapply();
+    let (tokens, report) = watcher.reload(now + Duration::from_millis(1200), preset_b, PAIRS).expect("reapplied within the interval");
+    assert_eq!(tokens, Tokens { radius: 12.0, ..preset_b() });
+    assert!(!report.has_problems());
+    assert!(watcher.reload(now + Duration::from_millis(2400), preset_a, PAIRS).is_none(), "reapply is one-shot");
+
+    std::fs::remove_file(&path).expect("remove");
+    let (tokens, _) = watcher.reload(now + Duration::from_millis(3600), preset_a, PAIRS).expect("removed");
+    assert_eq!(tokens, Tokens::preset());
+    watcher.reapply();
+    let (tokens, report) = watcher.reload(now + Duration::from_millis(3700), preset_b, PAIRS).expect("reapplied without a file");
+    assert_eq!(tokens, preset_b());
+    assert!(!report.has_problems());
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
 /// A file over the size limit is not read.
 #[trial]
 fn palette_file_too_large_is_unreadable() {

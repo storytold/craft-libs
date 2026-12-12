@@ -10,7 +10,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   to `"#rrggbb"`, `"#rrggbbaa"` or numbers, applied over an app's preset tokens through the app's own
   `PaletteTokens` impl. Unknown keys and invalid values are reported and ignored; `{}` or no file changes nothing.
   `ContrastPair`s (4.5:1 text, 3:1 glyphs) refuse overrides that would make a pair unreadable.
-  `PaletteWatcher` polls the file's modification time once a second and returns freshly built tokens on a change.
+  `PaletteWatcher` polls the file's modification time once a second and returns freshly built tokens on a change; `reapply()` forces the next `update` after an app changes preset.
   Native only. Additive: nothing in an app changes until it adopts it (storytold/craft-libs#599, points 1 to 4).
   The format is in `docs/suite-themes.md`.
 

@@ -169,7 +169,8 @@ value, where the names are the app's own token field names:
 
 An app adopts it in three steps: implement `PaletteTokens` (`set(key, Value) -> Set`, `color(key)`) on its tokens
 struct, list its `ContrastPair`s, and call `PaletteWatcher::for_app("<app>")` once and `update(ctx, preset, pairs)`
-each frame, storing the tokens it returns. Presets, per-app styling and defaults stay in the app; without a file an
+each frame, storing the tokens it returns. After the app changes preset, call `reapply()`: the next `update` rebuilds
+from the new preset and re-applies the file even when it is unchanged. Presets, per-app styling and defaults stay in the app; without a file an
 app renders as before.
 
 ## Selection
