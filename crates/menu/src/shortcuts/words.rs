@@ -31,6 +31,7 @@ craft_ui::words! {
         changed: "keyboardShortcuts.changed" = "Changed";
         conflicts: "keyboardShortcuts.conflicts" = "Conflicts";
         no_matching_commands: "keyboardShortcuts.noMatchingCommands" = "No matching commands";
+        no_commands_in_this_category_yet: "keyboardShortcuts.noCommandsInThisCategoryYet" = "No commands in this category yet";
         cycles: "keyboardShortcuts.cycles" = "(cycles)";
         label_cycles: template "keyboardShortcuts.labelCycles" = "{label} (cycles)";
         shares_a_shortcut: "keyboardShortcuts.sharesAShortcut" = "Shares a shortcut with another command";
