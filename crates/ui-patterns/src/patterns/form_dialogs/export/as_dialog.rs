@@ -997,7 +997,9 @@ impl Pass<'_> {
             if constrain {
                 linked.set_width(f64::from(size.width));
                 let ratio = f64::from(source.height.max(1)) / f64::from(source.width.max(1));
-                resized = Some(rounded(f64::from(size.width) * ratio));
+                // The linked height is also held back when it had to be cut to the limit.
+                let wanted = f64::from(size.width) * ratio;
+                resized = Some(rounded(wanted) || wanted.round() != f64::from(linked.pixels().height));
             }
         }
         match scaled {

@@ -628,14 +628,16 @@ fn a_read_only_ruler_paints_and_takes_no_press() {
 
 // ---------------------------------------------------------------- the options bar's readouts (storytold/photocraft#11989)
 
-/// The units of a plain scope, and its decimal mark.
-fn bar_units() -> (craft_ui::runtime::env::Units, char) {
+/// The units of a plain scope, and the scope's decimal mark and digits `0` to `9` (a system region such as Egyptian
+/// Arabic writes its own).
+fn bar_units() -> (craft_ui::runtime::env::Units, char, [char; 10]) {
     let mut frames = craft_ui::testing::Frames::new();
     let mut units = None;
     frames.frame(vec![], |ui| units = Some(craft_ui::runtime::env::Env::of(ui).units()));
     let units = units.expect("the frame ran");
     let mark = units.number_ungrouped(0.5, 1..=1).chars().nth(1).unwrap_or('.');
-    (units, mark)
+    let digits = std::array::from_fn(|digit| units.number_ungrouped(digit as f64, 0..=0).chars().next().unwrap_or('0'));
+    (units, mark, digits)
 }
 
 /// Rulers of `kind` on an 800 x 600 document at 72 ppi; `per_inch` is how many units make an inch (percent: none).
@@ -650,10 +652,19 @@ fn bar_rulers(kind: craft_ui::runtime::env::UnitKind, per_inch: Option<f64>) -> 
     CanvasRulers::new(text(800.0), text(600.0), Point::ZERO)
 }
 
-/// The readouts of `line` as English text, whatever the scope's decimal mark.
+/// The readouts of `line` as English text, whatever the scope's decimal mark and digits.
 fn shown_readouts(line: Option<RulerLine>, scale: Option<f64>, rulers: &craft_ui::canvas::CanvasRulers) -> Vec<String> {
-    let (units, mark) = bar_units();
-    craft_draw::ui::measure::ruler_readouts(line, scale, rulers, &units).iter().map(|text| text.replace(mark, ".")).collect()
+    let (units, mark, digits) = bar_units();
+    let english = |text: &String| {
+        text.chars()
+            .map(|c| match digits.iter().position(|&digit| digit == c) {
+                Some(digit) => char::from(b'0' + digit as u8),
+                None if c == mark => '.',
+                None => c,
+            })
+            .collect()
+    };
+    craft_draw::ui::measure::ruler_readouts(line, scale, rulers, &units).iter().map(english).collect()
 }
 
 fn texts(values: [&str; 7]) -> Vec<String> {
