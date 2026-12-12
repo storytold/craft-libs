@@ -532,6 +532,18 @@ fn position_and_spacing_round_trip() {
     assert_eq!(q.props_at(12).spacing, Some(1.5));
 }
 
+/// The heavy dash underline is Kul 0x17 (`kulDashHeavy`): the legacy writer encodes it there
+/// and the reader reads that form back at its weight.
+#[test]
+fn a_heavy_dash_underline_round_trips_at_its_weight() {
+    let mut p = para("heavy dash");
+    p.format(0, 10, &|c| c.underline = Some(Underline::DashHeavy)).unwrap();
+    let r = round(&doc_of(vec![p.clone()]));
+    let q = r.body[0].as_para().unwrap();
+    assert_eq!(q.plain_text(), p.plain_text());
+    assert_eq!(q.props_at(5).underline, Some(Underline::DashHeavy), "{:?}", q.props_at(5).underline);
+}
+
 /// Double strikethrough, emboss and the double-wave underline. The reader reads them once
 /// craft-libs#1969 is fixed.
 #[test]
