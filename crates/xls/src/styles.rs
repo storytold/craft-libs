@@ -279,7 +279,7 @@ fn line(dg: u32, icv: u32, table: &[u32; 64]) -> BorderLine {
 }
 
 /// The font an XF names (FontIndex: index 4 is never written, so 5 and up count from one).
-fn xf_font(ifnt: u16, fonts: &[Font]) -> Font {
+pub(crate) fn xf_font(ifnt: u16, fonts: &[Font]) -> Font {
     let i = match ifnt {
         0..=3 => usize::from(ifnt),
         4 => return fonts.first().cloned().unwrap_or_default(),
@@ -373,6 +373,7 @@ fn xf_format(xf: &Xf, fonts: &[Font], formats: &HashMap<u16, String>, table: &[u
 pub(crate) fn build(r: &StyleRecords, formats: &HashMap<u16, String>, wb: &mut Workbook) -> Vec<bool> {
     let table = r.color_table();
     let fonts: Vec<Font> = r.fonts.iter().zip(r.font_colors.iter()).map(|(f, icv)| Font { color: color(*icv, &table), ..f.clone() }).collect();
+    wb.fonts = fonts.clone();
     // The Normal style's font is what every unformatted cell shows.
     let normal_xf = r.styles.iter().find(|s| s.builtin == Some(0)).map_or(0, |s| usize::from(s.ixf));
     wb.normal_font = r.xfs.get(normal_xf).map(|xf| xf_font(xf.ifnt, &fonts)).or_else(|| fonts.first().cloned());

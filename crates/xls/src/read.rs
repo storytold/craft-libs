@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::formula::{Links, Mode, SupBook, Unsupported, Xti, cell_error, decode};
 use crate::model::{
-    CalcMode, Cell, CellRef, Column, ConditionRule, ConditionalFormat, DefinedName, Formula, Note, Picture, Range, Row, Sheet, Value, View,
+    CalcMode, Cell, CellRef, Column, ConditionRule, ConditionalFormat, DefinedName, Formula, Note, Picture, Range, Row, Sheet, TextRun, Value, View,
     Visibility, Workbook,
 };
 use crate::records::{Cursor, Record, Records};
@@ -172,6 +172,8 @@ struct Globals {
     /// The workbook's pictures (the drawing group's BStore), `pib` 1 first.
     blips: Vec<drawing::Blip>,
     sst: Vec<Arc<str>>,
+    /// Per shared string: its formatting runs, when it has any.
+    sst_runs: Vec<Option<Arc<[TextRun]>>>,
     links: Links,
     names: Vec<Lbl>,
     precision_as_displayed: bool,
@@ -348,7 +350,7 @@ fn globals(stream: &[u8], budget: &mut Budget, report: &mut Report) -> Result<Gl
             // MsoDrawingGroup: one buffer of drawing records, cut at MAX_DRAWING. A full buffer skips
             // the record without copying it.
             0x00EB if dgg.len() < MAX_DRAWING => keep_drawing(&mut dgg, &c.rest(), MAX_DRAWING),
-            0x00FC => g.sst = shared_strings(&mut c, budget)?,
+            0x00FC => (g.sst, g.sst_runs) = shared_strings(&mut c, budget)?,
             0x01AE => {
                 let _ctab = c.u16()?;
                 let cch = c.u16()?;
@@ -435,7 +437,9 @@ fn label(c: &mut Cursor<'_, '_>) -> Result<Lbl, Error> {
     Ok(Lbl { name, builtin, hidden: flags & 1 != 0, macro_name: flags & 0x000A != 0, itab, rgce, rgcb })
 }
 
-fn shared_strings(c: &mut Cursor<'_, '_>, budget: &mut Budget) -> Result<Vec<Arc<str>>, Error> {
+type Sst = (Vec<Arc<str>>, Vec<Option<Arc<[TextRun]>>>);
+
+fn shared_strings(c: &mut Cursor<'_, '_>, budget: &mut Budget) -> Result<Sst, Error> {
     let _total = c.u32()?;
     let unique = c.u32()? as usize;
     if unique > MAX_STRINGS {
@@ -443,15 +447,17 @@ fn shared_strings(c: &mut Cursor<'_, '_>, budget: &mut Budget) -> Result<Vec<Arc
     }
     // Each string takes at least three bytes: the declared count can't exceed what's there.
     let mut out = Vec::with_capacity(unique.min(c.remaining() / 3));
+    let mut runs = Vec::with_capacity(out.capacity());
     for _ in 0..unique {
         if c.remaining() == 0 {
             break;
         }
-        let s = c.rich_string()?;
+        let (s, r) = c.rich_string_runs()?;
         budget.text(s.len())?;
         out.push(Arc::from(s));
+        runs.push((!r.is_empty()).then(|| Arc::from(r)));
     }
-    Ok(out)
+    Ok((out, runs))
 }
 
 /// A formula cell waiting for its shared or array formula (which follows it in the file).
@@ -536,7 +542,7 @@ impl SheetState<'_> {
             return Ok(Some(pos));
         }
         budget.cell()?;
-        self.sheet.cells.insert(pos, Cell { value, format, formula: None });
+        self.sheet.cells.insert(pos, Cell { value, format, formula: None, runs: None });
         Ok(Some(pos))
     }
 
@@ -621,7 +627,7 @@ fn blank_array_followers(st: &mut SheetState<'_>, pending: &[Pending]) {
             continue;
         }
         match st.sheet.cells.get_mut(&p.pos) {
-            Some(cell) if cell.format.is_some() => *cell = Cell { value: Value::Empty, format: cell.format, formula: None },
+            Some(cell) if cell.format.is_some() => *cell = Cell { value: Value::Empty, format: cell.format, formula: None, runs: None },
             _ => {
                 st.sheet.cells.remove(&p.pos);
             }
@@ -761,7 +767,11 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             let i = c.u32()? as usize;
             match st.g.sst.get(i) {
                 Some(s) => {
-                    st.put(budget, r, col, x, Value::Text(s.clone()))?;
+                    if let Some(pos) = st.put(budget, r, col, x, Value::Text(s.clone()))?
+                        && let Some(cell) = st.sheet.cells.get_mut(&pos)
+                    {
+                        cell.runs = st.g.sst_runs.get(i).cloned().flatten();
+                    }
                 }
                 None => report.warn(Warning::MissingSharedString),
             }
@@ -798,7 +808,7 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             if let Some((pos, format)) = st.pending_string.take() {
                 let s = c.string()?;
                 budget.text(s.len())?;
-                let cell = st.sheet.cells.entry(pos).or_insert_with(|| Cell { value: Value::Empty, format, formula: None });
+                let cell = st.sheet.cells.entry(pos).or_insert_with(|| Cell { value: Value::Empty, format, formula: None, runs: None });
                 cell.value = Value::Text(Arc::from(s));
             }
         }
@@ -1051,7 +1061,7 @@ fn formula_cell(c: &mut Cursor<'_, '_>, st: &mut SheetState<'_>, budget: &mut Bu
     let Some(pos) = st.pos(r, col) else { return Ok(()) };
     budget.cell()?;
     let format = st.format(x);
-    st.sheet.cells.insert(pos, Cell { value, format, formula: None });
+    st.sheet.cells.insert(pos, Cell { value, format, formula: None, runs: None });
     st.last_formula = Some(pos);
     if string_result {
         st.pending_string = Some((pos, format));
