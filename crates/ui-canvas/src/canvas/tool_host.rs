@@ -1507,17 +1507,39 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
     }
 
-    fn drag(&mut self, pointer: ToolPointer) {
+    fn pointer_autoscroll_area(&mut self, who: Option<StandInKey>) -> Option<Rect> {
+        let rect = self.space?.view.rect;
+        let env = self.env;
+        self.pick_as(who).pointer_autoscroll_area(rect, env)
+    }
+
+    /// Scroll before delivering a real pointer event so tools sample the same view that the host publishes.
+    fn scroll_at_pointer(&mut self, area: Rect, pointer: Pos2) -> bool {
+        let Some(space) = self.space.as_mut() else { return false };
+        let Some(view) = self.view_target.and_then(|target| Autoscroll::at_pointer(*space, target, &self.navigation, area, pointer)) else {
+            return false;
+        };
+        space.set_view(view);
+        self.response.view = Some(view);
+        self.requests.ease = None;
+        true
+    }
+
+    fn drag(&mut self, pointer: ToolPointer, moved: bool) {
         let Some(active) = self.state.gesture.as_mut() else { return };
         active.last = pointer;
         active.dragged = true;
+        let who = active.stand_in;
+        let event_area = self.pointer_autoscroll_area(who);
+        if moved && let Some(area) = event_area {
+            self.scroll_at_pointer(area, pointer.pos);
+        }
         self.answered = true;
         self.mark_gesture_lines();
         self.call(Some(pointer), |tool, cx| tool.drag(&pointer, cx));
         self.close_gesture_lines();
         self.report(GesturePhase::Update);
-        let who = self.state.gesture.and_then(|active| active.stand_in);
-        if self.pick_as(who).autoscrolls() {
+        if event_area.is_none() && self.pick_as(who).autoscrolls() {
             self.scroll_past(pointer.pos);
         }
     }
@@ -1525,18 +1547,16 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// The drag of this pass past the click distance: one call per pointer move of the pass for a tool that takes
     /// every move ([`Self::every_move`]); one call at `pos` for any other tool.
     fn drag_moves(&mut self, start: PressStart, pos: Pos2, press: &PressState) {
-        if self.state.gesture.is_none() {
-            return;
-        }
+        let Some(active) = self.state.gesture else { return };
         // A tool that takes every move gets each move of the pass, a move to the last move's position included. A pass
         // delivers only the moves it was handed: a rerun pass has none. A held pointer resting in the edge band or past
         // it keeps one drag per pass, since the view scrolls under it.
-        if self.every_move(start, press) {
+        if self.every_move(start, press) || self.pointer_autoscroll_area(active.stand_in).is_some() {
             return;
         }
         let stirred = pointer::with_pass_pointer(self.ctx, |pass| pass.stirred);
         if stirred || self.edge_depth(pos).is_some() {
-            self.drag(press_pointer(start, pos, self.time, press, self.kind));
+            self.drag(press_pointer(start, pos, self.time, press, self.kind), false);
         }
     }
 
@@ -1545,7 +1565,8 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// does not take every move or the pass has no move to give it.
     fn every_move(&mut self, start: PressStart, press: &PressState) -> bool {
         let Some(active) = self.state.gesture else { return false };
-        if !self.pick_as(active.stand_in).takes_every_move() {
+        let event_scroll = self.pointer_autoscroll_area(active.stand_in).is_some();
+        if !event_scroll && !self.pick_as(active.stand_in).takes_every_move() {
             return false;
         }
         let moves: Vec<(Pos2, Option<PointerSample>)> = pointer::with_pass_pointer(self.ctx, |pass| {
@@ -1563,7 +1584,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         let (from, count) = (active.last.time, moves.len());
         for (k, (at, sample)) in moves.into_iter().enumerate() {
             let time = if k + 1 == count { self.time } else { from + (self.time - from) * (k + 1) as f64 / count as f64 };
-            self.drag(press_pointer(start, at, time, press, self.kind).sample(sample.or(press.sample).unwrap_or(PointerSample::new(1.0))));
+            self.drag(press_pointer(start, at, time, press, self.kind).sample(sample.or(press.sample).unwrap_or(PointerSample::new(1.0))), true);
         }
         count > 0
     }
@@ -1743,9 +1764,21 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 }
                 self.every_move(start, press);
                 let pointer = press_pointer(start, pos, self.time, press, self.kind);
-                // A press that moved past slop and came up within one pass is still a drag.
-                if !click && self.state.gesture.is_some_and(|active| !active.dragged) {
-                    self.drag(pointer);
+                if let Some(active) = self.state.gesture {
+                    // A press that moved past slop and came up within one pass is still a drag.
+                    let final_drag = !click && !active.dragged;
+                    if let Some(area) = self.pointer_autoscroll_area(active.stand_in) {
+                        let scrolled = (active.dragged || final_drag) && self.scroll_at_pointer(area, pointer.pos);
+                        if scrolled || final_drag {
+                            // Deliver the final sample through the normal drag path, before taking the gesture.
+                            let temporary = self.temporary_tool;
+                            self.temporary_tool = active.temporary_tool;
+                            self.drag(pointer, false);
+                            self.temporary_tool = temporary;
+                        }
+                    } else if final_drag {
+                        self.drag(pointer, false);
+                    }
                 }
                 self.end(pointer);
                 self.state.spent = false;

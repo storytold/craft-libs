@@ -966,6 +966,13 @@ pub trait CanvasTool {
         true
     }
 
+    /// The image area for drag autoscroll on pointer moves and release, instead of on the pass clock.
+    /// The host steps outside this area and delivers the drag with the resulting view, including a final drag if
+    /// release scrolls. Default: no event-driven autoscroll.
+    fn pointer_autoscroll_area(&self, _view: Rect, _env: &Env) -> Option<Rect> {
+        None
+    }
+
     /// Whether, in its state after [`each_pass`](Self::each_pass), the tool asks the app to scroll the view while the
     /// pointer hovers near the canvas edge with no button down (a Polygonal Lasso with its outline open, whose rubber band
     /// follows the pointer). While it does, the host calls `hover` in every pass the pointer stays in the edge band,
@@ -1069,6 +1076,10 @@ impl<T: CanvasTool + ?Sized> CanvasTool for &mut T {
 
     fn autoscrolls(&self) -> bool {
         (**self).autoscrolls()
+    }
+
+    fn pointer_autoscroll_area(&self, view: Rect, env: &Env) -> Option<Rect> {
+        (**self).pointer_autoscroll_area(view, env)
     }
 
     fn autoscrolls_on_hover(&self) -> bool {
