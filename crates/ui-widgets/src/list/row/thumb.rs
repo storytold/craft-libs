@@ -12,6 +12,9 @@ use egui::{Rect, Response};
 use std::any::Any;
 use std::sync::Arc;
 
+/// The height the aspect's shape is measured at: only the proportion counts, so any finite positive height does.
+const UNIT_HEIGHT: f32 = 1.0;
+
 /// The width of a thumbnail as a multiple of its height.
 #[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps, crate::contract::PlainData)]
 pub struct ThumbAspect(f32);
@@ -43,6 +46,76 @@ impl ThumbAspect {
         // Both sides are checked: two negative sides would make a positive ratio.
         let side = |length: f32| length.is_finite() && length > 0.0;
         if side(width) && side(height) { Self::from_ratio(width / height) } else { Self::SQUARE }
+    }
+
+    /// The rect inside `cell` that shows a picture of this aspect whole, as large as fits and centred. A cell with no
+    /// width or no height (or a negative one) leaves an empty rect at its centre. A cell open on one axis only (its
+    /// span running from a finite edge to infinity in the right direction) is fitted by the other axis, anchored at the
+    /// open axis's finite edge. Any other cell (open on both axes, NaN on either, or open the wrong way) has no size to
+    /// fit and leaves an empty rect at its finite centre, else its finite edge, else the origin. No NaN or infinity
+    /// ever comes out, even for a finite cell too large to measure.
+    pub fn fit_in(self, cell: Rect) -> Rect {
+        let (xs, ys) = ((cell.min.x, cell.max.x), (cell.min.y, cell.max.y));
+        let empty = |at: egui::Pos2| Rect::from_min_max(at, at);
+        let middle = egui::pos2(Self::middle(xs), Self::middle(ys));
+        let ratio = self.of(UNIT_HEIGHT);
+        let (width, height) = match (Axis::of(xs), Axis::of(ys)) {
+            (Axis::Finite, Axis::Finite) => {
+                let scale = ((xs.1 - xs.0) / ratio).min((ys.1 - ys.0) / UNIT_HEIGHT);
+                (ratio * scale, UNIT_HEIGHT * scale)
+            }
+            (Axis::Finite, Axis::Open) => (xs.1 - xs.0, (xs.1 - xs.0) / ratio),
+            (Axis::Open, Axis::Finite) => ((ys.1 - ys.0) * ratio, ys.1 - ys.0),
+            _ => return empty(middle),
+        };
+        if !(width > 0.0 && height > 0.0 && width.is_finite() && height.is_finite()) {
+            return empty(middle);
+        }
+        // A finite axis is centred; an open one starts at its finite edge, or ends there when it opens below.
+        let start = |(lo, hi): (f32, f32), span: f32| match Axis::of((lo, hi)) {
+            Axis::Finite => Self::middle((lo, hi)) - span / 2.0,
+            _ if lo.is_finite() => lo,
+            _ => hi - span,
+        };
+        let min = egui::pos2(start(xs, width), start(ys, height));
+        let fitted = Rect::from_min_size(min, egui::Vec2::new(width, height));
+        let sound = [fitted.min.x, fitted.min.y, fitted.max.x, fitted.max.y, fitted.width(), fitted.height(), fitted.center().x, fitted.center().y];
+        if sound.iter().all(|v| v.is_finite()) { fitted } else { empty(middle) }
+    }
+
+    /// The middle of the span `(lo, hi)` without overflowing; a half-bounded span's finite end, an unbounded or NaN one's 0.
+    fn middle((lo, hi): (f32, f32)) -> f32 {
+        match (lo.is_finite(), hi.is_finite()) {
+            (true, true) => lo / 2.0 + hi / 2.0,
+            (true, false) => lo,
+            (false, true) => hi,
+            (false, false) => 0.0,
+        }
+    }
+}
+
+/// What a cell's span on one axis offers `fit_in`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Axis {
+    /// `lo < hi`, both finite.
+    Finite,
+    /// One end finite and the other infinite in the span's own direction: `-inf < hi` or `lo < +inf`.
+    Open,
+    /// Nothing to fit: NaN, zero, inverted, infinite at both ends or infinite the wrong way.
+    Unusable,
+}
+
+impl Axis {
+    fn of((lo, hi): (f32, f32)) -> Self {
+        if lo.is_nan() || hi.is_nan() || lo >= hi {
+            Self::Unusable
+        } else if lo.is_finite() && hi.is_finite() {
+            Self::Finite
+        } else if lo.is_finite() != hi.is_finite() {
+            Self::Open
+        } else {
+            Self::Unusable
+        }
     }
 }
 

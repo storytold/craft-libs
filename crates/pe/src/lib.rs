@@ -146,6 +146,9 @@ impl PeHeaders {
 
 /// True when bytes start with MZ and point at a `PE\0\0` signature.
 pub fn has_pe_header(data: &[u8]) -> bool {
+    if !data.starts_with(b"MZ") {
+        return false;
+    }
     let r = Reader::new(data);
     r.u32_le(0x3c).and_then(|o| r.slice(o as usize, 4)) == Some(b"PE\0\0")
 }

@@ -409,6 +409,47 @@ impl PsdFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::{ReadAt, Source};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// File bytes that keep the size of the largest single read from them.
+    struct LargestRead {
+        bytes: Vec<u8>,
+        largest: AtomicU64,
+    }
+
+    impl ReadAt for LargestRead {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+            self.largest.fetch_max(buf.len() as u64, Ordering::Relaxed);
+            self.bytes.read_at(offset, buf)
+        }
+    }
+
+    /// An uncompressed layer channel left in the source that says it holds more bytes than its
+    /// rectangle needs reads only its plane, and its pixels are the same as before.
+    #[test]
+    fn an_uncompressed_channel_left_in_the_source_that_declares_too_many_bytes_reads_only_its_plane() {
+        let (n, extra) = (4 * 3u64, 1u64 << 16);
+        let mut file = crate::testgen::small(Version::Psd, crate::Compression::Raw);
+        let expected = file.layer(0).unwrap().channel_bytes(0).unwrap();
+        assert_eq!(expected.len() as u64, n);
+        // The 4×3 layer's channels each declare `extra` bytes past their plane.
+        for c in &mut file.layers_mut()[0].channels {
+            c.data.resize(c.data.len() + extra as usize, 0);
+        }
+        let source = Arc::new(LargestRead { bytes: file.to_bytes().unwrap(), largest: AtomicU64::new(0) });
+        let lazy = PsdFile::from_source(Source::from_arc(source.clone())).unwrap();
+        let layer = lazy.layer(0).unwrap();
+        assert!(layer.record.channel(0).and_then(|c| c.stored.as_ref()).is_some_and(|s| s.len == n + extra));
+        source.largest.store(0, Ordering::Relaxed);
+        assert_eq!(layer.channel_bytes(0).unwrap(), expected);
+        assert_eq!(source.largest.load(Ordering::Relaxed), n);
+    }
 
     #[test]
     fn float_composite_removes_white_matte_without_changing_native_data() {

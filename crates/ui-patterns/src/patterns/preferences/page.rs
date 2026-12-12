@@ -95,7 +95,8 @@ pub struct PreferencesPageOutput {
     /// The id of the page shown, `None` when the search lists no page. With [`PreferencesLayout::Cards`], the picked
     /// page while the search lists it, else the first card.
     pub page: Option<String>,
-    /// The ids of the pages the search lists, in order: the pages Prev and Next step through.
+    /// The ids of the pages the search lists, in order: the pages the footer's Previous and Next
+    /// ([`PreferencesWindow::page_steps`](super::PreferencesWindow::page_steps)) step through.
     pub pages: Vec<String>,
 }
 

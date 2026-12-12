@@ -26,7 +26,7 @@
 //! Optional speaker labelling runs afterwards ([`crate::transcribe::diarize`]).
 
 mod align;
-mod model;
+pub(crate) mod model;
 pub mod tokenizer;
 
 use std::path::Path;
@@ -77,12 +77,14 @@ impl Whisper {
     ///
     /// Each file is read once, its size and SHA-256 are checked against the catalogue entry, and
     /// those same bytes are parsed, so a file replaced after the check cannot be loaded unchecked.
-    /// A missing or mismatched file is [`SpeechError::NotInstalled`].
+    /// The dimensions in `config.json` are checked before they size the network, as the streaming
+    /// engine checks them. A missing or mismatched file is [`SpeechError::NotInstalled`].
     pub fn load(dir: &Path, id: &str) -> Result<Self, SpeechError> {
         let info = super::models::find(id).ok_or_else(|| SpeechError::UnknownModel(id.into()))?;
         let mut files = crate::candle_backend::verified_assets(dir, &info.manifest()).map_err(|_| SpeechError::NotInstalled(id.into()))?;
         let mut read = |n: &str| crate::candle_backend::asset(&mut files, n).map_err(|e| SpeechError::Model(e.to_string()));
         let cfg: Config = serde_json::from_slice(&read("config.json")?).map_err(|e| SpeechError::Model(format!("config.json: {e}")))?;
+        crate::candle_backend::validate_config(&cfg).map_err(|e| SpeechError::Model(e.to_string()))?;
         let gen_cfg: serde_json::Value = serde_json::from_slice(&read("generation_config.json")?).unwrap_or_default();
         let tok = Tokenizer::from_json(&String::from_utf8_lossy(&read("tokenizer.json")?))?;
         check_vocab(&tok, cfg.vocab_size)?;
@@ -407,9 +409,11 @@ impl Transcriber for Whisper {
                 return Err(SpeechError::Cancelled);
             }
             let p = crate::transcribe::diarize::Params { max_speakers: opts.max_speakers, ..Default::default() };
-            crate::transcribe::diarize::diarize(audio, &mut t, &p);
+            crate::transcribe::diarize::diarize_cancellable(audio, &mut t, &p, progress)?;
         }
-        progress(1.0, "Done");
+        if !progress(1.0, "Done") {
+            return Err(SpeechError::Cancelled);
+        }
         Ok(t)
     }
 }
@@ -437,6 +441,7 @@ mod tests {
             max_source_positions: 1_500,
             max_target_positions: 448,
             vocab_size: 51_865,
+            suppress_tokens: Vec::new(),
         }
     }
 

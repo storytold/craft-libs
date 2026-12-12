@@ -24,12 +24,29 @@ pub struct ProbePart {
     over: bool,
     cursor: Option<CursorIcon>,
     drag_to_root: bool,
+    primary_modifiers: Option<craft_keymap::Mods>,
 }
 
 impl ProbePart {
+    /// Only a primary press with exactly these captured modifiers targets this part.
+    pub fn primary_modifiers(mut self, mods: craft_keymap::Mods) -> Self {
+        self.primary_modifiers = Some(mods);
+        self
+    }
+
     /// A part `key` over `rect` sensing `sense`.
     pub fn new(key: PartKey, rect: Rect, sense: Sense) -> Self {
-        ProbePart { key, index: None, rect, sense, priority: HitPriority::BODY, over: false, cursor: None, drag_to_root: false }
+        ProbePart {
+            key,
+            index: None,
+            rect,
+            sense,
+            priority: HitPriority::BODY,
+            over: false,
+            cursor: None,
+            drag_to_root: false,
+            primary_modifiers: None,
+        }
     }
 
     /// The part's tier among the shapes of its stack position.
@@ -69,6 +86,7 @@ impl ProbePart {
         decl.over = self.over;
         decl.cursor = self.cursor.map(Cursor::System);
         decl.drag_to_root = self.drag_to_root;
+        decl.primary_modifiers = self.primary_modifiers;
         decl
     }
 }

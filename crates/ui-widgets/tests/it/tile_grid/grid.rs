@@ -11,8 +11,8 @@ use craft_ui::list::{ThumbAspect, ToggleState};
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, Target, pointer};
 use craft_ui::tile_grid::{
-    Around, ArrangeSpacing, ColumnRule, GridEvent, GridZoom, GroupHeads, HeaderScroll, TailRow, Tile, TileGrid, TileGroup, TileZoom, Tiling,
-    ZoomStep, arrange,
+    Around, ArrangeSpacing, CaptionPlace, ColumnRule, GridEvent, GridZoom, GroupHeads, HeaderScroll, PictureEdge, TailRow, Tile, TileGrid, TileGroup,
+    TileZoom, Tiling, ZoomStep, arrange,
 };
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
@@ -633,6 +633,67 @@ fn a_rule_divider_sits_midway_between_the_groups() {
         let (over, under) = (y - last.bottom(), next.top() - y);
         // The line is snapped to whole physical pixels, which can put it up to one pixel off the middle.
         assert!((over - under).abs() <= 1.0 + EPS, "the divider sits {over} under the first group and {under} over the second (card {card})");
+    }
+}
+
+/// Under `row_rules` a selected row's fill runs from the divider above it to its own: it reaches past neither, leaves
+/// no gap to either, and its own divider paints over it. Between two groups under `GroupHeads::Rule` the divider of
+/// the first group's last row is the one above the second group's first row.
+#[craft_ui::testing::trial]
+fn a_ruled_rows_fill_meets_the_dividers_above_and_below_it() {
+    for grouped in [false, true] {
+        // The selected row: the second, or the first of the second group.
+        let selected = if grouped { 2usize } else { 1 };
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0usize, 1, 2, 3];
+            let source = keyed(&keys, |key: &usize| *key);
+            let groups = [TileGroup::new(100usize, 0, 2, "Alpha"), TileGroup::new(101usize, 2, 2, "Beta")];
+            let mut selection = Selection::single(selected);
+            let grid = TileGrid::new("Styles")
+                .column_rule(ColumnRule::Exactly(1))
+                .caption(CaptionPlace::None)
+                .aspect(6.0)
+                .picture_edge(PictureEdge::Fill)
+                .row_rules()
+                .selection(Bind::bound(&mut selection));
+            let grid = if grouped { grid.groups(&groups).group_heads(GroupHeads::Rule) } else { grid };
+            let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Style {key}")).glyph("Aa"));
+        });
+        fixture.room(Vec2::new(400.0, 400.0)).settle();
+        let row = fixture.by_label(&format!("Style {selected}")).expect("the selected row").rect;
+        let shapes = fixture.frame_shapes();
+        let (filled_at, fill) = shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(at, shape)| match shape {
+                egui::Shape::Rect(rect) if rect.fill.a() > 0 && rect.rect.width() >= row.width() - 1.0 && rect.rect.contains(row.center()) => {
+                    Some((at, rect))
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.1.rect.area().total_cmp(&b.1.rect.area()))
+            .expect("the selection fill across the row");
+        // Each divider across the row: where it was painted, and the bottom of the band its stroke covers.
+        let rules: Vec<(usize, f32)> = shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(at, shape)| match shape {
+                egui::Shape::LineSegment { points: [from, to], stroke }
+                    if (from.y - to.y).abs() < EPS && (to.x - from.x).abs() >= row.width() - 1.0 =>
+                {
+                    Some((at, from.y + stroke.width / 2.0))
+                }
+                _ => None,
+            })
+            .collect();
+        // Within half a point: the dividers are snapped to whole pixels, the fill is not.
+        const NEAR: f32 = 0.5;
+        let above = rules.iter().find(|(_, bottom)| fill.rect.top() >= bottom - NEAR && fill.rect.top() - bottom <= NEAR);
+        assert!(above.is_some(), "the fill starts at {} with no divider just above it (grouped {grouped}): {rules:?}", fill.rect.top());
+        let own = rules.iter().find(|(_, bottom)| fill.rect.bottom() <= bottom + NEAR && bottom - fill.rect.bottom() <= NEAR);
+        let Some(&(closed_at, _)) = own else { panic!("the fill ends at {} on no divider (grouped {grouped}): {rules:?}", fill.rect.bottom()) };
+        assert!(closed_at > filled_at, "the row's divider paints over its fill (grouped {grouped})");
+        assert_eq!(fill.corner_radius, egui::CornerRadius::ZERO, "the fill meets the dividers with square corners (grouped {grouped})");
     }
 }
 

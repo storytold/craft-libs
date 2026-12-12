@@ -321,12 +321,17 @@ fn many_pictures_without_their_ends_are_read_in_linear_time() {
         let (pkg, _) = shape_picture_doc(&format!(
             r#"<text:p><draw:frame svg:width="1cm" svg:height="1cm">{stray}</draw:frame></text:p><text:p><draw:frame svg:width="1cm" svg:height="1cm">{open}</draw:frame></text:p>"#
         ));
-        let t = std::time::Instant::now();
+        crate::text::xml::LOOKED.with(|l| l.set([0; 3]));
         assert!(import(&pkg).is_ok());
-        t.elapsed()
+        crate::text::xml::LOOKED.with(|l| l.get())
     };
-    let took = run(20_000);
-    assert!(took.as_secs_f32() < 3.0, "{took:?}");
+    let n = 20_000;
+    let [pictures, bytes, events] = run(n);
+    // Each picture is looked into at most once, and no further than a fixed number of bytes and
+    // events: the work is linear in the number of pictures.
+    assert!((1..=2 * n).contains(&pictures), "{pictures} pictures looked into, of {}", 2 * n);
+    assert!(bytes <= crate::text::xml::LOOK_BYTES, "{bytes} bytes looked at in one picture");
+    assert!(events <= crate::text::xml::LOOK_EVENTS, "{events} events looked at in one picture");
 }
 
 /// An unused namesake's definition written back as read (`MyCustom` beside an edited
