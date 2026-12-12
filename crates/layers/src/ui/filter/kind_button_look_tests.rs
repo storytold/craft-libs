@@ -1,9 +1,12 @@
 //! Filter-only paint states, driven through the public bar rather than the button's style function.
 
+use craft_behavior::IconId;
 use craft_layers::ui::filter::{FilterBy, FilterKind, LayerFilter, LayerFilterBar, SmartKind};
 use craft_theme::{Contrast, Mode, Rgba, relative_luminance};
 use craft_ui::contract::Bind;
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::Env;
+use craft_ui::sections::{FooterAction, FooterBar};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Event, Pos2, Rect, Shape, Stroke};
@@ -113,5 +116,40 @@ fn filter_slots_touch_and_release_outside_cancels_for_kind_and_smart_objects() {
             FilterBy::SmartObject => assert_eq!(filter.borrow().smart, [SmartKind::Linked]),
             _ => unreachable!("only the two filter button rows"),
         }
+    }
+}
+
+/// The extent of what `shapes` paint inside `rect` other than its plate and outlines: the slot's glyph.
+fn glyph_extent(shapes: &[Shape], rect: Rect) -> egui::Vec2 {
+    let mut glyph = Rect::NOTHING;
+    for shape in shapes {
+        let bounds = shape.visual_bounding_rect();
+        if !matches!(shape, Shape::Rect(_)) && rect.contains_rect(bounds) {
+            glyph = glyph.union(bounds);
+        }
+    }
+    glyph.size()
+}
+
+#[trial]
+fn kind_glyphs_read_as_large_as_panel_footer_actions() {
+    const NEW_LAYER: &str = "New layer";
+    // Each footer action shows the first slot's own glyph, so the comparison is of size, not of icon art.
+    for (by, first, icon) in [(FilterBy::Kind, PIXEL, "image"), (FilterBy::SmartObject, LINKED, "link")] {
+        let mut initial = LayerFilter::default();
+        initial.by = by;
+        let filter = RefCell::new(initial);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = LayerFilterBar::new(Bind::bound(&mut *filter.borrow_mut())).show(ui);
+            let _ = FooterBar::actions([FooterAction::new(IconSpec::svg(IconId::new(icon)), NEW_LAYER)]).show_footer(ui);
+        });
+        fixture.settle();
+        let slot = fixture.by_label(first).expect("filter slot").rect;
+        let action = fixture.by_label(NEW_LAYER).expect("footer action").rect;
+        let shapes = fixture.frame_shapes_with(vec![]);
+        let (glyph, footer) = (glyph_extent(&shapes, slot), glyph_extent(&shapes, action));
+        assert!(footer.min_elem() > 0.0, "the footer action paints a glyph");
+        assert!(glyph.min_elem() >= footer.min_elem(), "a filter glyph ({glyph:?}) is no smaller than a footer action's ({footer:?})");
+        assert!(slot.contains_rect(Rect::from_center_size(slot.center(), glyph)), "the glyph stays inside its touching slot");
     }
 }
