@@ -39,6 +39,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the app's layout direction before it has one. Before, it always put the lights at the left, so an app with a window
   restored straight into full screen, which `measure` skips, placed a new window's content for left-side lights on a
   right-to-left system.
+- `mac::Cache::lights_right` is the side of the inset `Cache::inset` last gave, the default's too before a
+  measurement, so `WindowHost::frame` and the title bar keep the lights' room at the same end as `WindowInfo` insets.
 
 ### craft-ui-widgets, craft-ui-patterns: refuse a typed decimal separator
 

@@ -92,6 +92,8 @@ pub fn default_inset(major: u32) -> MacInset {
 pub struct Cache {
     measured: Option<MacInset>,
     scale: Option<u32>,
+    /// The side of the inset last given, measured or the default.
+    lights_right: bool,
 }
 
 impl Cache {
@@ -119,13 +121,15 @@ impl Cache {
             self.measured = measure();
             self.scale = self.measured.map(|_| key);
         }
-        Some(self.measured.unwrap_or_else(default))
+        let inset = self.measured.unwrap_or_else(default);
+        self.lights_right = inset.lights_right;
+        Some(inset)
     }
 
-    /// Whether the last measurement found the lights at the window's right end ([`MacInset::lights_right`]); false
-    /// before a window was measured.
+    /// Whether the inset last given has the lights at the window's right end ([`MacInset::lights_right`]): the
+    /// measurement's side, or the default's before a window was measured; false before any inset.
     pub fn lights_right(&self) -> bool {
-        self.measured.is_some_and(|inset| inset.lights_right)
+        self.lights_right
     }
 }
 
@@ -270,5 +274,24 @@ pub fn set_opacity(title: &str, opacity: f32) -> bool {
     {
         let _ = (title, opacity);
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cache;
+    use crate::policy::MacInset;
+
+    /// The side a frame lays the lights' room out on is the inset's: the default's until a window is measured, then
+    /// the measurement's.
+    #[test]
+    fn the_side_follows_the_inset_given() {
+        let mut cache = Cache::default();
+        let right = MacInset::default().with_lights_right(true);
+        assert_eq!(cache.inset(1.0, false, || right, || None), Some(right));
+        assert!(cache.lights_right(), "the default's side before a measurement");
+        let left = MacInset::default();
+        assert_eq!(cache.inset(1.0, false, || right, || Some(left)), Some(left));
+        assert!(!cache.lights_right(), "the measurement's side once there is one");
     }
 }
