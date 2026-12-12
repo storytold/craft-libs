@@ -560,13 +560,16 @@ pub(crate) fn segs_to_subpath(segs: &[Seg], closed: bool) -> Option<SubPath> {
     if segs.is_empty() {
         return None;
     }
+    // Like PathData::from_bezpath, keep both ends of a single cubic loop even though
+    // they coincide. A subpath with only one anchor has no segments.
+    let keep_ends = !closed || matches!(segs, [s] if !s.line && s.c.p0 == s.c.p3);
     let n = segs.len();
     let mut anchors = Vec::with_capacity(n + 1);
     for i in 0..n {
         let s = segs[i];
         let p = s.c.p0;
         let h_out = if s.line { p } else { s.c.p1 };
-        let h_in = if i == 0 && !closed {
+        let h_in = if i == 0 && keep_ends {
             p
         } else {
             let prev = segs[(i + n - 1) % n];
@@ -574,7 +577,7 @@ pub(crate) fn segs_to_subpath(segs: &[Seg], closed: bool) -> Option<SubPath> {
         };
         anchors.push(Anchor::with_handles(p, h_in, h_out));
     }
-    if !closed {
+    if keep_ends {
         let last = segs[n - 1];
         let p = last.c.p3;
         let h_in = if last.line { p } else { last.c.p2 };
