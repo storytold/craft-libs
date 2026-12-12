@@ -390,6 +390,26 @@ fn a_composite_holds_one_plane_not_every_plane() {
     assert!(matches!(file.composite_f32_within(peak - 1), Err(PsdError::LimitExceeded(_))));
 }
 
+#[test]
+fn the_merged_packbits_size_check_only_considers_requested_planes() {
+    for version in [Version::Psd, Version::Psb] {
+        // One valid 128-pixel row and an empty second channel.
+        let mut file = merged_only(version, ColorMode::Multichannel, 8, Compression::Rle, 128, 1);
+        file.header.channels = 2;
+        file.image_data.data = if version.is_psb() { vec![0, 0, 0, 2, 0, 0, 0, 0] } else { vec![0, 2, 0, 0] };
+        file.image_data.data.extend([0x81, 255]);
+        let image = file.composite_f32().unwrap();
+        assert!(image.data.iter().all(|pixel| *pixel == [1.0; 4]));
+
+        // The extra channel is alpha in a flat grayscale image, so it must be readable.
+        file.header.color_mode = ColorMode::Grayscale;
+        let bytes = file.to_bytes().unwrap();
+        for parsed in [PsdFile::from_bytes(&bytes).unwrap(), PsdFile::from_source(Source::new(bytes)).unwrap()] {
+            assert!(matches!(parsed.composite_f32(), Err(PsdError::Decompress(message)) if message == "RLE data too short for declared size"));
+        }
+    }
+}
+
 /// A ZIP image is one compressed stream of all its planes, so it is inflated whole, before the
 /// result is allocated: its planes are held with either the inflater's buffer or the result,
 /// whichever is larger.

@@ -16,7 +16,7 @@
 //! compressed stream, and that happens before the result is allocated. Came from EffectCraft's
 //! `effectcraft-psd`.
 
-use crate::compression::{Compression, PlaneLayout, PlaneStream, inflate_buffer_len};
+use crate::compression::{Compression, PlaneLayout, PlaneStream, check_rle_expansion, inflate_buffer_len, read_rle_row_counts};
 use crate::error::{PsdError, Result};
 use crate::file::PsdFile;
 use crate::header::{ColorMode, Version, row_bytes};
@@ -259,6 +259,20 @@ fn size_of(r: Rect) -> Result<(usize, usize)> {
     if r.is_empty() { Ok((0, 0)) } else { r.size() }
 }
 
+/// Open the merged PackBits stream after checking the rows the float composite will read.
+fn merged_rle<'a>(encoded: &'a [u8], layout: PlaneLayout, want: usize) -> Result<PlaneStream<'a>> {
+    let (counts, rest) = read_rle_row_counts(encoded, layout.rows()?, layout.version)?;
+    let mut payload = rest.len();
+    for &count in counts.iter().take(want * layout.height) {
+        if count > payload {
+            return Err(PsdError::UnexpectedEof { offset: payload, needed: count - payload });
+        }
+        check_rle_expansion(count, layout.row_bytes())?;
+        payload -= count;
+    }
+    Ok(PlaneStream::Rle { counts, rest })
+}
+
 impl PsdFile {
     /// The merged (flattened) image. Alpha is the first extra channel when
     /// [`PsdFile::merged_has_alpha`]; an RGB, grayscale or CMYK composite is stored matted
@@ -287,14 +301,24 @@ impl PsdFile {
         let black_bytes = if cmyk { 4 * n as u64 } else { 0 };
         within(limit, self.merged_peak((16 * n as u64).saturating_add(black_bytes), plane as u64))?;
         // The cap on decoding every plane at once applies before anything big is allocated.
-        ImageData::layout(h).decoded_len()?;
+        let layout = ImageData::layout(h);
+        layout.decoded_len()?;
+        if self.image_data.compression == Compression::Raw {
+            let need = (want * plane) as u64;
+            let have = self.image_data.encoded_len();
+            if have < need {
+                return Err(PsdError::UnexpectedEof { offset: have as usize, needed: (need - have) as usize });
+            }
+        }
+        let encoded_rle = (self.image_data.compression == Compression::Rle).then(|| self.image_data.encoded()).transpose()?;
+        let rle = encoded_rle.as_deref().map(|encoded| merged_rle(encoded, layout, want)).transpose()?;
         // A ZIP image is one compressed stream of all planes: it is inflated whole here, so the
         // stream and the inflater's buffer are gone before the result is allocated.
         let inflated = if self.merged_is_inflated() { Some(self.decode_merged()?) } else { None };
         // Opaque black until a channel says otherwise.
         let mut data = filled(n, [0.0f32, 0.0, 0.0, 1.0])?;
         let mut black = if cmyk { filled(n, 0.0f32)? } else { Vec::new() };
-        self.for_each_merged_plane(want, inflated.as_deref(), |c, raw| {
+        self.for_each_merged_plane(want, plane, inflated.as_deref(), rle, |c, raw| {
             let slot = if c < cc.min(3) {
                 c
             } else if c == cc && alpha {
@@ -371,13 +395,14 @@ impl PsdFile {
     /// uncompressed image lends its planes from the encoded data in memory, or reads them from
     /// the source one at a time when it was left there, and a PackBits image unpacks one plane at
     /// a time into one reused buffer, so at most one plane is decoded at once.
-    fn for_each_merged_plane(&self, want: usize, inflated: Option<&[u8]>, mut f: impl FnMut(usize, &[u8])) -> Result<()> {
-        let layout = ImageData::layout(&self.header);
-        // The cap on decoding every plane at once applies as before.
-        layout.decoded_len()?;
-        let rowb = layout.row_bytes();
-        let plane = rowb.checked_mul(layout.height).ok_or(PsdError::LimitExceeded("plane size overflow"))?;
-        let compression = self.image_data.compression;
+    fn for_each_merged_plane(
+        &self,
+        want: usize,
+        plane: usize,
+        inflated: Option<&[u8]>,
+        rle: Option<PlaneStream<'_>>,
+        mut f: impl FnMut(usize, &[u8]),
+    ) -> Result<()> {
         if let Some(all) = inflated {
             for c in 0..want {
                 let Some(raw) = all.get(c * plane..(c + 1) * plane) else { break };
@@ -385,27 +410,22 @@ impl PsdFile {
             }
             return Ok(());
         }
-        if let (Compression::Raw, Some(s)) = (compression, &self.image_data.stored) {
+        if let Some(mut stream) = rle {
+            let mut unpacked = Vec::new();
+            unpacked.try_reserve_exact(plane).map_err(|_| PsdError::OutOfMemory("not enough memory for the decoded channel data"))?;
+            for c in 0..want {
+                unpacked.clear();
+                stream.next_rle_plane_into(c, self.header.row_bytes(), self.header.height as usize, false, &mut unpacked)?;
+                f(c, &unpacked);
+            }
+        } else if let Some(s) = &self.image_data.stored {
             for c in 0..want {
                 let at = (c * plane) as u64;
-                let have = s.len.saturating_sub(at);
-                if have < plane as u64 {
-                    return Err(PsdError::UnexpectedEof { offset: have as usize, needed: plane - have as usize });
-                }
                 f(c, s.read_part(at, plane as u64)?.as_slice());
             }
-            return Ok(());
-        }
-        let encoded = self.image_data.encoded()?;
-        let mut stream = PlaneStream::open(compression, &encoded, layout.planes, layout.height, layout.version, 0, |_| Ok(()))?;
-        let mut unpacked: Vec<u8> = Vec::new();
-        for c in 0..want {
-            if matches!(stream, PlaneStream::Rle { .. }) {
-                unpacked.clear();
-                unpacked.try_reserve_exact(plane).map_err(|_| PsdError::OutOfMemory("not enough memory for the decoded channel data"))?;
-                stream.next_rle_plane_into(c, rowb, layout.height, false, &mut unpacked)?;
-                f(c, &unpacked[..]);
-            } else {
+        } else {
+            let mut stream = PlaneStream::Raw { rest: &self.image_data.data };
+            for c in 0..want {
                 f(c, stream.next_raw_plane(plane)?);
             }
         }
