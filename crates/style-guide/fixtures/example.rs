@@ -16,9 +16,11 @@ pub fn theme_package(xml: &[u8]) -> Result<Vec<u8>, craft_opc::Error> {
 }
 
 pub fn house_theme() -> Result<Vec<u8>, craft_opc::Error> {
-    // Theme metadata names installed faces. The fixture needs no font files.
-    theme_package(
-        br#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Orchard Studio">
+    theme_package(HOUSE_THEME_XML.as_bytes())
+}
+
+// Theme metadata names installed faces. The fixture needs no font files.
+pub const HOUSE_THEME_XML: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Orchard Studio">
   <a:themeElements>
     <a:clrScheme name="Orchard palette">
       <a:dk1><a:srgbClr val="222A22"/></a:dk1><a:lt1><a:srgbClr val="FAF8EE"/></a:lt1>
@@ -32,7 +34,23 @@ pub fn house_theme() -> Result<Vec<u8>, craft_opc::Error> {
       <a:majorFont><a:latin typeface="Source Serif 4"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>
       <a:minorFont><a:latin typeface="Source Sans 3"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>
     </a:fontScheme>
+    <a:fmtScheme name="Orchard formats">
+      <a:fillStyleLst>
+        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
+        <a:solidFill><a:schemeClr val="phClr"><a:lumMod val="80000"/></a:schemeClr></a:solidFill>
+        <a:solidFill><a:schemeClr val="phClr"><a:lumMod val="60000"/></a:schemeClr></a:solidFill>
+      </a:fillStyleLst>
+      <a:lnStyleLst>
+        <a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>
+        <a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>
+        <a:ln w="25400"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>
+      </a:lnStyleLst>
+      <a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>
+      <a:bgFillStyleLst>
+        <a:solidFill><a:schemeClr val="lt1"/></a:solidFill>
+        <a:solidFill><a:schemeClr val="lt2"/></a:solidFill>
+        <a:solidFill><a:schemeClr val="dk2"/></a:solidFill>
+      </a:bgFillStyleLst>
+    </a:fmtScheme>
   </a:themeElements>
-</a:theme>"#,
-    )
-}
+</a:theme>"#;

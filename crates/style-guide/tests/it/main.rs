@@ -81,6 +81,52 @@ fn malformed_themes_and_presentations_cannot_supply_a_guide_theme() {
     }
 }
 
+fn guide_with_accent(color: &str) -> Result<craft_style_guide::Guide, Error> {
+    let xml = fixture::HOUSE_THEME_XML.replacen(r#"<a:srgbClr val="49734D"/>"#, color, 1);
+    load(fixture::MANIFEST, |_| Ok(Cursor::new(fixture::theme_package(xml.as_bytes()).unwrap())))
+}
+
+#[test]
+fn malformed_palette_color_attributes_report_the_slot() {
+    for color in [
+        r#"<a:srgbClr/>"#,
+        r#"<a:srgbClr val="ZZ"/>"#,
+        r#"<a:srgbClr val="abc"/>"#,
+        r#"<a:sysClr val="windowText" lastClr="broken"/>"#,
+        r#"<a:prstClr val="unknown"/>"#,
+        r#"<a:scrgbClr r="0" g="0" b="NaN"/>"#,
+    ] {
+        let result = guide_with_accent(color);
+        assert!(matches!(result, Err(Error::Theme { file, reason }) if file == "house.thmx" && reason.contains("accent1")), "{color}");
+    }
+}
+
+#[test]
+fn palette_transforms_are_resolved_before_role_references() {
+    let slot = SchemeSlot::Accent1;
+    let dark_red = Rgba::rgb(128, 0, 0);
+    for amount in ["50000", "50%"] {
+        let guide = guide_with_accent(&format!(r#"<a:srgbClr val="ff0000"><a:lumMod val="{amount}"/></a:srgbClr>"#)).unwrap();
+        assert_eq!(guide.theme.colors.get(slot), dark_red);
+        let title_color = guide.styles["title"].color.as_ref().unwrap();
+        assert_eq!(title_color.base, ColorBase::Scheme { slot });
+        assert_ne!(title_color.resolve(&guide.theme.colors, None), dark_red, "the role applies its own tint to the resolved slot");
+    }
+}
+
+#[test]
+fn palette_accepts_rgb_percentages_and_resolves_referenced_slots() {
+    let slot = SchemeSlot::Accent1;
+    for color in [r#"<a:scrgbClr r="100%" g="0%" b="0%"/>"#, r#"<a:hslClr hue="0" sat="100%" lum="50%"/>"#] {
+        let guide = guide_with_accent(color).unwrap();
+        assert_eq!(guide.theme.colors.get(slot), Rgba::rgb(255, 0, 0));
+    }
+    let guide = guide_with_accent(r#"<a:schemeClr val="accent2"/>"#).unwrap();
+    assert_eq!(guide.theme.colors.get(slot), guide.theme.colors.get(SchemeSlot::Accent2));
+    let result = guide_with_accent(r#"<a:schemeClr val="accent1"/>"#);
+    assert!(matches!(result, Err(Error::Theme { reason, .. }) if reason.contains("accent1") && reason.contains("circular")));
+}
+
 #[test]
 fn an_oversized_manifest_is_refused_before_the_companion_is_opened() {
     let input = io::repeat(b' ').take(2 << 20);

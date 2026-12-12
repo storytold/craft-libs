@@ -63,18 +63,32 @@ pub fn color_el(c: &El) -> Option<ColorRef> {
         },
         "prstClr" => ColorBase::Preset { name: c.attr_local("val").unwrap_or("black").to_string() },
         "scrgbClr" => {
-            let f = |n: &str| lin_to_srgb(c.attr_local(n).and_then(value::to_f64).unwrap_or(0.0) / 100_000.0);
+            let f = |n: &str| lin_to_srgb(pct(c, n).unwrap_or(0.0));
             ColorBase::Rgb { rgb: Rgba::from_f64(f("r"), f("g"), f("b"), 1.0) }
         }
         "hslClr" => {
-            let h = c.attr_local("hue").and_then(value::to_f64).unwrap_or(0.0) / 60_000.0;
-            let s = c.attr_local("sat").and_then(value::to_f64).unwrap_or(0.0) / 100_000.0;
-            let l = c.attr_local("lum").and_then(value::to_f64).unwrap_or(0.0) / 100_000.0;
+            let h = ang(c, "hue").unwrap_or(0.0);
+            let s = pct(c, "sat").unwrap_or(0.0);
+            let l = pct(c, "lum").unwrap_or(0.0);
             ColorBase::Rgb { rgb: Rgba::from_hsl(h, s, l, 255) }
         }
         _ => return None,
     };
-    let mods = c.elements().take(32).filter_map(|m| ColorTransform::from_xml(m.local(), m.attr_local("val").and_then(value::to_i32_lossy))).collect();
+    let mods = c
+        .elements()
+        .take(32)
+        .filter_map(|modifier| {
+            let kind = modifier.local();
+            let amount = modifier.attr_local("val").and_then(|val| {
+                if kind != "hueOff" && val.trim().ends_with('%') {
+                    pct(modifier, "val").map(|fraction| (fraction * 100_000.0).round() as i32)
+                } else {
+                    value::to_i32_lossy(val)
+                }
+            });
+            ColorTransform::from_xml(kind, amount)
+        })
+        .collect();
     Some(ColorRef { base, mods })
 }
 
