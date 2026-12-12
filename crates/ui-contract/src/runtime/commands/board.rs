@@ -3,11 +3,12 @@
 
 use super::{
     AppCatalog, CommandChain, CommandGate, CommandInput, CommandScope, CommandSet, CommandState, EditCommands, FirePhase, FireSource, Fired,
-    QuitCommand, ResolvedCommand, ToolWindowCommand, WindowShortcut, registry, yields_default,
+    QuitCommand, ResolvedCommand, Scope, ToolWindowCommand, WindowShortcut, registry, yields_default,
 };
 use crate::contract::Revision;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
 use crate::runtime::egui::{pass, repaint};
+use crate::runtime::env::Env;
 use crate::runtime::focus::EditSet;
 #[cfg(feature = "testing")]
 use crate::runtime::measure::Resolve;
@@ -17,7 +18,7 @@ use crate::runtime::{focus, frame, keys, lazy, measure, overlay, replay, sampler
 use craft_behavior::{CommandFlags, EditCommand, KeyOwner, OwnerClass, pick_instance};
 use craft_keymap::{
     Active, Chord, CommandDef, CommandKind, CommandRef, Dispatch, Hit, KeyInput, Keymap, Layout, Matcher, ModalRule, Overrides, Platform, Press,
-    PressKind, Problem, Scopes, Trigger, TypingRule,
+    PressKind, Problem, ScopeKind, Scopes, Trigger, TypingRule,
 };
 use egui::{Context, Id, ViewportId};
 use std::collections::{HashMap, HashSet};
@@ -1353,6 +1354,58 @@ pub(crate) fn runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bo
     keys.matching(false, |active, outer| !matches!(keys.keymap.lookup_where(chord, false, active, outer, &enabled), craft_keymap::Lookup::None))
 }
 
+/// Whether `scope` applies to the focus that `active` and `outer` describe: the application scope, the focused panel, a panel
+/// around it (`outer`), a panel it shares shortcuts with, or an active context. Not another panel, whose keymap binding
+/// runs only through panel fallthrough.
+fn scope_applies(scopes: &Scopes, scope: &Scope, active: &Active<'_>, outer: &[&str]) -> bool {
+    let name = scope.as_str();
+    match scopes.kind(scope) {
+        ScopeKind::Application => true,
+        ScopeKind::Context => active.contexts.contains(&name),
+        ScopeKind::Panel => active.panel == Some(name) || outer.contains(&name) || active.panel.is_some_and(|panel| scopes.shares(panel, name)),
+    }
+}
+
+/// Whether a press of `chord` in `viewport` belongs to an enabled command the app runs itself ([`Dispatch::App`]): one that
+/// binds the chord with a single press in a scope that applies to the focus the viewport's last pass ended with: the
+/// application scope, the focused panel, a panel around it, one it shares shortcuts with, or an active context. Another
+/// panel's binding does not apply, though panel fallthrough would let it run a keymap command. The keymap matches none of
+/// those chords (the input hook leaves them in the raw input for the app), so `runs_now` never counts them. Notes no reader.
+pub(crate) fn app_runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bool {
+    let focused = focus::record(ctx, viewport).focused;
+    // The focus the last pass recorded (`note_focus`), as `begin` reads it, not the chain `begin` last copied into `here`: a
+    // pass that moved the focus has ended before the next input hook runs, and `begin` copies only after the hook. A focus
+    // inside a menu or on the bar returns to another stop for a shortcut (`Returning`), whose chain is the one the shortcut
+    // matches in, found in `before` or `chains` as `begin` finds it.
+    let returning = focused.and_then(|focused| Returning::of(ctx, focused));
+    let keys = with(ctx, |board| {
+        let recorded: Option<Vec<Id>> = match returning {
+            Some(back) => [board.before.get(&viewport), board.chains.get(&viewport)]
+                .into_iter()
+                .flatten()
+                .find(|(id, _)| *id == back.id())
+                .map(|(_, chain)| chain.ids().collect()),
+            None => board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.ids().collect()),
+        };
+        let chain =
+            recorded.unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default());
+        board.key_scopes(&chain)
+    });
+    let Some(keys) = keys else { return false };
+    let keymap = &keys.keymap;
+    let platform = keymap.platform();
+    let want = chord.effective(platform);
+    keys.matching(false, |active, outer| {
+        keymap.catalog().iter().filter(|def| def.dispatch == Dispatch::App).any(|def| {
+            keymap.bindings(&def.command).iter().any(|binding| {
+                binding.trigger.press == PressKind::Single
+                    && binding.trigger.chord.effective(platform) == want
+                    && scope_applies(keymap.scopes(), binding.scope.as_ref().unwrap_or(&def.scope), active, outer)
+            }) && resolve_from(ctx, &def.command, None).0.enabled
+        })
+    })
+}
+
 /// The chords bound to the window's keys, which the input hook takes before any component.
 pub(crate) fn window_shortcuts(ctx: &Context) -> Arc<[(WindowShortcut, Chord)]> {
     with(ctx, |board| board.keymap.as_ref().map(|cache| Arc::clone(&cache.window_shortcuts)).unwrap_or_default())
@@ -2138,6 +2191,11 @@ pub fn held_down<S: CommandSet + PartialEq>(ctx: &Context, at: Id, around: &Comm
     })
 }
 
+/// Whether `key` holds down a momentary or tool command: its press fired one and its release has not come yet.
+pub(crate) fn holds_key(ctx: &Context, key: craft_keymap::Key) -> bool {
+    with(ctx, |board| board.held.iter().any(|held| held.key == key))
+}
+
 /// The command of set `S` that `chord` runs at `at` (a canvas that is an instance of a scope itself) inside `around`:
 /// the lookup for a key that automation holds, so it starts what the real key starts. The key is matched as the key
 /// stage matches a press with `at` in focus (the viewport's layout, the keymap's scopes, panel fallthrough), on its
@@ -2361,6 +2419,8 @@ pub(crate) fn begin(ctx: &Context) {
         check_kept(ctx, viewport);
     }
     let Some((keys, mut matcher)) = taken else { return };
+    let repeat_ids = frame::shortcut_repeat_ids(ctx, viewport);
+    let repeats = repeat_ids.as_deref().map_or_else(|| Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat), |ids| !ids.is_empty());
     let modal_at_start = overlay::any_open(ctx, overlay::OpenFilter::Modal);
     let key_fired = |hit: Hit, target: Option<Id>, time: f64, place: Option<usize>| Fired {
         command: hit.command,
@@ -2470,16 +2530,20 @@ pub(crate) fn begin(ctx: &Context) {
                 fired.extend(held.map(|held| release_fired(held, shortcut.input.mods, time, Some(shortcut.place))));
             }
             FirePhase::Repeat => {
-                // A held key's repeat (`RootEnv::shortcuts_repeat`) runs its chord's command again, on its own: it
-                // completes no double press and settles no wait, and the key a momentary or tool command holds stays
-                // held by its press. The key of a wait or of a hold binding repeats nothing, and a hold binding whose
-                // command is disabled is passed over here as it is at the press.
+                if !repeats {
+                    continue;
+                }
+                // An enabled repeat runs its chord's command again. It neither completes a double press nor settles a
+                // wait. A momentary or tool command keeps the key its press held. A waiting key or a key with an enabled
+                // hold binding does not repeat.
                 let typing = typing_at(shortcut);
                 let hold = hold_of(shortcut, typing).is_some_and(|hold| enabled(&hold.command));
                 if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) || hold {
                     continue;
                 }
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, true, &enabled)));
+                // A refused winner must not fall through to another binding.
+                let tap = tap.filter(|hit| repeat_ids.as_deref().is_none_or(|ids| ids.contains(&hit.command.id)));
                 if let Some(repeated) = tap.and_then(|tap| press(tap, None, time, Some(shortcut.place))) {
                     // A host that reads the keys nothing took (`keys::leftover_events`) leaves this repeat to the command. A
                     // repeat that fires nothing goes the way of its press: the command's while a fired press holds the

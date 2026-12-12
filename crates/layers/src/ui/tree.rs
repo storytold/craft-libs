@@ -12,7 +12,8 @@ use craft_behavior::IconId;
 use craft_keymap::Mods;
 use craft_theme::LabelColor;
 use craft_ui::contract::{Entry, PlainData, ReorderMove};
-use craft_ui::list::{LabelUnderline, ThumbTarget};
+use craft_ui::list::{LabelUnderline, ThumbAspect, ThumbTarget};
+use craft_ui::runtime::env::Label;
 use craft_ui::style::DataColor;
 
 use super::filter::{EffectKind, LayerFilter, SmartSource};
@@ -129,8 +130,30 @@ pub trait LayerTree: PlainData {
         target.part.is_none()
     }
 
+    /// The title of the label colour submenu that ends the row menu opened at `target`, where
+    /// [`label_colors_in_menu`](LayerTree::label_colors_in_menu) shows it. `None`, the default, keeps the panel's own
+    /// (Label Color); Photoshop's menus for a group and for a selection with a group call it Color.
+    fn label_color_menu_title(&self, target: &MenuTarget<Self::Id>) -> Option<Label> {
+        let _ = target;
+        None
+    }
+
     /// The layer under the pointer on the canvas, drawn with the list's hover look.
     fn hovered(&self) -> Option<Self::Id> {
+        None
+    }
+
+    /// The shape of the picture `key` shows, width to height: the document's (or the area it frames, as an artboard
+    /// does for its layers), or the layer's bounds under [`ThumbContents::LayerBounds`](super::thumbs::ThumbContents).
+    /// With one, the row's pictures keep their shape inside the size's square box, the frame hugs each picture, the row
+    /// stands as tall as its tallest picture (as tall as the box under Layer Bounds) and a clipped row's thumbnail
+    /// moves right by half the box. `None`, the default, keeps every thumbnail a square slot.
+    ///
+    /// A layer row asks for its frame content and mask pictures only once its layer picture
+    /// ([`LayerThumb::pixels`](super::thumbs::LayerThumb::pixels)) has a shape: while that is `None`, the row's other
+    /// pictures stay square too, whatever their own keys return. A Smart Filters mask row asks for its mask alone.
+    fn thumb_aspect(&self, key: &super::thumbs::LayerThumb<Self::Id>) -> Option<ThumbAspect> {
+        let _ = key;
         None
     }
 }
@@ -192,7 +215,8 @@ pub struct LayerInfo {
     /// Background, where Cmd-click is a plain click.
     pub thumb_loads_selection: bool,
     /// The mark in the layer thumbnail's corner that tells a smart object or a shape layer from a
-    /// pixel layer, whose pictures look alike; the app picks which layers carry one.
+    /// pixel layer, whose pictures look alike; the app picks which layers carry one. A frame's row shows the frame
+    /// badge on its shape cell and this badge, its content's, on the content cell.
     pub thumb_badge: Option<ThumbBadge>,
     /// The app's own words, added to the row's description for a screen reader.
     pub description: Option<String>,
@@ -302,6 +326,9 @@ pub enum ThumbBadge {
     SmartObject,
     /// A shape layer: a path with an anchor point on each corner, as Photoshop's.
     Shape,
+    /// A video layer: a film strip, so a blank video layer is told from an empty pixel layer
+    /// (photocraft#20359). The row's description names the layer a video layer.
+    Video,
 }
 
 /// What a layer is.
@@ -334,7 +361,7 @@ pub enum LayerKind {
     Object,
     /// A frame (PhotoCraft's Frame tool): one row with two thumbnails, the frame's shape
     /// ([`LayerPart::FrameShape`]) and its content ([`LayerPart::FrameContent`]); targeting
-    /// [`LayerPart::Pixels`] targets both. The app lists no children under it.
+    /// [`LayerPart::Pixels`] targets both, marked on the shape cell. The app lists no children under it.
     Frame,
     /// A VectorCraft layer or sublayer: the `folder` glyph.
     Layer,
@@ -446,7 +473,8 @@ pub struct LayerSelection<Id> {
     pub layers: Vec<Id>,
     /// The active layer: the one the property rows show and whose target is framed.
     pub active: Option<Id>,
-    /// The active layer's part edits go to: its thumbnail gets the target brackets.
+    /// The active layer's part edits go to: its thumbnail is framed as the target (a line all round the layer's own
+    /// picture, brackets round a mask).
     pub target: LayerPart,
     /// An effects or Smart Filter row selected on its own (PhotoCraft's selected Smart Filter, which Delete removes):
     /// highlighted beside its layer's row and holding the lead. `None` when only layers are selected.

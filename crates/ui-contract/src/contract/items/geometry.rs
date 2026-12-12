@@ -29,9 +29,10 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         self.row_parts.iter().find(|(hash, ..)| part.index == Some(*hash)).map(|&(_, at, _)| at)
     }
 
-    /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height.
+    /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height, or the bar
+    /// zooms them.
     pub(super) fn shows_bar(&self, view: Rect) -> bool {
-        self.scrolls && !self.in_view && self.max_offset(view.height()) > self.min_offset(view.height())
+        self.scrolls && !self.in_view && (self.bar_zooms || self.max_offset(view.height()) > self.min_offset(view.height()))
     }
 
     /// The rows' rect `view` less the scroll bar's track while the bar shows.
@@ -80,7 +81,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// The scroll range of a view `view` high as a scroll span from its start: the extent and the offset's place in it,
-    /// which the scroll bar, the fades and the wheel read.
+    /// which the wheel reads.
     pub(super) fn scroll_extent(&self, view: f32) -> (f64, f64) {
         let least = self.min_offset(view);
         (self.max_offset(view) - least + f64::from(view), self.offset - least)

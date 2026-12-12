@@ -948,11 +948,6 @@ impl Component for TextEditor<'_> {
             edits.session.dragging = None;
             edits.done.commit = true;
         }
-        if mode != EditorMode::Canvas && cx.editor_commit_requested() {
-            edits.end_composition();
-            edits.session.dragging = None;
-            edits.done.commit = true;
-        }
 
         // Commands and the claimed keys arrive with the pass's own input: a second pass of the frame takes none, so
         // a commit, a cancel, a move to another field or the panel toggle is reported by one pass only. No key ends
@@ -974,6 +969,15 @@ impl Component for TextEditor<'_> {
                     EditorEnd::Cancel => edits.done.cancel = true,
                 }
             }
+        }
+        // A commit asked from outside the editor (a chord fired at the app, a close) commits the draft, unless a key of
+        // the pass already ended the session: an Escape that cancels or a Tab that moves on ends it as it says, though
+        // a chord in the same frame asked for a commit, as a text part's own end outranks an asked commit.
+        let key_ended = edits.done.cancel || edits.done.next || edits.done.previous;
+        if mode != EditorMode::Canvas && cx.editor_commit_requested() && !key_ended {
+            edits.end_composition();
+            edits.session.dragging = None;
+            edits.done.commit = true;
         }
         // The canvas editor of a host with its own Tab keeps Shift+Tab beside the Tab it types, for the host to take (an
         // outdent); it never moves the focus out of the session.

@@ -271,7 +271,7 @@ fn zooming_out_stops_where_the_whole_span_is_in_view() {
         let width = keys.area().width();
         let mut direct = TimeView::new(Tick::ZERO, 40.0);
         for _ in 0..STEPS {
-            direct.zoom_about(0.5, Tick::ZERO, width, end);
+            direct.zoom_about_within(0.5, Tick::ZERO, width, end);
         }
         stops.push(("zoom_about", direct.points_per_second));
 

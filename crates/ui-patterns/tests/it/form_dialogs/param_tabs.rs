@@ -90,3 +90,26 @@ fn a_tabbed_dialog_answers_every_tabs_values_and_opens_on_its_tab() {
     assert_eq!(fields.int("level"), Some(2), "the opening value of another tab answers");
     assert_eq!(fields.text("fonts"), Some("Serif"), "the read-only tab answers its value");
 }
+
+#[trial]
+fn a_tabbed_form_can_scroll_its_last_field_above_the_footer() {
+    let mut fields = DialogFields::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = (0..24).map(|n| Param::new(n.to_string(), format!("Option {n}"), ParamKind::bool(false))).collect();
+        ParamDialog::new("options", "Options", Vec::<Param>::new())
+            .tabs(vec![ParamTab::new("Settings", rows), ParamTab::new("Details", Vec::new())])
+            .collection_body(false)
+            .values(Bind::bound(&mut fields))
+            .show(ui);
+    });
+    fixture.window(Vec2::new(800.0, 500.0)).idle(6);
+    let first = fixture.by_label("Option 0").expect("first option").rect;
+    fixture.frame(vec![craft_ui::testing::pointer::moved(first.center())]);
+    for _ in 0..12 {
+        fixture.frame(vec![craft_ui::testing::pointer::wheel(-120.0)]);
+    }
+    fixture.settle();
+    let last = fixture.by_label("Option 23").expect("last option").rect;
+    let ok = fixture.by_label("OK").expect("footer button").rect;
+    assert!(last.top() >= 0.0 && last.bottom() <= ok.top(), "last option {last:?} must be in view above the footer {ok:?}");
+}

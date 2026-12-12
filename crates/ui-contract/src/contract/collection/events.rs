@@ -208,6 +208,19 @@ pub enum ColumnEvent {
     },
 }
 
+/// A step of a drag of an end of a collection's scroll bar thumb, which zooms its rows: how many times as tall as at the
+/// press they are to be. The end away from the pointer stays where it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum BarZoom {
+    /// The drag runs.
+    Update(f32),
+    /// The drag ended here.
+    Commit(f32),
+    /// The drag was cancelled: the rows go back to their heights at the press.
+    Cancel,
+}
+
 /// What a collection reports, in drawing order.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -221,9 +234,9 @@ pub enum CollectionEvent<K, E> {
         /// The modifiers of the pick; `Mods::NONE` for a key.
         mods: craft_keymap::Mods,
     },
-    /// A click on an item that left the selection as it was: the click selects the item alone and it already was (a
-    /// click without Shift or Cmd/Ctrl on the sole selected item). A host that applies what a click picks (a preset, a
-    /// swatch) applies it again.
+    /// A click or Space press on an item that left the selection as it was: the pick selects the item alone and it
+    /// already was (a click without Shift or Cmd/Ctrl, or Space, on the sole selected item). A host that applies what
+    /// a pick selects (a preset, a swatch) applies it again.
     Picked {
         /// The item.
         key: K,
@@ -316,6 +329,8 @@ pub enum CollectionEvent<K, E> {
         /// The pointer the zoom is about.
         about: Pos2,
     },
+    /// A drag of an end of the scroll bar's thumb (`CollectionProps::bar_zooms`).
+    BarZoom(BarZoom),
     /// A rename started, committed or was cancelled.
     Rename(EditEvent<Rename<K>>),
     /// A toggle column's cell flipped.

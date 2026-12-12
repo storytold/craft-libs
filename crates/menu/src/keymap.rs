@@ -82,6 +82,8 @@ pub fn apply_state(bar: &mut Tracked<MenuBar>, mut state: impl FnMut(&CommandRef
             let kind = match (s.checked, it.kind) {
                 (None, kind) => kind,
                 (Some(on), ItemKind::Radio(_)) => ItemKind::Radio(on),
+                // A frame's bool state cannot say mixed: the item keeps the dash the app gave it.
+                (Some(_), ItemKind::Mixed) => ItemKind::Mixed,
                 (Some(on), ItemKind::Plain | ItemKind::Check(_)) => ItemKind::Check(on),
             };
             Some((s.enabled, kind))

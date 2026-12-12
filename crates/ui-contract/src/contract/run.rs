@@ -733,14 +733,16 @@ fn expand_for_overflow(ui: &mut Ui, at: ShowAt, rect: Rect, overflow: f32, rtl: 
 }
 
 /// What the component senses itself: a disabled one that shows a reason on focus stays a Tab stop and senses nothing else.
-/// One bound to an edit command keeps the focus where it is on a press, so the edit reaches the focused component.
+/// Any other disabled one takes a press without acting on it and leaves the focus where it was, so the press does not
+/// fall through to its container (a dock group that focuses its panel on a press on its empty body). One bound to an
+/// edit command keeps the focus where it is on a press, so the edit reaches the focused component.
 fn own_sense(e: &dyn ErasedPass<'_>, resolved: &Resolved, inert: bool) -> Sense {
     match (inert, resolved.enabled) {
         (true, _) => Sense::HOVER,
         (false, true) if resolved.command.is_some_and(|command| command.edit) => e.sense().difference(Sense::TAKE_FOCUS).union(Sense::KEEP_FOCUS),
         (false, true) => e.sense(),
         (false, false) if steps::takes_focus(resolved) => Sense::HOVER | e.comp_sense().intersection(Sense::FOCUS),
-        (false, false) => Sense::HOVER,
+        (false, false) => Sense::HOVER | Sense::CLICK | Sense::KEEP_FOCUS,
     }
 }
 
@@ -886,7 +888,12 @@ fn sense_root(ui: &Ui, member: Option<crate::runtime::env::ArenaId>, spec: RootS
 fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), env: &Env, size: Vec2, inert: bool, rtl: bool) -> (Rect, bool) {
     let (ctx, id) = (ui.ctx().clone(), p.resolved.id);
     if p.dropped {
-        return (Rect::from_min_size(ui.cursor().min, Vec2::ZERO), false);
+        // The cursor's min is infinite on the axis a right-to-left or bottom-up layout grows along.
+        let rect = match at {
+            ShowAt::Rect(rect) => rect,
+            ShowAt::Flow => Rect::from_min_size(ui.next_widget_position(), Vec2::ZERO),
+        };
+        return (rect, false);
     }
     let first = |height: f32| p.p.first_line(&ctx, id, height);
     // In a content-sized column a fill-width child takes its measured width in the flow and shows across the width
@@ -1179,7 +1186,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     };
     if !inert && registers {
         let sensed = craft_behavior::WheelTaker::for_sense(id, rect, own).map(|taker| taker.notch(e.wheel_notch()));
-        steps::register_wheel(&ctx, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel);
+        steps::register_wheel(&ctx, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel, env.wheel_area);
     }
     // 8 sense
     p.trace.mark(Step::Sense);
@@ -1461,8 +1468,8 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
     e.content_env(&mut h.values);
     steps::unfade(ui, e.core(), fade);
     ui.set_clip_rect(h.outer_clip);
-    if bar_rule.is_none() {
-        steps::paint_focus(ui, e.core_ref(), p.style, e.shape() != ShapeKind::Item);
+    if bar_rule.is_none() && e.shape() != ShapeKind::Item {
+        steps::paint_focus(ui, e.core_ref(), p.style);
     }
     ui.set_clip_rect(h.inside);
 }
@@ -1507,6 +1514,9 @@ fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostSte
     e.paint_over(ui, env);
     steps::unfade(ui, e.core(), fade);
     ui.set_clip_rect(h.outer_clip);
+    if e.shape() == ShapeKind::Item && h.line.filter(|_| p.facts.rule && !h.cut).is_none() {
+        steps::paint_focus(ui, e.core_ref(), p.style);
+    }
     // Every member of the root's arena has joined: its widgets take their senses.
     if h.member.is_none() {
         sensing::widen_root(&h.ctx, h.id, p.facts.role == Role::None);
@@ -2150,9 +2160,11 @@ fn finish_passes(run: &mut Pass<'_, '_, '_>, host: &dyn Host, begun: &Begun) -> 
         steps::before_finish(e.core(), activated, injected, changed);
         // A control painting text through its faces (a select, a segmented control) reports that baseline too.
         let core = e.core_ref();
-        let baseline = core.paint.borrow().baseline;
-        if !run.dropped && (baseline.is_some() || begun.shape == ShapeKind::Leaf) {
-            scope::record_line(&begun.ctx, core.rect, baseline);
+        let paint = core.paint.borrow();
+        let (baseline, center) = (paint.baseline, paint.line_center);
+        drop(paint);
+        if !run.dropped && (baseline.is_some() || center.is_some() || begun.shape == ShapeKind::Leaf) {
+            scope::record_line(&begun.ctx, core.rect, baseline, center);
         }
     }
     real

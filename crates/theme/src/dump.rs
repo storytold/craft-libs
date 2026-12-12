@@ -7,9 +7,9 @@ use std::fmt::Write as _;
 
 use crate::{
     BarSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, DropSizes, Easing, Edge, Elevation, ElevationTokens, FaderSizes, FloatSizes,
-    FontSlot, Gaps, GripShape, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes,
-    PaletteSizes, PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens,
-    TagSizes, ThumbSamples, ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
+    FontSlot, Gaps, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes, PaletteSizes,
+    PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens, TagSizes, ThumbFits,
+    ThumbSamples, ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
 };
 
 /// The text of every token, one `key = value` line each, in a fixed order.
@@ -66,7 +66,7 @@ fn edge(e: Edge) -> String {
 }
 
 fn shape_lines(out: &mut Lines, shape: &ShapeTokens) {
-    let ShapeTokens { radius, edge: e, knob, wells, grip, locator } = shape;
+    let ShapeTokens { radius, edge: e, knob, wells } = shape;
     let RadiusSet { sm, control, surface, window, panel, button, pill } = radius;
     for (k, v) in [("sm", sm), ("control", control), ("surface", surface), ("window", window), ("panel", panel), ("button", button), ("pill", pill)] {
         out.line(&format!("shape.radius.{k}"), len(*v));
@@ -75,14 +75,6 @@ fn shape_lines(out: &mut Lines, shape: &ShapeTokens) {
 
     out.line("shape.knob", if *knob == KnobShape::Round { "round" } else { "tab" });
     out.line("shape.wells", if *wells == WellShape::Square { "square" } else { "round" });
-    let GripShape { mark, count, length, width, gap } = grip;
-    out.line("shape.grip.mark", mark.name());
-    out.line("shape.grip.count", count.to_string());
-    for (k, v) in [("length", length), ("width", width), ("gap", gap)] {
-        out.line(&format!("shape.grip.{k}"), len(*v));
-    }
-    out.line("shape.locator.cell", len(locator.cell));
-    out.line("shape.locator.square", len(locator.square));
 }
 
 fn stroke_lines(out: &mut Lines, stroke: &StrokeTokens) {
@@ -181,7 +173,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.panel_header", len(*panel_header));
     out.line("size.popup_min", len(*popup_min));
     out.line("size.popover_max", len(*popover_max));
-    let ThumbSizes { sm, md, lg, card, sample } = thumbs;
+    let ThumbSizes { sm, md, lg, card, sample, fit } = thumbs;
     out.line("size.thumb.sm", len(*sm));
     out.line("size.thumb.md", len(*md));
     out.line("size.thumb.lg", len(*lg));
@@ -190,6 +182,10 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.thumb.sample.sm", len(*sm));
     out.line("size.thumb.sample.md", len(*md));
     out.line("size.thumb.sample.lg", len(*lg));
+    let ThumbFits { sm, md, lg } = fit;
+    out.line("size.thumb.fit.sm", len(*sm));
+    out.line("size.thumb.fit.md", len(*md));
+    out.line("size.thumb.fit.lg", len(*lg));
     let HandleSizes { sm, md, ring } = handle;
     out.line("size.handle.sm", len(*sm));
     out.line("size.handle.md", len(*md));

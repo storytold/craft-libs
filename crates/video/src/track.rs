@@ -246,7 +246,7 @@ impl TrackDecoder {
         match &mut self.inner {
             #[cfg(feature = "h264-decode")]
             Inner::H264 { dec, .. } => {
-                let pics = dec.decode(packet, pts)?;
+                let pics = dec.decode_pictures(packet, pts)?;
                 self.output(pics, None)
             }
             #[cfg(feature = "hevc-decode")]
@@ -301,7 +301,7 @@ impl TrackDecoder {
         match &mut self.inner {
             #[cfg(feature = "h264-decode")]
             Inner::H264 { dec, .. } => {
-                let pics = dec.flush();
+                let pics = dec.flush_pictures();
                 let err = dec.take_error().map(VideoError::from);
                 self.output(pics, err)
             }

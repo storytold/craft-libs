@@ -94,6 +94,9 @@ pub struct TextOutcome<V> {
     pub invalid: bool,
     /// What the parse learned in the pass the draft committed through Enter, a separator or blur; `None` otherwise.
     pub committed: Option<craft_behavior::ParseNote>,
+    /// Enter tried to commit a draft that is not a value, in this pass; the draft stays. A separator or a step key
+    /// that meets such a draft is not reported.
+    pub rejected: bool,
     /// An IME composition is under way.
     pub composing: bool,
     /// The completion candidates the list shows; empty while it is closed.
@@ -114,6 +117,7 @@ impl<V> TextOutcome<V> {
             caret_visible: true,
             invalid: false,
             committed: None,
+            rejected: false,
             composing: false,
             completions: Vec::new(),
             clicked: false,
@@ -146,6 +150,7 @@ pub(crate) struct PartDecl {
     /// The named stacking order among parts of one priority (default 0).
     pub stacking: u32,
     pub drag_to_root: bool,
+    pub primary_modifiers: Option<Mods>,
 }
 
 impl PartDecl {
@@ -166,6 +171,7 @@ impl PartDecl {
             exact: false,
             stacking: 0,
             drag_to_root: false,
+            primary_modifiers: None,
         }
     }
 
@@ -403,6 +409,7 @@ fn own_part_shape(part: &PartDecl, root: Id, position: u32, target: f32) -> Shap
         .stacking(part.stacking)
         .min_across(part.min_across(target));
     shape.drag_to_root = part.drag_to_root;
+    shape.primary_modifiers = part.primary_modifiers;
     shape
 }
 
@@ -433,6 +440,7 @@ fn member_part_shape(member: &MemberDecl, part: &PartDecl, position: u32, target
         .local(member.local)
         .min_across(part.min_across(target));
     shape.drag_to_root = part.drag_to_root;
+    shape.primary_modifiers = part.primary_modifiers;
     shape
 }
 

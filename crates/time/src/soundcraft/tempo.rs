@@ -325,7 +325,13 @@ impl TempoMap {
 
     fn tick_to_samples_f(&self, tick: i64, sr: SampleRate) -> f64 {
         // Tempo events after the first that start before `tick` (the segments it has passed).
-        let passed = self.tempos.get(1..).map_or(0, |rest| rest.partition_point(|e| e.tick < tick));
+        let passed = self.tempos.get(1..).map_or(0, |rest| {
+            rest.partition_point(|e| {
+                #[cfg(test)]
+                tests::PROBES.with(|n| n.set(n.get() + 1));
+                e.tick < tick
+            })
+        });
         let (seg_tick, bpm, elapsed) = self.segment(passed);
         elapsed * Self::samples_per_elapsed(sr) + (tick - seg_tick) as f64 * Self::samples_per_tick(bpm, sr)
     }
@@ -335,7 +341,13 @@ impl TempoMap {
         let s = s as f64;
         let scale = Self::samples_per_elapsed(sr);
         // Tempo events after the first that start at or before `s`.
-        let passed = self.elapsed.get(1..).map_or(0, |rest| rest.partition_point(|e| e * scale <= s));
+        let passed = self.elapsed.get(1..).map_or(0, |rest| {
+            rest.partition_point(|e| {
+                #[cfg(test)]
+                tests::PROBES.with(|n| n.set(n.get() + 1));
+                e * scale <= s
+            })
+        });
         let (seg_tick, bpm, elapsed) = self.segment(passed);
         seg_tick as f64 + (s - elapsed * scale) / Self::samples_per_tick(bpm, sr)
     }
@@ -736,22 +748,39 @@ mod tests {
         assert_eq!(m.elapsed.len(), m.tempos().len());
     }
 
+    thread_local! {
+        /// How many tempo events the conversions' segment searches have compared on this thread.
+        pub(super) static PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
     #[test]
-    fn conversions_against_a_large_tempo_map_stay_fast() {
-        // 200k tempo changes, then 200k conversions each way: quadratic if every conversion walks
-        // the earlier segments, well under a second when it binary-searches them.
+    fn conversions_against_a_large_tempo_map_binary_search_the_segments() {
+        // 200k tempo changes, then 200k conversions each way. Walking the earlier segments compares
+        // about n/2 tempo events per conversion; a binary search compares about log2(n), 18 here.
         let sr = SampleRate::HZ_48000;
         let n = 200_000i64;
         let tempos = (0..n).map(|i| TempoEvent { tick: i * 10, bpm: 60.0 + (i % 7) as f64 }).collect();
         let mut m = TempoMap::from_parts(tempos, vec![MeterEvent { tick: 0, numerator: 4, denominator: 4 }]);
         m.sanitize();
-        let start = std::time::Instant::now();
+        let limit = 2 * u64::from(64 - n.leading_zeros());
+        // (fewest, most) tempo events compared by one conversion, ticks to samples and back.
+        let (mut forward, mut back) = ((u64::MAX, 0u64), (u64::MAX, 0u64));
         let mut sum = 0i64;
         for i in 0..n {
-            let s = m.tick_to_samples(i * 10 + 5, sr);
-            sum = sum.wrapping_add(s).wrapping_add(m.samples_to_ticks(s, sr));
+            let tick = i * 10 + 5;
+            PROBES.with(|p| p.set(0));
+            let s = m.tick_to_samples(tick, sr);
+            let a = PROBES.with(|p| p.replace(0));
+            let t = m.samples_to_ticks(s, sr);
+            let b = PROBES.with(|p| p.get());
+            assert!((t - tick).abs() <= 1, "tick {tick} came back as {t}");
+            forward = (forward.0.min(a), forward.1.max(a));
+            back = (back.0.min(b), back.1.max(b));
+            sum = sum.wrapping_add(s).wrapping_add(t);
         }
         assert!(sum != 0);
-        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+        assert!(forward.0 > 0 && back.0 > 0, "every conversion searches the segments: {forward:?} {back:?}");
+        assert!(forward.1 <= limit, "tick_to_samples compared {} tempo events, more than {limit}", forward.1);
+        assert!(back.1 <= limit, "samples_to_ticks compared {} tempo events, more than {limit}", back.1);
     }
 }

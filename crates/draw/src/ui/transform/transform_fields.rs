@@ -255,6 +255,8 @@ pub struct TransformFields<'a> {
     document: Option<craft_behavior::kurbo::Size>,
     /// The target of the number fields' edits, set by [`edit_target`](Self::edit_target).
     edit_target: Option<egui::IdSalt>,
+    /// The decimals of the length fields, set by [`length_decimals`](Self::length_decimals).
+    length_decimals: Option<fn(UnitKind) -> usize>,
 }
 
 impl<'a> TransformFields<'a> {
@@ -278,6 +280,7 @@ impl<'a> TransformFields<'a> {
             relative: None,
             document: None,
             edit_target: None,
+            length_decimals: None,
         }
     }
 
@@ -363,6 +366,14 @@ impl<'a> TransformFields<'a> {
         self
     }
 
+    /// The most decimals X, Y and a length W or H show for their unit, in place of the unit's own
+    /// ([`UnitKind::decimals`]): `rule(UnitKind::Millimetres)` returning 4 shows a 100 pt side as 35.2778 mm. A
+    /// one-step value within half the last decimal shown of the current one is no change.
+    pub fn length_decimals(mut self, rule: fn(UnitKind) -> usize) -> Self {
+        self.length_decimals = Some(rule);
+        self
+    }
+
     /// Shows the fields.
     pub fn show(self, ui: &mut Ui) -> TransformFieldsOutput {
         let TransformFields {
@@ -383,6 +394,7 @@ impl<'a> TransformFields<'a> {
             relative,
             document,
             edit_target,
+            length_decimals,
         } = self;
         let env = Env::of(ui);
         let mut cells = Cells {
@@ -405,6 +417,7 @@ impl<'a> TransformFields<'a> {
             relative,
             document,
             edit_target,
+            length_decimals,
             out: Out::default(),
         };
         let response = if bar {
@@ -451,6 +464,7 @@ struct Cells<'a> {
     relative: Option<Bind<'a, bool>>,
     document: Option<craft_behavior::kurbo::Size>,
     edit_target: Option<egui::IdSalt>,
+    length_decimals: Option<fn(UnitKind) -> usize>,
     out: Out,
 }
 
@@ -507,8 +521,15 @@ impl Cells<'_> {
         };
         let linked = matches!(self.linked.reborrow().read(cx), Some(Mixed::Same(true)));
         let relative = self.relative.as_mut().is_some_and(|on| matches!(on.reborrow().read(cx), Some(Mixed::Same(true))));
-        let conversion =
-            Conversion { rect: self.start, rulers: self.rulers, size: self.size_unit.clone(), linked, document: self.document, relative };
+        let conversion = Conversion {
+            rect: self.start,
+            rulers: self.rulers,
+            size: self.size_unit.clone(),
+            linked,
+            document: self.document,
+            relative,
+            length_decimals: self.length_decimals,
+        };
         // A new edit target's fields read its own row and start box: the gestures begun for the old target are forgotten.
         let shown = cx.memory::<ShownTarget>();
         let target_changed = shown.0 != self.edit_target;

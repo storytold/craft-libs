@@ -57,7 +57,7 @@ pub mod ui;
 
 pub use build::Imported;
 pub use cache::{FrameCache, FrameCacheKey, FramePlayhead, FrameSize};
-pub use clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, selection_trim, snap_time};
+pub use clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, selection_trim, snap_time, snap_time_except};
 pub use clock::{ClockEvent, Follow, FollowMode, PlaybackClock, PlaybackState};
 pub use frames::{CancelToken, FrameRenderer, FrameServer, FrameStats, PlaybackRequest, playback_plan, prefetch_depth};
 pub use interchange::{Error, ExportOptions, FcpxmlVersion, Format, ImportOptions, Result, decode_text, detect_text};

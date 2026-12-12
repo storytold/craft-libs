@@ -178,6 +178,11 @@ const COLLECTION: &[Forwarded] = &[
         "bool",
         "A double click on the label of a renamable row opens its rename editor; elsewhere on the row it activates, on the release.",
     ),
+    (
+        "rename_on_name_only",
+        "bool",
+        "A double click on the rename column renames only on the row's painted name; elsewhere in the column it activates.",
+    ),
     ("columns", "::std::vec::Vec<$ui::contract::ColumnSpec>", "The columns."),
     (
         "sort",
@@ -235,6 +240,7 @@ const COLLECTION: &[Forwarded] = &[
         "bool",
         "The selection is a pick beside the current item: a plain click empties it, modified clicks pick without moving the lead.",
     ),
+    ("primary_picks", "bool", "Whether only a primary click picks an item, leaving secondary and middle clicks to menus or panning."),
 ];
 
 /// The `ContainerProps` builders a `#[container]` field forwards: the ones a collection or container takes from its
