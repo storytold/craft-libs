@@ -605,7 +605,8 @@ fn mmco5_picture_decodes_with_its_own_order_count() {
             let mut out = dec.decode(&stream, 0).unwrap();
             out.extend(dec.flush());
             assert!(dec.take_error().is_none());
-            assert_eq!(out.len(), 3);
+            // (the picture with MMCO 5 is output after all earlier ones, at POC 0)
+            assert_eq!(out.iter().map(|p| p.poc).collect::<Vec<_>>(), [0, 8, 0]);
             for (i, (p, e)) in out.iter().zip(expected.iter()).enumerate() {
                 assert!(p.y == e.0 && p.u == e.1 && p.v == e.2, "picture {i} differs (cabac={cabac}, threads={threads})");
             }

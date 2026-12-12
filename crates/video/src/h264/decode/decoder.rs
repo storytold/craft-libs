@@ -563,7 +563,9 @@ impl Decoder {
         if self.call_pictures > MAX_PICTURES_PER_CALL {
             return Err(Error::Invalid("too many pictures in one chunk".into()));
         }
-        // Activate SPS; a change of resolution or sample format flushes the DPB.
+        // Activate SPS; a change of resolution or sample format flushes the DPB. The pictures before
+        // the change are output even when an IDR picture asks for none (C.4.4 infers
+        // no_output_of_prior_pics_flag 1 for the HRD there; its NOTE 3 asks decoders to do better).
         let fmt = pic_format(sps);
         let changed = match &self.active_sps {
             None => true,

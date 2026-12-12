@@ -216,7 +216,10 @@ impl<F: Clone> Dpb<F> {
         self.prune();
     }
 
-    /// IDR: mark all references unused; output (or drop) prior pictures.
+    /// IDR: mark all references unused; output (or drop) prior pictures. `no_output_of_prior_pics`
+    /// empties the DPB without output (C.4.4). A held field ([`Dpb::held`]) is not in the DPB: it
+    /// was output when it was decoded (C.4.5.2) and only waited to go out with its second field, so
+    /// it still goes out.
     pub fn idr(&mut self, no_output_of_prior_pics: bool, out: &mut Vec<Output<F>>) {
         self.close_open();
         self.release_held(out);
@@ -1215,6 +1218,32 @@ mod tests {
         assert_eq!(dpb.held(), Some(&3));
         dpb.flush(&mut out);
         assert_eq!(out.iter().map(|o| o.frame).collect::<Vec<_>>(), [1, 3, 2]);
+    }
+
+    /// no_output_of_prior_pics_flag drops what waits in the DPB (C.4.4), not a non-reference field
+    /// or field pair that C.4.5.2 output directly before the IDR picture.
+    #[test]
+    fn an_idr_without_output_of_prior_pictures_keeps_a_directly_output_field() {
+        for pair in [false, true] {
+            let mut dpb: Dpb<u32> = Dpb::new();
+            dpb.capacity = 2;
+            let mut out = Vec::new();
+            let mut sh = reference_slice();
+            sh.idr = true;
+            dpb.store_frame(&sh, 1, [0, 0], (16, 2), meta(), &mut out).unwrap();
+            let mut sh = reference_slice();
+            sh.frame_num = 1;
+            dpb.store_frame(&sh, 2, [8, 8], (16, 2), meta(), &mut out).unwrap();
+            store_field(&mut dpb, &field_slice(2, false, false, SliceType::B), 3, 4, 2, &mut out).unwrap();
+            assert_eq!(dpb.held(), Some(&3));
+            if pair {
+                store_field(&mut dpb, &field_slice(2, true, false, SliceType::B), 4, 5, 2, &mut out).unwrap();
+            }
+            dpb.idr(true, &mut out);
+            dpb.flush(&mut out);
+            // picture 2 (POC 8) waited in the DPB
+            assert_eq!(out.iter().map(|o| o.frame).collect::<Vec<_>>(), [1, if pair { 304 } else { 3 }]);
+        }
     }
 
     /// A second field whose reference marking fails is lost, and its frame with it: the first field
