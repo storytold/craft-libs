@@ -854,3 +854,20 @@ fn optional_report_limit_bounds_distinct_fcp7_diagnostics() {
     assert!(craft_timeline::fcp7::import(&doc, &opts, &mut ordinary).is_ok());
     assert_eq!(ordinary.entries.len(), 10);
 }
+
+/// A title (the Text generator) comes in transparent, so the picture below it stays visible, and
+/// the report says the text was not kept.
+#[trial]
+fn text_generator_keeps_the_tracks_below_visible() {
+    let doc = r#"<?xml version="1.0"?><xmeml version="4"><sequence id="s"><name>S</name><rate><timebase>25</timebase><ntsc>FALSE</ntsc></rate>
+<media><video><format><samplecharacteristics><width>1280</width><height>720</height></samplecharacteristics></format>
+<track><generatoritem id="t"><name>Text</name><rate><timebase>25</timebase><ntsc>FALSE</ntsc></rate><start>0</start><end>50</end><in>0</in><out>50</out>
+<effect><name>Text</name><effectid>Text</effectid><effectcategory>Text</effectcategory><effecttype>generator</effecttype><mediatype>video</mediatype>
+<parameter><parameterid>str</parameterid><name>Text</name><value>Hello</value></parameter></effect></generatoritem></track>
+</video></media></sequence></xmeml>"#;
+    let (imp, rep) = fcp7_import(doc, None);
+    let s = imp.project.sequence(only_seq(&imp)).unwrap();
+    let item = imp.project.item(s.video_tracks[0].items[0].item).unwrap();
+    assert!(matches!(&item.kind, ItemKind::Media(m) if m.media == MediaRef::Generator(Generator::TransparentVideo)), "{:?}", item.kind);
+    assert!(rep.mentions("text is not imported"), "{rep}");
+}
