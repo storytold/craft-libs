@@ -18,6 +18,10 @@ pub(super) struct Reader {
     /// Code pages of the fonts whose charset names one (`\fcharset204` → 1251).
     pub(super) font_cps: HashMap<i32, u16>,
     pub(super) font_cp_cur: Option<u16>,
+    /// The fonts whose code page is `\fcharset0` (ANSI) and no explicit `\cpg`: as the default font,
+    /// they leave text that selects no font to the document's code page.
+    pub(super) font_ansi: std::collections::HashSet<i32>,
+    pub(super) font_ansi_cur: bool,
     /// The document's code page (`\ansicpg`); 0 until it names one (Windows-1252 then).
     pub(super) ansicpg: u16,
     /// The default font (`\deff`), whose charset applies before any `\f`.

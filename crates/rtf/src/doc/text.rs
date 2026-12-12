@@ -2,6 +2,9 @@ use super::state::{Dest, MARK_CLOSE, MARK_OPEN, MAX_LEVEL_TEXT, MAX_PICT, St};
 use super::{Fmt, Inline, Reader, Rgb, make_img, model};
 use std::sync::Arc;
 
+/// Windows-1252, the code page of `\fcharset0` (ANSI_CHARSET).
+pub(super) const ANSI_CODE_PAGE: u16 = 1252;
+
 /// The encoding of an East Asian multibyte code page (932 Shift-JIS, 936 GBK, 949 UHC, 950 Big5),
 /// which [`Reader::finish_multibyte`] decodes a run with; `None` for the single-byte code pages.
 fn multibyte_encoding(code_page: u16) -> Option<&'static encoding_rs::Encoding> {
@@ -18,6 +21,9 @@ impl Reader {
             self.fonts.insert(self.font_cur, name);
             if let Some(cp) = self.font_cp_cur.take() {
                 self.font_cps.insert(self.font_cur, cp);
+                if std::mem::take(&mut self.font_ansi_cur) {
+                    self.font_ansi.insert(self.font_cur);
+                }
             }
         }
     }
@@ -25,7 +31,11 @@ impl Reader {
     /// The code page 8-bit text is read in: the current font's, else the default font's, else the
     /// document's (Windows-1252 when none is named).
     fn code_page(&self) -> u16 {
-        self.st.cp.or_else(|| self.font_cps.get(&self.deff).copied()).unwrap_or(if self.ansicpg == 0 { 1252 } else { self.ansicpg })
+        // Text that selects no font is in the document's code page: an ANSI default font does not override `\ansicpg`.
+        self.st
+            .cp
+            .or_else(|| self.font_cps.get(&self.deff).copied().filter(|_| !self.font_ansi.contains(&self.deff)))
+            .unwrap_or(if self.ansicpg == 0 { ANSI_CODE_PAGE } else { self.ansicpg })
     }
 
     /// A byte of 8-bit text (`\'hh` or raw): a single-byte code page decodes it at once; a
