@@ -77,43 +77,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let overlay = if restores { Overlay::popover().dismiss(Dismiss::new().focus_left(true).enter(true)) } else { Overlay::popover() };
         // A restoring slider's pointer lands on the commit decimals the field rounds its value to, so the value the field
         // gives back is the one the drag proposed and the drag runs on; off that grid the slider would take the rounded
-        // value for the host changing it under the drag and end the drag after its first step. A slider that snaps to
-        // the field's step keeps its stops when every stop (the range's ends and the multiples of the step from its
-        // start) is already on those decimals: the grid would take the place of the step's. Stops off them (a step of
-        // 2.5 in whole numbers) would round away under the drag, so that slider keeps the grid.
-        let on_places = |stored: f64| {
-            let shown = stored * scale;
-            places.is_none_or(|places| (round_to(shown, places) - shown).abs() <= 1e-9 * shown.abs().max(1.0))
-        };
-        // The slider drops a step that is not finite and positive, and a step that rounds to nothing has no stops the
-        // field keeps; both keep the grid.
-        let snaps = |step: f64| step.is_finite() && step > 0.0 && places.is_none_or(|places| round_to(step * scale, places).abs() > 0.0);
-        // A step's distance from the decimals adds up over its stops, and the slider computes each stop from the range's
-        // start, which costs a few units in the last place of the range's largest end: the farthest stop has to stay on
-        // the decimals too. The slider takes the field's rounded value for its own while the two agree as `same_in_f32`
-        // says, in the stored unit the slider runs in; a stop may lie near zero, where that tolerance is smallest, so
-        // every stop has to keep within it, and within half a decimal grid step (which the field would round to another
-        // number). That tolerance grows with the stop's own size, and so does the stop's rounding error (the range's
-        // start plus the stop's size), so a stop is checked against the tolerance of its own size: the range's start,
-        // its end, and the point nearest zero, where the tolerance is smallest.
-        let drift_kept = |step: f64| {
-            places.is_none_or(|places| {
-                let grid = 10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX)) / scale.abs();
-                let (start, end) = (*range.start(), *range.end());
-                let drift = (round_to(step * scale, places) - step * scale).abs() / scale.abs();
-                let kept = |at: f64| {
-                    let stops = ((at - start).abs() / step).ceil();
-                    let rounding = 4.0 * f64::EPSILON * start.abs().max(at.abs());
-                    let tolerance = (4.0 * f64::from(f32::EPSILON) * at.abs().max(1.0)).min(grid / 2.0);
-                    drift * stops + rounding <= tolerance
-                };
-                let nearest_zero = 0.0f64.clamp(start.min(end), start.max(end));
-                kept(start) && kept(end) && kept(nearest_zero)
-            })
-        };
-        let stops_kept =
-            step.is_some_and(|step| snaps(step) && on_places(step) && drift_kept(step) && on_places(*range.start()) && on_places(*range.end()));
-        let grid = places.filter(|_| restores && !stops_kept).map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))));
+        // value for the host changing it under the drag and end the drag after its first step. A step whose stops all
+        // lie on that grid keeps snapping the pointer to the step instead.
+        let grid = places
+            .filter(|_| restores)
+            .map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))))
+            .filter(|grid| step.is_none_or(|step| !stops_on_grid(step, range, *grid)));
         let edit = ui.show(popup, overlay, |ui, _| {
             let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
             let slider = match grid {
@@ -179,6 +148,28 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 struct Presets<'a> {
     rows: &'a [Entry<NumberPick>],
     labels: &'a [Label],
+}
+
+/// Whether every value a slider stepping by `step` over `range` lands on passes for a multiple of `grid`: the step is
+/// a usable one at least a grid wide, and the farthest such a value can lie from the grid passes for no distance at
+/// all. That distance adds up the ends' distance from the grid, the step's, once for each stop of the range, and the
+/// window near a stop in which the step snapping keeps a value as it is, and the rounding of a stop the snapping counts
+/// from the range's start, a few units in the last place of the range's largest end: on a range of ±10 billion a stop
+/// near zero is already further from the grid than passes for none.
+fn stops_on_grid(step: f64, range: &RangeInclusive<f64>, grid: f64) -> bool {
+    // How near a stop, in steps, `craft_behavior::snap_to_step` keeps a value as it is.
+    const NEAR_STOP: f64 = 1e-9;
+    if !(step.is_finite() && step > 0.0 && grid.is_finite() && grid > 0.0) || (step / grid).round() < 1.0 {
+        return false;
+    }
+    let off = |value: f64| {
+        let ticks = value / grid;
+        (ticks - ticks.round()).abs() * grid
+    };
+    let stops = ((range.end() - range.start()).abs() / step).max(1.0);
+    let rounding = 4.0 * f64::EPSILON * range.start().abs().max(range.end().abs());
+    let farthest = off(*range.start()).max(off(*range.end())) + off(step) * stops + NEAR_STOP * step + rounding;
+    craft_behavior::same_in_f32(0.0, farthest)
 }
 
 impl DisplayOrder<usize> for Presets<'_> {
