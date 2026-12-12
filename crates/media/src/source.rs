@@ -19,6 +19,23 @@ pub trait ByteSource {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// Which version of its bytes the source holds, for what an app keeps about a source between
+    /// runs (the containers' index stores): a value that changes whenever the bytes may have
+    /// changed, compared only for equality. `None`, the default, when the source cannot tell; what
+    /// was kept about it is then not used.
+    ///
+    /// The value must tell one source from another too: sources whose bytes differ must give
+    /// different values. A store knows a source only by this value and by its length, start and
+    /// end, not by a path or a name. A source whose own versions can be the same as another's (a
+    /// revision number, a counter) adds what names it (a path, an id) to the value.
+    ///
+    /// A file on disk (`std::fs::File`, `FileReader`) gives its length and modification time, on
+    /// Unix also its device, inode number and status change time, and on Windows also its creation
+    /// time. A write that leaves all of these as they were is not seen: on Windows, one that sets
+    /// the modification time back. In-memory buffers and [`ReadSeekSource`] give `None`.
+    fn content_version(&self) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 fn eof() -> io::Error {
@@ -54,6 +71,9 @@ impl<T: ByteSource + ?Sized> ByteSource for &T {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         (**self).read_at(offset, buf)
     }
+    fn content_version(&self) -> Option<Vec<u8>> {
+        (**self).content_version()
+    }
 }
 
 impl<T: ByteSource + ?Sized> ByteSource for Arc<T> {
@@ -62,6 +82,9 @@ impl<T: ByteSource + ?Sized> ByteSource for Arc<T> {
     }
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         (**self).read_at(offset, buf)
+    }
+    fn content_version(&self) -> Option<Vec<u8>> {
+        (**self).content_version()
     }
 }
 
@@ -72,6 +95,9 @@ impl<T: ByteSource + ?Sized> ByteSource for Box<T> {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         (**self).read_at(offset, buf)
     }
+    fn content_version(&self) -> Option<Vec<u8>> {
+        (**self).content_version()
+    }
 }
 
 /// Past the largest offset a file can have (`i64::MAX`), where the OS would fail with
@@ -81,12 +107,48 @@ fn past_file_offsets(offset: u64, len: usize) -> bool {
     offset.checked_add(len as u64).is_none_or(|e| e > i64::MAX as u64)
 }
 
+/// The [`ByteSource::content_version`] of a file on disk with metadata `m`: `None` where the
+/// platform gives no modification time.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn file_version(m: &std::fs::Metadata) -> Option<Vec<u8>> {
+    let (before_epoch, modified) = match m.modified().ok()?.duration_since(std::time::UNIX_EPOCH) {
+        Ok(since) => (false, since),
+        Err(before) => (true, before.duration()),
+    };
+    let mut version = Vec::with_capacity(48);
+    version.extend_from_slice(&m.len().to_le_bytes());
+    version.push(u8::from(before_epoch));
+    version.extend_from_slice(&modified.as_secs().to_le_bytes());
+    version.extend_from_slice(&modified.subsec_nanos().to_le_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        for value in [m.dev(), m.ino()] {
+            version.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [m.ctime(), m.ctime_nsec()] {
+            version.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        version.extend_from_slice(&m.creation_time().to_le_bytes());
+    }
+    Some(version)
+}
+
 /// A file read in place. `len` asks the file system each time, and a failure there reads as an
 /// empty file; [`ReadSeekSource`] takes the length once and reports a failure when it is made.
 #[cfg(not(target_arch = "wasm32"))]
 impl ByteSource for std::fs::File {
     fn len(&self) -> u64 {
         self.metadata().map(|m| m.len()).unwrap_or(0)
+    }
+    /// The file's length, modification time… as the file system reports them now; `None` when
+    /// it cannot.
+    fn content_version(&self) -> Option<Vec<u8>> {
+        file_version(&self.metadata().ok()?)
     }
     #[cfg(unix)]
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
