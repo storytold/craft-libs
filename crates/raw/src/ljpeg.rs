@@ -185,6 +185,7 @@ pub struct BitReader<'a> {
     pos: usize,
     buf: u64,
     bits: u32,
+    category_16_payload: bool,
     /// A marker (`FF xx`, xx ≠ 0) was reached.
     pub marker: Option<u8>,
     /// Bits fed past the end of data (for corruption detection).
@@ -193,7 +194,7 @@ pub struct BitReader<'a> {
 
 impl<'a> BitReader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0, buf: 0, bits: 0, marker: None, overrun: 0 }
+        Self { data, pos: 0, buf: 0, bits: 0, category_16_payload: false, marker: None, overrun: 0 }
     }
     #[inline]
     fn fill(&mut self) {
@@ -243,6 +244,30 @@ impl<'a> BitReader<'a> {
         self.consume(n);
         v
     }
+
+    #[inline]
+    fn scan_diff(&mut self, table: &Huffman) -> Result<i32, RawError> {
+        if !self.category_16_payload {
+            return table.decode_diff(self, false);
+        }
+        match table.decode(self)? {
+            0 => Ok(0),
+            s @ 1..=16 => Ok(extend(self, u32::from(s))),
+            _ => Err(err("invalid difference category")),
+        }
+    }
+
+    // On a compatibility retry, require real bits for every sample and only one-fill
+    // before the marker. Some tiles include an extra stuffed byte of ones.
+    fn check_padding(&mut self) -> Result<(), RawError> {
+        self.peek(16);
+        let remaining = self.bits.checked_sub(self.overrun).ok_or_else(|| err("truncated difference"))?;
+        if remaining >= 16 || self.get(remaining) != (1 << remaining) - 1 {
+            return Err(err("invalid entropy padding"));
+        }
+        Ok(())
+    }
+
     /// Discard buffered bits and skip to just after the next `RSTn` marker. Returns false if none found.
     fn restart(&mut self) -> bool {
         self.buf = 0;
@@ -270,12 +295,14 @@ pub fn diff_value<B: Bits>(br: &mut B, ssss: u8) -> i32 {
     match ssss {
         0 => 0,
         16 => 32768,
-        s => {
-            let s = s.min(16) as u32;
-            let v = br.get(s) as i32;
-            if v < (1 << (s - 1)) { v - (1 << s) + 1 } else { v }
-        }
+        s => extend(br, u32::from(s.min(16))),
     }
+}
+
+#[inline]
+fn extend(br: &mut impl Bits, s: u32) -> i32 {
+    let v = br.get(s) as i32;
+    if v < (1 << (s - 1)) { v - (1 << s) + 1 } else { v }
 }
 
 struct Header {
@@ -717,7 +744,7 @@ fn decode_run<const P: u8>(
             let i = x * nc + c;
             let ra = cur[i - nc] as i32;
             let p = if P <= 1 { predict(P, ra, 0, 0) } else { predict(P, ra, prev[i] as i32, prev[i - nc] as i32) };
-            cur[i] = ((p + table.decode_diff(br, false)?) & 0xffff) as u16;
+            cur[i] = ((p + br.scan_diff(table)?) & 0xffff) as u16;
         }
     }
     Ok(())
@@ -743,13 +770,34 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
     if (entropy.len() as u64 + 64) * 8 < total as u64 {
         return Err(err("entropy data too short for frame"));
     }
+    let mut out = vec![0u16; total];
+    if let Err(original) = decode_scan(&h, entropy, &mut out, false) {
+        // T.81 Table H.2 gives category 16 no extra bits. Some 16-bit DNG tiles instead
+        // extend a full 16-bit difference (raw.pixls.us 2599 and 3229). Only retry a failed
+        // scan whose tables can signal that category. Restart prediction and overwrite every
+        // sample in the same bounded allocation, preserving the original error on failure.
+        if h.precision != 16 || h.pt != 0 || !h.table_for.iter().any(|&i| h.tables[i].as_ref().is_some_and(|t| t.values.contains(&16))) {
+            return Err(original);
+        }
+        decode_scan(&h, entropy, &mut out, true).map_err(|_| original)?;
+    }
+    if h.pt > 0 {
+        for v in &mut out {
+            *v <<= h.pt;
+        }
+    }
+    Ok(Frame { width: w, height: ht, components: nc, precision: h.precision, predictor: h.predictor, point_transform: h.pt, data: out })
+}
+
+fn decode_scan(h: &Header, entropy: &[u8], out: &mut [u16], retry: bool) -> Result<(), RawError> {
+    let (w, ht, nc) = (h.width, h.height, h.comps.len());
     let tables: Vec<&Huffman> = h
         .table_for
         .iter()
         .map(|&t| h.tables.get(t).and_then(Option::as_ref).ok_or_else(|| err("scan uses an undefined Huffman table")))
         .collect::<Result<_, RawError>>()?;
-    let mut out = vec![0u16; total];
     let mut br = BitReader::new(entropy);
+    br.category_16_payload = retry;
     let init = 1i32 << (h.precision - h.pt - 1);
     let mask = 0xffffi32;
     let row_len = w * nc;
@@ -764,6 +812,12 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
         let mut x = 0;
         while x < w {
             if h.restart > 0 && restart_left == 0 {
+                if retry {
+                    br.check_padding()?;
+                    if !matches!(br.marker, Some(0xd0..=0xd7)) {
+                        return Err(err("missing restart marker"));
+                    }
+                }
                 if !br.restart() {
                     return Err(err("missing restart marker"));
                 }
@@ -790,7 +844,7 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
                 } else {
                     predict(pred, cur[i - nc] as i32, prev[i] as i32, prev[i - nc] as i32)
                 };
-                cur[i] = ((p + tables[c].decode_diff(&mut br, false)?) & mask) as u16;
+                cur[i] = ((p + br.scan_diff(tables[c])?) & mask) as u16;
             }
             reset_pending = false;
             // the rest of the run: the predictor is fixed, so it is chosen once here, not per sample
@@ -816,12 +870,13 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
             return Err(err("entropy data exhausted"));
         }
     }
-    if h.pt > 0 {
-        for v in &mut out {
-            *v <<= h.pt;
+    if retry {
+        br.check_padding()?;
+        if br.marker != Some(0xd9) {
+            return Err(err("missing EOI"));
         }
     }
-    Ok(Frame { width: w, height: ht, components: nc, precision: h.precision, predictor: pred, point_transform: h.pt, data: out })
+    Ok(())
 }
 
 // ------------------------------------------------------------------------------------------------ encoder
