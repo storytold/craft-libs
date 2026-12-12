@@ -2345,6 +2345,84 @@ fn a_window_on_the_second_of_two_monitors_reports_that_monitor_and_its_scale() {
     assert_eq!(host.facts(id).and_then(|facts| facts.scale), Some(second.scale), "the window takes the second monitor's scale");
 }
 
+#[trial]
+fn a_window_work_area_uses_its_own_monitor_and_interface_zoom() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let system = Arc::new(FakeSystem::new());
+    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let second = Monitor::new(MonitorKey::new("second", [2560, 1600]), [1920, -400], [2560, 1600], 2.0).with_work_px([1984, -360], [2496, 1512]);
+    system.set_monitors(vec![first, second]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system));
+    windows.root_env(RootEnv::new().scale(Scale::new(1.25)));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            // Let the scripted OS report the window size instead of fitting an empty body.
+            Palette::full_window("tool").show(ui, |_, _| {});
+        })
+    };
+    let (id, _) = builder_titled(&frame(), "tool");
+    // With interface zoom this window starts at x=2250 px, on the second display. Native scale alone places it on the first.
+    // Use the scripted full-window viewport's extent so the integration leaves the reported geometry intact.
+    let placed = Rect::from_min_size(Pos2::new(900.0, 80.0), Vec2::new(800.0, 600.0));
+    let reports =
+        |scale| ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), native_pixels_per_point: Some(scale), ..ViewportInfo::default() };
+    windows.child_info(reports(2.0));
+    frame();
+    frame();
+    let host = WindowHost::of(&windows.ctx);
+    assert_eq!(windows.ctx.zoom_factor(), 1.25, "the kit reports the configured interface zoom");
+    let facts = host.facts(id).expect("the child window reported its geometry");
+    assert_eq!(facts.outer, Some(placed), "the viewport keeps the reported outer rect");
+    assert_eq!(facts.scale, Some(2.0), "the window reports its own display scale");
+    assert_eq!(host.monitor_of(id).map(|monitor| monitor.key.name).as_deref(), Some("second"));
+    let expected = Rect::from_min_max(Pos2::new(1984.0, -360.0) / 2.5, Pos2::new(4480.0, 1152.0) / 2.5);
+    assert_eq!(host.monitor_work_area(id), Some(expected));
+    assert_eq!(host.monitors().len(), 2, "the work-area query keeps the regular monitor list");
+
+    windows.child_info(reports(1.0));
+    frame();
+    frame();
+    assert_eq!(host.facts(id).and_then(|facts| facts.outer), Some(placed));
+    assert_eq!(host.monitor_of(id).map(|monitor| monitor.key.name).as_deref(), Some("first"));
+    assert_eq!(host.monitor_work_area(id), None, "known display bounds do not stand in for its unknown work area");
+}
+
+#[trial]
+fn a_window_without_native_scale_uses_the_overlapping_or_nearest_work_area() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let system = Arc::new(FakeSystem::new());
+    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let second = Monitor::new(MonitorKey::new("second", [2560, 1600]), [1920, -400], [2560, 1600], 2.0).with_work_px([1984, -360], [2496, 1512]);
+    system.set_monitors(vec![first, second]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system));
+    windows.root_env(RootEnv::new().scale(Scale::new(1.25)));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::full_window("tool").show(ui, |_, _| {});
+        })
+    };
+    let (id, _) = builder_titled(&frame(), "tool");
+    let host = WindowHost::of(&windows.ctx);
+    let work_area = |origin| {
+        let outer = Rect::from_min_size(origin, Vec2::new(800.0, 600.0));
+        windows.child_info(ViewportInfo { inner_rect: Some(outer), outer_rect: Some(outer), ..ViewportInfo::default() });
+        frame();
+        frame();
+        let facts = host.facts(id).expect("the child window reported its geometry");
+        assert_eq!(facts.outer, Some(outer), "the viewport keeps the reported outer rect");
+        assert!(facts.scale.is_none(), "the offscreen corner gives no display scale");
+        host.monitor_work_area(id)
+    };
+    let expected = Rect::from_min_max(Pos2::new(1984.0, -360.0) / 2.5, Pos2::new(4480.0, 1152.0) / 2.5);
+    // The corner misses both displays, and most of the window overlaps the second at its scale.
+    assert_eq!(work_area(Pos2::new(900.0, -184.0)), Some(expected));
+    // A window fully above both displays still finds the nearer one in its reported points.
+    assert_eq!(work_area(Pos2::new(1780.0, -800.0)), Some(expected));
+    assert_eq!(work_area(Pos2::new(-8.0, -8.0)), None, "the first monitor has no work area");
+}
+
 /// The monitor a window with a reported scale lies on, on a desktop of two monitors at different scales. On Windows a
 /// window's points are its physical pixels over its own scale: a window at pixel 2200 on a scale-2 monitor right of a
 /// scale-1 one reports its corner at 1100 points, and is on the second monitor, though 1100 at the first monitor's

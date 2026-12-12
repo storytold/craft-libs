@@ -57,7 +57,7 @@ fn physical_buttons(physical: [bool; 5], swapped: bool) -> HeldButtons {
     held
 }
 
-/// OS services the multi-window driver reads. Every method runs in the UI's `set_input`, outside every egui lock.
+/// OS services the multi-window driver reads outside egui locks.
 pub trait WindowSystem: Send + Sync {
     /// The system pointer in desktop points, or `None` where the platform does not tell (Wayland, the web).
     fn desktop_pointer(&self) -> Option<[f32; 2]>;
@@ -78,6 +78,12 @@ pub trait WindowSystem: Send + Sync {
 
     /// The connected monitors.
     fn monitors(&self) -> Vec<Monitor>;
+
+    /// The work area of the monitor showing most of a window, or the nearest monitor when none shows it.
+    /// Both rectangles are `[left, top, right, bottom]` in desktop pixels. Returns `None` if unavailable.
+    fn monitor_work_area(&self, _window_px: [i32; 4]) -> Option<[i32; 4]> {
+        None
+    }
 }
 
 /// A platform with none of the services: the pointer is unknown, cannot be moved, and no monitors are listed.
@@ -111,7 +117,7 @@ impl WindowSystem for NoWindows {
 }
 
 /// The running platform's services. AppKit tells the pointer, the primary button and Cmd on macOS (with the
-/// `appkit` feature); Windows tells the pointer, the mouse buttons and Ctrl; elsewhere none is told. It warps no pointer and lists no monitors.
+/// `appkit` feature); Windows tells the pointer, mouse buttons, Ctrl and the monitor work area. It warps no pointer and lists no monitors.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemWindows;
 
@@ -210,6 +216,16 @@ impl WindowSystem for SystemWindows {
     fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
     }
+
+    #[cfg(windows)]
+    fn monitor_work_area(&self, [left, top, right, bottom]: [i32; 4]) -> Option<[i32; 4]> {
+        use winsafe::{HMONITOR, RECT, co};
+
+        let window = RECT { left, top, right, bottom };
+        let monitor = HMONITOR::MonitorFromRect(window, co::MONITOR::DEFAULTTONEAREST);
+        let RECT { left, top, right, bottom } = monitor.GetMonitorInfo().ok()?.rcWork;
+        Some([left, top, right, bottom])
+    }
 }
 
 /// How long [`ListingWindows`] uses one listing of the monitors. Placement asks for the monitors several times a frame;
@@ -282,6 +298,10 @@ impl WindowSystem for ListingWindows {
 
     fn warp_pointer(&self, to: [f32; 2]) -> bool {
         SystemWindows.warp_pointer(to)
+    }
+
+    fn monitor_work_area(&self, window_px: [i32; 4]) -> Option<[i32; 4]> {
+        SystemWindows.monitor_work_area(window_px)
     }
 
     /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last

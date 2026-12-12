@@ -437,6 +437,37 @@ impl WindowHost {
         monitors(&self.ctx)
     }
 
+    /// The usable area of the monitor displaying most of the viewport, in the points of its reported outer rect.
+    /// Uses the nearest monitor for an offscreen window. Returns `None` if the work area is unknown.
+    pub fn monitor_work_area(&self, viewport: ViewportId) -> Option<Rect> {
+        let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
+        let outer = facts.outer?;
+        let zoom = facts.zoom.unwrap_or_else(|| self.ctx.zoom_factor());
+        if !outer.is_finite() || !outer.is_positive() || !zoom.is_finite() || zoom <= 0.0 {
+            return None;
+        }
+        let scale = scale_of(&self.ctx, &facts)
+            .or_else(|| craft_behavior::placement::monitor_of_points(&monitors(&self.ctx), outer, zoom).map(|monitor| monitor.scale))?
+            * zoom;
+        if !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        let outer_px = Rect::from_min_max(outer.min * scale, outer.max * scale);
+        if !outer_px.is_finite() {
+            return None;
+        }
+        let window_px = [outer_px.left(), outer_px.top(), outer_px.right(), outer_px.bottom()].map(|edge| edge.round() as i32);
+        let system = shared(&self.ctx, |shared| shared.system.clone())?;
+        let work_px = if let Some([left, top, right, bottom]) = system.monitor_work_area(window_px) {
+            Rect::from_min_max(Pos2::new(left as f32, top as f32), Pos2::new(right as f32, bottom as f32))
+        } else {
+            let monitors = system.monitors();
+            let ([x, y], [width, height]) = craft_behavior::placement::monitor_of(&monitors, outer_px)?.work_px?;
+            Rect::from_min_size(Pos2::new(x as f32, y as f32), Vec2::new(width as f32, height as f32))
+        };
+        work_px.is_positive().then(|| Rect::from_min_max(work_px.min / scale, work_px.max / scale))
+    }
+
     /// The monitor `viewport`'s window lies on: the one its top-left corner is on, at the window's own scale where the
     /// platform reports it outside macOS, else at each monitor's scale, the rule its scale ([`WindowFacts::scale`])
     /// falls back to. `None` before the window has reported its rect, or where the platform lists no monitor under the
