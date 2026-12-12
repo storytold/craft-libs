@@ -239,6 +239,9 @@ const OPTICAL_ROW: u32 = 1;
 
 /// The range of the size field, points.
 pub(crate) const SIZE_RANGE: RangeInclusive<f64> = 0.1..=1296.0;
+/// The range of the type bar's size field, points: the bar takes sizes down to 0.01 pt (PhotoCraft #12053).
+/// The Character panel and the style options keep [`SIZE_RANGE`].
+pub(crate) const BAR_SIZE_RANGE: RangeInclusive<f64> = 0.01..=1296.0;
 /// The range of the leading field, points.
 const LEADING_RANGE: RangeInclusive<f64> = 0.1..=5000.0;
 /// The range of the baseline shift field, points.
@@ -933,6 +936,12 @@ pub struct CharacterControls<'a> {
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
+    /// The glyph the colour well shows in place of a colour, because the host's target has no colour to change, as
+    /// [`TypeBar::color_placeholder`](crate::ui::type_bar::TypeBar) does for the bar's well: PhotoCraft names the suite's
+    /// `question_mark` while a Type Mask is edited. Default `None`, which shows the colour. The placeholder well reports
+    /// no colour value and still files its `ColorRequest`, which carries no colour, when it is clicked.
+    #[prop(into)]
+    color_placeholder: Option<IconId>,
     /// The text the number fields edit; see [`edit_target`](Self::edit_target).
     edit_target: Option<IdSalt>,
 }
@@ -958,6 +967,7 @@ impl<'a> CharacterControls<'a> {
             axes_layout: AxesLayout::default(),
             rows: CharacterRows::default(),
             anti_alias_methods: &TextAntiAlias::BAR,
+            color_placeholder: None,
             edit_target: None,
         }
     }
@@ -979,6 +989,7 @@ impl<'a> CharacterControls<'a> {
         let (families, styles, languages) = (self.families, self.styles, self.languages);
         let unit = self.unit;
         let (rows, anti_alias_methods) = (self.rows, self.anti_alias_methods);
+        let placeholder = self.color_placeholder;
         #[cfg(feature = "font-picker")]
         let axes_layout = self.axes_layout;
         #[cfg(feature = "font-picker")]
@@ -1199,7 +1210,11 @@ impl<'a> CharacterControls<'a> {
                         let color = mixed(values.color.map(Srgba::from));
                         let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(words.color.clone())));
                         let well = Field::new(words.text_color.clone()).side(side).show(ui, |ui, _| {
-                            Swatch::new(words.text_color.clone(), color).picker(COLOR_KEY).sizing(Sizing::FillWidth).show(ui).pick_color
+                            let swatch = match placeholder.as_ref() {
+                                Some(icon) => Swatch::icon(words.text_color.clone(), icon.clone()),
+                                None => Swatch::new(words.text_color.clone(), color),
+                            };
+                            swatch.picker(COLOR_KEY).sizing(Sizing::FillWidth).show(ui).pick_color
                         });
                         if let Some(request) = well.inner.flatten() {
                             requests.request_color(request);

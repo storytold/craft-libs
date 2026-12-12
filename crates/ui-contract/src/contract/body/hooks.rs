@@ -5,8 +5,8 @@ use super::open::open_now;
 use super::placement::{Placement, measure_layer, overlay_of, shown_placement};
 use super::regions::{
     LabelColumns, LabelsFound, PartSlots, RegionFrame, RegionSizes, Regions, RuleBands, end_full_height, footer_in_body, footer_in_end,
-    footer_rule_under, gap_of, header_gap_of, header_room_of, label_extra_of, least_of, most_of, pad_of, paint_bracket, paint_edge_rule, paint_rules,
-    rect_of, shared_labels, shared_line,
+    footer_rule_under, gap_of, header_gap_of, header_room_of, keeps_header_room, label_extra_of, least_of, most_of, pad_of, paint_bracket,
+    paint_edge_rule, paint_rules, rect_of, shared_labels, shared_line,
 };
 use super::reorder::REORDER_BAND;
 use super::scroll::{
@@ -333,14 +333,9 @@ impl BodyHooks<'_> {
         self.given.1 |= self.given_room(props, env, at, ui.ctx(), id);
         self.header_room = header_room_of(props, self.pads(props, scx.tokens).y);
         let frame = self.frame_size(props, scx.tokens, top_band(props, ui.ctx(), id, scx.tokens));
-        let measured = self.measured_body.unwrap_or(Vec2::ZERO);
-        let body = if self.shown_closed {
-            measured
-        } else if self.presence.visible {
-            Vec2::new(measured.x, measured.y * self.presence.t)
-        } else {
-            Vec2::ZERO
-        };
+        self.fit_header_room(props, frame.y, scx.tokens);
+        let measured = self.measured_body.map(|body| Vec2::new(body.x, self.body_height())).unwrap_or(Vec2::ZERO);
+        let body = self.shown_body(measured);
         let room = self.room.x - 2.0 * self.pads(props, scx.tokens).x;
         // A role-wide body is as wide as its room; one the row narrows, in the row's least measure, is what its content
         // took there (its room is unbounded).
@@ -571,9 +566,11 @@ impl BodyHooks<'_> {
         let pad = self.pads(&props, tokens);
         let band = top_band(&props, ui.ctx(), id, tokens);
         let inner = self.inner_rect(&props, tokens, content, band);
-        let regions = self
-            .regions(&props, inner, pad, self.room_size(rect, inner), rtl, self.measured_sizes(), !ui.is_sizing_pass())
-            .below(content.min.y + band);
+        let regions = self.regions(&props, inner, pad, self.room_size(rect, inner), rtl, self.measured_sizes(), !ui.is_sizing_pass()).below(
+            &props,
+            content.min.y,
+            band,
+        );
         let mut slots =
             header.map_or_else(PartSlots::default, |(header, parts)| self.header_line(regions.header, pad_of(tokens, header.inset), parts, rtl).1);
         slots.footer = (self.footer_band > 0.0).then_some(regions.parts_footer);
@@ -590,8 +587,11 @@ impl BodyHooks<'_> {
         let band = top_band(&props, &ctx, here.id, tokens);
         let inner = self.inner_rect(&props, tokens, here.content_rect, band);
         let room = self.room_size(rect, inner);
-        let regions =
-            self.regions(&props, inner, pad, room, rtl, self.measured_sizes(), !here.ui.is_sizing_pass()).below(here.content_rect.min.y + band);
+        let regions = self.regions(&props, inner, pad, room, rtl, self.measured_sizes(), !here.ui.is_sizing_pass()).below(
+            &props,
+            here.content_rect.min.y,
+            band,
+        );
         let scroll = scroll_of(&props);
         if self.open && scroll.is_some() {
             let at = regions.body;
@@ -1405,6 +1405,9 @@ fn measure_layer_ui(ui: &mut Ui, id: Id, body_rect: Rect) -> Box<Ui> {
 fn body_ui(run: &BodyRun<'_>, parent: &mut Ui, at: Rect) -> Box<Ui> {
     let builder = UiBuilder::new().max_rect(at).layout(child::column_layout(run.rtl)).scope_id(run.body_id);
     let mut body_ui = Box::new(alloc::child(parent, if run.node { access::with_parent(builder, run.id) } else { builder }));
+    if run.real && run.node {
+        crate::runtime::egui::access::note_layout_body(body_ui.ctx(), body_ui.unique_id());
+    }
     style::set_item_spacing(&mut body_ui, run.gap);
     if let Some(clip) = run.reveal_clip {
         body_ui.set_clip_rect(clip.intersect(body_ui.clip_rect()));
@@ -1479,7 +1482,7 @@ impl BodyHooks<'_> {
         {
             crate::layout::report_held(&ctx, column, id, crate::layout::HeldKind::Column, self.room.x);
         }
-        let regions = self.regions(props, inner, pad, room, rtl, self.measured_sizes(), real).below(core.content_rect.min.y + band);
+        let regions = self.regions(props, inner, pad, room, rtl, self.measured_sizes(), real).below(props, core.content_rect.min.y, band);
         let surface_slot = SurfaceSlot::reserve(ui, matches!(props.mount, Mount::Layer(_)));
         let band_slot = ui.painter().add(Shape::Noop);
         let window = window_instance(props, id).filter(|window| *window != id);
@@ -1573,7 +1576,8 @@ impl BodyHooks<'_> {
             &mut plan.open,
             plan.gate.as_mut(),
             Some(share),
-        );
+        )
+        .with_header_room(keeps_header_room(props).then_some(self.header_room.under));
         let trailing = props.header.is_some_and(|header| header.trailing);
         let inset = props.header.map_or(0.0, |header| pad_of(&env.tokens, header.inset));
         // A container that takes its width from its content holds a fill-width child of its header at its measured
@@ -1814,10 +1818,7 @@ impl BodyHooks<'_> {
         let body_env = plan.body_env.as_ref().expect("the label step ran");
         let reveal_clip = (plan.animated && self.presence.t < 1.0).then(|| {
             let body_rect = plan.body_rect;
-            Rect::from_min_max(
-                body_rect.min,
-                Pos2::new(body_rect.max.x, body_rect.min.y + self.measured_body.map_or(0.0, |size| size.y) * self.presence.t),
-            )
+            Rect::from_min_max(body_rect.min, Pos2::new(body_rect.max.x, body_rect.min.y + self.body_height() * self.presence.t))
         });
         let run = BodyRun {
             ctx: &plan.ctx,
@@ -1898,8 +1899,14 @@ impl BodyHooks<'_> {
             // A row that places its block itself asks for its children's width, not the room it spans.
             None => {
                 let (body, settle) = (&mut *self.body, &self.settle);
+                let body_id = body_ui.unique_id();
                 let (_, natural) = layout::run_body_measured(&mut body_ui, run.env, run.layout_id, run.layout, run.gap, run.line, |ui| {
-                    shared_labels(ui, (run.id, run.layout_id), run.columns, run.room_x, settle.clone(), &mut labels, |ui| body(ui, bcx))
+                    shared_labels(ui, (run.id, run.layout_id), run.columns, run.room_x, settle.clone(), &mut labels, |ui| {
+                        if run.real && run.node && ui.unique_id() != body_id {
+                            crate::runtime::egui::access::note_layout_body(ui.ctx(), ui.unique_id());
+                        }
+                        body(ui, bcx)
+                    })
                 });
                 natural.map(|width| Vec2::new(width, body_ui.min_rect().height()))
             }
@@ -2256,10 +2263,10 @@ impl BodyHooks<'_> {
         if let Some(kind) = props.surface {
             plan.surface_slot.paint(&env.tokens, kind, plan.rect, env.direction);
         }
-        if let Some(fill) = props.header.and_then(|header| header.fill) {
+        if let Some(fill) = props.header.and_then(|header| header.fill).and_then(|fill| band_color(&env.tokens, fill)) {
             let style = surface_style(&env.tokens, props.surface.unwrap_or(SurfaceKind::Panel));
             let radius = CornerRadius { sw: 0, se: 0, ..style.radius };
-            ui.painter().set(plan.band_slot, Shape::rect_filled(plan.regions.header, radius, band_color(&env.tokens, fill)));
+            ui.painter().set(plan.band_slot, Shape::rect_filled(plan.regions.header, radius, fill));
         }
         paint_rules(ui, env, &plan.regions);
         paint_edge_rule(ui, props, env, plan.rect);

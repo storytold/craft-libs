@@ -66,8 +66,10 @@ pub struct LayerStyleOutput {
     pub fill_default: Option<(EffectId, String, StyleValue)>,
     /// Copy the shown Pattern Overlay pattern to the host library; no style or draft edit.
     pub new_pattern: Option<String>,
-    /// A typed Bevel & Emboss value was clamped, with the editing stop the alert should return to.
+    /// A typed Bevel & Emboss value or Opacity was clamped, with the editing stop the alert should return to.
     pub range_alert: Option<(RangeAlert, egui::Id)>,
+    /// The Opacity field was emptied and keeps its previous value, with the editing stop the alert should return to.
+    pub invalid_entry: Option<(RangeAlert, egui::Id)>,
 }
 
 impl Outcome for LayerStyleOutput {
@@ -323,6 +325,7 @@ impl<'a> LayerStyleDialog<'a> {
             fill_default: extras.fill_default,
             new_pattern: extras.new_pattern,
             range_alert: extras.range_alert,
+            invalid_entry: extras.invalid_entry,
         }
     }
 
@@ -406,6 +409,7 @@ struct Extras {
     fill_default: Option<(EffectId, String, StyleValue)>,
     new_pattern: Option<String>,
     range_alert: Option<(RangeAlert, egui::Id)>,
+    invalid_entry: Option<(RangeAlert, egui::Id)>,
 }
 
 /// The pass's working copy of the draft, for the view state the pass changes, and what the pass reported.
@@ -448,6 +452,7 @@ impl Work {
                     self.next.add_instance(kind, &defaults(kind));
                 }
                 ListAction::Copy(id) => self.next.copy_instance(id),
+                ListAction::AddCopy(id) => self.next.add_copy(id),
                 ListAction::Remove(id) => self.next.remove_instance(id),
                 ListAction::Move(id, by) => {
                     self.next.move_instance(id, by);
@@ -481,6 +486,8 @@ impl Work {
                 if let Some(channel) = out.blend_if_channel {
                     self.next.blend_if_channel = channel;
                 }
+                self.extras.range_alert = out.range_alert;
+                self.extras.invalid_entry = out.invalid_entry;
             }
             (LayerStylePage::Effect(id), Some(instance)) => {
                 Text::new(words.effect(instance.kind).clone()).role(TypeRole::Title).show(ui);

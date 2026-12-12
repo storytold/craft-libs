@@ -345,3 +345,40 @@ fn character_scale_menus_apply_the_selected_percentage() {
         assert!(picked.borrow().contains(&expected), "{label} applies the selected percentage");
     }
 }
+
+/// #12081: the Character panel's colour well of a host whose target has no colour to change (a Type Mask edit in
+/// PhotoCraft). With the glyph named, the well reports no colour and its click still files a request that carries no
+/// colour; with none named, it keeps the colour it always showed.
+#[trial]
+fn a_well_named_a_glyph_shows_no_colour_and_still_files_its_request() {
+    use craft_behavior::IconId;
+    use craft_theme::Rgba;
+    use craft_ui::runtime::requests::ColorRequest;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for glyph in [None, Some(IconId::new("question_mark"))] {
+        let asked: Rc<RefCell<Vec<ColorRequest>>> = Rc::default();
+        let sink = asked.clone();
+        let placeholder = glyph.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { color: Some(Rgba([51, 102, 153, 255])), ..CharacterValues::default() };
+            let controls = CharacterControls::new("Character", &values, &[], &[]);
+            let controls = match placeholder.clone() {
+                Some(icon) => controls.color_placeholder(icon),
+                None => controls,
+            };
+            if let Some(request) = controls.show(ui).requests.take_color() {
+                sink.borrow_mut().push(request);
+            }
+        });
+        fixture.room(vec2(402.0, 900.0)).settle();
+        let well = fixture.by_label("Text color").expect("the colour well is shown");
+        let value = fixture.tree().value_of(well.node).map(str::to_owned);
+        assert_eq!(value.is_some(), glyph.is_none(), "only a well with no glyph names a colour: {glyph:?} {value:?}");
+        fixture.click(&well).idle(4);
+        let asked = asked.borrow();
+        assert_eq!(asked.len(), 1, "the click files one request either way: {glyph:?}");
+        assert_eq!(asked[0].color.is_some(), glyph.is_none(), "a placeholder well's request carries no colour: {glyph:?}");
+    }
+}

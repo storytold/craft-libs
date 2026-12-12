@@ -12,7 +12,9 @@ use craft_timeline::ui::{
     ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool, TrackSwitch,
 };
 use craft_timeline::ui::{HeaderLayout, SwitchFaces, stack};
-use craft_timeline::{ActionId, ActionKind, ClipEdge, ClipEdit, ClipId, ClipInfo, MasterVolume, SourcePatch, TimeRange, TimelineModel, TrackAction};
+use craft_timeline::{
+    ActionId, ActionKind, ClipEdge, ClipEdit, ClipId, ClipInfo, EditPointInfo, MasterVolume, SourcePatch, TimeRange, TimelineModel, TrackAction,
+};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, TrackId, TrackInfo, TrackKind, TrackPane, TrimKind};
 use craft_ui::buttons::{Button, IconButton, SwitchTones, ToggleButton};
 use craft_ui::contract::{DragPreview, OsFiles, Props as _, Role, Show as _};
@@ -60,6 +62,8 @@ struct Sequence {
     view: TimeView,
     playhead: Tick,
     selection: Vec<ClipId>,
+    /// The selected edit points.
+    picked: Vec<EditPointInfo>,
     /// The clips that are switched off.
     disabled: Vec<ClipId>,
     edits: Vec<TimelineEdit>,
@@ -127,6 +131,10 @@ impl TimelineModel for Sequence {
 
     fn markers(&self) -> &[craft_timeline::Marker] {
         &self.markers
+    }
+
+    fn edit_point_selection(&self) -> Vec<EditPointInfo> {
+        self.picked.clone()
     }
 
     fn in_out(&self) -> (Option<Tick>, Option<Tick>) {
@@ -304,6 +312,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         edits: Vec::new(),
         clips: vec![(ClipId(1), V1, span(CLIP_START_SECONDS, 6.0)), (ClipId(2), A1, span(CLIP_START_SECONDS, 6.0))],
         media: Vec::new(),
+        picked: Vec::new(),
         locked: Vec::new(),
         height: None,
         heights: Vec::new(),
@@ -1062,6 +1071,37 @@ fn edge_clicks_pick_edit_points_and_gap_clicks_pick_the_gap() {
         "the click between the clips picks V1's gap there: {gaps:?}"
     );
     assert!(panel.selection().is_empty(), "the gap click clears the clip selection");
+
+    // With no clip selected, the click still clears: an edit point may be.
+    panel.set(|sequence| {
+        sequence.picked = vec![EditPointInfo::new(ClipId(1), ClipEdge::Out, TrimKind::Trim)];
+        sequence.edits.clear();
+    });
+    panel.fixture.click_at(between);
+    assert!(panel.edits().iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Clear, .. })), "it clears the edit point");
+}
+
+/// A double click on an edge opens its edit point, not the clip; one on the clip's body opens the clip.
+#[trial]
+fn a_double_click_on_an_edge_opens_its_edit_point() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0))]);
+    let opened = |panel: &mut Panel, at: Pos2| -> Vec<String> {
+        panel.clear();
+        panel.fixture.click_at(at);
+        panel.fixture.click_at(at);
+        let edits = panel.edits().into_iter();
+        edits
+            .filter_map(|edit| match edit {
+                TimelineEdit::OpenEditPoint(point) => Some(format!("{:?} of {:?}", point.edge, point.clip)),
+                TimelineEdit::OpenClip(clip) => Some(format!("{clip:?}")),
+                _ => None,
+            })
+            .collect()
+    };
+    let (edge, body) = (panel.at(V1, 6.0) - Vec2::new(EDGE_INSET, 0.0), panel.at(V1, 4.0));
+    assert_eq!(opened(&mut panel, edge), vec!["Out of ClipId(1)"]);
+    assert_eq!(opened(&mut panel, body), vec!["ClipId(1)"]);
 }
 
 /// The target of a secondary click at `at`.

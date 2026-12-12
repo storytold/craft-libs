@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use craft_behavior::Mixed;
 use craft_color_ui::ui::{
-    ChannelRow, ChannelRowOutput, ChannelRule, ColorPicker, ColorPickerDialog, ColorPickerDialogLayout, ColorPickerLayout, ColorPickerTab,
-    ColorPopover, ColorReadout, ColorWarning, PickedColor, PickedSwatch, PickerLibrary, PickerSwatches,
+    ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, ColorPicker, ColorPickerDialog, ColorPickerDialogLayout, ColorPickerLayout,
+    ColorPickerTab, ColorPopover, ColorReadout, ColorWarning, PickedColor, PickedSwatch, PickerLibrary, PickerSwatches,
 };
 use craft_host::{AppInfo, Host};
 use craft_theme::{ColorModel, HsbModel, LabModel, ModelValues, OklchModel, RgbModel, Rgba, Size, Srgba, ThemeId};
@@ -453,6 +453,34 @@ fn a_channel_rows_show_returns_its_edit_and_show_with_units_adds_the_units_cell(
     assert!(got.iter().any(|&(row, v, _)| row == "Plain" && v == 70.0), "show reports the typed value: {got:?}");
     assert!(got.iter().any(|&(row, v, _)| row == "Units" && v == 20.0), "show_with_units reports the typed value: {got:?}");
     assert!(got.iter().all(|&(_, _, clicked)| !clicked), "typing is not a double click on the units cell: {got:?}");
+}
+
+/// A units cell reads the row's units: the degree word for degrees, a model's own unit text as given, and the range
+/// with at least the field's decimals for plain numbers, and more where an end needs them.
+#[trial]
+fn a_units_cell_reads_the_units_of_its_row() {
+    let rule = |end: f64, decimals: u8| ChannelRule { range: 0.0..=end, step: 1.0, decimals, round_trip_f32: false, track_range: None };
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ChannelRow::new("Hue", Bind::given(40.0), rule(360.0, 0)).unit(ChannelUnit::Degrees).show_with_units(ui);
+        let _ = ChannelRow::new("Black", Bind::given(40.0), rule(100.0, 0)).unit(ChannelUnit::Text("ink")).show_with_units(ui);
+        let _ = ChannelRow::new("Level", Bind::given(0.5), rule(1.0, 2)).show_with_units(ui);
+        let _ = ChannelRow::new("Fraction", Bind::given(0.2), rule(0.4, 0)).show_with_units(ui);
+        let _ = ChannelRow::new("Tiny", Bind::given(0.0), rule(1e-7, 0)).show_with_units(ui);
+        let _ = ChannelRow::new("Least", Bind::given(0.0), rule(1e-18, 0)).show_with_units(ui);
+    });
+    fixture.room(vec2(320.0, 200.0));
+    fixture.idle(2);
+    for (name, value) in [
+        ("Hue units", "Degrees"),
+        ("Black units", "ink"),
+        ("Level units", "0.00 to 1.00"),
+        ("Fraction units", "0 to 0.4"),
+        ("Tiny units", "0 to 0.0000001"),
+        ("Least units", "0 to 0.000000000000000001"),
+    ] {
+        let cell = fixture.by_label(name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(fixture.tree().value_of(cell.node), Some(value), "{name}");
+    }
 }
 
 /// The densities and themes every layout trial runs in: compact and comfortable, a Pro and a Studio theme.
