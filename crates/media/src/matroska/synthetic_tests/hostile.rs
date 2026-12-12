@@ -83,6 +83,7 @@ fn hostile_input_never_panics() {
         muxed(LacingMode::Ebml),
         muxed(LacingMode::FixedOrEbml),
         over_long_integers(),
+        dolby_vision_mapping::hostile_mappings_file(),
     ];
     for (i, s) in seeds.iter().enumerate() {
         craft_media_testkit::hostile::hammer(&format!("matroska seed {i}"), s, 20_000, exercise);

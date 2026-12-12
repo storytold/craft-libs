@@ -5,6 +5,7 @@
 //! interface at 150 % does not open smaller each launch. Positions are physical pixels in the desktop's coordinate
 //! space, as [`Monitor`]s are. Cascades work in the points of one window.
 
+use craft_host::target::Os;
 use emath::{Rect, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
@@ -86,6 +87,29 @@ impl Placement {
         let scale = self.scale.max(f32::EPSILON);
         self.position_px.map(|p| p.map(|v| v as f32 / scale))
     }
+
+    /// The saved outer top-left corner to move the opened window to on `os`, where the position is known.
+    ///
+    /// On macOS it is in desktop points ([`position`](Self::position)): AppKit lays out every display in points, and
+    /// winit converts a position in pixels at the scale of the display the window is on when it moves, so a window
+    /// saved on a scale 1 display beside a scale 2 one would land at half its position. Elsewhere it is the saved
+    /// desktop pixels.
+    pub fn outer_position(&self, os: Os) -> Option<OuterPosition> {
+        match os {
+            Os::Mac => self.position().map(OuterPosition::Points),
+            _ => self.position_px.map(OuterPosition::Pixels),
+        }
+    }
+}
+
+/// A window's outer top-left corner in the space the platform moves windows in ([`Placement::outer_position`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum OuterPosition {
+    /// Desktop points (macOS).
+    Points([f32; 2]),
+    /// Desktop physical pixels.
+    Pixels([i32; 2]),
 }
 
 fn one() -> f32 {
@@ -579,6 +603,49 @@ mod tests {
         let p = place(Some(&s), std::slice::from_ref(&main), Some(0), &defaults());
         assert_eq!(p.monitor, Some(main.key.clone()));
         assert!(in_work_area(&p, &main), "{p:?}");
+    }
+
+    /// A 1800 × 1169 pt primary at scale 2 and a 1920 × 1080 display at scale 1 beside it, in desktop pixels, with the
+    /// second display to the right, to the left or above.
+    fn mixed_scales() -> [(&'static str, [Monitor; 2]); 3] {
+        let main = || mon("Built-in", [0, 0], [3600, 2338], 2.0);
+        let side = |pos| mon("HDMI", pos, [1920, 1080], 1.0);
+        [("right", [main(), side([3600, 0])]), ("left", [main(), side([-1920, 0])]), ("above", [main(), side([0, -1080])])]
+    }
+
+    #[test]
+    fn a_window_on_a_scale_1_display_beside_a_scale_2_one_reopens_there_whether_on_it_or_across_the_seam() {
+        for (side_at, monitors) in mixed_scales() {
+            let side = &monitors[1];
+            let [x, y] = side.pos_px;
+            let on_side = if side_at == "above" { [200, y + 180] } else { [x + 400, 100] };
+            let across = match side_at {
+                "right" => [x - 600, 100],
+                "left" => [-800, 100],
+                _ => [100, -600],
+            };
+            for (what, at, size) in [("on it", on_side, [1200.0, 800.0]), ("across the seam", across, [1200.0, 1000.0])] {
+                let s = saved(at, size, 1.0, side);
+                let p = place(Some(&s), &monitors, Some(0), &defaults());
+                assert_eq!((p.position_px, p.normal.size, p.scale), (Some(at), size, 1.0), "{what}, display {side_at}");
+                assert_eq!(p.monitor.as_ref(), Some(&side.key), "{what}, display {side_at}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_position_to_move_to_is_in_points_on_macos_and_in_pixels_elsewhere() {
+        // macOS lists no monitors while the displays have different scales, so the saved position comes back as saved.
+        // On the scale 1 display right of the scale 2 one, across the seam at scale 2, and on the scale 2 display.
+        for (at, scale, points) in [([2200, 100], 1.0, [2200.0, 100.0]), ([2400, 100], 2.0, [1200.0, 50.0]), ([400, 200], 2.0, [200.0, 100.0])] {
+            let s = make([1200.0, 800.0], Some(at), scale, 1.0, None);
+            let p = place(Some(&s), &[], None, &defaults());
+            assert_eq!(p.outer_position(Os::Mac), Some(OuterPosition::Points(points)), "saved at {at:?} at scale {scale}");
+            assert_eq!(p.outer_position(Os::Windows), Some(OuterPosition::Pixels(at)));
+            assert_eq!(p.outer_position(Os::Linux), Some(OuterPosition::Pixels(at)));
+        }
+        let unknown = Placement::new([1200.0, 800.0], 2.0);
+        assert_eq!((unknown.outer_position(Os::Mac), unknown.outer_position(Os::Windows)), (None, None));
     }
 
     #[test]

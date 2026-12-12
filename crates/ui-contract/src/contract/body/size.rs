@@ -484,12 +484,13 @@ impl<'b> BodyHooks<'b> {
                     // shrink step gave it, never wider than the role's;
                     // in the row's least measure it runs in the unbounded room, so its content takes its least.
                     let sizing = self.sizing(props);
-                    // Under `RowUnitCount::Asked` what is left of the line in the counting sweep of a row given its
-                    // width is no room a unit of it was given: the row counts the unit at the width it asks for, as a
-                    // leaf reports its ideal in no room, and narrows it after. A row sized from its content counts it in
-                    // the room that row runs in, and so does every row under `RowUnitCount::Room` (the default).
+                    // Under `RowUnitCount::Asked`, and for a unit that carries a rank, what is left of the line in the
+                    // counting sweep of a row given its width is no room a unit of it was given: the row counts the unit
+                    // at the width it asks for, as a leaf reports its ideal in no room, and narrows it or leaves it out
+                    // after. A row sized from its content counts it in the room that row runs in, and so does every row
+                    // under `RowUnitCount::Room` (the default).
                     let counted = matches!(env.shrink, Some(crate::layout::Shrink::Count(_))) && !env.content.0;
-                    let counting = counted && env.values.get::<crate::layout::RowUnitCount>() == crate::layout::RowUnitCount::Asked;
+                    let counting = crate::layout::counts_in_no_room(env, props.fit_rank.is_some());
                     let x = match sizing.role_width() {
                         Some(_) if sizing.role_width_narrows() && env.least => room.x,
                         Some(role) if sizing.role_width_narrows() => {

@@ -434,6 +434,19 @@ pub enum ScrollBarRest {
     Solid,
 }
 
+/// How thick an app's docked scroll bars ([`ScrollBarKind::Docked`](super::ScrollBarKind)) are. An app sets it once at
+/// its root (`RootEnv::values`); the default is the standard size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ScrollBarSize {
+    /// As thick as a standard icon.
+    #[default]
+    Standard,
+    /// Between a small and a standard icon: FilmCraft's.
+    Slim,
+}
+
 /// A value track: a groove with the part a value fills over it, and the marks and ticks along it. A slider, a
 /// range slider, a thumb row and a progress bar paint the same track.
 #[derive(Clone, Debug, PartialEq)]

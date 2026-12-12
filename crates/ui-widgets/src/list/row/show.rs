@@ -10,8 +10,8 @@ use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, belo
 use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
 use crate::buttons::ControlPlace;
 use crate::contract::{
-    Access, Bind, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowPressed,
-    Styled as _, WordSetCx as _,
+    Access, Bind, Component, Cx, DragPreview, Focus as _, MAX_EXTENT, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role,
+    RowPressed, Styled as _, WordSetCx as _,
 };
 use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
@@ -42,7 +42,7 @@ const TRAILING_TEXT: PartKey = PartKey::new("trailing-text");
 pub(super) const THUMB: PartKey = PartKey::new("thumb");
 const LEAD: PartKey = PartKey::new("lead");
 /// The leading icon's access sub-node.
-const ICON: PartKey = PartKey::new("icon");
+pub(super) const ICON: PartKey = PartKey::new("icon");
 const CHIP: PartKey = PartKey::new("chip");
 /// A status cell, by its column's position: its tip's part and its cell node.
 const STATUS: PartKey = PartKey::new("status");
@@ -239,7 +239,10 @@ impl Component for ListRow<'_> {
             (None, None) => label,
         };
         let label = label.max(self.below_width(sizes)).max(self.label_field.as_ref().and_then(|field| field.size).map_or(0.0, |size| size.ideal.x));
-        let own = probe.ideal_width - sizes.min_label + label.max(sizes.min_label) + self.indent_full(sizes);
+        // A label laid out whole can be wider than any component may measure (a name of thousands of characters), and
+        // a row measured past `MAX_EXTENT` shows nothing; the label is cut to the row's room anyway, so the row asks for
+        // no more than that.
+        let own = (probe.ideal_width - sizes.min_label + label.max(sizes.min_label) + self.indent_full(sizes)).min((MAX_EXTENT - toggles).max(0.0));
         if cx.proposal == Proposal::Ideal {
             self.report_cell_widths(cx, own);
         }

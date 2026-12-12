@@ -110,7 +110,10 @@ fn color(c: &Descriptor) -> Option<GrdColor> {
         // Every component documented as 0..=1 is clamped here, like every other range in this
         // module: a hostile file can store any integer at all, and dividing by 100 or 255 does not
         // bring it back into range on its own.
-        b"RGBC" => GrdColor::Rgb([f(c, "Rd  ") / 255.0, f(c, "Grn ") / 255.0, f(c, "Bl  ") / 255.0].map(clamp01)),
+        b"RGBC" => {
+            let channel = |key| clamp01(finite(c.get_number(key).unwrap_or(0.0) / 255.0).unwrap_or(0.0));
+            GrdColor::Rgb(["Rd  ", "Grn ", "Bl  "].map(channel))
+        }
         // Hue is a circular degree value in 0..=360; see `hue`. An in-range value (including
         // exactly 360) is kept, only an out-of-range one wraps, so a hostile hue cannot become a
         // different, wrong colour at the boundary.
@@ -233,7 +236,31 @@ pub fn parse_with_folders(data: &[u8]) -> Result<GrdFile> {
     Ok(contents)
 }
 
-/// Writes a version 5 `.grd` file (RGB / foreground / background stops; used by tests).
+/// Encodes the recorded color model without converting its channels through preview RGB.
+fn encode_stop_color(color: GrdColor) -> (&'static str, Option<Descriptor>) {
+    let percent = |value| Value::Double(f64::from(value) * 100.0);
+    let byte_range = |value| Value::Double(f64::from(value) * 255.0);
+    let object = match color {
+        GrdColor::Foreground => return ("FrgC", None),
+        GrdColor::Background => return ("BckC", None),
+        GrdColor::Rgb([r, g, b]) => Descriptor::new("RGBC").with("Rd  ", byte_range(r)).with("Grn ", byte_range(g)).with("Bl  ", byte_range(b)),
+        GrdColor::Hsb([h, s, b]) => Descriptor::new("HSBC")
+            .with("H   ", Value::UnitFloat { unit: *b"#Ang", value: f64::from(h) })
+            .with("Strt", percent(s))
+            .with("Brgh", percent(b)),
+        GrdColor::Cmyk([c, m, y, k]) => {
+            Descriptor::new("CMYC").with("Cyn ", percent(c)).with("Mgnt", percent(m)).with("Ylw ", percent(y)).with("Blck", percent(k))
+        }
+        GrdColor::Lab([l, a, b]) => Descriptor::new("LbCl")
+            .with("Lmnc", Value::Double(f64::from(l)))
+            .with("A   ", Value::Double(f64::from(a)))
+            .with("B   ", Value::Double(f64::from(b))),
+        GrdColor::Gray(ink) => Descriptor::new("Grsc").with("Gry ", percent(ink)),
+    };
+    ("UsrS", Some(object))
+}
+
+/// Writes a version 5 `.grd` file with the recorded stop color models.
 pub fn write(gradients: &[GrdGradient]) -> Vec<u8> {
     use crate::descriptor::{Id, UnicodeString};
     let en = |t: &str, v: &str| Value::Enumerated { type_id: Id::new(t), value: Id::new(v) };
@@ -244,19 +271,10 @@ pub fn write(gradients: &[GrdGradient]) -> Vec<u8> {
                 .stops
                 .iter()
                 .map(|s| {
-                    let (ty, c) = match s.color {
-                        GrdColor::Foreground => ("FrgC", None),
-                        GrdColor::Background => ("BckC", None),
-                        GrdColor::Rgb([r, gg, b]) => ("UsrS", Some((r, gg, b))),
-                        _ => ("UsrS", Some((0.0, 0.0, 0.0))),
-                    };
+                    let (ty, color) = encode_stop_color(s.color);
                     let mut d = Descriptor::new("Clrt");
-                    if let Some((r, gg, b)) = c {
-                        let rgb = Descriptor::new("RGBC")
-                            .with("Rd  ", Value::Double(f64::from(r) * 255.0))
-                            .with("Grn ", Value::Double(f64::from(gg) * 255.0))
-                            .with("Bl  ", Value::Double(f64::from(b) * 255.0));
-                        d = d.with("Clr ", Value::Descriptor(rgb));
+                    if let Some(color) = color {
+                        d = d.with("Clr ", Value::Descriptor(color));
                     }
                     Value::Descriptor(
                         d.with("Type", en("Clry", ty))
@@ -265,8 +283,9 @@ pub fn write(gradients: &[GrdGradient]) -> Vec<u8> {
                     )
                 })
                 .collect();
-            let trns = g
-                .opacity
+            // An opaque gradient still needs two transparency stops on the wire.
+            let opacity: &[_] = if g.opacity.is_empty() { &[(0.0, 1.0, 0.5), (1.0, 1.0, 0.5)] } else { &g.opacity };
+            let trns = opacity
                 .iter()
                 .map(|&(l, o, m)| {
                     Value::Descriptor(
@@ -333,6 +352,34 @@ pub fn write_with_folders(gradients: &[GrdGradient], folders: &[Vec<String>]) ->
 mod tests {
     use super::*;
 
+    #[test]
+    fn written_gradient_preserves_non_rgb_stops_and_opacity() {
+        let stops = [
+            GrdColor::Foreground,
+            GrdColor::Hsb([217.5, 0.75, 0.5]),
+            GrdColor::Cmyk([0.125, 0.25, 0.75, 0.5]),
+            GrdColor::Lab([61.0, -18.25, 45.75]),
+            GrdColor::Gray(0.625),
+            GrdColor::Background,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, color)| GrdStop { location: index as f32 / 8.0, midpoint: 0.75, color })
+        .collect();
+        let source =
+            [GrdGradient { name: "Mixed color stops".into(), stops, opacity: vec![(0.0, 0.25, 0.5), (1.0, 0.875, 0.75)], ..Default::default() }];
+        let reopened = parse(&write(&source)).unwrap();
+        assert_eq!(reopened, source);
+    }
+
+    #[test]
+    fn rgb_round_trip_retains_the_blue_12_channel_bits() {
+        let mut gradient = sample().remove(0);
+        gradient.stops[1].color = GrdColor::Rgb([0.70659995, 0.7651291, 0.93340003]);
+        let source = [gradient];
+        assert_eq!(parse(&write(&source)).unwrap(), source);
+    }
+
     fn sample() -> Vec<GrdGradient> {
         vec![
             GrdGradient {
@@ -345,7 +392,7 @@ mod tests {
                 ],
                 opacity: vec![(0.0, 1.0, 0.5), (1.0, 0.25, 0.5)],
             },
-            GrdGradient { name: "Noise".into(), noise: true, ..Default::default() },
+            GrdGradient { name: "Noise".into(), noise: true, opacity: vec![(0.0, 1.0, 0.5), (1.0, 1.0, 0.5)], ..Default::default() },
         ]
     }
 
@@ -353,6 +400,32 @@ mod tests {
     fn round_trip() {
         let b = write(&sample());
         assert_eq!(parse(&b).unwrap(), sample());
+    }
+
+    #[test]
+    fn writer_adds_opaque_endpoints_only_when_no_opacity_stops_are_supplied() {
+        let mut implicit = sample().remove(0);
+        implicit.opacity.clear();
+        let explicit = GrdGradient { opacity: vec![(0.25, 0.875, 0.75)], ..implicit.clone() };
+        let mut source = [implicit, explicit];
+        let bytes = write(&source);
+        let (descriptor, _) = VersionedDescriptor::parse_prefix(&bytes[6..]).unwrap();
+        let [Value::Descriptor(implicit), Value::Descriptor(explicit)] = list(&descriptor.descriptor, "GrdL") else {
+            panic!("the writer emits both gradients");
+        };
+        let expected = [(implicit, &[(0, 100.0, 50), (4096, 100.0, 50)][..]), (explicit, &[(1024, 87.5, 75)][..])];
+        for (preset, expected) in expected {
+            let stops = list(preset.get_object("Grad").unwrap(), "Trns");
+            assert_eq!(stops.len(), expected.len());
+            for (stop, &(location, opacity, midpoint)) in stops.iter().zip(expected) {
+                let Value::Descriptor(stop) = stop else { panic!("a transparency stop is a descriptor") };
+                assert_eq!(stop.get("Opct"), Some(&Value::UnitFloat { unit: *b"#Prc", value: opacity }));
+                assert_eq!(stop.get("Lctn"), Some(&Value::Integer(location)));
+                assert_eq!(stop.get("Mdpn"), Some(&Value::Integer(midpoint)));
+            }
+        }
+        source[0].opacity = vec![(0.0, 1.0, 0.5), (1.0, 1.0, 0.5)];
+        assert_eq!(parse(&bytes).unwrap(), source);
     }
 
     #[test]

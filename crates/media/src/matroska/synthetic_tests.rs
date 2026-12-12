@@ -9,6 +9,7 @@ use crate::matroska::track::ContentEncoding;
 use crate::matroska::{ByteSource, Demuxer, MkvFile, OpenOptions, Packet, open_with};
 use std::cell::{Cell, RefCell};
 
+mod dolby_vision_mapping;
 mod hostile;
 
 fn block(track: u8, rel: i16, flags: u8, data: &[u8]) -> Vec<u8> {
@@ -372,8 +373,16 @@ fn an_integer_element_over_eight_bytes_reads_as_if_it_were_not_there() {
     assert!(wrong.is_empty(), "over-long integers read differently from a file without them:\n{}", wrong.join("\n"));
 }
 
-/// One video track and one cluster at timestamp `ts` holding `content`.
-fn one_cluster(ts: u64, content: &[u8]) -> Vec<u8> {
+/// A file with a track for each of `entries`, the bodies of its `TrackEntry` elements, and one
+/// cluster at timestamp `ts` holding `content`.
+fn with_tracks(entries: &[Vec<u8>], ts: u64, content: &[u8]) -> Vec<u8> {
+    let built: Vec<Vec<u8>> = entries.iter().map(|body| el_to(TRACK_ENTRY, body)).collect();
+    with_track_entries(&built, ts, content)
+}
+
+/// A file whose `Tracks` holds `elements`, whole `TrackEntry` elements or ones cut short by the
+/// end of `Tracks`, and one cluster at timestamp `ts` holding `content`.
+fn with_track_entries(elements: &[Vec<u8>], ts: u64, content: &[u8]) -> Vec<u8> {
     let mut f = Vec::new();
     let mut h = Vec::new();
     el_str(&mut h, DOC_TYPE, "matroska");
@@ -383,19 +392,33 @@ fn one_cluster(ts: u64, content: &[u8]) -> Vec<u8> {
     let mut info = Vec::new();
     el_uint(&mut info, TIMESTAMP_SCALE, 1_000_000);
     el(&mut f, INFO, &info);
-    let mut v = Vec::new();
-    el_uint(&mut v, TRACK_NUMBER, 1);
-    el_uint(&mut v, TRACK_UID, 1);
-    el_uint(&mut v, TRACK_TYPE, 1);
-    el_str(&mut v, CODEC_ID, "V_VP9");
     let mut tr = Vec::new();
-    el(&mut tr, TRACK_ENTRY, &v);
+    for element in elements {
+        tr.extend_from_slice(element);
+    }
     el(&mut f, TRACKS, &tr);
     write_id(&mut f, CLUSTER);
     write_unknown_size(&mut f, 8);
     el_uint(&mut f, TIMESTAMP, ts);
     f.extend_from_slice(content);
     f
+}
+
+/// A whole element of `id` holding `data`.
+fn el_to(id: u32, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    el(&mut out, id, data);
+    out
+}
+
+/// One video track and one cluster at timestamp `ts` holding `content`.
+fn one_cluster(ts: u64, content: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    el_uint(&mut v, TRACK_NUMBER, 1);
+    el_uint(&mut v, TRACK_UID, 1);
+    el_uint(&mut v, TRACK_TYPE, 1);
+    el_str(&mut v, CODEC_ID, "V_VP9");
+    with_tracks(&[v], ts, content)
 }
 
 /// Counts the bytes read from `data`.

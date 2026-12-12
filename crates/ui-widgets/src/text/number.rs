@@ -19,7 +19,7 @@ use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
 use crate::runtime::frame;
-use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_step_by};
 use craft_behavior::{
     Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
@@ -262,6 +262,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[style_key]
     #[prop(name = "look")]
     field_look: super::FieldLook,
+    /// The foreground of the leading handles, including an inside label used to scrub. Defaults to muted ink.
+    #[style_key]
+    #[prop]
+    handle_ink: TextInk,
     /// What a content-sized field's width holds: the range's widest value (the default) or the value it shows.
     #[prop]
     fit: NumberFit,
@@ -303,8 +307,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// 2.5 commits 3.
     #[prop(flag)]
     step_keeps_decimals: bool,
-    /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
-    /// decimals of its own shows none when this is 0 ("10%").
+    /// The decimals a committed value is rounded to, and a scrubbed one where the field would scrub finer; the display
+    /// keeps the codec's, except that a percent field with no decimals of its own shows none when this is 0 ("10%").
     #[prop]
     commit_decimals: Option<usize>,
     /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
@@ -313,6 +317,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// field, so an enclosing dialog's default button waits until the host has shown its alert.
     #[prop]
     whole_only: bool,
+    /// Typing takes no decimal separator: all of ".", "," and the Arabic decimal separator (U+066B) are refused, whatever
+    /// the locale writes, and a typed one never reaches the text, so it neither replaces the selection nor moves the
+    /// caret (`TextOptions::refuse_keys`). Pasted and composed text keeps its separator, so with
+    /// [`whole_only`](Self::whole_only) a pasted fraction still rounds on commit with the range alert. Off by default,
+    /// and not implied by `whole_only`.
+    #[prop]
+    refuse_typed_decimal: bool,
     /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
     #[prop]
     numeric_only: bool,
@@ -443,6 +454,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             step_arrows: StepArrows::Hidden,
             status_zoom: false,
             field_look: super::FieldLook::default(),
+            handle_ink: TextInk::Muted,
             presets: None,
             preset_click: PresetClick::Caret,
             popup_slider: None,
@@ -458,6 +470,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             derived: false,
             commit_decimals: None,
             whole_only: false,
+            refuse_typed_decimal: false,
             numeric_only: false,
             clamp_display: false,
             fixed_decimals: None,
@@ -838,6 +851,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             truncate: self.truncate_typed,
             decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
+            refuse_typed_decimal: self.refuse_typed_decimal,
             clamp_display: self.clamp_display,
             numeric_only,
             mixed,
@@ -1029,7 +1043,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             }
         }
         let faint = cx.color(cx.tokens.color.text.faint);
-        let muted = cx.color(cx.tokens.color.text.muted);
+        let handle = cx.color(key.handle_ink.color(&cx.tokens.color.text));
         NumberStyle {
             surface,
             // The width is the value area, at most a number cell, and the adornments beside it, at least a cell
@@ -1039,7 +1053,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 TypeRole::Caption,
                 Stateful::new(faint).off(States::new(faint, faint, faint, cx.color(cx.tokens.color.text.disabled))),
             ),
-            handle: Stateful::new(muted).off(States::new(muted, muted, muted, cx.color(cx.tokens.color.text.disabled))),
+            handle: Stateful::new(handle).off(States::new(handle, handle, handle, cx.color(cx.tokens.color.text.disabled))),
             cell: cx.control().number,
             field,
         }
@@ -1149,7 +1163,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
         self.options.commit_before_step = self.commit_typed;
         self.options.step_parts = STEP_HALVES;
-        self.options.refuse_keys = self.whole_percent_typing;
+        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
@@ -1213,8 +1227,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
         // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
         // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
-        // moves by a share of it.
+        // moves by a share of it. A field that commits fewer decimals (`commit_decimals`, `whole_only`) scrubs to those,
+        // so a host that keeps only them writes back the scrub's own value and the drag runs on: a half-point move on
+        // a whole-number field gives 12, not an 11.5 that the host's 12 would read as an outside change.
         let decimals = self.decimals().max(decimals_for_step(rule.step));
+        let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
         let scale = self.scale;
         let shown_rule = rule.clone();
         let clamp_display = self.clamp_display;

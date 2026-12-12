@@ -747,6 +747,20 @@ impl<'a> TrackStack<'a> {
         self
     }
 
+    /// The stack's scroll bar is docked, as the view's zoom bar is ([`TimelineLook::Video`]).
+    #[must_use]
+    pub fn docked_bar(mut self) -> Self {
+        self.items = self.items.docked_bar(true);
+        self
+    }
+
+    /// Dragging an end of the docked bar's thumb makes the tracks taller or shorter, as the zoom bar's ends zoom time.
+    #[must_use]
+    pub fn bar_zooms(mut self) -> Self {
+        self.items = self.items.bar_zooms(true);
+        self
+    }
+
     /// The tracks the rows show: their heights follow the kind and the own height of each.
     #[must_use]
     pub fn tracks(mut self, tracks: &[TrackInfo<'_>]) -> Self {
