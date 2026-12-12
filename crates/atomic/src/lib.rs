@@ -60,6 +60,10 @@
 //!   full volume is still an error. On Windows the copies in the system's temporary folder take
 //!   that folder's access rules, which by default admit only the user.
 //!   [`read_only_location`] tells a location that cannot be written from such a recovery error.
+//! - **Linux document portal**: a single-file grant can acknowledge a different name while keeping
+//!   the data in a hidden staging file. After writing, check the host name reported by the portal.
+//!   A different name is an error. Remove a staging entry only when it still identifies the file
+//!   just published, and preserve any recovery copies made by the fallback writer.
 //! - **Apple Network Shares (macOS)**: `sync_all` issues `F_FULLFSYNC`. Where SMB shares or
 //!   virtual filesystems reject this with `ENOTSUP` or `ENOTTY`, [`sync_file`] falls back to standard
 //!   `fsync`.
@@ -95,6 +99,11 @@ pub trait AtomicFs {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Give the file `from` the second name `to`; fails with `AlreadyExists` when `to` exists.
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Host location reported by the Linux document portal for a file at `path`.
+    /// The default treats the file as outside the portal.
+    fn document_portal_host_path(&self, _path: &Path) -> Option<PathBuf> {
+        None
+    }
     /// Remove a file.
     fn remove(&self, path: &Path) -> io::Result<()>;
     /// Flush a directory entry change to durable storage (Unix); no-op elsewhere.
@@ -158,6 +167,10 @@ impl AtomicFs for RealFs {
 
     fn remove(&self, path: &Path) -> io::Result<()> {
         std::fs::remove_file(path)
+    }
+
+    fn document_portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+        portal::host_path(path)
     }
 
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
@@ -476,8 +489,10 @@ fn replace_with_options(
         restore_kept_attributes(&target, replaced);
     }
 
+    let publication = check_portal_publication(fs, path, &target);
     // A checked write reports the file it wrote, which a moved folder link no longer names.
-    sync_written_dir(fs, &dir, if check.is_some() { &target } else { path }, pin.as_ref().map(|p| (p, identity)))
+    let written_path = if check.is_some() { &target } else { path };
+    sync_written_dir(fs, &dir, written_path, pin.as_ref().map(|p| (p, identity)), publication)
 }
 
 /// Flush `dir` after `path` was put in place in it. A folder that can't be flushed on this file
@@ -486,7 +501,13 @@ fn replace_with_options(
 /// folder's identity), a Unix `dir` that no longer names the folder the file was put in (moved,
 /// removed or replaced) is flushed through the handle instead, so a folder moved after the
 /// placement is still flushed.
-fn sync_written_dir(fs: &dyn AtomicFs, dir: &Path, path: &Path, pinned: Option<(&File, Option<FolderIdentity>)>) -> io::Result<()> {
+fn sync_written_dir(
+    fs: &dyn AtomicFs,
+    dir: &Path,
+    path: &Path,
+    pinned: Option<(&File, Option<FolderIdentity>)>,
+    publication: io::Result<()>,
+) -> io::Result<()> {
     #[cfg(unix)]
     let flushed = match pinned {
         Some((folder, identity)) if folder_identity(dir).ok() != identity => sync_file(folder),
@@ -497,10 +518,7 @@ fn sync_written_dir(fs: &dyn AtomicFs, dir: &Path, path: &Path, pinned: Option<(
         let _ = pinned;
         fs.sync_dir(dir)
     };
-    match flushed {
-        Err(e) if !matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Err(written_error(e, path)),
-        _ => Ok(()),
-    }
+    portal::finish(path, publication, flushed)
 }
 
 /// A rename replaces a file the user can't write (Unix only needs the folder to be writable), so
@@ -799,13 +817,18 @@ fn file_identity(metadata: Option<&std::fs::Metadata>) -> Option<FolderIdentity>
 /// identity here; there a checked write holds the folder with [`pin_folder`], so it cannot be
 /// replaced.
 fn remove_stage(fs: &dyn AtomicFs, dir: &Path, stage: &Stage, folder: Option<FolderIdentity>) {
-    if file_identity(std::fs::symlink_metadata(&stage.path).ok().as_ref()) != stage.identity {
-        return;
+    if file_identity(std::fs::symlink_metadata(&stage.path).ok().as_ref()) == stage.identity && folder_still_here(dir, folder) {
+        let _ = fs.remove(&stage.path);
     }
-    if folder.is_some() && (std::fs::canonicalize(dir).ok().as_deref() != Some(dir) || folder_identity(dir).ok() != folder) {
-        return;
-    }
-    let _ = fs.remove(&stage.path);
+}
+
+fn folder_still_here(dir: &Path, folder: Option<FolderIdentity>) -> bool {
+    folder.is_none() || (std::fs::canonicalize(dir).ok().as_deref() == Some(dir) && folder_identity(dir).ok() == folder)
+}
+
+/// A rename or link may succeed inside the portal without publishing the requested host name.
+fn check_portal_publication(fs: &dyn AtomicFs, path: &Path, target: &Path) -> io::Result<()> {
+    portal::check(path, target, fs.document_portal_host_path(target))
 }
 
 /// Clear the group and other permission bits of `file` (Unix), when it has any. Elsewhere nothing
@@ -950,7 +973,9 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
             );
             return Err(io::Error::new(e.kind(), RecoveryError(why)));
         }
-        return match fill_new(fs, &new, to, target, new_permissions, true, None) {
+        let copied = fill_new(fs, &new, to, target, new_permissions, true, None)
+            .and_then(|()| check_portal_publication(fs, path, target).or_else(|e| sync_written_dir(fs, dir, path, None, Err(e))));
+        return match copied {
             // The new content stays until the name of the file is flushed.
             Ok(()) => match sync_recovery_folder(fs, target) {
                 Ok(()) => {
@@ -1025,6 +1050,12 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
         let why = format!("{refused}, and the file changed before it was overwritten ({e}); the new content is kept in {}", new.display());
         return Err(io::Error::new(refused.kind(), RecoveryError(why)));
     }
+    // An existing entry can belong to another writer. Refuse an ungranted name without removing it.
+    let check_portal = || check_portal_publication(fs, path, target);
+    if let Err(e) = check_portal() {
+        let why = format!("{e} (the new content is kept in {})", new.display());
+        return Err(io::Error::new(e.kind(), RecoveryError(why)));
+    }
     // An empty file has nothing to keep.
     let kept = to.metadata().map_or(true, |m| m.len() > 0);
     if kept && let Err(e) = keep_old(fs, &mut to, &old) {
@@ -1056,7 +1087,8 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
         .and_then(|_| to.set_len(0))
         .and_then(|()| io::copy(&mut from, &mut to))
         .and_then(|_| fs.sync(&to))
-        .and_then(|()| still_at_name(target, &to));
+        .and_then(|()| still_at_name(target, &to))
+        .and_then(|()| check_portal());
     #[allow(
         clippy::drop_non_drop,
         reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes both before the next step"
@@ -1070,7 +1102,7 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
             if kept {
                 let _ = fs.remove(&old);
             }
-            sync_written_dir(fs, dir, path, None)
+            sync_written_dir(fs, dir, path, None, Ok(()))
         }
         Err(e) => {
             let was = if kept { format!(", the file as it was in {}", old.display()) } else { String::new() };
@@ -1324,7 +1356,9 @@ fn write_bytes(f: &mut File, bytes: &[u8]) -> io::Result<()> {
 /// file is in place and only its folder flush failed ([`written_but_not_flushed`]).
 pub fn read_only_location(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::PermissionDenied)
-        && !error.get_ref().is_some_and(|e| e.is::<RecoveryError>() || e.is::<CallbackError>() || e.is::<NotFlushed>())
+        && !error
+            .get_ref()
+            .is_some_and(|e| e.is::<RecoveryError>() || e.is::<CallbackError>() || e.is::<NotFlushed>() || e.is::<portal::PortalNameError>())
 }
 
 /// Whether creating the stage failed because something already has its name: a file, a link
@@ -1586,8 +1620,10 @@ fn create_with_options(
         return Err(write_error(e, path, &dir, existed));
     }
 
+    let publication = check_portal_publication(fs, path, &target);
     // As in `replace_with_options`, a checked write reports the file it wrote.
-    sync_written_dir(fs, &dir, if check.is_some() { &target } else { path }, pin.as_ref().map(|p| (p, identity)))
+    let written_path = if check.is_some() { &target } else { path };
+    sync_written_dir(fs, &dir, written_path, pin.as_ref().map(|p| (p, identity)), publication)
 }
 
 /// Copy `tmp` into `target`, which must not exist yet, and flush it. A partly written `target` is
@@ -1919,6 +1955,7 @@ fn is_cross_device(e: &io::Error) -> bool {
 
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
 mod anchored;
+mod portal;
 
 #[cfg(test)]
 mod tests;
