@@ -5,8 +5,8 @@
 //!   CEA-608 pop-on, roll-up and paint-on on read; pop-on on write), [MacCaption MCC](mcc)
 //!   (`.mcc`, SMPTE ST 334-2 packets with CEA-608 and CEA-708), [EBU STL](stl) (`.stl`, EBU
 //!   Tech 3264), [ASS/SSA](ass) (`.ass`, `.ssa`), the legacy text formats [MicroDVD](microdvd) (`.sub`), [MPL2](mpl2) (`.mpl`), [SubViewer 2](subviewer) (`.sub`), [VPlayer](vplayer) (`.vpl`) and [SAMI](sami) (`.smi`) and [TTML](ttml) (`.ttml` IMSC1 Text profile, `.dfxp` DFXP) parse into a
-//!   [`Document`] of [`Cue`]s and write back. Readers are forgiving (BOM, UTF-16, Windows-1252
-//!   fallback, CRLF/CR, missing SRT indexes, `,` or `.` milliseconds, missing hours, no blank
+//!   [`Document`] of [`Cue`]s and write back. Readers are forgiving (BOM, UTF-16, a guessed
+//!   legacy code page, CRLF/CR, missing SRT indexes, `,` or `.` milliseconds, missing hours, no blank
 //!   line between cues); writers are strict. WebVTT cue identifiers, cue settings, `<v Speaker>`
 //!   voices and STYLE/REGION/NOTE blocks are kept.
 //! - **Byte pairs:** [`cea608`] has the CEA-608 character sets and control codes;
@@ -606,36 +606,13 @@ fn mcc_pad_frames(opts: WriteOptions) -> i64 {
     })
 }
 
-/// Decode text bytes: UTF-8 (BOM stripped), UTF-16 with BOM, else Windows-1252. Line endings are
+/// Decode text bytes: UTF-8 (BOM stripped), UTF-16 with BOM, else the legacy code page
+/// [`craft_csv::decode_text`] guesses (Windows-1252, or Windows-1256 for Arabic). Line endings are
 /// normalised to `\n`.
 pub fn decode_text(bytes: &[u8]) -> String {
-    let s = if let Some(rest) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
-        String::from_utf8_lossy(rest).into_owned()
-    } else if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
-        let le = bytes[0] == 0xff;
-        let units: Vec<u16> = bytes[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else {
-        match std::str::from_utf8(bytes) {
-            Ok(s) => s.to_string(),
-            Err(_) => bytes.iter().map(|&b| cp1252(b)).collect(),
-        }
-    };
+    let s = craft_csv::decode_text(bytes);
     let s = s.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(s);
     if s.contains('\r') { s.replace("\r\n", "\n").replace('\r', "\n") } else { s }
-}
-
-fn cp1252(b: u8) -> char {
-    const HI: [char; 32] = [
-        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—',
-        '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
-    ];
-    if (0x80..0xa0).contains(&b) { HI[(b - 0x80) as usize] } else { b as char }
 }
 
 pub(crate) const TICKS_PER_MS: i64 = TICKS_PER_SECOND / 1000;
@@ -722,6 +699,9 @@ mod tests {
         assert_eq!(decode_text(b"\xef\xbb\xbfa\r\nb\rc"), "a\nb\nc");
         assert_eq!(decode_text(&[0xff, 0xfe, b'h', 0, b'i', 0]), "hi");
         assert_eq!(decode_text(b"caf\xe9 \x93x\x94"), "café “x”");
+        // An Arabic SubRip cue saved in Windows-1256: "مرحبا بكم" and "شكرا".
+        let arabic = b"1\r\n00:00:01,000 --> 00:00:02,000\r\n\xe3\xd1\xcd\xc8\xc7 \xc8\xdf\xe3\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\n\xd4\xdf\xd1\xc7\r\n";
+        assert_eq!(decode_text(arabic), "1\n00:00:01,000 --> 00:00:02,000\nمرحبا بكم\n\n2\n00:00:03,000 --> 00:00:04,000\nشكرا\n");
     }
 
     #[test]

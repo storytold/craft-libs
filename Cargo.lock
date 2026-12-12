@@ -2193,6 +2193,7 @@ dependencies = [
 name = "craft-captions"
 version = "0.1.0"
 dependencies = [
+ "craft-csv",
  "craft-media",
  "craft-media-testkit",
  "craft-testkit",
