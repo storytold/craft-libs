@@ -1,6 +1,6 @@
 [package]
 name = "craft-raw"
-description = "Camera raw files, the file-format layer: container parsing, decompression and the sensor data out as a neutral raw image with its levels, crop, orientation, colour tags and embedded previews. DNG (read and write), Hasselblad 3FR/FFF, MRW, ERF, MEF, Kodak DCS, Pentax PEF, Samsung SRW, Canon CR2, Nikon NEF/NRW, Panasonic RW2, Fujifilm RAF, Olympus ORF (uncompressed and measured lossless compression), Sony ARW, Canon CR3 and Canon CRW so far."
+description = "Camera raw files, the file-format layer: container parsing, decompression and the sensor data out as a neutral raw image with its levels, crop, orientation, colour tags and embedded previews. DNG (read and write), Hasselblad 3FR/FFF, MRW, ERF, MEF, Kodak DCS, DCR and KDC, Pentax PEF, Samsung SRW, Canon CR2, Nikon NEF/NRW, Panasonic RW2, Fujifilm RAF, Olympus ORF (uncompressed and measured lossless compression), Sony ARW, Canon CR3 and Canon CRW so far."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -28,8 +28,8 @@ mrw = []
 erf = []
 ## Mamiya MEF.
 mef = []
-## Kodak DCS520C raw TIFF.
-kodak = []
+## Kodak DCS raw TIFF, DCR and KDC.
+kodak = ["dep:craft-color-transform"]
 ## Pentax PEF: uncompressed and Pentax's Huffman coding.
 pef = []
 ## Samsung SRW: the uncompressed variants.
@@ -52,6 +52,7 @@ cr3 = ["dep:craft-metadata"]
 crw = ["dep:craft-crw", "dep:chrono"]
 
 [dependencies]
+craft-color-transform = { workspace = true, optional = true }
 craft-tiff = { workspace = true }
 craft-crw = { workspace = true, optional = true }
 # The CR3 container (ISO base media boxes, CMT1-4, tracks, CMP1 / CDI1): the one CR3 parser.

@@ -1,4 +1,5 @@
-//! Kodak DCS520C raw TIFF: the CFA sub-IFD holds one lossless JPEG (SOF3) stream of two components.
+//! Kodak TIFF family. See the dcr and kdc modules for the private strip layouts.
+//! DCS520C raw TIFF: the CFA sub-IFD holds one lossless JPEG (SOF3) stream of two components.
 //!
 //! Sources: TIFF 6.0 (container; `GrayResponseCurve` `0x123`; the CFA tags `CFARepeatPatternDim` and `CFAPattern`),
 //! ITU T.81 (lossless JPEG, process SOF3), the lossless-JPEG decoder in [`crate::ljpeg`], the file's `KodakIFD`
@@ -29,6 +30,10 @@ use crate::{
 use craft_tiff::image::chunk_bytes;
 use craft_tiff::{Ifd, Tiff, tags as t};
 
+mod colour;
+mod dcr;
+mod kdc;
+
 /// The vendor IFD pointer (`KodakIFD`).
 const KODAK_IFD: u16 = 0x8290;
 /// Rational triple (red, green, blue) of neutral sensor values, see the module notes.
@@ -38,14 +43,18 @@ const RESPONSE_CURVE: u16 = 0x123;
 /// Entries of the response curve: one per 12-bit code.
 const CURVE_LEN: usize = 4096;
 
-/// The raw sub-IFD of a Kodak DCS TIFF with this layout: the CFA image whose single lossless JPEG stream has two
-/// components, `ImageWidth / 2` columns and `ImageLength` rows, 12 bits.
+/// Recognize the raw layout independently of the file name or model.
 pub(crate) fn raw_ifd<'a>(tiff: &'a Tiff, bytes: &[u8]) -> Option<&'a Ifd> {
     let make = tiff.find(t::MAKE).and_then(|e| e.value.as_str())?;
-    if !make.to_ascii_uppercase().starts_with("KODAK") {
+    if !make.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Kodak"))
+        && !make.get(..13).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Eastman Kodak"))
+    {
         return None;
     }
     tiff.all_ifds().into_iter().find(|i| {
+        if kdc::packed(i) || kdc::shifted(i) || dcr::matches(i) {
+            return true;
+        }
         if i.u16(t::PHOTOMETRIC) != Some(t::photometric::CFA) || i.u16(t::COMPRESSION) != Some(t::compression::JPEG) {
             return false;
         }
@@ -56,7 +65,7 @@ pub(crate) fn raw_ifd<'a>(tiff: &'a Tiff, bytes: &[u8]) -> Option<&'a Ifd> {
         matches!(
             ljpeg::frame_info(src),
             Ok((w, h, 2, 12)) if w.checked_mul(2) == Some(info.width as usize) && h == info.height as usize
-        ) && i.u64s(RESPONSE_CURVE).is_some_and(|c| c.len() == CURVE_LEN)
+        ) && i.value(RESPONSE_CURVE).is_some_and(|c| c.count() == CURVE_LEN)
     })
 }
 
@@ -64,73 +73,120 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let tiff = Tiff::parse(bytes)?;
     let ifd0 = tiff.ifds.first().ok_or_else(|| RawError::Corrupt("Kodak TIFF without IFDs".into()))?;
     let raw = raw_ifd(&tiff, bytes).ok_or_else(|| RawError::Unsupported("Kodak raw image not found".into()))?;
-    let info = raw.image()?;
-    let (w, h) = (info.width as usize, info.height as usize);
-    let n = w.checked_mul(h).filter(|n| *n > 0 && *n <= limits.samples()).ok_or(RawError::Limit("image too large"))?;
-    let cfa = match (raw.u64s(t::CFA_REPEAT_PATTERN_DIM).as_deref(), raw.bytes(t::CFA_PATTERN_EP)) {
-        (Some([2, 2]), Some(p)) if p.len() == 4 && p.iter().all(|&c| c <= 2) => {
-            Cfa { width: 2, height: 2, pattern: p.to_vec(), origin_x: 0, origin_y: 0 }
-        }
-        _ => return Err(RawError::Unsupported("Kodak raw without a 2x2 CFAPattern".into())),
-    };
-    let curve: Vec<u16> = raw
-        .u64s(RESPONSE_CURVE)
-        .filter(|c| c.len() == CURVE_LEN && c.windows(2).all(|p| p[0] <= p[1]) && c.iter().all(|&v| v < CURVE_LEN as u64))
-        .ok_or_else(|| RawError::Unsupported("Kodak raw without a usable response curve".into()))?
-        .into_iter()
-        .map(|v| v as u16)
-        .collect();
-    let (black, data) = if mode == Mode::Full {
-        let chunks = info.chunks(bytes.len() as u64);
-        let src = chunks.first().and_then(|c| chunk_bytes(bytes, c)).ok_or_else(|| RawError::Corrupt("Kodak strip outside file".into()))?;
-        let f = ljpeg::decode(src, n)?;
-        if f.components != 2 || f.width * 2 != w || f.height != h || f.data.len() != n {
-            return Err(RawError::Corrupt("Kodak lossless JPEG does not match the image size".into()));
-        }
-        let mut d = f.data;
-        for v in &mut d {
-            *v = curve.get(usize::from(*v)).copied().unwrap_or(CURVE_LEN as u16 - 1);
-        }
-        (measured_black(&d, w), RawData::U16(d))
+    if kdc::packed(raw) {
+        return kdc::decode(bytes, mode, limits, &tiff, ifd0, raw);
+    }
+    if kdc::shifted(raw) {
+        return kdc::dc120(bytes, mode, limits, &tiff, ifd0, raw);
+    }
+    let w = raw.u32(t::IMAGE_WIDTH).ok_or_else(bad)? as usize;
+    let h = raw.u32(t::IMAGE_LENGTH).ok_or_else(bad)? as usize;
+    let n = count(w, h, limits)?;
+    let cfa = pattern(raw)?;
+    let k = kodak_ifd(bytes, &tiff, ifd0);
+    let mut img = image(ifd0, w, h, cfa, 12);
+    img.wb_multipliers = k.as_ref().and_then(|k| colour::gains(k, NEUTRAL, true));
+    if dcr::matches(raw) {
+        dcr::decode(bytes, raw, k.as_ref().ok_or_else(bad)?, &mut img, mode)?;
     } else {
-        (BlackLevel::uniform(0.0), RawData::U16(Vec::new()))
-    };
-    let wb = kodak_ifd(bytes, &tiff, ifd0)
-        .and_then(|k| k.f64s(NEUTRAL))
-        .filter(|v| v.len() == 3 && v.iter().all(|&x| x > 0.0))
-        .map(|v| [(v[1] / v[0]) as f32, 1.0, (v[1] / v[2]) as f32]);
-    let img = RawImage {
-        format: RawFormat::KodakDcs,
-        width: w,
-        height: h,
-        cpp: 1,
-        data,
-        cfa: Some(cfa),
-        bits: 12,
-        black,
-        white: vec![(CURVE_LEN - 1) as f32],
-        active_area: Rect::new(0, 0, w, h),
-        crop: Rect::new(0, 0, w, h),
-        orientation: Orientation::from_exif(ifd0.u16(t::ORIENTATION).unwrap_or(1)),
-        color: ColorData::default(),
-        wb_multipliers: wb,
-        linearized: false,
-        linearization_table: None,
-        pixel_aspect: 1.0,
-        opcodes: OpcodeLists::default(),
-        camera: tiff.ifds.first().map(Camera::from_ifd0).unwrap_or_default(),
-        cinema: Default::default(),
-        lens_metadata: Default::default(),
-        level_sources: Default::default(),
-        notices: crate::RawNotices::default(),
-    };
+        let curve = curve(raw, RESPONSE_CURVE, &[CURVE_LEN])?;
+        if mode == Mode::Full {
+            let f = ljpeg::decode(strip(bytes, raw)?, n)?;
+            if f.components != 2 || f.width * 2 != w || f.height != h || f.data.len() != n {
+                return Err(RawError::Corrupt("Kodak lossless JPEG does not match the image size".into()));
+            }
+            let mut d = f.data;
+            for v in &mut d {
+                *v = curve.get(usize::from(*v)).copied().unwrap_or(CURVE_LEN as u16 - 1);
+            }
+            img.black = measured_black(&d, w);
+            img.data = RawData::U16(d);
+        }
+    }
     img.validate_for(mode)?;
     Ok(img)
 }
 
+fn bad() -> RawError {
+    RawError::Corrupt("invalid Kodak raw metadata or strip".into())
+}
+
+fn count(w: usize, h: usize, limits: &Limits) -> Result<usize> {
+    w.checked_mul(h).filter(|n| *n > 0 && *n <= limits.samples().min(isize::MAX as usize / 2)).ok_or(RawError::Limit("image too large"))
+}
+
+fn pattern(raw: &Ifd) -> Result<Cfa> {
+    if !raw.value(t::CFA_REPEAT_PATTERN_DIM).is_some_and(|v| v.count() == 2 && v.get_u64(0) == Some(2) && v.get_u64(1) == Some(2)) {
+        return Err(bad());
+    }
+    bayer(raw.bytes(t::CFA_PATTERN_EP).ok_or_else(bad)?)
+}
+
+fn bayer(p: &[u8]) -> Result<Cfa> {
+    if !matches!(p, [0, 1, 1, 2] | [2, 1, 1, 0] | [1, 0, 2, 1] | [1, 2, 0, 1]) {
+        return Err(bad());
+    }
+    Ok(Cfa { width: 2, height: 2, pattern: p.to_vec(), origin_x: 0, origin_y: 0 })
+}
+
+fn curve(ifd: &Ifd, tag: u16, sizes: &[usize]) -> Result<Vec<u16>> {
+    let invalid = || RawError::Unsupported("Kodak raw without a usable response curve".into());
+    let values = ifd.value(tag).filter(|v| sizes.contains(&v.count())).ok_or_else(invalid)?;
+    let mut curve = Vec::with_capacity(values.count());
+    for i in 0..values.count() {
+        let code = values.get_u64(i).filter(|x| *x < 4096).ok_or_else(invalid)? as u16;
+        if curve.last().is_some_and(|prev| *prev > code) {
+            return Err(invalid());
+        }
+        curve.push(code);
+    }
+    if curve.first() == curve.last() {
+        return Err(invalid());
+    }
+    Ok(curve)
+}
+
+fn strip<'a>(bytes: &'a [u8], raw: &Ifd) -> Result<&'a [u8]> {
+    let chunks = raw.image()?.chunks(bytes.len() as u64);
+    let [chunk] = chunks.as_slice() else { return Err(bad()) };
+    chunk_bytes(bytes, chunk).filter(|s| s.len() as u64 == chunk.len).ok_or_else(bad)
+}
+
+fn image(ifd0: &Ifd, w: usize, h: usize, cfa: Cfa, bits: u32) -> RawImage {
+    RawImage {
+        format: RawFormat::KodakDcs,
+        width: w,
+        height: h,
+        cpp: 1,
+        data: RawData::U16(Vec::new()),
+        cfa: Some(cfa),
+        bits,
+        black: BlackLevel::uniform(0.0),
+        white: vec![((1u32 << bits) - 1) as f32],
+        active_area: Rect::new(0, 0, w, h),
+        crop: Rect::new(0, 0, w, h),
+        orientation: Orientation::from_exif(ifd0.u16(t::ORIENTATION).unwrap_or(1)),
+        color: ColorData::default(),
+        wb_multipliers: None,
+        linearized: false,
+        linearization_table: None,
+        pixel_aspect: 1.0,
+        opcodes: OpcodeLists::default(),
+        camera: Camera::from_ifd0(ifd0),
+        cinema: Default::default(),
+        lens_metadata: Default::default(),
+        level_sources: Default::default(),
+        notices: crate::RawNotices::default(),
+    }
+}
+
 /// The vendor IFD (`KodakIFD`): a plain IFD with absolute value offsets.
 fn kodak_ifd(bytes: &[u8], tiff: &Tiff, ifd0: &Ifd) -> Option<Ifd> {
-    let off = u64::from(ifd0.u32(KODAK_IFD)?);
+    vendor(bytes, tiff, ifd0, KODAK_IFD)
+}
+
+fn vendor(bytes: &[u8], tiff: &Tiff, ifd0: &Ifd, tag: u16) -> Option<Ifd> {
+    let off = u64::from(ifd0.u32(tag)?);
     let opts = craft_tiff::ParseOptions { max_ifds: 4, max_depth: 1, follow_children: false, ..Default::default() };
     craft_tiff::parse_ifd_at(bytes, off, tiff.order, 0, false, &opts).ok().map(|(i, _)| i)
 }

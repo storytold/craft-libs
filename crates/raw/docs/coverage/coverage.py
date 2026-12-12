@@ -96,9 +96,11 @@ def classify(maker, camera, ext_field):
         if CRW_DECODED.search(camera):
             return "unverified", "CRW", "CRW decoder (CIFF; selector 0-2 tables)"
         return "preview", "CRW", "pre-CIFF CRW is not decoded"
+    if maker == "Kodak" and e in ("DCR", "KDC"):
+        return "unverified", e, "Kodak differential CFA or packed KDC decoder"
     if e == "MRW":
         return "unverified", "MRW", "MRW decoder (12-bit packed, 16-bit words)"
-    if e in ("3FR", "FFF", "IIQ", "MOS", "KDC", "X3F", "RAW", "ORI"):
+    if e in ("3FR", "FFF", "IIQ", "MOS", "X3F", "RAW", "ORI"):
         return "preview", e, f"{e} is opened from its embedded JPEG only"
     return "unsupported", e, f"{e or 'unknown'} is not imported"
 
