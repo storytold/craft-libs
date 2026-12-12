@@ -424,7 +424,7 @@ pub fn presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>, pa
                         reference: second.temporal_reference as i64,
                         coding_type: second.coding_type,
                         structure: second_extension.map_or(3 - structure, |e| e.picture_structure),
-                        gop_header: false,
+                        gop_header: gop_before_second_picture(h),
                         second_field: false,
                     };
                     if structure == 3 || au.pictures.len() > 2 || !partner.completes(&p) {
@@ -495,6 +495,13 @@ impl StoredPicture {
         let b = |p: &Self| p.coding_type == PictureType::B;
         !first.second_field && !self.gop_header && first.reference == self.reference && first.structure + self.structure == 3 && b(first) == b(self)
     }
+}
+
+/// Whether a GOP header stands between the first and second picture headers of `head`.
+fn gop_before_second_picture(head: &[u8]) -> bool {
+    let codes = start_codes(head);
+    let first = codes.iter().position(|c| c.1 == PICTURE_START).map_or(codes.len(), |k| k + 1);
+    codes[first..].iter().take_while(|c| c.1 != PICTURE_START).any(|c| c.1 == GROUP_START)
 }
 
 /// Whether `head` goes past the headers of its first picture, a start code other than an

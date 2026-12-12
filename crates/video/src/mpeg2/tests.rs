@@ -363,3 +363,17 @@ fn heads_that_contradict_the_packing_are_none() {
     assert_eq!(presentation_order([&mismatched], FieldPacking::FramePerUnit), None);
     assert_eq!(presentation_order([&pair], FieldPacking::FramePerUnit), Some(vec![0]));
 }
+
+#[test]
+fn whole_frame_units_reject_a_gop_header_between_fields() {
+    // I(2) top, GOP header, I(2) bottom in one unit: the fields cannot form one frame across a GOP
+    let mut split = order_field_head(2, 1, 1);
+    split.extend_from_slice(&[0, 0, 1, 0xB8, 0, 0, 0, 0]);
+    split.extend_from_slice(&order_field_head(2, 1, 2));
+    assert_eq!(presentation_order([&split], FieldPacking::FramePerUnit), None);
+    // a GOP header before the first field is accepted
+    let mut opened = vec![0, 0, 1, 0xB8, 0, 0, 0, 0];
+    opened.extend_from_slice(&order_field_head(2, 1, 1));
+    opened.extend_from_slice(&order_field_head(2, 1, 2));
+    assert_eq!(presentation_order([&opened], FieldPacking::FramePerUnit), Some(vec![0]));
+}
