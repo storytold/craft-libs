@@ -5,14 +5,15 @@
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{GesturePhase, Sense};
 use craft_theme::{Contrast, Mode};
-use craft_ui::contract::overlay::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, PlacementChange, PlacementKind};
+use craft_ui::contract::overlay::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, PlacementChange, PlacementKind, PopupRegion};
 use craft_ui::contract::{
     BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Scroll,
     Show as _, ShowContainer as _, Sizing,
 };
 use craft_ui::layout::BodyLayout;
 use craft_ui::runtime::commands::{self, CommandSet, FireSource, WindowCommand};
-use craft_ui::runtime::env::{Direction, with_env};
+use craft_ui::runtime::env::{Direction, Overrides, with_env};
+use craft_ui::runtime::windows::WindowHost;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::layout::allocate;
@@ -305,6 +306,53 @@ fn keyboard_size_mode_moves_the_free_edges() {
         assert!(near(shown.get(), start), "rtl={rtl}: Escape puts the layer back: {start:?} -> {:?}", shown.get());
         assert_eq!(log.borrow().last().map(|change| change.phase), Some(GesturePhase::Cancel), "rtl={rtl}: Escape cancels the mode");
     }
+}
+
+/// Keyboard Size mode keeps a layer inside its window where dialogs open as OS windows too: such a layer is no
+/// window of its own.
+#[trial]
+fn keyboard_size_mode_keeps_a_layer_in_its_window() {
+    keyboard_size_mode_keeps_a_layer_in(None);
+}
+
+/// Keyboard Size mode keeps a layer inside the part of its window that contains it.
+#[trial]
+fn keyboard_size_mode_keeps_a_contained_layer_in_its_region() {
+    keyboard_size_mode_keeps_a_layer_in(Some(Rect::from_min_max(Pos2::new(200.0, 200.0), Pos2::new(700.0, 480.0))));
+}
+
+/// Keyboard Size mode keeps a popup inside `region`, or its window where no region contains it.
+fn keyboard_size_mode_keeps_a_layer_in(region: Option<Rect>) {
+    let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let pane = |ui: &mut Ui| {
+        let overlay = Overlay::popover().place(Place::anchored(Anchor::Rect(ANCHOR), Side::Below, Align::Start)).resizable(true);
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("sized").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+        });
+        shown.set(out.output.rect);
+    };
+    let mut show = |ui: &mut Ui| {
+        let contain = |overrides: &mut Overrides| {
+            overrides.values.set(PopupRegion::new(region));
+        };
+        with_env(ui, contain, pane);
+    };
+    let mut frames = Frames::new();
+    frames.ctx.set_embed_viewports(false);
+    frames.idle(4, &mut show);
+    assert!(WindowHost::of(&frames.ctx).viewports_available(), "dialogs open as OS windows here");
+    pointer::click(&mut frames, shown.get().center(), &mut show);
+    assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the layer is a window instance");
+    frames.idle(2, &mut show);
+    let room = region.unwrap_or(frames.ctx.content_rect());
+    for _ in 0..40 {
+        frames.frame(vec![key_press(Key::ArrowDown, Modifiers::SHIFT)], &mut show);
+        frames.idle(1, &mut show);
+    }
+    let steps: Vec<Rect> = log.borrow().iter().filter(|change| change.phase == GesturePhase::Update).map(|change| change.rect).collect();
+    assert!(steps.len() > 1, "the arrow steps the layer: {steps:?}");
+    assert!(steps.iter().all(|rect| rect.bottom() <= room.bottom() + SLACK), "each step ends inside {room:?}: {steps:?}");
 }
 
 /// The rect the layers of the bounds trial are kept inside, and an anchor at its bottom end corner.

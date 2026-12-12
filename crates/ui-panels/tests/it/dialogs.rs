@@ -1897,6 +1897,95 @@ fn a_dialog_takes_its_padding_and_footer_button_height_from_the_dialog_sizes() {
     );
 }
 
+/// A dialog of the default kind, with more options than its room shows.
+fn options_dialog() -> Fixture {
+    Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Watermark")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                for line in 1..=40 {
+                    Text::new(format!("Option {line}")).show(ui);
+                }
+            });
+    })
+}
+
+/// The dialog's rect and its body's room: from the top of the first option to the top of OK.
+fn dialog_and_body(fixture: &Fixture) -> (Rect, f32) {
+    let dialog = fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog").rect;
+    let first = fixture.by_label("Option 1").expect("the first option").rect;
+    let ok = fixture.by_label("OK").expect("OK").rect;
+    (dialog, ok.top() - first.top())
+}
+
+/// A dialog made with `Dialog::new` resizes by its corner grip: dragged out, the dialog and the room of its scrolling
+/// body grow; dragged past the window, it stops at the window's edge; dragged far in, it stops at its least size with
+/// its footer still inside it.
+#[trial]
+fn a_default_dialog_grows_by_its_corner_and_stops_at_its_least_size() {
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let mut fixture = options_dialog();
+    fixture.room(room.size());
+    fixture.settle();
+    let (before, body_before) = dialog_and_body(&fixture);
+    assert!(before.bottom() + 80.0 < room.bottom(), "the dialog opens with room below it: {before:?}");
+    let corner = before.right_bottom() - Vec2::splat(2.0);
+    fixture.drag_at(corner, Vec2::new(120.0, 80.0)).settle();
+    let (grown, body_grown) = dialog_and_body(&fixture);
+    assert!(grown.width() > before.width() && grown.height() > before.height(), "{before:?} grew to {grown:?}");
+    assert!(body_grown > body_before, "the body's room grew from {body_before} to {body_grown}");
+
+    let corner = grown.right_bottom() - Vec2::splat(2.0);
+    fixture.drag_at(corner, Vec2::new(4000.0, 4000.0)).settle();
+    let (widest, _) = dialog_and_body(&fixture);
+    assert!(room.contains_rect(widest), "dragged past the window, the dialog {widest:?} stays inside it");
+
+    let corner = widest.right_bottom() - Vec2::splat(2.0);
+    fixture.drag_at(corner, Vec2::new(-4000.0, -4000.0)).settle();
+    let (least, _) = dialog_and_body(&fixture);
+    assert!(least.width() > 0.0 && least.height() > 0.0, "the dialog keeps a size: {least:?}");
+    assert!(least.width() < before.width() && least.height() < before.height(), "it shrank from {before:?} to {least:?}");
+    let ok = fixture.by_label("OK").expect("OK at the least size").rect;
+    assert!(least.contains_rect(ok), "OK {ok:?} stays inside the dialog {least:?}");
+}
+
+/// A dialog whose least size is larger than the room it is shown in still stops at the room's edges when a grip is
+/// dragged: the room wins over the least size, on both axes and from either side.
+#[trial]
+fn a_dialog_resize_stops_at_the_room_even_below_its_least_size() {
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Watermark")
+            .overlay(|overlay| overlay.min_size(Vec2::new(1000.0, 700.0)))
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                for line in 1..=40 {
+                    Text::new(format!("Option {line}")).show(ui);
+                }
+            });
+    });
+    fixture.room(room.size());
+    fixture.settle();
+    let (before, _) = dialog_and_body(&fixture);
+    assert!(room.contains_rect(before), "the dialog opens inside the room: {before:?}");
+    let right = Pos2::new(before.right() - 2.0, before.center().y);
+    fixture.drag_at(right, Vec2::new(40.0, 0.0)).settle();
+    let (wider, _) = dialog_and_body(&fixture);
+    assert!(wider.right() <= room.right() + 0.5, "dragged right, the dialog {wider:?} stays inside the room");
+    let bottom = Pos2::new(wider.center().x, wider.bottom() - 2.0);
+    fixture.drag_at(bottom, Vec2::new(0.0, 40.0)).settle();
+    let (taller, _) = dialog_and_body(&fixture);
+    assert!(taller.bottom() <= room.bottom() + 0.5, "dragged down, the dialog {taller:?} stays inside the room");
+    let left = Pos2::new(taller.left() + 2.0, taller.center().y);
+    fixture.drag_at(left, Vec2::new(-40.0, 0.0)).settle();
+    let (left_wider, _) = dialog_and_body(&fixture);
+    assert!(left_wider.left() >= room.left() - 0.5, "dragged left, the dialog {left_wider:?} stays inside the room");
+}
+
 /// A resizable dialog whose body is a pick list (`LeastWidth::ListDialog`) opens at least `size.dialog.list` wide over a
 /// narrow body, so it keeps one width as a search narrows its rows, where a dialog without the role follows its content;
 /// an app that sets no list width keeps its list dialogs as wide as its others. Guards against a list dialog's least

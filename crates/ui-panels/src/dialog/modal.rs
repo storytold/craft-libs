@@ -3,7 +3,7 @@
 
 use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, REGION_GAP, SIDE_BUTTONS};
 use crate::contract::Remember as _;
-use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place};
+use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place, ResizeEdges};
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, Gap, HeaderRegion, Mount, Overlay,
     Pad, Props as _, Role, SaveKey, Show as _, ShowContainer as _,
@@ -22,7 +22,17 @@ use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::{CancelRule, Metrics, Sense};
 use craft_host::target::WindowState;
 use craft_theme::variant::Tone;
-use egui::{Align2, Context, Id, Pos2, Rangef, Rect, Response, Ui, ViewportId};
+use egui::{Align2, Context, Id, Pos2, Rangef, Rect, Response, Ui, Vec2, ViewportId};
+
+/// The least size a resize leaves a `Dialog::new` at, room for its title band and a footer of two buttons;
+/// `.overlay(|o| o.min_size(..))` sets another.
+const LEAST: Vec2 = Vec2::new(240.0, 120.0);
+
+/// The layer of a `Dialog::new`: sized from its content up to the dialog share of the window, with grips on its sides
+/// and bottom; the top strip stays the move band.
+fn default_overlay() -> Overlay {
+    Overlay::dialog().resize_edges(ResizeEdges::LEFT.union(ResizeEdges::RIGHT).union(ResizeEdges::BOTTOM)).min_size(LEAST)
+}
 
 /// The style of a dialog: the surface and padding come from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
@@ -126,10 +136,10 @@ pub struct Dialog<'a> {
 }
 
 impl<'a> Dialog<'a> {
-    /// A modal dialog titled `title`, with a close action; it moves by its title band and is not resizable until
-    /// `resizable` says so.
+    /// A modal dialog titled `title`, with a close action; it moves by its title band, and edge grips resize it from
+    /// the size its content gives until `resizable(false)` says not.
     pub fn new(title: impl Into<Label>) -> Self {
-        let overlay = Overlay::dialog().resizable(false);
+        let overlay = default_overlay();
         Dialog::on(title, overlay, HEADER.band(DragBand::Move))
     }
 
@@ -176,7 +186,7 @@ impl<'a> Dialog<'a> {
         self.props = match std::mem::take(&mut self.props.mount) {
             Mount::Layer(overlay) => self.props.mount(Mount::Layer(change(overlay))),
             Mount::Viewport { fallback, spec } => self.props.mount(Mount::Viewport { fallback: change(fallback), spec }),
-            _ => self.props.mount(Mount::Layer(change(Overlay::dialog().resizable(false)))),
+            _ => self.props.mount(Mount::Layer(change(default_overlay()))),
         };
         self
     }
@@ -241,10 +251,19 @@ impl<'a> Dialog<'a> {
         })
     }
 
-    /// Whether edge grips resize the dialog, and the size the user leaves it at is saved.
+    /// Whether edge grips resize the dialog. A `Dialog::new` starts with grips on its sides and bottom; on puts them on
+    /// every edge and keeps the size the user leaves it at, saved with `remember`. Off, the dialog keeps the size its
+    /// content gives, capped to a share of the window.
     #[must_use]
     pub fn resizable(self, on: bool) -> Self {
-        self.overlay(|overlay| if on { overlay.resizable(true).fit(OverlayFit::Resizable) } else { overlay.resizable(false) })
+        let fit = if on { OverlayFit::Resizable } else { Overlay::dialog().fit };
+        self.overlay(|mut overlay| {
+            // The default least size bounds a resize; on a dialog without one it would widen a small window.
+            if !on && overlay.size_limits.min == LEAST {
+                overlay.size_limits.min = Vec2::ZERO;
+            }
+            overlay.resizable(on).fit(fit)
+        })
     }
 
     /// What takes the keyboard focus when the dialog opens.

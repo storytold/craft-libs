@@ -54,7 +54,7 @@ use shell::{refresh, window_info};
 pub(crate) use shell::{set_chrome, set_os};
 use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
-pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
+pub(crate) use viewport::{PopupOpen, SizeOwner, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
 #[cfg(feature = "suite")]
 pub(crate) use viewport::{dialog_position, recreated_window_state, restored_size, tool_window_recreated, x11_window_type};
 
@@ -236,6 +236,15 @@ pub(crate) struct Record {
     /// The place the window's own pass last saw. Where the platform tells no window position (Wayland) its corner is
     /// the origin and its size is the pass's content rect's.
     seen: Option<Rect>,
+    /// The scale of the window as its own pass last saw it.
+    seen_scale: Option<f32>,
+    /// The size its caller last gave the window once it opened (`keeps_size`).
+    given_size: Option<Vec2>,
+    /// The scale at which the window was last seen at `given_size`; `None` until it stands there, so that a size the
+    /// OS gives instead, or one from before a restore or a scale change, is not taken for the user's.
+    settled: Option<f32>,
+    /// The user resized the window, whose caller sized it until then (`keeps_size`).
+    user_sized: bool,
     /// The smallest inner size its caller asks for, as the window's builder carries it.
     min_size: Option<Vec2>,
     /// For a popup window ([`show_popup`]): the window its layer was opened from, while the layer shows.

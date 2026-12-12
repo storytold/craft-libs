@@ -492,7 +492,7 @@ impl<'b> BodyHooks<'b> {
             let ctx = ui.ctx();
             let opened = overlay.opened_in(env);
             let overlay = opened.in_screen(areas::layer_to_screen(ctx, ui.layer_id()));
-            let screen = crate::contract::overlay::screen_for(ctx, env, &overlay);
+            let screen = crate::contract::overlay::screen_for(ctx, &env.view(), &overlay);
             let placement = super::placement::shown_placement(ctx, id, props.save.as_ref(), &overlay, None, screen, tokens);
             if let (Some(_), Some(size)) = (placement.pos, placement.size) {
                 return Vec2::from(size);
@@ -587,7 +587,7 @@ impl<'b> BodyHooks<'b> {
     /// The room a layer offers its content: the safe rect (the region of a contained layer), or the share of it the overlay caps its content at;
     /// for a float placed by its top share, no taller than the room below its top.
     fn layer_room(ctx: &Context, env: &Env, overlay: &crate::contract::Overlay) -> Rect {
-        let bounds = crate::contract::overlay::screen_for(ctx, env, overlay);
+        let bounds = crate::contract::overlay::screen_for(ctx, &env.view(), overlay);
         let room = match overlay.fit {
             crate::contract::overlay::OverlayFit::ContentCapped(share) => {
                 Vec2::new(bounds.width() * share.x, overlay.capped_height(share.y, bounds.height()))
