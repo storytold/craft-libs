@@ -3,6 +3,8 @@
 pub(crate) mod brush;
 pub(crate) mod brush_resize_axis;
 
+pub(crate) mod brush_resize_fractional;
+
 pub(crate) mod caps_lock_precise_brush_tip;
 
 pub(crate) mod grid;
