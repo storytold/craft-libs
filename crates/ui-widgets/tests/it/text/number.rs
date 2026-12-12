@@ -1119,6 +1119,55 @@ fn a_restoring_stepped_popup_slider_keeps_its_steps_on_a_large_range() {
     assert!(held > 10_000.0 && held.fract() == 0.0, "the drag landed on a whole-number stop of the step: {held}");
 }
 
+/// The rounding of a stop the slider computes is no distance from the decimals on a range of a billion, whether the
+/// range starts at zero or crosses it: exact stops stay the slider's.
+#[trial]
+fn a_restoring_stepped_popup_slider_keeps_its_steps_on_a_range_of_a_billion() {
+    use craft_ui::contract::Role;
+    fn from_zero(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Size", data.bind("value", Some(5e8)))
+            .range(0.0..=1e9)
+            .step(5.0)
+            .commit_decimals(0)
+            .popup_slider(0.0..=1e9)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    fn across_zero(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Size", data.bind("value", Some(0.0)))
+            .range(-1e9..=1e9)
+            .step(5.0)
+            .commit_decimals(0)
+            .popup_slider(-1e9..=1e9)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    for (name, first) in [("number_slider_billion_from_zero", 5e8), ("number_slider_billion_across_zero", 0.0)] {
+        let story = if first == 0.0 { across_zero } else { from_zero };
+        let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new(name, story));
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        fixture.click(&chevron).settle();
+        let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+        let from = egui::pos2(track.center().x, track.center().y);
+        let held: Vec<f64> = [0.07, 0.13, 0.19]
+            .iter()
+            .map(|share| {
+                let by = Vec2::new(track.width() * share, 0.0);
+                fixture.drag_hold_at(from, by);
+                fixture.settle();
+                let held: f64 = fixture.data().value("value", Some(first)).expect("a value");
+                fixture.release_at(from + by);
+                fixture.settle();
+                held
+            })
+            .collect();
+        assert!(held.iter().all(|value| value % 5.0 == 0.0), "{name}: every drag lands on a step of 5: {held:?}");
+    }
+}
+
 /// A glyph label inside the field is a scrub handle at the field's start: it lies before the text without
 /// overlapping it, and a drag on it scrubs the value, in edit too.
 #[trial]

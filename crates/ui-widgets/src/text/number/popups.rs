@@ -153,9 +153,9 @@ struct Presets<'a> {
 /// Whether every value a slider stepping by `step` over `range` lands on passes for a multiple of `grid`: the step is
 /// a usable one at least a grid wide, and the farthest such a value can lie from the grid passes for no distance at
 /// all. That distance adds up the ends' distance from the grid, the step's, once for each stop of the range, and the
-/// window near a stop in which the step snapping keeps a value as it is, and the rounding of a stop the snapping counts
-/// from the range's start, a few units in the last place of the range's largest end: on a range of ±10 billion a stop
-/// near zero is already further from the grid than passes for none.
+/// window near a stop in which the step snapping keeps a value as it is. The two stops either side of zero count as the
+/// snapping computes them from the range's start, with their own rounding: a stop far from zero has a tolerance that
+/// grows with its size, so only the stops near zero can lie further from the grid than passes for none.
 fn stops_on_grid(step: f64, range: &RangeInclusive<f64>, grid: f64) -> bool {
     // How near a stop, in steps, `craft_behavior::snap_to_step` keeps a value as it is.
     const NEAR_STOP: f64 = 1e-9;
@@ -167,8 +167,12 @@ fn stops_on_grid(step: f64, range: &RangeInclusive<f64>, grid: f64) -> bool {
         (ticks - ticks.round()).abs() * grid
     };
     let stops = ((range.end() - range.start()).abs() / step).max(1.0);
-    let rounding = 4.0 * f64::EPSILON * range.start().abs().max(range.end().abs());
-    let farthest = off(*range.start()).max(off(*range.end())) + off(step) * stops + NEAR_STOP * step + rounding;
+    // The stops either side of zero, as `snap_to_step` computes them from the range's lower end.
+    let (low, high) = (range.start().min(*range.end()), range.start().max(*range.end()));
+    let at = (0.0f64.clamp(low, high) - low) / step;
+    let around = |count: f64| off((low + count * step).clamp(low, high));
+    let near_zero = around(at.floor()).max(around(at.ceil()));
+    let farthest = off(*range.start()).max(off(*range.end())).max(near_zero) + off(step) * stops + NEAR_STOP * step;
     craft_behavior::same_in_f32(0.0, farthest)
 }
 
