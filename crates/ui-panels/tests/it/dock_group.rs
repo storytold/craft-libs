@@ -765,9 +765,10 @@ fn a_lone_panel_can_show_no_tab() {
         });
         fixture.settle();
         assert!(fixture.by_label("Sequence 01").is_some() && fixture.by_label("Body button").is_some(), "the rest of the group shows");
-        fixture.by_label("Timeline").is_some_and(|tab| fixture.tree().selected_of(tab.node) == Some(true))
+        let tab = fixture.by_label("Timeline");
+        (tab.is_some(), tab.is_some_and(|tab| fixture.tree().selected_of(tab.node) == Some(true)))
     };
-    assert!(shown(false, &[]), "a lone panel shows its tab");
-    assert!(!shown(true, &[]), "one that hides it does not");
-    assert!(shown(true, &["Project"]), "beside another panel it shows its tab");
+    assert!(shown(false, &[]).1, "a lone panel shows its tab");
+    assert!(!shown(true, &[]).0, "the hidden Timeline tab is absent, not merely unselected");
+    assert!(shown(true, &["Project"]).1, "beside another panel it shows its tab");
 }
