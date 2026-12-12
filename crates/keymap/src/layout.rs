@@ -37,8 +37,7 @@
 //!    on German and `Ctrl+Х` on Russian.
 //! 7. **Symbol table and bracket fallback** ([`Layout::adjust`]): German Ö and # stand for `[` and
 //!    `]`, and the keys at the US bracket positions are `[` and `]` on other layouts until a real
-//!    bracket or a table symbol shows otherwise. Cmd chords on Period and Comma follow the key's
-//!    position. No other position falls back.
+//!    bracket or a table symbol shows otherwise. No other position falls back.
 //!
 //! [`KeyInput`] carries what the toolkit reports for one press; toolkits that learn more from the
 //! platform fill more of it. [`Layout`] holds what is known about the layout itself, reported by
@@ -70,12 +69,18 @@ pub struct KeyInput {
     /// Shift counts as needed when `typed` differs from `physical`, and without `physical` when
     /// `typed` is a shifted symbol on a US layout (`:`, `?`, `+`). Only punctuation drops Shift.
     pub shift_needed: Option<bool>,
+    /// The key this key types without Shift, when the platform reports it (Windows
+    /// `MapVirtualKey`, macOS `UCKeyTranslate` without Shift, XKB level 0). Used by
+    /// [`Layout::candidates`] as the layout-aware base for the Shift-dropped candidate when Shift
+    /// was needed: German Cmd+Shift+. types `:`, so `unshifted` is `.`, and candidates includes
+    /// both Cmd+: (resolved) and Cmd+Shift+. (from `unshifted`).
+    pub unshifted: Option<Key>,
 }
 
 impl KeyInput {
     /// A press with `mods` and nothing else known about the key.
     pub const fn new(mods: Mods) -> KeyInput {
-        KeyInput { mods, typed: None, physical: None, latin: None, shift_needed: None }
+        KeyInput { mods, typed: None, physical: None, latin: None, shift_needed: None, unshifted: None }
     }
 
     /// Sets [`typed`](Self::typed).
@@ -99,6 +104,12 @@ impl KeyInput {
     /// Sets [`shift_needed`](Self::shift_needed).
     pub const fn with_shift_needed(mut self, needed: bool) -> KeyInput {
         self.shift_needed = Some(needed);
+        self
+    }
+
+    /// Sets [`unshifted`](Self::unshifted).
+    pub const fn with_unshifted(mut self, key: Key) -> KeyInput {
+        self.unshifted = Some(key);
         self
     }
 
@@ -322,11 +333,22 @@ impl Layout {
             }
         };
         push(first);
-        if input.mods.shift
-            && !first.mods.shift
-            && let Some(base) = us_base(first.key)
-        {
-            push(Chord::new(input.mods, base));
+        if input.mods.shift && !first.mods.shift {
+            // The platform-reported unshifted key gives the physically correct Shift-kept
+            // candidate: German Cmd+Shift+. types `:`, so unshifted is `.` and candidates
+            // includes both Cmd+: (resolved) and Cmd+Shift+. (from unshifted).  On Dvorak,
+            // physical Period holds V, so unshifted is V and no `.` candidate is added for
+            // a press that is really Ctrl+Shift+V.  The learned char map is not used here:
+            // it records what a punctuation position types unshifted, but Shift on the same
+            // position can type a different key (German Comma types `,` unshifted and `;`
+            // with Shift), and adding the unshifted key as a candidate for the shifted press
+            // would let Ctrl+Shift+, match a Ctrl+; binding.
+            if let Some(base) = input.unshifted {
+                push(Chord::new(input.mods, base));
+            }
+            if let Some(base) = us_base(first.key) {
+                push(Chord::new(input.mods, base));
+            }
         }
         match first.key {
             Key::Plus => push(Chord::new(first.mods, Key::Equals)),
@@ -359,8 +381,6 @@ impl Layout {
     /// it is matched. `text` is what the press typed (empty when unknown). Learns from the press:
     /// a typed bracket or a [`SYMBOL_TABLE`] symbol switches the bracket fallback off.
     ///
-    /// - Cmd chords on the Period and Comma keys follow the key's position, as in Photoshop:
-    ///   Shift+Cmd+. is Shift+Cmd+> on a US layout, but types `:` on Nordic and German ones.
     /// - [`COMMON_SYMBOLS`] and [`SYMBOL_TABLE`] rows apply to a press whose typed key egui took
     ///   from the physical key (it had no name for the symbol) or from that very text, and never
     ///   to a digit. A table row also sets the physical key, so Shift stays in the chord
@@ -368,16 +388,9 @@ impl Layout {
     /// - Otherwise the keys at the US `[` and `]` positions are `[` and `]` while the fallback is
     ///   on (see [`with_position_fallback`](Self::with_position_fallback)).
     ///
-    /// Presses with Ctrl or Alt held, and Cmd presses other than those on Period and Comma, are
-    /// returned unchanged.
+    /// Presses with Cmd, Ctrl or Alt held are returned unchanged.
     pub fn adjust(&mut self, input: KeyInput, text: &str) -> KeyInput {
         let mut input = input;
-        if input.mods.cmd
-            && let Some(p @ (Key::Period | Key::Comma)) = input.physical
-        {
-            input.typed = Some(p);
-            return input;
-        }
         if input.mods.cmd || input.mods.ctrl || input.mods.alt {
             return input;
         }
