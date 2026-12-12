@@ -963,6 +963,19 @@ fn a_standalone_macos_program_needs_a_release_with_a_tarball() {
     let app = &crate::suite::SOUNDCRAFT;
     let release = release_with(&["soundcraft-0.19.0-macos-universal.dmg", "soundcraft-cli-0.19.0-macos-universal.zip"]);
     let with_tarball = release_with(&["soundcraft-0.19.0-macos-universal.dmg", "soundcraft-0.19.0-macos-universal.tar.gz"]);
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("soundcraft");
+    std::fs::write(&executable, b"standalone").unwrap();
+    assert!(!release_installs_at(app, &executable, true, &release, None));
+    assert!(!release_installs_at(app, &executable, true, &with_tarball, None));
+    #[cfg(target_os = "macos")]
+    {
+        for arch in [crate::Arch::Arm64, crate::Arch::X64] {
+            let mac = Some(Platform { os: crate::Os::MacOs, arch });
+            assert!(!release_installs_at(app, &executable, true, &release, mac));
+            assert!(release_installs_at(app, &executable, true, &with_tarball, mac));
+        }
+    }
     let standalone = Install::Standalone(PathBuf::from("/Users/someone/bin/soundcraft"));
     for arch in [crate::Arch::Arm64, crate::Arch::X64] {
         let mac = Some(Platform { os: crate::Os::MacOs, arch });
@@ -971,6 +984,27 @@ fn a_standalone_macos_program_needs_a_release_with_a_tarball() {
         // the bundle installs from the disk image
         assert!(installs_from(app, &Install::MacApp(PathBuf::from("/Applications/SoundCraft.app")), &release, mac), "{arch:?}");
     }
+    let split = release_with(&[
+        "soundcraft-0.20.0-macos-aarch64.dmg",
+        "soundcraft-0.20.0-macos-x86_64.dmg",
+        "soundcraft-cli-0.20.0-macos-aarch64.zip",
+        "soundcraft-cli-0.20.0-macos-x86_64.zip",
+    ]);
+    let split_with_tarball = release_with(&[
+        "soundcraft-0.20.0-macos-aarch64.dmg",
+        "soundcraft-0.20.0-macos-x86_64.dmg",
+        "soundcraft-0.20.0-macos-aarch64.tar.gz",
+        "soundcraft-0.20.0-macos-x86_64.tar.gz",
+    ]);
+    let arm_tarball_only = release_with(&["soundcraft-0.20.0-macos-aarch64.tar.gz"]);
+    for arch in [crate::Arch::Arm64, crate::Arch::X64] {
+        let mac = Some(Platform { os: crate::Os::MacOs, arch });
+        assert!(!installs_from(app, &standalone, &split, mac), "{arch:?}");
+        assert!(installs_from(app, &standalone, &split_with_tarball, mac), "{arch:?}");
+        assert!(installs_from(app, &Install::MacApp(PathBuf::from("/Applications/SoundCraft.app")), &split, mac), "{arch:?}");
+    }
+    assert!(installs_from(app, &standalone, &arm_tarball_only, Some(Platform { os: crate::Os::MacOs, arch: crate::Arch::Arm64 })));
+    assert!(!installs_from(app, &standalone, &arm_tarball_only, Some(Platform { os: crate::Os::MacOs, arch: crate::Arch::X64 })));
 }
 
 /// A helper whose wait ends with the old app still running installs nothing, starts no

@@ -282,7 +282,7 @@ pub enum FireSource {
 pub enum FirePhase {
     /// The press.
     Press,
-    /// A repeat of a held key, with `RootEnv::shortcuts_repeat` on.
+    /// A repeat of a held key allowed by the receiving viewport's command repeat policy.
     Repeat,
     /// The release of a momentary command's or a tool's key: a momentary command ends here, and a spring-loaded tool
     /// gives back the previous one.
@@ -577,6 +577,7 @@ pub struct CommandInput {
     pub(crate) gate: Option<CommandGate>,
     pub(crate) catalog: Option<AppCatalog>,
     pub(crate) holds: Option<f64>,
+    pub(crate) shortcut_repeats: Option<(ViewportId, Arc<[String]>)>,
     pub(crate) paste_reads_clipboard: bool,
 }
 
@@ -606,6 +607,18 @@ impl CommandInput {
     #[must_use]
     pub fn holds(mut self, delay: Option<f64>) -> Self {
         self.holds = delay;
+        self
+    }
+
+    /// Overrides the root shortcut-repeat setting for one viewport for the coming frame.
+    ///
+    /// A non-empty list enables repeats of the winning command when its id is listed, even when
+    /// the root setting is off. An empty list disables repeats in that viewport. A viewport with
+    /// no override uses the root setting. Calling this method again replaces the prior viewport
+    /// and list on this input.
+    #[must_use]
+    pub fn shortcut_repeats(mut self, viewport: ViewportId, command_ids: Arc<[String]>) -> Self {
+        self.shortcut_repeats = Some((viewport, command_ids));
         self
     }
 

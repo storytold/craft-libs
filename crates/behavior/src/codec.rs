@@ -221,7 +221,7 @@ pub struct NumberCodec {
     numeric_only: bool,
     /// A leading plus is an absolute sign when reading typed values.
     absolute_plus: bool,
-    /// Typed keys take only digits, `-` and `%` ([`NumberCodec::whole_percent_typing`]).
+    /// Whole-percent typed keys, plus `+` when the reader explicitly treats it as an absolute sign.
     whole_percent: bool,
 }
 
@@ -401,7 +401,8 @@ impl NumberCodec {
 
     /// The same codec with the typing rules of a whole-percent field: only digits, `-` and `%` go in as typed keys, so
     /// a typed letter or decimal separator never reaches the text ("a7b" types as "7", "5.5" as "55"). Pasted and
-    /// composed text and reading are unchanged ([`Codec::takes_key`]).
+    /// composed text and reading are unchanged ([`Codec::takes_key`]). With [`Self::leading_plus_absolute`]
+    /// enabled, the absolute `+` sign is admitted too.
     pub fn whole_percent_typing(mut self) -> Self {
         self.whole_percent = true;
         self
@@ -625,9 +626,10 @@ impl Codec for NumberCodec {
     }
 
     /// A whole-percent field takes typed digits of any script the reader reads, `-` and `%`, of what
-    /// [`filter`](Codec::filter) takes; a pasted or composed decimal keeps its separator and reads as on any field.
+    /// [`filter`](Codec::filter) takes, and `+` only for the absolute-leading-plus reader opt-in. A pasted or composed
+    /// decimal keeps its separator and reads as on any field.
     fn key_rule(&self, c: char) -> bool {
-        !self.whole_percent || crate::quantity::digit(c).is_some() || c == '-' || c == '%'
+        !self.whole_percent || crate::quantity::digit(c).is_some() || c == '-' || c == '%' || (c == '+' && self.reader.leading_plus_is_absolute())
     }
 
     fn sample(&self, _current: &Option<f64>) -> Cow<'_, str> {
@@ -638,6 +640,50 @@ impl Codec for NumberCodec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_percent_plus_requires_the_absolute_reader_opt_in() {
+        let whole = NumberCodec::default().whole_percent_typing();
+        let absolute = whole.clone().leading_plus_absolute(true);
+        assert!(!whole.takes_key('+'), "default whole-percent typing remains unchanged");
+        assert!(absolute.takes_key('+'), "an absolute sign reaches the opted-in parser");
+        assert!(NumberCodec::default().leading_plus_absolute(true).whole_percent_typing().takes_key('+'));
+        assert!(NumberCodec::new(Reader::new().leading_plus_absolute(true), 2).whole_percent_typing().takes_key('+'));
+        assert!(!absolute.clone().leading_plus_absolute(false).takes_key('+'), "turning the opt-in off restores the gate");
+        assert!(!whole.clone().explicit_plus().takes_key('+'), "written signs are not the reader opt-in");
+        for c in ['7', '\u{0664}', '-', '%'] {
+            assert!(whole.takes_key(c) && absolute.takes_key(c), "existing admitted key {c:?}");
+        }
+        for c in ['.', ',', '/', '*', 'x', 'a'] {
+            assert!(!whole.takes_key(c) && !absolute.takes_key(c), "existing refused key {c:?}");
+        }
+        assert!(NumberCodec::default().takes_key('+'), "unrestricted fields keep their relative-plus input");
+        assert!(
+            !NumberCodec::default().zoom_typing().leading_plus_absolute(true).whole_percent_typing().takes_key('+'),
+            "the codec's own filter still applies"
+        );
+    }
+
+    #[test]
+    fn whole_percent_absolute_plus_keeps_percent_fraction_and_relative_parsing() {
+        let plain = NumberCodec::new(Reader::new().unit("%", 1.0), 2);
+        let whole = plain.clone().whole_percent_typing();
+        let absolute = whole.clone().leading_plus_absolute(true);
+        let start = Some(25.0);
+        assert_eq!(whole.parse("+7", &start), Ok(Some(32.0)), "the non-opted-in parser stays relative");
+        assert_eq!(absolute.parse("+7", &start), Ok(Some(7.0)));
+        assert_eq!(absolute.parse("+7%", &start), Ok(Some(7.0)));
+        for (text, expected) in [("50%", 50.0), ("1/2", 0.5), ("5.5", 5.5), ("50%/2", 25.0), ("*2", 50.0), ("/2", 12.5), ("1+2", 3.0)] {
+            assert_eq!(plain.parse(text, &start), Ok(Some(expected)), "the reference grammar accepts {text:?}");
+            assert_eq!(whole.parse(text, &start), plain.parse(text, &start), "whole typing does not change reading {text:?}");
+            assert_eq!(absolute.parse(text, &start), plain.parse(text, &start), "the sign opt-in keeps the remaining grammar {text:?}");
+        }
+        for c in ['+', '.', '/', '%'] {
+            assert_eq!(whole.filter(c), plain.filter(c), "paste and composition filtering remain unchanged");
+            assert_eq!(absolute.filter(c), plain.filter(c));
+        }
+        assert_eq!(absolute.format(&Some(12.5)), plain.format(&Some(12.5)), "typing a sign does not change formatting");
+    }
 
     /// A codec with a floor writes its least places in full and the places past them only where the number has them.
     #[test]

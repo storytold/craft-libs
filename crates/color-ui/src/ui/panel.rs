@@ -246,7 +246,8 @@ pub struct ColorPanelState {
     /// The FillStroke layout shows the Recent Colors slot.
     pub recent_colors: bool,
     /// The R, G and B rows count percents, 0 to 100, in place of 0 to 255; Web Color's rows keep 0 to 255. A double
-    /// click on a units cell ([`ColorPanel::rgb_units_cell`]) switches it.
+    /// click on a units cell ([`ColorPanel::rgb_units_cell`]), or Enter, Space or an assistive-technology click on it,
+    /// switches it.
     pub rgb_percent: bool,
 }
 
@@ -452,10 +453,11 @@ fn row_rule(model: &dyn ColorModel, ch: &Channel, web: bool) -> ChannelRule {
 /// `anchor` with channel `channel` at `x` and the others moved with it: scaled by the ratio the channel moved, or, for a
 /// channel that was at zero or when the dragged one was, shifted by the same amount. Each stays in its range and, for
 /// Web Color, on the web levels. Back at its start, the dragged channel gives back `anchor` itself, so a channel that
-/// was off the web levels returns where it was.
+/// was off the web levels returns where it was. The start is compared at the f32 precision `anchor` holds, as a level the
+/// slider gives in f64 (3/5, say) is not the f32 it was read from.
 fn tandem_values(model: &dyn ColorModel, anchor: ModelValues, channel: usize, x: f64, web: bool) -> ModelValues {
     let from = f64::from(anchor.values[channel]);
-    if (x - from).abs() <= f64::EPSILON {
+    if x as f32 == anchor.values[channel] {
         return anchor;
     }
     let mut values = anchor;
@@ -484,7 +486,8 @@ fn tandem_values(model: &dyn ColorModel, anchor: ModelValues, channel: usize, x:
 /// - Views: Hue Cube and Brightness Cube are `ColorArea` and `ColorStrip` (hue or brightness in the strip); Color
 ///   Wheel is `ColorWheel`; the slider modes are the channel rows of that model (Grayscale is [`GrayModel`], CMYK is
 ///   [`CmykModel`] through the converter, Web Color is RGB with sliders that snap to web colours). Slider values show
-///   rounded to whole numbers, as Photoshop's fields. In RGB, CMYK and Web Color, a slider dragged with Shift or
+///   rounded to whole numbers, as Photoshop's fields, and the CMYK and Grayscale ones with up to two decimals in a
+///   scope with [`InkDecimals::Hundredths`](super::InkDecimals::Hundredths). In RGB, CMYK and Web Color, a slider dragged with Shift or
 ///   Command held moves the other channels with it, in proportion, from the values when the modifier went down.
 /// - Warnings: in the slider modes, the out-of-gamut and web-colour chips under the wells, the cubes the gamut chip
 ///   only; a click takes the nearest colour.
@@ -511,6 +514,7 @@ pub struct ColorPanel<'a> {
     shown: Option<ColorPanelShown>,
     recent: Option<&'a [Srgba]>,
     recent_models: &'a [Option<ModelValues>],
+    recent_labels: &'a [Option<Label>],
     recent_setup: Option<RecentSetup>,
     gamut: Option<Gamut<'a>>,
 }
@@ -536,6 +540,7 @@ struct Inputs<'a> {
     shown: &'a ColorPanelShown,
     recent: Option<&'a [Srgba]>,
     recent_models: &'a [Option<ModelValues>],
+    recent_labels: &'a [Option<Label>],
     recent_setup: Option<&'a RecentSetup>,
 }
 
@@ -556,6 +561,7 @@ impl<'a> ColorPanel<'a> {
             shown: None,
             recent: None,
             recent_models: &[],
+            recent_labels: &[],
             recent_setup: None,
             gamut: None,
         }
@@ -583,9 +589,10 @@ impl<'a> ColorPanel<'a> {
         self
     }
 
-    /// A units cell right of each R, G and B field (not Web Color's): a double click on it switches
-    /// [`ColorPanelState::rgb_percent`]. The cell has no keyboard stop, so a host that turns it on offers the same
-    /// switch as a command that writes `rgb_percent`. Off by default.
+    /// A units cell right of each R, G and B field (not Web Color's, nor a row that keeps exact float values): a double
+    /// click on it switches [`ColorPanelState::rgb_percent`]. The cell is a button after its field in the focus order,
+    /// named after its row with the units as its value, and Enter, Space or an assistive-technology click switch the
+    /// units too. A host may also offer the switch as a command that writes `rgb_percent`. Off by default.
     pub fn rgb_units_cell(mut self, on: bool) -> Self {
         self.rgb_units = on;
         self
@@ -643,6 +650,14 @@ impl<'a> ColorPanel<'a> {
         self
     }
 
+    /// The name of each Recent Colors chip, in the order of [`recent`](Self::recent): its tooltip and its name in the
+    /// accessibility tree ("C=0 M=100 Y=0 K=0" for a CMYK color). A chip with `None`, or past the end of `labels`, is
+    /// named by the hex of its sRGB.
+    pub fn recent_labels(mut self, labels: &'a [Option<Label>]) -> Self {
+        self.recent_labels = labels;
+        self
+    }
+
     /// The payload a Recent Colors chip drags.
     pub fn recent_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(usize) -> Option<P> + Send + Sync + 'static) -> Self {
         self.recent_setup = Some(recent_setup(map));
@@ -671,6 +686,7 @@ impl<'a> ColorPanel<'a> {
             shown: rows,
             recent,
             recent_models,
+            recent_labels,
             recent_setup,
             gamut,
         } = self;
@@ -715,6 +731,7 @@ impl<'a> ColorPanel<'a> {
                     shown: rows.as_ref().unwrap_or(&default_rows),
                     recent,
                     recent_models,
+                    recent_labels,
                     recent_setup: recent_setup.as_ref(),
                 },
                 now: before,
@@ -1176,6 +1193,8 @@ impl Body<'_> {
     }
 
     /// The out-of-gamut chip and, for Web Color, the web-colour chip under the wells, each its icon beside a small swatch.
+    /// With neither, the room of one chip stays empty, so the rows beside the wells do not move while a drag takes the
+    /// color in and out of gamut.
     fn warnings(&mut self, ui: &mut Ui, web: bool) {
         let color = self.color();
         let rgb = [color.r, color.g, color.b];
@@ -1188,6 +1207,9 @@ impl Body<'_> {
             warnings.push(ColorWarning::web_colors(self.dialog.not_web_color.clone(), nearest(near)));
         }
         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+            if warnings.is_empty() {
+                let _ = ColorWarningChip::space().arrangement(ColorWarningArrangement::Beside).show(ui);
+            }
             for warning in warnings.clone() {
                 if ColorWarningChip::new(&warning).arrangement(ColorWarningArrangement::Beside).show(ui).clicked {
                     let picked = PickedColor { color: warning.nearest().with_alpha(color.a), model: None };
@@ -1379,14 +1401,14 @@ impl Body<'_> {
         let rgb = !web && model.id() == self.rgb.id();
         let rgb_percent = self.now.rgb_percent;
         for (i, ch) in model.channels().iter().enumerate() {
-            let mut rule = row_rule(model, ch, web);
+            let mut rule = ChannelRule { typed_decimals: ChannelRule::in_scope(ui, model, ch).typed_decimals, ..row_rule(model, ch, web) };
             // Decimal RGB rows may count percents. Exact components stay in model units, avoiding a second
             // lossy f32 round trip through percentages.
             let percent = rgb && rgb_percent && !rule.round_trip_f32;
             let scale = if percent { 100.0 / *rule.range.end() } else { 1.0 };
             let unit = if percent { ChannelUnit::Percent } else { ChannelUnit::of(ch.unit) };
             if percent {
-                rule = ChannelRule { range: 0.0..=100.0, step: (rule.step * scale).max(1.0), decimals: 0, round_trip_f32: false, track_range: None };
+                rule = ChannelRule { step: (rule.step * scale).max(1.0), ..ChannelRule::ALPHA };
             }
             let mut track_values = basis;
             // The hue track is the whole spectrum, whatever the saturation and brightness.
@@ -1395,10 +1417,11 @@ impl Body<'_> {
                 track_values.values[2] = 100.0;
             }
             let track = model.track(i, &track_values);
-            // The field shows the channel's places, as Photoshop's; the edits start from the unrounded values.
+            // The field shows the channel's places, as Photoshop's; the edits start from the unrounded values. A row with
+            // typed decimals takes the value itself, so its step starts there too, and its field rounds the text.
             let places = 10f64.powi(i32::from(rule.decimals));
             let value = f64::from(current.values[i]) * scale;
-            let shown = if rule.round_trip_f32 { value } else { (value * places).round() / places };
+            let shown = if rule.round_trip_f32 || rule.typed_decimals.is_some() { value } else { (value * places).round() / places };
             let exact = rule.round_trip_f32;
             let row = ChannelRow::new(channel_name(model, i, &[model]), Bind::given(self.shown(shown)), rule).short(ch.label).unit(unit).track(track);
             let edit = if rgb && self.rgb_units && !exact {
@@ -1498,12 +1521,13 @@ impl Body<'_> {
     }
 
     /// The ramp; Alt picks for the colour not edited, Shift-click cycles the kind, a secondary click opens the ramp
-    /// menu.
+    /// menu. The last pick stays marked while its colour is still the one it set (photocraft#10508).
     fn ramp(&mut self, ui: &mut Ui) {
         let (gamut, revision) = self.ramp_gamut();
         let ramp = ColorRamp::new(self.words.color_ramp.clone(), self.now.ramp.kind(), Bind::kept())
             .kind_name(self.now.ramp.label(self.words))
             .ends([self.colors[0], self.colors[1]])
+            .marked([self.colors[self.target.index()], self.colors[self.target.other().index()]])
             .gamut(gamut)
             .gamut_revision(revision)
             .web_safe(self.now.web_safe_ramp)

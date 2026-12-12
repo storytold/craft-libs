@@ -5,7 +5,7 @@ use super::model::{PrefValue, PreferencesModel, RowKind, RowSpec};
 use super::page::PreferencesLayout;
 use crate::buttons::Button;
 use crate::choice::{Checkbox, Segmented, Swatch, SwatchFace};
-use crate::contract::{Bind, Entry, FieldLayout, Props, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
+use crate::contract::{Bind, Entry, FieldLayout, LabelKind, Props, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, clicked};
 use crate::display::{Shade, Text};
 use crate::form::{Field, Help};
 use crate::layout_components::{Row, Stack};
@@ -215,6 +215,16 @@ fn hinted<C: Props>(control: C, row: &ShownRow) -> C {
     }
 }
 
+/// What a pattern-drawn check box row says to assistive technology: its hover text, then its help line. The label scope
+/// around the box does not pass either on, and a description on the box takes the place of the tooltip as the node's.
+fn description_of(row: &ShownRow) -> Option<String> {
+    match (&row.tooltip, &row.help) {
+        (Some(tooltip), Some(help)) => Some(format!("{}. {}", tooltip.as_str(), help.as_str())),
+        (Some(text), None) | (None, Some(text)) => Some(text.as_str().to_owned()),
+        (None, None) => None,
+    }
+}
+
 /// The sentence to write under a row the host draws: its help line, plus its hover text where the pattern has no
 /// hover target of its own to carry it. When a row is given both, the line carries both, so such a row loses
 /// nothing that a pattern-drawn row shows.
@@ -250,8 +260,18 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
     match &row.kind {
         Kind::Bool(value) => {
             let mut next = None;
-            field().layout(FieldLayout::After).show(ui, |ui, _| {
-                next = hinted(keyed(Checkbox::new(Bind::given(*value)), control_key), row).show(ui).events.landed().cloned();
+            // The checkbox carries the label, so its words toggle it. The field around it hides its own label, so the
+            // field's help line stays under the checkbox, in the control column. The checkbox sits in a stack because a
+            // control directly in a labelled field would not show its own label.
+            field().side(SideLabel::new().kind(LabelKind::Hidden).layout(FieldLayout::After)).show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    let checkbox = Checkbox::new(Bind::given(*value)).label(label.clone());
+                    let checkbox = match description_of(row) {
+                        Some(text) => checkbox.description(text),
+                        None => checkbox,
+                    };
+                    next = hinted(keyed(checkbox, control_key), row).show(ui).events.landed().cloned();
+                });
             });
             record(next.map(PrefValue::Bool));
         }

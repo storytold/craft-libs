@@ -126,7 +126,7 @@ dependencies:
         repo_id: 192625525
     'dtolnay/rust-toolchain@stable':
         ref: 'stable'
-        commit: 'sha1-39008827e6b4319a349e9a42dfc90579dd25f1ca'
+        commit: 'sha1-e3de266d830a87de7ef0d2a8fd0427848d6e58f1'
         owner_id: 1940490
         repo_id: 260749683
     'step-security/dtolnay-rust-toolchain@v1.0.0':

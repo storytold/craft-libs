@@ -43,8 +43,9 @@ impl Body<'_> {
         }
     }
 
-    /// The proxy with its warnings beside it, then the rows. The warnings sit in the proxy's own height, so the
-    /// layout under them holds still when one appears.
+    /// The proxy with its warnings beside it, then the rows. The warnings sit in the proxy's own height, and their
+    /// column keeps a chip's width without one, so neither the layout under them nor the rows beside them move when
+    /// one appears.
     fn top(&mut self, ui: &mut Ui, hidden: bool) {
         let enabled = self.enabled();
         let shown = self.inputs.shown;
@@ -168,7 +169,12 @@ impl Body<'_> {
         if recent.is_empty() {
             return;
         }
-        let swatches: Vec<(Label, Srgba)> = recent.iter().map(|color| (Label::from(color.to_hex()), *color)).collect();
+        let labels = self.inputs.recent_labels;
+        let swatches: Vec<(Label, Srgba)> = recent
+            .iter()
+            .enumerate()
+            .map(|(at, color)| (labels.get(at).cloned().flatten().unwrap_or_else(|| Label::from(color.to_hex())), *color))
+            .collect();
         let mut current = self.color();
         // Small cells that wrap under the panel's controls: each applied color adds a cell, not panel width.
         let mut palette = SwatchPalette::new(self.words.recent_colors.clone(), Bind::bound(&mut current), &swatches)

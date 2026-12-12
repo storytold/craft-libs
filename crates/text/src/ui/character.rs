@@ -20,14 +20,13 @@ use crate::ui::type_options::{TextAntiAlias, TypeOptionWords};
 use craft_behavior::{ColumnWidth, EditEvent, IconId, Preview};
 use craft_theme::{Rgba, Srgba};
 use craft_ui::choice::Swatch;
-#[cfg(feature = "font-picker")]
 use craft_ui::contract::Bind;
 use craft_ui::contract::{Entry, FieldLayout, GlyphLabel, LabelKind, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::text::{NamedOr, NumberName, NumberPick, NumberValue as _};
+use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _};
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 pub(crate) mod format_text;
@@ -47,8 +46,8 @@ pub use paragraph_dialog::{
     ParagraphPreview, ParagraphPreviewStyle, ParagraphTab, SpacingKind, SpecialIndent,
 };
 use rows::{
-    LengthRow, Lengths, PlainRow, Toggle, agree, family_field_keyed, font_height_entries, hidden_side, leading_menu, leading_row_keyed, mark, mixed,
-    number_change, number_presets, plain, select_row, size_menu, string_entries, toggle_row,
+    LengthRow, Lengths, PlainRow, Toggle, agree, family_field_keyed, font_height_entries, hidden_side, leading_menu, mark, mixed, number_change,
+    number_presets, plain, select_row, size_menu, string_entries, toggle_row,
 };
 pub use style_options::{
     STYLE_COLOR_KEY, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions, TextStyleOptionsOutput, TextStyleOptionsWords,
@@ -240,6 +239,9 @@ const OPTICAL_ROW: u32 = 1;
 
 /// The range of the size field, points.
 pub(crate) const SIZE_RANGE: RangeInclusive<f64> = 0.1..=1296.0;
+/// The range of the type bar's size field, points: the bar takes sizes down to 0.01 pt (PhotoCraft #12053).
+/// The Character panel and the style options keep [`SIZE_RANGE`].
+pub(crate) const BAR_SIZE_RANGE: RangeInclusive<f64> = 0.01..=1296.0;
 /// The range of the leading field, points.
 const LEADING_RANGE: RangeInclusive<f64> = 0.1..=5000.0;
 /// The range of the baseline shift field, points.
@@ -544,6 +546,20 @@ pub enum Kerning {
     Optical,
     /// A value in thousandths of an em; 0 is none.
     Manual(f32),
+}
+
+/// The leading field has a single named value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AutoLeading;
+
+impl NumberName for AutoLeading {
+    fn id(self) -> u32 {
+        AUTO_ROW
+    }
+
+    fn from_id(id: u32) -> Option<Self> {
+        (id == AUTO_ROW).then_some(Self)
+    }
 }
 
 /// The names a kerning field holds besides a number.
@@ -888,6 +904,9 @@ pub struct CharacterControls<'a> {
     /// resolution for pixels. Values stay in points. Default points.
     #[prop]
     unit: DocUnit,
+    /// Leading's own display and input unit. The default uses the same unit as font size.
+    #[prop]
+    leading_unit: Option<DocUnit>,
     /// Shows the Superscript and Subscript toggles (Photoshop; off by default, PhotoCraft has no superscript).
     #[prop]
     superscript: bool,
@@ -917,6 +936,12 @@ pub struct CharacterControls<'a> {
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
+    /// The glyph the colour well shows in place of a colour, because the host's target has no colour to change, as
+    /// [`TypeBar::color_placeholder`](crate::ui::type_bar::TypeBar) does for the bar's well: PhotoCraft names the suite's
+    /// `question_mark` while a Type Mask is edited. Default `None`, which shows the colour. The placeholder well reports
+    /// no colour value and still files its `ColorRequest`, which carries no colour, when it is clicked.
+    #[prop(into)]
+    color_placeholder: Option<IconId>,
     /// The text the number fields edit; see [`edit_target`](Self::edit_target).
     edit_target: Option<IdSalt>,
 }
@@ -930,6 +955,7 @@ impl<'a> CharacterControls<'a> {
             families,
             styles,
             unit: DocUnit::points(),
+            leading_unit: None,
             superscript: false,
             digits: None,
             languages: None,
@@ -941,6 +967,7 @@ impl<'a> CharacterControls<'a> {
             axes_layout: AxesLayout::default(),
             rows: CharacterRows::default(),
             anti_alias_methods: &TextAntiAlias::BAR,
+            color_placeholder: None,
             edit_target: None,
         }
     }
@@ -962,6 +989,7 @@ impl<'a> CharacterControls<'a> {
         let (families, styles, languages) = (self.families, self.styles, self.languages);
         let unit = self.unit;
         let (rows, anti_alias_methods) = (self.rows, self.anti_alias_methods);
+        let placeholder = self.color_placeholder;
         #[cfg(feature = "font-picker")]
         let axes_layout = self.axes_layout;
         #[cfg(feature = "font-picker")]
@@ -974,9 +1002,12 @@ impl<'a> CharacterControls<'a> {
         let words = env.words::<CharacterWords>();
         let units = env.units();
         let lengths = Lengths { units: &units, unit, target: self.edit_target };
+        let leading_unit = self.leading_unit.unwrap_or(unit);
+        let leading_lengths = Lengths { unit: leading_unit, ..lengths };
 
         let size_presets = size_menu(&units, unit);
-        let leading_presets = leading_menu(&words, values.leading, &size_presets);
+        let leading_sizes = (leading_unit != unit).then(|| size_menu(&units, leading_unit));
+        let leading_presets = leading_menu(&words, values.leading, leading_sizes.as_deref().unwrap_or(&size_presets));
         let tracking_presets = number_presets(&units, TRACKING_PRESETS.iter().copied());
         let kerning_presets: Vec<Entry<NumberPick>> = [
             Entry::new(NumberPick::Choice(METRICS_ROW), words.metrics.clone()).checked(values.kerning == Some(Kerning::Metrics)),
@@ -1095,16 +1126,35 @@ impl<'a> CharacterControls<'a> {
                     }
                     Cell::Leading => {
                         let side = mark(GlyphLabel::text("A↕"), Some(words.leading_hint.clone()), FieldLayout::Inside);
-                        edits.extend(leading_row_keyed(
-                            &lengths,
-                            ui,
-                            &words,
-                            side,
-                            values.leading,
-                            values.size,
-                            &leading_presets,
-                            Some(keys::LEADING),
-                        ));
+                        let points = match values.leading {
+                            Some(Leading::Fixed(points)) => Some(points),
+                            Some(Leading::Auto) => values.size.map(|size| size * AUTO_LEADING),
+                            None => None,
+                        };
+                        let value = mixed(points.map(|points| NamedOr::<AutoLeading>::Number(f64::from(points))));
+                        let label = words.leading.clone();
+                        let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
+                            let field = NumberField::named(label.clone(), Bind::given(value))
+                                .lengths(leading_unit.lengths())
+                                .range(LEADING_RANGE)
+                                .presets(&leading_presets)
+                                .scrub_by_label()
+                                .mixed_word(true)
+                                .sizing(Sizing::FillWidth)
+                                .doc_key(keys::LEADING);
+                            match leading_lengths.target {
+                                Some(target) => field.edit_target(target),
+                                None => field,
+                            }
+                            .show(ui)
+                            .edit
+                            .events
+                        });
+                        let events = field.inner.unwrap_or_default();
+                        edits.extend(events.map(|value: NamedOr<AutoLeading>| {
+                            let leading = value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32));
+                            CharacterChange::Leading(leading)
+                        }));
                     }
                     Cell::FontHeight => {
                         let entries = font_height_entries(&words);
@@ -1160,7 +1210,11 @@ impl<'a> CharacterControls<'a> {
                         let color = mixed(values.color.map(Srgba::from));
                         let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(words.color.clone())));
                         let well = Field::new(words.text_color.clone()).side(side).show(ui, |ui, _| {
-                            Swatch::new(words.text_color.clone(), color).picker(COLOR_KEY).sizing(Sizing::FillWidth).show(ui).pick_color
+                            let swatch = match placeholder.as_ref() {
+                                Some(icon) => Swatch::icon(words.text_color.clone(), icon.clone()),
+                                None => Swatch::new(words.text_color.clone(), color),
+                            };
+                            swatch.picker(COLOR_KEY).sizing(Sizing::FillWidth).show(ui).pick_color
                         });
                         if let Some(request) = well.inner.flatten() {
                             requests.request_color(request);

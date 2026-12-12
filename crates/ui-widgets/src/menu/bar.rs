@@ -164,6 +164,7 @@ impl Component for TitleFace {
                 chord: None,
                 detail: None,
             },
+            cx.style.icon.side,
         )
     }
 
@@ -675,6 +676,7 @@ impl Component for MenuBar<'_> {
             let titles = &mut self.titles;
             let step = ui.show(popup, layer, |ui, _| {
                 Menu::inline(Label::from(name.clone()))
+                    .wraps(true)
                     .show(ui, |ui, menu| match slot {
                         Open::Title(at) => {
                             if let (Some(_), Some(entries)) = (help.filter(|help| help.menu == *at), help_entries.as_deref()) {
