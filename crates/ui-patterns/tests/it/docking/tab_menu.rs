@@ -24,6 +24,8 @@ const HOST_ROW: &str = "Host Tab Rows";
 struct Specs {
     /// A panel that may not close: its menu rows show greyed.
     uncloseable: Option<usize>,
+    /// The host hides the dock's Close row, as a host that closes its own document in its place does.
+    host_hides_close: bool,
 }
 
 impl PanelSpecs<usize> for Specs {
@@ -36,10 +38,17 @@ impl PanelSpecs<usize> for Specs {
     }
 }
 
-/// The host's views: empty bodies, and the menu rows that give the group its panel menu button.
-struct Panels;
+/// The host's views: empty bodies, and the menu rows that give the group its panel menu button. With `hides_close`
+/// the host hides the dock's Close row through `show_dock_menu_command`.
+struct Panels {
+    hides_close: bool,
+}
 
 impl DockPanels<usize> for Panels {
+    fn show_dock_menu_command(&self, _: &usize, command: craft_ui::docking::DockCommands) -> bool {
+        !(self.hides_close && command == craft_ui::docking::DockCommands::ClosePanel)
+    }
+
     fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
 
     fn panel_rows(&mut self, _: &usize) -> Vec<PanelRow> {
@@ -90,11 +99,12 @@ fn bed_over(config: DockConfig, specs: Specs, layout: Layout<usize>, auto: bool)
     let flyout = Rc::new(RefCell::new(None));
     let events = Rc::new(RefCell::new(Vec::new()));
     let (held, open, taken) = (Rc::clone(&workspace), Rc::clone(&flyout), Rc::clone(&events));
+    let hides_close = specs.host_hides_close;
     let specs = Tracked::new(specs);
     let mut fixture = Fixture::new(move |ui| {
         let mut shown = held.borrow().clone();
         let mut shown_flyout = *open.borrow();
-        let mut panels = Panels;
+        let mut panels = Panels { hides_close };
         let mut area = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut panels, config.clone()).flyout(Bind::bound(&mut shown_flyout));
         if auto {
             area = area.auto_collapse();
@@ -209,11 +219,24 @@ fn without_the_option_a_tab_right_click_still_opens_the_group_menu() {
 /// A panel that may not close shows its tab menu's Close rows greyed.
 #[trial]
 fn the_close_rows_grey_for_a_panel_that_may_not_close() {
-    let (mut fixture, _workspace, _flyout, _events) = bed(option_on(), Specs { uncloseable: Some(0) }, false, false);
+    let (mut fixture, _workspace, _flyout, _events) = bed(option_on(), Specs { uncloseable: Some(0), ..Specs::default() }, false, false);
     let tab = fixture.by_label("Panel 0").expect("the docked group's tab");
     right_click(&mut fixture, tab.center());
     let close = fixture.by_label("Close").expect("the tab menu shows Close");
     assert!(fixture.tree().is_disabled_key(close.node), "Close greys for a panel that may not close");
+}
+
+/// A host that hides the dock's Close row through `show_dock_menu_command` hides it in the tab menu too, as in the
+/// group menu, and Close Tab Group stays.
+#[trial]
+fn a_host_that_hides_close_hides_it_in_the_tab_menu() {
+    let (mut fixture, workspace, _flyout, _events) = bed(option_on(), Specs { host_hides_close: true, ..Specs::default() }, false, false);
+    let tab = fixture.by_label("Panel 0").expect("the docked group's tab");
+    right_click(&mut fixture, tab.center());
+    assert!(fixture.by_label(HOST_ROW).is_some(), "the tab menu opened");
+    assert!(fixture.by_label("Close").is_none(), "the host's hidden Close row stays out of the tab menu");
+    assert!(fixture.by_label("Close Tab Group").is_some(), "Close Tab Group does not follow the Close row's hook");
+    assert_eq!(workspace.borrow().layout().panels().len(), 3, "and nothing closed");
 }
 
 /// A left click on an icon still opens its flyout with the option on.

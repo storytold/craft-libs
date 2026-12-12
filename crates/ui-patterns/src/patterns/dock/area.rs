@@ -1608,7 +1608,7 @@ fn auto_collapse_row(words: &MenuWords, on: bool) -> PanelRow {
 }
 
 /// The rows of the tab menu of a docked group's shown panel, with `DockConfig::tab_context_menu`: the Close rows the
-/// config shows first, then the Minimize row it shows, a separator, the column's Collapse to Icons row and the
+/// config shows first (Close only where the host's `show_dock_menu_command` shows it, as in the group menu), then the Minimize row it shows, a separator, the column's Collapse to Icons row and the
 /// Auto-Collapse Iconic Panels row, and the host's `tab_rows` rows after them. The command rows reach the group's
 /// command scope, whose published states enable and check the Close and Collapse rows.
 fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
@@ -1616,7 +1616,10 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
     let command = |command: DockCommands| PanelRow::Command(CommandRef::from(command));
     let mut rows = Vec::new();
     if config.close_menu_items {
-        rows.extend([command(DockCommands::ClosePanel), command(DockCommands::CloseGroup)]);
+        if panels.show_dock_menu_command(panel, DockCommands::ClosePanel) {
+            rows.push(command(DockCommands::ClosePanel));
+        }
+        rows.push(command(DockCommands::CloseGroup));
     }
     if config.group_order_items {
         rows.push(command(DockCommands::ToggleMinimized));
