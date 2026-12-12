@@ -480,16 +480,27 @@ impl<'a> Parser<'a> {
                 }
                 Tok::Close => {}
                 Tok::Math(m, display) => {
+                    let labels = math_labels(m);
                     let linear = latex_to_linear(m);
-                    if linear.is_empty() {
+                    if linear.is_empty() && labels.is_empty() {
                         continue;
                     }
                     if *display {
                         self.flush();
-                        self.para.inlines.push(Inline::Equation { linear, display: true });
+                        for label in labels {
+                            self.anchor(label);
+                        }
+                        if !linear.is_empty() {
+                            self.para.inlines.push(Inline::Equation { linear, display: true });
+                        }
                         self.flush();
                     } else {
-                        self.para.inlines.push(Inline::Equation { linear, display: false });
+                        for label in labels {
+                            self.anchor(label);
+                        }
+                        if !linear.is_empty() {
+                            self.para.inlines.push(Inline::Equation { linear, display: false });
+                        }
                     }
                 }
                 Tok::Verbatim(v) => {
@@ -983,6 +994,84 @@ pub fn parse(src: &str) -> Flow {
     p.run(Some("document"));
     let (blocks, meta) = p.finish();
     Flow { blocks, meta }
+}
+
+/// The `\label{...}` names in a math token's source, in order. `latex_to_linear` drops
+/// `\label` and `\tag` arguments, so label names are recovered from the raw source here;
+/// `\tag` stays dropped. Braces inside a name are dropped, as `raw_text` drops them for a
+/// text `\label`, so the anchor matches the `#name` a `\ref` links to.
+fn math_labels(m: &str) -> Vec<String> {
+    let chars: Vec<char> = m.chars().collect();
+    let mut labels = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '%' => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '\\' => {
+                // A control symbol (`\\`, `\{`, `\%`…) is not a control word.
+                if !chars.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
+                    i += 2;
+                    continue;
+                }
+                let start = i + 1;
+                let mut j = start;
+                while j < chars.len() && chars[j].is_ascii_alphabetic() {
+                    j += 1;
+                }
+                i = j;
+                if chars.get(start..j) != Some(&['l', 'a', 'b', 'e', 'l'][..]) {
+                    continue;
+                }
+                while i < chars.len() && chars[i].is_whitespace() {
+                    i += 1;
+                }
+                if chars.get(i) != Some(&'{') {
+                    continue;
+                }
+                i += 1;
+                let mut depth = 1;
+                let mut name = String::new();
+                while i < chars.len() && depth > 0 {
+                    let c = chars[i];
+                    i += 1;
+                    match c {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        '%' => {
+                            while i < chars.len() && chars[i] != '\n' {
+                                i += 1;
+                            }
+                        }
+                        '\\' => match chars.get(i) {
+                            Some(&n) if n.is_ascii_alphabetic() => {
+                                name.push('\\');
+                                while i < chars.len() && chars[i].is_ascii_alphabetic() {
+                                    name.push(chars[i]);
+                                    i += 1;
+                                }
+                            }
+                            Some(&n) => {
+                                name.push(n);
+                                i += 1;
+                            }
+                            None => {}
+                        },
+                        _ => name.push(c),
+                    }
+                }
+                let name = name.trim().to_string();
+                if !name.is_empty() {
+                    labels.push(name);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    labels
 }
 
 fn squash(s: &str) -> String {

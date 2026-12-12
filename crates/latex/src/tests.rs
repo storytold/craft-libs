@@ -680,6 +680,58 @@ fn a_script_on_a_script_exports_as_a_tex_group() {
 }
 
 #[test]
+fn a_label_inside_a_display_equation_anchors_before_it() {
+    let src = "\\begin{equation}\\label{eq:main} a^2+b^2=c^2 \\end{equation}\nBy \\eqref{eq:main} we are done.";
+    let ps = paras(src);
+    let flat: Vec<&Inline> = ps.iter().flat_map(|p| p.inlines.iter()).collect();
+    let anchor_pos = flat.iter().position(|i| matches!(i, Inline::Anchor(n) if n == "eq:main"));
+    let eq_pos = flat.iter().position(|i| matches!(i, Inline::Equation { linear, display } if *display && linear == "a^2+b^2=c^2"));
+    assert!(
+        matches!((anchor_pos, eq_pos), (Some(a), Some(e)) if a < e),
+        "no anchor before the display equation: anchor_pos={anchor_pos:?} eq_pos={eq_pos:?} inlines={flat:?}"
+    );
+    let tex = export(&import(src.as_bytes()));
+    assert!(tex.contains(r"\hypertarget{eq:main}") && tex.contains(r"\hyperlink{eq:main}{eq:main}"), "{tex}");
+    assert!(tex.find(r"\hypertarget{eq:main}") < tex.find(r"\["), "anchor exported after the equation: {tex}");
+}
+
+#[test]
+fn multiple_labels_inside_one_equation_each_anchor_but_tag_does_not() {
+    let src = r"\begin{equation}\label{eq:first} a=1 \label{eq:second} \tag{1} \end{equation} By \eqref{eq:second}.";
+    let ps = paras(src);
+    let anchors: Vec<&str> =
+        ps.iter().flat_map(|p| p.inlines.iter()).filter_map(|i| if let Inline::Anchor(n) = i { Some(n.as_str()) } else { None }).collect();
+    assert_eq!(anchors, ["eq:first", "eq:second"], "{:?}", ps.iter().map(|p| &p.inlines).collect::<Vec<_>>());
+    let tex = export(&import(src.as_bytes()));
+    assert!(tex.contains(r"\hypertarget{eq:first}") && tex.contains(r"\hypertarget{eq:second}"), "{tex}");
+    assert!(!tex.contains(r"\hypertarget{1}"), "\\tag anchored: {tex}");
+}
+
+#[test]
+fn a_label_inside_inline_math_anchors_before_it() {
+    let src = r"By $x^2 \label{eq:inline}$ we are done.";
+    let ps = paras(src);
+    let flat: Vec<&Inline> = ps.iter().flat_map(|p| p.inlines.iter()).collect();
+    let anchor_pos = flat.iter().position(|i| matches!(i, Inline::Anchor(n) if n == "eq:inline"));
+    let eq_pos = flat.iter().position(|i| matches!(i, Inline::Equation { display: false, .. }));
+    assert!(
+        matches!((anchor_pos, eq_pos), (Some(a), Some(e)) if a < e),
+        "no anchor before the inline equation: anchor_pos={anchor_pos:?} eq_pos={eq_pos:?} inlines={flat:?}"
+    );
+    let tex = export(&import(src.as_bytes()));
+    assert!(tex.contains(r"\hypertarget{eq:inline}"), "{tex}");
+}
+
+#[test]
+fn a_label_in_text_still_anchors() {
+    let src = r"\section{Introduction}\label{sec:intro} See Section~\ref{sec:intro}.";
+    let ps = paras(src);
+    let has_anchor = ps.iter().flat_map(|p| p.inlines.iter()).any(|i| matches!(i, Inline::Anchor(n) if n == "sec:intro"));
+    let tex = export(&import(src.as_bytes()));
+    assert!(has_anchor && tex.contains(r"\hypertarget{sec:intro}"), "text \\label anchor missing: has_anchor={has_anchor} tex={tex:?}");
+}
+
+#[test]
 fn a_starred_line_break_shows_no_star() {
     // `\\*` (a line break with no page break after it) left its `*` in the text.
     for src in ["a\\\\*b", "a\\\\*[3pt]b", "a\\\\b"] {
