@@ -1,9 +1,10 @@
 //! Black & White: its value and editor.
 
+use craft_behavior::IconId;
 use craft_theme::Srgba;
-use craft_ui::buttons::Button;
+use craft_ui::buttons::{Button, ToggleButton};
 use craft_ui::choice::{Checkbox, Swatch};
-use craft_ui::contract::{Bind, EditResponse, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, EditResponse, Outcome, Pattern, Props as _, Remember as _, Sampler as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::requests::ColorRequest;
@@ -15,6 +16,12 @@ use crate::ui::adjust::{AdjustContext, AdjustField, AdjustTrack};
 
 /// The key of the tint colour request.
 const TINT_KEY: &str = "blackWhite.tint";
+
+craft_ui::words! {
+    struct DragWords {
+        on_image: "adjust.blackWhiteOnImage" = "Adjust on image";
+    }
+}
 
 /// A Black & White value.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -62,6 +69,8 @@ pub struct BlackWhiteOutput {
     pub pick_color: Option<ColorRequest>,
     /// The user pressed Auto: the host computes the weights from the image and sets them.
     pub auto: bool,
+    /// The chosen state of the on-image tool, when its toggle changes this pass.
+    pub drag_on_image_changed: Option<bool>,
 }
 
 impl Outcome for BlackWhiteOutput {
@@ -98,12 +107,20 @@ pub struct BlackWhiteEditor<'a> {
     label: Label,
     value: Bind<'a, BlackWhite>,
     context: AdjustContext,
+    drag_on_image: Option<(bool, Option<egui::Id>)>,
 }
 
 impl<'a> BlackWhiteEditor<'a> {
     /// The editor named `label` of `value`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, BlackWhite>) -> Self {
-        Self { label: label.into(), value, context: AdjustContext::dialog(true) }
+        Self { label: label.into(), value, context: AdjustContext::dialog(true), drag_on_image: None }
+    }
+
+    /// Shows an on-image adjustment toggle before Tint. The host owns its armed state
+    /// and may pass the canvas ID to allow a primary gesture while the dialog is open.
+    pub fn drag_on_image(mut self, armed: bool, canvas: Option<egui::Id>) -> Self {
+        self.drag_on_image = Some((armed, canvas));
+        self
     }
 
     /// Dialog or Properties panel; a dialog by default.
@@ -114,9 +131,10 @@ impl<'a> BlackWhiteEditor<'a> {
 
     /// Shows the editor and returns this pass's edit and requests.
     pub fn show(self, ui: &mut Ui) -> BlackWhiteOutput {
-        let BlackWhiteEditor { label, mut value, context } = self;
+        let BlackWhiteEditor { label, mut value, context, drag_on_image } = self;
         let words = words(ui);
         let mut out = None;
+        let mut drag_on_image_changed = None;
         let shown = editor_group(ui, label, context, |ui, cx| {
             let now = read(&mut value, cx).unwrap_or_default();
             let names = [&words.reds, &words.yellows, &words.greens, &words.cyans, &words.blues, &words.magentas];
@@ -133,7 +151,19 @@ impl<'a> BlackWhiteEditor<'a> {
                 });
             }
             let (mut tint, mut pick_color, mut auto, mut reset) = (None, None, false, false);
-            Row::new().show(ui, |ui, _| {
+            Row::new().show(ui, |ui, row| {
+                if let Some((armed, canvas)) = drag_on_image {
+                    use craft_ui::contract::CanvasGesture;
+                    use craft_ui::runtime::env::Env;
+
+                    if armed && let Some(canvas) = canvas {
+                        row.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
+                    }
+                    let words = Env::of(ui).words::<DragWords>();
+                    let toggle =
+                        ToggleButton::new(words.on_image.clone(), Bind::given(armed)).icon(IconId::new("hand")).icon_only().escape_disarms().show(ui);
+                    drag_on_image_changed = toggle.value().copied();
+                }
                 tint = Some(Checkbox::new(Bind::given(now.tint)).label(words.tint.clone()).show(ui));
                 pick_color = Swatch::new(words.tint_color.clone(), now.tint_color).picker(TINT_KEY).enabled(now.tint).show(ui).pick_color;
                 auto = clicked(&Button::new(words.auto.clone()).id_salt("auto").show(ui));
@@ -149,6 +179,6 @@ impl<'a> BlackWhiteEditor<'a> {
             out = Some((run.finish(), pick_color, auto));
         });
         let (edit, pick_color, auto) = out.map_or((None, None, false), |(edit, pick_color, auto)| (Some(edit), pick_color, auto));
-        BlackWhiteOutput { edit: lifted(edit, shown.output), pick_color, auto }
+        BlackWhiteOutput { edit: lifted(edit, shown.output), pick_color, auto, drag_on_image_changed }
     }
 }
