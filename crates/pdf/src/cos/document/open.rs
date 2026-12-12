@@ -15,6 +15,7 @@ impl Document {
             data: Arc::new(Vec::new()),
             endstreams: Arc::default(),
             source_identity: Arc::new(()),
+            initial_read_state: None,
             entries: Arc::new(XrefIndex::empty()),
             trailer: Dict::new(),
             revisions: Arc::new(Vec::new()),
@@ -105,6 +106,7 @@ impl Document {
             data,
             endstreams: Arc::default(),
             source_identity: Arc::new(()),
+            initial_read_state: None,
             entries: Arc::new(XrefIndex::empty()),
             trailer: Dict::new(),
             revisions: Arc::new(Vec::new()),
@@ -196,6 +198,7 @@ impl Document {
             Arc::make_mut(&mut doc.repair_log).push("exhausted trailer /Size; new objects use unused object numbers".into());
         }
         doc.next_num = max.saturating_add(1).max(size).max(1);
+        doc.initial_read_state = Some(doc.read_state());
         Ok(doc)
     }
 

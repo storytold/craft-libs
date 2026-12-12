@@ -31,6 +31,32 @@ impl Document {
         ReadState { source: self.source_identity(), trailer: self.trailer.clone(), overlay: self.overlay.clone() }
     }
 
+    /// Whether the document still reads as it did when it was opened: no object, trailer or
+    /// source change since. Unlike [`Self::is_modified`], a direct trailer edit counts. A document
+    /// built in memory ([`Self::new_empty`]) has no original state and answers `false`.
+    pub fn is_original_read_state(&self) -> bool {
+        self.initial_read_state.as_ref().is_some_and(|state| state.matches(self))
+    }
+
+    /// A read-only view for inspection over this parsed source, with streams decoded up to
+    /// `stream_limit` (at most the editing limit).
+    ///
+    /// The original bytes, cross-reference data, revisions and authentication are shared, so no
+    /// reparse happens. The object caches, object notes, `/JBIG2Globals` cache and the record of
+    /// objects a file search did not find are the view's own: reading through it neither fills nor
+    /// resets the editor's, and an object the view's tighter limit can't find stays findable by the
+    /// editor.
+    pub fn inspection_view(&self, stream_limit: usize) -> Self {
+        let mut view = self.clone();
+        view.cache = Arc::default();
+        view.objstms = Arc::default();
+        view.object_notes = Arc::default();
+        view.jbig2_globals = Arc::default();
+        view.unfound = Arc::default();
+        view.stream_limit = stream_limit.min(crate::cos::object::MAX_DECODED);
+        view
+    }
+
     pub fn version(&self) -> &str {
         &self.version
     }
