@@ -345,6 +345,27 @@ fn allowed_and_closed_runs_headless_with_the_apps_folders_unless_the_command_giv
     assert_eq!((f.read, f.write), (paths(&["/app-in"]), Some(PathBuf::from("/cli-out"))));
 }
 
+/// A command whose write root was given more than once: its further write folders come with its
+/// first, allowed or not, and never with the app's own write folder.
+#[test]
+fn the_commands_further_write_folders_come_only_with_its_first() {
+    let dir = temp_dir("more-write");
+    let made = Arc::new(Made::default());
+    let refused = Consent::new(false, settings(WhenAppClosed::Headless, "/app-in", "/app-out"));
+    let saves_to = |consent: &Consent, first: Option<&str>| {
+        let mut cfg = config(dir.path(), consent.clone(), &made);
+        cfg.write_root = first.map(PathBuf::from);
+        cfg.more_write_roots = paths(&["/cli-out-2", "/cli-out-3"]);
+        let f = headless_folders(TestLive::new(cfg).resolve());
+        f.write_folders().map(Path::to_path_buf).collect::<Vec<_>>()
+    };
+    for consent in [&refused, &allowed(WhenAppClosed::Headless)] {
+        assert_eq!(saves_to(consent, Some("/cli-out")), paths(&["/cli-out", "/cli-out-2", "/cli-out-3"]), "in the order given");
+    }
+    assert_eq!(saves_to(&allowed(WhenAppClosed::Headless), None), paths(&["/app-out"]), "the app's write folder stands alone");
+    assert_eq!(saves_to(&refused, None), paths(&[]), "no first folder, no further ones");
+}
+
 /// Agents allowed, app closed, "headless", no folders set: the app's default agent folder for
 /// both directions, created; the command's folders still win, and agents the person didn't let in
 /// never get the default.
