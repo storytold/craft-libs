@@ -324,6 +324,7 @@ impl Resources {
             }
             push(&mut scene.images, std::mem::take(&mut texture.image), budget)?;
         }
+        let mut skipped_alpha_tests = 0usize;
         for shader in &self.shaders {
             budget.bytes(4096 + shader.name.len() + self.materials.get(&shader.material).map_or(0, |m| m.name.len()))?;
             let mut material = self.materials.get(&shader.material).cloned().unwrap_or_else(|| Material::plain("U3D default", [0.8, 0.8, 0.8, 1.0]));
@@ -335,8 +336,7 @@ impl Resources {
                 if shader.alpha_function == 0x616 {
                     material.alpha_mode = AlphaMode::Mask(shader.alpha_reference);
                 } else {
-                    budget.bytes(100)?;
-                    push(&mut scene.warnings, "U3D alpha comparison is retained in metadata, not applied".into(), budget)?;
+                    skipped_alpha_tests += 1;
                 }
             }
             if let Some(layer) = shader.layers.first() {
@@ -370,6 +370,13 @@ impl Resources {
                 return Err(large("resolved material count"));
             }
             push(&mut scene.materials, material, budget)?;
+        }
+        if skipped_alpha_tests > 0 {
+            // Concatenate at the final size and charge the temporary digits too.
+            let count = skipped_alpha_tests.to_string();
+            let message = ["U3D alpha comparison not applied to ", &count, " shader(s); see u3d_shader.alpha_function in material extras"].concat();
+            budget.bytes(count.capacity() + message.capacity())?;
+            push(&mut scene.warnings, message, budget)?;
         }
         for warning in self.warnings.drain(..) {
             push(&mut scene.warnings, warning, budget)?;

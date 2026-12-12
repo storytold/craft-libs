@@ -264,3 +264,41 @@ fn undefined_shading_resources_are_reported_when_defaults_are_used() {
         assert!(!scene.warnings.is_empty(), "default substitution must not look like faithful material decoding");
     }
 }
+
+#[test]
+fn unapplied_alpha_comparisons_are_counted_and_charged_once() {
+    fn alpha_shader(name: &str, flags: u32, function: u32) -> Vec<u8> {
+        let mut b = Vec::new();
+        string(&mut b, name);
+        u32s(&mut b, &[flags]);
+        floats(&mut b, &[0.5]);
+        u32s(&mut b, &[function, 0x606, 1, 0, 0]);
+        string(&mut b, "");
+        block(0xffff_ff53, &b)
+    }
+    // Keep shader storage fixed. Disabled tests and GEQUAL masks (§9.8.3.2–4) need no warning.
+    let measure = |a, b| {
+        let bytes = file(&[alpha_shader("off", 1, 0x611), alpha_shader("mask", 3, 0x616), alpha_shader("a", 3, a), alpha_shader("b", 3, b)], &[]);
+        let read = |max_data_bytes| crate::u3d::read(&bytes, &Limits { max_data_bytes, ..Limits::default() });
+        // Find the smallest working allowance without assuming a platform's allocation sizes.
+        let (mut low, mut high) = (bytes.len(), Limits::default().max_data_bytes);
+        while low < high {
+            let mid = low.midpoint(high);
+            if matches!(read(mid), Err(Error::TooLarge(_))) {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        (read(low).unwrap(), low)
+    };
+    let (quiet, base) = measure(0x616, 0x616);
+    let (one, single) = measure(0x611, 0x616);
+    let (two, repeated) = measure(0x611, 0x612);
+    assert!(quiet.warnings.is_empty());
+    assert!(matches!(two.materials[1].alpha_mode, AlphaMode::Mask(_)));
+    assert_eq!(one.warnings.len(), 1);
+    assert!(single >= base + one.warnings[0].capacity() + one.warnings.capacity() * size_of::<String>());
+    assert_eq!((two.warnings.len(), repeated), (1, single));
+    assert!(two.warnings[0].contains("alpha comparison") && two.warnings[0].contains(" 2 shader"));
+}
