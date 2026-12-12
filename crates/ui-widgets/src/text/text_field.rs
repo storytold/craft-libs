@@ -106,6 +106,15 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     pub(super) settle: Option<fn(&mut C, &EnvView<'_>)>,
 }
 
+/// The keyboard path of the clear part, which follows what Escape does in the field: only a field whose Escape clears
+/// the text may say so.
+fn clear_hint(escape: craft_behavior::EscapeRule) -> &'static str {
+    match escape {
+        craft_behavior::EscapeRule::Clear => "Escape clears the text",
+        _ => "Select All and Delete clear the text",
+    }
+}
+
 impl<'a> TextField<'a, PlainText> {
     /// Escape keeps the current text and ends editing by leaving focus: a live filter keeps its query. An open typing
     /// run commits once, without submitting or cancelling, and the same Escape goes on to the enclosing scope. Plain
@@ -575,7 +584,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         let mut placed = adorn::place(cx.content_rect, cx.style, &self.leading, &trailing, cx.flow.is_rtl());
         for (adornment, rect) in trailing.iter().zip(&placed.trailing) {
             if adornment.part() == Some(CLEAR) {
-                cx.part(CLEAR, *rect).sense(Sense::CLICK | Sense::KEEP_FOCUS).pointer_only("Escape clears the text");
+                cx.part(CLEAR, *rect).sense(Sense::CLICK | Sense::KEEP_FOCUS).pointer_only(clear_hint(self.options.escape));
             }
         }
         if self.options.multiline() {
