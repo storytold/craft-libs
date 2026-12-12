@@ -37,9 +37,10 @@ use craft_behavior::kurbo::Rect as DocRect;
 use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize, Selection};
 use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerCache, SamplerEvent};
 use craft_host::target::WindowChrome;
-use craft_theme::TypeRole;
+use craft_theme::{ControlSize, TypeRole};
+use craft_ui::buttons::ToggleButton;
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ToolHost, ViewCommands, ZoomTool};
-use craft_ui::contract::{Bind, Pattern, Politeness, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
+use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
     FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
@@ -48,7 +49,7 @@ use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase};
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, WheelScope, with_env};
 use craft_ui::runtime::memory::{SaveKey, run_value, saved_value, set_run_value, set_saved_value};
 use craft_ui::runtime::pending::Pending;
 use craft_ui::runtime::windows::WindowSpec;
@@ -388,8 +389,10 @@ enum Action {
 
 /// The RAW Develop workspace, titled "RAW Develop (name)" or "RAW Develop Filter (layer)".
 ///
-/// Keys: Y shows the picture before the settings while held; S, H and Z pick the Color Sampler, Hand and Zoom tools; U
-/// and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Enter OK; Esc Cancel.
+/// Keys: Y shows the picture before the settings while held, and \ (or the Show Before button under the preview) until
+/// pressed again; the wheel over the settings scrolls them and moves no value; S, H and Z pick the Color Sampler, Hand
+/// and Zoom tools; U and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Enter OK;
+/// Esc Cancel.
 ///
 /// The filmstrip selects several raws beside the one shown ([`RawFilmstrip::selected`], ⌘A selects all of them): an edit
 /// changes what it changed on each selected raw too, in the same history step, and reports their settings
@@ -643,6 +646,7 @@ impl RawDevelopWorkspace {
         let strip = self.filmstrip.len() > 1;
         let checked = |on: bool| CommandState::new().checked(on);
         let mut states = vec![
+            (RawDevelopCommands::ShowBefore, checked(self.before)),
             (RawDevelopCommands::Reject, checked(shown.is_some_and(|item| item.rejected)).enabled(marks)),
             (RawDevelopCommands::MarkForDeletion, checked(shown.is_some_and(|item| item.delete)).enabled(marks)),
             (RawDevelopCommands::GridView, checked(browse.grid).enabled(strip)),
@@ -1248,13 +1252,20 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         });
                         actions.borrow_mut().extend(strip.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
                     }
-                    // Scroll only the controls so the docked histogram stays in view.
+                    // Scroll only the controls so the docked histogram stays in view. The wheel and a trackpad scroll
+                    // them and never move a value, focused or not (photocraft#23834).
                     let controls = Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
-                        let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()));
-                        if let Some(demosaic) = demosaic {
-                            panel = panel.demosaic(demosaic);
-                        }
-                        panel.show(ui)
+                        with_env(
+                            ui,
+                            |set| set.wheel = Some(WheelScope::Scroll),
+                            |ui| {
+                                let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()));
+                                if let Some(demosaic) = demosaic {
+                                    panel = panel.demosaic(demosaic);
+                                }
+                                panel.show(ui)
+                            },
+                        )
                     });
                     if let Some(out) = controls.inner {
                         let mut queued = actions.borrow_mut();
@@ -1297,6 +1308,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     match (command, fired.phase) {
                         (RawDevelopCommands::Before, FirePhase::Press) => w.before = true,
                         (RawDevelopCommands::Before, FirePhase::Release) => w.before = false,
+                        (RawDevelopCommands::ShowBefore, FirePhase::Press) => w.before = !w.before,
                         (RawDevelopCommands::SamplerTool, FirePhase::Press) => {
                             w.end_gesture(&ctx, CancelReason::Removed);
                             w.tool = RawTool::Sampler;
@@ -1436,11 +1448,14 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             });
                         }
                         body.show(ui, |ui, _| {
-                            let mut bar = FullWindowZoomBar::new(Bind::bound(&mut view)).progress(progress);
-                            if let Some(note) = note.clone() {
-                                bar = bar.note(note);
-                            }
-                            bar.show(ui);
+                            Row::new().fill_width().show(ui, |ui, _| {
+                                let mut bar = FullWindowZoomBar::new(Bind::bound(&mut view)).progress(progress);
+                                if let Some(note) = note.clone() {
+                                    bar = bar.note(note);
+                                }
+                                bar.show(ui);
+                                ToggleButton::command(RawDevelopCommands::ShowBefore).size(ControlSize::Sm).show(ui);
+                            });
                             if show_strip && browse.borrow().filter_bar {
                                 let mut held = browse.borrow_mut();
                                 grid::filter_row(ui, &words, &items, &mut held.filter);
