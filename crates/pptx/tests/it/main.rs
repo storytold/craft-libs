@@ -3,6 +3,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod aspect_locks;
 mod comments;
 mod notes;
 mod read;
