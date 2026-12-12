@@ -51,6 +51,27 @@ pub(crate) fn tag_end(s: &str) -> Option<usize> {
     None
 }
 
+/// Is this start tag an empty element? The slash that closes one has to be the tag's last
+/// character and outside a quoted attribute value: a value ending in `/>` does not close it.
+pub(crate) fn is_self_closing(tag: &str) -> bool {
+    let Some(head) = tag.strip_suffix('>').map(str::trim_end) else { return false };
+    if !head.ends_with('/') {
+        return false;
+    }
+    let mut quote = None;
+    let mut last_slash = None;
+    for (i, c) in head.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '/') => last_slash = Some(i),
+            _ => {}
+        }
+    }
+    last_slash == Some(head.len() - 1)
+}
+
 /// The first element in `xml`: the byte range of its start tag, its name, and whether it is
 /// empty. The prolog, comments and processing instructions before it are skipped.
 pub(crate) fn first_element(xml: &str) -> Option<(usize, usize, String, bool)> {
@@ -75,7 +96,7 @@ pub(crate) fn first_element(xml: &str) -> Option<(usize, usize, String, bool)> {
         if name.is_empty() {
             return None;
         }
-        return Some((at, end, name, tag.trim_end().ends_with("/>")));
+        return Some((at, end, name, is_self_closing(tag)));
     }
 }
 
@@ -207,7 +228,19 @@ pub(crate) fn namespaced_children(xml: &str, root: &str, strict: bool) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::{children, element_children, namespaced_children};
+    use super::{children, element_children, first_element, namespaced_children};
+
+    #[test]
+    fn an_attribute_value_ending_in_a_slash_does_not_close_a_tag() {
+        let xml = r#"<w:fonts xmlns:w="w" w:note="a/"><w:font w:name="A"/></w:fonts>"#;
+        let (open, close, kids) = children(xml, "w:fonts").unwrap();
+        assert_eq!(kids.len(), 1);
+        assert_eq!(close, xml.len() - "</w:fonts>".len());
+        assert!(open > 0);
+        let empty = r#"<w:fonts xmlns:w="w" w:note="a/" />"#;
+        assert!(first_element(empty).unwrap().3, "a real empty element");
+        assert!(!first_element(xml).unwrap().3, "a value that ends in a slash is not one");
+    }
 
     #[test]
     fn child_ranges_pair_nested_element_names() {

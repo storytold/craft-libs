@@ -158,6 +158,183 @@ fn faces_rejected_by_the_slot_limit_do_not_consume_the_byte_budget() {
     assert!(!written.contains("w:name=\"0 New\""), "{written}");
 }
 
+/// A font table of `count` fonts, each with one regular face and its own relationship, and the
+/// manifest that names them.
+fn font_table_with(count: usize) -> (String, String, Vec<(String, Vec<u8>)>) {
+    let mut table = String::from(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+    );
+    let mut manifest = format!(
+        "P	word/fontTable.xml	{FONT_TABLE_CT}
+"
+    );
+    let mut fonts = Vec::new();
+    for i in 1..=count {
+        table.push_str(&format!(r#"<w:font w:name="F{i}"><w:embedRegular r:id="rId{i}" w:fontKey="{KEY}"/></w:font>"#));
+        let part = format!("word/fonts/font{i}.odttf");
+        manifest.push_str(&format!(
+            "P	{part}	{OBFUSCATED_FONT_CT}
+"
+        ));
+        manifest.push_str(&format!(
+            "R	word/fontTable.xml	rId{i}	{FONT_REL}	{part}	I
+"
+        ));
+        fonts.push((part, vec![1u8; 64]));
+    }
+    table.push_str("</w:fonts>");
+    (table, manifest, fonts)
+}
+
+/// Keep a table and manifest built by hand, with the fonts' bytes.
+fn keep_owned(doc: &mut Document, table: &str, manifest: &str, fonts: Vec<(String, Vec<u8>)>) {
+    let fonts: Vec<(&str, Vec<u8>)> = fonts.iter().map(|(part, bytes)| (part.as_str(), bytes.clone())).collect();
+    keep(doc, table, manifest, &fonts);
+}
+
+#[test]
+fn two_replacements_at_the_relationship_limit_both_fit() {
+    let mut d = doc("F1");
+    let (table, manifest, fonts) = font_table_with(1024);
+    keep_owned(&mut d, &table, &manifest, fonts);
+    let requests = [
+        FontToEmbed { name: "F1".into(), faces: vec![(FontFace::Regular, vec![2u8; 64])] },
+        FontToEmbed { name: "F2".into(), faces: vec![(FontFace::Regular, vec![3u8; 64])] },
+    ];
+    assert_eq!(craft_docx::embed_fonts(&mut d, &requests), 2);
+    let files = unzip(&craft_docx::write(&d).unwrap());
+    let table = text(&files, "word/fontTable.xml");
+    assert!(!table.contains(r#"r:id="rId1""#) && !table.contains(r#"r:id="rId2""#), "both faces are replaced: {table}");
+    assert_eq!(text(&files, "word/_rels/fontTable.xml.rels").matches("<Relationship ").count(), 1024);
+}
+
+#[test]
+fn a_relationship_two_families_share_is_freed_once_both_are_replaced() {
+    let mut d = doc("A");
+    // Two fonts name one relationship; 1,022 more fill the table to 1,023.
+    let mut table = String::from(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="A"><w:embedRegular r:id="rId1" w:fontKey="{KEY}"/></w:font><w:font w:name="B"><w:embedBold r:id="rId1" w:fontKey="{KEY}"/></w:font>"#,
+    );
+    let mut manifest = format!(
+        "P	word/fontTable.xml	{FONT_TABLE_CT}
+P	word/fonts/font1.odttf	{OBFUSCATED_FONT_CT}
+R	word/fontTable.xml	rId1	{FONT_REL}	word/fonts/font1.odttf	I
+"
+    );
+    let mut fonts = vec![("word/fonts/font1.odttf".to_string(), vec![1u8; 64])];
+    for i in 2..=1023 {
+        table.push_str(&format!(r#"<w:font w:name="F{i}"><w:embedRegular r:id="rId{i}" w:fontKey="{KEY}"/></w:font>"#));
+        let part = format!("word/fonts/font{i}.odttf");
+        manifest.push_str(&format!(
+            "P	{part}	{OBFUSCATED_FONT_CT}
+"
+        ));
+        manifest.push_str(&format!(
+            "R	word/fontTable.xml	rId{i}	{FONT_REL}	{part}	I
+"
+        ));
+        fonts.push((part, vec![1u8; 64]));
+    }
+    table.push_str("</w:fonts>");
+    keep_owned(&mut d, &table, &manifest, fonts);
+
+    let requests = [
+        FontToEmbed { name: "A".into(), faces: vec![(FontFace::Regular, vec![2u8; 64])] },
+        FontToEmbed { name: "B".into(), faces: vec![(FontFace::Bold, vec![3u8; 64])] },
+    ];
+    assert_eq!(craft_docx::embed_fonts(&mut d, &requests), 2);
+    let files = unzip(&craft_docx::write(&d).unwrap());
+    let table = text(&files, "word/fontTable.xml");
+    assert!(!table.contains(r#"r:id="rId1""#), "the shared relationship goes once both faces are replaced: {table}");
+    assert_eq!(text(&files, "word/_rels/fontTable.xml.rels").matches("<Relationship ").count(), 1024);
+}
+
+#[test]
+fn a_face_whose_relationship_the_manifest_dropped_is_not_credited() {
+    let mut d = doc("Extra");
+    let (mut table, manifest, fonts) = font_table_with(1024);
+    // The reader kept the face but not its relationship, which fell past the cap.
+    table = table.replace("</w:fonts>", &format!(r#"<w:font w:name="Extra"><w:embedRegular r:id="rId1025" w:fontKey="{KEY}"/></w:font></w:fonts>"#));
+    keep_owned(&mut d, &table, &manifest, fonts);
+
+    let request = FontToEmbed { name: "Extra".into(), faces: vec![(FontFace::Regular, vec![2u8; 64])] };
+    assert_eq!(craft_docx::embed_fonts(&mut d, &[request]), 0, "a relationship that is not there frees nothing");
+    let files = unzip(&craft_docx::write(&d).unwrap());
+    assert!(text(&files, "word/fontTable.xml").contains(r#"r:id="rId1025""#));
+    assert_eq!(text(&files, "word/_rels/fontTable.xml.rels").matches("<Relationship ").count(), 1024);
+}
+
+/// A manifest that holds the part cap: the font table, its one font, and other parts.
+fn full_manifest(another_part_names_the_font: bool) -> (String, String, Vec<(String, Vec<u8>)>) {
+    let table = format!(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="A"><w:embedRegular r:id="rId1" w:fontKey="{KEY}"/></w:font></w:fonts>"#
+    );
+    let mut manifest = format!(
+        "P	word/fontTable.xml	{FONT_TABLE_CT}
+P	word/fonts/font1.odttf	{OBFUSCATED_FONT_CT}
+R	word/fontTable.xml	rId1	{FONT_REL}	word/fonts/font1.odttf	I
+"
+    );
+    let fonts = vec![("word/fonts/font1.odttf".to_string(), vec![1u8; 64])];
+    if another_part_names_the_font {
+        manifest.push_str(&format!(
+            "P	word/other.xml	application/xml
+R	word/other.xml	rId1	{FONT_REL}	word/fonts/font1.odttf	I
+"
+        ));
+    }
+    while manifest
+        .matches(
+            "
+P	",
+        )
+        .count()
+        + 1
+        < 4096
+    {
+        manifest.push_str(&format!(
+            "P	word/other{}.xml	application/xml
+",
+            manifest
+                .matches(
+                    "
+P	"
+                )
+                .count()
+        ));
+    }
+    (table, manifest, fonts)
+}
+
+#[test]
+fn a_replacement_fits_a_full_manifest_but_an_addition_does_not() {
+    let mut d = doc("A");
+    let (table, manifest, fonts) = full_manifest(false);
+    keep_owned(&mut d, &table, &manifest, fonts);
+    let requests = [
+        FontToEmbed { name: "A".into(), faces: vec![(FontFace::Regular, vec![2u8; 64]), (FontFace::Bold, vec![3u8; 64])] },
+        FontToEmbed { name: "New".into(), faces: vec![(FontFace::Regular, vec![4u8; 64])] },
+    ];
+    // The replacement frees the part it replaces; the additions would take the manifest over.
+    assert_eq!(craft_docx::embed_fonts(&mut d, &requests), 1);
+    let files = unzip(&craft_docx::write(&d).unwrap());
+    let table = text(&files, "word/fontTable.xml");
+    assert!(!table.contains("embedBold") && !table.contains(r#"w:name="New""#), "{table}");
+    assert!(!table.contains(r#"r:id="rId1""#), "the replaced relationship goes: {table}");
+}
+
+#[test]
+fn a_payload_another_part_still_names_is_not_credited() {
+    let mut d = doc("A");
+    let (table, manifest, fonts) = full_manifest(true);
+    keep_owned(&mut d, &table, &manifest, fonts);
+    let request = FontToEmbed { name: "A".into(), faces: vec![(FontFace::Regular, vec![2u8; 64])] };
+    // Another part's relationship still names the payload, so the replacement frees no part.
+    assert_eq!(craft_docx::embed_fonts(&mut d, &[request]), 0);
+    let files = unzip(&craft_docx::write(&d).unwrap());
+    assert!(text(&files, "word/fontTable.xml").contains(r#"r:id="rId1""#));
+}
+
 #[test]
 fn a_face_the_byte_budget_stops_keeps_its_slot() {
     let mut d = doc("F62");
@@ -202,6 +379,13 @@ fn a_face_the_byte_budget_stops_keeps_its_slot() {
     assert!(!written.contains("w:name=\"New\""), "the table keeps its 64 faces: {written}");
     assert!(written.contains("w:embedBold"), "the face the budget stopped stays: {written}");
     assert_eq!(written.matches("<w:embed").count(), 64, "{written}");
+    // The budget stopped only the second face: the first one is replaced and the second keeps
+    // the relationship it had.
+    let last = written.split("<w:font w:name=\"F62\">").nth(1).unwrap_or_default();
+    let regular = last.split("r:id=\"").nth(1).and_then(|rest| rest.split('"').next()).unwrap_or_default();
+    let bold = last.split("<w:embedBold r:id=\"").nth(1).and_then(|rest| rest.split('"').next()).unwrap_or_default();
+    assert_ne!(regular, "rId62", "the first face is replaced: {last}");
+    assert_eq!(bold, "rId63", "the face the budget stopped keeps its relationship: {last}");
 }
 
 #[test]

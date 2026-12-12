@@ -12,7 +12,7 @@
 //! The fonts whose licence forbids embedding, and the common system fonts, are the caller's
 //! choice: it offers the files it wants embedded.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use craft_wordmodel::Document;
@@ -108,77 +108,29 @@ struct OldFace {
     child: Child,
 }
 
-/// The faces a group of requests may write: the ones that fit the table's face count and the
-/// package's limits. A face that replaces one the table has takes its place; the relationship it
-/// replaces goes, so it fits whatever the table had room for.
-fn admit_faces<'a>(
-    candidates: &[(FontFace, &'a [u8])],
-    old_faces: &[OldFace],
-    existing_faces: usize,
-    manifest: &EmbeddedManifest,
-    table_key: &str,
-    references: &BTreeMap<&str, usize>,
-) -> Vec<(FontFace, &'a [u8])> {
-    // The relationships the replacements free: one only when every reference to it is a face
-    // this call replaces.
-    let mut replaced_by_id: BTreeMap<String, usize> = BTreeMap::new();
-    for (face, _) in candidates {
-        if let Some(old) = old_face(old_faces, *face)
-            && let Some(id) = old.child.attr("r:id")
-        {
-            *replaced_by_id.entry(id.to_string()).or_default() += 1;
-        }
-    }
-    let mut committed_rels = manifest.parts.get(table_key).map_or(0, |p| p.rels.len());
-    let mut committed_parts = manifest.parts.values().filter(|p| p.content_type == OBFUSCATED_FONT).count();
-    let mut additions = 0usize;
-    let mut admitted: Vec<(FontFace, &'a [u8])> = Vec::new();
-    let mut admitted_by_id: BTreeMap<String, usize> = BTreeMap::new();
-    // The replacements first: they take the place of a face that is there, and the relationship
-    // they replace goes.
-    let mut ordered: Vec<(FontFace, &'a [u8])> = Vec::new();
-    ordered.extend(candidates.iter().copied().filter(|(face, _)| old_face(old_faces, *face).is_some()));
-    ordered.extend(candidates.iter().copied().filter(|(face, _)| old_face(old_faces, *face).is_none()));
-    for (face, bytes) in ordered {
-        let old_id = old_face(old_faces, face).and_then(|old| old.child.attr("r:id")).map(str::to_string);
-        // The relationship goes when this face is the last one that names it.
-        let completes = old_id.as_ref().is_some_and(|id| {
-            references.get(id.as_str()).copied().unwrap_or(0) == replaced_by_id.get(id).copied().unwrap_or(0)
-                && admitted_by_id.get(id).copied().unwrap_or(0) + 1 == replaced_by_id.get(id).copied().unwrap_or(0)
-        });
-        let mut new_rels = committed_rels + 1;
-        let mut new_parts = committed_parts + 1;
-        if completes {
-            new_rels -= 1;
-            // The part the relationship names goes too, when nothing else points at it.
-            let target = old_id
-                .as_ref()
-                .and_then(|id| manifest.parts.get(table_key).and_then(|p| p.rels.iter().find(|r| &r.id == id)).map(|r| r.target.clone()));
-            let shared = target
-                .as_ref()
-                .is_some_and(|target| manifest.parts.values().any(|p| p.rels.iter().any(|r| r.target == *target && Some(&r.id) != old_id.as_ref())));
-            if !shared {
-                new_parts -= 1;
+/// The relationship and part counts the package will have once the edits are written: the
+/// relationships `dropped` free, the parts nothing else names any more, and the font table part
+/// itself when the package does not have one yet.
+fn projected_counts(manifest: &EmbeddedManifest, table_key: &str, dropped: &BTreeSet<String>) -> (usize, usize) {
+    let mut dropped_rels = 0usize;
+    let mut live_targets: BTreeSet<&str> = BTreeSet::new();
+    let mut dropped_targets: BTreeSet<&str> = BTreeSet::new();
+    for (part, p) in &manifest.parts {
+        for rel in &p.rels {
+            // Only this part's relationship with this id goes; a relationship of another part
+            // that happens to use the same id stays.
+            if part == table_key && dropped.contains(&rel.id) {
+                dropped_rels += 1;
+                dropped_targets.insert(rel.target.as_str());
+            } else {
+                live_targets.insert(rel.target.as_str());
             }
         }
-        let addition = old_face(old_faces, face).is_none();
-        if addition && existing_faces + additions + 1 > MAX_EMBEDDED_FONTS {
-            continue;
-        }
-        if new_rels > crate::package::MAX_EMBEDDED_RELS || new_parts > crate::package::MAX_EMBEDDED_PARTS {
-            continue;
-        }
-        committed_rels = new_rels;
-        committed_parts = new_parts;
-        if addition {
-            additions += 1;
-        }
-        if let Some(id) = old_id {
-            *admitted_by_id.entry(id).or_default() += 1;
-        }
-        admitted.push((face, bytes));
     }
-    admitted
+    let freed_parts = dropped_targets.iter().filter(|target| !live_targets.contains(*target) && manifest.parts.contains_key(**target)).count();
+    let rels = manifest.parts.get(table_key).map_or(0, |p| p.rels.len()).saturating_sub(dropped_rels);
+    let parts = manifest.parts.len() + usize::from(!manifest.parts.contains_key(table_key)) - freed_parts;
+    (rels, parts)
 }
 
 /// The face an entry has for this kind of face, if it has one.
@@ -216,8 +168,13 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
     let grouped = grouped_requests(files);
     let mut existing_faces =
         table.canonical.els().flat_map(|font| font.els()).filter(|face| FACES.iter().any(|(_, local)| face.name == format!("w:{local}"))).count();
-    let mut committed_old_ids = BTreeMap::<String, usize>::new();
-    let mut affected_ids = std::collections::BTreeSet::<String>::new();
+    // What the table names now, what the edits this call schedules take away, and the
+    // relationships that leaves without a reference.
+    let mut references = BTreeMap::new();
+    count_references(&table.canonical, &mut references);
+    let mut removed_refs: BTreeMap<String, usize> = BTreeMap::new();
+    let mut dropped_ids: BTreeSet<String> = BTreeSet::new();
+    let mut committed_old_ids: BTreeMap<String, usize> = BTreeMap::new();
     let mut budget = MAX_EMBEDDED_BYTES;
     let mut written = 0usize;
     for (name, requested) in grouped {
@@ -233,19 +190,35 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
         }
         // The faces the entry already has, by face.
         let old_faces: &[OldFace] = entry.as_ref().map_or(&[], |(_, old)| old.as_slice());
-        // The faces in CT_Font's order, whatever order they were given in.
+        // The faces in CT_Font's order, whatever order they were given in; the replacements
+        // first: they take the place of a face that is there.
         let mut candidates: Vec<(FontFace, &[u8])> = requested;
         candidates.sort_by_key(|(face, _)| FACES.iter().position(|(f, _)| f == face).unwrap_or(FACES.len()));
-        // The relationships the replacements free: one only when every reference to it is a face
-        // this call replaces.
-        let mut references = BTreeMap::new();
-        count_references(&table.canonical, &mut references);
-        let admitted = admit_faces(&candidates, old_faces, existing_faces, &manifest, &table_key, &references);
-        if admitted.is_empty() {
-            continue;
-        }
+        let mut ordered: Vec<(FontFace, &[u8])> = Vec::new();
+        ordered.extend(candidates.iter().copied().filter(|(face, _)| old_face(old_faces, *face).is_some()));
+        ordered.extend(candidates.iter().copied().filter(|(face, _)| old_face(old_faces, *face).is_none()));
         let mut new_faces: Vec<(FontFace, String)> = Vec::new();
-        for (face, bytes) in &admitted {
+        let mut additions = 0usize;
+        for (face, bytes) in ordered {
+            let old_id = old_face(old_faces, face).and_then(|old| old.child.attr("r:id")).map(str::to_string);
+            let addition = old_face(old_faces, face).is_none();
+            if addition && existing_faces + additions + 1 > MAX_EMBEDDED_FONTS {
+                continue;
+            }
+            // The relationship this face replaces goes when it names the last reference to it:
+            // what earlier faces already replaced is not in the table any more.
+            let mut dropped = dropped_ids.clone();
+            if let Some(id) =
+                old_id.as_ref().filter(|id| references.get(id.as_str()).copied().unwrap_or(0) == removed_refs.get(*id).copied().unwrap_or(0) + 1)
+            {
+                dropped.insert(id.clone());
+            }
+            let (rels, parts) = projected_counts(&manifest, &table_key, &dropped);
+            if rels + 1 > crate::package::MAX_EMBEDDED_RELS || parts + 1 > crate::package::MAX_EMBEDDED_PARTS {
+                continue;
+            }
+            // The byte budget is charged for what is written, and the key comes first: a face
+            // that cannot be written frees nothing.
             let len = bytes.len() as u64;
             if budget < len {
                 log::warn!("docx: the embedded fonts are past the {MAX_EMBEDDED_BYTES} byte budget; the rest are not written");
@@ -265,21 +238,22 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
                 .or_insert_with(|| EmbeddedPart { content_type: FONT_TABLE.to_string(), rels: Vec::new() })
                 .rels
                 .push(Rel { id: id.clone(), kind: rt::FONT.to_string(), target: part, external: false });
-            new_faces.push((*face, table.prefixes.embed(*face, &id, &key)));
+            new_faces.push((face, table.prefixes.embed(face, &id, &key)));
             budget -= len;
+            if addition {
+                additions += 1;
+            }
+            if let Some(id) = old_id {
+                *removed_refs.entry(id.clone()).or_default() += 1;
+                *committed_old_ids.entry(id).or_default() += 1;
+                dropped_ids = dropped;
+            }
         }
         if new_faces.is_empty() {
             continue;
         }
         match &entry {
-            Some((entry_child, old)) => {
-                for old in old.iter().filter(|old| new_faces.iter().any(|(face, _)| face == &old.face)) {
-                    if let Some(id) = old.child.attr("r:id") {
-                        *committed_old_ids.entry(id.to_string()).or_default() += 1;
-                    }
-                }
-                edits.extend(table.prefixes.replace(&table.text, entry_child, old, &new_faces));
-            }
+            Some((entry_child, old)) => edits.extend(table.prefixes.replace(&table.text, entry_child, old, &new_faces)),
             None => edits.push(Edit::Insert(entry_close, table.prefixes.font_entry(&name, &new_faces))),
         }
         // The faces the table has now: the ones this call wrote, less the ones it replaced.
@@ -303,16 +277,18 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
             Edit::Replace(from, to, text) => table.text.replace_range(from..to, &text),
         }
     }
-    let final_table = xml::parse_strict_counted(table.text.as_bytes(), xml::MAX_ELEMENTS).ok().map(|v| v.0);
-    if let Some(final_table) = final_table {
-        let mut remaining = BTreeMap::new();
-        count_references(&final_table, &mut remaining);
-        for id in committed_old_ids.keys().filter(|id| !remaining.contains_key(id.as_str())) {
-            affected_ids.insert(id.clone());
+    // The relationships the table no longer names go, with the parts nothing else points at.
+    // The written table decides; what the edits were counted against is the fallback.
+    let gone: BTreeSet<String> = match xml::parse_strict_counted(table.text.as_bytes(), xml::MAX_ELEMENTS).ok().map(|v| v.0) {
+        Some(final_table) => {
+            let mut remaining = BTreeMap::new();
+            count_references(&final_table, &mut remaining);
+            committed_old_ids.keys().filter(|id| !remaining.contains_key(id.as_str())).cloned().collect()
         }
-        for id in affected_ids {
-            drop_reference(doc, &mut manifest, &table_key, &id);
-        }
+        None => dropped_ids,
+    };
+    for id in gone {
+        drop_reference(doc, &mut manifest, &table_key, &id);
     }
     manifest.parts.entry(table_key.clone()).or_insert_with(|| EmbeddedPart { content_type: FONT_TABLE.to_string(), rels: Vec::new() });
     doc.passthrough.insert(table_key.clone(), Arc::new(table.text.into_bytes()));

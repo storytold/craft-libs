@@ -378,11 +378,13 @@ fn word_child(child: &Child, scope: &[(String, String)], word_uri: &str) -> Opti
 }
 
 /// The children of a `w:compat` block, with the canonical names the settings scan resolved for
-/// them. The block's own markup is scanned as it is written, so a block that inherits its
-/// namespace from the settings root is read the same way; the names come from the parsed tree.
-fn compat_children(fragment: &str, canonical: Option<&crate::xml::El>) -> Option<Vec<Child>> {
+/// them, and where its closing tag starts. The block's own markup is scanned as it is written,
+/// so a block that inherits its namespace from the settings root is read the same way; the
+/// names come from the parsed tree.
+fn compat_children(fragment: &str, canonical: Option<&crate::xml::El>) -> Option<(Vec<Child>, usize)> {
     let (_, _, root_name, _) = crate::children::first_element(fragment)?;
-    let (_, _, mut kids) = children(fragment, &root_name)?;
+    let (_, close, written) = crate::children::children(fragment, &root_name)?;
+    let mut kids: Vec<Child> = written.into_iter().map(|kid| Child { name: kid.name, start: kid.start, end: kid.end, canonical: None }).collect();
     if let Some(canonical) = canonical {
         let canonical_kids: Vec<_> = canonical.els().collect();
         if canonical_kids.len() != kids.len() {
@@ -393,72 +395,73 @@ fn compat_children(fragment: &str, canonical: Option<&crate::xml::El>) -> Option
             child.canonical = Some(element.clone());
         }
     }
-    Some(kids)
+    Some((kids, close))
 }
 
 /// The original `w:compat` with what the model owns in it taken from the generated one (`""`
 /// when the model writes none): its switches, and the `compatibilityMode` setting. A block left
 /// without children goes (`""`).
-fn merge_compat(
-    orig: &str,
-    generated: &str,
-    canonical: Option<&crate::xml::El>,
-    outer_scope: &[(String, String)],
-    word_uri: &str,
-    w_in_scope: bool,
-) -> Option<String> {
+fn merge_compat(orig: &str, generated: &str, canonical: Option<&crate::xml::El>, outer_scope: &[(String, String)], word_uri: &str) -> Option<String> {
     let g_kids = children(generated, "w:compat").map(|(_, _, kids)| kids).unwrap_or_default();
     let g_child = |pred: &dyn Fn(&Child, &str) -> bool| g_kids.iter().find_map(|k| generated.get(k.start..k.end).filter(|text| pred(k, text)));
     let (_, open_end, root_name, empty) = crate::children::first_element(orig)?;
-    // The block as it is written: an empty block is expanded to hold what the model owns.
+    // The block as it is written: an empty block is expanded to hold what the model owns. The
+    // slash that closes it is the tag's own, outside any quoted attribute value.
+    let slash = orig.get(..open_end).and_then(|tag| tag.strip_suffix('>')).map_or(open_end, |head| head.trim_end().len() - 1);
     let mut base = orig.to_string();
-    let root_end = if empty { open_end - 2 } else { open_end };
+    let root_end = if empty { slash + 1 } else { open_end };
     if empty {
-        base.replace_range(open_end - 2..open_end, &format!("></{root_name}>"));
+        base.replace_range(slash..open_end, &format!("></{root_name}>"));
     }
     // The block's own declarations come first: they are the ones in scope for its children.
-    let mut scope = root_declarations(base.get(..open_end)?, &root_name);
+    let mut scope = root_declarations(base.get(..root_end)?, &root_name);
     for (prefix, uri) in outer_scope {
         if !scope.iter().any(|(declared, _)| declared == prefix) {
             scope.push((prefix.clone(), uri.clone()));
         }
     }
-    let kids = compat_children(&base, canonical)?;
-    let close = base.len().saturating_sub(root_name.len() + 3);
-    // What the model owns: the switches it writes, and the compatibility mode.
+    let (kids, close) = compat_children(&base, canonical)?;
+    // The prefix the generated markup names the WordprocessingML namespace with: the one the
+    // block leaves in scope for it, or a fresh one the block declares. A block that shadows `w`
+    // keeps the binding it was written with.
+    let w_binding = scope.iter().find(|(prefix, _)| prefix == "w").map(|(_, uri)| uri.as_str());
+    let (prefix, declare) = if w_binding == Some(word_uri) {
+        ("w".to_string(), false)
+    } else if let Some((alias, _)) = scope.iter().find(|(prefix, uri)| !prefix.is_empty() && uri == word_uri) {
+        (alias.clone(), false)
+    } else {
+        (fresh_ns_prefix("w", &scope), true)
+    };
+    let generated_markup = |text: &str| rewrite_xml_prefix(text, "w", &prefix).unwrap_or_else(|| text.to_string());
+    // What the model owns: the switches it writes, and every Word compatibility mode.
     let mut removed = vec![false; kids.len()];
-    let mut mode = None;
     for (i, kid) in kids.iter().enumerate() {
         let Some(local) = word_child(kid, &scope, word_uri) else { continue };
-        if OWNED_COMPAT_SWITCHES.iter().any(|sw| sw.strip_prefix("w:") == Some(local.as_str())) {
+        let owned_switch = OWNED_COMPAT_SWITCHES.iter().any(|sw| sw.strip_prefix("w:") == Some(local.as_str()));
+        let owned_mode = local == "compatSetting" && is_compat_mode_child(kid, base.get(kid.start..kid.end)?);
+        if owned_switch || owned_mode {
             removed[i] = true;
-        } else if local == "compatSetting" && is_compat_mode_child(kid, base.get(kid.start..kid.end)?) {
-            mode = Some(i);
         }
     }
-    // The generated switches, placed in CT_Compat's order among the children that stay.
+    // What the model writes goes in CT_Compat's order among the children that stay.
     let mut inserts: Vec<(usize, String)> = Vec::new();
-    for sw in OWNED_COMPAT_SWITCHES {
-        let Some(text) = g_child(&|k, _| k.name == *sw) else { continue };
-        let Some(rank) = compat_rank(sw.strip_prefix("w:")?) else { continue };
-        let at = kids
-            .iter()
+    let anchor = |local: &str, removed: &[bool]| {
+        let Some(rank) = compat_rank(local) else { return close };
+        kids.iter()
             .enumerate()
             .filter(|(i, _)| !removed[*i])
-            .find(|(_, kid)| word_child(kid, &scope, word_uri).and_then(|local| compat_rank(&local)).is_some_and(|r| r > rank))
+            .find(|(_, kid)| word_child(kid, &scope, word_uri).and_then(|kid| compat_rank(&kid)).is_some_and(|r| r > rank))
             .map(|(_, kid)| kid.start)
-            .unwrap_or(close);
-        inserts.push((at, text.to_string()));
+            .unwrap_or(close)
+    };
+    for sw in OWNED_COMPAT_SWITCHES {
+        let Some(text) = g_child(&|k, _| k.name == *sw) else { continue };
+        let Some(local) = sw.strip_prefix("w:") else { continue };
+        inserts.push((anchor(local, &removed), generated_markup(text)));
     }
-    // The compatibility mode: the generated one replaces the original, or goes when the model
-    // writes none.
-    let g_mode = g_child(&|_, text| is_compat_mode_text(text));
-    let mut replacement = None;
-    match (mode, &g_mode) {
-        (Some(i), Some(text)) => replacement = Some((i, text.to_string())),
-        (Some(i), None) => removed[i] = true,
-        (None, Some(text)) => inserts.push((close, text.to_string())),
-        (None, None) => {}
+    // The generated mode goes where CT_Compat lists it; the ones the file brought are gone.
+    if let Some(text) = g_child(&|_, text| is_compat_mode_text(text)) {
+        inserts.push((anchor("compatSetting", &removed), generated_markup(text)));
     }
     // The block, with the model's own markup in it and the rest as it was written.
     let mut out = String::with_capacity(base.len() + 64);
@@ -468,9 +471,7 @@ fn merge_compat(
         for (_, text) in inserts.iter().filter(|(at, _)| *at == kid.start) {
             out.push_str(text);
         }
-        if let Some((_, text)) = replacement.as_ref().filter(|(j, _)| *j == i) {
-            out.push_str(text);
-        } else if !removed[i] {
+        if !removed[i] {
             out.push_str(base.get(kid.start..kid.end)?);
         }
         pos = kid.end;
@@ -480,25 +481,14 @@ fn merge_compat(
         out.push_str(text);
     }
     out.push_str(base.get(close..)?);
-    // The generated markup names the WordprocessingML namespace with the `w` prefix: it needs a
-    // binding, unless one is in scope already.
-    let needs_w = !w_in_scope && !declares_prefix(orig, &root_name, "w", word_uri) && inserts.iter().any(|(_, text)| text.contains("w:"));
-    if needs_w {
-        out.insert_str(root_end - 1, &format!(" xmlns:w=\"{word_uri}\""));
+    if declare {
+        out.insert_str(root_end - 1, &format!(" xmlns:{prefix}=\"{word_uri}\""));
     }
     // A block left without children goes.
-    if compat_children(&out, None).is_some_and(|kids| kids.is_empty()) {
+    if compat_children(&out, None).is_some_and(|(kids, _)| kids.is_empty()) {
         return Some(String::new());
     }
     Some(out)
-}
-
-/// Does this root start tag bind the prefix to the namespace?
-fn declares_prefix(xml: &str, root_name: &str, prefix: &str, uri: &str) -> bool {
-    let Some((_, open_end, _, _)) = crate::children::first_element(xml) else { return false };
-    let Some(tag) = xml.get(..open_end) else { return false };
-    let Some(start) = craft_xml::Options::default().first_start(tag.as_bytes(), root_name) else { return false };
-    start.ns_decls().any(|(declared, declared_uri)| declared == prefix && declared_uri == uri)
 }
 
 fn namespace_uri(xml: &str, prefix: &str) -> Option<String> {
@@ -541,9 +531,10 @@ pub fn has_unowned(original: &[u8]) -> bool {
             |compat| {
                 compat.els().any(|child| {
                     !OWNED_COMPAT_SWITCHES.contains(&child.name.as_str())
+                        // The reader's own rule: a mode it reads is a mode it writes back.
                         && !(child.name == "w:compatSetting"
-                            && child.attr_exact("w:name") == Some("compatibilityMode")
-                            && child.attr_exact("w:uri").is_none_or(|uri| uri == "http://schemas.microsoft.com/office/word"))
+                            && child.attr("w:name") == Some("compatibilityMode")
+                            && child.attr("w:uri").is_none_or(|uri| uri == "http://schemas.microsoft.com/office/word"))
                 })
             },
         ),
@@ -701,7 +692,6 @@ pub fn merge(original: &[u8], generated: &[u8]) -> Option<Vec<u8>> {
     let root_prefix = root_name.split_once(':').map_or("", |(prefix, _)| prefix);
     let word_uri = namespace_uri(orig, root_prefix).unwrap_or_else(|| WORD_URI.to_string());
     let scope = root_declarations(&root_tag, &root_name);
-    let w_in_scope = scope.iter().any(|(prefix, uri)| prefix == "w" && uri == &word_uri);
     let g_text = |k: &Child| {
         let text = gen_s.get(k.start..k.end)?;
         // Only this generated child declares its own canonical aliases. Match the retained
@@ -742,7 +732,7 @@ pub fn merge(original: &[u8], generated: &[u8]) -> Option<Vec<u8>> {
             }
         } else if k.name == "w:compat" {
             let g_compat = mark("w:compat", &mut used).and_then(|gi| g_text(g_kids.get(gi)?));
-            let merged = merge_compat(text, g_compat.as_deref().unwrap_or(""), k.canonical.as_ref(), &scope, &word_uri, w_in_scope)?;
+            let merged = merge_compat(text, g_compat.as_deref().unwrap_or(""), k.canonical.as_ref(), &scope, &word_uri)?;
             if !merged.is_empty() {
                 out.push((k.name.clone(), merged));
             }
@@ -853,6 +843,70 @@ mod tests {
         // The name keeps the prefix it was written with; the value is untouched.
         assert!(out.contains(r#"x:val="keep x:value""#), "{out}");
         assert!(!out.contains(r#"w:val="keep x:value""#), "{out}");
+    }
+
+    #[test]
+    fn a_compat_block_whose_attribute_value_ends_in_a_slash_keeps_its_children() {
+        let uri = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let orig = format!(r#"<w:settings xmlns:w="{uri}"><w:compat w:note="a/"><w:usePrinterMetrics/></w:compat></w:settings>"#);
+        let out = String::from_utf8(merge(orig.as_bytes(), GEN.as_bytes()).unwrap()).unwrap();
+        let parsed = crate::xml::parse(out.as_bytes()).unwrap_or_else(|_| panic!("not well formed: {out}"));
+        let compat = parsed.els().find(|e| e.name == "w:compat").unwrap_or_else(|| panic!("no compat: {out}"));
+        let names: Vec<&str> = compat.els().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["w:usePrinterMetrics", "w:compatSetting"], "{out}");
+    }
+
+    #[test]
+    fn a_compat_block_with_cdata_is_kept() {
+        let uri = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let orig = format!(r#"<x:settings xmlns:x="{uri}"><x:compat><![CDATA[<x:note/>]]><x:usePrinterMetrics/></x:compat><x:rsids/></x:settings>"#);
+        let out = String::from_utf8(merge(orig.as_bytes(), GEN.as_bytes()).unwrap()).unwrap();
+        assert!(out.contains("usePrinterMetrics") && out.contains("rsids"), "{out}");
+    }
+
+    #[test]
+    fn a_compat_block_closing_tag_with_whitespace_is_respected() {
+        let uri = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let orig = format!(r#"<w:settings xmlns:w="{uri}"><w:compat><w:usePrinterMetrics/></w:compat ></w:settings>"#);
+        let out = String::from_utf8(merge(orig.as_bytes(), GEN.as_bytes()).unwrap()).unwrap();
+        let parsed = crate::xml::parse(out.as_bytes()).unwrap_or_else(|_| panic!("not well formed: {out}"));
+        let compat = parsed.els().find(|e| e.name == "w:compat").unwrap_or_else(|| panic!("no compat: {out}"));
+        let names: Vec<&str> = compat.els().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["w:usePrinterMetrics", "w:compatSetting"], "{out}");
+    }
+
+    #[test]
+    fn stale_word_compatibility_modes_are_removed() {
+        let uri = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let orig = format!(
+            r#"<w:settings xmlns:w="{uri}"><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="12"/><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="14"/></w:compat></w:settings>"#
+        );
+        let out = String::from_utf8(merge(orig.as_bytes(), GEN.as_bytes()).unwrap()).unwrap();
+        assert_eq!(out.matches("compatibilityMode").count(), 1, "{out}");
+        assert!(out.contains(r#"w:val="15""#), "{out}");
+    }
+
+    #[test]
+    fn generated_compat_markup_avoids_a_shadowed_word_prefix() {
+        let uri = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let orig = r#"<w:compat xmlns:w="urn:vendor"><w:usePrinterMetrics/></w:compat>"#;
+        let generated =
+            r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>"#;
+        let out = merge_compat(orig, generated, None, &[("w".to_string(), uri.to_string())], uri).unwrap();
+        assert!(out.contains(r#"xmlns:w="urn:vendor""#), "the block keeps the binding it was written with: {out}");
+        let parsed = crate::xml::parse(out.as_bytes()).unwrap_or_else(|_| panic!("not well formed: {out}"));
+        assert!(parsed.els().any(|e| e.name == "w:compatSetting"), "the generated mode is in the Word namespace: {out}");
+    }
+
+    #[test]
+    fn a_vendor_mode_with_an_unqualified_uri_is_retained() {
+        let uri = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let orig = format!(
+            r#"<w:settings xmlns:w="{uri}"><w:compat><w:compatSetting w:name="compatibilityMode" uri="urn:vendor" w:val="1"/></w:compat></w:settings>"#
+        );
+        assert!(has_unowned(orig.as_bytes()), "the reader does not own this mode");
+        let out = String::from_utf8(merge(orig.as_bytes(), GEN.as_bytes()).unwrap()).unwrap();
+        assert!(out.contains("urn:vendor"), "{out}");
     }
 
     #[test]
