@@ -118,6 +118,18 @@ pub struct RecoveryStore {
     lock: std::fs::File,
 }
 
+// Release the transaction lock explicitly: closing a descriptor alone can leave it
+// held by a child that inherited the descriptor before exec.
+#[cfg(not(target_arch = "wasm32"))]
+struct OwnershipLock(std::fs::File);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for OwnershipLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 // The app shares one store with its autosave jobs (`Arc<RecoveryStore>`).
 #[cfg(not(target_arch = "wasm32"))]
 const _: () = {
@@ -177,19 +189,59 @@ impl RecoveryStore {
         let mut meta = meta.clone();
         meta.extension = sanitize_extension(&meta.extension);
         let copy = self.dir.join(format!("{key}.{}", meta.extension));
-        craft_atomic::atomic_write(&copy, bytes).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
         let sidecar = Sidecar { meta, instance: Some(self.instance.clone()) };
         let json = serde_json::to_vec(&sidecar).map_err(std::io::Error::other)?;
+
+        if json.len() as u64 > MAX_SIDECAR {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "recovery metadata exceeds the sidecar size limit"));
+        }
+
+        craft_atomic::atomic_write(&copy, bytes).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
         craft_atomic::atomic_write(&self.dir.join(format!("{key}.json")), &json)
             .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
     }
 
+    /// Serializes changes to recovery ownership across instances.
+    ///
+    /// The lock file stays in place: unlinking it would let another
+    /// process lock a different file while this one is still held.
+    fn ownership_lock(&self) -> std::io::Result<OwnershipLock> {
+        create_private_dir(&self.dir)?;
+
+        let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(self.dir.join(".recovery-ownership.lock"))?;
+
+        match lock.try_lock() {
+            Ok(()) => Ok(OwnershipLock(lock)),
+            Err(std::fs::TryLockError::WouldBlock) => Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "recovery ownership is being changed")),
+            Err(std::fs::TryLockError::Error(err)) => Err(err),
+        }
+    }
+
+    /// Rejects entries which no longer describe an available copy.
+    /// Call while holding the ownership lock.
+    fn require_leftover(&self, entry: &RecoveryEntry) -> std::io::Result<()> {
+        if self.leftovers().iter().any(|current| current == entry) {
+            Ok(())
+        } else {
+            Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "the recovery copy is no longer available"))
+        }
+    }
+
     /// Removes document `id`'s copy (saved or closed).
+    ///
+    /// Coordinate this operation with the document's autosave jobs.
+    /// The instance lock already protects this run's copies from
+    /// adoption by another live store.
     // pc: crates/format/src/autosave.rs:411 discard
     pub fn discard(&self, id: u64) -> std::io::Result<()> {
-        let adopted = self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
-        let key = adopted.unwrap_or_else(|| format!("doc-{}-{id}", self.session));
-        remove_key(&self.dir, &key)
+        let mut adopted = self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let key = adopted.get(&id).cloned().unwrap_or_else(|| format!("doc-{}-{id}", self.session));
+
+        remove_key(&self.dir, &key)?;
+
+        adopted.remove(&id);
+        Ok(())
     }
 
     /// Copies of runs that are gone, newest first; a copy without a readable sidecar is listed
@@ -213,7 +265,7 @@ impl RecoveryStore {
             let copies: Vec<&(String, PathBuf)> = files.iter().filter(|(ext, _)| ext != "json").collect();
             let parsed = sidecar.and_then(|p| read_sidecar(p));
             if let Some((side, _)) = &parsed
-                && side.instance.as_deref().is_some_and(|i| i == self.instance || self.held_by_another(i))
+                && side.instance.as_deref().is_some_and(|i| i == self.instance || self.held_by_another(i, true))
             {
                 continue;
             }
@@ -252,12 +304,14 @@ impl RecoveryStore {
     fn other_instance_alive(&self) -> bool {
         let Ok(read) = std::fs::read_dir(&self.dir) else { return false };
         let names: Vec<String> = read.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
-        names.iter().any(|n| n.starts_with("instance-") && n.ends_with(".lock") && *n != self.instance && self.held_by_another(n))
+        names.iter().any(|n| n.starts_with("instance-") && n.ends_with(".lock") && *n != self.instance && self.held_by_another(n, false))
     }
 
     /// Whether `instance` (a name read from an untrusted sidecar) is the lock of another run that
-    /// is still alive. A lock nobody holds is a crash's leftover and is removed.
-    fn held_by_another(&self, instance: &str) -> bool {
+    /// is still alive. An unlocked file referenced by a sidecar
+    /// may be removed; a discovered instance file may still be awaiting
+    /// its first lock acquisition.
+    fn held_by_another(&self, instance: &str, remove_stale: bool) -> bool {
         let plain = instance.starts_with("instance-")
             && instance.ends_with(".lock")
             && instance.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
@@ -272,7 +326,13 @@ impl RecoveryStore {
             Ok(()) => {
                 let _ = file.unlock();
                 drop(file);
-                let _ = std::fs::remove_file(&path);
+
+                // Directory discovery must not unlink a lock
+                // that is about to be acquired.
+                if remove_stale {
+                    let _ = std::fs::remove_file(&path);
+                }
+
                 false
             }
             // No file locks on this file system: offered, as if the run were gone.
@@ -280,18 +340,70 @@ impl RecoveryStore {
         }
     }
 
-    /// Document `id` was recovered from `entry`: its autosaves go to `entry.key` from now on.
+    /// Document `id` was recovered from `entry`: its autosaves go to
+    /// `entry.key` from now on.
+    ///
+    /// Ownership is recorded before returning, without rewriting the
+    /// recovery payload. Returns an error if another instance has
+    /// taken the copy or if ownership cannot be recorded.
+    ///
+    /// Callers must handle failure before treating the recovered
+    /// document as owning this snapshot or marking it autosaved.
     // pc: crates/format/src/autosave.rs:367 adopt
-    pub fn adopt(&self, id: u64, entry: &RecoveryEntry) {
-        let key = sanitize_key(&entry.key);
-        self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, key);
+    pub fn adopt(&self, id: u64, entry: &RecoveryEntry) -> std::io::Result<()> {
+        self.adopt_with(id, entry, craft_atomic::atomic_write)
+    }
+
+    fn adopt_with(&self, id: u64, entry: &RecoveryEntry, write_sidecar: impl FnOnce(&Path, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
+        let _ownership = self.ownership_lock()?;
+
+        if sanitize_key(&entry.key) != entry.key {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "recovery key contains path components"));
+        }
+
+        {
+            let adopted = self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+            if let Some(key) = adopted.get(&id) {
+                if key == &entry.key {
+                    return Ok(());
+                }
+                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the document already owns a recovery copy"));
+            }
+        }
+
+        self.require_leftover(entry)?;
+
+        let sidecar = Sidecar { meta: entry.meta.clone(), instance: Some(self.instance.clone()) };
+
+        let json = serde_json::to_vec(&sidecar).map_err(std::io::Error::other)?;
+
+        if json.len() as u64 > MAX_SIDECAR {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "recovery ownership metadata exceeds the sidecar size limit"));
+        }
+
+        write_sidecar(&self.dir.join(format!("{}.json", entry.key)), &json)
+            .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
+
+        self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, entry.key.clone());
+
+        Ok(())
     }
 
     /// Deletes a leftover the user discarded.
+    ///
+    /// Returns an error if another instance owns the copy or
+    /// the supplied leftover is no longer current.
     pub fn remove(&self, entry: &RecoveryEntry) -> std::io::Result<()> {
         if sanitize_key(&entry.key) != entry.key {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "recovery key contains path components"));
         }
+        let _ownership = self.ownership_lock()?;
+
+        if !self.owns_key(&entry.key) {
+            self.require_leftover(entry)?;
+        }
+
         remove_key(&self.dir, &entry.key)
     }
 }
@@ -390,4 +502,83 @@ pub(super) fn sweep_temp_files(dir: &Path, min_age: Duration) {
 pub fn sanitize_key(key: &str) -> String {
     let s: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     if s.is_empty() { "untitled".into() } else { s }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ownership_transaction_releases_lock_even_with_a_duplicated_descriptor() {
+        let dir = craft_testkit::TempDir::new("recovery-ownership").expect("temp dir");
+        let store = RecoveryStore::open(dir.path()).expect("store");
+        let guard = store.ownership_lock().expect("lock");
+        // A fork before exec can keep a duplicate of this descriptor alive.
+        let inherited = guard.0.try_clone().expect("duplicate descriptor");
+        assert!(matches!(store.ownership_lock(), Err(err) if err.kind() == std::io::ErrorKind::WouldBlock));
+        drop(guard);
+        let next = store.ownership_lock().expect("completed transaction releases ownership despite duplicate");
+        drop(next);
+        drop(inherited);
+    }
+
+    struct FlushFails;
+
+    impl craft_atomic::AtomicFs for FlushFails {
+        fn create_new(&self, path: &Path, permissions: craft_atomic::NewFilePermissions) -> std::io::Result<std::fs::File> {
+            craft_atomic::AtomicFs::create_new(&craft_atomic::RealFs, path, permissions)
+        }
+        fn sync(&self, file: &std::fs::File) -> std::io::Result<()> {
+            craft_atomic::AtomicFs::sync(&craft_atomic::RealFs, file)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            craft_atomic::AtomicFs::rename(&craft_atomic::RealFs, from, to)
+        }
+        fn hard_link(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            craft_atomic::AtomicFs::hard_link(&craft_atomic::RealFs, from, to)
+        }
+        fn remove(&self, path: &Path) -> std::io::Result<()> {
+            craft_atomic::AtomicFs::remove(&craft_atomic::RealFs, path)
+        }
+        fn sync_dir(&self, _dir: &Path) -> std::io::Result<()> {
+            Err(std::io::Error::other("injected post-rename directory flush failure"))
+        }
+        fn set_permissions(&self, file: &std::fs::File, perms: std::fs::Permissions) -> std::io::Result<()> {
+            craft_atomic::AtomicFs::set_permissions(&craft_atomic::RealFs, file, perms)
+        }
+        fn set_group(&self, file: &std::fs::File, gid: u32) -> std::io::Result<()> {
+            craft_atomic::AtomicFs::set_group(&craft_atomic::RealFs, file, gid)
+        }
+    }
+
+    #[test]
+    fn adoption_keeps_ownership_when_only_directory_flush_fails() {
+        let dir = craft_testkit::TempDir::new("recovery-adopt-flush").expect("temp dir");
+        let initial = RecoveryStore::open(dir.path()).expect("store");
+        let mut meta = RecoveryMeta { name: "recovered.psd".into(), original: None, extension: "pcraft".into(), revision: 1, protected: false };
+        initial.write(1, &meta, b"original recovery").expect("write");
+        let key = initial.key(1);
+        drop(initial);
+        let store = RecoveryStore::open(dir.path()).expect("adopter");
+        let entry = store.leftovers().into_iter().find(|e| e.key == key).expect("leftover");
+        let result = store.adopt_with(7, &entry, |path, bytes| {
+            let result = craft_atomic::atomic_write_custom(&FlushFails, craft_atomic::RenameRetry::platform(), path, bytes);
+            let error = result.as_ref().expect_err("injected flush failure");
+            assert!(craft_atomic::written_but_not_flushed(error), "{error}");
+            result
+        });
+        let (side, _) = read_sidecar(&dir.path().join(format!("{key}.json"))).expect("written sidecar");
+        assert_eq!(side.instance.as_deref(), Some(store.instance.as_str()));
+        assert_eq!(std::fs::read(&entry.path).expect("payload"), b"original recovery");
+        assert!(result.is_ok(), "written adoption must retain the adopted key: {result:?}");
+        assert_eq!(store.key(7), key);
+        meta.revision += 1;
+        store.write(7, &meta, b"updated recovery").expect("write adopted copy");
+        assert_eq!(std::fs::read(&entry.path).expect("updated payload"), b"updated recovery");
+        let observer = RecoveryStore::open(dir.path()).expect("observer");
+        assert!(observer.leftovers().iter().all(|e| e.key != key));
+        store.discard(7).expect("discard adopted copy");
+        assert!(!entry.path.exists());
+        assert_ne!(store.key(7), key);
+    }
 }
