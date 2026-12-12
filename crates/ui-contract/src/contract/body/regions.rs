@@ -4,7 +4,7 @@ use super::BodyHooks;
 use super::scroll::scroll_of;
 use super::view::ContainerView;
 use crate::contract::cx::BodyCx;
-use crate::contract::{ContainerProps, FooterPlace, Gap, HeaderParts, LeastWidth, Mount, Pad, PadEdges, SectionRhythm, Sizing};
+use crate::contract::{BandFill, ContainerProps, FooterPlace, Gap, HeaderParts, LeastWidth, Mount, Pad, PadEdges, SectionRhythm, Sizing};
 use crate::layout::{ColumnGroup, Columns, Reached};
 use crate::primitives::{RectSide, Rule};
 use crate::runtime::access::{self};
@@ -250,10 +250,15 @@ pub(super) struct Regions {
 }
 
 impl Regions {
-    /// The regions with the header's band, which may spread over the padding, below `top`: the bottom of the band a
-    /// layer keeps clear for its top grip.
-    pub(super) fn below(mut self, top: f32) -> Regions {
-        self.header.min.y = self.header.min.y.max(top);
+    /// The regions with the header's band, which may spread over the padding, below the `band` a layer keeps clear
+    /// for its top grip under the container's top `edge`. A clear band (`BandFill::Clear`) lies at the edge itself,
+    /// under the grip, as a title bar's close square stands in the window's corner.
+    pub(super) fn below(mut self, props: &ContainerProps, edge: f32, band: f32) -> Regions {
+        if props.header.is_some_and(|header| header.fill == Some(BandFill::Clear)) {
+            self.header = self.header.translate(Vec2::new(0.0, edge - self.header.min.y));
+        } else {
+            self.header.min.y = self.header.min.y.max(edge + band);
+        }
         self
     }
 }
