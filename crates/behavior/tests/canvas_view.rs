@@ -120,3 +120,27 @@ fn the_least_zoom_stays_between_its_limits_and_a_document_opens_on_a_rung_below_
     let raised = Size::new(300_000.0, 10.0);
     assert!(near(photoshop.rung_at_or_below(photoshop.min(raised), raised), photoshop.min(raised)), "a fit at the least zoom opens there");
 }
+
+#[test]
+fn size_adapters_keep_signed_fill_dimensions() {
+    let scheme = ZoomScheme::PHOTOSHOP;
+    for size in [Size::new(100.0, 200.0), Size::new(-100.0, 200.0), Size::new(100.0, -200.0), Size::new(-100.0, -200.0), Size::ZERO] {
+        let mut shown = view();
+        zoom::fill(&mut shown, size, 1.0, &scheme);
+        assert_eq!(shown.center, Point::new(size.width / 2.0, size.height / 2.0), "{size:?}");
+        let expected = scheme.clamp((800.0 / size.width).max(600.0 / size.height), size);
+        assert!(near(shown.zoom, expected), "{size:?}: {shown:?}, expected {expected}");
+    }
+}
+
+#[test]
+fn size_adapters_keep_invalid_wheel_dimensions_unclamped() {
+    let view = view();
+    let pointer = view.to_screen(Point::new(-50.0, 250.0));
+    for size in [Size::new(-100.0, 200.0), Size::new(100.0, -200.0), Size::ZERO, Size::new(f64::INFINITY, 200.0), Size::new(f64::NAN, 200.0)] {
+        assert_eq!(zoom::wheel_anchor(&view, pointer, size), pointer, "{size:?}");
+    }
+    let nearest = zoom::wheel_anchor(&view, pointer, Size::new(100.0, 200.0));
+    assert!(nearest.distance(view.to_screen(Point::new(0.0, 200.0))) < 0.01);
+    assert_ne!(nearest, pointer);
+}
