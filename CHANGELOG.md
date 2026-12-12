@@ -4,6 +4,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-audio: AC-3 and E-AC-3 encoder quality
+
+- Short transforms only at onsets: the transient detector follows the encoder guidance of ETSI TS 102 366 §7.2.2
+  (a high-pass filter at 8 kHz, then peak ratios at three time scales in the newer half of each block). The old
+  detector compared the energy of 32-sample chunks, so it switched most blocks of bass-heavy or tonal music to the
+  short transforms, whose leakage then took most of the frame's bits, at every bit rate.
+- Stereo is rematrixed (§6.5, §7.2.6): in each rematrixing band of each block, the sum and difference are coded
+  instead of left and right when one of them is the weakest of the four, so centred material spends its bits once.
+- Zero-bit mantissas are dithered (§7.2.9) except in short blocks and the block after them, so the parts of the
+  spectrum the bit allocation leaves out come back as noise at about their level instead of as holes.
+- Wider bands at the higher rates. At 48 kHz the coded band ends near 22 kHz from 96 kbit/s per channel and at the
+  top of the format (23.7 kHz) from 160 kbit/s per channel (it was 20 kHz from 64 kbit/s). At 44.1 kHz it ends at the
+  top of the format (21.8 kHz) from 96 kbit/s per channel (it was 20 kHz). At 32 kHz nothing changes: the band
+  already ended at the top of the format (15.8 kHz, below the 16 kHz Nyquist frequency) from 48 kbit/s per channel.
+  Above 19 kHz the threshold in quiet leaves most coefficients without bits, so the wider band costs little more than
+  its exponents.
+- The fast gain code is 0 instead of the basic encoder's 4 (§7.2.12), so a band masks more of itself and the bits
+  go to the bands that stand above their neighbours. E-AC-3 sends the codes in each block (`frmfgaincode`).
+- Short blocks code the whole band when the frame can hold it, with the masking curve 24 dB lower in the top four
+  bit allocation bands (46 to 49, which start at 14.7 kHz at 48 kHz, 13.5 kHz at 44.1 kHz and 9.8 kHz at 32 kHz;
+  delta bit allocation, §6.2.2.6; E-AC-3 turns on `dbaflde` in syncframes with a short block). A frame that does not
+  fit with full-band short blocks at any bandwidth of its long blocks is coded again with its short blocks ending at
+  the bandwidth of its long blocks. The second short transform starts at the middle of the block at full window
+  gain, so a steady sound has a step there that only the highest coefficients carry; without them each onset left a
+  click above 16 kHz (at 48 kHz) at the middle of its block.
+
 ### craft-ui-panels: a panel's least width can follow its content
 
 - `PanelSpec::least_width_from_content` keeps the panel's group at least as wide as the group measures at its least
