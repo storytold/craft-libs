@@ -5,15 +5,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft_color_ui::ui::{ColorPick, ThemeColorMenu};
-use craft_drawingml::color::{ColorScheme, Rgba, SchemeSlot, variants_of};
+use craft_drawingml::color::{ColorScheme, Rgba, STANDARD_COLORS, SchemeSlot, variants_of};
 use craft_drawingml::theme::Theme;
 use craft_theme::Srgba;
 use craft_ui::buttons::SplitButton;
 use craft_ui::contract::Show as _;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::requests::{EyedropperRequest, HostAnswer};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, trial};
-use egui::{Event, Key, Modifiers, vec2};
+use egui::{Event, Key, Modifiers, pos2, vec2};
 
 use crate::ui::theme_menu::ThemeColorMenuWords;
 
@@ -27,6 +28,10 @@ struct MenuTrial {
 
 impl MenuTrial {
     fn new(scheme: ColorScheme, key: Option<&'static str>) -> Self {
+        Self::with_current(scheme, key, None)
+    }
+
+    fn with_current(scheme: ColorScheme, key: Option<&'static str>, current: Option<(ColorPick, Rgba)>) -> Self {
         let picks = Rc::new(RefCell::new(Vec::new()));
         let requests = Rc::new(RefCell::new(Vec::new()));
         let rerun = Rc::new(Cell::new(false));
@@ -38,6 +43,9 @@ impl MenuTrial {
                 let mut menu = ThemeColorMenu::new("Fill colour", &scheme).none("No Fill");
                 if let Some(key) = key {
                     menu = menu.key(key);
+                }
+                if let Some((pick, resolved)) = &current {
+                    menu = menu.current_color(pick.clone(), *resolved);
                 }
                 let output = menu.show(ui, cx);
                 reported.borrow_mut().extend(output.pick);
@@ -62,8 +70,145 @@ impl MenuTrial {
         arrow
     }
 
+    fn hex(&self) -> Target {
+        self.fixture.by_label(self.words().more.as_str()).expect("the More Colors field")
+    }
+
+    fn selected_swatches(&self) -> Vec<Target> {
+        self.fixture.by_role(Role::LIST_BOX_OPTION).into_iter().filter(|cell| self.fixture.tree().selected_of(cell.node) == Some(true)).collect()
+    }
+
     fn words(&self) -> Arc<ThemeColorMenuWords> {
         self.words.borrow().as_ref().expect("the open menu resolves its words").clone()
+    }
+}
+
+/// The swatch that matches semantic identity is accessible, even when another swatch has the same RGB.
+#[trial]
+fn a_current_theme_variant_is_selected_without_picking_and_can_be_repicked() {
+    let mut scheme = Theme::default().colors;
+    let (standard, standard_name) = STANDARD_COLORS[0];
+    scheme.set(SchemeSlot::Accent2, standard);
+    let variant = variants_of(standard, None, true).remove(0);
+    let expected = ColorPick::scheme(SchemeSlot::Accent2, variant.mods.expect("the variant supplies its transforms"));
+    let mut trial = MenuTrial::with_current(scheme, None, Some((expected.clone(), variant.color)));
+    let arrow = trial.open();
+    // The first variant under the Accent 2 base is in the same column, one row below.
+    let cells = trial.fixture.by_role(Role::LIST_BOX_OPTION);
+    let cell = cells.get(15).expect("the Accent 2 variant");
+    let selected = trial.selected_swatches();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].node, cell.node);
+    assert!(trial.picks.borrow().is_empty(), "display selection never emits a pick");
+
+    trial.rerun.set(true);
+    trial.fixture.click(cell).settle();
+    assert_eq!(trial.picks.borrow().as_slice(), &[expected]);
+    assert_eq!(trial.fixture.tree().expanded_of(arrow.node), Some(false));
+
+    let mut scheme = Theme::default().colors;
+    scheme.set(SchemeSlot::Accent2, standard);
+    let mut trial = MenuTrial::with_current(scheme, None, Some((ColorPick::Rgb(standard), standard)));
+    trial.open();
+    let swatch = trial.fixture.by_label(standard_name).expect("the standard swatch");
+    let selected = trial.selected_swatches();
+    assert_eq!(selected.len(), 1, "an explicit RGB match selects the standard swatch only");
+    assert_eq!(selected[0].node, swatch.node);
+    trial.fixture.access(AccessActionKind::Focus, &swatch).settle();
+    assert!(trial.picks.borrow().is_empty(), "focus alone chooses nothing");
+    trial.fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(trial.picks.borrow().as_slice(), &[ColorPick::Rgb(standard)]);
+}
+
+#[trial]
+fn enter_picks_and_closes_on_a_preselected_swatch() {
+    let scheme = Theme::default().colors;
+    let selected = [
+        (ColorPick::scheme(SchemeSlot::Accent2, vec![]), scheme.get(SchemeSlot::Accent2)),
+        (ColorPick::Rgb(STANDARD_COLORS[0].0), STANDARD_COLORS[0].0),
+    ];
+    for (expected, resolved) in selected {
+        let mut trial = MenuTrial::with_current(scheme.clone(), None, Some((expected.clone(), resolved)));
+        let arrow = trial.open();
+        let selected = trial.selected_swatches();
+        assert_eq!(selected.len(), 1);
+        trial.fixture.access(AccessActionKind::Focus, &selected[0]).settle();
+        assert!(trial.picks.borrow().is_empty(), "display selection and focus do not pick a color");
+        trial.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(trial.picks.borrow().as_slice(), &[expected]);
+        assert_eq!(trial.fixture.tree().expanded_of(arrow.node), Some(false));
+    }
+}
+
+/// The field opens on the supplied RGB, preserves an unsubmitted draft through blur, and resets on reopening.
+#[trial]
+fn more_colors_seeds_custom_rgb_and_resets_the_draft_on_reopening() {
+    let seed = Rgba::rgba(0x2E, 0x8B, 0xC0, 0x80);
+    let mut trial = MenuTrial::with_current(Theme::default().colors, None, Some((ColorPick::Rgb(seed), seed)));
+    let arrow = trial.open();
+    let field = trial.hex();
+    assert!(trial.selected_swatches().is_empty());
+    assert_eq!(trial.fixture.tree().value_of(field.node), Some("2E8BC0"));
+    trial.fixture.click(&field);
+    trial.fixture.key(Key::A, Modifiers::COMMAND);
+    trial.fixture.type_text("A75D39");
+    trial.fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(trial.fixture.tree().value_of(trial.hex().node), Some("A75D39"));
+    assert!(trial.picks.borrow().is_empty(), "opening and blurring choose nothing");
+    trial.fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(trial.fixture.tree().expanded_of(arrow.node), Some(false));
+
+    trial.open();
+    let field = trial.hex();
+    assert_eq!(trial.fixture.tree().value_of(field.node), Some("2E8BC0"), "reopening discards the old draft");
+    assert!(trial.picks.borrow().is_empty());
+    trial.fixture.click(&field);
+    trial.fixture.key(Key::A, Modifiers::COMMAND);
+    trial.fixture.type_text("A75D39");
+    trial.fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let expected = ColorPick::Rgb(Rgba::rgb(0xA7, 0x5D, 0x39));
+    assert_eq!(trial.picks.borrow().as_slice(), &[expected], "the six-digit field still submits opaque RGB");
+}
+
+#[trial]
+fn quickly_reopening_more_colors_starts_a_fresh_field_with_the_same_seed() {
+    let seed = Rgba::rgb(0x2E, 0x8B, 0xC0);
+    let mut trial = MenuTrial::with_current(Theme::default().colors, None, Some((ColorPick::Rgb(seed), seed)));
+    let arrow = trial.open();
+    let field = trial.hex();
+    trial.fixture.click(&field);
+    trial.fixture.key(Key::A, Modifiers::COMMAND);
+    trial.fixture.type_text("12");
+    assert_eq!(trial.fixture.tree().value_of(field.node), Some("12"), "the edit holds an incomplete hex draft");
+    assert!(trial.picks.borrow().is_empty());
+
+    trial.fixture.click_at(pos2(635.0, 715.0));
+    assert_eq!(trial.fixture.tree().expanded_of(arrow.node), Some(false));
+    assert!(trial.picks.borrow().is_empty(), "closing the field with an invalid draft chooses nothing");
+    *trial.words.borrow_mut() = None;
+    let at = arrow.center();
+    trial.fixture.frame(vec![Event::PointerMoved(at)]);
+    assert_eq!(trial.fixture.tree().expanded_of(arrow.node), Some(false));
+    assert!(trial.words.borrow().is_some(), "the closed menu body still runs just before the reopen press");
+    trial.fixture.frame(vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+    trial.fixture.release(&arrow).settle();
+
+    assert_eq!(trial.fixture.tree().expanded_of(arrow.node), Some(true));
+    let reopened = trial.hex();
+    assert_ne!(reopened.node, field.node, "the reopened field cannot reuse the fading field's raw text");
+    assert_eq!(trial.fixture.tree().value_of(reopened.node), Some("2E8BC0"));
+    assert!(trial.picks.borrow().is_empty(), "neither dismissal nor reopening picks a color");
+}
+
+/// Neither the default menu nor an explicitly neutral display selects a swatch or seeds the field.
+#[trial]
+fn neutral_theme_color_menus_open_without_a_selected_swatch_or_hex_value() {
+    for current in [None, Some((ColorPick::None, Rgba::rgb(0, 0, 0)))] {
+        let mut trial = MenuTrial::with_current(Theme::default().colors, None, current);
+        trial.open();
+        assert!(trial.selected_swatches().is_empty());
+        assert_eq!(trial.fixture.tree().value_of(trial.hex().node).unwrap_or_default(), "");
+        assert!(trial.picks.borrow().is_empty());
     }
 }
 
