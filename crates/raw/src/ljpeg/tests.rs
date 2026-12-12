@@ -479,7 +479,31 @@ fn category_16_retry_checks_padding_at_restarts_and_eoi() {
     scan.extend(second);
     scan.splice(2..2, [0xff, 0xdd, 0, 4, 0, 3]);
     assert_eq!(decode(&scan, 6).unwrap().data, [0; 6]);
+    let mut flipped = scan.clone();
+    let rst = flipped.windows(2).position(|w| w == [0xff, 0xd0]).unwrap();
+    flipped[rst + 1] ^= 1; // RST0 becomes RST1.
+    assert!(matches!(decode(&flipped, 6), Err(RawError::Corrupt(m)) if m == "lossless JPEG: invalid Huffman code"));
+    assert!(matches!(crate::ljpeg_lines::decode(&flipped, 6), Err(crate::ljpeg_lines::Error::Malformed("lossless JPEG: bad Huffman code"))));
     let end = scan.len() - 3;
     scan[end] &= !1;
     assert!(decode(&scan, 6).is_err());
+}
+
+#[test]
+fn category_16_retry_rejects_extra_bytes_after_partial_padding() {
+    let mut scan = category_16_scan(3, &[(1, 2), (0x7fff, 16), (0, 4)]);
+    // Two fill bits already complete the byte. Another stuffed byte is excess data.
+    let end = scan.len() - 2;
+    scan.splice(end..end, [0xff, 0]);
+    assert!(decode(&scan, 3).is_err());
+    assert!(crate::ljpeg_lines::decode(&scan, 3).is_err());
+}
+
+#[test]
+fn category_16_retry_rejects_impossible_signed_payload() {
+    // Flipping the low bit of 0x7fff changes -32768 to -32769. From the
+    // initial predictor this would produce -1, silently wrapping to 65535.
+    let scan = category_16_scan(3, &[(1, 2), (0x7ffe, 16), (0, 4)]);
+    assert!(decode(&scan, 3).is_err());
+    assert!(crate::ljpeg_lines::decode(&scan, 3).is_err());
 }
