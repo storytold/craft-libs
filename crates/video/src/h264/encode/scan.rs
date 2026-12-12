@@ -270,6 +270,7 @@ impl FrameScan {
 
 #[cfg(test)]
 mod tests {
+    use super::ratecontrol::ScanPlan;
     use super::*;
 
     /// A scan longer than [`MAX_ENTRIES`] frames keeps at most that many entries and still sums every frame's weight.
@@ -288,5 +289,38 @@ mod tests {
         let got: f64 = w.iter().sum();
         assert!((got / want - 1.0).abs() < 1e-4, "{got} against {want}");
         assert_eq!(scan.len(), n);
+    }
+
+    /// A costly last frame among the few left over after the entries were merged is planned about the budget it gets
+    /// from the plan of every frame's own weight: the last entry counts as the frames it holds, not as a full one.
+    /// (The spread over a second falls on whole entries in the one plan and on frames in the other: within a tenth.)
+    #[test]
+    fn a_merged_scan_plans_a_costly_last_frame_like_an_unmerged_one() {
+        const FPS: u32 = 25;
+        const CALM: f64 = 1_000.0;
+        let mut calm = FrameScan::new(&EncoderConfig::new(16, 16, FPS, 1)).unwrap_or_else(|e| panic!("{e}"));
+        let full = 2 * MAX_ENTRIES + 4;
+        for _ in 0..full {
+            calm.record(CALM);
+        }
+        for tail in 1..4 {
+            let mut each = vec![CALM; full + tail];
+            each[full + tail - 1] = 50.0 * CALM;
+            let mut scan = calm.clone();
+            for &w in &each[full..] {
+                scan.record(w);
+            }
+            let (merged, span) = scan.weights();
+            assert!(span == 4 && merged.len() == full / 4 + 1, "{tail} frames over: {} entries of {span} frames", merged.len());
+            let frames = each.len() as u64;
+            for cap in [None, Some(1.35)] {
+                let last = |weights: &[f64], span: u64| {
+                    let plan = ScanPlan::new(weights, span, frames, f64::from(FPS), cap).unwrap_or_else(|| panic!("no plan"));
+                    plan.before(frames as f64) - plan.before((frames - 1) as f64)
+                };
+                let (got, want) = (last(&merged, span), last(&each, 1));
+                assert!((got / want - 1.0).abs() < 0.1, "{tail} frames over, {cap:?}: {got:.3} budgets for the last frame against {want:.3}");
+            }
+        }
     }
 }

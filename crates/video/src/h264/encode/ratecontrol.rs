@@ -224,7 +224,7 @@ impl ScanPlan {
     }
 
     /// The budgets the first `k` frames are to take (the frames past the scan one each).
-    fn before(&self, k: f64) -> f64 {
+    pub fn before(&self, k: f64) -> f64 {
         if k.is_nan() || k <= 0.0 {
             return 0.0;
         }
