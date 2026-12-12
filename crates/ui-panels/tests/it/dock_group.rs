@@ -765,7 +765,8 @@ fn a_lone_panel_can_show_no_tab() {
         });
         fixture.settle();
         assert!(fixture.by_label("Sequence 01").is_some() && fixture.by_label("Body button").is_some(), "the rest of the group shows");
-        let tab = fixture.by_label("Timeline");
+        let tree = fixture.tree();
+        let tab = fixture.by_role(craft_ui::contract::Role::TAB).into_iter().find(|tab| tree.name_of(tab.node) == Some("Timeline"));
         (tab.is_some(), tab.is_some_and(|tab| fixture.tree().selected_of(tab.node) == Some(true)))
     };
     assert!(shown(false, &[]).1, "a lone panel shows its tab");
