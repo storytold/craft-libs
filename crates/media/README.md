@@ -125,7 +125,12 @@ Other differences:
 - `isobmff::Track`, `matroska::Track`, `ogg::Stream`, `avi::Stream`, `mxf::EssenceTrack` and `mpegts::Stream` have `codec_params()`, all returning a
   `CodecParams` (`CodecId::Unknown` for a codec without an identifier). The MP4 one describes
   the first sample's sample description; `codec_params_for(description_index)` gives any other,
-  and `has_mixed_descriptions()` says whether the samples use more than one.
+  and `has_mixed_descriptions()` says whether the samples use more than one. `decoded_entry()`
+  is the sample description `codec_params()` describes: describe the decoded stream (its size,
+  colour, Dolby Vision configuration) from it, while `video()` and `codec()` read the first entry.
+  A track whose samples use more than one description needs the entry per sample:
+  `decoded_entry()` describes only the samples that name it, and another sample's is the entry
+  its `description_index` names in `entries`.
   `isobmff::CodecConfig` has `codec_id()` and `extradata()`, and `OpusConfig::opus_head()`.
 - `ogg::Codec` and `ogg::Error`, and the `ogg` structs, are `#[non_exhaustive]`.
 
@@ -266,7 +271,7 @@ inclusive and 20" (§6.2.8), and `dvwC` for 11 to 19. Dolby's earlier version 2.
 2017), §3.1, puts every profile above 7 in `dvvC`. ffmpeg differs for profile 20: it puts
 profiles 4, 5 and 7 in `dvcC`, 8, 9 and 10 in `dvvC` and 11 and 20 in `dvwC`. The reader takes
 any of the three boxes for any profile, so ffmpeg's files read too. RPU parsing and enhancement layers are not supported.
-Matroska keeps the same record in a block addition mapping, which the Matroska reader reads
+Matroska keeps the same record in a block addition mapping, which the Matroska reader reads and the Matroska writer writes
 (see [`matroska`](#matroska)).
 
 #### Robustness
@@ -481,8 +486,9 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
   §6.2), doesn't say which bytes after it are its own, so what it lacks or takes in could be a
   second mapping, type or record; a header that doesn't decode hides what follows it for the same
   reason. Otherwise the track reads as without a Dolby Vision configuration.
-  `MkvWriter` writes no block addition mappings (`TrackSpec` has none), so a file it writes has
-  no Dolby Vision configuration.
+  `BlockAdditionMapping::dolby_vision(&DolbyVisionConfig)` (with the `isobmff` feature) is the
+  mapping `MkvWriter` writes for a configuration (see Muxing below), and it reads back as
+  the configuration's `summary()`.
   Sources: RFC 9559 §5.1.4.1.17 for the elements, and the Block Additional Mappings of the
   Matroska codec specifications (draft-ietf-cellar-codec §6.2.7 to §6.2.9, and matroska.org) for
   the three types.
@@ -530,6 +536,16 @@ or the first frame of each track per cluster). `MuxOptions::doc_type` = `"webm"`
 `TrackSpec::color` writes a video track's `Colour` element (matrix, range, transfer, primaries,
 chroma layout, light levels and mastering metadata: the fields that are set), which is where a WebM
 file says it is Rec. 2020, P3, PQ or HLG.
+`TrackSpec::block_addition_mappings` (none by default) are written in the track's `TrackEntry`, in
+order, as `BlockAdditionMapping` elements (RFC 9559 §5.1.4.1.17): `BlockAddIDType` and, when set,
+`BlockAddIDValue`, `BlockAddIDName` and `BlockAddIDExtraData`. `MkvWriter::new` refuses a value
+under 2, a value with type 0 (whose `BlockAddID` is 1, under the value's range) or a name that
+isn't printable ASCII, which RFC 9559 doesn't allow, and a track with more than one Dolby Vision
+mapping, which the reader reads as no configuration, since which one applies is unknown; a track
+without mappings has no mapping element. `BlockAdditionMapping::dolby_vision(&config)` (with the
+`isobmff` feature) carries an `isobmff::DolbyVisionConfig`: its box type (`dvcC`, `dvvC` or `dvwC`)
+as a big-endian integer for the type and its record, byte for byte, for the extra data, which the
+reader reads back as `Track::dolby_vision`.
 CodecPrivate is fixed when the writer is created, so a codec whose configuration arrives with the
 first frame (AV1 from `rav1e`) creates the writer after that frame.
 
@@ -541,7 +557,8 @@ first frame (AV1 from `rav1e`) creates the writer after that frame.
 - `TrackTimestampScale` (deprecated) is ignored.
 - Lace timestamps without any duration information repeat the block timestamp (FFmpeg derives them
   from codec parsers).
-- Muxer: no CRC-32, Chapters, Tags, Attachments, content encodings or block additions.
+- Muxer: no CRC-32, Chapters, Tags, Attachments, content encodings or block additions in blocks
+  (a track's block addition mappings are written).
 
 ## `ogg`
 
@@ -727,7 +744,9 @@ let au: Vec<u8> = file.read_unit(&bytes, v, 0)?; // the first access unit
   counter errors, CRC errors and resyncs are reported as warnings.
 - **Program streams**: MPEG-2 and MPEG-1 packs, system headers, the program stream map (stream
   types for elementary stream ids), padding, private stream 2 (DVD navigation) skipped, private
-  stream 1 split by sub-stream id. Garbage resynchronises on the next pack or PES start code.
+  stream 1 split by sub-stream id. Garbage resynchronises on the next pack or PES start code,
+  and `read_unit` skips it the same way, so a unit whose packets lie on both sides of it reads
+  whole (ffmpeg's VCD writer ends some packs with 20 zero bytes).
 - **Streams**: MPEG-1/2 video, H.264, HEVC, MPEG-4 Part 2 (stream type 0x10), AV1 and Opus
   (stream type 0x06 with the `AV01` or `Opus` registration descriptor), MPEG audio, AAC (ADTS,
   LATM/LOAS), AC-3, E-AC-3, DTS, TrueHD, Blu-ray LPCM, DVD LPCM (format from the sub-stream

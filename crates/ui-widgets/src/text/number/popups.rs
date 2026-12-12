@@ -75,8 +75,16 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let restores = self.popup_slider_escape == PopupSliderEscape::Restore;
         // With `PopupSliderEscape::Restore`, Enter closes the slider as a press outside does, keeping the value.
         let overlay = if restores { Overlay::popover().dismiss(Dismiss::new().focus_left(true).enter(true)) } else { Overlay::popover() };
+        // A restoring slider's pointer lands on the commit decimals the field rounds its value to, so the value the field
+        // gives back is the one the drag proposed and the drag runs on; off that grid the slider would take the rounded
+        // value for the host changing it under the drag and end the drag after its first step.
+        let grid = places.filter(|_| restores).map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))));
         let edit = ui.show(popup, overlay, |ui, _| {
             let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
+            let slider = match grid {
+                Some(grid) => slider.pointer_model_step(grid),
+                None => slider,
+            };
             match step {
                 Some(step) => slider.step(step).show(ui),
                 None => slider.show(ui),

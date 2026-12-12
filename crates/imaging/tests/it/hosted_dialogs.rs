@@ -314,3 +314,17 @@ fn the_contour_editor_grabs_a_point_on_the_top_edge_from_above() {
         assert!(output.is_some_and(|output| output < 1.0), "{label} pressed above and dragged down comes off the top: {output:?}");
     }
 }
+
+#[trial]
+fn the_layer_style_preview_spans_the_button_column() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    host.borrow_mut().open(layer_style().preview_thumb(|cx, rect, _| cx.checker(rect)));
+    fixture.idle(10);
+    let ok = fixture.by_label("OK").expect("the OK button");
+    let swatch = fixture.by_role(Role::IMAGE).into_iter().find(|node| node.rect.left() >= ok.rect.left() - 1.0).expect("the preview swatch");
+    assert!(swatch.rect.top() > ok.rect.bottom(), "the preview stands under the buttons");
+    assert!(swatch.rect.width() >= ok.rect.width() - 1.0, "the preview is as wide as the button column");
+    assert!(swatch.rect.width() > 2.0 * ok.rect.height(), "the preview is larger than a colour swatch");
+    assert!((swatch.rect.height() - swatch.rect.width()).abs() <= 1.0, "the preview stays square");
+}

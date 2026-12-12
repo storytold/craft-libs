@@ -5,12 +5,12 @@ use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{CancelReason, CanvasView, Mixed, RulerUnits, TickLabels, Ticks};
 use craft_ui::canvas::{
     CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, PageFrame, Pasteboard,
-    RulerNumbers, RulerText, Rulers, Snap, StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
+    RulerNumbers, RulerStrip, RulerText, Rulers, Snap, StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::TickRank;
 use craft_ui::primitives::{Draw, PaintShape};
-use craft_ui::runtime::env::UnitKind;
+use craft_ui::runtime::env::{RootEnv, UnitKind};
 use craft_ui::style::StyleColor;
 use craft_ui::testing::{Fixture, ToolFixture, trial};
 use egui::{Color32, CornerRadius, Pos2, Rect, Shape, Vec2};
@@ -244,13 +244,31 @@ fn every_unit_halved(_: f64) -> (f64, u32) {
     (1.0, 2)
 }
 
-/// A two-digit number stacked down the vertical strip reaches the half-unit tick, which would cut it in two. The
-/// rulers leave out a stacked number a tick runs into; the level two-digit labels across the top stay.
-#[trial]
-fn no_tick_cuts_a_stacked_vertical_label() {
-    let room = Vec2::new(800.0, 900.0);
-    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(0.0, 0.0), 1.0);
-    let text = RulerText::new(RulerUnits::new(2.54 / 72.0, Ticks::Custom(every_unit_halved)), UnitKind::Centimetres);
+/// A host table that labels every unit and ticks its tenths.
+fn every_unit_in_tenths(_: f64) -> (f64, u32) {
+    (1.0, 10)
+}
+
+/// What the edge face's strips draw.
+struct StripsDrawn {
+    /// The view inside the strips.
+    content: Rect,
+    /// The numbers of the top strip, left to right.
+    top: Vec<(Rect, String)>,
+    /// The numbers of the left strip, top to bottom, each from its stacked characters.
+    left: Vec<(Rect, String)>,
+    /// The ticks of the left strip.
+    left_ticks: Vec<Rect>,
+    /// The ticks of the top strip.
+    top_ticks: Vec<Rect>,
+    /// What the glyphs of each run cover.
+    ink: Vec<Rect>,
+}
+
+/// The strips around a view of `room` points at `zoom` screen points per document unit, with the document point
+/// (`centre`, `centre`) in its middle, so both strips count the same values in `text`.
+fn strips_drawn(text: RulerText, zoom: f64, centre: f64, room: Vec2, configure: impl FnOnce(&mut Fixture)) -> StripsDrawn {
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(centre, centre), zoom);
     let content = Rc::new(Cell::new(Rect::NOTHING));
     let seen = Rc::clone(&content);
     let mut zero = Point::ZERO;
@@ -262,11 +280,27 @@ fn no_tick_cuts_a_stacked_vertical_label() {
         }
     });
     fixture.room(room);
+    configure(&mut fixture);
     fixture.settle();
     let content = content.get();
-    let (top, left) = (|rect: &Rect| rect.max.y <= content.min.y + 0.5, |rect: &Rect| rect.max.x <= content.min.x + 0.5);
-    let runs: Vec<(Rect, String)> =
-        fixture.texts().iter().filter(|run| top(&run.rect) || left(&run.rect)).map(|run| (run.rect, run.text.clone())).collect();
+    let caption = craft_ui::testing::style::tokens(craft_theme::Mode::Dark, craft_theme::Contrast::Standard).typography.caption;
+    // A run's box without the leading of its line, which a slim strip has no room for.
+    let boxed = |run: Rect| run.shrink2(Vec2::new(0.0, (run.height() - caption.size) / 2.0));
+    let mut runs: Vec<(Rect, String)> = fixture.texts().iter().map(|run| (boxed(run.rect), run.text.clone())).collect();
+    runs.sort_by(|a, b| a.0.min.y.total_cmp(&b.0.min.y));
+    let mut left: Vec<(Rect, String)> = Vec::new();
+    for (rect, text) in runs.iter().filter(|(rect, _)| rect.max.x <= content.min.x && rect.min.y >= content.min.y) {
+        match left.last_mut() {
+            // The characters of a number stand closer than two numbers do, whose tick and its pad lie between them.
+            Some((number, digits)) if rect.min.y - number.max.y < caption.size / 4.0 => {
+                *number = number.union(*rect);
+                digits.push_str(text);
+            }
+            _ => left.push((*rect, text.clone())),
+        }
+    }
+    let mut top: Vec<(Rect, String)> = runs.into_iter().filter(|(rect, _)| rect.max.y <= content.min.y && rect.min.x >= content.min.x).collect();
+    top.sort_by(|a, b| a.0.min.x.total_cmp(&b.0.min.x));
     let ticks: Vec<Rect> = fixture
         .frame_shapes()
         .iter()
@@ -274,15 +308,205 @@ fn no_tick_cuts_a_stacked_vertical_label() {
             Shape::LineSegment { points, .. } => Some(Rect::from_two_pos(points[0], points[1])),
             _ => None,
         })
-        // The painter clips the strip's ticks to it, off the corner box.
-        .filter(|tick| left(tick) && tick.height() < 0.5 && tick.min.y >= content.min.y)
         .collect();
-    assert!(!ticks.is_empty(), "the vertical strip paints ticks");
-    for (run, label) in runs.iter().filter(|(run, _)| left(run) && run.min.y >= content.min.y) {
-        let crossing: Vec<&Rect> = ticks.iter().filter(|tick| tick.intersects(run.shrink(0.5))).collect();
-        assert!(crossing.is_empty(), "the label {label:?} at {run:?} is crossed by {crossing:?}");
+    // The painter clips the strips' ticks to them, off the corner box.
+    let left_ticks =
+        ticks.iter().copied().filter(|tick| tick.max.x <= content.min.x + 0.5 && tick.height() < 0.5 && tick.min.y >= content.min.y).collect();
+    let top_ticks = ticks.into_iter().filter(|tick| tick.max.y <= content.min.y + 0.5 && tick.width() < 0.5 && tick.min.x >= content.min.x).collect();
+    let ink = fixture.frame_shapes().iter().filter(|shape| matches!(shape, Shape::Text(_))).map(Shape::visual_bounding_rect).collect();
+    StripsDrawn { content, top, left, left_ticks, top_ticks, ink }
+}
+
+impl StripsDrawn {
+    /// Asserts that the glyphs of every number lie inside the strips, clear of the `divider` points along their inner
+    /// edges.
+    fn assert_ink_inside(&self, case: &str, divider: f32) {
+        assert!(!self.ink.is_empty(), "{case}: the strips show numbers");
+        let inside = self.content.expand(divider);
+        for ink in &self.ink {
+            assert!(ink.min.x >= 0.0 && ink.min.y >= 0.0 && !ink.intersects(inside), "{case}: {ink:?} leaves the strips round {inside:?}");
+        }
     }
-    assert!(runs.iter().any(|(run, label)| top(run) && label.len() == 2), "two-digit labels stay across the top: {runs:?}");
+
+    /// Asserts that the left strip numbers the steps the top one does, each number whole, and that no tick crosses one.
+    fn assert_numbered_alike(&self, case: &str) {
+        // The first and last number of a strip may be cut by its end.
+        let inner = |numbers: &[(Rect, String)]| -> Vec<String> {
+            numbers.get(1..numbers.len().saturating_sub(1)).unwrap_or_default().iter().map(|(_, number)| number.clone()).collect()
+        };
+        let (top, left) = (inner(&self.top), inner(&self.left));
+        assert!(top.len() >= 2, "{case}: the top strip numbers its steps: {:?}", self.top);
+        assert!(
+            top.iter().all(|number| self.left.iter().any(|(_, shown)| shown == number)),
+            "{case}: the left strip shows {left:?}, the top {top:?}"
+        );
+        assert!(
+            left.iter().all(|number| self.top.iter().any(|(_, shown)| shown == number)),
+            "{case}: the left strip shows {left:?}, the top {top:?}"
+        );
+        assert!(!self.left_ticks.is_empty(), "{case}: the left strip paints ticks");
+        for (number, digits) in &self.left {
+            let crossing: Vec<&Rect> = self.left_ticks.iter().filter(|tick| tick.intersects(number.shrink(0.5))).collect();
+            assert!(crossing.is_empty(), "{case}: {digits:?} at {number:?} is crossed by {crossing:?}");
+        }
+    }
+}
+
+/// A long top number shortens the tick at its midpoint, keeping all the minor ticks under it. Both the decimal table
+/// and a host's table keep the same tick positions as beside shorter numbers.
+#[trial]
+fn top_ticks_give_way_to_long_numbers_and_keep_the_minor_ticks() {
+    for (table, zoom, centre) in [(Ticks::decimal(false), 0.6001, 1000.0), (Ticks::Custom(every_unit_in_tenths), 60.01, 100.0)] {
+        let text = RulerText::new(RulerUnits::new(1.0, table).with_labels(TickLabels::Signed), UnitKind::Points);
+        for strip in [RulerStrip::Tall, RulerStrip::Slim] {
+            for scale in [1.0, 1.25, 2.0] {
+                let drawn = |centre| {
+                    strips_drawn(text, zoom, centre, Vec2::splat(900.0), |fixture| {
+                        fixture.root_value(strip).pixels_per_point(scale);
+                    })
+                };
+                let (short, long) = (drawn(centre), drawn(100_000.0));
+                assert!(long.top.iter().any(|(_, digits)| digits.len() == 6), "the top strip shows six-character numbers");
+                assert_eq!(short.top_ticks.len(), long.top_ticks.len(), "every tick stays beside the long numbers");
+                let mut shortened = false;
+                for (before, after) in short.top_ticks.iter().zip(&long.top_ticks) {
+                    assert_eq!(before.center().x, after.center().x, "each tick keeps its position");
+                    if before.height() == TickRank::Minor.length(0.0) {
+                        assert_eq!(before, after, "each minor tick stays");
+                    } else if before.height() == TickRank::Mid.length(0.0) && after.height() == TickRank::Minor.length(0.0) {
+                        shortened = true;
+                    }
+                }
+                assert!(shortened, "{strip:?}, scale {scale}: a midpoint tick gives way to a long number");
+            }
+        }
+    }
+}
+
+/// A midpoint tick just beyond a number's box still gives way where its painted width and snapping could cross it;
+/// one further away keeps its length. The same margin applies across top ticks and left ticks.
+#[trial]
+fn ticks_allow_for_their_painted_width_and_snapping() {
+    let tokens = craft_ui::testing::style::tokens(craft_theme::Mode::Dark, craft_theme::Contrast::Standard);
+    let pad = tokens.space.gap.tight;
+    let text = RulerText::new(RulerUnits::new(1.0, Ticks::Custom(every_unit_halved)), UnitKind::Points);
+    for thin in [tokens.stroke.thin, 4.0] {
+        let sizes =
+            format!(r#"{{ "compact": {{ "stroke.thin": {thin}, "stroke.medium": {thin}, "stroke.thick": {thin}, "stroke.heavy": {thin} }} }}"#);
+        let sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes.as_bytes()).expect("the sizes are in range"));
+        for scale in [1.0, 1.25, 2.0] {
+            for horizontal in [true, false] {
+                let (centre, digits) = if horizontal { (100_000.0, "100000") } else { (10.0, "10") };
+                let drawn = |zoom| {
+                    strips_drawn(text, zoom, centre, Vec2::splat(900.0), |fixture| {
+                        let mut root = RootEnv::new();
+                        root.density = craft_theme::Size::Compact;
+                        root.sizes = std::sync::Arc::clone(&sizes);
+                        fixture.root(root).root_value(RulerStrip::Slim).pixels_per_point(scale);
+                    })
+                };
+                let number = |drawn: &StripsDrawn| {
+                    let numbers = if horizontal { &drawn.top } else { &drawn.left };
+                    numbers.iter().find(|(_, shown)| shown == digits).expect("the strip shows the chosen number").0
+                };
+                let sample = number(&drawn(100.0));
+                let extent = if horizontal { sample.width() } else { sample.height() };
+                let margin = (craft_ui::style::RuleWidth::Points(thin).points(scale) + 1.0 / scale) / 2.0;
+                for (distance, rank) in [(margin / 2.0, TickRank::Minor), (margin * 1.5, TickRank::Mid)] {
+                    let zoom = f64::from(2.0 * (pad + extent + distance));
+                    let drawn = drawn(zoom);
+                    let number = number(&drawn);
+                    let end = if horizontal { number.right() } else { number.bottom() };
+                    let ticks = if horizontal { &drawn.top_ticks } else { &drawn.left_ticks };
+                    let along = |tick: &Rect| if horizontal { tick.center().x } else { tick.center().y };
+                    let tick = ticks
+                        .iter()
+                        .min_by(|a, b| (along(a) - end - distance).abs().total_cmp(&(along(b) - end - distance).abs()))
+                        .expect("the strip paints ticks");
+                    let length = if horizontal { tick.height() } else { tick.width() };
+                    assert_eq!(length, rank.length(0.0), "thin {thin}, scale {scale}, horizontal {horizontal}, distance {distance}");
+                }
+            }
+        }
+    }
+}
+
+/// A two-digit number stacked down the vertical strip reaches the half-unit tick, which would cut it in two: the tick
+/// gives way to the number, in a tall strip and a slim one.
+#[trial]
+fn a_tick_that_would_cut_a_stacked_number_gives_way_to_it() {
+    let text = RulerText::new(RulerUnits::new(2.54 / 72.0, Ticks::Custom(every_unit_halved)), UnitKind::Centimetres);
+    for strip in [RulerStrip::Tall, RulerStrip::Slim] {
+        let drawn = strips_drawn(text, 1.0, 500.0, Vec2::splat(900.0), |fixture| {
+            fixture.root_value(strip);
+        });
+        assert!(drawn.left.iter().any(|(_, number)| number.len() == 2), "{strip:?}: the left strip shows two-digit numbers: {:?}", drawn.left);
+        drawn.assert_numbered_alike(&format!("{strip:?}"));
+    }
+}
+
+/// The left strip numbers the steps the top one does where its stacked numbers are three digits long or more: zoomed
+/// out, at a zoom whose labelled steps are near their least distance, and zoomed in to fractions left of the zero point.
+#[trial]
+fn both_strips_number_the_same_steps() {
+    let signed = |per_doc: f64, kind| RulerText::new(RulerUnits::new(per_doc, Ticks::decimal(false)).with_labels(TickLabels::Signed), kind);
+    let cases = [
+        (signed(25.4 / 72.0, UnitKind::Millimetres), 1.3507, 900.0),
+        (signed(1.0, UnitKind::Points), 0.1, -20_000.0),
+        (signed(1.0, UnitKind::Points), 24.5, -120.0),
+    ];
+    for strip in [RulerStrip::Tall, RulerStrip::Slim] {
+        for (text, zoom, centre) in cases {
+            for scale in [1.0, 1.25, 2.0] {
+                let drawn = strips_drawn(text, zoom, centre, Vec2::splat(900.0), |fixture| {
+                    fixture.root_value(strip).pixels_per_point(scale);
+                });
+                drawn.assert_numbered_alike(&format!("{strip:?}, zoom {zoom}, {scale} pixels per point"));
+            }
+        }
+    }
+}
+
+/// Slim strips are thinner than tall ones and still hold their numbers: each number lies inside its strip, and the
+/// strip is at least a press target thick, so a guide is still dragged out of it.
+#[trial]
+fn slim_strips_are_thinner_and_hold_their_numbers() {
+    let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    for density in [craft_theme::Size::Compact, craft_theme::Size::Comfortable] {
+        let drawn = |strip: RulerStrip| {
+            strips_drawn(text, 1.0, 600.0, Vec2::splat(900.0), |fixture| {
+                fixture.density(density).root_value(strip);
+            })
+        };
+        let (tall, slim) = (drawn(RulerStrip::Tall), drawn(RulerStrip::Slim));
+        assert!(slim.content.min.x < tall.content.min.x, "{density:?}: a slim strip is thinner: {:?} against {:?}", slim.content, tall.content);
+        assert_eq!(slim.content.min.x, slim.content.min.y, "{density:?}: the corner stays square");
+        let tokens = craft_ui::testing::style::tokens(craft_theme::Mode::Dark, craft_theme::Contrast::Standard);
+        assert!(slim.content.min.x >= tokens.size.hit.target, "{density:?}: a slim strip is a press target");
+        slim.assert_ink_inside(&format!("{density:?}"), tokens.stroke.thin);
+        slim.assert_numbered_alike(&format!("{density:?}"));
+    }
+}
+
+/// An app's own sizes do not take the numbers out of a slim strip: a label line set taller than its glyphs, and a wide
+/// divider, which the strip grows by, so that it covers no number.
+#[trial]
+fn slim_strips_keep_their_numbers_under_an_apps_sizes() {
+    const DIVIDER: f32 = 8.0;
+    let sizes = format!(
+        r#"{{ "compact": {{ "typography.caption.line_height": 40, "stroke.thin": {DIVIDER}, "stroke.medium": {DIVIDER},
+            "stroke.thick": {DIVIDER}, "stroke.heavy": {DIVIDER} }} }}"#
+    );
+    let sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes.as_bytes()).expect("the sizes are in range"));
+    let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let drawn = strips_drawn(text, 1.0, 600.0, Vec2::splat(900.0), |fixture| {
+        let mut root = RootEnv::new();
+        root.density = craft_theme::Size::Compact;
+        root.sizes = sizes;
+        fixture.root(root).root_value(RulerStrip::Slim);
+    });
+    drawn.assert_numbered_alike("an app's sizes");
+    drawn.assert_ink_inside("an app's sizes", DIVIDER);
 }
 
 /// The shapes a settled frame of rulers draws, their zero point `locked` or not, under the app's `mark`.

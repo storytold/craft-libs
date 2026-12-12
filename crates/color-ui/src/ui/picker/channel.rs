@@ -5,10 +5,11 @@ use std::ops::RangeInclusive;
 
 use craft_behavior::press::MULTI_CLICK_TIME;
 use craft_behavior::{Axis, Metrics, PartKey, PressPhase, Sense};
+use craft_i18n::Format;
 use craft_theme::{Channel, ChannelPrecision, ColorModel, Srgba};
 use craft_ui::contract::{
-    Bind, Common, Component, Cx, DisabledLook, EditResponse, Gap, GlyphLabel, LabelKind, MeasureCx, NoValue, Outcome, PartsCx, Pointer as _, Role,
-    Show as _, ShowContainer as _, SideLabel, Sizing,
+    Access, Accessible as _, Bind, Common, Component, Cx, DisabledLook, EditResponse, Focus as _, Gap, GlyphLabel, LabelKind, MeasureCx, Name,
+    NoValue, Outcome, PartsCx, Pointer as _, Politeness, Remember as _, Role, Show as _, ShowContainer as _, SideLabel, Sizing,
 };
 use craft_ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
@@ -16,9 +17,11 @@ use craft_ui::primitives::{PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::memory::sub;
 use craft_ui::runtime::pointer;
-use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx};
 use craft_ui::value_drag::{SliderThumb, TrackFace};
 use egui::{Color32, CornerRadius, Ui, Vec2};
+
+use super::ColorPickerWords;
 
 /// How a channel's value steps and settles: a channel's or the alpha's.
 #[derive(Clone, Debug, PartialEq)]
@@ -222,7 +225,8 @@ pub struct ChannelRow<'a> {
 pub struct ChannelRowOutput {
     /// The edit of the slider or the field, `None` when the row did not run.
     pub edit: Option<EditResponse<f64>>,
-    /// The units cell was double-clicked in this pass: the host switches the units the row counts in.
+    /// The units cell was double-clicked, or activated with the keyboard or by assistive technology, in this pass: the
+    /// host switches the units the row counts in.
     pub units_double_clicked: bool,
 }
 
@@ -270,10 +274,11 @@ impl<'a> ChannelRow<'a> {
     }
 
     /// Shows the row with a blank units cell after the number field, for a row whose host can switch the units the
-    /// value counts in: the edit of the slider or the field, and whether the cell was double-clicked. The cell is
-    /// highlighted under the pointer and takes no keyboard focus, so the host offers the same switch as a command; in
-    /// a disabled container it does not report a double click. The slider gives up the cell's width, so the row keeps
-    /// its width.
+    /// value counts in: the edit of the slider or the field, and whether the cell was double-clicked or activated. The
+    /// cell is highlighted under the pointer and is a button after the number field in the focus order, named
+    /// `<row> units` with the row's units as its value; Enter, Space and an assistive-technology click activate it.
+    /// A switch made while the cell does not hold the focus is announced with the units the row shows on the next
+    /// pass. In a disabled container it reports neither. The slider gives up the cell's width, so the row keeps its width.
     pub fn show_with_units(self, ui: &mut Ui) -> ChannelRowOutput {
         self.show_row(ui, true)
     }
@@ -301,50 +306,97 @@ impl<'a> ChannelRow<'a> {
         if !units_cell {
             return ChannelRowOutput { edit: field(ui), units_double_clicked: false };
         }
+        let (range, decimals) = (rule.range.clone(), rule.decimals);
         let shown = Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
             let edit = field(ui);
-            let cell = UnitsCell::new().show(ui);
-            (edit, cell.double_clicked)
+            let cell = UnitsCell::new(label.clone(), unit, (range.clone(), decimals)).show(ui);
+            (edit, cell.switched)
         });
         let (edit, units_double_clicked) = shown.inner.unwrap_or((None, false));
         ChannelRowOutput { edit, units_double_clicked }
     }
 }
 
-/// The units cell's one part, which takes the pointer.
+/// The units cell's one part, which takes the pointer; the cell's own node holds the focus stop.
 const UNITS: PartKey = PartKey::new("units");
 
-/// The style of a units cell: its size.
+/// The style of a units cell: its size and its focus ring.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct UnitsCellStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
     /// The cell's size: `size.icon.glyph_sm` wide, a control high, so it fills the row's line.
     size: Vec2,
 }
 
 /// The blank cell after a channel row's number field ([`ChannelRow::show_with_units`]): highlighted under the pointer, it
-/// reports a double click. It has no keyboard stop and no node: the host's command that switches the units is its
-/// keyboard path.
+/// reports a double click. It is a button in the focus order, named after its row with the row's units as its value,
+/// and Enter, Space or an assistive-technology click switch the units as the double click does.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
-#[component(sample = UnitsCell::new)]
+#[component(sample = UnitsCell::sample)]
 struct UnitsCell {
     #[common]
     common: Common,
-    double_clicked: bool,
+    /// The row's name.
+    channel: Label,
+    /// What the row's number counts.
+    unit: ChannelUnit,
+    /// The row's range and the decimals its field shows: the value read while the row counts plain numbers.
+    range: (RangeInclusive<f64>, u8),
+    switched: bool,
 }
 
 impl UnitsCell {
-    fn new() -> Self {
-        UnitsCell { common: Common::new(), double_clicked: false }
+    fn new(channel: Label, unit: ChannelUnit, range: (RangeInclusive<f64>, u8)) -> Self {
+        UnitsCell { common: Common::new(), channel, unit, range, switched: false }
+    }
+
+    fn sample() -> Self {
+        Self::new(Label::from("Red"), ChannelUnit::None, (0.0..=255.0, 0))
+    }
+
+    /// The units the row counts in, as assistive technology reads them, with the range's ends in `format`'s digits.
+    fn units_text(&self, words: &ColorPickerWords, format: &Format) -> String {
+        match self.unit {
+            ChannelUnit::Percent => words.units_percent.as_str().to_owned(),
+            ChannelUnit::Degrees => words.units_degrees.as_str().to_owned(),
+            ChannelUnit::Text(text) => text.to_owned(),
+            ChannelUnit::None => {
+                let (range, decimals) = (&self.range.0, usize::from(self.range.1));
+                let min = range_text(*range.start(), decimals, format);
+                let max = range_text(*range.end(), decimals, format);
+                words.units_range.fill(&[("min", &min), ("max", &max)])
+            }
+        }
+    }
+
+    /// The cell's accessible name: "Red units".
+    fn name(&self, cx: &Cx<'_, Self>, words: &ColorPickerWords) -> String {
+        let channel = cx.env.resolve(&self.channel).as_str().to_owned();
+        words.units.fill(&[("channel", &channel)])
     }
 }
 
-/// What a units cell reports: its response and whether it was double-clicked in this pass.
+/// Formats an endpoint in the locale with at least the field's decimal places.
+/// Uses the decimal places in its shortest round-trip display when it needs more.
+fn range_text(value: f64, minimum: usize, format: &Format) -> String {
+    let text = value.to_string();
+    let decimals = text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+    format.number_ungrouped(value, minimum.max(decimals))
+}
+
+/// Whether the units cell switched the units in the last pass without holding the focus, so this pass announces the
+/// units the host now shows.
+#[derive(Clone, Default)]
+struct AnnounceUnits(bool);
+
+/// What a units cell reports: its response and whether it was double-clicked or activated in this pass.
 struct UnitsCellOutput {
     response: egui::Response,
-    double_clicked: bool,
+    switched: bool,
 }
 
 impl Outcome for UnitsCellOutput {
@@ -356,29 +408,42 @@ impl Outcome for UnitsCellOutput {
 }
 
 impl Component for UnitsCell {
-    const ROLE: Role = Role::None;
+    const ROLE: Role = Role::BUTTON;
+    const SHOWS_LABEL: bool = false;
     const OVERLAYS: bool = false;
-    const STOPS: bool = false;
     type Style = UnitsCellStyle;
     type Output = UnitsCellOutput;
 
     fn style(cx: &StyleCx<'_>, _: UnitsCellStyleKey) -> UnitsCellStyle {
-        UnitsCellStyle { metrics: Metrics::new(), size: Vec2::new(cx.tokens.size.icon.glyph_sm, cx.control().height) }
+        UnitsCellStyle { metrics: Metrics::new(), focus: cx.focus_look(), size: Vec2::new(cx.tokens.size.icon.glyph_sm, cx.control().height) }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         cx.style.size
     }
 
+    /// The cell's node is its focus stop and offers the click; the part over the whole cell takes the pointer.
     fn sense(&self) -> Sense {
-        Sense::empty()
+        Sense::CLICK | Sense::FOCUS
     }
 
     fn parts(&mut self, rect: egui::Rect, cx: &mut PartsCx<'_, Self>) {
-        cx.part(UNITS, rect).sense(Sense::CLICK).state_layer().pointer_only("the host's command switches the units");
+        cx.part(UNITS, rect).sense(Sense::CLICK).state_layer().pointer_only("the cell's own focus stop switches the units with Enter or Space");
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // A switch made while the cell did not hold the focus is announced with the units the host shows after it.
+        if std::mem::take(&mut cx.memory::<AnnounceUnits>().0) {
+            let words = cx.env.words::<ColorPickerWords>();
+            let (name, units) = (self.name(cx, &words), self.units_text(&words, cx.env.format()));
+            cx.announce(words.units_changed.fill(&[("name", &name), ("units", &units)]), Politeness::Polite);
+        }
+        // Enter, Space and an assistive-technology click switch the units; a single pointer click does not.
+        if cx.activation().is_some_and(|activation| activation.by_key) {
+            self.switched = true;
+            cx.memory::<AnnounceUnits>().0 = !cx.is_focused();
+            return;
+        }
         let first = sub(cx.core.id, "units-first-click");
         // A press off the cell ends the cell's click run, even when it starts a new count that the next click on the
         // cell continues.
@@ -391,14 +456,21 @@ impl Component for UnitsCell {
         let earlier = *cx.core.memory.shown::<Option<(f64, u32)>>(first);
         let follows = earlier.is_some_and(|(time, clicks)| start.clicks == clicks + 1 && start.time - time <= MULTI_CLICK_TIME);
         if start.clicks >= 2 && follows {
-            self.double_clicked = true;
+            self.switched = true;
+            cx.memory::<AnnounceUnits>().0 = !cx.is_focused();
             *cx.core.memory.shown::<Option<(f64, u32)>>(first) = None;
         } else {
             *cx.core.memory.shown::<Option<(f64, u32)>>(first) = Some((start.time, start.clicks));
         }
     }
 
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        let words = cx.env.words::<ColorPickerWords>();
+        access.name(Name::Text(self.name(cx, &words)));
+        access.value(self.units_text(&words, cx.env.format()));
+    }
+
     fn finish(self, cx: Cx<'_, Self>) -> UnitsCellOutput {
-        UnitsCellOutput { response: cx.response.clone(), double_clicked: self.double_clicked }
+        UnitsCellOutput { response: cx.response.clone(), switched: self.switched }
     }
 }
