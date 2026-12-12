@@ -35,8 +35,9 @@ const MAX_STEPS: usize = 20_000_000;
 const MAX_STACK: usize = 1 << 20;
 const MAX_MEMO: usize = 1 << 22;
 const MAX_ITEMS: usize = 1 << 24;
-/// Most bytes set aside for dictionaries and lists and what their items hold: each is kept until the description is read,
-/// even once nothing refers to it, and one that holds a single item has room for several.
+/// Most bytes set aside for dictionaries and lists and what their items hold, and for tuples as they are made: each
+/// dictionary or list is kept until the description is read, even once nothing refers to it, and one that holds a single
+/// item has room for several.
 const MAX_RETAINED: usize = 256 << 20;
 /// Bytes charged for an empty dictionary or list, and for each item put in one: the most a container that doubles as it
 /// grows sets aside for it (a key index also keeps some of its slots free).
@@ -133,10 +134,10 @@ struct Machine<'a> {
     retained: usize,
 }
 
-/// Charge `bytes` to the budget of dictionaries and lists, before they are set aside.
+/// Charge `bytes` to the budget of dictionaries, lists and tuples, before they are set aside.
 fn retain(retained: &mut usize, bytes: usize) -> Result<(), Error> {
     *retained = retained.saturating_add(bytes);
-    if *retained > MAX_RETAINED { format("the description's dictionaries and lists take too much memory") } else { Ok(()) }
+    if *retained > MAX_RETAINED { format("the description's dictionaries, lists and tuples take too much memory") } else { Ok(()) }
 }
 
 /// About how many bytes a copy of `v` takes: the value itself, and what it holds on the heap (dictionaries and lists are
@@ -175,8 +176,10 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// A tuple of `items`, refused when tuples are nested too deeply.
-    fn tuple(items: Vec<Value>) -> Result<Value, Error> {
+    /// A tuple of the stack's entries from `from` up, taken off it. Refused when tuples are nested too deeply.
+    fn tuple(&mut self, from: usize) -> Result<Value, Error> {
+        retain(&mut self.retained, self.stack.len().saturating_sub(from).saturating_mul(size_of::<Value>()))?;
+        let items = self.stack.split_off(from);
         let inner = items.iter().map(|v| if let Value::Tuple(_, d) = v { *d } else { 0 }).max().unwrap_or(0);
         if inner >= MAX_DEPTH {
             return format("tuples are nested too deeply");
@@ -247,10 +250,14 @@ impl<'a> Machine<'a> {
         self.stack.last_mut().ok_or_else(|| Error::Format("the description uses an empty stack".into()))
     }
 
+    /// Where the topmost mark is on the stack.
+    fn mark(&self) -> Result<usize, Error> {
+        self.stack.iter().rposition(|v| *v == Value::Mark).ok_or_else(|| Error::Format("a mark is missing".into()))
+    }
+
     /// Everything above the topmost mark, which is removed.
     fn pop_mark(&mut self) -> Result<Vec<Value>, Error> {
-        let Some(m) = self.stack.iter().rposition(|v| *v == Value::Mark) else { return format("a mark is missing") };
-        let items = self.stack.split_off(m + 1);
+        let items = self.stack.split_off(self.mark()? + 1);
         self.stack.pop();
         Ok(items)
     }
@@ -282,6 +289,10 @@ impl<'a> Machine<'a> {
             return format("a dictionary has a key without a value");
         }
         self.count(items.len())?;
+        // Python would set numbers of the tensor here, so the ones stored are not the tensor's
+        if matches!(self.top()?, Value::TensorRef { .. } | Value::Storage { .. }) {
+            return format("a tensor or its storage has items set, which this reader does not apply");
+        }
         if let Value::Dict(d) = *self.top()? {
             let (Some(dict), Some(keys)) = (self.dicts.get_mut(d), self.keys.get_mut(d)) else { return format("a dictionary is missing") };
             let mut it = items.into_iter();
@@ -514,19 +525,19 @@ impl<'a> Machine<'a> {
                     self.push(Value::Bytes)?
                 }
                 b't' => {
-                    let items = self.pop_mark()?;
-                    self.count(items.len())?;
-                    let t = Self::tuple(items)?;
+                    let from = self.mark()? + 1;
+                    self.count(self.stack.len() - from)?;
+                    let t = self.tuple(from)?;
+                    self.pop()?; // the mark
                     self.push(t)?
                 }
                 0x85..=0x87 => {
                     let n = usize::from(op - 0x84);
                     let Some(from) = self.stack.len().checked_sub(n) else { return format("a tuple takes more than the stack has") };
-                    let items = self.stack.split_off(from);
-                    if items.contains(&Value::Mark) {
+                    if self.stack.iter().skip(from).any(|v| *v == Value::Mark) {
                         return format("a tuple takes a mark");
                     }
-                    let t = Self::tuple(items)?;
+                    let t = self.tuple(from)?;
                     self.push(t)?
                 }
                 b'c' => {
@@ -984,6 +995,33 @@ mod tests {
         }
     }
 
+    /// Python sets items of a tensor, or of the storage it is made from, as it reads them: the numbers stored are then
+    /// not the tensor's.
+    #[test]
+    fn items_set_on_a_tensor_or_its_storage_are_refused() {
+        let w = tensor("0", Some(0), &[2], &[1], None);
+        let at = w.iter().position(|&b| b == b'Q').unwrap() + 1;
+        for set in [b"K\x00K\x05s".as_slice(), b"(K\x00K\x05u"] {
+            let on_tensor = [&w, set].concat();
+            let on_storage = [&w[..at], set, &w[at..]].concat();
+            for changed in [on_tensor, on_storage] {
+                assert!(matches!(describe(&bare(&[(b"w", changed)])), Err(Error::Format(m)) if m.contains("items set")));
+            }
+            // items set on an object this reader does not know are still left out
+            let unknown = [b"cposixpath\nPath\n)R".as_slice(), set].concat();
+            assert_eq!(describe(&bare(&[(b"other", unknown), (b"w", w.clone())])).map(|w| w.len()), Ok(1));
+        }
+    }
+
+    /// The memory budgets are for hostile files: as many tensors as an archive can hold storages for fit in them.
+    #[test]
+    fn a_checkpoint_of_very_many_tensors_fits_the_budgets() {
+        let names: Vec<String> = (0..MAX_FILES).map(|i| format!("model.layers.{i}.self_attention.projection.weight")).collect();
+        let entries: Vec<_> =
+            names.iter().enumerate().map(|(i, n)| (n.as_bytes(), tensor(&i.to_string(), Some(0), &[2, 3, 4, 5], &[60, 20, 5, 1], None))).collect();
+        assert_eq!(describe(&bare(&entries)).map(|w| w.len()), Ok(names.len()));
+    }
+
     #[test]
     fn hostile_pickles_are_errors_never_panics() {
         let good = pickle(&[("w", "0", 0, &[4])]);
@@ -1033,6 +1071,12 @@ mod tests {
             assert!(matches!(describe(&made), Err(Error::Format(m)) if m.contains("too much memory")));
             let few = [&[0x80, 2], each.repeat(times / 100).as_slice(), b"}."].concat();
             assert_eq!(describe(&few).map(|w| w.len()), Ok(0), "fewer of them are read");
+        }
+        // tuples are charged as they are made, marked or of a fixed length, wherever they end up
+        let marked = [b"(".to_vec(), b"N".repeat(1000), b"t0".to_vec()].concat();
+        for (each, times) in [(marked.as_slice(), 5_000), (b"NNN\x870".as_slice(), 1_500_000)] {
+            let made = [&[0x80, 2], each.repeat(times).as_slice(), b"}."].concat();
+            assert!(matches!(describe(&made), Err(Error::Format(m)) if m.contains("too much memory")));
         }
         // what the items hold counts too: copies within their own budget, with a long literal, in a list, as values, and as
         // the values of one key set again and again
