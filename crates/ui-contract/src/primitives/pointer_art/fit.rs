@@ -2,7 +2,7 @@
 
 use super::ICON_UNITS;
 use craft_behavior::{PaintedCursor, PointerGlyph};
-use egui::{Pos2, Rect, Vec2, vec2};
+use egui::{Rect, Vec2, vec2};
 
 /// A compact pointer's size as a share of the art's: the tool icon box is 20 pixels instead of 24, and the arrow stands
 /// 17 pixels tall instead of 20, at one device pixel per point.
@@ -106,6 +106,15 @@ impl Fit {
         [a - end, b + end]
     }
 
+    /// An arrowhead from the middle of its base to its tip, and its half width: on whole pixels, as [`Fit::line`] puts its
+    /// shaft, for one along an axis; as they are for another.
+    pub(crate) fn head(self, base: Vec2, tip: Vec2, half_width: f32) -> ([Vec2; 2], f32) {
+        if !along_axis(base, tip) {
+            return ([base, tip], half_width);
+        }
+        (self.line(base, tip), self.nearest_arm(half_width) + self.end() / self.pixels)
+    }
+
     /// `points` on whole pixels when an edge of the shape runs along an axis, so the edge is not split between two pixel
     /// columns; a turned shape keeps its points.
     pub(crate) fn shape(self, points: Vec<Vec2>) -> Vec<Vec2> {
@@ -118,10 +127,9 @@ impl Fit {
         Rect::from_min_max(self.snap(rect.min.to_vec2()).to_pos2(), self.snap(rect.max.to_vec2()).to_pos2())
     }
 
-    /// `rect` with its sides on the edges between pixels, for a filled shape.
-    pub(crate) fn filled(self, rect: Rect) -> Rect {
-        let edge = |corner: Pos2| ((corner.to_vec2() * self.pixels + Vec2::splat(self.end())).round() - Vec2::splat(self.end())) / self.pixels;
-        Rect::from_min_max(edge(rect.min).to_pos2(), edge(rect.max).to_pos2())
+    /// The `corner` of a filled shape moved to the nearest one between pixels.
+    pub(crate) fn filled(self, corner: Vec2) -> Vec2 {
+        ((corner * self.pixels + Vec2::splat(self.end())).round() - Vec2::splat(self.end())) / self.pixels
     }
 
     /// The side an icon of `side` takes: the even number of pixels within it, in art points.
