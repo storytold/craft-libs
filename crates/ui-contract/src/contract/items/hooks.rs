@@ -554,7 +554,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let members_ui = C::MEMBERS.then(|| {
                 let builder = UiBuilder::new().max_rect(rows_rect).layout(child::column_layout(rtl)).scope_id(sub(id, "members"));
                 let members_ui = alloc::child(ui, builder);
-                let installed = Env::install_for(&members_ui, base_env.derive_local(|_| {}));
+                let installed = Env::install_for(&members_ui, base_env.clone());
                 (members_ui, installed)
             });
             let mut members = Vec::new();
