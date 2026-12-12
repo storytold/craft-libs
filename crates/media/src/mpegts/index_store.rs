@@ -18,19 +18,28 @@
 //! [`crate::source::ReadSeekSource`]) does not use the store: it is scanned at every open. An edit
 //! that keeps the length, the first and last 64 KiB and the content version (on Windows, a write
 //! that sets the modification time back) is not seen: an open then gives the index saved before
-//! it. The content version is read before anything else of the file, and again before a saved index
+//! it.
+//!
+//! The same three tell one file from another; the store knows no path or name. Two sources that
+//! differ only between those 64 KiB and have the same content version are one file to it, and the
+//! second is given the index of the first. A source of an app's own whose versions are not unique
+//! to the file (a revision number, a counter) must add to them what names the file (a path, an id).
+//!
+//! The content version is read before anything else of the file, and again before a saved index
 //! is used: that of a file written while it was loaded is not, and the file is read anew from its
-//! first bytes and scanned. It is also read again after a scan, and the index is saved only when it
-//! is the one the key was made from: the index of a file written during the scan is not saved.
+//! first bytes (once more for each write meanwhile, up to a few times) and scanned. It is also read
+//! again after a scan, and the index is saved only when it is the one the key was made from: the
+//! index of a file written during the scan is not saved.
 //!
 //! A saved index starts with the version of its form and the craft-media version that wrote it, and
 //! ends with a checksum of all of it: an index of another version, or one damaged in the store, is
 //! not used. Saved tables are also checked before they are used: every count against the bytes that
-//! hold it, every unit's packet against the file's length, stream ids against the format, the
-//! format against the one the file's first bytes show, and a spread of every stream's units must
-//! start at one of that stream's packets in the file (a transport stream packet of its PID, a
-//! program stream PES packet of its stream id). Anything that does not fit is ignored, and the file
-//! is scanned and saved again.
+//! hold it, every unit's packet against the file's length and its offset in the packet against what
+//! a packet can hold, stream ids against the format, the format against the one the file's first
+//! bytes show, and a spread of every stream's units must start inside one of that stream's packets
+//! in the file (a transport stream packet of its PID, a program stream PES packet of its stream id
+//! and, in private stream 1, its sub-stream id). Anything that does not fit is ignored, and the
+//! file is scanned and saved again.
 
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -41,7 +50,8 @@ use super::{ByteSource, Codec, File, Format, LpcmFormat, OpusConfig, OpusTrim, P
 ///
 /// A file is known by its length, hashes of its first and last 64 KiB and the source's
 /// [`ByteSource::content_version`]. A source without a content version (an in-memory buffer) does
-/// not use the store, and an edit that changes none of these is not seen.
+/// not use the store, and an edit that changes none of these is not seen. Two files that have all
+/// of these in common are one file to the store.
 pub trait IndexStore: Send + Sync {
     /// The index saved under `key`, when there is one.
     fn load(&self, key: &str) -> Option<Vec<u8>>;
@@ -321,6 +331,10 @@ pub(crate) fn decode(bytes: &[u8], len: u64) -> Option<File> {
         warnings.push(r.text()?.to_owned());
     }
     let count = r.count(STREAM_BYTES)?;
+    // a scan gives no program stream without a stream
+    if count == 0 && matches!(format, Format::Ps { .. }) {
+        return None;
+    }
     let mut streams = Vec::with_capacity(count);
     for _ in 0..count {
         streams.push(stream(&mut r, format, len)?);
@@ -358,16 +372,17 @@ fn stream(r: &mut Reader<'_>, format: Format, len: u64) -> Option<Stream> {
     let av1c = if r.flag()? { Some(r.take(4)?.try_into().ok()?) } else { None };
     let pes_packets = r.u64()?;
     let skipped_bytes = r.u64()?;
-    // what a unit's packet holds at least: a whole transport stream packet, a PES packet header
-    let room = match format {
-        Format::Ts { packet_size, .. } => u64::try_from(packet_size).ok()?,
-        Format::Ps { .. } => 6,
+    // what a unit's packet holds at least (a whole transport stream packet, a PES packet header),
+    // and how many of the stream's bytes it holds at most: the unit starts at one of them
+    let (room, most) = match format {
+        Format::Ts { packet_size, .. } => (u64::try_from(packet_size).ok()?, 184),
+        Format::Ps { .. } => (6, u32::from(u16::MAX)),
     };
     let count = r.count(UNIT_BYTES)?;
     let mut units = Vec::with_capacity(count);
     for _ in 0..count {
         let u = unit(r)?;
-        if u.pos.checked_add(room).is_none_or(|end| end > len) {
+        if u.pos.checked_add(room).is_none_or(|end| end > len) || u.offset >= most {
             return None;
         }
         units.push(u);
@@ -433,30 +448,25 @@ fn unit(r: &mut Reader<'_>) -> Option<Unit> {
 }
 
 /// Whether a saved index fits the file `src` holds, whose first bytes show `format`: the same
-/// format, and a spread of every stream's units start at one of the stream's packets (a transport
-/// stream packet of its PID, a PES packet of its stream id).
+/// format, and a spread of every stream's units start inside one of the stream's packets (a
+/// transport stream packet of its PID, a PES packet of its stream id and sub-stream id).
 pub(crate) fn fits<S: ByteSource + ?Sized>(file: &File, format: Format, src: &S) -> bool {
     file.format == format
         && file
             .streams
             .iter()
-            .all(|s| units_to_check(s.units.len()).all(|i| s.units.get(i).is_some_and(|u| starts_a_packet(src, format, s.id, u.pos))))
+            .all(|s| units_to_check(s.units.len()).all(|i| s.units.get(i).is_some_and(|u| starts_in_a_packet(src, format, s.id, u))))
 }
 
-/// Whether one of the packets of the stream `id` starts at `pos` in a file of `format`.
-fn starts_a_packet<S: ByteSource + ?Sized>(src: &S, format: Format, id: StreamId, pos: u64) -> bool {
-    match (format, id) {
-        (Format::Ts { sync_offset, .. }, StreamId::Pid(pid)) => {
-            let mut b = [0u8; 3];
-            let read = u64::try_from(sync_offset).ok().and_then(|o| pos.checked_add(o)).is_some_and(|at| src.read_at(at, &mut b).is_ok());
-            read && b[0] == 0x47 && u16::from_be_bytes([b[1] & 0x1F, b[2]]) == pid
-        }
-        (Format::Ps { .. }, StreamId::Ps { stream_id, .. }) => {
-            let mut b = [0u8; 4];
-            src.read_at(pos, &mut b).is_ok() && b == [0, 0, 1, stream_id]
-        }
-        _ => false,
-    }
+/// Whether one of the packets of the stream `id` starts where unit `u` says, in a file of
+/// `format`, and holds the unit's first byte.
+fn starts_in_a_packet<S: ByteSource + ?Sized>(src: &S, format: Format, id: StreamId, u: &Unit) -> bool {
+    let held = match (format, id) {
+        (Format::Ts { sync_offset, .. }, StreamId::Pid(pid)) => super::ts::packet_bytes(src, sync_offset, pid, u.pos),
+        (Format::Ps { .. }, StreamId::Ps { stream_id, sub_id }) => super::ps::packet_bytes(src, stream_id, sub_id, u.pos),
+        _ => None,
+    };
+    held.is_some_and(|held| usize::try_from(u.offset).is_ok_and(|offset| offset < held))
 }
 
 /// Which of `count` units are checked against the file: up to [`UNIT_CHECKS`] spread over the
@@ -652,6 +662,9 @@ mod tests {
         };
         assert!(refused(&|f| f.streams[0].units[1].pos = LEN - 191), "a packet past the end of the file");
         assert!(refused(&|f| f.streams[0].units[1].pos = u64::MAX), "a position that overflows");
+        assert!(refused(&|f| f.streams[0].units[1].offset = 184), "an offset past a transport stream packet");
+        assert!(!refused(&|f| f.streams[0].units[1].offset = 183), "the last byte of one");
+        assert!(!refused(&|f| f.streams.clear()), "a transport stream whose program names no stream");
         assert!(refused(&|f| f.streams[0].id = StreamId::Pid(0x2000)), "a PID wider than 13 bits");
         assert!(refused(&|f| f.streams[0].id = StreamId::Ps { stream_id: 0xE0, sub_id: None }), "a program stream id in a transport stream");
         assert!(refused(&|f| f.format = Format::Ts { packet_size: 188, sync_offset: 4 }), "a packet layout `sniff` never gives");
@@ -663,8 +676,13 @@ mod tests {
         ps.streams[0].units[0].pos = LEN - 5;
         assert!(decode(&encode(&ps, LEN).expect("encodes"), LEN).is_none(), "a PES header past the end of the file");
         ps.streams[0].units[0].pos = 0;
+        ps.streams[0].units[0].offset = 65_535;
+        assert!(decode(&encode(&ps, LEN).expect("encodes"), LEN).is_none(), "an offset past the longest PES packet");
+        ps.streams[0].units[0].offset = 0;
         ps.streams[1].id = StreamId::Pid(0x100);
         assert!(decode(&encode(&ps, LEN).expect("encodes"), LEN).is_none(), "a PID in a program stream");
+        ps.streams.clear();
+        assert!(decode(&encode(&ps, LEN).expect("encodes"), LEN).is_none(), "a program stream without streams");
         // Unknown unit flags (the last stream's one unit is the last bytes).
         let mut flagged = body.to_vec();
         let at = flagged.len() - UNIT_BYTES;

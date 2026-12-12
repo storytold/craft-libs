@@ -288,6 +288,29 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, mpeg1: bool) -> Result<File>
     Ok(File { format: Format::Ps { mpeg1 }, streams: out, program: None, pcr_range: scr.range(), warnings })
 }
 
+/// The elementary stream bytes of the PES packet `pkt`, whose stream id is `stream_id`. `None` when
+/// it is another sub-stream's, or its header is malformed.
+fn es_bytes(pkt: &[u8], stream_id: u8, sub_id: Option<u8>) -> Option<&[u8]> {
+    let payload = pkt.get(pes::parse(pkt)?.header_len..).unwrap_or(&[]);
+    if stream_id != 0xBD {
+        return Some(payload);
+    }
+    (payload.first().copied() == sub_id).then(|| payload.get(sub_id.map_or(0, sub_header)..).unwrap_or(&[]))
+}
+
+/// How many elementary stream bytes of the stream the PES packet at `pos` holds, as [`read`] takes
+/// them. `None` when no whole packet of that stream starts there.
+pub(crate) fn packet_bytes<S: ByteSource + ?Sized>(src: &S, stream_id: u8, sub_id: Option<u8>, pos: u64) -> Option<usize> {
+    let mut head = [0u8; 6];
+    src.read_at(pos, &mut head).ok()?;
+    if head[3] != stream_id {
+        return None;
+    }
+    let mut pkt = vec![0u8; packet_len(&head)?];
+    src.read_at(pos, &mut pkt).ok()?;
+    Some(es_bytes(&pkt, stream_id, sub_id)?.len())
+}
+
 /// Collect unit `u` of stream `st`, starting at the PES packet at `u.pos`.
 pub(crate) fn read<S: ByteSource + ?Sized>(src: &S, st: &Stream, u: &Unit, out: &mut Vec<u8>) -> Result<()> {
     let StreamId::Ps { stream_id, sub_id } = st.id else { return Err(Error::Invalid("not a PS stream".into())) };
@@ -304,20 +327,14 @@ pub(crate) fn read<S: ByteSource + ?Sized>(src: &S, st: &Stream, u: &Unit, out: 
         };
         if head[3] == stream_id {
             let pkt = win.get(pos, plen)?;
-            if let Some(h) = pes::parse(pkt) {
-                let payload = &pkt[h.header_len.min(pkt.len())..];
-                let matches = stream_id != 0xBD || payload.first().copied() == sub_id;
-                if matches {
-                    let s0 = if stream_id == 0xBD { sub_id.map_or(0, sub_header).min(payload.len()) } else { 0 };
-                    let mut bytes = &payload[s0..];
-                    if skip > 0 {
-                        let s = skip.min(bytes.len());
-                        skip -= s;
-                        bytes = &bytes[s..];
-                    }
-                    let take = bytes.len().min(need - out.len());
-                    out.extend_from_slice(&bytes[..take]);
+            if let Some(mut bytes) = es_bytes(pkt, stream_id, sub_id) {
+                if skip > 0 {
+                    let s = skip.min(bytes.len());
+                    skip -= s;
+                    bytes = &bytes[s..];
                 }
+                let take = bytes.len().min(need - out.len());
+                out.extend_from_slice(&bytes[..take]);
             }
         }
         pos += plen as u64;

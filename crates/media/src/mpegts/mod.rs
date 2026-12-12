@@ -529,12 +529,17 @@ pub fn open<S: ByteSource + ?Sized>(src: &S) -> Result<File> {
     let saved = known.key.as_deref().and_then(|key| store.load(key)).and_then(|bytes| index_store::decode(&bytes, known.len));
     // An index that does not fit the file: scanned as if there were none, and saved again.
     let saved = saved.filter(|file| index_store::fits(file, known.format, src));
-    if src.content_version() != known.version {
-        // Written since the key was made: the saved index may not be the one of the bytes the file
-        // holds now, nor the format its own. The scan's is then kept under a key of the file as it
-        // is now.
+    // Written since the key was made: the saved index may not be the one of the bytes the file
+    // holds now, nor the format its own. The scan's is then kept under a key of the file as it is
+    // now. A file written while that is read is read again, a few times at most.
+    let mut rereads = 0;
+    while rereads < MAX_REREADS && src.content_version() != known.version {
         known = Known::read(src)?;
-    } else if let Some(file) = saved {
+        rereads += 1;
+    }
+    if rereads == 0
+        && let Some(file) = saved
+    {
         return Ok(file);
     }
     let file = scan(src, known.format)?;
@@ -548,6 +553,10 @@ pub fn open<S: ByteSource + ?Sized>(src: &S) -> Result<File> {
     }
     Ok(file)
 }
+
+/// How many times [`open`] reads the start and end of a file again because the file was written
+/// meanwhile, before it scans the file as it is.
+const MAX_REREADS: usize = 3;
 
 /// What [`open`] reads of a file before it asks the store for its index.
 struct Known {

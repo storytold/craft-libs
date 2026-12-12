@@ -6,6 +6,9 @@ fn exercise(d: &[u8]) {
     let data = d.to_vec();
     let _ = sniff(d);
     let Ok(f) = open(&data) else { return };
+    // whatever a scan gives is taken back from a store: what is checked of a saved index holds for it
+    let saved = index_store::encode(&f, data.len() as u64).unwrap();
+    assert!(index_store::fits(&index_store::decode(&saved, data.len() as u64).unwrap(), f.format, &data));
     for (s, st) in f.streams.iter().enumerate() {
         let _ = (st.kind(), st.pts_range(), st.codec.name());
         let n = st.units.len();
@@ -16,7 +19,7 @@ fn exercise(d: &[u8]) {
     let _ = f.find(Kind::Video, |_| true);
 }
 
-fn ts_seed(m2ts: bool) -> Vec<u8> {
+pub(super) fn ts_seed(m2ts: bool) -> Vec<u8> {
     let mut mux = TsMux::new(m2ts);
     mux.psi(&[(0x02, 0x1011), (0x0F, 0x1100), (0x1B, 0x1200), (0x81, 0x1300), (0x24, 0x1400), (0x03, 0x1500)]);
     for k in 0..6u16 {
@@ -35,7 +38,7 @@ fn ts_seed(m2ts: bool) -> Vec<u8> {
     mux.out
 }
 
-fn ps_seed() -> Vec<u8> {
+pub(super) fn ps_seed() -> Vec<u8> {
     let frames: Vec<Vec<u8>> = (0..5).map(|k| mpeg2_frame(if k == 0 { 1 } else { 2 }, k as u16, k == 3, 900 + 100 * k)).collect();
     let es: Vec<u8> = frames.concat();
     let mut out = Vec::new();
@@ -73,13 +76,14 @@ fn hostile_input_never_panics() {
 fn saved_indexes_never_panic() {
     for (i, data) in [ts_seed(true), ps_seed(), super::opus_av1_mpeg4::seed()].into_iter().enumerate() {
         let len = data.len() as u64;
-        let saved = index_store::encode(&open(&data).unwrap(), len).unwrap();
+        let scanned = open(&data).unwrap();
+        let saved = index_store::encode(&scanned, len).unwrap();
         let body = saved[..saved.len() - 8].to_vec();
         craft_media_testkit::hostile::hammer(&format!("mpegts saved index {i}"), &body, 4_000, move |d| {
             let mut bytes = d.to_vec();
             index_store::seal(&mut bytes);
             let Some(f) = index_store::decode(&bytes, len) else { return };
-            let _ = index_store::fits(&f, f.format, &data[..]);
+            let _ = index_store::fits(&f, scanned.format, &data[..]);
             for s in 0..f.streams.len() {
                 let _ = f.read_unit(&data, s, 0);
             }

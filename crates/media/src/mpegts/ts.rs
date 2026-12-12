@@ -809,6 +809,19 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_off
     Ok(File { format: Format::Ts { packet_size, sync_offset }, streams, program: pmt.program, pcr_range, warnings })
 }
 
+/// How many elementary stream bytes of PID `pid` the packet at `pos` holds, as [`read`] takes them
+/// from a unit's first packet. `None` when no packet of that PID that `read` would use starts there.
+pub(crate) fn packet_bytes<S: ByteSource + ?Sized>(src: &S, sync_offset: usize, pid: u16, pos: u64) -> Option<usize> {
+    let mut raw = [0u8; 188];
+    src.read_at(pos.checked_add(u64::try_from(sync_offset).ok()?)?, &mut raw).ok()?;
+    let pk = packet(&raw).ok()?;
+    if pk.pid != pid || skip_flags(&raw) != (false, false) {
+        return None;
+    }
+    let bytes = if pk.pusi { PesAsm::default().packet(true, pk.payload).1 } else { pk.payload };
+    Some(bytes.len())
+}
+
 /// Collect unit `u` of stream `st`: from the packet at `u.pos`, the PID's elementary-stream bytes.
 pub(crate) fn read<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_offset: usize, st: &Stream, u: &Unit, out: &mut Vec<u8>) -> Result<()> {
     let StreamId::Pid(pid) = st.id else { return Err(Error::Invalid("not a TS stream".into())) };

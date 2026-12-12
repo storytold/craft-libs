@@ -757,12 +757,14 @@ let au: Vec<u8> = file.read_unit(&bytes, v, 0)?; // the first access unit
   and the source's `ByteSource::content_version` (for a file on disk: its modification time and
   what else the file system changes on a write). A source without one (an in-memory buffer, a
   `ReadSeekSource`) is scanned at every open, and an edit that changes none of these (on Windows,
-  a write that sets the modification time back) is not seen. A file whose content version changed
+  a write that sets the modification time back) is not seen. Two files that have all of these in
+  common are one file to the store, so a source of an app's own must give versions unique to the
+  file. A file whose content version changed
   while its index was loaded (written meanwhile) is scanned, and one whose version changed during
   the scan is not saved. A saved index carries its form's version, the
   craft-media version that wrote it and a checksum, and is checked against the file before it is
-  used (counts, positions, stream ids, the format, and a spread of units that must start at their
-  stream's packets); anything that does not fit is scanned and saved again. Without a store
+  used (counts, positions, stream ids, the format, and a spread of units that must start inside
+  their stream's packets); anything that does not fit is scanned and saved again. Without a store
   nothing changes.
 
 `frame_bytes`, `frame_info` and `sei_has_recovery_point` are public: other containers that store
