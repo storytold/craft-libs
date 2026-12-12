@@ -278,7 +278,10 @@ fn configuration_search_preserves_non_unicode_folder_names() {
     use std::os::unix::ffi::OsStrExt;
     let root = temp("non-unicode-config");
     let _remove = RemoveOnDrop(root.clone());
-    let config = root.join(std::ffi::OsStr::from_bytes(b"config-\xff"));
+    // Apple's file systems refuse a name that is not valid UTF-8 (`EILSEQ`), so there the folder name is merely
+    // non-ASCII; elsewhere it is bytes no text can hold.
+    let name: &[u8] = if cfg!(target_vendor = "apple") { "config-\u{e9}".as_bytes() } else { b"config-\xff" };
+    let config = root.join(std::ffi::OsStr::from_bytes(name));
     write(&config.join("fonts.conf"), "<fontconfig><dir>/configured/fonts</dir></fontconfig>");
     let mut env = linux_env(&root);
     env.fontconfig_path = Some(config.into_os_string());
