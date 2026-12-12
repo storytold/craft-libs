@@ -28,6 +28,7 @@ pub mod spool;
 pub mod submission;
 
 pub(crate) mod dev_mode;
+mod finishing;
 #[cfg(any(test, windows))]
 pub(crate) mod progress;
 #[cfg(any(test, windows))]
@@ -46,6 +47,7 @@ pub(crate) mod windows_route;
 #[cfg(any(test, windows))]
 pub(crate) mod xml;
 
+pub use finishing::{Edge, Finishing, MAX_BIN, Punch, Staple};
 pub use windows_paper::{WindowsPaper, WindowsPaperCatalog, margins_from_imageable_mm, windows_form_for_settings, windows_paper_catalog};
 
 /// Native Windows driver settings, printable geometry and explicit RGB/GDI transport.
@@ -226,6 +228,10 @@ pub struct Job {
     /// poster features are removed from them. A job printed on a printer of another name than the
     /// one they were chosen for prints without them. Windows only; CUPS ignores them.
     pub driver_settings: Option<DriverSettings>,
+    /// Staple, hole punch and output bin. A choice left `None` is the printer's own (on Windows,
+    /// also the driver dialog's); one the job makes wins over both. A Windows job asking for one
+    /// the driver doesn't list, or doesn't keep, is refused; CUPS never refuses.
+    pub finishing: Finishing,
     /// How the job reaches the driver ([`WindowsRoute`]). Windows only; CUPS ignores it.
     pub windows_route: WindowsRoute,
 }
@@ -329,6 +335,7 @@ impl Default for Job {
             title: "Craft".into(),
             options: Vec::new(),
             driver_settings: None,
+            finishing: Finishing::default(),
             windows_route: WindowsRoute::Xps,
         }
     }
@@ -414,6 +421,9 @@ fn lp_args_for(job: &Job, apple: bool) -> Vec<String> {
     if job.grayscale {
         opt("print-color-mode=monochrome");
     }
+    for o in finishing::lp_options(&job.finishing) {
+        opt(&o);
+    }
     match job.scaling {
         // `fit-to-page` is the older CUPS option and does not override the IPP `print-scaling`
         // job attribute, so a queue defaulting to `auto` (IPP Everywhere's default) would still
@@ -428,8 +438,15 @@ fn lp_args_for(job: &Job, apple: bool) -> Vec<String> {
     }
     let mut tray_named = false;
     for (key, value) in &job.options {
-        // CUPS uses the last occurrence. Keep saved driver options from overriding the job's Grayscale setting.
+        // CUPS uses the last occurrence. Keep saved driver options from overriding the job's Grayscale
+        // setting, staple, hole punch and output bin.
         if job.grayscale && key.eq_ignore_ascii_case("print-color-mode") {
+            continue;
+        }
+        if job.finishing.output_bin.is_some() && key.eq_ignore_ascii_case("output-bin") {
+            continue;
+        }
+        if (job.finishing.staple.is_some() || job.finishing.punch.is_some()) && key.eq_ignore_ascii_case("finishings") {
             continue;
         }
         // Driver options are PPD keywords; anything else is not something lp can be given.
@@ -1235,6 +1252,7 @@ pub(crate) fn submit_via_with_receipt(mut lp: std::process::Command, pdf: &[u8],
     use std::process::Stdio;
     use submission::{Failure, NativeStatus, Receipt};
 
+    job.finishing.check_ipp().map_err(|e| Failure::not_submitted(e.to_string()))?;
     cancel.start_sending().map_err(|e| Failure::not_submitted(e.to_string()))?;
     let mut child = lp
         .args(lp_args(job))
@@ -1335,6 +1353,7 @@ fn windows_preview(job: &Job, default: Option<&str>) -> Vec<String> {
             }
         ),
     ];
+    preview.extend(finishing::describe(&job.finishing));
     if let Some(settings) = &job.driver_settings {
         let unused = match (chosen, target) {
             (true, _) => "",

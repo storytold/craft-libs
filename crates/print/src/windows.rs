@@ -22,6 +22,7 @@ use winprint::ticket::{
     FeatureOptionPack as _, FeatureOptionPackWithPredefined as _, PageMediaSize, PrintCapabilities, PrintTicket, PrintTicketBuilder,
 };
 
+use crate::finishing::{Finishing, print_schema};
 use crate::sheets::{self, Fit, SAME};
 use crate::submission::{Failure, JobId, NativeStatus, Outcome, Receipt};
 use crate::ticket::{self, Paper};
@@ -489,6 +490,8 @@ fn driver_ticket(
             )));
         }
     };
+    job.finishing.check()?;
+    let finishing = print_schema::chosen(&job.finishing, capabilities_xml, device.name())?;
     let requested = PrintTicket::from_xml(ticket::driver_xml(job, landscape, capabilities_xml)?);
     let mut document = PrintTicketDocument::parse_from_bytes(requested.get_xml()).map_err(spool_error)?;
     if let Some(media) = media {
@@ -497,6 +500,7 @@ fn driver_ticket(
         document.features.extend(media_document.features);
         document.parameter_inits.extend(media_document.parameter_inits);
     }
+    with_finishing(&mut document, &finishing)?;
     let scaling_name = OwnedName::qualified("PageScaling", NS_PSK, Some("psk"));
     if let Some(no_scaling) = capabilities.options_for_feature(scaling_name.clone()).find(|o| o.name.as_ref().is_some_and(|n| n.local_name == "None"))
     {
@@ -532,6 +536,7 @@ fn driver_ticket(
         ticket::verify_paper_form(xml, &form.namespace, &form.name)?;
     }
     let paper = ticket::verify_ticket(xml, wanted, landscape)?;
+    print_schema::verify(xml, &finishing)?;
     // A media type, resolution or quality the driver replaced to resolve a conflict with the job's paper.
     let neutral_content_only = if let Some(chosen_xml) = &chosen_xml {
         ticket::verify_chosen_options(std::str::from_utf8(chosen_xml).map_err(spool_error)?, xml)?;
@@ -854,6 +859,15 @@ fn native_status(error: &WinPdfPrinterError) -> Option<NativeStatus> {
     Some(NativeStatus::WindowsHResult(result.code().0))
 }
 
+/// Add the chosen finishing options to the job's ticket.
+fn with_finishing(document: &mut PrintTicketDocument, finishing: &[print_schema::Chosen]) -> Result<(), Error> {
+    if !finishing.is_empty() {
+        let finishing_document = PrintTicketDocument::parse_from_bytes(print_schema::ticket_xml(finishing).as_bytes()).map_err(spool_error)?;
+        document.features.extend(finishing_document.features);
+    }
+    Ok(())
+}
+
 /// The printer one submission sends its copies to, for the route it took.
 enum RoutePrinter {
     Xps(WinPdfPrinter),
@@ -871,13 +885,27 @@ fn error_chain(error: &dyn std::error::Error) -> String {
     message
 }
 
+/// Check that the ticket `xml` kept the options `finishing` asks this driver for.
+fn verify_finishing_kept(device: &PrinterDevice, finishing: &Finishing, xml: &str) -> Result<(), Error> {
+    if finishing.is_empty() {
+        return Ok(());
+    }
+    let capabilities = {
+        let _provider = print_ticket_provider();
+        PrintCapabilities::fetch_xml_for_ticket(device, None).map_err(spool_error)?
+    };
+    let capabilities = std::str::from_utf8(&capabilities).map_err(spool_error)?;
+    print_schema::verify(xml, &print_schema::chosen(finishing, capabilities, device.name())?)
+}
+
 /// Check the DEVMODE that the GDI route prints with. `GdiPdfPrinter` creates its printer DC with
 /// the DEVMODE the driver converts `ticket` to, so the DEVMODE is converted back into a ticket and
-/// held to the checks the ticket passed: the paper and orientation ([`ticket::verify_ticket`]) and
-/// the copies, collation, sides and color of `job` ([`ticket::verify_job_options`]). `paper` is the
-/// size the ticket confirmed, in micrometres, and `offers` the driver's offers when they have been
-/// read; they are read here when the strict check fails. A conversion that fails or drops an option
-/// is refused before anything is sent.
+/// held to the checks the ticket passed: the paper and orientation ([`ticket::verify_ticket`]),
+/// the copies, collation, sides and color of `job` ([`ticket::verify_job_options`]), and its
+/// finishing ([`verify_finishing_kept`]). `paper` is the size the ticket confirmed, in
+/// micrometres, and `offers` the driver's offers when they have been read; they are read here when the
+/// strict check fails. A conversion that fails or drops an option is refused before anything is
+/// sent.
 fn verify_dev_mode(
     device: &PrinterDevice,
     ticket: &PrintTicket,
@@ -894,6 +922,7 @@ fn verify_dev_mode(
     };
     let xml = std::str::from_utf8(converted.get_xml()).map_err(spool_error)?;
     ticket::verify_ticket(xml, Some(paper), landscape)?;
+    verify_finishing_kept(device, &job.finishing, xml)?;
     if ticket::verify_job_options(xml, job, pages, offers.unwrap_or_default()).is_err() {
         ticket::verify_job_options(xml, job, pages, offers.unwrap_or_else(|| driver_offers(device)))?;
     }
@@ -939,6 +968,28 @@ fn gdi_status(error: &GdiPdfPrinterError) -> Option<NativeStatus> {
 pub(crate) mod tests {
     use super::*;
     use craft_ui::testing::trial;
+
+    /// The finishing merged into a job's ticket keeps each option's namespace, so `verify` finds it.
+    #[trial]
+    fn merged_finishing_survives_the_ticket_round_trip() {
+        let vendor = "http://example.com/printers/finisher";
+        let caps = format!(
+            r#"<psf:PrintCapabilities version="1" xmlns:psf="{psf}" xmlns:psk="{NS_PSK}" xmlns:v="{vendor}">
+            <psf:Feature name="psk:DocumentStaple"><psf:Option name="psk:StapleTopLeft"/></psf:Feature>
+            <psf:Feature name="psk:JobOutputBin"><psf:Option name="v:Stacker1"/></psf:Feature>
+            </psf:PrintCapabilities>"#,
+            psf = ticket::NS_PSF
+        );
+        let f = crate::Finishing { staple: Some(crate::Staple::TopLeft), output_bin: Some("stacker1".into()), ..crate::Finishing::default() };
+        let finishing = print_schema::chosen(&f, &caps, "Office").unwrap();
+        let job = Job { finishing: f, ..Job::default() };
+        let requested = PrintTicket::from_xml(ticket::ticket_xml_with(&job, false, false, ticket::Grey::Monochrome));
+        let mut document = PrintTicketDocument::parse_from_bytes(requested.get_xml()).unwrap();
+        with_finishing(&mut document, &finishing).unwrap();
+        let merged = PrintTicket::from(document);
+        let xml = std::str::from_utf8(merged.get_xml()).unwrap();
+        assert_eq!(print_schema::verify(xml, &finishing), Ok(()), "{xml}");
+    }
 
     /// Reads the named test queue and validates its Letter ticket through the driver. This
     /// leaves the device settings and job list unchanged.
