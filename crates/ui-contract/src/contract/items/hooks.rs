@@ -142,7 +142,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.drags = stage.session::<Drags<C::Key>>(sub(id, "drags")).clone();
         self.lead = stage.session::<Lead<C::Key>>(sub(id, "lead")).clone();
         // A collection in a layer starts from `lead_on_open` at every opening of the layer, not only the first.
-        if overlay::drawing_parent(&ctx).is_some_and(|layer| overlay::opening(&ctx, layer)) {
+        let opening = overlay::drawing_parent(&ctx).is_some_and(|layer| overlay::opening(&ctx, layer));
+        if opening {
             self.lead = Lead::default();
         }
         let stamp = comp.items().rows_stamp;
@@ -169,6 +170,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // A collection in a view's body (a canvas's node graph) never scrolls: the view pans what it shows, and the
         // body it paints at its own origin (wires, captions) could not follow an offset.
         let scrolls = self.scrolls && !self.in_view;
+        if scrolls && opening && comp.items().reset_scroll_on_open && bound.is_none() {
+            *stage.session::<Scrolled>(sub(id, "scroll")) = Scrolled::default();
+        }
         self.end_anchor = scrolls && comp.items().scroll_anchor == crate::contract::ScrollAnchor::End;
         self.end_align = scrolls && comp.items().content_align == crate::contract::ContentAlign::End;
         let end = stage.session::<LeftEnd>(sub(id, "left_end")).clone();

@@ -20,7 +20,7 @@ use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::{Label, with_env};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::{moved, wheel_lines};
+use craft_ui::testing::pointer::{moved, secondary, wheel_lines};
 use craft_ui::testing::{Fixture, Room, last_frame_derived_builds, trial};
 use egui::{Color32, Event, Key, Modifiers, Shape};
 
@@ -120,6 +120,13 @@ fn rig_full(
 fn open(fx: &mut Fixture) {
     fx.key(Key::Tab, Modifiers::NONE);
     fx.key(Key::ArrowDown, Modifiers::ALT);
+    fx.settle();
+}
+
+fn secondary_click(fx: &mut Fixture, at: egui::Pos2) {
+    fx.frame(vec![moved(at)]);
+    fx.frame(vec![secondary(at, true)]);
+    fx.frame(vec![secondary(at, false)]);
     fx.settle();
 }
 
@@ -1858,7 +1865,11 @@ struct Library {
 }
 
 /// A library list with Hack as a recent family: the shown picker and the catalog of Inter (two styles) and Hack (one).
-fn library_rig() -> (Fixture, Rc<RefCell<Library>>) {
+fn library_rig(served: Vec<String>) -> (Fixture, Rc<RefCell<Library>>) {
+    library_rig_with_host(served, Vec::new())
+}
+
+fn library_rig_with_host(served: Vec<String>, host: Vec<HostFontRow>) -> (Fixture, Rc<RefCell<Library>>) {
     let catalog = catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]);
     let mut settings = FontPickerSettings::default();
     settings.recent = vec!["Hack".to_owned()];
@@ -1868,7 +1879,13 @@ fn library_rig() -> (Fixture, Rc<RefCell<Library>>) {
     let mut fx = Fixture::new(move |ui| {
         let mut state = shown.borrow_mut();
         let Library { family, settings } = &mut *state;
-        FontPicker::new("Font family", Bind::bound(family), &catalog).settings(Bind::bound(settings)).filters(Bind::bound(&mut filters)).show(ui);
+        let host_group = [HostFontGroup::new(None, &host)];
+        FontPicker::new("Font family", Bind::bound(family), &catalog)
+            .settings(Bind::bound(settings))
+            .filters(Bind::bound(&mut filters))
+            .served(&served)
+            .host(if host.is_empty() { &[] } else { &host_group })
+            .show(ui);
     });
     fx.in_room(Room::Window);
     fx.settle();
@@ -2094,7 +2111,7 @@ fn every_sample_sits_on_one_baseline_inside_its_band() {
 /// to open (a recent row included), the sample after the name; and a rule, not blank room, ends the recent group.
 #[trial]
 fn family_names_line_up_after_the_star_and_before_the_sample() {
-    let (fx, _) = library_rig();
+    let (fx, _) = library_rig(Vec::new());
     let banner = fx.by_label("Font preview: Inter").expect("the banner names the current family").rect;
     let names: Vec<egui::Rect> = fx
         .texts()
@@ -2123,7 +2140,7 @@ fn family_names_line_up_after_the_star_and_before_the_sample() {
 /// A click on a row's star stars the family without picking it or closing the list.
 #[trial]
 fn a_star_flips_the_favourite_without_picking_or_closing() {
-    let (mut fx, state) = library_rig();
+    let (mut fx, state) = library_rig(Vec::new());
     let star = fx.by_label("Favorite Hack").expect("Hack's star");
     fx.click(&star);
     fx.settle();
@@ -2133,10 +2150,117 @@ fn a_star_flips_the_favourite_without_picking_or_closing() {
     assert_eq!(state.family, "Inter", "the star picks nothing");
 }
 
+#[trial]
+fn secondary_click_on_a_library_family_records_the_pick_but_its_star_does_not() {
+    let (mut fx, state) = library_rig(Vec::new());
+    fx.key(Key::F10, Modifiers::SHIFT);
+    fx.settle();
+    assert!(present(&fx, "Favorite Inter"), "the keyboard context request leaves the list open");
+    assert_eq!(state.borrow().family, "Inter");
+
+    let star = fx.by_label("Favorite Hack").expect("Hack's star").rect.center();
+    secondary_click(&mut fx, star);
+    assert!(present(&fx, "Favorite Inter"), "the star leaves the list open");
+    assert_eq!(state.borrow().family, "Inter");
+    assert!(state.borrow().settings.favorites.is_empty());
+
+    let row = fx.by_label("Hack").expect("the accessible Hack option").rect;
+    let family =
+        fx.texts().iter().find(|text| text.text == "Hack" && row.contains(text.rect.center())).expect("the name inside the Hack row").rect.center();
+    secondary_click(&mut fx, family);
+    assert_eq!(state.borrow().family, "Hack");
+    assert_eq!(state.borrow().settings.recent, ["Hack"]);
+    assert!(!present(&fx, "Favorite Inter"), "the pick closes the list");
+
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    let banner = fx.by_label("Font preview: Hack").expect("the banner for the selected font").rect;
+    let inter = fx.texts().iter().find(|text| text.text == "Inter" && text.rect.top() >= banner.bottom()).expect("an Inter row").rect.center();
+    secondary_click(&mut fx, inter);
+    assert_eq!(state.borrow().family, "Inter");
+    assert_eq!(state.borrow().settings.recent, ["Inter", "Hack"], "secondary picks share the newest-first list");
+}
+
+#[trial]
+fn secondary_click_on_a_library_style_commits_the_family_and_style_once() {
+    let catalog = catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]);
+    let (mut fx, seen) = rig(catalog, Vec::new());
+    open(&mut fx);
+    let inter = fx.by_label("Inter").expect("the family row");
+    fx.access(AccessActionKind::Expand, &inter);
+    fx.settle();
+    let style = fx.texts().iter().find(|text| text.text == "SemiBold").expect("the expanded style").rect.center();
+    secondary_click(&mut fx, style);
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("SemiBold".to_owned()))]);
+    assert!(!present(&fx, "SemiBold"), "the style pick closes the list");
+}
+
+fn clipped_names_below_banner(fx: &mut Fixture, banner_bottom: f32) -> Vec<(String, egui::Rect)> {
+    fx.frame_clipped_shapes()
+        .into_iter()
+        .filter_map(|(clip, shape)| {
+            let egui::Shape::Text(text) = shape else { return None };
+            let ink = text.visual_bounding_rect();
+            let center = ink.center();
+            (center.y >= banner_bottom && clip.contains(center)).then(|| (text.galley.job.text.clone(), ink))
+        })
+        .collect()
+}
+
+fn assert_library_reopens_at_recents(with_host_row: bool) {
+    let served = (0..60).map(|i| format!("Zulu Fixture {i:02}")).collect();
+    let host = if with_host_row { vec![HostFontRow::action("load", "Load document font")] } else { Vec::new() };
+    let (mut fx, state) = library_rig_with_host(served, host);
+    let banner = fx.by_label("Font preview: Inter").expect("the preview above the rows").rect;
+    let rows = clipped_names_below_banner(&mut fx, banner.bottom());
+    assert!(rows.iter().any(|(name, _)| name == "Hack"), "the recent row starts in view below the banner");
+    let inter = rows.iter().find(|(name, _)| name == "Inter").expect("an initially visible family row").1;
+    fx.frame(vec![moved(inter.center())]);
+    for _ in 0..5 {
+        fx.frame(vec![wheel_lines(-6.0)]);
+    }
+    fx.settle();
+    let rows = clipped_names_below_banner(&mut fx, banner.bottom());
+    assert!(rows.iter().all(|(name, _)| name != "Hack" && name != "Inter"), "the open list stays scrolled past its top rows: {rows:?}");
+    assert!(rows.iter().any(|(name, _)| name.starts_with("Zulu Fixture ")), "the list shows later families after scrolling");
+
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    let banner = fx.by_label("Font preview: Inter").expect("the reopened preview").rect;
+    let rows = clipped_names_below_banner(&mut fx, banner.bottom());
+    let hack =
+        rows.iter().filter(|(name, _)| name == "Hack").map(|(_, rect)| rect.top()).min_by(f32::total_cmp).expect("the recent font paints again");
+    let inter = rows.iter().find(|(name, _)| name == "Inter").expect("the current font paints in the regular list").1;
+    assert!(hack < inter.top(), "the recent group is above the regular list");
+    if with_host_row {
+        let host = rows.iter().find(|(name, _)| name == "Load document font").expect("the host row still paints").1;
+        assert!(host.top() < hack, "the host row still precedes the recent group");
+    }
+
+    fx.key(Key::Enter, Modifiers::NONE);
+    fx.settle();
+    assert_eq!(state.borrow().family, "Inter", "scrolling to the recent group does not make it the keyboard choice");
+    assert_eq!(state.borrow().settings.recent, ["Inter", "Hack"], "Enter picked the current family");
+}
+
+#[trial]
+fn reopening_a_scrolled_font_library_shows_recents_and_keeps_the_current_keyboard_choice() {
+    assert_library_reopens_at_recents(false);
+}
+
+#[trial]
+fn reopening_a_scrolled_font_library_shows_recents_below_host_rows() {
+    assert_library_reopens_at_recents(true);
+}
+
 /// The class column is a list of options: a class narrows the list, All Classes brings every family back.
 #[trial]
 fn a_class_narrows_the_list_and_all_classes_restores_it() {
-    let (mut fx, _) = library_rig();
+    let (mut fx, _) = library_rig(Vec::new());
     let monospace = fx.by_label("Monospace").expect("the Monospace class");
     fx.click(&monospace);
     fx.settle();
