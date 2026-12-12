@@ -76,7 +76,7 @@ impl FillToolOptions {
     pub(super) fn cycle_mode(&mut self, tool: FillTool) {
         match tool {
             FillTool::SamplingBrush => self.brush_add = !self.brush_add,
-            FillTool::Lasso => {
+            FillTool::Lasso | FillTool::PolygonalLasso => {
                 let operations = SelectionOperation::ALL;
                 let current = operations.iter().position(|op| *op == self.lasso).unwrap_or(operations.len() - 1);
                 self.lasso = operations[(current + 1) % operations.len()];
