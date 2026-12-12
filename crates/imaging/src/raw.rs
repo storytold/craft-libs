@@ -31,6 +31,71 @@ pub enum VignetteStyle {
 /// Most points a point curve accepts from commands and the control channel.
 pub const MAX_CURVE_POINTS: usize = 16;
 
+/// Most Point Color samples the settings hold (as the shared develop model's).
+pub const MAX_POINT_COLORS: usize = 8;
+
+/// One Point Color sample, with the shared develop model's fields and serde names (`craft_develop_model::PointColor`):
+/// the colour picked in OkLCh (as the colour stage sees it: linear light on sRGB's primaries) and the change of the
+/// colours around it. Shifts and the variance are −100 … 100; the ranges 0 … 100.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct PointColorSample {
+    /// OkLab lightness, 0 … 1.
+    pub lum: f64,
+    /// OkLCh chroma, 0 … about 0.37.
+    pub chroma: f64,
+    /// OkLCh hue, degrees.
+    pub hue: f64,
+    /// Turns the colours' hue.
+    pub hue_shift: f64,
+    /// Makes them purer or greyer.
+    pub sat_shift: f64,
+    /// Makes them lighter or darker.
+    pub lum_shift: f64,
+    /// Draws the colours in the range towards the sample (−) or spreads them apart (+).
+    pub variance: f64,
+    /// How far from the sample the change reaches overall.
+    pub range: f64,
+    /// How far in hue.
+    pub hue_range: f64,
+    /// How far in saturation.
+    pub sat_range: f64,
+    /// How far in luminance.
+    pub lum_range: f64,
+}
+
+impl Default for PointColorSample {
+    /// The shared model's defaults: a mid-grey sample, every range at 50.
+    fn default() -> Self {
+        Self {
+            lum: 0.5,
+            chroma: 0.1,
+            hue: 0.0,
+            hue_shift: 0.0,
+            sat_shift: 0.0,
+            lum_shift: 0.0,
+            variance: 0.0,
+            range: 50.0,
+            hue_range: 50.0,
+            sat_range: 50.0,
+            lum_range: 50.0,
+        }
+    }
+}
+
+impl PointColorSample {
+    /// A sample of the colour `[lum, chroma, hue]` (OkLCh, hue in degrees) that changes nothing yet.
+    pub fn new(lum: f64, chroma: f64, hue: f64) -> Self {
+        Self { lum, chroma, hue, ..Self::default() }
+    }
+
+    /// Whether it changes nothing.
+    pub fn is_neutral(&self) -> bool {
+        self.hue_shift == 0.0 && self.sat_shift == 0.0 && self.lum_shift == 0.0 && self.variance == 0.0
+    }
+}
+
 /// The demosaic algorithm a raw is opened with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -159,6 +224,8 @@ pub struct RawDevelopSettings {
     pub calibration_hue: [f32; 3],
     /// Red, Green and Blue Primary › Saturation: −100 (grey) … 100 (purer).
     pub calibration_sat: [f32; 3],
+    /// Point Color: up to [`MAX_POINT_COLORS`] colours picked on the picture and the change of the colours around each.
+    pub point_colors: Vec<PointColorSample>,
 }
 
 impl Default for RawDevelopSettings {
@@ -215,6 +282,7 @@ impl Default for RawDevelopSettings {
             shadow_tint: 0.0,
             calibration_hue: [0.0; 3],
             calibration_sat: [0.0; 3],
+            point_colors: Vec::new(),
         }
     }
 }
@@ -319,5 +387,6 @@ impl RawDevelopSettings {
             && self.noise_color == 0.0
             && self.grain_amount == 0.0
             && self.vignette_amount == 0.0
+            && self.point_colors.iter().all(PointColorSample::is_neutral)
     }
 }

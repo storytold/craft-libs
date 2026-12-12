@@ -9,7 +9,7 @@ use std::{error::Error, fmt};
 use craft_crop_geom::Point;
 use serde_json::Value;
 
-use crate::{DevelopSettings, VignetteStyle, WbMode, Wheel, controls, crs};
+use crate::{DevelopSettings, MAX_POINT_COLORS, PointColor, VignetteStyle, WbMode, Wheel, controls, crs};
 
 /// `(camera_raw_json_key, develop_model_control_id)` for 1-to-1 scalar controls.
 const SCALAR_FIELDS: &[(&str, &str)] = &[
@@ -67,6 +67,7 @@ const EXTRA_MAPPED_FIELDS: &[&str] = &[
     "vignetteStyle",
     "calibrationHue",
     "calibrationSat",
+    "pointColors",
 ];
 
 const MIXER_BAND_CONTROLS: [&str; 8] = ["red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"];
@@ -302,6 +303,40 @@ fn apply_calibration(settings: &mut DevelopSettings, fields: &serde_json::Map<St
     Ok(())
 }
 
+/// Point Color: the samples as the shared model keeps them (OkLCh and the change, these settings' own field names),
+/// each value checked against its range; at most [`MAX_POINT_COLORS`].
+fn apply_point_colors(settings: &mut DevelopSettings, fields: &serde_json::Map<String, Value>) -> Result<(), MigrationError> {
+    const FIELD: &str = "pointColors";
+    let Some(value) = fields.get(FIELD) else { return Ok(()) };
+    let items = value.as_array().filter(|a| a.len() <= MAX_POINT_COLORS).ok_or(MigrationError::InvalidField(FIELD))?;
+    let mut points = Vec::with_capacity(items.len());
+    for item in items {
+        let obj = item.as_object().ok_or(MigrationError::InvalidField(FIELD))?;
+        let mut p = PointColor::default();
+        let ranges: [(&str, &mut f64, f64, f64); 11] = [
+            ("lum", &mut p.lum, 0.0, 1.0),
+            ("chroma", &mut p.chroma, 0.0, 0.5),
+            ("hue", &mut p.hue, -360.0, 360.0),
+            ("hue_shift", &mut p.hue_shift, -100.0, 100.0),
+            ("sat_shift", &mut p.sat_shift, -100.0, 100.0),
+            ("lum_shift", &mut p.lum_shift, -100.0, 100.0),
+            ("variance", &mut p.variance, -100.0, 100.0),
+            ("range", &mut p.range, 0.0, 100.0),
+            ("hue_range", &mut p.hue_range, 0.0, 100.0),
+            ("sat_range", &mut p.sat_range, 0.0, 100.0),
+            ("lum_range", &mut p.lum_range, 0.0, 100.0),
+        ];
+        for (key, slot, min, max) in ranges {
+            if let Some(v) = obj.get(key) {
+                *slot = finite_in_range(v, FIELD, min, max)?;
+            }
+        }
+        points.push(p);
+    }
+    settings.point_colors = points;
+    Ok(())
+}
+
 fn is_mapped(key: &str) -> bool {
     SCALAR_FIELDS.iter().any(|(field, _)| *field == key) || EXTRA_MAPPED_FIELDS.contains(&key)
 }
@@ -327,6 +362,7 @@ pub fn migrate_camera_raw(base: &DevelopSettings, fields: &Value) -> Result<Migr
     apply_grading(&mut settings, fields)?;
     apply_vignette_style(&mut settings, fields)?;
     apply_calibration(&mut settings, fields)?;
+    apply_point_colors(&mut settings, fields)?;
     let mut unmapped_fields: Vec<_> = fields.keys().filter(|key| !is_mapped(key)).cloned().collect();
     unmapped_fields.sort_unstable();
     Ok(Migration { settings, unmapped_fields })
@@ -337,6 +373,22 @@ mod tests {
     use super::*;
     use crate::Process;
     use serde_json::json;
+
+    /// Camera Raw's Point Color samples become the shared model's, field for field; an out-of-range value or too many
+    /// samples is refused.
+    #[test]
+    fn camera_raw_point_colors_become_the_shared_samples() -> Result<(), MigrationError> {
+        let fields = json!({"pointColors": [{"lum": 0.6, "chroma": 0.15, "hue": 30.0, "hue_shift": 40.0, "variance": -20.0, "range": 70.0}]});
+        let migrated = migrate_camera_raw(&DevelopSettings::default(), &fields)?;
+        let want = PointColor { lum: 0.6, chroma: 0.15, hue: 30.0, hue_shift: 40.0, variance: -20.0, range: 70.0, ..PointColor::default() };
+        assert_eq!(migrated.settings.point_colors, vec![want]);
+        assert!(migrated.unmapped_fields.is_empty(), "{:?}", migrated.unmapped_fields);
+        let wild = json!({"pointColors": [{"hue_shift": 400.0}]});
+        assert_eq!(migrate_camera_raw(&DevelopSettings::default(), &wild).err(), Some(MigrationError::FieldOutOfRange("pointColors")));
+        let many = json!({"pointColors": vec![json!({}); MAX_POINT_COLORS + 1]});
+        assert_eq!(migrate_camera_raw(&DevelopSettings::default(), &many).err(), Some(MigrationError::InvalidField("pointColors")));
+        Ok(())
+    }
 
     #[test]
     fn camera_raw_full_edit_replaces_named_fields_and_preserves_process_and_unmapped() -> Result<(), MigrationError> {
