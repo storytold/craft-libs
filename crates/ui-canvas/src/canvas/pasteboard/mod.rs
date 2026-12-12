@@ -9,8 +9,8 @@ pub(crate) mod stories;
 use super::space::canvas_space;
 use crate::contract::overlay::{Dismiss, LayerRole, Outside};
 use crate::contract::{
-    Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, POPUP_PAD, PaintUi, PartsCx,
-    Pointer as _, Props as _, Rename, Role, Show as _,
+    Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _,
+    Props as _, Rename, Role, Show as _,
 };
 use crate::primitives::{Checker, CheckerArea, PaintShape, PaintSlot, Rule, StrokeColor, StrokeWidth, TextRun, paint_surround};
 use crate::runtime::env::Label;
@@ -601,11 +601,12 @@ impl Component for Pasteboard<'_> {
             // Typing needs room beyond a name cut to its page: the field is as wide as the page.
             Some(Rect::from_min_size(rect.min, Vec2::new(rect.width().max(bounds(&space.view.quad(page.rect)).width()), rect.height())))
         });
+        // The layer has no padding: the field fills it and lies over the name's row.
         let layer = Overlay::popover()
             .dismiss(Dismiss::new().outside(Outside::Keep))
             .focus(FocusPolicy::POPUP.initial(Initial::First))
             .role(LayerRole::InPlaceEditor)
-            .pad(POPUP_PAD);
+            .pad(Pad::None);
         let layer = match field.or(state.shown) {
             Some(rect) => layer.placed(rect),
             None => layer,
