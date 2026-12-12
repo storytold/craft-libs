@@ -22,6 +22,10 @@ fn stream(deltas: impl IntoIterator<Item = i32>) -> Vec<u8> {
 }
 
 fn file(w: u32, h: u32, strip: Vec<u8>) -> Vec<u8> {
+    tagged(w, h, strip, 0x7000, Value::Short(vec![3]))
+}
+
+fn tagged(w: u32, h: u32, strip: Vec<u8>, tag: u16, value: Value) -> Vec<u8> {
     let mut raw = IfdBuilder::new();
     raw.set(t::MAKE, Value::Ascii("SONY".into()));
     raw.set(t::IMAGE_WIDTH, Value::Long(vec![w]));
@@ -31,8 +35,46 @@ fn file(w: u32, h: u32, strip: Vec<u8>) -> Vec<u8> {
     raw.set(t::PHOTOMETRIC, Value::Short(vec![photometric::CFA]));
     raw.set(t::COMPRESSION, Value::Short(vec![32767]));
     raw.set(0x7000, Value::Short(vec![3]));
+    raw.set(tag, value);
     raw.set_image(ImageData::Strips { rows_per_strip: h, strips: vec![strip] });
     TiffWriter::default().write(&[raw]).unwrap()
+}
+
+#[test]
+fn compression_variant_must_be_one_short() {
+    for tag in [Value::Short(vec![3, 2]), Value::Undefined(vec![3]), Value::Long(vec![3])] {
+        let src = tagged(2, 4, stream([1; 24]), 0x7000, tag);
+        for mode in [Mode::Header, Mode::Full] {
+            assert!(decode(&src, mode, &Limits::default()).is_err());
+        }
+    }
+}
+
+#[test]
+fn fixed_size_cannot_override_a_conflicting_variant() {
+    for (w, h, variant) in [(8, 6, 9), (8, 6, 1), (4, 4, 2)] {
+        let strip = stream(vec![0; w * (h + 8)]);
+        let src = tagged(w as u32, h as u32, strip, 0x7000, Value::Short(vec![variant]));
+        for mode in [Mode::Header, Mode::Full] {
+            assert!(decode(&src, mode, &Limits::default()).is_err(), "variant {variant}");
+        }
+    }
+}
+
+#[test]
+fn inconsistent_type3_layout_is_rejected_by_both_paths() {
+    for tag in [t::SAMPLES_PER_PIXEL, t::BITS_PER_SAMPLE, t::SAMPLE_FORMAT] {
+        let src = tagged(2, 4, stream([1; 24]), tag, Value::Short(vec![if tag == t::BITS_PER_SAMPLE { 12 } else { 1 }; 1024]));
+        for mode in [Mode::Header, Mode::Full] {
+            assert!(decode(&src, mode, &Limits::default()).is_err());
+        }
+    }
+    for (tag, value) in [(t::SAMPLES_PER_PIXEL, 0), (t::PREDICTOR, 2), (t::PLANAR_CONFIGURATION, 9), (t::COMPRESSION, 1)] {
+        let src = tagged(2, 4, stream([1; 24]), tag, Value::Short(vec![value]));
+        for mode in [Mode::Header, Mode::Full] {
+            assert!(decode(&src, mode, &Limits::default()).is_err(), "tag {tag}");
+        }
+    }
 }
 
 #[test]
@@ -140,7 +182,7 @@ fn paired_type3_files() {
         }
         assert!(loaded.total() < src.len() as u64 / 2);
         assert_eq!(crate::probe_info(&sparse).unwrap(), meta);
-        assert_eq!(meta.crop, frame.crop);
+        assert_eq!(meta, frame.info());
         assert_eq!(Some(frame.crop), sr2_old_crop(&sr, frame.width, frame.height));
         assert_eq!(frame.wb_multipliers, rggb_gains(&sr.shorts(WB_RGGB).unwrap()));
         assert_eq!(frame.black.mean(), if id == "2271" { 4.0 } else { 0.0 });

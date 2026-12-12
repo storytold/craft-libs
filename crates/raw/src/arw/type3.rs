@@ -1,6 +1,6 @@
 //! Sony 32767, raw IFD 0x7000 = 3. See docs/arw-type3.md and the
 //! independent recovery script there for the code and traversal evidence.
-use super::{BLACK_LEVEL, ImageInfo, Layout, Limits, Mode, RawError, Result, photometric};
+use super::{BLACK_LEVEL, Ifd, ImageInfo, Layout, Limits, Mode, RawError, Result, photometric, t};
 use crate::huffman::{Bits, Huffman, diff};
 
 pub(super) fn black(sr2: &crate::sr2::SubIfd) -> Option<f32> {
@@ -18,6 +18,24 @@ fn codes() -> Result<Huffman> {
         *entry = (1 << (13 - n), n as u8 - 1);
     }
     Huffman::new(&table)
+}
+
+/// Check cardinalities before ImageInfo copies arrays and builds chunk descriptors.
+/// The generic TIFF reader normalizes a zero sample count to one.
+pub(super) fn check_directory(raw: &Ifd) -> Result<()> {
+    for tag in [t::STRIP_OFFSETS, t::STRIP_BYTE_COUNTS, t::BITS_PER_SAMPLE] {
+        if raw.value(tag).is_none_or(|v| v.count() != 1) {
+            return Err(RawError::Corrupt("expected one Sony type 3 strip and sample precision".into()));
+        }
+    }
+    for tag in [t::SAMPLES_PER_PIXEL, t::PREDICTOR, t::PLANAR_CONFIGURATION, t::SAMPLE_FORMAT] {
+        if let Some(v) = raw.value(tag)
+            && (v.count() != 1 || v.get_u64(0) != Some(1))
+        {
+            return Err(RawError::Corrupt("invalid Sony type 3 sample layout".into()));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn decode(src: &[u8], info: &ImageInfo, mode: Mode, limits: &Limits) -> Result<Vec<u16>> {

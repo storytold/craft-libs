@@ -22,6 +22,18 @@ The Rust test checks its full little-endian u16 hashes, probe with sparse
 reads, crop, levels and gains. No image files are required by the default
 test suite.
 
+## Distinguishing strip layouts
+
+Across the 197 CC0 ARWs checked, 116 have compression 32767 in the
+CFA IFD. Each has exactly one SHORT at 0x7000. Value 1 occurs once
+(1.5 bytes per pixel), 2 occurs 109 times (one byte per pixel) and 3
+occurs on the six variable-rate strips below. A type 3 stream can have
+either fixed length by coincidence. For example, 4 × 4 with all zero
+differences takes 48 three-bit codes plus 24 stop bits, rounded up to
+24 bytes. Respect the recorded variant even at those lengths. If it is
+absent, retain the existing fixed-size checks. A malformed or unknown
+variant cannot establish an encoding.
+
 ## Recovering the code
 
 1. In IFD0 follow SubIFDs to the 12-bit CFA IFD. Compression is 32767,

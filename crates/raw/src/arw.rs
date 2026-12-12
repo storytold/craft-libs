@@ -62,6 +62,7 @@ use craft_tiff::tags::{self as t, photometric};
 use craft_tiff::{Ifd, Tiff, makernote};
 use rayon::prelude::*;
 
+const STRIP_VARIANT: u16 = 0x7000;
 const TONE_CURVE: u16 = 0x7010;
 const BLACK_LEVEL: u16 = 0x7310;
 const WB_RGGB: u16 = 0x7313;
@@ -680,10 +681,35 @@ fn black_level<'a>(
     }
 }
 
+/// A fixed byte count is only a discriminator when the variant is absent.
+/// A type 3 stream can occupy exactly the same space as either fixed-rate format.
+fn strip_variant(raw: &Ifd) -> Result<Option<u16>> {
+    let Some(tag) = raw.value(STRIP_VARIANT) else { return Ok(None) };
+    if raw.u16(t::COMPRESSION) != Some(32767) {
+        if raw.u16(STRIP_VARIANT) == Some(3) {
+            return Err(RawError::Corrupt("Sony type 3 requires compression 32767".into()));
+        }
+        return Ok(None);
+    }
+    let craft_tiff::Value::Short(values) = tag else {
+        return Err(RawError::Corrupt("invalid Sony strip variant type".into()));
+    };
+    match values.as_slice() {
+        [v @ 1..=3] => Ok(Some(*v)),
+        [v] => Err(RawError::Unsupported(format!("Sony strip variant {v}"))),
+        _ => Err(RawError::Corrupt("expected a single Sony strip variant".into())),
+    }
+}
+
 pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> {
     let tiff = Tiff::parse(bytes)?;
     let ifd0 = tiff.ifds.first().ok_or_else(|| RawError::Corrupt("TIFF without IFDs".into()))?;
     let raw = raw_ifd(&tiff).ok_or_else(|| RawError::Unsupported("ARW without a CFA image IFD (old ARW or SR2)".into()))?;
+    let variant = strip_variant(raw)?;
+    let type3 = variant == Some(3);
+    if type3 {
+        type3::check_directory(raw)?;
+    }
     let info = raw.image()?;
     let (w, h) = (info.width as usize, info.height as usize);
     // the cap (≤ 2^30) keeps every downstream usize product (w·h·2, w·h·3/2, y·w) inside range on 32-bit targets
@@ -692,11 +718,9 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let linear_rgb = info.compression == 7 && info.photometric == photometric::YCBCR;
     let chunks = info.chunks(bytes.len() as u64);
     let strip_len = chunks.iter().fold(0u64, |a, c| a.saturating_add(c.len));
-    // Variable-rate type 3 can coincide with either fixed-rate size.
-    let type3 = info.compression == 32767 && raw.u16(0x7000) == Some(3);
-    let one_byte_per_sample = !type3 && chunks.len() == 1 && strip_len == samples;
+    let one_byte_per_sample = matches!(variant, None | Some(2)) && chunks.len() == 1 && strip_len == samples;
     let declared_curve = if type3 { None } else { declared_arw2_curve(raw, info.compression, one_byte_per_sample)? };
-    let packed12 = !type3 && info.compression == 32767 && is_packed12(&info, chunks.len(), strip_len);
+    let packed12 = matches!(variant, None | Some(1)) && info.compression == 32767 && is_packed12(&info, chunks.len(), strip_len);
     let (data, out_bits) = match info.compression {
         7 if linear_rgb => (RawData::U16(read_ycbcr_tiles(bytes, &info, raw, mode, limits)?), 14),
         32767 if type3 => {
@@ -744,7 +768,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
             });
             (RawData::U16(data), 12)
         }
-        32767 => return Err(RawError::Unsupported("Sony ARW version 1 / packed compressed variant (raw strip is not one byte per pixel)".into())),
+        32767 => return Err(RawError::Unsupported("Sony packed compressed variant with incompatible strip size or layout".into())),
         7 if is_quad_tiled(bytes, &info) => match mode {
             Mode::Full => (RawData::U16(read_quad_tiles(bytes, &info, limits)?), bits),
             Mode::Header => {
