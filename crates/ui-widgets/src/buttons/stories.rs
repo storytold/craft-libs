@@ -1,8 +1,8 @@
 //! Stories of the buttons.
 
 use super::{
-    Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, Link, LinkLook, PopupMark, PressFocus, PushButtonLook,
-    SplitButton, SplitMenu, SplitMenuEnablement, ToggleButton,
+    Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, IconButtonShape, Link, LinkLook, PopupMark, PressFocus,
+    PushButtonLook, SplitButton, SplitMenu, SplitMenuEnablement, ToggleButton,
 };
 use crate::contract::{Bind, BodyCx, Entry, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity};
 use crate::display::{Picture, PictureSize, Shade, Text};
@@ -196,6 +196,13 @@ fn command_search_rtl(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(IconButton<'static>, covers = [Default])]
 fn icon_button(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     IconButton::new(IconId::new("settings")).label("Settings").show(ui).into()
+}
+
+/// The round shape: the fill under the pointer and while pressed is the button's inscribed circle, as on a title row's
+/// bare close x.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Round")]
+fn icon_button_round(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    IconButton::new(IconId::new("close")).label("Close").size(ControlSize::Md).shape(IconButtonShape::Round).show(ui).into()
 }
 
 /// A menu button that picks one of its menu's rows, as an Align To button does: it reads as a combo box named by its

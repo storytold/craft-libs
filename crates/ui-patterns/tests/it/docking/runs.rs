@@ -11,6 +11,7 @@ use craft_ui::docking::{DockConfig, DockPanels, GroupAt, PanelDrag, PanelSpec, P
 use craft_ui::menu::PanelRow;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag;
+use craft_ui::runtime::env::{BodyMode, RevealEdge, ShellCx, ShellEntry, WindowKey};
 use craft_ui::sections::Panel;
 use craft_ui::testing::pointer::{moved, press};
 use craft_ui::testing::{
@@ -1049,4 +1050,68 @@ fn a_measured_versioned_dock_reports_each_column_and_source_once() {
     audit_replays(fixture.ctx(), false);
     let reported = reported.borrow();
     assert!(reported.iter().all(|counts| *counts == settled), "every pass reports {settled:?}: {reported:?}");
+}
+
+/// In body-only mode (Full Screen, Focus, Immersive) the docked tree replays both when no dock is revealed and when an
+/// edge reveal lays a dock over the canvas (`OverDock` in `Drawn`), while pointer moves and held presses in the canvas
+/// view shown apart run only the canvas (#6842).
+#[trial]
+fn the_docked_tree_replays_in_body_only_mode_with_or_without_a_revealed_dock() {
+    #[derive(PlainData)]
+    struct ProtectedCanvasSpecs;
+
+    impl PanelSpecs<usize> for ProtectedCanvasSpecs {
+        fn spec(&self, panel: &usize) -> PanelSpec {
+            PanelSpec::new(format!("Panel {panel}"))
+        }
+
+        fn permissions(&self, panel: &usize) -> Permissions {
+            if *panel == CANVAS { Permissions::PROTECTED } else { Permissions::ALL }
+        }
+    }
+
+    let start_col = Column::new(vec![Group::new(vec![1], 0)]).with_width(160.0);
+    let end_col = Column::new(vec![Group::new(vec![2], 0)]).with_width(220.0);
+    let inner = Node::split(Axis::X, SplitSize::Ratio(0.7), Node::tabs(vec![CANVAS], 0), Node::dock(DockEdge::End, vec![end_col]));
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.2), Node::dock(DockEdge::Start, vec![start_col]), inner);
+    let size = Vec2::new(1200.0, 600.0);
+    let room = Rect::from_min_size(Pos2::ZERO, size);
+    let body_only = ShellCx::detached(WindowKey::main(), BodyMode::Only, room);
+
+    let specs = Tracked::new(ProtectedCanvasSpecs);
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let mut panels = Canvased { apart: true, unversioned_canvas: false, only: None };
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default().overlay_edge_reveals(true)).show(ui);
+    });
+    fixture.room(size).root_value(ShellEntry(Some(body_only.clone()))).settle().idle(SETTLE);
+
+    let at = Pos2::new(420.0, 300.0);
+    fixture.frame(vec![moved(at)]).idle(SETTLE);
+    audit_replays(fixture.ctx(), true);
+    for step in 1..=3 {
+        fixture.frame(vec![moved(at + Vec2::new(step as f32 * 4.0, 0.0))]);
+        assert_eq!(memo_of(&fixture, "TreeView"), (0, 1), "unrevealed step {step}: the docked tree replays: {:?}", memo_runs(&fixture));
+        assert_eq!(runs_of(&fixture, &CONTAINERS), 0, "unrevealed step {step}: no dock container runs: {:?}", last_pass_runs(fixture.ctx()));
+        assert!(memo_of(&fixture, "CanvasProps").0 >= 1, "unrevealed step {step}: the canvas view runs");
+    }
+    fixture.drag_hold_at(at, Vec2::new(12.0, 8.0));
+    assert_eq!(memo_of(&fixture, "TreeView"), (0, 1), "a press held on the canvas in body-only mode replays the tree: {:?}", memo_runs(&fixture));
+    assert_eq!(runs_of(&fixture, &CONTAINERS), 0, "no dock container runs during the canvas drag: {:?}", last_pass_runs(fixture.ctx()));
+    fixture.release_at(at + Vec2::new(12.0, 8.0)).idle(SETTLE);
+
+    // Revealing the end dock lays it over the canvas once, then replays both the tree and the revealed column while the
+    // pointer moves over the uncovered canvas.
+    let revealed = body_only.with_edge_reveal(RevealEdge::End, true);
+    fixture.root_value(ShellEntry(Some(revealed))).settle().idle(SETTLE);
+    assert!(fixture.by_label("Body 2").is_some(), "the revealed end dock paints over the canvas");
+    fixture.frame(vec![moved(at)]).idle(SETTLE);
+    for step in 1..=2 {
+        fixture.frame(vec![moved(at + Vec2::new(step as f32 * 4.0, 2.0))]);
+        assert_eq!(memo_of(&fixture, "TreeView"), (0, 1), "revealed step {step}: the docked tree replays: {:?}", memo_runs(&fixture));
+        assert_eq!(memo_of(&fixture, "ColumnView"), (0, 1), "revealed step {step}: the revealed dock column replays: {:?}", memo_runs(&fixture));
+        assert_eq!(runs_of(&fixture, &CONTAINERS), 0, "revealed step {step}: no dock container runs: {:?}", last_pass_runs(fixture.ctx()));
+        assert!(fixture.by_label("Body 2").is_some(), "revealed step {step}: the replayed over-canvas dock keeps painting");
+    }
+    audit_replays(fixture.ctx(), false);
 }

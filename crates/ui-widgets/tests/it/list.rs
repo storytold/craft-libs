@@ -632,6 +632,37 @@ fn the_row_menu_button_shows_on_the_hovered_and_selected_rows_and_asks_for_the_r
     );
 }
 
+/// A pointer that rested on one row and moves onto the next reports the rest of that row too, also when the first pass
+/// after the first rest already has the pointer on the next row.
+#[trial]
+fn a_pointer_resting_on_the_next_row_after_a_rest_reports_it_too() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::testing::pointer;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let out = List::options("Artboards").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]).option());
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let center = |fixture: &Fixture, row: usize| fixture.by_label(NAMES[row]).expect("each row shows").rect.center();
+    let (first, second) = (center(&fixture, 0), center(&fixture, 1));
+    let rests = |seen: &Events| -> Vec<usize> {
+        seen.borrow().iter().filter_map(|event| if let CollectionEvent::Rested(key) = event { Some(*key) } else { None }).collect()
+    };
+    fixture.frame(vec![pointer::moved(first)]);
+    fixture.advance(DELAY);
+    fixture.frame(vec![]);
+    assert_eq!(rests(&seen), [0], "the rest on the first row is reported");
+    fixture.frame(vec![pointer::moved(second)]);
+    fixture.advance(DELAY);
+    fixture.frame(vec![]);
+    assert_eq!(rests(&seen), [0, 1], "the rest on the next row is reported too");
+}
+
 /// A right-click on a row's thumbnail asks for the row's menu and names the thumbnail. With command clicks on, a
 /// Cmd/Ctrl click on a row's label or on its thumbnail is a command on the row and leaves the selection alone.
 #[trial]
@@ -3438,6 +3469,56 @@ fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
     let detail = detail.expect("the detail is drawn");
     assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
     assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
+}
+
+/// The shapes of `shapes`, nested lists opened, drawn wholly inside `rect`.
+fn shapes_in(shapes: &[egui::Shape], rect: egui::Rect) -> Vec<egui::Shape> {
+    let mut found = Vec::new();
+    for shape in shapes {
+        match shape {
+            egui::Shape::Vec(inner) => found.extend(shapes_in(inner, rect)),
+            shape if rect.contains_rect(shape.visual_bounding_rect()) => found.push(shape.clone()),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// A selected row whose name is far wider than any component may measure (storytold/photocraft#19637) still shows
+/// like a short-name row: it is exposed, paints its thumbnail and its selection, and its name cut to one line inside it.
+#[trial]
+fn a_row_with_a_name_of_twenty_thousand_characters_paints_like_a_short_name_row() {
+    use craft_behavior::Selection;
+    use craft_ui::contract::Bind;
+    use craft_ui::list::ThumbSize;
+    let long = "a".repeat(20_000);
+    let shown = long.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let list = List::new("Layers").selection(Bind::given(Selection::single(1)));
+        let _ = list.show_items(ui, &source, &mut |key, _| {
+            let name = if *key == 1 { shown.clone() } else { NAMES[*key].to_owned() };
+            ListRow::new(name).thumb(ThumbSize::Small, |_, _| {})
+        });
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    let short = fixture.by_label(NAMES[0]).expect("the short-name row is exposed").rect;
+    let row = fixture.by_label(&long).expect("the long-name row is exposed, named by its whole name").rect;
+    let shapes = fixture.frame_shapes();
+    let (plain, drawn) = (shapes_in(&shapes, short.expand(0.5)), shapes_in(&shapes, row.expand(0.5)));
+    assert!(
+        drawn.len() > plain.len(),
+        "the selected long-name row paints its thumbnail, name and selection: {} shapes, short {}",
+        drawn.len(),
+        plain.len()
+    );
+    let name = drawn.iter().find_map(|shape| match shape {
+        egui::Shape::Text(text) if text.galley.text().starts_with('a') => Some(text.galley.text().chars().count()),
+        _ => None,
+    });
+    let name = name.expect("the long name is painted inside its row");
+    assert!(name < long.len(), "the name is cut to the row: {name} characters shown");
 }
 
 /// The shapes of `shapes`, nested ones too.

@@ -41,8 +41,8 @@ pub fn clicked(response: &egui::Response) -> bool {
 }
 
 /// Places a clickable egui widget in `rect` by hand, the way a bypass of the components does.
-pub fn raw_widget(ui: &mut egui::Ui, rect: egui::Rect) {
-    crate::runtime::egui::fixture::raw_widget(ui, rect);
+pub fn raw_widget(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Id {
+    crate::runtime::egui::fixture::raw_widget(ui, rect)
 }
 
 /// Allocates a widget of `size` in `ui`.

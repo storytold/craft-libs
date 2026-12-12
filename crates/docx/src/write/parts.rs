@@ -44,6 +44,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         anchor_z: 0,
         footnotes: Vec::new(),
         endnotes: Vec::new(),
+        numbered_notes: std::collections::HashSet::new(),
         hf: Vec::new(),
         linked_headers: Default::default(),
         wm_header: (0..=u32::MAX).rev().find(|id| !doc.parts.contains_key(id)).unwrap_or(u32::MAX),
