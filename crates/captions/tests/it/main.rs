@@ -2,6 +2,7 @@ mod ass;
 mod legacy_text;
 mod limits;
 mod literal_roundtrips;
+mod lrc;
 mod mcc_708_timing;
 mod mcc_padded_start;
 #[cfg(feature = "mov-text")]
