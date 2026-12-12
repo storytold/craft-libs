@@ -281,8 +281,8 @@ impl SystemClipboard {
     /// changes nothing.
     ///
     /// Reads and writes of custom types: see [`is_custom`] and [`ClipboardBackend::write`]. A write carries a custom
-    /// flavour beside a text, HTML or bitmap flavour on every platform but X11, where arboard owns the selection and
-    /// serves only its own targets, so a custom flavour is not offered (it is still read from another app's copy).
+    /// flavour beside a text, HTML or bitmap flavour on every platform but X11, where the native offer serves only
+    /// text, HTML, PNG and file-list targets, so a custom flavour is not offered (it is still read from another app's copy).
     /// Beside a copied-file list it is carried on Windows, macOS and Wayland `wl_data_device`, not on Wayland `data-control`.
     /// A write of custom flavours alone is [`ClipboardError::NoFormat`].
     pub fn custom_format(mut self, mime: &str, windows_name: &str) -> Self {
