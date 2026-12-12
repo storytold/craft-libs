@@ -419,12 +419,20 @@ impl StackDialog for HostedLayerStyle {
                     draft.style = style.clone();
                 }
                 if let Some((mut alert, field)) = out.range_alert.take() {
-                    // These effect fields commit whole numbers. Use the unadorned integer range in the notice.
+                    // These fields commit whole numbers. Use the unadorned integer range in the notice.
                     alert.whole = true;
                     alert.unit = None;
                     alert.unit_kind = None;
                     alert.decimals = 0..=0;
                     *range_alert = Some(HostedAlert::new(Alert::range(label.clone(), &alert, &Env::of(ui))));
+                    *alert_return = Some(field);
+                } else if let Some((mut alert, field)) = out.invalid_entry.take() {
+                    // Opacity, the one field that reports an emptied entry, takes whole percent.
+                    alert.whole = true;
+                    alert.unit = None;
+                    alert.unit_kind = None;
+                    alert.decimals = 0..=0;
+                    *range_alert = Some(HostedAlert::new(Alert::invalid_entry(label.clone(), &alert, &Env::of(ui))));
                     *alert_return = Some(field);
                 }
                 asks.extend(out.asks());
