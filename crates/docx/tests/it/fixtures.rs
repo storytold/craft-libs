@@ -1170,6 +1170,20 @@ fn a_chart_part_is_built_once_and_only_through_a_chart_relationship() {
     assert!(graphics[2].items.is_empty(), "an image relationship is not a chart");
 }
 
+/// Word draws a character scale (`w:w`) outside ST_TextScale's 1–600 % at 100 %, the same as no
+/// scale (docxide-pdf `char-scale-widths`, Word's PDF: `w:w` 0 and 601 are drawn unscaled), not
+/// clamped to the nearest end; the ends themselves are kept.
+#[test]
+fn a_character_scale_outside_1_to_600_is_unset() {
+    let run = |w: &str| format!(r#"<w:p><w:r><w:rPr><w:w w:val="{w}"/></w:rPr><w:t>x</w:t></w:r></w:p>"#);
+    let body: String = ["0", "601", "1", "600", "150", "600.00001", "0.99999", "150%"].iter().map(|w| run(w)).collect();
+    let doc = format!(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#);
+    let bytes = zip(&[("_rels/.rels", ROOT_RELS.as_bytes()), ("word/document.xml", doc.as_bytes())]);
+    let d = craft_docx::read(&bytes).unwrap();
+    let scales: Vec<Option<f32>> = paras(&d).iter().map(|p| p.props_of_char(0).scale).collect();
+    assert_eq!(scales, [None, None, Some(1.0), Some(600.0), Some(150.0), None, None, Some(150.0)]);
+}
+
 #[test]
 fn strict_namespace_and_bad_numbers() {
     let doc = r#"<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:body>
@@ -1188,7 +1202,7 @@ fn strict_namespace_and_bad_numbers() {
     assert_eq!(p[0].props.outline_level, Some(9));
     let c = p[0].props_of_char(0);
     assert_eq!(c.size, None);
-    assert_eq!(c.scale, Some(600.0));
+    assert_eq!(c.scale, None, "a scale past 600 % is drawn at 100 %, as if unset");
     assert_eq!(c.color, None);
     let Block::Table(t) = &*d.body[1] else { panic!() };
     assert_eq!(t.rows[0].cells[0].span(), 63);
