@@ -20,6 +20,8 @@ fn new_set(rig: &mut Rig, name: &str) {
     rig.action("New Set…");
     let field = rig.named("Name:", Role::TEXT_INPUT);
     rig.fixture.click(&field);
+    // The field starts as the suggested copy name: replace it.
+    rig.fixture.key(Key::A, Modifiers::COMMAND);
     rig.fixture.type_text(name);
     rig.fixture.idle(2);
     rig.click("Create");
