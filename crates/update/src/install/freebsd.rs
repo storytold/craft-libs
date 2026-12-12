@@ -22,7 +22,7 @@ fn install_from(app: &App, file: &Path, staging: &Path) -> Result<(PathBuf, Vec<
     if pkexec().is_some() {
         let prefix = PathBuf::from("/usr/local");
         run_as_root(&[OsStr::new("/bin/cp"), OsStr::new("-R"), &source, prefix.as_os_str()])?;
-        return Ok((prefix.join("bin").join(app.id), rel.iter().map(|r| prefix.join(r)).collect(), true));
+        return Ok((prefix.join("bin").join(app.program()), rel.iter().map(|r| prefix.join(r)).collect(), true));
     }
     let prefix = crate::folders::home_dir().ok_or("no home folder")?.join(".local");
     std::fs::create_dir_all(&prefix).map_err(|e| e.to_string())?;
@@ -31,14 +31,14 @@ fn install_from(app: &App, file: &Path, staging: &Path) -> Result<(PathBuf, Vec<
         return Err("couldn't copy the app into ~/.local".into());
     }
     // ~/.local/bin is often not on PATH for the desktop: point the menu entry at the binary.
-    let bin = prefix.join("bin").join(app.id);
+    let bin = prefix.join("bin").join(app.program());
     let desktop = prefix.join("share/applications").join(format!("{}.desktop", app.bundle_id()));
     if let Ok(text) = std::fs::read_to_string(&desktop) {
         let exec = format!("Exec=\"{}\"", bin.display());
         let fixed: String = text
             .lines()
             .map(|l| {
-                if let Some(rest) = l.strip_prefix("Exec=").and_then(|r| r.strip_prefix(app.id)) {
+                if let Some(rest) = l.strip_prefix("Exec=").and_then(|r| r.strip_prefix(app.program())) {
                     format!("{exec}{rest}\n")
                 } else {
                     format!("{l}\n")
