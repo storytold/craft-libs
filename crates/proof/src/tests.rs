@@ -662,6 +662,8 @@ fn every_lang() -> Vec<ProofLang> {
         L::Hi,
         L::De,
         fr,
+        ProofLang::from_tag(Some("nb-NO")),
+        ProofLang::from_tag(Some("nn-NO")),
         L::Other,
     ]
 }
@@ -674,4 +676,15 @@ proptest::proptest! {
             proptest::prop_assert!(i.start <= i.end && i.end <= s.len());
         }
     }
+}
+
+#[test]
+fn a_norwegian_edit_is_not_made_over_text_of_another_language() {
+    let nb = ProofLang::from_tag(Some("nb-NO"));
+    let text = "p. g. a.";
+    let whole = check_text(text, &[(0..text.len(), nb)]);
+    assert!(whole.iter().any(|i| i.suggestions.first().map(String::as_str) == Some("pga.")), "{whole:?}");
+    // English in the middle: the edit would consume it.
+    let mixed = check_text(text, &[(0..3, nb), (3..5, ProofLang::from_tag(Some("en-GB"))), (5..8, nb)]);
+    assert!(mixed.iter().all(|i| i.suggestions.first().map(String::as_str) != Some("pga.")), "{mixed:?}");
 }

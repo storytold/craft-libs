@@ -209,6 +209,13 @@ impl AffixDict {
         self.contains_except(&self.normalize(w), self.excluded(false))
     }
 
+    /// Is `w` exactly (case and all) a stem or an affixed form of one, as the dictionary lists
+    /// it, without building it from parts (no flag or `COMPOUNDRULE` compound)? Tells a
+    /// lexicalized compound (`fotball`) from one the dictionary only accepts by compounding.
+    pub fn is_listed(&self, w: &str) -> bool {
+        self.simple_word(&self.normalize(w), self.excluded(false))
+    }
+
     /// Exactly spelled dictionary words eligible for suggestions (NOSUGGEST and SUBSTANDARD
     /// stems excluded).
     pub fn contains_suggestible(&self, w: &str) -> bool {

@@ -52,6 +52,11 @@
 //! - **French** (a [`ProofLang::Pack`] locale; module [`fr`]): the pack dictionary with French
 //!   elisions and accent-oriented suggestions, plus conservative typography and basic checks.
 //!   France and Canada retain their regional tags; Quebec uses its own punctuation spacing.
+//! - **Norwegian** (Bokmål `nb`, Nynorsk `nn`: [`ProofLang::Pack`] locales; module [`no`]): the
+//!   pack dictionary, plus Norwegian orthography and grammar checks with messages in the text's
+//!   variety (lower-case days and months, dates, fixed expressions, abbreviations, the genitive,
+//!   `og`/`å` after verbs of position, object forms, spacing, sentence capitals). The older tags
+//!   `no`, `nor`, `nob` and `nno` reach the same packs.
 //! - **Any other language** ([`ProofLang::Pack`], module [`packs`]): spelling and suggestions
 //!   from its Hunspell dictionary (an installed Language pack, the dictionaries folder or the
 //!   system's) with default tuning, hyphenation from its pack, no grammar rules; without a
@@ -98,6 +103,7 @@ pub mod indic;
 pub mod it;
 pub mod lang;
 mod languages;
+pub mod no;
 mod pack_lang;
 pub mod packs;
 pub mod patterns;
@@ -165,12 +171,19 @@ pub struct Issue {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// The kind of a problem an [`Issue`] reports.
+/// The kind of a problem an [`Issue`] reports. Not exhaustive: a caller's `match` needs a wildcard
+/// arm, so a new kind is not a breaking change.
+#[non_exhaustive]
 pub enum IssueKind {
     /// A word not in the dictionary.
     Spelling,
     /// A grammar or spacing problem.
     Grammar,
+    /// A style choice, not a mistake (an anglicism with an established alternative, over-formal
+    /// wording): optional and off by default. Never returned by [`check_text`],
+    /// [`check_text_with`] or [`check_grammar_in`]; only by [`check_style_in`], which a caller
+    /// opts into on its own.
+    Style,
 }
 
 /// Bumped whenever the user dictionary changes, so cached proofing results can be dropped.
@@ -691,6 +704,18 @@ pub fn check_grammar_in(text: &str, lang: ProofLang) -> Vec<Issue> {
     grammar_in(text, lang, true)
 }
 
+/// Style issues in a paragraph of text in `lang` (an optional tier: anglicisms with an
+/// established alternative, over-formal wording), or none for a language with no style rules.
+/// Currently only Norwegian ([`no::style`]). Never included in [`check_text`], [`check_text_with`]
+/// or [`check_grammar_in`]'s results: a caller that wants this tier calls it separately, so it
+/// stays off unless asked for, the way the plan for it says it should.
+pub fn check_style_in(text: &str, lang: ProofLang) -> Vec<Issue> {
+    match lang {
+        ProofLang::Pack(locale) if matches!(locale.primary(), "nb" | "nn") => no::style::check_in(text, lang),
+        _ => Vec::new(),
+    }
+}
+
 /// [`check_grammar_in`] where `capital_first` says whether the first word must be capitalized
 /// (false for a list item).
 fn grammar_in(text: &str, lang: ProofLang, capital_first: bool) -> Vec<Issue> {
@@ -698,6 +723,7 @@ fn grammar_in(text: &str, lang: ProofLang, capital_first: bool) -> Vec<Issue> {
         ProofLang::En => grammar_en(text, capital_first),
         ProofLang::EnGb | ProofLang::EnAu | ProofLang::EnCa => grammar_en(text, capital_first).into_iter().map(|i| Issue { lang, ..i }).collect(),
         ProofLang::Pack(locale) if locale.primary() == "fr" => fr::grammar::check_in(text, lang),
+        ProofLang::Pack(locale) if matches!(locale.primary(), "nb" | "nn") => no::grammar::check_in(text, lang, capital_first),
         // `pt-pt` shares Portuguese's rules, its issues in its own language.
         _ => language(lang.built_in())
             .map_or_else(Vec::new, |l| (l.grammar)(text, lang, capital_first).into_iter().map(|i| Issue { lang, ..i }).collect()),
@@ -750,6 +776,21 @@ fn check_text_once(text: &str, spans: &[(Range<usize>, ProofLang)], opts: &Optio
         let k = merged.partition_point(|(r, _)| r.end <= i);
         merged.get(k).filter(|(r, _)| r.start <= i).map_or(default, |s| s.1)
     };
+    // Is all of `s..e` in `lang`? Every span that intersects it, and any gap between spans (the
+    // default language), must be.
+    let range_is = |s: usize, e: usize, lang: ProofLang| -> bool {
+        let e = e.max(s + 1);
+        let mut pos = s;
+        // Spans are sorted and disjoint: binary-search the first one that reaches `s`, and stop at the first past `e`.
+        let first = merged.partition_point(|(r, _)| r.end <= s);
+        for (r, l) in merged.iter().skip(first).take_while(|(r, _)| r.start < e) {
+            if (r.start > pos && default != lang) || *l != lang {
+                return false;
+            }
+            pos = pos.max(r.end);
+        }
+        pos >= e || default == lang
+    };
     let mut v: Vec<Issue> = spelling_issues(text, lang_at, opts);
     if !grammar {
         v.sort_by_key(|i| (i.start, i.end));
@@ -770,7 +811,9 @@ fn check_text_once(text: &str, spans: &[(Range<usize>, ProofLang)], opts: &Optio
     langs.dedup();
     for lang in langs {
         let found = grammar_in(text, lang, !list_item);
-        v.extend(found.into_iter().filter(|i| lang_at(i.start) == lang));
+        // An edit that runs into text of another language (`til bake` over «Bytt til» + English
+        // «bake mode», or `p. g. a.` with an English middle) is not this language's to make.
+        v.extend(found.into_iter().filter(|i| range_is(i.start, i.end, lang)));
     }
     v.sort_by_key(|i| (i.start, i.end));
     v

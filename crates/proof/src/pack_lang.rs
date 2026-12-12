@@ -241,6 +241,16 @@ pub(crate) fn names(locale: PackLocale) -> Vec<String> {
             }
         }
     }
+    // Bokmål dictionaries are also installed under the macrolanguage's names (`no_NO`, `no`),
+    // which documents tagged `no` looked up before the tag was read as Bokmål.
+    if primary == "nb" {
+        let older: Vec<String> = out.iter().filter_map(|n| n.strip_prefix("nb").map(|rest| format!("no{rest}"))).collect();
+        for n in older {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
     out
 }
 
@@ -290,6 +300,11 @@ fn get_with_scripts(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, Arc
     let used = c.clock;
     c.loaded.push(Loaded { locale, dict: dict.clone(), scripts: scripts.clone(), file: file.clone(), bytes, used });
     (dict, file, scripts)
+}
+
+/// `locale`'s dictionary (an empty one when there is none), for rules that look words up.
+pub(crate) fn dictionary(locale: PackLocale) -> Arc<AffixDict> {
+    get(locale).0
 }
 
 /// Load `locale`'s dictionary, with its estimated memory.
@@ -374,7 +389,13 @@ pub(crate) fn suggest(word: &str, max: usize, locale: PackLocale) -> Vec<String>
     if d.is_empty() {
         return Vec::new();
     }
-    if locale.primary() == "fr" { crate::fr::suggest_in(&d, word, max) } else { crate::affix_suggest::suggest_in(&d, word, max, &Tuning::DEFAULT) }
+    if locale.primary() == "fr" {
+        crate::fr::suggest_in(&d, word, max)
+    } else if matches!(locale.primary(), "nb" | "nn") {
+        crate::no::suggest_in(&d, word, max)
+    } else {
+        crate::affix_suggest::suggest_in(&d, word, max, &Tuning::DEFAULT)
+    }
 }
 
 /// The pack locales whose hyphenation patterns serve a [`crate::ProofLang::Pack`] language: the locale,
@@ -432,6 +453,8 @@ mod tests {
         // (`ca-ES-valencia` is the `ca-valencia` pack's), and the region alone still is `ca-ES`.
         assert_eq!(names(l("ca-ES-valencia")), ["ca_ES_valencia", "ca-ES-valencia", "ca_valencia", "ca-valencia", "ca_ES", "ca-ES", "ca"]);
         assert_eq!(names(l("ca-ES")), ["ca_ES", "ca-ES", "ca"]);
+        // Bokmål falls back to the macrolanguage's dictionaries, after its own.
+        assert_eq!(names(l("nb-NO")), ["nb_NO", "nb-NO", "nb", "no_NO", "no-NO", "no"]);
         // Any variant within the length limit counts, known or not: `sr-RS-ijekavsk` (14 bytes)
         // keeps it, so its names are the full one, without the region, the region alone, the bare one, then the default script's.
         assert_eq!(l("sr-RS-ijekavsk").as_str(), "sr-rs-ijekavsk");

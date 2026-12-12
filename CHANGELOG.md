@@ -4,6 +4,68 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-proof: Norwegian grammar and orthography
+
+- Norwegian Bokmål (`nb`) and Nynorsk (`nn`) text gets grammar checks (`craft_proof::no::grammar`), with messages in the
+  text's variety: days, months and currencies in lower case mid-sentence, a period after the day of a date (`17. mai`),
+  fixed expressions written together or apart (`i dag`, `imot`), standard abbreviation forms (`f.eks.`, `dvs.`, Nynorsk
+  `t.d.`) and no repeated preposition after one (`pga.`), the genitive without an apostrophe (`Olas`, `Hans'`), `og`
+  after a verb of position (`sitter og leser`), the object form after a preposition (both varieties), spacing, repeated words
+  and sentence capitals that know Norwegian abbreviations and dialogue. Spelling still comes from the `nb` and `nn`
+  packs.
+- Norwegian særskriving: two words that the `nb` or `nn` dictionary lists as one compound are flagged with the joined
+  word (`fot ball` → `fotball`, `barne hage` → `barnehage`). A compound the dictionary only builds from parts, a phrase
+  with a function word or a common adjective (`en stor mann`), an infinitive after `å` or a modal verb and names stay
+  quiet. `no::grammar::check_in_with` takes the dictionary to use.
+- Norwegian `å` and `og`: `og` before an infinitive after a verb that takes one, an adjective, `for` or `uten` is flagged
+  as `å` (`liker og danse`, `for og se`; after an adjective, `lett og lage`, only with a dictionary that lists the word as a verb; a short infinitive such as `gå` in `lett og gå` needs no dictionary); a finite verb after `å` gets its infinitive when the
+  dictionary knows both (`begynte å leser` → `å lese`, `å tenkte` → `å tenke`); `å` between two names is `og`; and a
+  missing `å` is added after a verb that takes one when the dictionary shows the next word is a verb
+  (`foretrekker lese` → `foretrekker å lese`; `liker kaffe` stays quiet).
+- Norwegian agreement in noun phrases: the indefinite article takes the gender of its noun, read from the dictionary's
+  definite forms (`en hus` → `et hus`, `et bil` → `en bil`, `ei eple` → `et eple`; Nynorsk `ein`/`ei`/`eit`), and a
+  possessive after a definite noun agrees with it when it ends the phrase (`bilen ditt` → `bilen din`, `huset min` →
+  `huset mitt`, `bilene min` → `bilene mine`). A noun of both genders or neither, a present-tense verb, or a function
+  word stays quiet. Off without a dictionary.
+- Norwegian noun-phrase agreement, two more cases: a definite noun can't follow an indefinite article (`et huset` → `et
+  hus`, `en bilen` → `en bil`, read from the same definite forms as the gender check), and the article and a closed
+  list of common regular adjectives (`ny`/`nytt`, `stor`/`stort`...) agree with the noun's gender together (`et ny
+  bil` → `en ny bil`, `en gammelt hus` → `et gammelt hus`). Checked against Microsoft's public description of its
+  Bokmål checker's noun-phrase categories; no wording or examples taken from it.
+- Norwegian noun-phrase agreement, number: a distributive quantifier agrees with its noun in gender and number
+  (`hvert problemer` → `hvert problem`, `hver biler` → `hver bil`; Nynorsk `kvar`/`kvart`), and a possessive directly
+  before an indefinite noun agrees with it (`sin romaner` → `sine romaner`), read the same way as the gender check but
+  from the noun's own indefinite plural (`-er`, either gender) instead of a definite form. An adjective between a
+  possessive and its noun isn't judged.
+- Norwegian spelling suggestions tuned for the language (`no::suggest`, both varieties): `æ`/`ø`/`å` typed as the
+  ASCII digraphs `ae`/`oe`/`aa` or (without the digraph) a single plain vowel, a doubled consonant left single or a
+  single one doubled (`kommer`/`komer`; Norwegian doubles a consonant after a short stressed vowel), and the silent
+  first letter of `hv`-/`gj`- words written as spoken (`hvem`/`vem`, `gjest`/`jest`); the doubled-consonant and silent-letter
+  cases both ways, the digraphs only towards `æ`/`ø`/`å`. A missing space
+  after a short word. Not yet tried against a real `nb`/`nn` pack (GPL-blocked, same as the grammar rules).
+- Norwegian object form after a preposition, now in Nynorsk too (`med ho` stays, `med de.` → `med dykk.`), with
+  Nynorsk's own `utan`/`frå` recognized as prepositions; `han`, `det` and `dei` are the same pronoun both ways.
+- Norwegian comma before `men` (`Han kom men ble ikke lenge` → `Han kom, men ble ikke lenge`), both varieties, except
+  where `men` starts the sentence or the word before it makes it the noun (a lasting injury: `et varig men`).
+- Norwegian word order (part of `no::grammar::check_in`): one narrow slip, an auxiliary or modal verb typed twice around its
+  subject pronoun, left behind when a sentence was reworded (`I dag har jeg har vært der` → `... har jeg vært der`).
+  Full verb-second checking and indirect-question word order need a part-of-speech tagger this crate doesn't have, so
+  they aren't covered; neither is a comma for clauses joined by `og`/`eller` (needs the same).
+- A style tier: `IssueKind::Style` and `check_style_in`, a problem kind and entry point of their own that
+  `check_text`/`check_text_with`/`check_grammar_in` never return, so a check under it is optional and off by default
+  without a feature flag of its own — a caller opts in by calling `check_style_in` itself.
+  Breaking for callers: `IssueKind` has a new `Style` variant and is now `#[non_exhaustive]`, so a `match` over it
+  needs a wildcard arm, even if the caller never calls `check_style_in`; add a `Style` arm only to handle it separately (later kinds won't break the match).
+- Norwegian style refinements (`no::style`, both varieties, through `check_style_in`): a handful of English
+  loanwords with one clear, invariant Norwegian alternative (`email`/`e-mail` → `e-post`, `deadline` → `frist`,
+  `feedback` → `tilbakemelding`, `password` → `passord`). Loanwords that inflect in use (`laste ned`) or that
+  Norwegian has fully adopted as a one-word term (`epost`, `jobb`) are left out, as a false correction there would
+  cost more than the rule is worth.
+- `AffixDict::is_listed`: is a word a stem or an affixed form the dictionary lists, without compounding?
+- `ProofLang::from_tag` reads `no`, `nor` and `nob` as Bokmål and `nno` as Nynorsk, keeping the region (`no-NO` →
+  `nb-no`), so older documents reach the `nb` and `nn` packs instead of looking for a `no` one. Bokmål still finds a
+  dictionary installed only under the older names (`no_NO`, `no`), after its own.
+
 ### craft-font-manager: the font menu keeps its size while it is open
 
 - `FontPicker`'s menu keeps its width and its height whatever the filters and the typed text leave in the list, so its
