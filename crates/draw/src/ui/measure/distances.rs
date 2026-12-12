@@ -9,9 +9,11 @@ use craft_ui::canvas_controls::{Measure, SmartLine};
 /// The distances from box `a` (the selection's bounds) to box `b` (the hovered layer's, the
 /// canvas, or an ⌥-drag's copy), per axis: the gap between facing edges when the boxes are apart
 /// on that axis, else the distances between like edges (left to left, right to right). Zero and
-/// non-finite distances are dropped. A distance runs through the middle of the boxes' overlap on
-/// the other axis, else through `a`'s centre; where it ends beside `b`, a dotted extension
-/// ([`SmartLine::dotted`]) continues `b`'s edge across the line to `a`'s far edge. A box `b` apart from `a` by a gap on one axis
+/// non-finite distances are dropped. When the boxes overlap (on both axes) and `b` doesn't lie
+/// within `a`, every distance runs through `a`'s centre and there are no extensions. Otherwise a
+/// distance runs through the middle of the boxes' overlap on the other axis, else through `a`'s
+/// centre; where it ends beside `b`, a dotted extension ([`SmartLine::dotted`]) continues `b`'s edge
+/// across the line to `a`'s far edge. A box `b` apart from `a` by a gap on one axis
 /// whose span on the other axis lies within `a`'s (a narrower layer above `a`) gets only the gap (touching boxes don't): no like-edge
 /// distances, its edges still continued to `a`'s far edge. Above `a`, narrower and centred on it, only `b`'s first edge is, and `b`'s
 /// near edge continues back to `a`'s first edge when that lies outside `b`. `label` formats a length in document units along an axis ([`Axis::X`]: a distance
@@ -39,6 +41,12 @@ pub fn box_distances(a: Rect, b: Rect, label: impl Fn(f64, Axis) -> String) -> (
     // Ordered bounds, whichever way the corners came.
     let (a, b) = (a.abs(), b.abs());
     let (a, b) = ([a.x0, a.y0, a.x1, a.y1], [b.x0, b.y0, b.x1, b.y1]);
+    // Whether the boxes' spans overlap along axis `k` (0: x, 1: y), touching excluded.
+    let spans_overlap = |k: usize| a[k].max(b[k]) < a[k + 2].min(b[k + 2]);
+    // Boxes that overlap measure through `a`'s centre, with no extensions; a `b` within `a` (an
+    // unmeasured case) keeps the lines through the middle of the overlap, which is `b`'s centre.
+    let b_within_a = a[0] <= b[0] && a[1] <= b[1] && b[2] <= a[2] && b[3] <= a[3];
+    let boxes_overlap = spans_overlap(0) && spans_overlap(1) && !b_within_a;
     // Apart with a gap: touching boxes keep the like-edge distances.
     let apart = |k: usize| a[k + 2] < b[k] || b[k + 2] < a[k];
     let within = |k: usize| a[k] <= b[k] && b[k + 2] <= a[k + 2];
@@ -54,7 +62,7 @@ pub fn box_distances(a: Rect, b: Rect, label: impl Fn(f64, Axis) -> String) -> (
         let (oa, ob) = ([a[o], a[o + 2]], [b[o], b[o + 2]]);
         let (lo, hi) = (oa[0].max(ob[0]), oa[1].min(ob[1]));
         // A one-axis neighbour's gap stays on its span, even a zero-width one.
-        let at = if lo < hi || (one_axis && lo == hi) { (lo + hi) / 2.0 } else { f64::midpoint(oa[0], oa[1]) };
+        let at = if !boxes_overlap && (lo < hi || (one_axis && lo == hi)) { (lo + hi) / 2.0 } else { f64::midpoint(oa[0], oa[1]) };
         // Each pair: the two ends, and which of them lies on `b`'s edge.
         let pairs = if sa[1] <= sb[0] {
             vec![(sa[1], sb[0], sb[0])]
@@ -85,7 +93,7 @@ pub fn box_distances(a: Rect, b: Rect, label: impl Fn(f64, Axis) -> String) -> (
             }
             measures.push(Measure::new(point(from, at), point(to, at)).labelled(label(to - from, axis)));
             // The line ends beside `b`: extend `b`'s edge past it to `a`'s far edge.
-            if at < ob[0] || at > ob[1] {
+            if !boxes_overlap && (at < ob[0] || at > ob[1]) {
                 let (near, far) = if at < ob[0] { (ob[0], oa[0]) } else { (ob[1], oa[1]) };
                 lines.push(SmartLine::new(point(edge, near), point(edge, far)).dotted());
             }

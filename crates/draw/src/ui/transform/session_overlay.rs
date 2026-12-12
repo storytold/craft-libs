@@ -18,8 +18,8 @@ use craft_ui::runtime::env::{Env, Label};
 use egui::{AsIdSalt, Id, IdSalt, Rect, Ui};
 
 use super::{
-    ApplyBy, RotateZone, TransformBox, TransformChoice, TransformEdit, TransformMenuWords, TransformPhase, TransformReach, TransformSession,
-    TransformSettings, TransformWarp,
+    ApplyBy, BoundsReach, RotateZone, TransformBox, TransformChoice, TransformEdit, TransformMenuWords, TransformPhase, TransformReach,
+    TransformSession, TransformSettings, TransformWarp,
 };
 
 /// What the overlay reported this pass.
@@ -71,7 +71,9 @@ pub struct TransformOverlay<'a, W> {
     menu_rows: &'a [Entry<String>],
     reach: TransformReach,
     rotate_zone: RotateZone,
+    reference_point_pointer: bool,
     context_menu_reach: Option<f32>,
+    rotate_pointer_reach: Option<BoundsReach>,
     id: IdSource,
 }
 
@@ -87,9 +89,21 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
             menu_rows: &[],
             reach: TransformReach::Box,
             rotate_zone: RotateZone::Outside,
+            reference_point_pointer: false,
             context_menu_reach: None,
+            rotate_pointer_reach: None,
             id: IdSource::Auto,
         }
+    }
+
+    /// Free Transform's pointer for the reference point: on, before a drag, with Alt held inside the box and outside
+    /// it where the outside takes a press, and over the shown reference point with or without Alt, the pointer is the
+    /// system arrow with the target mark beside it, where a press places the reference point. Off (the default) keeps
+    /// the pointers of the drags there.
+    #[must_use]
+    pub fn reference_point_pointer(mut self, on: bool) -> Self {
+        self.reference_point_pointer = on;
+        self
     }
 
     /// Salts the box's id with `salt`, as [`Props::id_salt`](craft_ui::contract::Props::id_salt) does: a host that
@@ -142,6 +156,15 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
         self
     }
 
+    /// Where the rotate pointer shows over the outside in [`RotateZone::Outside`]
+    /// ([`TransformBox::rotate_pointer_reach`]): within `reach` of the box's upright screen bounds, or anywhere with ⌘
+    /// (Ctrl off macOS) or Shift held, and the arrow beyond. `None` (the default): near the corners only.
+    #[must_use]
+    pub fn rotate_pointer_reach(mut self, reach: Option<BoundsReach>) -> Self {
+        self.rotate_pointer_reach = reach;
+        self
+    }
+
     /// The app's own box rules in place of [`TransformSession::box_rules`]: a 45° rotate step, a Move tool's rules.
     /// The session's mode and what it allows still win.
     #[must_use]
@@ -174,10 +197,15 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
             .reference_point(session.reference_point())
             .reach(self.reach)
             .rotate_zone(self.rotate_zone)
+            .reference_point_pointer(self.reference_point_pointer)
             .own_context_menu(self.reach == TransformReach::Box)
+            .snapped_by_tool()
             .id_source(self.id);
         if let Some(mods) = self.mods {
             tbox = tbox.mods(mods);
+        }
+        if let Some(reach) = self.rotate_pointer_reach {
+            tbox = tbox.rotate_pointer_reach(reach);
         }
         let shown = tbox.show_at(ui, rect);
         out.edits.extend(shown.edit.events.iter().cloned().map(TransformEdit::Box));

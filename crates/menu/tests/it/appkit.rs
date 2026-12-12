@@ -148,8 +148,8 @@ pub(super) fn run() {
         .iter()
         .filter_map(|e| if let egui::Event::Key { key, pressed, modifiers, .. } = e { Some((*key, *pressed, modifiers.command)) } else { None })
         .collect();
-    // AppKit took only the key-down; winit delivers the key-up itself.
-    assert_eq!(keys, [(egui::Key::R, true, true)], "the key press");
+    // AppKit took only the key-down, and egui-winit passes on no key-up of it: the menu adds the release.
+    assert_eq!(keys, [(egui::Key::R, true, true), (egui::Key::R, false, true)], "the key press and its release");
     assert!(clicks.is_empty(), "a key equivalent is no click: {clicks:?}");
 
     // A click: View › Rulers chosen with the mouse comes back as a click, and no key press reaches egui.

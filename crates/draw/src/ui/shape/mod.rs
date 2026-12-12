@@ -26,7 +26,7 @@ pub use bar::{ShapeBar, ShapeBarOutput};
 pub use gear::{BoxConstraintsOutput, BoxConstraintsPopover};
 pub use mode_select::VectorModeSelect;
 pub use panel::{ChipSetup, ShapePaint, ShapePanel, ShapePanelOutput};
-pub use star_gear::{StarGearOptions, StarGearOutput, StarGearPopover};
+pub use star_gear::{STAR_PATH_OPTIONS_COLOR_KEY, StarGearOptions, StarGearOutput, StarGearPopover};
 pub use stroke_cells::{StrokeCells, StrokeCellsOutput};
 pub use words::ShapeWords;
 

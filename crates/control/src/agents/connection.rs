@@ -75,7 +75,11 @@ fn publish_if_absent_with(dir: &Path, c: &Connection, link: impl Fn(&Path, &Path
     let path = dir.join(CONNECTION_FILE);
     let text = serde_json::to_string_pretty(c).map_err(|e| io_error(&path, e))?;
     let temp = dir.join(craft_atomic::temp_name(CONNECTION_FILE));
-    craft_atomic::write_new(&temp, text.as_bytes()).map_err(|e| io_error(&temp, e))?;
+    match craft_atomic::write_new(&temp, text.as_bytes()) {
+        // The staging file exists, so it is linked and removed below as usual.
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => {}
+        written => written.map_err(|e| io_error(&temp, e))?,
+    }
     let published = match link(&temp, &path) {
         // Any entry at the path, a dangling link included, counts as a published file.
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(&path).is_ok() => {

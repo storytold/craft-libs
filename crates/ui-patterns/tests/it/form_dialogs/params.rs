@@ -6,8 +6,8 @@ use craft_ui::contract::{Bind, LabelScheme, Role};
 use craft_ui::dialog::DialogHost;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 use craft_ui::patterns::form_dialogs::{
-    DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind, ParamRows, RadioLayout, open_fields, set_color_field,
-    set_param_field,
+    DialogFields, FieldValue, FormLook, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind, ParamRows, RadioLayout, open_fields,
+    set_color_field, set_param_field,
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::primitives::IconSpec;
@@ -342,6 +342,129 @@ fn a_choice_caption_icon_leaves_room_before_its_named_control() {
     assert_eq!(decorated.tree().name_of(choices[0].node), Some("Style"));
 }
 
+/// A caption hidden while a field holds a value (`hide_caption_when`) shows again when the field changes, the field
+/// keeping its name both ways: production's Find, a bare criterion for the project and "Find:" for the timeline.
+#[trial]
+fn a_caption_hidden_in_one_mode_shows_in_another() {
+    let painted = |scope: &str| {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("scope", scope);
+        let fixture = rows(
+            vec![
+                Param::new("scope", "Scope", ParamKind::text("")),
+                Param::new("text", "Find", ParamKind::text("")).hide_caption_when("scope", "project"),
+            ],
+            &values,
+        );
+        let named = fixture.by_role(Role::TEXT_INPUT).iter().any(|target| fixture.tree().name_of(target.node) == Some("Find"));
+        assert!(named, "the field keeps its name with the {scope} scope");
+        fixture.texts().iter().any(|run| run.text.trim_end_matches(':') == "Find")
+    };
+    assert!(!painted("project"), "the project's criterion has no caption");
+    assert!(painted("timeline"), "the timeline's field is captioned");
+}
+
+/// A row placed beside the one before it joins that row's line only while a row of its own line shows: with its
+/// line-mate hidden it leads a line of its own under the full-width row above, instead of squeezing in beside it
+/// (production's timeline Find, whose field stands under the scope's rule).
+#[trial]
+fn a_row_beside_a_hidden_row_leads_its_own_line() {
+    let placed = |scope: &str| {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("scope", scope);
+        let params = vec![
+            Param::read_only_text("rule", "", "Rule across the form").full_width(),
+            Param::new("column", "Column", ParamKind::text("")).hide_caption().visible_when("scope", "project"),
+            Param::new("text", "Find", ParamKind::text("")).beside_previous(),
+        ];
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ParamRows::new("Form", &params, Bind::bound(&mut *values.borrow_mut())).show(ui);
+        });
+        // Room enough for the line to hold together.
+        fixture.room(Vec2::new(900.0, 400.0)).settle();
+        let rule = fixture.texts().iter().find(|run| run.text.contains("Rule across the form")).expect("the full-width row").rect;
+        let fields: Vec<Rect> = fixture.by_role(Role::TEXT_INPUT).iter().map(|target| target.rect).collect();
+        let find = fixture
+            .by_role(Role::TEXT_INPUT)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Find"))
+            .expect("the Find field")
+            .rect;
+        (rule, find, fields)
+    };
+    let (rule, find, fields) = placed("timeline");
+    assert!(find.top() >= rule.bottom(), "with its line-mate hidden the field stands under the full-width row: {find:?} vs {rule:?}");
+    assert_eq!(fields.len(), 1, "the hidden row shows no field");
+    let (_, find, fields) = placed("project");
+    let column = fields.iter().find(|rect| **rect != find).expect("the shown line-mate");
+    assert!(find.left() > column.right() && find.top() < column.bottom(), "with its line-mate shown the field stands beside it");
+}
+
+/// Under the plain form look an uncaptioned read-only row is a note, smaller than body text; a content line
+/// (`Param::content_line`, a question or a report's line) is the dialog's own text and keeps the body size.
+#[trial]
+fn a_content_line_keeps_body_text_where_a_note_is_small() {
+    let height = |param: Param| {
+        let params = vec![param];
+        let mut values = DialogFields::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ParamRows::new("Form", &params, Bind::bound(&mut values)).show(ui);
+        });
+        fixture.root_value(FormLook::Plain).settle();
+        fixture
+            .by_label("Write the metadata?")
+            .map(|target| target.rect.height())
+            .or_else(|| fixture.texts().iter().find(|run| run.text.contains("Write the metadata?")).map(|run| run.rect.height()))
+    };
+    let note = height(Param::read_only_text("note", "", "Write the metadata?")).expect("the note shows");
+    let line = height(Param::content_line("note", "Write the metadata?")).expect("the content line shows");
+    assert!(line > note, "the content line is set larger than a note ({line} vs {note})");
+}
+
+/// A content line (`Param::content_line`) stands across the form from the row's start, as a note does, not in the
+/// control column beside the captions: Automate To Sequence's 'To Main Edit' starts where the captions do.
+#[trial]
+fn a_content_line_starts_at_the_forms_start_not_in_the_control_column() {
+    let params = vec![
+        Param::content_line("to", "To Main Edit"),
+        Param::read_only_text("ordering", "Ordering", "Sort Order"),
+        Param::read_only_text("still", "Frames per Still", "150 frames"),
+    ];
+    let mut values = DialogFields::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParamRows::new("Form", &params, Bind::bound(&mut values)).show(ui);
+    });
+    fixture.settle();
+    let left = |text: &str| fixture.texts().iter().find(|run| run.text.contains(text)).map(|run| run.rect.left());
+    let line = left("To Main Edit").expect("the content line shows");
+    let caption = left("Frames per Still").expect("the long caption shows");
+    let control = left("150 frames").expect("the long caption's value shows");
+    assert!(line < control, "the content line starts before the control column ({line} vs {control})");
+    assert!(line <= caption + 0.5, "the content line starts where the captions do, or before ({line} vs {caption})");
+}
+
+/// A long radio list that scrolls after a few options (`options_scroll_after`) keeps the form short: its options stand
+/// in a view a few options high, where the same list without it runs the form down past every option.
+#[trial]
+fn a_long_radio_list_scrolls_in_a_short_view() {
+    let options: Vec<(String, Label)> = (0..30).map(|n| (format!("o{n}"), Label::from(format!("Option {n}")))).collect();
+    let tall = |scroll: bool| {
+        let row = Param::new("space", "Space", ParamKind::radio(options.clone(), Some("o0".to_owned())));
+        let fixture = rows(vec![if scroll { row.options_scroll_after(5) } else { row }], &Rc::new(RefCell::new(DialogFields::new())));
+        let first = fixture.by_label("Option 0").expect("the first option shows").rect;
+        // Only what shows counts: an option scrolled out of the view lies outside the clip it was painted under.
+        let shown = fixture
+            .texts()
+            .iter()
+            .filter(|run| run.text.starts_with("Option ") && run.clip.intersects(run.rect))
+            .map(|run| run.rect.bottom().min(run.clip.bottom()))
+            .fold(first.bottom(), f32::max);
+        shown - first.top()
+    };
+    let (capped, full) = (tall(true), tall(false));
+    assert!(capped * 3.0 < full, "the scrolling list is a few options high ({capped}), not the whole list ({full})");
+}
+
 /// The opt-in range keeps its numeric value and only opens its slider from the field's arrow.
 #[trial]
 fn a_popup_slider_opens_from_a_typed_range_row() {
@@ -646,6 +769,52 @@ fn a_radio_row_in_a_row_stands_its_options_side_by_side_without_a_caption() {
     assert_eq!(values.borrow().text("layout"), Some("horizontal"));
 }
 
+// With `options_under_caption` a radio row keeps its caption, over the options, and stands the options side by side on
+// one line under it, as a group title stands over its options.
+#[trial]
+fn a_radio_row_under_its_caption_stands_its_options_on_one_line_under_the_caption() {
+    let layouts =
+        || ParamKind::radio(vec![("diagonal".into(), "Diagonal".into()), ("horizontal".into(), "Horizontal".into())], Some("diagonal".into()));
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![Param::new("layout", "Layout", layouts()).options_under_caption()], &values);
+    let caption = fixture.texts().iter().find(|painted| painted.text == "Layout").map(|painted| painted.rect).expect("the caption is painted");
+    let (first, second) = (fixture.by_label("Diagonal").expect("the first option"), fixture.by_label("Horizontal").expect("the second option"));
+    assert!(first.rect.top() >= caption.bottom() - 0.5, "the options stand under the caption");
+    assert!(second.rect.left() >= first.rect.right(), "the second option stands after the first");
+    assert!((second.rect.center().y - first.rect.center().y).abs() < 1.0, "the options share one line");
+    fixture.click(&second).settle();
+    assert_eq!(values.borrow().text("layout"), Some("horizontal"));
+}
+
+// In an app whose captions over options take a colon, a title over options that stand under it is a group's title
+// and keeps none, while a radio row's caption over its stacked options takes it.
+#[trial]
+fn a_title_over_options_under_it_takes_no_caption_colon() {
+    use craft_ui::contract::HeadCaptionColon;
+    use craft_ui::runtime::env::with_env;
+    let radio = |key: &'static str, name: &'static str| {
+        Param::new(key, name, ParamKind::radio(vec![("a".into(), "First".into()), ("b".into(), "Second".into())], Some("a".into())))
+    };
+    let params = vec![radio("audio", "Audio").options_under_caption(), radio("names", "Names")];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(HeadCaptionColon::Colon);
+            },
+            |ui| {
+                let _ = ParamRows::new("Form", &params, Bind::bound(&mut *values.borrow_mut())).show(ui);
+            },
+        );
+    });
+    fixture.settle();
+    let texts: Vec<String> = fixture.texts().iter().map(|painted| painted.text.to_string()).collect();
+    assert!(texts.iter().any(|text| text == "Audio"), "the title over the options in a row reads bare: {texts:?}");
+    assert!(!texts.iter().any(|text| text.starts_with("Audio") && text.len() > "Audio".len()), "the title took a colon: {texts:?}");
+    assert!(texts.iter().any(|text| text.starts_with("Names") && text.len() > "Names".len()), "the stacked row's caption took no colon: {texts:?}");
+}
+
 // In a form whose rows share a label column, the options of a radio row start where the label of a check box row
 // starts, past the label column, in each of the row's layouts.
 #[trial]
@@ -756,6 +925,39 @@ fn a_blend_row_steps_and_picks_by_its_keys_inside_the_dialog() {
     }
     fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
     assert_eq!(held().as_deref(), Some("multiply"), "Down on the closed list skips the greyed mode");
+}
+
+/// A captionless preview and a text field still share a row when the dialog has room for both.
+#[trial]
+fn a_full_width_preview_fits_beside_its_name_field() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::display::{Picture, PictureSize};
+    use craft_ui::list::ThumbSize;
+
+    let choices = vec![
+        Param::custom("preview", Label::Empty, |ui, _, _| {
+            let render = || egui::ColorImage::filled([64, 64], Color32::BLACK);
+            Picture::new("Shape preview", 0, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
+        })
+        .full_width()
+        .beside_next(),
+        Param::new("name", "Name", ParamKind::text("Shape 1")),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParamDialog::new("shapeName", "Shape Name", choices.clone()).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 900.0)).settle();
+
+    let preview = fixture.by_label("Shape preview").expect("the named preview").rect;
+    let name = fixture
+        .by_role(Role::TEXT_INPUT)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Name"))
+        .expect("the Name field")
+        .rect;
+    assert!(preview.is_positive() && name.is_positive(), "both controls are visible: {preview:?}, {name:?}");
+    assert!(preview.right() <= name.left(), "the preview is to the left of Name: {preview:?}, {name:?}");
+    assert!(preview.top() < name.bottom() && name.top() < preview.bottom(), "the pair shares a line: {preview:?}, {name:?}");
 }
 
 #[trial]
@@ -1260,6 +1462,84 @@ fn a_beside_row_sits_beside_its_section_with_room_and_under_it_without() {
     assert!(above(alpha, pic), "without room it falls under");
 }
 
+// A framed group insets its rows inside its frame; the rows after its end stand back at the form's edge.
+#[trial]
+fn a_framed_groups_rows_stand_inside_its_frame_and_the_rows_after_its_end_do_not() {
+    let form = || {
+        vec![
+            // Check boxes start at their row's edge: no caption column moves them.
+            Param::new("before", "Before", ParamKind::bool(false)),
+            Param::framed("Point"),
+            Param::new("inside", "Inside", ParamKind::bool(false)),
+            Param::section_end("end"),
+            Param::new("after", "After", ParamKind::bool(false)),
+        ]
+    };
+    let room = Vec2::new(900.0, 600.0);
+    let [before, inside] = placed(form(), room, "Before", "Inside");
+    let [_, after] = placed(form(), room, "Inside", "After");
+    assert!(inside.left() > before.left(), "the frame insets its rows from the form's edge");
+    assert!(above(before, inside) && above(inside, after), "the rows keep their order");
+    assert!(after.left() < inside.left(), "a row after the group's end stands outside the frame");
+}
+
+// A framed group lays its rows out as a group box: its captions share a column of their own, so a short caption in the
+// frame starts at the frame's edge with the frame's other rows, not at the column of a longer caption outside it.
+#[trial]
+fn a_framed_groups_captions_start_at_its_edge_not_at_the_forms_label_column() {
+    let params = vec![
+        Param::framed("Point"),
+        Param::new("inside", "Inside", ParamKind::bool(false)),
+        Param::new("offset", "Offset", ParamKind::int(Some(-10), Some(10), 0)),
+        Param::section_end("end"),
+        Param::new("track", "A much longer reference caption", ParamKind::text("")),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    fixture.room(Vec2::new(900.0, 600.0)).settle();
+    let text = |name: &str| fixture.texts().iter().find(|text| text.text.starts_with(name)).map(|text| text.rect).expect(name);
+    let (inside, offset, track) = (text("Inside"), text("Offset"), text("A much longer"));
+    assert!(offset.left() <= inside.left() + 1.0, "the caption starts at the frame's edge with the check box row: {offset:?}, {inside:?}");
+    assert!(offset.left() < track.right() - offset.width(), "the caption does not stand in the form's wider column: {offset:?}, {track:?}");
+}
+
+// Stacked options with a field beside each (production's Audio Gain amounts) stand their fields in one column, past the
+// widest option's label, whatever each option's own label length.
+#[trial]
+fn fields_beside_stacked_options_share_one_column() {
+    let options = vec![("set".to_string(), "Set:".into()), ("adjust".to_string(), "Adjust gain by a long way:".into())];
+    let params = vec![
+        Param::new("mode", "", ParamKind::radio(options, Some("set".into()))).stacked_options(),
+        Param::number("set.value", "Set amount", 0.0, 0.1, 1).under_option("set").beside_previous(),
+        Param::number("adjust.value", "Adjust amount", 0.0, 0.1, 1).under_option("adjust").beside_previous(),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    fixture.room(Vec2::new(900.0, 600.0)).settle();
+    let field = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown")).rect;
+    let (set, adjust) = (field("Set amount"), field("Adjust amount"));
+    assert!((set.left() - adjust.left()).abs() < 1.0, "the fields share one column: {set:?}, {adjust:?}");
+}
+
+// Two untitled frames share one section key: before, their two stages opened under one id and the pass ended in a
+// crash ("an id is the base of two open stages in one pass"). Each now stands apart with its own rows.
+#[trial]
+fn two_untitled_frames_sharing_a_key_both_show_their_rows() {
+    let params = vec![
+        Param::framed(""),
+        Param::new("first", "First", ParamKind::bool(false)),
+        Param::framed(""),
+        Param::new("second", "Second", ParamKind::bool(false)),
+        Param::section_end("end"),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    fixture.room(Vec2::new(900.0, 600.0)).settle();
+    let text = |name: &str| fixture.texts().iter().find(|text| text.text.starts_with(name)).map(|text| text.rect).expect(name);
+    let (first, second) = (text("First"), text("Second"));
+    assert!(above(first, second), "both frames show their rows in order: {first:?}, {second:?}");
+}
+
 /// A dialog with one colour row.
 fn tinted(fields: &mut DialogFields) -> ParamDialog<'_> {
     ParamDialog::new("tint", "Tint", vec![Param::new("tint", "Tint", ParamKind::color(None))]).values(Bind::bound(fields))
@@ -1561,6 +1841,26 @@ fn a_length_row_reads_with_its_codec() {
     assert!(plain.zip(coded).is_some_and(|(plain, coded)| coded > plain), "the codec read the typed text: {plain:?} against {coded:?}");
 }
 
+// A popup-slider range row reads typed text with the row's codec when it has one (photocraft#19646).
+#[trial]
+fn a_popup_range_row_reads_with_its_codec() {
+    // A codec that reads a bare number as twice itself.
+    let doubled = craft_behavior::NumberCodec::new(craft_behavior::Reader::new().bare(2.0), 0);
+    let row = |key: &'static str, label: &'static str| Param::new(key, label, ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).popup_slider();
+    let params = vec![row("plain", "Plain"), row("coded", "Coded").codec(doubled)];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    for label in ["Plain", "Coded"] {
+        let field = fixture.by_label(label).expect("the popup range row");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, Modifiers::NONE).settle();
+    }
+    let (plain, coded) = (values.borrow().number("plain"), values.borrow().number("coded"));
+    // Equality, not ordering: a coded row that rejected the text keeps its default, which is above the plain row too.
+    assert_eq!(plain, Some(3.0), "the plain row read the typed number");
+    assert_eq!(coded, plain.map(|plain| plain * 2.0), "the codec read the typed text");
+}
+
 /// A range row with lengths shows its value in the shown unit and keeps the stored one, with a permanent slider and
 /// with a popup one; a bare typed number is in the shown unit.
 #[trial]
@@ -1638,6 +1938,66 @@ fn a_row_beside_the_previous_one_shares_its_line() {
     assert!(beside.is_some_and(|gap| gap.abs() < 3.0), "a beside row shares the line: {beside:?}");
 }
 
+/// A line of rows beside each other (two selects and an uncaptioned field, a search's criterion) in a dialog with
+/// room to spare stands on one line: the line asks the dialog for its one-line width, as a paragraph asks for its
+/// width up to the dialog's wrap width, instead of wrapping at the width the dialog's other rows settle on.
+#[trial]
+fn a_line_of_rows_beside_each_other_keeps_one_line_in_a_dialog_with_room() {
+    let options = |names: &[&str]| -> Vec<(String, Label)> { names.iter().map(|name| ((*name).to_owned(), (*name).to_owned().into())).collect() };
+    let rows = vec![
+        Param::new("scope", "Find in", ParamKind::radio(options(&["Project", "Timeline"]), None)).options_after_caption(),
+        Param::new("column", "", ParamKind::choice(options(&["Name", "Media Type"]), None)),
+        Param::new("operator", "", ParamKind::choice(options(&["Contains", "Does Not Contain"]), None)).beside_previous(),
+        Param::new("text", "Find", ParamKind::text("")).hide_caption().beside_previous(),
+        Param::new("match", "Match", ParamKind::radio(options(&["All", "Any"]), None)).options_after_caption(),
+        Param::new("case", "Case Sensitive", ParamKind::bool(false)).beside_previous(),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut fields = DialogFields::new();
+        ParamDialog::new("find", "Find", rows.clone()).values(Bind::bound(&mut fields)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 900.0)).settle();
+    let field = fixture.by_label("Find").expect("the criterion field").rect;
+    let operator = fixture.texts().iter().find(|text| text.text == "Contains").map(|text| text.rect).expect("the operator");
+    assert!(
+        operator.center().y > field.top() && operator.center().y < field.bottom(),
+        "the field stands on the selects' line: {field:?} beside {operator:?}"
+    );
+}
+
+/// FilmCraft's Project Settings scratch disks: a folder field with its Browse part and a button beside it share
+/// one line, as production's, though a full-width path note under them is what widens the dialog (under FilmCraft's
+/// `ParagraphSpan::Column`, where the row spreads across the dialog's width).
+#[trial]
+fn a_browse_field_and_the_button_beside_it_keep_one_line_over_a_wide_note() {
+    use craft_ui::layout::ParagraphSpan;
+    use craft_ui::patterns::form_dialogs::ParamTab;
+    use craft_ui::runtime::requests::PathKind;
+    let mut rows = Vec::new();
+    for disk in ["captured", "previews"] {
+        rows.push(Param::new(disk, "Captured and Generated", ParamKind::text("")).browse(PathKind::Folder));
+        rows.push(Param::custom(format!("{disk}.same"), "", |ui, _, _| ui.button("Same as Project")).beside_previous());
+        rows.push(
+            Param::read_only_text(format!("{disk}.path"), "", "Path: /srv/media/Videos/Wedding Edit/Previews/Long Folder Name For The Path Row")
+                .full_width(),
+        );
+    }
+    let mut fixture = Fixture::new(move |ui| {
+        let mut fields = DialogFields::new();
+        ParamDialog::new("settings", "Project Settings", vec![Param::read_only_text("project", "Project", "saved")])
+            .tabs(vec![ParamTab::new("Scratch Disks", rows.clone()), ParamTab::new("General", vec![Param::new("g", "G", ParamKind::bool(false))])])
+            .values(Bind::bound(&mut fields))
+            .show(ui);
+    });
+    fixture.root_value(ParagraphSpan::Column).room(Vec2::new(1400.0, 900.0)).settle();
+    let field = fixture.by_label("Captured and Generated").expect("the folder field").rect;
+    let button = fixture.texts().iter().find(|text| text.text == "Same as Project").map(|text| text.rect).expect("the button");
+    assert!(
+        button.center().y > field.top() && button.center().y < field.bottom(),
+        "the button stands on the field's line: {field:?} beside {button:?}"
+    );
+}
+
 /// The texts of a document form (`LabelScheme::Inline`) over `params`, with their rects.
 fn inline_texts(params: Vec<Param>) -> Vec<(String, egui::Rect)> {
     let values = Rc::new(RefCell::new(DialogFields::new()));
@@ -1702,6 +2062,29 @@ fn stacked_options_nest_each_rows_under_its_option() {
         "the row stands between its option and the next: {texts:?}"
     );
     assert!(size.bottom() <= at_most.top() + 1.0, "the second row stands under the second option: {texts:?}");
+}
+
+/// A full-width custom row beneath a stacked option keeps the room of the form behind its indent.
+#[trial]
+fn a_full_width_custom_row_under_a_stacked_option_keeps_form_width() {
+    let widths = Arc::new(std::sync::Mutex::new([0.0_f32; 2]));
+    let measure = |at: usize, key: &str| {
+        let widths = widths.clone();
+        Param::custom(key, "", move |ui, _, _| {
+            widths.lock().unwrap()[at] = ui.available_width();
+            ui.label("Detail")
+        })
+        .full_width()
+    };
+    let options = vec![("one".to_owned(), Label::from("First option")), ("two".to_owned(), Label::from("Second option"))];
+    let rows = vec![
+        measure(0, "standalone"),
+        Param::new("kind", "Kind", ParamKind::radio(options, Some("one".to_owned()))).stacked_options(),
+        measure(1, "nested").under_option("one"),
+    ];
+    inline_texts(rows);
+    let [standalone, nested] = *widths.lock().unwrap();
+    assert!(standalone > 0.0 && nested > standalone / 2.0, "the nested row takes the form width behind its indent: {nested}/{standalone}");
 }
 
 /// Production's Background: a row under an option of a row of options stands right after that option on its line,
@@ -1799,6 +2182,59 @@ fn a_short_slider_row_is_as_wide_as_its_content() {
     assert!(long > 300.0, "an unmarked slider fills the row: {long}");
     assert!(short < 120.0 && short > 40.0, "a short slider is about a short field long: {short}");
     assert!(narrow <= wide, "the short row's number field ({narrow}) is no wider than the unmarked one's ({wide})");
+}
+
+/// A host's current choice that the list no longer offers (a saved device that is gone) stays the value and shows
+/// marked missing until the user picks an offered option.
+#[trial]
+fn a_missing_choice_stays_visible_until_an_available_option_is_picked() {
+    let params = vec![Param::new("device", "Device", ParamKind::choice(vec![("live".into(), "Available".into())], None))];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("device", FieldValue::Text("Disconnected".into()));
+    let mut fixture = rows(params, &values);
+    fixture.settle();
+    assert_eq!(values.borrow().text("device"), Some("Disconnected"));
+    assert!(fixture.texts().iter().any(|text| text.text.contains("Disconnected") && text.text.contains("missing")));
+    let field = fixture.by_label("Device").expect("choice");
+    fixture.click(&field).settle();
+    let available = fixture.by_label("Available").expect("available option");
+    fixture.click(&available).settle();
+    assert_eq!(values.borrow().text("device"), Some("live"));
+}
+
+/// Free text is left out of the remembered values unless its row opts in.
+#[trial]
+fn a_text_row_is_remembered_only_when_it_opts_in() {
+    let params = vec![Param::new("pattern", "Pattern", ParamKind::text("")).remembered_text(), Param::new("note", "Note", ParamKind::text(""))];
+    let mut fields = DialogFields::new();
+    fields.set("pattern", "Shot {n}");
+    fields.set("note", "draft");
+    let kept = ParamDialog::remembered(&params, &fields);
+    assert_eq!(kept.text("pattern"), Some("Shot {n}"), "the opted-in row is remembered");
+    assert_eq!(kept.text("note"), None, "a plain text row is not");
+}
+
+/// A Browse button the host turns off shows disabled; the field before it still takes text.
+#[trial]
+fn a_browse_turned_off_is_disabled_and_its_field_still_edits() {
+    use craft_ui::runtime::requests::PathKind;
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let params = vec![
+        Param::new("on", "Source", ParamKind::text("")).browse(PathKind::Folder),
+        Param::new("off", "Target", ParamKind::text("")).browse(PathKind::Folder).browse_enabled(false),
+    ];
+    let fixture = rows(params, &values);
+    let buttons: Vec<_> = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .map(|target| target.node)
+        .filter(|node| fixture.tree().name_of(*node).is_some_and(|name| name.starts_with("Browse")))
+        .collect();
+    assert_eq!(buttons.len(), 2, "each row shows its Browse button");
+    assert!(!fixture.tree().is_disabled_key(buttons[0]), "the first row's Browse takes input");
+    assert!(fixture.tree().is_disabled_key(buttons[1]), "the turned-off Browse is disabled");
+    let target = fixture.by_label("Target").expect("the turned-off row's field");
+    assert!(!fixture.tree().is_disabled_key(target.node), "its field still edits");
 }
 
 /// The Contents rows of a dialog whose choice has a colour option, as a fill dialog's "Color…".
@@ -1903,6 +2339,112 @@ fn a_colour_options_picker_opens_at_the_colour_the_resets_leave() {
     pick_contents(&mut fixture, "Color…");
     let (_, again) = host.borrow_mut().take_color_request().expect("a repeat pick asks again");
     assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "a repeat pick resets nothing");
+}
+
+/// The display-only limit must not rewrite legacy values, even if focus visits the field without an edit.
+#[trial]
+fn number_row_display_clamp_and_numeric_filter_are_opt_in() {
+    for opt_in in [false, true] {
+        let mut fields = DialogFields::new();
+        fields.set("pixels", 1000.0);
+        let values = Rc::new(RefCell::new(fields));
+        let mut row = Param::new("pixels", "Pixels", ParamKind::number(Some(1.0), Some(500.0), 1.0, 1.0, 0));
+        if opt_in {
+            row = row.clamp_display().numeric_only();
+        }
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_label("Pixels").expect("number field");
+        assert_eq!(fixture.tree().value_of(field.node), Some(if opt_in { "500" } else { "1000" }));
+        assert_eq!(values.borrow().number("pixels"), Some(1000.0));
+        fixture.click(&field).key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("pixels"), Some(1000.0), "focus alone does not commit the clamped display");
+        let field = fixture.by_label("Pixels").expect("number field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("1e3").key(Key::Tab, Modifiers::NONE).settle();
+        if opt_in {
+            assert_eq!(values.borrow().number("pixels"), Some(13.0));
+        } else {
+            assert_ne!(values.borrow().number("pixels"), Some(13.0), "ordinary number fields retain expression typing");
+        }
+    }
+}
+
+#[trial]
+fn fixed_alert_decimals_do_not_change_field_values_or_ordinary_alerts() {
+    for opt_in in [false, true] {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let alert = Rc::new(RefCell::new(None));
+        let shown = Rc::clone(&values);
+        let noted = Rc::clone(&alert);
+        let mut row = Param::new("length", "Length", ParamKind::number(Some(0.0001), Some(10000.0), 1.0, 1.0, 4));
+        if opt_in {
+            row = row.alert_decimals(4);
+        }
+        let mut fixture = Fixture::new(move |ui| {
+            let params = [row.clone(), Param::new("next", "Next", ParamKind::bool(false))];
+            let out = ParamRows::new("Form", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+            if let Some(out) = out.out_of_range {
+                *noted.borrow_mut() = Some(out);
+            }
+        });
+        fixture.settle();
+        let field = fixture.by_label("Length").expect("number field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("10001").key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("length"), Some(10000.0));
+        let noted = alert.borrow();
+        let alert = noted.as_ref().expect("range alert");
+        assert_eq!(alert.decimals, if opt_in { 4..=4 } else { 0..=4 });
+    }
+}
+
+/// Display-only clamping must keep the real model value in every lifted gesture and the dialog's undo history.
+#[trial]
+fn a_clamped_number_captures_restores_and_undoes_the_stored_value() {
+    use craft_behavior::Mixed;
+    use craft_behavior::edit_history::{EditHistory, Step};
+    for twice in [false, true] {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("pixels", 1000.0);
+        let row = Param::new("pixels", "Pixels", ParamKind::number(Some(1.0), Some(500.0), 1.0, 1.0, 0)).clamp_display();
+        let (mut fixture, log) = logged_rows(vec![row, Param::new("next", "Next", ParamKind::bool(false))], &values, twice);
+        let field = fixture.by_label("Pixels").unwrap();
+        assert_eq!(fixture.tree().value_of(field.node), Some("500"));
+        fixture.click(&field).settle();
+        assert_eq!(values.borrow().number("pixels"), Some(1000.0));
+        assert!(log.borrow().is_empty(), "display/focus is not an edit");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("13").settle();
+        assert_eq!(values.borrow().number("pixels"), Some(13.0));
+        let began = log.borrow().iter().find_map(|event| match event {
+            EditEvent::Begin { before: Mixed::Same(before), .. } => before.number("pixels"),
+            _ => None,
+        });
+        assert_eq!(began, Some(1000.0), "the captured start is the stored value, not the shown bound");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("pixels"), Some(1000.0));
+        let cancelled = log.borrow().iter().find(|event| event.phase() == Some(GesturePhase::Cancel)).cloned().unwrap();
+        assert_eq!(cancelled.landed().and_then(|fields| fields.number("pixels")), Some(1000.0));
+        let mut history = EditHistory::new(&*values.borrow());
+        for event in log.borrow().iter() {
+            history.record(event);
+        }
+        assert!(!history.can_undo(), "a cancelled edit adds no undo step");
+        log.borrow_mut().clear();
+        let field = fixture.by_label("Pixels").unwrap();
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("17").settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let committed = log.borrow().iter().find_map(|event| match event {
+            EditEvent::Commit { before: Mixed::Same(before), after, .. } => Some((before.number("pixels"), after.number("pixels"))),
+            _ => None,
+        });
+        assert_eq!(committed, Some((Some(1000.0), Some(17.0))));
+        for event in log.borrow().iter() {
+            history.record(event);
+        }
+        let mut current = values.borrow().clone();
+        assert!(history.step(&mut current, Step::Undo));
+        assert_eq!(current.number("pixels"), Some(1000.0));
+        assert!(history.step(&mut current, Step::Redo));
+        assert_eq!(current.number("pixels"), Some(17.0));
+    }
 }
 
 /// PhotoCraft #13716: text persistence is opt-in and uses the same typed filter as other values.

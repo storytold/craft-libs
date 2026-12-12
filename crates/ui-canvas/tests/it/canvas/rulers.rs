@@ -4,8 +4,8 @@ use craft_behavior::geometry::{SnapOptions, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{CancelReason, CanvasView, Mixed, RulerUnits, TickLabels, Ticks};
 use craft_ui::canvas::{
-    CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, PageFrame, Pasteboard, RulerText, Rulers, Snap,
-    StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
+    CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, PageFrame, Pasteboard,
+    RulerNumbers, RulerText, Rulers, Snap, StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::TickRank;
@@ -173,6 +173,37 @@ fn signed_tick_labels_carry_the_sign_and_drop_trailing_zeros() {
     }
 }
 
+/// The top strip's furthest labelled value over a pixel ruler whose rulers count `scale` of their units per canvas unit
+/// along x, and the fixture, its strips keyed `rulers.top` and `rulers.left`.
+fn scaled_top_reach(scale: f64) -> (f64, Fixture) {
+    let room = Vec2::new(800.0, 600.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 300.0), 1.0);
+    let text = RulerText::new(RulerUnits::new(1.0, Ticks::decimal(true)).with_labels(TickLabels::Signed), UnitKind::Pixels);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero)).top_key("rulers.top").left_key("rulers.left").unit_scale((scale, 1.0));
+        let _ = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+    });
+    fixture.room(room).settle();
+    let top = fixture.tree().find_key("rulers.top");
+    let strip = top.first().and_then(|node| fixture.tree().bounds_of(*node)).expect("the keyed top strip");
+    let reach =
+        fixture.texts().iter().filter(|run| strip.contains_rect(run.rect)).filter_map(|run| run.text.parse::<f64>().ok()).fold(f64::MIN, f64::max);
+    (reach, fixture)
+}
+
+/// The host's keys name the two strips, and a top ruler that counts two of its units per canvas unit labels twice the
+/// reach over the same strip; the left ruler is unchanged.
+#[trial]
+fn a_scaled_top_ruler_counts_further_over_the_same_strip_and_the_strips_take_the_hosts_keys() {
+    let (plain, _) = scaled_top_reach(1.0);
+    let (scaled, fixture) = scaled_top_reach(2.0);
+    assert!(plain > 0.0, "the plain ruler labels the strip: {plain}");
+    assert!(scaled > plain * 1.5, "the scaled ruler reaches further ({scaled}) than the plain one ({plain})");
+    let (top, left) = (fixture.tree().find_key("rulers.top"), fixture.tree().find_key("rulers.left"));
+    assert!(top.len() == 1 && left.len() == 1 && top != left, "each strip takes its own key");
+}
+
 /// A host table that labels every unit, whatever the zoom.
 fn every_unit(_: f64) -> (f64, u32) {
     (1.0, 1)
@@ -252,6 +283,62 @@ fn no_tick_cuts_a_stacked_vertical_label() {
         assert!(crossing.is_empty(), "the label {label:?} at {run:?} is crossed by {crossing:?}");
     }
     assert!(runs.iter().any(|(run, label)| top(run) && label.len() == 2), "two-digit labels stay across the top: {runs:?}");
+}
+
+/// The shapes a settled frame of rulers draws, their zero point `locked` or not, under the app's `mark`.
+fn ruler_shapes(locked: bool, mark: LockedZeroMark) -> usize {
+    let room = Vec2::new(800.0, 600.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 300.0), 1.0);
+    let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero)).origin_locked(locked);
+        let _ = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+    });
+    fixture.root_value(mark).room(room).settle();
+    fixture.frame_shapes().len()
+}
+
+/// The corner of rulers whose zero point is locked keeps its "+" by default; under `LockedZeroMark::Hidden` it shows
+/// none, while an unlocked zero point keeps its "+" under either.
+#[trial]
+fn a_locked_zero_point_keeps_its_corner_mark_unless_the_app_hides_it() {
+    let shown = ruler_shapes(true, LockedZeroMark::Shown);
+    assert_eq!(shown, ruler_shapes(false, LockedZeroMark::Shown), "by default a locked zero point's corner is drawn as an unlocked one's");
+    assert!(ruler_shapes(true, LockedZeroMark::Hidden) < shown, "a hidden mark draws fewer shapes in the corner");
+    assert_eq!(ruler_shapes(false, LockedZeroMark::Hidden), shown, "an unlocked zero point keeps its mark");
+}
+
+/// Upright numbers read across the left strip, so the strip holds a three-digit number whole: a picture's rows in the
+/// hundreds read as written, not cut to their first two digits at the strip's edge.
+#[trial]
+fn an_upright_left_strip_holds_three_digit_numbers_whole() {
+    let room = Vec2::new(800.0, 900.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 450.0), 1.0);
+    let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let content = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&content);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let shown = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+        if let Some(rulers) = shown.output.rulers {
+            seen.set(rulers.content_rect());
+        }
+    });
+    fixture.root_value(RulerNumbers::Upright).room(room);
+    fixture.settle();
+    let content = content.get();
+    let left: Vec<(Rect, String)> = fixture
+        .texts()
+        .iter()
+        .filter(|run| run.rect.min.x < content.min.x && run.rect.min.y >= content.min.y)
+        .map(|run| (run.rect, run.text.clone()))
+        .collect();
+    assert!(left.iter().any(|(_, label)| label.len() == 3), "the left strip labels rows in the hundreds: {left:?}");
+    for (run, label) in left.iter().filter(|(_, label)| label.len() <= 3) {
+        assert!(run.max.x <= content.min.x + 0.5, "the upright {label:?} at {run:?} runs past the strip's edge at {}", content.min.x);
+    }
 }
 
 /// How far past the canvas the tool's fill and the marquee reach.
@@ -562,4 +649,162 @@ fn a_right_click_on_a_ruler_is_the_rulers_not_the_tools() {
     let canvas = room.get();
     assert_eq!(right_click(egui::pos2(canvas.center().x, canvas.min.y + 4.0)), (Some(RulerPart::Horizontal), false), "the top strip");
     assert_eq!(right_click(canvas.min + Vec2::splat(4.0)), (Some(RulerPart::Corner), false), "the corner, its zero point unlocked");
+}
+
+use craft_ui::canvas::RulerPart;
+
+/// Rulers on a canvas over a tool, built by `make`. Returns the fixture, the canvas's rect, and what the last right
+/// click asked for: the rulers' context part and whether the tool was asked.
+type Asked = Rc<RefCell<(Option<RulerPart>, bool)>>;
+
+/// A component to watch, and whether it has made a context request since the watch began: one it leaves for the
+/// containers around it to read.
+type Watched = Rc<(Cell<Option<egui::Id>>, Cell<bool>)>;
+
+fn rulers_over_a_tool(make: fn(Rulers<'_>) -> Rulers<'_>) -> (Fixture, Rect, Asked, Watched) {
+    use craft_ui::canvas::{ToolHost, tool_pass};
+    const UNITS: [UnitKind; 2] = [UnitKind::Pixels, UnitKind::Inches];
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let asked: Asked = Rc::new(RefCell::new((None, false)));
+    let (shown_zero, seen) = (Rc::clone(&zero), Rc::clone(&asked));
+    let watched: Watched = Rc::new((Cell::new(None), Cell::new(false)));
+    let watch = Rc::clone(&watched);
+    let room = Rc::new(Cell::new(Rect::NOTHING));
+    let shown_room = Rc::clone(&room);
+    let tool = RefCell::new(Overpaint);
+    let mut fixture = Fixture::new(move |ui| {
+        let at = ui.available_rect_before_wrap();
+        shown_room.set(at);
+        let view = CanvasView::new(at, Point::new(f64::from(at.center().x), f64::from(at.center().y)), 1.0);
+        let mut zero = shown_zero.borrow_mut();
+        let mut host_asked = false;
+        let rulers = make(Rulers::new("Rulers", Bind::bound(&mut *zero)).units(&UNITS));
+        let canvas = Canvas::new("Document").view(view).with_rulers(Some(rulers)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                host_asked = ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()).context.is_some();
+            }
+        });
+        let mut seen = seen.borrow_mut();
+        seen.0 = seen.0.or(canvas.output.rulers.as_ref().and_then(|rulers| rulers.context));
+        seen.1 |= host_asked;
+        if let Some(id) = watch.0.get() {
+            watch.1.set(watch.1.get() || craft_ui::testing::focus::context_request(ui.ctx(), id).is_some());
+        }
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    let rect = room.get();
+    (fixture, rect, asked, watched)
+}
+
+/// Right-clicks at `at` and reports what it asked for and whether the units menu opened.
+fn right_click_at(fixture: &mut Fixture, asked: &Asked, at: Pos2) -> ((Option<RulerPart>, bool), bool) {
+    *asked.borrow_mut() = (None, false);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+    fixture.frame(vec![craft_ui::testing::pointer::secondary(at, true)]);
+    fixture.frame(vec![craft_ui::testing::pointer::secondary(at, false)]);
+    fixture.settle();
+    let opened = fixture.by_label("Reset Zero Point").is_some();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    (*asked.borrow(), opened)
+}
+
+/// With the corner's menu off, a right click on the corner opens nothing and reaches nothing beneath it, and the Menu
+/// key or Shift+F10 on the focused corner opens nothing and asks nothing of the containers around it, while a right
+/// click on either strip still opens the units menu.
+#[trial]
+fn without_the_corner_menu_a_right_click_on_the_corner_opens_nothing() {
+    let (mut fixture, canvas, asked, watched) = rulers_over_a_tool(|rulers| rulers.corner_menu(false));
+    let corner = canvas.min + Vec2::splat(4.0);
+    assert_eq!(right_click_at(&mut fixture, &asked, corner), ((None, false), false), "the corner opens no menu and the tool is not asked");
+    let top = egui::pos2(canvas.center().x, canvas.min.y + 4.0);
+    assert_eq!(right_click_at(&mut fixture, &asked, top), ((Some(RulerPart::Horizontal), false), true), "the top strip keeps its menu");
+    let left = egui::pos2(canvas.min.x + 4.0, canvas.center().y);
+    assert_eq!(right_click_at(&mut fixture, &asked, left), ((Some(RulerPart::Vertical), false), true), "the left strip keeps its menu");
+    for (key, mods) in [(egui::Key::F10, egui::Modifiers::SHIFT), (egui::Key::Menu, egui::Modifiers::NONE)] {
+        let keyed = menu_key_at(&mut fixture, &asked, &watched, corner, key, mods);
+        assert_eq!(keyed, ((None, false), false, false), "{key:?} on the corner opens nothing and leaves no request");
+    }
+
+    let (mut fixture, canvas, asked, watched) = rulers_over_a_tool(|rulers| rulers);
+    let corner = canvas.min + Vec2::splat(4.0);
+    assert_eq!(right_click_at(&mut fixture, &asked, corner), ((Some(RulerPart::Corner), false), true), "by default the corner opens the menu");
+    let keyed = menu_key_at(&mut fixture, &asked, &watched, corner, egui::Key::F10, egui::Modifiers::SHIFT);
+    assert_eq!((keyed.0, keyed.1), ((Some(RulerPart::Corner), false), true), "by default Shift+F10 on the corner opens the menu");
+    // The strips are pointer-only, so the part to compare with is a guide: a focusable part that opens its own menu
+    // from the key in the same way.
+    let (mut guided, on_guide, asked, watched) = a_guide_on_a_canvas();
+    let guide = menu_key_at(&mut guided, &asked, &watched, on_guide, egui::Key::F10, egui::Modifiers::SHIFT);
+    assert_eq!(keyed.2, guide.2, "by default the corner leaves a context request just as a guide does when its menu opens from the key");
+}
+
+/// A canvas whose body shows one unlocked guide, a focusable part that opens its own menu, with what `menu_key_at`
+/// reads, and a point on the guide.
+fn a_guide_on_a_canvas() -> (Fixture, Pos2, Asked, Watched) {
+    use craft_ui::canvas::{Guide, GuideKey};
+    use craft_ui::canvas_controls::Guides;
+    use craft_ui::contract::Props as _;
+    use craft_ui::testing::tool_fixture;
+    let guides = RefCell::new(vec![Guide::new(GuideKey::new(1), craft_behavior::Axis::Y, 200.0)]);
+    let watched: Watched = Rc::new((Cell::new(None), Cell::new(false)));
+    let watch = Rc::clone(&watched);
+    let mut fixture = Fixture::new(move |ui| {
+        let at = ui.available_rect_before_wrap();
+        let view = CanvasView::new(at, Point::new(f64::from(at.center().x), f64::from(at.center().y)), 1.0);
+        let id = tool_fixture::canvas_id("Document");
+        let _ = Canvas::new("Document").id(id).document(tool_fixture::DOCUMENT).view(view).show(ui, |ui, body| {
+            let _ = Guides::new("Guides", id, Bind::bound(&mut *guides.borrow_mut())).interactive(true).show_at(ui, body.rect);
+        });
+        if let Some(id) = watch.0.get() {
+            watch.1.set(watch.1.get() || craft_ui::testing::focus::context_request(ui.ctx(), id).is_some());
+        }
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    (fixture, egui::pos2(200.0, 300.0), Rc::new(RefCell::new((None, false))), watched)
+}
+
+/// Focuses the part of the rulers at `at` with a click, presses `key` with `mods`, and reports what it asked for,
+/// whether the units menu opened, and whether the rulers left a context request for the containers around them.
+fn menu_key_at(
+    fixture: &mut Fixture,
+    asked: &Asked,
+    watched: &Watched,
+    at: Pos2,
+    key: egui::Key,
+    mods: egui::Modifiers,
+) -> ((Option<RulerPart>, bool), bool, bool) {
+    fixture.click_at(at).settle();
+    let (rulers, part) = fixture.focused_stop().expect("the click focuses the rulers");
+    assert!(part.is_some(), "the click focuses a part of the rulers");
+    *asked.borrow_mut() = (None, false);
+    watched.0.set(Some(rulers));
+    watched.1.set(false);
+    fixture.key(key, mods).settle();
+    watched.0.set(None);
+    let opened = fixture.by_label("Reset Zero Point").is_some();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    (*asked.borrow(), opened, watched.1.get())
+}
+
+/// The pointer a hover at `at` settles on.
+fn pointer_at(fixture: &mut Fixture, at: Pos2) -> Option<craft_behavior::Cursor> {
+    fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+    fixture.settle();
+    craft_ui::runtime::cursor::current(fixture.ctx())
+}
+
+/// With the arrow pointer, the pointer over either strip and over the corner is the default arrow; without it, each
+/// shows its own pointer.
+#[trial]
+fn the_arrow_pointer_stays_the_default_arrow_over_the_strips_and_the_corner() {
+    let (mut plain, canvas, ..) = rulers_over_a_tool(|rulers| rulers.arrow_pointer(true));
+    let (mut shaped, ..) = rulers_over_a_tool(|rulers| rulers);
+    let spots = [
+        ("the corner", canvas.min + Vec2::splat(4.0)),
+        ("the top strip", egui::pos2(canvas.center().x, canvas.min.y + 4.0)),
+        ("the left strip", egui::pos2(canvas.min.x + 4.0, canvas.center().y)),
+    ];
+    for (name, at) in spots {
+        assert_eq!(pointer_at(&mut plain, at), None, "{name} keeps the default arrow");
+        assert!(pointer_at(&mut shaped, at).is_some(), "by default {name} shows its own pointer");
+    }
 }

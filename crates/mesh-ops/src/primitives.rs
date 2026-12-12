@@ -462,6 +462,313 @@ pub fn plane(size: f32, subdivisions: usize) -> Mesh {
     b.finish("Plane")
 }
 
+/// Segments or rings along one direction of a [`try_shape`] shape.
+pub const MAX_SHAPE_SEGMENTS: usize = 2_048;
+
+/// The shapes of [`try_shape`]: each face or surface maps to the whole UV square, and the
+/// shapes are centered on the origin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ShapeKind {
+    /// A box of `size` (width along X, height along Y, depth along Z).
+    #[default]
+    Cuboid,
+    /// A UV sphere of `radius`, `segments` around and `rings` from pole to pole.
+    Sphere,
+    /// A rectangle of `size[0]` × `size[1]` in the XY plane, facing +Z.
+    Plane,
+    /// A ring torus around Y: `radius` from the center to the middle of the tube, `tube` the
+    /// tube's radius, `segments` around the ring and `rings` around the tube.
+    Torus,
+    /// A cone along Y with its apex up and its base capped: base `radius`, `height` and
+    /// `segments` around.
+    Cone,
+    /// A cylinder along Y with both ends capped: `radius`, `height` and `segments` around.
+    Cylinder,
+}
+
+impl ShapeKind {
+    pub const ALL: [ShapeKind; 6] = [ShapeKind::Cuboid, ShapeKind::Sphere, ShapeKind::Plane, ShapeKind::Torus, ShapeKind::Cone, ShapeKind::Cylinder];
+
+    /// The name of the shape's material.
+    fn name(self) -> &'static str {
+        match self {
+            ShapeKind::Cuboid => "Cuboid",
+            ShapeKind::Sphere => "Sphere",
+            ShapeKind::Plane => "Plane",
+            ShapeKind::Torus => "Torus",
+            ShapeKind::Cone => "Cone",
+            ShapeKind::Cylinder => "Cylinder",
+        }
+    }
+}
+
+/// Dimensions and tessellation of a [`ShapeKind`]. Each shape reads only the fields its variant
+/// names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShapeParams {
+    /// Width, height and depth of a cuboid; width and height of a plane.
+    pub size: [f32; 3],
+    /// Radius of a sphere, cone or cylinder; ring radius of a torus.
+    pub radius: f32,
+    /// Tube radius of a torus.
+    pub tube: f32,
+    /// Height of a cone or cylinder.
+    pub height: f32,
+    /// Segments around: 3 or more.
+    pub segments: usize,
+    /// Rings of a sphere (2 or more) or sides of a torus's tube (3 or more).
+    pub rings: usize,
+}
+
+impl Default for ShapeParams {
+    fn default() -> Self {
+        ShapeParams { size: [300.0; 3], radius: 150.0, tube: 50.0, height: 300.0, segments: 48, rings: 24 }
+    }
+}
+
+/// A [`ShapeKind`] built from `p`, with normals, UVs and tangents. Y is up and triangles are
+/// counterclockwise seen from outside.
+///
+/// Errors: `Invalid` for a size, radius, tube or height the shape reads that is not finite and
+/// positive, a size or height whose half is 0 in `f32`, a torus tube that is not smaller than
+/// its radius, a torus tube so thin next to its radius that its cross-section rounds flat in
+/// `f32`, coordinates that overflow `f32`, a segment or ring count the shape reads that is under
+/// its minimum or over [`MAX_SHAPE_SEGMENTS`], and a shape so small that a triangle rounds to no
+/// area, or turns against its vertex normals, in `f32`.
+pub fn try_shape(kind: ShapeKind, p: &ShapeParams) -> Result<Mesh> {
+    let mut b = Builder::default();
+    let segs = || shape_segments("shape segments", p.segments, 3);
+    let rings = |min| shape_segments("shape rings", p.rings, min);
+    match kind {
+        ShapeKind::Cuboid => {
+            let half = Vec3::new(half("cuboid width", p.size[0])?, half("cuboid height", p.size[1])?, half("cuboid depth", p.size[2])?);
+            cuboid_into(&mut b, half);
+        }
+        ShapeKind::Plane => plane_into(&mut b, half("plane width", p.size[0])?, half("plane height", p.size[1])?),
+        ShapeKind::Sphere => uv_sphere_into(&mut b, positive("sphere radius", p.radius)?, segs()?, rings(2)?),
+        ShapeKind::Torus => {
+            let (radius, tube) = (positive("torus radius", p.radius)?, positive("torus tube", p.tube)?);
+            if tube >= radius {
+                return Err(GeomError::Invalid(format!("torus tube {tube} is not smaller than its radius {radius}")));
+            }
+            let (segs, rings) = (segs()?, rings(3)?);
+            ring_torus_into(&mut b, radius, tube, segs, rings);
+            b.check_tube(0, segs, rings)?;
+        }
+        ShapeKind::Cone | ShapeKind::Cylinder => {
+            let (radius, half_height) = (positive("shape radius", p.radius)?, half("shape height", p.height)?);
+            capped_into(&mut b, kind == ShapeKind::Cone, radius, half_height, segs()?);
+        }
+    }
+    // A finite size near f32::MAX can overflow where the builders add or scale coordinates.
+    if !(b.p.iter().all(|p| p.is_finite()) && b.n.iter().all(|n| n.is_finite()) && b.uv.iter().all(|uv| uv.is_finite())) {
+        return Err(GeomError::Invalid(format!("{} coordinates overflow f32", kind.name())));
+    }
+    // Every triangle the builders emit has area and faces the way its vertex normals point, so a
+    // stored triangle without area (repeated or collinear corners) or facing against its normals
+    // means the size rounded the shape together or turned it over in f32.
+    if b.idx.as_chunks::<3>().0.iter().any(|t| {
+        let corner = |k: usize| b.p.get(t[k] as usize).copied().zip(b.n.get(t[k] as usize).copied());
+        match [corner(0), corner(1), corner(2)] {
+            [Some((a, na)), Some((c, nc)), Some((d, nd))] => crate::mesh::face_cross(a, c, d).dot((na + nc + nd).as_dvec3()) <= 0.0,
+            _ => true,
+        }
+    }) {
+        return Err(GeomError::Invalid(format!("{} too small: a triangle rounds to no area or turns over in f32", kind.name())));
+    }
+    Ok(b.finish(kind.name()))
+}
+
+/// `value` when it is finite and greater than zero.
+fn positive(what: &str, value: f32) -> Result<f32> {
+    if value.is_finite() && value > 0.0 { Ok(value) } else { Err(GeomError::Invalid(format!("{what} {value} is not a finite positive number"))) }
+}
+
+/// Half of a finite positive size, when the half is still greater than 0.
+fn half(what: &str, value: f32) -> Result<f32> {
+    let h = positive(what, value)? * 0.5;
+    if h > 0.0 { Ok(h) } else { Err(GeomError::Invalid(format!("{what} {value} has no half greater than 0 in f32"))) }
+}
+
+/// `count`, when it is from `min` to [`MAX_SHAPE_SEGMENTS`].
+fn shape_segments(what: &str, count: usize, min: usize) -> Result<usize> {
+    if (min..=MAX_SHAPE_SEGMENTS).contains(&count) {
+        Ok(count)
+    } else {
+        Err(GeomError::Invalid(format!("{what} {count} is outside {min}..={MAX_SHAPE_SEGMENTS}")))
+    }
+}
+
+impl Builder {
+    /// An `Invalid` error when the cross-section of a torus is no longer a convex polygon once
+    /// its points are rounded to `f32`, as when the tube is so thin next to the radius that the
+    /// tube's points round onto one line and the surface folds flat: two consecutive points that
+    /// round together, a turn the other way, a straight run that doubles back, or a cross-section
+    /// with no area. Points that round onto a straight run going one way are accepted. The cross-section is the
+    /// first column of the vertex grid at `base`, whose rows hold `columns + 1` vertices: `count`
+    /// vertices that lie in the YZ plane with Z the signed distance from the axis.
+    fn check_tube(&self, base: usize, columns: usize, count: usize) -> Result<()> {
+        if count < 3 {
+            return Ok(());
+        }
+        let stride = columns.saturating_add(1);
+        let q = |k: usize| self.p.get(base + (k % count) * stride).map(|v| DVec2::new(f64::from(v.z), f64::from(v.y)));
+        // (turn, whether the step keeps going forward) at each point.
+        let step = |k: usize| match (q(k), q(k + 1), q(k + 2)) {
+            (Some(a), Some(b), Some(c)) if a != b && b != c => {
+                let turn = (b - a).perp_dot(c - b);
+                (turn, turn != 0.0 || (b - a).dot(c - b) > 0.0)
+            }
+            _ => (0.0, false),
+        };
+        let area: f64 = (0..count).filter_map(|k| Some(q(k)?.perp_dot(q(k + 1)?))).sum();
+        let convex = |sign: f64| (0..count).all(|k| step(k).1 && step(k).0 * sign >= 0.0);
+        if area != 0.0 && convex(area.signum()) {
+            Ok(())
+        } else {
+            Err(GeomError::Invalid("torus tube too thin for its radius: its cross-section rounds flat in f32".into()))
+        }
+    }
+
+    fn tri(&mut self, a: u32, b: u32, c: u32) {
+        self.idx.extend_from_slice(&[a, b, c]);
+        self.diag.push(0);
+    }
+
+    /// Two triangles `a`-`b`-`c` and `a`-`c`-`d`, with the diagonal `a`-`c` hidden.
+    fn quad(&mut self, a: u32, b: u32, c: u32, d: u32) {
+        self.idx.extend_from_slice(&[a, b, c, a, c, d]);
+        self.diag.extend_from_slice(&[0b100, 0b001]);
+    }
+}
+
+fn cuboid_into(b: &mut Builder, half: Vec3) {
+    // (normal, u axis, v axis) per face, v running down the texture.
+    let faces = [
+        (Vec3::Z, Vec3::X, -Vec3::Y),
+        (-Vec3::Z, -Vec3::X, -Vec3::Y),
+        (Vec3::X, -Vec3::Z, -Vec3::Y),
+        (-Vec3::X, Vec3::Z, -Vec3::Y),
+        (Vec3::Y, Vec3::X, Vec3::Z),
+        (-Vec3::Y, Vec3::X, -Vec3::Z),
+    ];
+    for (n, u, v) in faces {
+        let c = |su: f32, sv: f32| (n + u * su + v * sv) * half;
+        let i0 = b.vert(c(-1.0, -1.0), n, Vec2::new(0.0, 0.0));
+        let i1 = b.vert(c(1.0, -1.0), n, Vec2::new(1.0, 0.0));
+        let i2 = b.vert(c(1.0, 1.0), n, Vec2::new(1.0, 1.0));
+        let i3 = b.vert(c(-1.0, 1.0), n, Vec2::new(0.0, 1.0));
+        b.quad(i0, i3, i2, i1);
+    }
+}
+
+fn plane_into(b: &mut Builder, w: f32, h: f32) {
+    let i0 = b.vert(Vec3::new(-w, h, 0.0), Vec3::Z, Vec2::new(0.0, 0.0));
+    let i1 = b.vert(Vec3::new(w, h, 0.0), Vec3::Z, Vec2::new(1.0, 0.0));
+    let i2 = b.vert(Vec3::new(w, -h, 0.0), Vec3::Z, Vec2::new(1.0, 1.0));
+    let i3 = b.vert(Vec3::new(-w, -h, 0.0), Vec3::Z, Vec2::new(0.0, 1.0));
+    b.quad(i0, i3, i2, i1);
+}
+
+/// A sphere whose poles are exact, with one triangle per segment in the rows at the poles.
+fn uv_sphere_into(b: &mut Builder, r: f32, seg: usize, rings: usize) {
+    let base = b.p.len() as u32;
+    for j in 0..=rings {
+        let th = PI * j as f32 / rings as f32;
+        let (st, ct) = if j == 0 {
+            (0.0, 1.0)
+        } else if j == rings {
+            (0.0, -1.0)
+        } else {
+            th.sin_cos()
+        };
+        for i in 0..=seg {
+            let ph = TAU * (i % seg) as f32 / seg as f32;
+            let n = Vec3::new(st * ph.sin(), ct, st * ph.cos());
+            b.vert(n * r, n, Vec2::new(i as f32 / seg as f32, j as f32 / rings as f32));
+        }
+    }
+    let (row, seg, rings) = (seg as u32 + 1, seg as u32, rings as u32);
+    for j in 0..rings {
+        for i in 0..seg {
+            let a = base + j * row + i;
+            let (b0, c, d) = (a + row, a + row + 1, a + 1);
+            if j == 0 {
+                b.tri(d, b0, c);
+            } else if j == rings - 1 {
+                b.tri(a, b0, d);
+            } else {
+                // Edge b0-d of the first triangle and d-b0 of the second split the cell.
+                b.idx.extend_from_slice(&[a, b0, d, d, b0, c]);
+                b.diag.extend_from_slice(&[0b010, 0b001]);
+            }
+        }
+    }
+}
+
+fn ring_torus_into(b: &mut Builder, rr: f32, tr: f32, seg: usize, rings: usize) {
+    let base = b.p.len() as u32;
+    for j in 0..=rings {
+        let v = TAU * (j % rings) as f32 / rings as f32;
+        for i in 0..=seg {
+            let u = TAU * (i % seg) as f32 / seg as f32;
+            // Ring in the XZ plane.
+            let (cu, su, cv, sv) = (u.cos(), u.sin(), v.cos(), v.sin());
+            let n = Vec3::new(cv * su, sv, cv * cu);
+            let p = Vec3::new((rr + tr * cv) * su, tr * sv, (rr + tr * cv) * cu);
+            b.vert(p, n, Vec2::new(i as f32 / seg as f32, j as f32 / rings as f32));
+        }
+    }
+    let (row, seg, rings) = (seg as u32 + 1, seg as u32, rings as u32);
+    for j in 0..rings {
+        for i in 0..seg {
+            let a = base + j * row + i;
+            b.quad(a, a + 1, a + row + 1, a + row);
+        }
+    }
+}
+
+/// A cylinder, or a cone (`cone`) with its apex at the top, of half height `h`. The side's
+/// normal follows the slope, worked out in `f64` so that a very flat cone keeps it.
+fn capped_into(b: &mut Builder, cone: bool, r: f32, h: f32, seg: usize) {
+    let top_r = if cone { 0.0 } else { r };
+    let s = f64::from(r - top_r) / (2.0 * f64::from(h));
+    let l = 1f64.hypot(s);
+    let (ny, nk) = ((s / l) as f32, (1.0 / l) as f32);
+    let base = b.p.len() as u32;
+    for i in 0..=seg {
+        let a = TAU * (i % seg) as f32 / seg as f32;
+        let (sn, cs) = a.sin_cos();
+        let n = Vec3::new(sn * nk, ny, cs * nk);
+        let u = i as f32 / seg as f32;
+        b.vert(Vec3::new(sn * top_r, h, cs * top_r), n, Vec2::new(u, 0.0));
+        b.vert(Vec3::new(sn * r, -h, cs * r), n, Vec2::new(u, 1.0));
+    }
+    for i in 0..seg as u32 {
+        let t0 = base + 2 * i;
+        let (b0, t1, b1) = (t0 + 1, t0 + 2, t0 + 3);
+        if cone {
+            b.tri(t0, b0, b1);
+        } else {
+            b.quad(t0, b0, b1, t1);
+        }
+    }
+    for side in if cone { &[-1.0f32][..] } else { &[1.0f32, -1.0][..] } {
+        let n = Vec3::new(0.0, *side, 0.0);
+        let c = b.vert(Vec3::new(0.0, h * side, 0.0), n, Vec2::splat(0.5));
+        let first = b.p.len() as u32;
+        for i in 0..=seg {
+            let a = TAU * (i % seg) as f32 / seg as f32;
+            let (sn, co) = a.sin_cos();
+            b.vert(Vec3::new(sn * r, h * side, co * r), n, Vec2::new(0.5 + 0.5 * sn, 0.5 - 0.5 * co * side));
+        }
+        for i in 0..seg as u32 {
+            let (p0, p1) = (first + i, first + i + 1);
+            if *side > 0.0 { b.tri(c, p0, p1) } else { b.tri(c, p1, p0) }
+        }
+    }
+}
+
 /// Two planes side by side on UV tiles 1001 and 1002 (UDIM): one material, 4 × 2 units.
 /// Fails only when memory for the second plane cannot be reserved.
 pub fn udim_plane() -> Result<Mesh> {
@@ -992,5 +1299,215 @@ mod tests {
         let m = material_ball().unwrap();
         assert_eq!(m.materials, vec!["Ball".to_string(), "Base".to_string()]);
         assert!(m.triangles_of(0).count() > 0 && m.triangles_of(1).count() > 0);
+    }
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use super::*;
+
+    /// Signed volume (positive when faces wind outward).
+    fn volume(m: &Mesh) -> f64 {
+        (0..m.triangle_count())
+            .map(|t| {
+                let [a, b, c] = m.tri(t).unwrap().map(|i| m.positions[i].as_dvec3());
+                a.dot(b.cross(c)) / 6.0
+            })
+            .sum()
+    }
+
+    /// Every edge, welded by position, is used once in each direction.
+    fn assert_watertight(m: &Mesh) {
+        let mut ids = std::collections::HashMap::new();
+        let id: Vec<usize> = m
+            .positions
+            .iter()
+            .map(|p| {
+                let n = ids.len();
+                *ids.entry((p + Vec3::ZERO).to_array().map(f32::to_bits)).or_insert(n)
+            })
+            .collect();
+        let mut edges = std::collections::HashMap::new();
+        for t in 0..m.triangle_count() {
+            let v = m.tri(t).unwrap().map(|i| id[i]);
+            if v[0] == v[1] || v[1] == v[2] || v[0] == v[2] {
+                continue;
+            }
+            for k in 0..3 {
+                *edges.entry((v[k], v[(k + 1) % 3])).or_insert(0) += 1;
+            }
+        }
+        for (&(a, b), &n) in &edges {
+            assert_eq!(n, 1, "directed edge {a}-{b} used {n} times");
+            assert_eq!(edges.get(&(b, a)), Some(&1), "edge {a}-{b} has no twin");
+        }
+    }
+
+    /// Unit normals on the side each triangle faces.
+    fn assert_normals_outward(m: &Mesh) {
+        for t in 0..m.triangle_count() {
+            let [a, b, c] = m.tri(t).unwrap();
+            let f = (m.positions[b] - m.positions[a]).cross(m.positions[c] - m.positions[a]);
+            if f.length_squared() < 1e-10 {
+                continue;
+            }
+            for i in [a, b, c] {
+                let n = m.normals[i];
+                assert!((n.length() - 1.0).abs() < 1e-3, "normal not unit");
+                assert!(f.dot(n) > 0.0, "normal {n:?} faces away from triangle {f:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn shape_counts_normals_and_volumes() {
+        let pr = ShapeParams { segments: 16, rings: 8, ..Default::default() };
+        for k in ShapeKind::ALL {
+            let m = try_shape(k, &pr).unwrap();
+            let v = m.positions.len();
+            assert_eq!((m.normals.len(), m.uvs.len(), m.tangents.len()), (v, v, v), "{k:?}");
+            assert_eq!(m.materials, [k.name()]);
+            m.validate().unwrap();
+            assert!(m.uvs.iter().all(|uv| (0.0..=1.0).contains(&uv.x) && (0.0..=1.0).contains(&uv.y)), "{k:?}");
+            assert_normals_outward(&m);
+            if k != ShapeKind::Plane {
+                assert!(volume(&m) > 0.0, "{k:?} winds inward");
+                assert_watertight(&m);
+            }
+        }
+        let tris = |k| try_shape(k, &pr).unwrap().triangle_count();
+        assert_eq!(
+            ShapeKind::ALL.map(tris),
+            [12, 2 * 16 * 7, 2, 2 * 16 * 8, 16 + 16, 2 * 16 + 2 * 16],
+            "cuboid, sphere, plane, torus, cone, cylinder"
+        );
+        // Volumes approach the analytic ones.
+        let cube = try_shape(ShapeKind::Cuboid, &ShapeParams { size: [2.0, 3.0, 4.0], ..Default::default() }).unwrap();
+        assert!((volume(&cube) - 24.0).abs() < 1e-4);
+        let s = try_shape(ShapeKind::Sphere, &ShapeParams { radius: 1.0, segments: 128, rings: 64, ..Default::default() }).unwrap();
+        assert!((volume(&s) - 4.0 / 3.0 * std::f64::consts::PI).abs() < 0.01);
+    }
+
+    #[test]
+    fn shapes_reject_invalid_parameters() {
+        let ok = ShapeParams::default();
+        for bad in [f32::NAN, f32::INFINITY, -1.0, 0.0] {
+            let cases = [
+                (ShapeKind::Cuboid, ShapeParams { size: [1.0, bad, 1.0], ..ok }),
+                (ShapeKind::Cuboid, ShapeParams { size: [1.0, 1.0, bad], ..ok }),
+                (ShapeKind::Plane, ShapeParams { size: [bad, 1.0, 1.0], ..ok }),
+                (ShapeKind::Sphere, ShapeParams { radius: bad, ..ok }),
+                (ShapeKind::Torus, ShapeParams { radius: bad, ..ok }),
+                (ShapeKind::Torus, ShapeParams { tube: bad, ..ok }),
+                (ShapeKind::Cone, ShapeParams { height: bad, ..ok }),
+                (ShapeKind::Cylinder, ShapeParams { radius: bad, ..ok }),
+            ];
+            for (k, p) in cases {
+                assert!(matches!(try_shape(k, &p), Err(GeomError::Invalid(_))), "{k:?} {p:?}");
+            }
+        }
+        // A plane reads no depth.
+        assert!(try_shape(ShapeKind::Plane, &ShapeParams { size: [1.0, 1.0, f32::NAN], ..ok }).is_ok());
+        // Sizes whose half rounds to 0 would put both sides at one position.
+        let least = f32::from_bits(1);
+        for (k, p) in [
+            (ShapeKind::Cuboid, ShapeParams { size: [1.0, least, 1.0], ..ok }),
+            (ShapeKind::Plane, ShapeParams { size: [least, 1.0, 1.0], ..ok }),
+            (ShapeKind::Cone, ShapeParams { height: least, ..ok }),
+            (ShapeKind::Cylinder, ShapeParams { height: least, ..ok }),
+            // Radii so small that corners of one triangle round to one position.
+            (ShapeKind::Sphere, ShapeParams { radius: least, ..ok }),
+            (ShapeKind::Torus, ShapeParams { radius: least * 4.0, tube: least, ..ok }),
+            (ShapeKind::Cylinder, ShapeParams { radius: least, ..ok }),
+        ] {
+            assert!(matches!(try_shape(k, &p), Err(GeomError::Invalid(_))), "{k:?}");
+        }
+        assert!(try_shape(ShapeKind::Sphere, &ShapeParams { radius: 1e-30, ..ok }).is_ok());
+        // A torus whose tube reaches its axis would cross itself.
+        assert!(matches!(try_shape(ShapeKind::Torus, &ShapeParams { radius: 1.0, tube: 2.0, ..ok }), Err(GeomError::Invalid(_))));
+        assert!(matches!(try_shape(ShapeKind::Torus, &ShapeParams { radius: 1.0, tube: 1.0, ..ok }), Err(GeomError::Invalid(_))));
+        assert!(try_shape(ShapeKind::Torus, &ShapeParams { radius: 1.0, tube: 0.999, ..ok }).is_ok());
+        // Coordinates past the f32 range.
+        assert!(matches!(try_shape(ShapeKind::Torus, &ShapeParams { radius: f32::MAX, tube: f32::MAX / 2.0, ..ok }), Err(GeomError::Invalid(_))));
+        let cube = try_shape(ShapeKind::Cuboid, &ShapeParams { size: [2e38; 3], ..ok }).unwrap();
+        assert!(cube.positions.iter().all(|p| p.is_finite()));
+    }
+
+    #[test]
+    fn shapes_check_their_counts() {
+        let ok = ShapeParams::default();
+        for k in [ShapeKind::Sphere, ShapeKind::Torus, ShapeKind::Cone, ShapeKind::Cylinder] {
+            assert!(try_shape(k, &ShapeParams { segments: MAX_SHAPE_SEGMENTS, ..ok }).is_ok(), "{k:?}");
+            for segments in [MAX_SHAPE_SEGMENTS + 1, usize::MAX] {
+                assert!(matches!(try_shape(k, &ShapeParams { segments, ..ok }), Err(GeomError::Invalid(_))), "{k:?} {segments}");
+            }
+        }
+        for k in [ShapeKind::Sphere, ShapeKind::Torus] {
+            assert!(matches!(try_shape(k, &ShapeParams { rings: usize::MAX, ..ok }), Err(GeomError::Invalid(_))), "{k:?}");
+        }
+        // Counts under the minimum are errors; the smallest counts build.
+        for (k, segments, rings) in [(ShapeKind::Sphere, 2, 2), (ShapeKind::Sphere, 3, 1), (ShapeKind::Torus, 3, 2), (ShapeKind::Cone, 2, 0)] {
+            let r = try_shape(k, &ShapeParams { segments, rings, ..ok });
+            assert!(matches!(r, Err(GeomError::Invalid(_))), "{k:?} {segments} {rings}: {r:?}");
+        }
+        let m = try_shape(ShapeKind::Sphere, &ShapeParams { segments: 3, rings: 2, ..ok }).unwrap();
+        assert_eq!(m.triangle_count(), 2 * 3);
+        // A torus tube needs three sides to enclose any volume.
+        let m = try_shape(ShapeKind::Torus, &ShapeParams { segments: 3, rings: 3, ..ok }).unwrap();
+        assert_eq!(m.triangle_count(), 3 * 3 * 2);
+        // Shapes that do not read the rings take any ring count.
+        assert!(try_shape(ShapeKind::Cylinder, &ShapeParams { segments: 3, rings: 0, ..ok }).is_ok());
+    }
+
+    #[test]
+    fn a_flat_cone_keeps_its_side_normals() {
+        // The side rises 1e-9 over a radius of 1e-6: nearly flat, facing up.
+        let p = ShapeParams { radius: 1e-6, height: 1e-9, segments: 16, ..Default::default() };
+        let m = try_shape(ShapeKind::Cone, &p).unwrap();
+        for t in 0..16 {
+            let [a, b, c] = m.tri(t).unwrap();
+            let f = (m.positions[b].as_dvec3() - m.positions[a].as_dvec3()).cross(m.positions[c].as_dvec3() - m.positions[a].as_dvec3()).normalize();
+            for i in [a, b, c] {
+                assert!(f.dot(m.normals[i].as_dvec3()) > 0.999, "side normal {:?} against face {f:?}", m.normals[i]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_shape_with_a_flat_triangle_is_invalid() {
+        // At this radius the corners of a polar triangle are distinct but lie on one line.
+        let p = ShapeParams { radius: f32::from_bits(2), segments: 3, rings: 8, ..ShapeParams::default() };
+        let r = try_shape(ShapeKind::Sphere, &p);
+        assert!(matches!(r, Err(GeomError::Invalid(ref e)) if e.contains("no area")), "{r:?}");
+        // Here the first cross-section of the tube stays round, and a later triangle faces
+        // against its vertex normals once rounded.
+        let p = ShapeParams { radius: 1.5, tube: 5e-7, segments: 3, rings: 24, ..ShapeParams::default() };
+        let r = try_shape(ShapeKind::Torus, &p);
+        assert!(matches!(r, Err(GeomError::Invalid(ref e)) if e.contains("turns over")), "{r:?}");
+    }
+
+    #[test]
+    fn a_torus_tube_that_rounds_flat_is_invalid() {
+        let p = ShapeParams { radius: 1.0, tube: 1e-10, segments: 8, rings: 3, ..ShapeParams::default() };
+        let r = try_shape(ShapeKind::Torus, &p);
+        assert!(matches!(r, Err(GeomError::Invalid(ref e)) if e.contains("tube")), "{r:?}");
+    }
+
+    #[test]
+    fn a_tube_cross_section_may_have_a_straight_run() {
+        // Points (z, y) of a cross-section, one vertex per row.
+        let check = |points: &[[f32; 2]]| {
+            let p = points.iter().map(|&[z, y]| Vec3::new(0.0, y, z)).collect();
+            let b = Builder { p, ..Builder::default() };
+            b.check_tube(0, 0, points.len())
+        };
+        // A rectangle with a point in the middle of its first side.
+        check(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]).unwrap();
+        check(&[[0.0, 2.0], [2.0, 2.0], [2.0, 0.0], [1.0, 0.0], [0.0, 0.0]]).unwrap();
+        // A run that doubles back, a turn the other way, repeated points and no area are not.
+        assert!(check(&[[0.0, 0.0], [2.0, 0.0], [1.0, 0.0], [2.0, 2.0], [0.0, 2.0]]).is_err());
+        assert!(check(&[[0.0, 0.0], [2.0, 0.0], [1.0, 1.0], [2.0, 2.0], [0.0, 2.0]]).is_err());
+        assert!(check(&[[0.0, 0.0], [2.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]).is_err());
+        assert!(check(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]).is_err());
     }
 }

@@ -9,11 +9,14 @@ use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
 use craft_ui::runtime::commands::{AppCatalog, Binding, ChromeCommand, CommandDef, CommandInput, CommandSet as _, EditCommands, Scope, TypingRule};
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::runtime::windows::{KeyEquivalent, WindowHost};
 use craft_ui::testing::focus::{Stop, intents_of, key_release, named_id, register_stop, widget};
 use craft_ui::testing::input::{key_press, text};
+use craft_ui::testing::pointer::drag;
 use craft_ui::testing::{Frames, trial};
-use egui::{Event, ImeEvent, Key, Modifiers, Ui};
-use std::cell::RefCell;
+use egui::{Event, ImeEvent, Key, Modifiers, Rect, Ui, ViewportId};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// What the window's text field read in a pass: the texts egui's input held for it and the edits routed to it.
@@ -101,6 +104,25 @@ fn a_second_press_of_a_held_key_runs_no_shortcut_again() {
     assert!(ran(&mut frames, &mut show, &field, vec![key_press(Key::S, Modifiers::NONE)]), "a press after the release runs it again");
 }
 
+/// A held key equivalent's auto-repeat is a repeat, which runs no shortcut, and leaves the key free: the next tap of
+/// the chord runs it again. Guards against a repeat that the filter turned into a fresh press (each repeat of a held
+/// menu shortcut ran its command) and against one left down.
+#[trial]
+fn a_menu_key_equivalents_auto_repeat_runs_no_shortcut() {
+    let field = RefCell::new(Field::default());
+    let chord = Chord::new(Mods::CMD, ChordKey::S);
+    let mut frames = frames_for(chord);
+    let mut show = window(&field);
+    settle(&mut frames, &mut show, false);
+    let mut from_menu = |equivalent| {
+        WindowHost::of(&frames.ctx).key_equivalent(ViewportId::ROOT, equivalent);
+        ran(&mut frames, &mut show, &field, vec![Event::ModifiersChanged(Modifiers::COMMAND)])
+    };
+    assert!(from_menu(KeyEquivalent::Tap(chord)), "Cmd+S from the menu ran");
+    assert!(!from_menu(KeyEquivalent::Repeat(chord)), "its auto-repeat runs nothing");
+    assert!(from_menu(KeyEquivalent::Tap(chord)), "the next Cmd+S runs again");
+}
+
 /// In a focused field, a bound Alt chord that an input method types through (its commit follows the press) is typing:
 /// the field takes the commit and the command does not run. With its key's text the press runs the command. Guards
 /// against a key stage that ran the command and let the input method's text through as well.
@@ -130,6 +152,69 @@ fn a_cut_with_shift_held_is_the_apps_chord() {
     assert!(field.borrow().edits.is_empty(), "the field cut nothing: {:?}", field.borrow().edits);
     assert!(!ran(&mut frames, &mut show, &field, vec![Event::ModifiersChanged(Modifiers::COMMAND), Event::Cut]), "Cmd+X runs no command");
     assert_eq!(field.borrow().edits, [EditCommand::Cut], "a plain Cut is the field's");
+}
+
+/// With Shift alone held, a Cut is Shift+Delete and a Paste is Shift+Insert, the Windows clipboard keys the platform
+/// sends as those events, so their own bindings run; with Cmd beside Shift a Cut is Cmd+Shift+X again. Guards against a
+/// key stage that read every clipboard event as a Cmd chord, so Shift+Delete (Ripple Delete) never ran (#199).
+#[trial]
+fn a_shift_only_cut_or_paste_is_shift_delete_or_shift_insert() {
+    let field = RefCell::new(Field::default());
+    let mut show = window(&field);
+    let shift_only = |event: Event| vec![Event::ModifiersChanged(Modifiers::SHIFT), event];
+    let cmd_shift_cut = || vec![Event::ModifiersChanged(Modifiers::COMMAND | Modifiers::SHIFT), Event::Cut];
+    let paste = || Event::Paste("pasted".into());
+
+    let mut frames = frames_for(Chord::new(Mods::SHIFT, ChordKey::Delete));
+    settle(&mut frames, &mut show, false);
+    assert!(ran(&mut frames, &mut show, &field, shift_only(Event::Cut)), "a Shift Cut ran Shift+Delete's command");
+    assert!(field.borrow().edits.is_empty(), "nothing cut in the field: {:?}", field.borrow().edits);
+    assert!(!ran(&mut frames, &mut show, &field, shift_only(paste())), "a Shift Paste is no Shift+Delete");
+    assert!(!ran(&mut frames, &mut show, &field, cmd_shift_cut()), "with Cmd held the Cut is no Shift+Delete");
+
+    let mut frames = frames_for(Chord::new(Mods::SHIFT, ChordKey::Insert));
+    settle(&mut frames, &mut show, false);
+    assert!(ran(&mut frames, &mut show, &field, shift_only(paste())), "a Shift Paste ran Shift+Insert's command");
+    assert!(field.borrow().edits.is_empty(), "nothing pasted in the field: {:?}", field.borrow().edits);
+    assert!(!ran(&mut frames, &mut show, &field, shift_only(Event::Cut)), "a Shift Cut is no Shift+Insert");
+
+    let mut frames = frames_for(Chord::new(Mods { shift: true, ..Mods::CMD }, ChordKey::X));
+    settle(&mut frames, &mut show, false);
+    assert!(ran(&mut frames, &mut show, &field, cmd_shift_cut()), "Cmd and Shift with a Cut is Cmd+Shift+X");
+    assert!(!ran(&mut frames, &mut show, &field, shift_only(Event::Cut)), "Shift alone with a Cut is no Cmd+Shift+X");
+}
+
+/// A Copy or a Cut while a read-only label holds a text selection is the selection's: egui copies the selected text
+/// and the app's chord for the event (Cmd+X here) does not run, nor does any field edit; with no selection the same
+/// Cut is the app's chord. Guards against a key stage that turned every clipboard event into a chord, so a selected
+/// status message could never be copied (#2295).
+#[trial]
+fn a_label_selection_keeps_copy_and_cut() {
+    const TEXT: &str = "selectable label text";
+    let field = RefCell::new(Field::default());
+    let label = Rc::new(Cell::new(Rect::NOTHING));
+    let at = Rc::clone(&label);
+    let mut base = window(&field);
+    let mut show = move |ui: &mut Ui| {
+        base(ui);
+        at.set(ui.add(egui::Label::new(TEXT).selectable(true)).rect);
+    };
+    let cmd = |event: Event| vec![Event::ModifiersChanged(Modifiers::COMMAND), event];
+    let mut frames = frames_for(Chord::new(Mods::CMD, ChordKey::X));
+    settle(&mut frames, &mut show, false);
+    assert!(ran(&mut frames, &mut show, &field, cmd(Event::Cut)), "with no selection a Cut is the app's Cmd+X");
+
+    let rect = label.get();
+    drag(&mut frames, rect.left_center() + egui::vec2(1.0, 0.0), egui::vec2(rect.width() - 2.0, 0.0), &mut show);
+    take_output(&frames.ctx);
+    assert!(!ran(&mut frames, &mut show, &field, cmd(Event::Cut)), "a Cut with a label selection runs no Cmd+X");
+    assert!(field.borrow().edits.is_empty(), "the field cut nothing: {:?}", field.borrow().edits);
+    assert!(!ran(&mut frames, &mut show, &field, cmd(Event::Copy)), "a Copy with a label selection runs no chord");
+    assert!(
+        frames.copied().iter().any(|copied| !copied.is_empty() && TEXT.contains(copied.as_str())),
+        "the selection's Copy copied its text: {:?}",
+        frames.copied()
+    );
 }
 
 /// An app's alternate key for Cut (F2) is no edit of a focused field: under a typing rule that fires nothing while

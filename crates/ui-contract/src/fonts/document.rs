@@ -23,13 +23,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
 use egui::epaint::text::{Blob, FontTweak, VariationCoords};
 use egui::{Context, FontData};
 
 use super::FontRef;
-use crate::runtime::egui::{fonts as egui_fonts, memory, pass, repaint};
+use crate::runtime::egui::repaint::JobWake;
+use crate::runtime::egui::{fonts as egui_fonts, memory, pass};
 use crate::runtime::env::Env;
 use crate::runtime::{frame, replay};
 
@@ -127,6 +127,8 @@ struct Registered {
 struct Queue {
     lanes: usize,
     queue: Arc<JobQueue<String, Option<FaceBytes>>>,
+    /// The queue's wake, armed while loads are queued or running.
+    wake: JobWake,
 }
 
 /// The context's document faces, by family name.
@@ -243,19 +245,20 @@ enum Known {
     New,
 }
 
-/// The queue of `ctx`'s catalog loads: made on first use on the context's jobs (`Env::jobs_of`) and kept
-/// for the context's life, as `TextureLoader::in_context` keeps its own.
-fn queue_of(ctx: &Context, registry: &mut Registry) -> Arc<JobQueue<String, Option<FaceBytes>>> {
+/// The queue of `ctx`'s catalog loads, with its wake armed for `ctx`: made on first use on the context's jobs
+/// (`Env::jobs_of`) and kept for the context's life, as `TextureLoader::in_context` keeps its own.
+fn queue_of(ctx: &Context, registry: &mut Registry) -> (Arc<JobQueue<String, Option<FaceBytes>>>, JobWake) {
     if let Some(queue) = &registry.queue {
-        return Arc::clone(&queue.queue);
+        queue.wake.arm(ctx);
+        return (Arc::clone(&queue.queue), queue.wake.clone());
     }
     let jobs = Env::jobs_of(ctx);
-    let wake_ctx = ctx.clone();
-    let wake = Wake::new(move || repaint::request(&wake_ctx));
+    let wake = JobWake::default();
     let lanes = QueueOptions::default_lanes();
-    let queue = Arc::new(JobQueue::new(jobs, wake, QueueOptions { lanes, name: "craft-document-faces", ..QueueOptions::default() }));
-    registry.queue = Some(Queue { lanes, queue: Arc::clone(&queue) });
-    queue
+    let queue = Arc::new(JobQueue::new(jobs, wake.wake(), QueueOptions { lanes, name: "craft-document-faces", ..QueueOptions::default() }));
+    wake.arm(ctx);
+    registry.queue = Some(Queue { lanes, queue: Arc::clone(&queue), wake: wake.clone() });
+    (queue, wake)
 }
 
 /// The begin-pass step: drops the loads no frame asked for lately, serves the faces that landed, marks unavailable the
@@ -264,6 +267,12 @@ fn begin_pass(ctx: &Context) {
     let now = pass::root_frame_nr(ctx);
     let inline = memory::with::<Registry, _>(ctx, |registry| {
         registry.frame = now;
+        if let Some(queue) = &registry.queue {
+            queue.wake.arm_while(ctx, || {
+                let counts = queue.queue.counts();
+                counts.queued + counts.running
+            });
+        }
         registry.queue.as_ref().filter(|queue| queue.lanes == 0).map(|queue| Arc::clone(&queue.queue))
     });
     // Without lanes (wasm32) one load runs per pass, here.
@@ -276,6 +285,13 @@ fn begin_pass(ctx: &Context) {
             let loading = &mut registry.loading;
             loading.retain(|_, asked| *asked + 1 >= now);
             queue.reprioritize(|key, priority| loading.contains_key(key).then_some(priority));
+            // The waiting loads it dropped end without calling the wake.
+            if let Some(own) = &registry.queue {
+                own.wake.arm_while(ctx, || {
+                    let counts = queue.counts();
+                    counts.queued + counts.running
+                });
+            }
             // A job leaves the running ones and files its result under the queue's one lock, so a key neither queued
             // nor running here is among the results taken after, or its job ended without one.
             let mut lost: Vec<String> = loading.keys().filter(|key| !queue.contains(key)).cloned().collect();
@@ -368,9 +384,11 @@ impl DocumentFaces {
                 frame::request_repaint(ctx);
                 let load = job();
                 memory::with::<Registry, _>(ctx, |registry| {
-                    let queue = queue_of(ctx, registry);
+                    let (queue, wake) = queue_of(ctx, registry);
+                    let mut live = wake.job();
                     registry.loading.insert(name.clone(), registry.frame);
                     queue.submit(name, Priority::VISIBLE, move |cancel| {
+                        live.started();
                         if cancel.is_cancelled() {
                             return None;
                         }

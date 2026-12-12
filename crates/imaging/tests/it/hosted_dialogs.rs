@@ -4,10 +4,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_imaging::layer_style::{EffectId, EffectInstance, EffectKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams};
+use craft_imaging::layer_style::{
+    Contour, ContourPoint, EffectId, EffectInstance, EffectKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams,
+};
 use craft_imaging::ui::adjust::{BrightnessContrast, BrightnessContrastEditor, CurvesPanel, HostedAdjustDialog, ToneChannels, ToneCurves, ToneSpace};
 use craft_imaging::ui::curve::Curve;
-use craft_imaging::ui::layer_style::{HostedLayerStyle, LayerStyleAsk};
+use craft_imaging::ui::layer_style::{ContourEditorDialog, ContourRequest, HostedLayerStyle, LayerStyleAsk};
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog, dialog_id};
 use craft_ui::runtime::env::Label;
@@ -290,4 +292,25 @@ fn the_curves_dialog_shows_the_tone_bar_the_point_fields_and_the_hint() {
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     let point = host.borrow().get::<CurvesDialog>().and_then(|dialog| dialog.value().0.curves[0].points().map(|points| points[1]));
     assert_eq!(point, Some([96.0, 160.0]), "setting Input moves the point");
+}
+
+// A point at 100% sits on the plot's top edge, right under the Preset row. A press above it, inside its grab radius,
+// takes the point rather than the dialog around the graph (storytold/photocraft#11530).
+#[trial]
+fn the_contour_editor_grabs_a_point_on_the_top_edge_from_above() {
+    let point = |input: f32, output: f32| ContourPoint { input, output, corner: true };
+    let contour = Contour { name: "Custom".into(), points: vec![point(0.0, 0.0), point(0.5, 1.0), point(1.0, 1.0)] };
+    for (index, label) in [(1, "Point 2 of 3"), (2, "Point 3 of 3")] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        host.borrow_mut().open(ContourEditorDialog::new(ContourRequest::new("contour", contour.clone())));
+        fixture.idle(10);
+        fixture.settle();
+        // The point's node covers its grab area: its grab radius each way from the point.
+        let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows"));
+        let above = target.center() - egui::vec2(0.0, target.rect.height() * 0.375);
+        fixture.drag_at(above, egui::vec2(0.0, target.rect.height())).settle();
+        let output = host.borrow().get::<ContourEditorDialog>().map(|dialog| dialog.current().points[index].output);
+        assert!(output.is_some_and(|output| output < 1.0), "{label} pressed above and dragged down comes off the top: {output:?}");
+    }
 }

@@ -3,10 +3,12 @@
 //! a command or app shortcut it leaves runs and closes it.
 
 use craft_host::{AppInfo, Host};
+use craft_theme::TypeRole;
 use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::close_popups;
 use craft_ui::contract::{Bind, CommandSet, Entry, Role, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
+use craft_ui::list::ListRow;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::testing::focus::key_release;
@@ -191,6 +193,34 @@ fn a_heading_in_the_list_takes_no_pick_and_the_keys_and_type_ahead_pass_over_it(
     fixture.settle();
     assert!(!list_open(&mut fixture), "a heading's caption is no type-ahead match");
     assert_eq!(value(&mut fixture), 1, "and the value stays");
+}
+
+/// The type roles of the rows of the open grouped list under the root value `heading`.
+fn open_list_roles(heading: craft_ui::pickers::PickListHeading) -> Vec<TypeRole> {
+    let mut fixture = Fixture::story(&Story::new("select_grouped", grouped));
+    fixture.root_value(heading);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "the list opens");
+    fixture.styles_of(std::any::type_name::<ListRow<'static>>()).iter().filter_map(|style| style.looks.texts.first().map(|text| text.role)).collect()
+}
+
+/// Under `PickListHeading::Caption` (FilmCraft's) a group's heading in the open list is a caption over its options, as
+/// a menu heads its groups: its row lays its text out in the caption role, where the options keep the body role.
+#[trial]
+fn a_heading_in_the_open_list_is_set_as_a_caption_over_its_options() {
+    let roles = open_list_roles(craft_ui::pickers::PickListHeading::Caption);
+    assert!(roles.contains(&TypeRole::Caption), "a heading row takes the caption role: {roles:?}");
+    assert!(roles.iter().any(|role| *role != TypeRole::Caption), "the options keep their own role: {roles:?}");
+}
+
+/// By default a group's heading in the open list is a list heading row, in no caption role.
+#[trial]
+fn a_heading_in_the_open_list_is_a_heading_row_by_default() {
+    let roles = open_list_roles(craft_ui::pickers::PickListHeading::Heading);
+    assert!(!roles.contains(&TypeRole::Caption), "no row takes the caption role: {roles:?}");
 }
 
 /// The select in an app that reads its own shortcuts from egui's input before the select runs, as PhotoCraft does: the
@@ -481,6 +511,39 @@ fn a_separator_in_the_list_draws_a_rule_and_the_keys_pass_over_it() {
     fixture.key(Key::ArrowDown, Modifiers::NONE);
     fixture.settle();
     assert_eq!(value(&mut fixture), 3, "Down from Two lands on Three");
+}
+
+/// Thirteen rates, as FilmCraft's export Frame Rate list holds.
+const RATES: [&str; 13] = ["10", "12", "12.5", "15", "23.976", "24", "25", "29.97", "30", "50", "59.94", "60", "120"];
+
+/// A select over the rates, listing every option while the story's `every` is set.
+fn rates(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let every = *data.value("every", false);
+    let entries: Vec<Entry<u8>> = RATES.iter().enumerate().map(|(at, rate)| Entry::new(at as u8, *rate)).collect();
+    let select = Select::new("Frame rate", data.bind("rate", 0u8), &entries);
+    let select = if every { select.lists_every_option() } else { select };
+    select.show(ui).into()
+}
+
+/// How many options of the open list of thirteen show whole in the list, with `every` set or not.
+fn shown_options(every: bool) -> usize {
+    let mut fixture = Fixture::story(&Story::new("select_rates", rates));
+    *fixture.data().value("every", false) = every;
+    fixture.room(Vec2::new(480.0, 600.0)).settle();
+    let field = *fixture.by_role(Role::COMBO_BOX).first().expect("the select");
+    fixture.click(&field).settle();
+    let list = fixture.by_role(Role::LIST_BOX).first().copied().expect("the open list").rect;
+    fixture.by_role(Role::LIST_BOX_OPTION).iter().filter(|option| list.contains_rect(option.rect)).count()
+}
+
+/// A select that lists every option opens past the dropdown's share of the window: all thirteen rates show in a window
+/// whose standard dropdown stops short of them.
+#[trial]
+fn a_select_that_lists_every_option_shows_more_than_the_standard_list() {
+    let capped = shown_options(false);
+    let every = shown_options(true);
+    assert!(capped < RATES.len(), "the standard list stops at its share of the window: {capped} shown");
+    assert_eq!(every, RATES.len(), "every option shows: {every} of {}", RATES.len());
 }
 
 /// The optional host-submit policy on an otherwise ordinary select, including a disabled first row.

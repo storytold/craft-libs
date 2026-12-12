@@ -23,15 +23,15 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, ToggleCell, ToggleFace, ToggleState, TrailingFace, TreeLeaves};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::{FacesCx, IconSpec};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::StageAccess;
 
 use super::banner::FontPreviewBanner;
 use super::rank::{FamilyInfos, Language, Listing, closed_list, host_rows, shown_name, ui_list};
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
-    FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, POPUP, SAMPLE_EM, SIMILAR, Sample,
-    SampleText, Typing, chosen_sample, infos_of, read, ui_language, write,
+    FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset, POPUP, SAMPLE_EM,
+    SIMILAR, Sample, SampleText, Typing, chosen_sample, infos_of, read, ui_language, write,
 };
 use crate::panel::faces::{self, Owner, Shown};
 use crate::panel::specimen::{FontSample, SampleFace};
@@ -246,7 +246,10 @@ fn slots(
         slots.push(Slot::Family { row, open });
         if open {
             let mut seen: Vec<String> = Vec::new();
-            for face in catalog.styles(&family) {
+            let styles = catalog.styles(&family);
+            // Hidden styles of a family with listed ones are left out.
+            let listed = styles.iter().any(|f| !f.is_hidden());
+            for face in styles.into_iter().filter(|f| !listed || !f.is_hidden()) {
                 if !seen.contains(&face.style) {
                     seen.push(face.style.clone());
                     let style = face.style.clone();
@@ -311,11 +314,54 @@ fn filter_bar(ui: &mut egui::Ui, filters: &mut FontFilters, hide_classes: &mut b
             }
             select.show(ui);
         }
+        indic_preset_select(ui, filters, words);
         let clear = Button::new(words.clear_all.clone()).variant(Variant::GHOST).enabled(filters.any()).show(ui);
         if clicked(&clear) {
             filters.clear();
         }
     });
+}
+
+/// The toolbar's active filters, below its controls, without changing which optional axes the host offers.
+fn filter_summary(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_>], words: &FontPickerWords) {
+    let env = Env::of(ui);
+    let sets: Vec<Label> =
+        sets.iter().filter(|set| set.enabled && filters.sets.iter().any(|key| key == set.key)).map(|set| env.view().resolve(&set.label)).collect();
+    if let Some(label) = filtering_label(filters, &sets, words) {
+        Text::new(label).show(ui);
+    }
+}
+
+/// Class first, then toggles in icon order, the optional host axes, then the Appearance properties. Hidden classes
+/// still filter.
+fn filtering_label(filters: &FontFilters, sets: &[Label], words: &FontPickerWords) -> Option<Label> {
+    let mut labels = Vec::new();
+    if let Some(class) = filters.class {
+        labels.push(class_label(class, words));
+    }
+    if filters.variable {
+        labels.push(words.filtering_variable.clone());
+    }
+    if filters.favorites {
+        labels.push(words.filtering_favorites.clone());
+    }
+    if filters.similar.is_some() {
+        labels.push(words.filtering_similar.clone());
+    }
+    if let Some(script) = filters.script {
+        labels.push(script_label(script, words));
+    }
+    if let Some(preset) = filters.indic_preset {
+        labels.push(indic_preset_label(preset, words));
+    }
+    labels.extend_from_slice(sets);
+    labels.extend(property_labels(&filters.properties, words));
+    if labels.is_empty() {
+        None
+    } else {
+        let list = labels.iter().map(Label::as_str).collect::<Vec<_>>().join(", ");
+        Some(Label::from(words.filtering.fill(&[("filters", list.as_str())])))
+    }
 }
 
 /// The classes as a collection source: All Classes (key 0), then each class (its position in `FontClass::ALL` plus one).
@@ -375,6 +421,24 @@ fn script_label(script: FontScript, words: &FontPickerWords) -> Label {
     }
 }
 
+fn indic_preset_label(preset: IndicFontPreset, words: &FontPickerWords) -> Label {
+    match preset {
+        IndicFontPreset::NotoSansDevanagari => words.indic_noto_sans_devanagari.clone(),
+        IndicFontPreset::NotoSerifDevanagari => words.indic_noto_serif_devanagari.clone(),
+        IndicFontPreset::NotoSansGujarati => words.indic_noto_sans_gujarati.clone(),
+        IndicFontPreset::NotoSerifGujarati => words.indic_noto_serif_gujarati.clone(),
+        IndicFontPreset::NotoSansSouthIndian => words.indic_noto_sans_south_indian.clone(),
+        IndicFontPreset::NotoSerifSouthIndian => words.indic_noto_serif_south_indian.clone(),
+    }
+}
+
+fn indic_preset_select(ui: &mut egui::Ui, filters: &mut FontFilters, words: &FontPickerWords) {
+    let entries: Vec<Entry<Option<IndicFontPreset>>> = std::iter::once(Entry::new(None, words.no_indic_preset.clone()))
+        .chain(IndicFontPreset::ALL.into_iter().map(|preset| Entry::new(Some(preset), indic_preset_label(preset, words))))
+        .collect();
+    Select::new(words.indic_fonts.clone(), Bind::bound(&mut filters.indic_preset), &entries).show(ui);
+}
+
 /// A chip of an exclusive choice: on while `slot` holds `value`. A click sets `value`, or `off` when it was on.
 fn choice_chip<T: PartialEq>(ui: &mut egui::Ui, label: Label, slot: &mut T, value: T, off: T) {
     let held = *slot == value;
@@ -431,25 +495,62 @@ fn property_select<T: Copy + PartialEq>(ui: &mut egui::Ui, name: &Label, any: &L
     }
 }
 
+/// Each Appearance property's choices, named as its dropdown names them.
+struct PropertyChoices<'w> {
+    weights: [(Grade, &'w Label); 3],
+    widths: [(Grade, &'w Label); 3],
+    levels: [(Grade, &'w Label); 3],
+    cases: [(FontCase, &'w Label); 2],
+    figures: [(FontFigures, &'w Label); 2],
+}
+
+impl<'w> PropertyChoices<'w> {
+    fn new(words: &'w FontPickerWords) -> Self {
+        PropertyChoices {
+            weights: [(Grade::Low, &words.weight_light), (Grade::Medium, &words.weight_regular), (Grade::High, &words.weight_heavy)],
+            widths: [(Grade::Low, &words.width_narrow), (Grade::Medium, &words.width_normal), (Grade::High, &words.width_wide)],
+            levels: [(Grade::Low, &words.grade_low), (Grade::Medium, &words.grade_medium), (Grade::High, &words.grade_high)],
+            cases: [(FontCase::Standard, &words.case_standard), (FontCase::CapsOnly, &words.case_caps_only)],
+            figures: [(FontFigures::Lining, &words.figures_lining), (FontFigures::Oldstyle, &words.figures_oldstyle)],
+        }
+    }
+}
+
+/// The chosen Appearance properties, in the Appearance row's order, each as its name and its chosen value.
+fn property_labels(properties: &FontProperties, words: &FontPickerWords) -> Vec<Label> {
+    fn chosen<T: Copy + PartialEq>(name: &Label, slot: Option<T>, choices: &[(T, &Label)], words: &FontPickerWords) -> Option<Label> {
+        let value = choices.iter().find(|(choice, _)| Some(*choice) == slot)?.1;
+        Some(Label::from(words.filtering_property.fill(&[("property", name.as_str()), ("value", value.as_str())])))
+    }
+    let choices = PropertyChoices::new(words);
+    [
+        chosen(&words.weight, properties.weight, &choices.weights, words),
+        chosen(&words.width, properties.width, &choices.widths, words),
+        chosen(&words.height, properties.height, &choices.levels, words),
+        chosen(&words.contrast, properties.contrast, &choices.levels, words),
+        chosen(&words.case, properties.case, &choices.cases, words),
+        chosen(&words.figures, properties.figures, &choices.figures, words),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// The Appearance row: its heading when `heading`, then a dropdown each for weight, width, height, contrast, case
 /// and figures.
 fn property_rows(ui: &mut egui::Ui, properties: &mut FontProperties, heading: bool, words: &FontPickerWords) {
-    let weights = [(Grade::Low, &words.weight_light), (Grade::Medium, &words.weight_regular), (Grade::High, &words.weight_heavy)];
-    let widths = [(Grade::Low, &words.width_narrow), (Grade::Medium, &words.width_normal), (Grade::High, &words.width_wide)];
-    let levels = [(Grade::Low, &words.grade_low), (Grade::Medium, &words.grade_medium), (Grade::High, &words.grade_high)];
+    let choices = PropertyChoices::new(words);
     let any = &words.any_property;
-    let cases = [(FontCase::Standard, &words.case_standard), (FontCase::CapsOnly, &words.case_caps_only)];
-    let figures = [(FontFigures::Lining, &words.figures_lining), (FontFigures::Oldstyle, &words.figures_oldstyle)];
     Row::new().wrap(true).show(ui, |ui, _| {
         if heading {
             Text::new(words.appearance.clone()).show(ui);
         }
-        property_select(ui, &words.weight, any, &mut properties.weight, &weights);
-        property_select(ui, &words.width, any, &mut properties.width, &widths);
-        property_select(ui, &words.height, any, &mut properties.height, &levels);
-        property_select(ui, &words.contrast, any, &mut properties.contrast, &levels);
-        property_select(ui, &words.case, any, &mut properties.case, &cases);
-        property_select(ui, &words.figures, any, &mut properties.figures, &figures);
+        property_select(ui, &words.weight, any, &mut properties.weight, &choices.weights);
+        property_select(ui, &words.width, any, &mut properties.width, &choices.widths);
+        property_select(ui, &words.height, any, &mut properties.height, &choices.levels);
+        property_select(ui, &words.contrast, any, &mut properties.contrast, &choices.levels);
+        property_select(ui, &words.case, any, &mut properties.case, &choices.cases);
+        property_select(ui, &words.figures, any, &mut properties.figures, &choices.figures);
     });
 }
 
@@ -499,6 +600,7 @@ fn filter_chips(
         Row::new().wrap(true).show(ui, |ui, _| {
             Text::new(words.font_technology.clone()).show(ui);
             ToggleButton::new(words.variable.clone(), Bind::bound(&mut filters.variable)).show(ui);
+            indic_preset_select(ui, filters, words);
             if let Some((shown, _)) = open.as_mut() {
                 ToggleButton::new(words.appearance.clone(), Bind::bound(shown)).show(ui);
             }
@@ -541,6 +643,7 @@ fn filter_area(
         if properties.is_some() {
             property_rows(ui, &mut filters.properties, true, words);
         }
+        filter_summary(ui, filters, sets, words);
     }
 }
 
@@ -791,7 +894,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let columns = list_columns(plain, size != ThumbSize::None, cx.style.name_column, sample_size.side, &words);
     // Rows are keyed, so the stamp names only what rebuilds the list: opening a family keeps the lead.
     let mut stamp = DefaultHasher::new();
-    let narrowed_by = (narrowing.class, narrowing.favorites, narrowing.variable, &narrowing.similar, narrowing.script, &narrowing.sets);
+    let narrowed_by =
+        (narrowing.class, narrowing.favorites, narrowing.variable, &narrowing.similar, narrowing.script, narrowing.indic_preset, &narrowing.sets);
     (&query, narrowed_by, &narrowing.properties, on_white, chips).hash(&mut stamp);
     // A lead whose family the rows no longer show draws no banner; the preview ends below.
     let banner_family = lead.filter(|lead| slots.iter().any(|slot| slot.family() == Some(lead.as_str()))).unwrap_or_else(|| family.clone());
@@ -1049,3 +1153,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         popup.close(cx);
     }
 }
+
+#[cfg(feature = "suite")]
+#[path = "filtering_label_tests.rs"]
+pub(crate) mod filtering_label_tests;

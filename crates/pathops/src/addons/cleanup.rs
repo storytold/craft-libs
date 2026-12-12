@@ -30,9 +30,26 @@ fn moved(p: Point, a_p: Point, h: Point) -> Point {
 /// anchors move into place once at the end, so the work grows linearly with the number of anchors.
 pub fn remove_collinear_anchors(sp: &mut SubPath, tolerance: f64) -> usize {
     let n = sp.anchors.len();
+    if n <= min_anchors(sp) {
+        return 0;
+    }
+    collinear_kept(sp, tolerance);
+    n - sp.anchors.len()
+}
+
+/// [`remove_collinear_anchors`] → where each anchor is after it, by its index before it: `None`
+/// for one that went.
+pub fn remove_collinear_anchors_mapped(sp: &mut SubPath, tolerance: f64) -> Vec<Option<usize>> {
+    let mut at = 0..;
+    collinear_kept(sp, tolerance).into_iter().map(|kept| if kept { at.next() } else { None }).collect()
+}
+
+/// [`remove_collinear_anchors`] → whether it kept each anchor.
+fn collinear_kept(sp: &mut SubPath, tolerance: f64) -> Vec<bool> {
+    let n = sp.anchors.len();
     let min = min_anchors(sp);
     if n <= min {
-        return 0;
+        return vec![true; n];
     }
     let mut keep = vec![true; n];
     let (mut left, mut first_kept, mut last_kept) = (n, None, None);
@@ -74,7 +91,7 @@ pub fn remove_collinear_anchors(sp: &mut SubPath, tolerance: f64) -> usize {
     }
     #[cfg(test)]
     COLLINEAR_WORK.with(|w| w.set(work));
-    n - left
+    keep
 }
 
 #[cfg(test)]
@@ -88,12 +105,33 @@ thread_local! {
 /// merged anchor's out handle → how many went.
 pub fn merge_duplicate_anchors(sp: &mut SubPath, distance: f64) -> usize {
     let before = sp.anchors.len();
+    merge_duplicates(sp, distance, |_| {});
+    before - sp.anchors.len()
+}
+
+/// [`merge_duplicate_anchors`] → where each anchor is after it, by its index before it: the anchor
+/// it merged into, for one that went.
+pub fn merge_duplicate_anchors_mapped(sp: &mut SubPath, distance: f64) -> Vec<usize> {
+    let mut to = Vec::with_capacity(sp.anchors.len());
+    merge_duplicates(sp, distance, |i| to.push(i));
+    // The last group maps to the first anchor when the closed path's ends merge.
+    let n = sp.anchors.len();
+    for t in to.iter_mut().rev().take_while(|t| **t == n) {
+        *t = 0;
+    }
+    to
+}
+
+/// Merge duplicate anchors and report each anchor's index before the closed path's ends merge.
+fn merge_duplicates(sp: &mut SubPath, distance: f64, mut merged: impl FnMut(usize)) {
+    let before = sp.anchors.len();
     let mut out: Vec<Anchor> = Vec::with_capacity(before);
     for a in sp.anchors.drain(..) {
         match out.last_mut() {
             Some(l) if l.p.distance(a.p) <= distance => *l = Anchor::with_handles(l.p, l.h_in, moved(l.p, a.p, a.h_out)),
             _ => out.push(a),
         }
+        merged(out.len() - 1);
     }
     if sp.closed
         && out.len() > 1
@@ -105,7 +143,6 @@ pub fn merge_duplicate_anchors(sp: &mut SubPath, distance: f64) -> usize {
         *f = Anchor::with_handles(f.p, moved(f.p, last.p, last.h_in), f.h_out);
     }
     sp.anchors = out.into();
-    before - sp.anchors.len()
 }
 
 /// Retract the handles shorter than `length` (but not already on their anchor); an anchor that

@@ -190,7 +190,7 @@ name = "PresetFiles"
 old = "craft_ui::presets::menu::PresetFiles"
 new = "craft_ui::patterns::presets::PresetFiles"
 status = "moved"
-note = "Data the host drives: `commands()`, `enabled(command, selected)` and `request(command, selected) -> Option<PresetFileRequest>` in place of `take_events` and `start`, which read egui memory and the host's `Files`."
+note = "Data the host drives: `commands()`, `enabled(command, selected)` and `request(command, selected) -> Option<PresetFileRequest>` in place of `take_events` and `start`, which read egui memory and the host's `Files`. `reveal_folder(true)` adds a Show Folder entry, reported as `PresetFileRequest::RevealFolder`; the host opens the folder."
 
 [[type]]
 name = "PresetExport"
@@ -238,7 +238,7 @@ name = "PresetCommands"
 old = ""
 new = "craft_ui::patterns::presets::PresetCommands"
 status = "replaced"
-note = "The panel menu's commands (Grid View, List View, New Group, Load, Replace, Save) as a `CommandSet`; they replace the `presets.*` and `presetFiles.*` command strings."
+note = "The panel menu's commands (Grid View, List View, New Group, Load, Replace, Save, Show Folder) as a `CommandSet`; they replace the `presets.*` and `presetFiles.*` command strings."
 
 [[type]]
 name = "PresetMenuOptions"
@@ -564,9 +564,9 @@ note = "`picker` holds the browser's other events; the status line comes from `P
 [[type]]
 name = "NamedPresetStyle"
 old = "craft_ui::presets::menu::named::NamedPresetStyle"
-new = ""
-status = "removed"
-note = "The row has one layout: the picker, the prompt while naming, and a menu button."
+new = "craft_ui::patterns::presets::NamedPresetStyle"
+status = "moved"
+note = "`Buttons` (file entries and New… after the picker), `Menu` (one Manage presets menu) or `Icons` (Save and Delete icon buttons, the name prompt on its own line under the row, Rename… on the picker's context menu)."
 
 [[type]]
 name = "NamedPresetCommands"

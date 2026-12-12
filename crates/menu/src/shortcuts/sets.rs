@@ -129,7 +129,20 @@ fn publish(cx: &mut BodyCx<'_>, env: &Env<'_>, idle: bool, builtin: bool, modifi
 
 /// The strip's items. An app that writes other formats gets its own Export menu in place of the Export item.
 fn items(env: &Env<'_>, formats: bool) -> Vec<BarItem> {
-    let item = |command: SetCommand| BarItem::new(command).display(ItemDisplay::Button);
+    // The file and delete items are keyed under the dialog by what they do (`<key>.import`), as the apps name them.
+    let item = |command: SetCommand| {
+        let item = BarItem::new(command).display(ItemDisplay::Button);
+        let part = match command {
+            SetCommand::Delete => Some("delete"),
+            SetCommand::Export => Some("export"),
+            SetCommand::Import => Some("import"),
+            _ => None,
+        };
+        match part.and_then(|part| env.part_key(part)) {
+            Some(key) => item.automation_key(key),
+            None => item,
+        }
+    };
     let mut items = vec![item(SetCommand::New), item(SetCommand::Rename), item(SetCommand::Delete), item(SetCommand::Save), item(SetCommand::Revert)];
     if !formats {
         items.push(item(SetCommand::Export));

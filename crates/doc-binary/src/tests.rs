@@ -1495,6 +1495,68 @@ fn list_numbering_parsed() {
     assert_eq!(c.next_label(&doc.numbering, 1, 0).unwrap().0, "2.");
 }
 
+#[test]
+fn more_than_the_list_cap_keeps_the_first_lists() {
+    // 2001 simple lists: the 2001st is dropped, the numbering of the others stays.
+    let n = 2001usize;
+    let mut plf = (n as u16).to_le_bytes().to_vec();
+    for i in 0..n {
+        plf.extend_from_slice(&(0x1000 + i as i32).to_le_bytes());
+        plf.extend_from_slice(&0u32.to_le_bytes()); // tplc
+        for _ in 0..9 {
+            plf.extend_from_slice(&0x0FFFu16.to_le_bytes());
+        }
+        plf.extend_from_slice(&[1, 0]); // fSimpleList, grfhic
+    }
+    for _ in 0..n {
+        plf.extend_from_slice(&lvl(1, 0x00, &[0x0000, 0x002E], true));
+    }
+    let text = "one\r";
+    let listed = [grpprl(&[(0x260A, &[0x00])]), grpprl(&[(0x460B, &[0x01, 0x00])])].concat();
+    let spec = StructSpec { plf_lst: plf, plf_lfo: plf_lfo(0x1000), ..one_section(text, Vec::new(), vec![(0, 0, listed)]) };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    assert_eq!(doc.numbering.abstracts.len(), 2000);
+    assert_eq!(doc.numbering.level(1, 0).expect("level 0").text, "%1.");
+    let para = doc.body.first().and_then(|b| b.as_para()).expect("paragraph");
+    assert_eq!(para.props.numbering, Some(craft_wordmodel::props::NumRef { num: 1, level: 0 }));
+}
+
+#[test]
+fn list_overrides_keep_their_data_after_a_list_was_dropped() {
+    let n = 2001usize;
+    let level = lvl(1, 0x00, &[0x0000, 0x002E], true);
+    let mut lists = (n as u16).to_le_bytes().to_vec();
+    let mut overrides = (n as u32).to_le_bytes().to_vec();
+    for i in 0..n {
+        let lsid = 0x1000 + i as i32;
+        lists.extend_from_slice(&plf_lst(lsid, true, &[])[2..]);
+        // The first LFO refers to the dropped list and has a formatting override.
+        let list = if i == 0 { 0x1000 + (n - 1) as i32 } else { lsid };
+        let mut header = plf_lfo(list);
+        header[16] = u8::from(i < 2);
+        overrides.extend_from_slice(&header[4..20]);
+    }
+    for _ in 0..n {
+        lists.extend_from_slice(&level);
+    }
+    for i in 0..n {
+        overrides.extend_from_slice(&0u32.to_le_bytes()); // LFOData.cp
+        if i == 0 {
+            overrides.extend_from_slice(&[0, 0, 0, 0, 0x20, 0, 0, 0]);
+            overrides.extend_from_slice(&level);
+        } else if i == 1 {
+            overrides.extend_from_slice(&[7, 0, 0, 0, 0x10, 0, 0, 0]); // start at 7
+        }
+    }
+    let listed = [grpprl(&[(0x260A, &[0x00])]), grpprl(&[(0x460B, &[0x02, 0x00])])].concat();
+    let spec = StructSpec { plf_lst: lists, plf_lfo: overrides, ..one_section("seven\r", Vec::new(), vec![(0, 0, listed)]) };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let para = doc.body.first().and_then(|b| b.as_para()).expect("paragraph");
+    assert_eq!(para.props.numbering, Some(craft_wordmodel::props::NumRef { num: 2, level: 0 }));
+    let mut counters = craft_wordmodel::numbering::Counters::default();
+    assert_eq!(counters.next_label(&doc.numbering, 2, 0).unwrap().0, "7.");
+}
+
 /// The combined D3 fixture: intro paragraph, table, list, two sections, header story.
 fn structured_doc() -> Vec<u8> {
     let def2 = t_def_table(&[0, 2880, 5760]);
@@ -1976,18 +2038,24 @@ fn inverted_and_gapped_pieces_are_skipped() {
 #[test]
 fn many_pieces_walk_in_n_log_n() {
     // 200k one-character pieces: the old per-character scan over every piece was
-    // O(chars × pieces) = 4e10 steps; with binary search this opens instantly.
+    // O(chars × pieces) = 4e10 steps; with binary search each lookup compares about
+    // log2(pieces) boundaries.
     let n = 200_000usize;
     let mut text = vec![b'x'; n - 1];
     text.push(b'\r');
     let cps: Vec<u32> = (0..=n as u32).collect();
     let fcs: Vec<u32> = (0..n as u32).map(|i| (2 * (TEXT_FC + i)) | 0x4000_0000).collect();
-    let started = std::time::Instant::now();
+    crate::piece::PROBED.with(|p| p.set(0));
     let doc = read(&raw_piece_doc(&cps, &fcs, &text, n as u32)).expect("opens");
+    // The reader's work, not its wall time: about two piece-table lookups per character, each
+    // comparing at most log2(pieces) + 1 boundaries; the bound allows four lookups. A linear
+    // search per lookup compares about n² = 4e10.
+    let probed = crate::piece::PROBED.with(std::cell::Cell::get);
+    let per_lookup = (usize::BITS - n.leading_zeros()) as usize + 1;
+    assert!(probed <= 4 * per_lookup * n, "compared {probed} piece boundaries to read {n} one-character pieces");
     let body = body_texts(&doc);
     assert_eq!(body.len(), 1);
     assert_eq!(body[0].len(), n - 1);
-    assert!(started.elapsed() < std::time::Duration::from_secs(30), "took {:?}", started.elapsed());
 }
 
 #[test]
@@ -2894,10 +2962,12 @@ fn a_large_prc_is_interpreted_once_per_formatting_change() {
         papx_entries: vec![(0, 0, Vec::new())],
     };
     let bytes = rich_doc_with(&spec, &RichExtra { prcs: vec![prc], prm: 0x0001, ..Default::default() });
-    let t = std::time::Instant::now();
+    crate::sprm::DECODED.with(|n| n.set(0));
     let doc = read(&bytes).expect("opens");
-    // About 60 ms on a loaded machine; interpreting the Prc per character took 88 s.
-    assert!(t.elapsed().as_secs() < 10, "opened in {:?}", t.elapsed());
+    // The reader's work, not its wall time: interpreting the Prc per character (88 s) decoded its
+    // sprms 100,000 times over; once per formatting change, a few times.
+    let decoded = crate::sprm::DECODED.with(std::cell::Cell::get);
+    assert!(decoded < 10 * 21_000, "decoded {decoded} sprms for a Prc of 21,000");
     let p = para0(&doc);
     assert_eq!(p.runs.len(), 1);
     assert_eq!(p.runs.first().and_then(|r| r.props.bold), Some(true));
@@ -2939,10 +3009,12 @@ fn a_large_prc_is_scanned_for_revision_marks_once() {
         papx_entries: vec![(0, 0, Vec::new())],
     };
     let bytes = rich_doc_with(&spec, &RichExtra { prcs: vec![prc], prm: 0x0001, ..Default::default() });
-    let t = std::time::Instant::now();
+    crate::rmark::SCANNED.with(|n| n.set(0));
     let doc = read(&bytes).expect("opens");
-    // Well under a second; scanning the Prc at every mark and anchor took 17 s.
-    assert!(t.elapsed().as_secs() < 10, "opened in {:?}", t.elapsed());
+    // The reader's work, not its wall time: scanning the Prc at every mark and anchor (17 s)
+    // scanned its sprms 300,000 times over; scanned once, about as many as it holds.
+    let scanned = crate::rmark::SCANNED.with(std::cell::Cell::get);
+    assert!(scanned < 2 * prls.len(), "scanned {scanned} sprms for revision marks in a Prc of {}", prls.len());
     assert_eq!(doc.body.len(), 100_000);
     assert_eq!(doc.revisions.len(), 1);
     for p in doc.body.iter().filter_map(|b| b.as_para()) {

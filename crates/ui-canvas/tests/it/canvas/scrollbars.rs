@@ -7,8 +7,8 @@ use std::sync::Arc;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{Axis, CancelReason, CanvasView, PartKey, PointerButton};
 use craft_ui::canvas::{
-    Canvas, CanvasScrollbars, CanvasTool, NavigationOptions, RotateView, Rulers, ScrollBounds, ShownBars, ToolAction, ToolContext, ToolHost,
-    ToolPath, ToolPointer, ViewTarget, canvas_space, tool_pass,
+    Canvas, CanvasScrollbars, CanvasTool, CoveredEdges, NavigationOptions, RotateView, Rulers, ScrollBounds, ShownBars, ToolAction, ToolContext,
+    ToolHost, ToolPath, ToolPointer, ViewTarget, canvas_space, tool_pass,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, THUMB};
 use craft_ui::primitives::Draw;
@@ -764,4 +764,121 @@ fn the_rotate_view_compass_placed_clear_of_the_bars_is_not_covered_by_them() {
         assert!(room.right() <= vertical.left() + TOLERANCE, "chrome {chrome}: {room:?} reaches the vertical bar {vertical:?}");
         assert!(room.bottom() <= horizontal.top() + TOLERANCE, "chrome {chrome}: {room:?} reaches the horizontal bar {horizontal:?}");
     }
+}
+
+/// A document window's scroll bars cover the view's bottom and right edges ([`ViewTarget::covered`]): the first fit and
+/// the Overscroll-off clamp centre the document in the part of the view they leave, and the view keeps its whole rect,
+/// so the canvas still draws under them.
+#[trial]
+fn covered_edges_keep_a_fitted_and_a_clamped_document_centred_in_what_they_leave() {
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let bars = CoveredEdges::new(0.0, 0.0, 16.0, 16.0);
+    let uncovered = bars.uncovered(room);
+    // The view the canvas leaves for `document`, from `start`, and the rect the document shows in.
+    let settle = |document: Size, start: CanvasView| {
+        let view = Rc::new(Cell::new(start));
+        let shown = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let given = shown.get();
+            let target = ViewTarget::new(document).covered(bars);
+            let output = Canvas::new("Document").document(target).view(given).show_at(ui, room, |_, _| {}).output;
+            shown.set(output.view.unwrap_or(given));
+        });
+        fixture.room(room.size()).settle();
+        let view = view.get();
+        let quad = view.quad(DocRect::from_origin_size(Point::ZERO, document));
+        let image = quad.iter().skip(1).fold(Rect::from_min_max(quad[0], quad[0]), |rect, &corner| rect.union(Rect::from_min_max(corner, corner)));
+        (view, image)
+    };
+    // The first pass fits a large document on screen.
+    let (fitted, image) = settle(Size::new(3000.0, 3000.0), CanvasView::new(Rect::ZERO, Point::ZERO, 1.0));
+    assert!((fitted.rect.size() - room.size()).length() < TOLERANCE, "the view keeps its whole rect: {:?}", fitted.rect);
+    assert!(uncovered.contains_rect(image), "the fitted document clears the bars: {image:?} in {uncovered:?}");
+    assert!((image.center() - uncovered.center()).length() < 0.5, "and is centred in what they leave: {image:?} in {uncovered:?}");
+    // With Overscroll off, a document smaller than the view is centred in what the bars leave, not under them.
+    let (_, image) = settle(Size::new(200.0, 100.0), CanvasView::new(room, Point::new(-60.0, 140.0), 1.0));
+    assert!((image.center() - uncovered.center()).length() < 0.5, "the clamp centres it in what they leave: {image:?} in {uncovered:?}");
+}
+
+#[trial]
+fn covered_edges_leave_a_view_the_clamp_accepts_where_it_is() {
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let document = Size::new(2000.0, 2000.0);
+    let start = CanvasView::new(room, Point::new(1000.0, 1000.0), 1.0);
+    let view = Rc::new(Cell::new(start));
+    let shown = Rc::clone(&view);
+    let mut fixture = Fixture::new(move |ui| {
+        let given = shown.get();
+        let target = ViewTarget::new(document).covered(CoveredEdges::new(0.0, 0.0, 16.0, 16.0));
+        let output = Canvas::new("Document").document(target).view(given).show_at(ui, room, |_, _| {}).output;
+        shown.set(output.view.unwrap_or(given));
+    });
+    fixture.room(room.size());
+    for _ in 0..5 {
+        fixture.frame(Vec::new());
+    }
+    let center = view.get().center;
+    assert!((center - start.center).hypot() < 1e-6, "a scrolled view inside the document does not drift: {center:?}");
+}
+
+/// Bars that cover the view's bottom and right edges measure the part they leave ([`CanvasScrollbars::covered`]): a
+/// thumb dragged to the end of its track shows the document's far edge clear of the bars, not under them.
+#[trial]
+fn a_thumb_at_its_end_shows_the_document_edge_clear_of_covering_bars() {
+    let document = Size::new(4000.0, 3000.0);
+    let bars = CoveredEdges::new(0.0, 0.0, 16.0, 16.0);
+    let uncovered = bars.uncovered(DOCUMENT_WINDOW);
+    for (label, by) in [("Horizontal scroll bar", vec2(3000.0, 0.0)), ("Vertical scroll bar", vec2(0.0, 3000.0))] {
+        let view = Rc::new(Cell::new(CanvasView::new(DOCUMENT_WINDOW, Point::new(document.width / 2.0, document.height / 2.0), 1.0)));
+        let observed = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut next = observed.get();
+            let target = ViewTarget::new(document).covered(bars);
+            Canvas::new("Document").document(target).view(next).show_at(ui, DOCUMENT_WINDOW, |_, body| {
+                if let Some(space) = canvas_space(&body.env) {
+                    next = space.view;
+                }
+            });
+            let doc = DocRect::from_origin_size(Point::ZERO, document);
+            let _ = CanvasScrollbars::new("Scroll bars", Bind::bound(&mut next), doc).covered(bars).document_chrome().show_at(ui, DOCUMENT_WINDOW);
+            observed.set(next);
+        });
+        fixture.room(vec2(760.0, 560.0)).settle();
+        drag_thumb(&mut fixture, label, by);
+        let corner = view.get().to_screen(Point::new(document.width, document.height));
+        let (edge, clear) = if by.x > 0.0 { (corner.x, uncovered.right()) } else { (corner.y, uncovered.bottom()) };
+        assert!((edge - clear).abs() < 1.0, "{label}: the document's far edge at {edge} meets the bars' edge {clear}");
+    }
+}
+
+/// With Overscroll on, the wheel's limit is measured in the part of the view covering bars leave, as the bars measure
+/// it: scrolled up as far as it goes, the document's top edge stops the bars' thickness higher than with no bars, so
+/// the strip of document left in view is as tall as without them.
+#[trial]
+fn the_wheel_overscroll_limit_keeps_clear_of_covering_bars() {
+    let document = Size::new(4000.0, 3000.0);
+    let top_edge_at_the_limit = |covered: CoveredEdges| {
+        let view = Rc::new(Cell::new(CanvasView::new(DOCUMENT_WINDOW, Point::new(document.width / 2.0, document.height / 2.0), 1.0)));
+        let shown = Rc::clone(&view);
+        let mut navigation = NavigationOptions::default();
+        navigation.overscroll = true;
+        navigation.animated_zoom = false;
+        let mut fixture = Fixture::new(move |ui| {
+            let given = shown.get();
+            let target = ViewTarget::new(document).covered(covered);
+            let output = Canvas::new("Document").document(target).view(given).navigation(navigation).show_at(ui, DOCUMENT_WINDOW, |_, _| {}).output;
+            shown.set(output.view.unwrap_or(given));
+        });
+        fixture.room(vec2(760.0, 560.0)).settle();
+        fixture.frame(vec![pointer::moved(DOCUMENT_WINDOW.center())]);
+        for _ in 0..40 {
+            fixture.frame(vec![pointer::wheel(400.0)]);
+        }
+        fixture.idle(3);
+        view.get().to_screen(Point::ZERO).y
+    };
+    let bare = top_edge_at_the_limit(CoveredEdges::default());
+    let covered = top_edge_at_the_limit(CoveredEdges::new(0.0, 0.0, 16.0, 16.0));
+    assert!(bare > DOCUMENT_WINDOW.center().y, "the wheel scrolled the document down past the middle: {bare}");
+    assert!((bare - covered - 16.0).abs() < 1.0, "the limit moves up by the bars' 16 points: {bare} without, {covered} with them");
 }
