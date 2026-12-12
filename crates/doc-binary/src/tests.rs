@@ -8,6 +8,7 @@ use proptest::prelude::*;
 use super::read;
 
 mod drawing;
+mod empty_link;
 mod encrypted;
 mod metadata;
 mod section_page_numbers;
