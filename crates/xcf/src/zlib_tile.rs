@@ -1,0 +1,80 @@
+//! One zlib stream per tile (XCF "zlib compressed tile data", RFC 1950 §§2.2–2.3).
+//! See ../clean-room/tile-decoding.md for sources and framing assumptions.
+
+use crate::{Result, TILE, invalid};
+use flate2::{Decompress, FlushDecompress, Status};
+
+// The largest supported pixel is RGBA with four 64-bit samples.
+const MAX_TILE_BYTES: usize = (TILE as usize) * (TILE as usize) * 4 * 8;
+
+pub(crate) fn inflate(input: &[u8], expected: usize) -> Result<Vec<u8>> {
+    if !(1..=MAX_TILE_BYTES).contains(&expected) {
+        return Err(invalid("invalid zlib tile size"));
+    }
+
+    // Limit work even when empty deflate blocks produce no output. The last
+    // tile's slice may include unrelated records, so bound only what we read.
+    let input = &input[..input.len().min(64 * 1024 + 2 * expected)];
+
+    // Finish has the entire permitted input and space for all samples. Leave
+    // one spare byte so even an exact fit has room to process the trailer.
+    let mut samples = vec![0; expected + 1];
+    let mut stream = Decompress::new(true);
+    let status = stream.decompress(input, &mut samples, FlushDecompress::Finish).map_err(|_| invalid("damaged zlib tile"))?;
+
+    // StreamEnd verifies Adler-32. The last tile can be followed by other
+    // records, so only the output length must match exactly.
+    if status != Status::StreamEnd || stream.total_out() != expected as u64 {
+        return Err(invalid("incomplete zlib tile or incorrect output length"));
+    }
+    samples.truncate(expected);
+    Ok(samples)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::Write;
+
+    #[test]
+    fn empty_blocks_count_against_the_input_budget_but_later_records_do_not() {
+        let mut writer = ZlibEncoder::new(Vec::new(), Compression::fast());
+        writer.write_all(&[41]).unwrap();
+        let stream = writer.finish().unwrap();
+        // RFC 1951 §§3.2.3–4: non-final stored block, LEN=0, NLEN=0xffff.
+        let padding = [0, 0, 0, 0xff, 0xff].repeat(14_000);
+        let mut padded = stream[..2].to_vec();
+        padded.extend_from_slice(&padding);
+        padded.extend_from_slice(&stream[2..]);
+        let mut sample = [0; 2];
+        let status = Decompress::new(true).decompress(&padded, &mut sample, FlushDecompress::Finish).unwrap();
+        assert_eq!(status, Status::StreamEnd);
+        assert!(inflate(&padded, 1).is_err());
+
+        let mut followed = stream;
+        followed.extend(padding);
+        assert_eq!(inflate(&followed, 1).unwrap(), [41]);
+    }
+
+    #[test]
+    fn a_second_stream_cannot_supply_missing_samples() {
+        let mut writer = ZlibEncoder::new(Vec::new(), Compression::fast());
+        writer.write_all(&[4, 9, 16]).unwrap();
+        let mut pair = writer.finish().unwrap();
+        pair.extend_from_within(..);
+        assert!(inflate(&pair, 6).is_err());
+        assert_eq!(inflate(&pair, 3).unwrap(), [4, 9, 16]);
+    }
+
+    #[test]
+    fn full_double_precision_rgba_tile_is_bounded_by_its_declared_size() {
+        let samples = vec![0x37; 64 * 64 * 4 * 8];
+        let mut writer = ZlibEncoder::new(Vec::new(), Compression::fast());
+        writer.write_all(&samples).unwrap();
+        let encoded = writer.finish().unwrap();
+        assert_eq!(inflate(&encoded, samples.len()).unwrap(), samples);
+        assert!(inflate(&encoded, 1).is_err());
+        assert!(inflate(&encoded, usize::MAX).is_err());
+    }
+}

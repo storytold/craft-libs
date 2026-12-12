@@ -8,48 +8,7 @@ pub(crate) fn decode(input: &[u8], compression: Compression, bpp: usize, pixels:
     let expected = pixels.checked_mul(bpp).ok_or_else(|| invalid("tile size overflow"))?;
     match compression {
         Compression::None => input.get(..expected).map(<[u8]>::to_vec).ok_or_else(|| invalid("an uncompressed tile is cut short")),
-        Compression::Zlib => {
-            // Reader work policy, not a restriction imposed by the XCF spec:
-            // allow 64 KiB of framing plus twice the logical tile size. This
-            // admits ordinary/incompressible and small edge tiles, but bounds
-            // empty-block padding that produces no chargeable decoded samples.
-            // Later file records may follow the stream; cap what we inspect,
-            // never require the entire supplied slice to belong to this tile.
-            let input_limit =
-                expected.checked_mul(2).and_then(|bytes| bytes.checked_add(64 * 1024)).ok_or_else(|| invalid("zlib work limit overflow"))?;
-            let input = input.get(..input.len().min(input_limit)).ok_or_else(|| invalid("invalid zlib input bound"))?;
-            // A sample-sized Read::take stops before checking the end marker and
-            // Adler trailer. One extra output byte detects oversize without ever
-            // inflating an input-sized buffer, while StreamEnd verifies the trailer.
-            let capacity = expected.checked_add(1).ok_or_else(|| invalid("tile size overflow"))?;
-            let mut out = Vec::new();
-            out.try_reserve_exact(capacity).map_err(|_| invalid("not enough memory for a zlib tile"))?;
-            out.resize(capacity, 0);
-            let mut decoder = flate2::Decompress::new(true);
-            loop {
-                let read = usize::try_from(decoder.total_in()).map_err(|_| invalid("zlib input position overflow"))?;
-                let written = usize::try_from(decoder.total_out()).map_err(|_| invalid("zlib output position overflow"))?;
-                let input = input.get(read..).ok_or_else(|| invalid("invalid zlib input position"))?;
-                let output = out.get_mut(written..).ok_or_else(|| invalid("invalid zlib output position"))?;
-                let status = decoder.decompress(input, output, flate2::FlushDecompress::Finish).map_err(|e| invalid(format!("zlib tile: {e}")))?;
-                let produced = usize::try_from(decoder.total_out()).map_err(|_| invalid("zlib output position overflow"))?;
-                if produced > expected {
-                    return Err(invalid("a zlib tile exceeds its decoded size"));
-                }
-                if status == flate2::Status::StreamEnd {
-                    if produced != expected {
-                        return Err(invalid("a zlib tile is cut short"));
-                    }
-                    out.truncate(expected);
-                    // Tile pointers can expose later records too. Preserve those
-                    // bytes: only this first complete zlib stream belongs to us.
-                    return Ok(out);
-                }
-                if decoder.total_in() == read as u64 && decoder.total_out() == written as u64 {
-                    return Err(invalid("a zlib tile is cut short or has no complete trailer"));
-                }
-            }
-        }
+        Compression::Zlib => crate::zlib_tile::inflate(input, expected),
         Compression::Rle => rle_decode(input, bpp, pixels),
     }
 }

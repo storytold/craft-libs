@@ -237,22 +237,26 @@ fn historical_sample_choice_is_independent_of_structural_pointer_width() {
 
 #[test]
 fn modern_samples_ignore_historical_overrides_and_keep_perceptual_transfer() {
-    for code in [250, 275] {
-        let mut source = Source::gray(code, 2, 0x1234u16.to_be_bytes().to_vec());
+    for (code, data, expected, transfer) in [
+        (250, 0x1234u16.to_be_bytes().to_vec(), SourceSample::U16(0x1234), Transfer::Nonlinear),
+        (675, 0.375f32.to_be_bytes().to_vec(), SourceSample::F32(0.375), Transfer::Perceptual),
+    ] {
+        let mut budget = data.len();
+        let mut source = Source::gray(code, budget, data);
         source.version = 12;
         let bytes = source.write();
         let reader = Xcf::parse(&bytes).unwrap();
         assert!(reader.historical_sample_order_request().is_none());
-        let mut budget = 2;
         let info = reader
             .visit_layer_tiles(0, options(SampleOrder::LittleEndian), &mut budget, GO, |tile| {
                 assert_eq!(tile.drawable.sample_order, SampleOrder::BigEndian);
-                assert_eq!(tile.sample(0)?, SourceSample::U16(0x1234));
+                assert_eq!(tile.sample(0)?, expected);
                 Ok(())
             })
             .unwrap()
             .unwrap();
-        assert_eq!(info.precision.transfer, if code == 275 { Transfer::Perceptual } else { Transfer::Nonlinear });
+        assert_eq!(info.precision.transfer, transfer);
+        assert_eq!(budget, 0);
     }
 }
 
@@ -312,8 +316,9 @@ fn layer_masks_and_channels_share_order_and_exact_source_budget() {
         .unwrap();
     let (mask, _) = reader
         .visit_layer_mask_tiles(0, SampleOptions::default(), &mut budget, GO, |tile| {
-            assert_eq!(tile.drawable.precision.transfer, Transfer::Linear);
-            assert!(tile.drawable.precision.storage.linear);
+            assert_eq!(tile.drawable.precision.transfer, Transfer::Nonlinear);
+            assert!(!tile.drawable.precision.storage.linear);
+            assert!(tile.drawable.transfer_is_assumed);
             assert_eq!(tile.sample(0)?, SourceSample::F32(1.25));
             Ok(())
         })
@@ -696,18 +701,21 @@ fn rgb_floating_gray_alpha_attached_to_a_channel_keeps_two_raw_components() {
 }
 
 #[test]
-fn saved_channels_and_selections_report_linear_high_precision_without_converting_samples() {
+fn saved_channels_and_selections_preserve_header_precision_without_converting_samples() {
     for selection in [false, true] {
         for (code, width, data, stored_transfer) in [
-            (175, 1, vec![128], Transfer::Linear),
-            (650, 4, 0.5f32.to_be_bytes().to_vec(), Transfer::Linear),
+            (675, 4, 0.5f32.to_be_bytes().to_vec(), Transfer::Perceptual),
+            (650, 4, 0.5f32.to_be_bytes().to_vec(), Transfer::Nonlinear),
             (600, 4, 0.5f32.to_be_bytes().to_vec(), Transfer::Linear),
-            (250, 2, 0x8000u16.to_be_bytes().to_vec(), Transfer::Linear),
+            (250, 2, 0x8000u16.to_be_bytes().to_vec(), Transfer::Nonlinear),
             (150, 1, vec![128], Transfer::Nonlinear),
             (100, 1, vec![128], Transfer::Linear),
         ] {
-            let transfer = if selection { Transfer::Linear } else { stored_transfer };
+            let transfer = stored_transfer;
             let mut source = Source::gray(code, width, data.clone());
+            if code == 675 {
+                source.version = 12;
+            }
             source.channel = Some(data.clone());
             source.channel_selection = selection;
             let bytes = source.write();
@@ -717,9 +725,9 @@ fn saved_channels_and_selections_report_linear_high_precision_without_converting
                 .visit_channel_tiles(0, SampleOptions::default(), &mut budget, GO, |tile| {
                     assert_eq!(tile.data, data);
                     assert_eq!(tile.drawable.precision.transfer, transfer);
-                    assert_eq!(tile.drawable.transfer_is_assumed, !selection || code == 150);
+                    assert!(tile.drawable.transfer_is_assumed);
                     assert_eq!(tile.drawable.precision.storage.linear, transfer == Transfer::Linear);
-                    if code == 650 || code == 600 {
+                    if matches!(code, 600 | 650 | 675) {
                         assert_eq!(tile.sample(0)?, SourceSample::F32(0.5));
                     }
                     Ok(())
@@ -727,10 +735,10 @@ fn saved_channels_and_selections_report_linear_high_precision_without_converting
                 .unwrap();
             assert_eq!(channel.selection, selection);
             assert_eq!(info.precision.transfer, transfer);
-            assert_eq!(info.transfer_is_assumed, !selection || code == 150);
+            assert!(info.transfer_is_assumed);
             assert_eq!(budget, 0);
             // A color layer keeps the image transfer, independently of channel role.
-            let color_transfer = if code == 175 {
+            let color_transfer = if code == 675 {
                 Transfer::Perceptual
             } else if code == 600 || code == 100 {
                 Transfer::Linear
@@ -921,26 +929,26 @@ fn fixed_first_level_validation_accepts_zero_tiles_but_rejects_short_or_overlapp
         let mut file = W { out: source.write(), wide: version >= 11 };
         let reader = Xcf::parse(&file.out).unwrap();
         let hierarchy = reader.image.layers[0].hierarchy;
-        let head = reader.hierarchy_head(hierarchy, 1, None).unwrap();
+        let head = reader.hierarchy_head(hierarchy, 1).unwrap();
         let level = head.level;
         let pointer_bytes = if version >= 11 { 8 } else { 4 };
         file.patch(level + 8, 0);
         let reader = Xcf::parse(&file.out).unwrap();
-        let head = reader.hierarchy_head(hierarchy, 1, None).unwrap();
+        let head = reader.hierarchy_head(hierarchy, 1).unwrap();
         reader.validate_first_level(&head).unwrap();
         let mut short = file.out.clone();
         short.truncate(level + 8 + pointer_bytes - 1);
         let reader = Xcf::parse(&short).unwrap();
-        let head = reader.hierarchy_head(hierarchy, 1, None).unwrap();
+        let head = reader.hierarchy_head(hierarchy, 1).unwrap();
         assert!(reader.validate_first_level(&head).is_err());
         let mut mismatch = file.out.clone();
         mismatch[level..level + 4].copy_from_slice(&2u32.to_be_bytes());
         let reader = Xcf::parse(&mismatch).unwrap();
-        let head = reader.hierarchy_head(hierarchy, 1, None).unwrap();
+        let head = reader.hierarchy_head(hierarchy, 1).unwrap();
         assert!(reader.validate_first_level(&head).is_err());
         file.patch(hierarchy + 12, hierarchy + 4);
         let reader = Xcf::parse(&file.out).unwrap();
-        let head = reader.hierarchy_head(hierarchy, 1, None).unwrap();
+        let head = reader.hierarchy_head(hierarchy, 1).unwrap();
         assert!(reader.validate_first_level(&head).is_err());
     }
 }
@@ -1309,7 +1317,7 @@ fn zero_axis_dummy_levels_at_eof_still_bound_the_right_edge_tile() {
 }
 
 #[test]
-fn floating_gray_alpha_transfer_follows_known_targets_without_reinterpreting_samples() {
+fn floating_gray_alpha_targets_never_override_header_transfer_or_stored_samples() {
     use crate::tests::{TestImage, TestLayer};
     for code in [150, 650] {
         for role in ["mask", "layer", "channel", "unknown", "absent"] {
@@ -1358,24 +1366,19 @@ fn floating_gray_alpha_transfer_follows_known_targets_without_reinterpreting_sam
             };
             file.out[slot..slot + 8].copy_from_slice(&target.to_be_bytes());
             let reader = Xcf::parse(&file.out).unwrap();
-            let (linear, assumed) = match role {
-                "mask" => (true, false),
-                "layer" => (false, false),
-                "channel" => (f32, true),
-                _ => (false, true),
-            };
             let mut budget = samples.len();
             let info = reader
                 .visit_layer_tiles(0, SampleOptions::default(), &mut budget, GO, |tile| {
                     assert_eq!(tile.data, samples);
                     assert_eq!(tile.drawable.channels, 2);
-                    assert_eq!(tile.drawable.precision.transfer, if linear { Transfer::Linear } else { Transfer::Nonlinear }, "{code} {role}");
-                    assert_eq!(tile.drawable.transfer_is_assumed, assumed, "{code} {role}");
+                    assert_eq!(tile.drawable.precision.transfer, Transfer::Nonlinear, "{code} {role}");
+                    assert_eq!(tile.drawable.precision.storage, reader.image().precision);
+                    assert!(tile.drawable.transfer_is_assumed, "{code} {role}");
                     Ok(())
                 })
                 .unwrap()
                 .unwrap();
-            assert_eq!(info.transfer_is_assumed, assumed);
+            assert!(info.transfer_is_assumed);
             assert_eq!(budget, 0);
         }
     }
@@ -1388,7 +1391,7 @@ fn excluded_source_records_cannot_supply_tile_or_table_bytes() {
     let bytes = source.write();
     let reader = Xcf::parse(&bytes).unwrap();
     let hierarchy = reader.image.layers[0].hierarchy;
-    let head = reader.hierarchy_head(hierarchy, 1, None).unwrap();
+    let head = reader.hierarchy_head(hierarchy, 1).unwrap();
     let mut level = reader.c.at(head.level + 8);
     let tile = level.ptr().unwrap();
     for excluded in [tile..tile + 1, tile + 1..tile + 2, hierarchy..hierarchy + 1, head.level..head.level + 1, level.pos..level.pos + 1] {
@@ -1480,7 +1483,7 @@ fn public_drawable_visitors_exclude_their_complete_source_records_and_preserve_a
                     (cursor.pos, hierarchy)
                 };
                 let record = file.out[start..end].to_vec();
-                let head = reader.hierarchy_head(hierarchy, 1, None).unwrap();
+                let head = reader.hierarchy_head(hierarchy, 1).unwrap();
                 let level = head.level;
                 // Relocate only the source record, retaining its already validated
                 // hierarchy. This lets a real tile end exactly at its record.
@@ -1612,7 +1615,7 @@ fn inert_dummy_pointer_is_ignored_only_inside_a_complete_contiguous_raw_tile() {
 }
 
 #[test]
-fn floating_mask_transfer_requires_an_exact_target_and_an_available_matching_header() {
+fn floating_mask_transfer_stays_unresolved_even_with_an_exact_target_and_matching_header() {
     use crate::tests::{TestImage, TestLayer};
     for version in [10, 11, 26] {
         for state in [
@@ -1710,7 +1713,14 @@ fn floating_mask_transfer_requires_an_exact_target_and_an_available_matching_hea
                     })
                     .unwrap()
                     .unwrap();
-                assert_eq!(mask.1.precision.transfer, Transfer::Linear);
+                assert_eq!(mask.1.precision.transfer, Transfer::Nonlinear);
+                assert!(mask.1.transfer_is_assumed);
+            } else if matches!(state, "hierarchy-width" | "hierarchy-height" | "hierarchy-bpp") {
+                let mut budget = 4;
+                let result = reader
+                    .visit_layer_mask_tiles(1, SampleOptions::default(), &mut budget, GO, |_| panic!("v{version} {state} reached the mask visitor"));
+                assert!(result.is_err(), "v{version} {state}");
+                assert_eq!(budget, 4, "reject the header before pixel admission");
             }
             let metadata_before = reader.meta_budget.get();
             let info = reader
@@ -1721,8 +1731,9 @@ fn floating_mask_transfer_requires_an_exact_target_and_an_available_matching_hea
                 .unwrap()
                 .unwrap();
             assert_eq!(reader.meta_budget.get(), metadata_before, "role checks retain no channel metadata");
-            assert_eq!(info.transfer_is_assumed, state != "valid", "v{version} {state}");
-            assert_eq!(info.precision.transfer, if state == "valid" { Transfer::Linear } else { Transfer::Nonlinear });
+            assert!(info.transfer_is_assumed, "v{version} {state}");
+            assert_eq!(info.precision.transfer, Transfer::Nonlinear);
+            assert_eq!(info.precision.storage, reader.image().precision);
             if state == "valid" {
                 // A complete channel frame cannot resolve a conflicting saved-channel role.
                 reader.channels.push(mask);
@@ -1744,17 +1755,14 @@ fn channel_effect_tail_is_bounded_metered_and_cancellable_including_the_terminat
     assert_eq!(work.work_remaining(), 0);
     assert!(matches!(
         reader.channel_effects_tail(&mut cursor.at(0), 0, GO, Some(&mut work)),
-        Err(SampleHeaderError::Metadata(crate::records::StopReason::WorkLimit))
+        Err(ChannelTailError::Metadata(crate::records::StopReason::WorkLimit))
     ));
-    assert!(matches!(
-        reader.channel_effects_tail(&mut cursor.at(0), 0, &|| false, Some(&mut work)),
-        Err(SampleHeaderError::Source(Error::Cancelled))
-    ));
+    assert!(matches!(reader.channel_effects_tail(&mut cursor.at(0), 0, &|| false, Some(&mut work)), Err(ChannelTailError::Source(Error::Cancelled))));
     let mut short = crate::records::Budget::new(15, 0);
     let mut position = cursor.at(0);
     assert!(matches!(
         reader.channel_effects_tail(&mut position, 0, GO, Some(&mut short)),
-        Err(SampleHeaderError::Metadata(crate::records::StopReason::WorkLimit))
+        Err(ChannelTailError::Metadata(crate::records::StopReason::WorkLimit))
     ));
     assert_eq!(position.pos, 8, "the terminator is not read before admission");
     assert_eq!(short.work_remaining(), 7);
@@ -1776,7 +1784,7 @@ fn channel_effect_tail_count_limit_is_independent_of_eof() {
     let mut cursor = crate::Cursor { b: &too_many, pos: 0, wide: true };
     assert!(matches!(
         reader.channel_effects_tail(&mut cursor, 0, GO, None),
-        Err(SampleHeaderError::Source(Error::Invalid(ref problem))) if problem == "too many channel effects"
+        Err(ChannelTailError::Source(Error::Invalid(ref problem))) if problem == "too many channel effects"
     ));
 }
 
@@ -1838,7 +1846,7 @@ fn failed_legacy_channel_refunds_only_name_storage_after_pixel_admission() {
 }
 
 #[test]
-fn parsed_layer_identity_wins_over_an_aliased_mask_pointer() {
+fn an_aliased_mask_pointer_cannot_confirm_floating_transfer() {
     use crate::tests::{TestImage, TestLayer};
     for base in [0, 1] {
         let mut image = TestImage::rgb8(1, 1);
@@ -1890,7 +1898,7 @@ fn parsed_layer_identity_wins_over_an_aliased_mask_pointer() {
             .unwrap()
             .unwrap();
         assert_eq!(info.precision.transfer, Transfer::Nonlinear);
-        assert!(!info.transfer_is_assumed);
+        assert!(info.transfer_is_assumed);
     }
 }
 
@@ -1914,7 +1922,7 @@ fn mask_role_framing_polls_cancellation_without_retaining_metadata() {
 mod selection_roles;
 
 #[test]
-fn mask_transfer_requires_a_disjoint_addressable_hierarchy_and_a_complete_tail() {
+fn mask_pixels_require_a_disjoint_addressable_hierarchy_and_a_complete_tail() {
     for placement in ["forward", "backward", "overlap", "eof", "no-tail", "wrong-width", "wrong-bpp"] {
         let mut source = Source::gray(650, 4, [0.25f32, 0.75].into_iter().flat_map(f32::to_be_bytes).collect());
         source.kind = 3;
@@ -1979,8 +1987,8 @@ fn mask_transfer_requires_a_disjoint_addressable_hierarchy_and_a_complete_tail()
             })
             .unwrap()
             .unwrap();
-        assert_eq!(info.transfer_is_assumed, !confirmed, "{placement}");
-        assert_eq!(info.precision.transfer, if confirmed { Transfer::Linear } else { Transfer::Nonlinear });
+        assert!(info.transfer_is_assumed, "{placement}");
+        assert_eq!(info.precision.transfer, Transfer::Nonlinear);
         let visit = reader.visit_layer_mask_tiles(0, SampleOptions::default(), &mut ((extent * extent * 4) as usize), GO, |tile| {
             assert_eq!(tile.sample(0)?, SourceSample::F32(0.0));
             Ok(())
@@ -1996,7 +2004,7 @@ fn mask_transfer_requires_a_disjoint_addressable_hierarchy_and_a_complete_tail()
             // The fixed prefix is disjoint. Its pointer-list terminator also
             // belongs to the hierarchy and may not overlap the owner.
             let fixed_end = hierarchy + if reader.c.wide { 20 } else { 16 };
-            let full_end = reader.hierarchy_head(hierarchy, 1, None).unwrap().header.end;
+            let full_end = reader.hierarchy_head(hierarchy, 1).unwrap().header.end;
             assert!(fixed_end < full_end);
             overlapping_owner.source_record = fixed_end..full_end;
             assert!(matches!(reader.confirm_mask_record(&overlapping_owner, GO),
@@ -2020,7 +2028,7 @@ fn channel_tail_forward_boundary_is_checked_before_work_and_keeps_typed_work_ref
         if hierarchy == 16 {
             result.unwrap();
         } else {
-            assert!(matches!(result, Err(SampleHeaderError::Source(_))));
+            assert!(matches!(result, Err(ChannelTailError::Source(_))));
         }
         assert!(cursor.pos <= hierarchy);
     }
@@ -2028,7 +2036,7 @@ fn channel_tail_forward_boundary_is_checked_before_work_and_keeps_typed_work_ref
     let mut budget = crate::records::Budget::new(7, 0);
     assert!(matches!(
         reader.channel_effects_tail(&mut cursor, 16, GO, Some(&mut budget)),
-        Err(SampleHeaderError::Metadata(crate::records::StopReason::WorkLimit))
+        Err(ChannelTailError::Metadata(crate::records::StopReason::WorkLimit))
     ));
     assert_eq!(cursor.pos, 0);
 }
@@ -2118,7 +2126,7 @@ fn layer_mask_pixels_exclude_the_owner_record_but_allow_adjacent_tiles() {
             mask.string_bytes().unwrap();
             props(&mut mask).unwrap();
             let hierarchy = mask.ptr().unwrap();
-            let head = reader.hierarchy_head(hierarchy, 1, None).unwrap();
+            let head = reader.hierarchy_head(hierarchy, 1).unwrap();
             let payload = file.out.len();
             file.out.extend([22, 44]);
             let relocated = file.out.len();
@@ -2193,4 +2201,91 @@ fn raw_tile_suffix_does_not_define_framing_for_the_next_primary_tile() {
         })
         .unwrap();
     assert_eq!(delivered, expected);
+}
+
+#[test]
+fn perceptual_precision_requires_an_evidenced_header_even_on_saved_channels() {
+    for version in [4, 5, 6, 7, 10, 11, 12, 13, 26] {
+        for (code, bytes) in [(175, 1), (275, 2), (375, 4), (575, 2), (675, 4), (775, 8)] {
+            for selection in [true, false] {
+                let data = vec![0x3c; bytes];
+                let mut source = Source::gray(code, bytes, data.clone());
+                source.version = version;
+                source.channel = Some(data.clone());
+                source.channel_selection = selection;
+                let file = source.write();
+                let result = Xcf::parse(&file);
+                if (version, code) == (12, 675) {
+                    let reader = result.unwrap();
+                    let (channel, drawable) = reader
+                        .visit_channel_tiles(0, SampleOptions::default(), &mut 4, GO, |tile| {
+                            assert_eq!(tile.data, data);
+                            assert!(tile.drawable.transfer_is_assumed);
+                            assert_eq!(tile.drawable.precision.transfer, Transfer::Perceptual);
+                            Ok(())
+                        })
+                        .unwrap();
+                    assert_eq!(channel.selection, selection);
+                    assert!(drawable.transfer_is_assumed);
+                    assert_eq!(drawable.precision.storage, reader.image().precision);
+                } else {
+                    assert!(matches!(result, Err(Error::Invalid(message)) if message.contains("unknown precision")), "v{version} code {code}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn neither_decoder_reads_pixels_from_the_image_header() {
+    for version in [10, 26] {
+        let mut src = Source::gray(150, 1, vec![7]);
+        src.version = version;
+        let mut bytes = src.write();
+        let reader = Xcf::parse(&bytes).unwrap();
+        let first = reader.c.at(reader.image.layers[0].hierarchy + 12).ptr().unwrap() + 8;
+        let width = if version >= 11 { 8 } else { 4 };
+        bytes[first..first + width].fill(0);
+        bytes[first + width - 1] = 1;
+        let reader = Xcf::parse(&bytes).unwrap();
+        assert!(reader.layer_pixels(0, &mut 4, GO).is_err());
+        assert!(reader.visit_layer_tiles(0, SampleOptions::default(), &mut 1, GO, |_| panic!("header delivered")).is_err());
+    }
+}
+
+#[test]
+fn tile_can_start_immediately_after_the_image_header() {
+    let mut file = W::new(0);
+    for word in [1, 1, 1] {
+        file.u32(word);
+    }
+    file.prop(17, &[0]);
+    file.end();
+    file.ptr(0);
+    file.ptr(0);
+    let start = file.out.len();
+    file.out.push(73);
+    let pointer = hierarchy(&mut file, 1, 1, 1, &[0], Compression::None);
+    let reader = Xcf::parse(&file.out).unwrap();
+    let level = reader.c.at(pointer + 12).ptr().unwrap();
+    file.patch(level + 8, start);
+    let reader = Xcf::parse(&file.out).unwrap();
+    let target = VisitTarget {
+        pointer,
+        channels: 1,
+        indexed: false,
+        dimensions: Some((1, 1)),
+        coverage: false,
+        transfer_is_assumed: false,
+        excluded_source: &[],
+    };
+    let mut data = Vec::new();
+    reader
+        .visit_hierarchy(target, SampleOptions::default(), &mut 1, GO, |tile| {
+            data.extend_from_slice(tile.data);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(data, [73]);
+    assert_eq!(reader.hierarchy(pointer, 1, false, &mut 4, GO).unwrap().data.len(), 1);
 }

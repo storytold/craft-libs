@@ -29,8 +29,10 @@ is not decided here. There is no writer, layer-effect evaluator or native text l
 - `transport::probe` and `probe_prefix` return bounded provisional evidence;
   `Source::read` finishes wrapper validation. Suffixes are optional hints.
 - `samples` visitors expose original tile-sized samples and byte-order choices
-  without applying a colour profile or transfer curve. Role-based transfer
-  evidence has the provenance limitations listed in `PROVENANCE.md`.
+  without applying a colour profile or transfer curve. The precision describes
+  the image header. Masks, channels and floating selections set `transfer_is_assumed`.
+  Perceptual precision is supported only for version 12 code 675.
+  See `PROVENANCE.md`.
 - `Xcf::image_properties`, `layer_properties` and `channel_properties` expose
   ordered property records; `records::parasites` preserves parasite names, flags
   and payload bytes. `records::metadata` provides typed metadata with source
@@ -48,6 +50,9 @@ their `records::Budget` across scans to enforce cumulative source-work and
 retained-storage limits. A partial result must not be treated as a complete list.
 
 ## Inert effect envelopes
+
+See the [effect mask evidence](clean-room/effect-mask-evidence.md) for the
+source bounds and limits on interpreting coverage.
 
 `effects::Reader` reads ordered owner-associated effect pointers and envelopes.
 Unknown properties/arguments retain source bytes; no operation is executed,
