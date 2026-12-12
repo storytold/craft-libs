@@ -3,8 +3,9 @@
 //! The input compression and output desaturation functions come from
 //! [FilmCraft's colour transform](https://github.com/storytold/filmcraft/blob/7fb9700f4e04fdb334c4006a14fac9f21000737a/crates/color/src/transform.rs).
 
-/// Compress out-of-gamut colours towards the achromatic axis (see module docs). Used on input,
-/// where camera gamuts extend well beyond the working gamut.
+/// Compress channel distances towards the largest component for input from wider gamuts.
+/// This is FilmCraft's curve based on ACES Reference Gamut Compression. Distances below
+/// the threshold are unchanged, and the curve maps its limit to zero in the compressed channel.
 #[inline]
 pub fn gamut_compress(c: [f32; 3]) -> [f32; 3] {
     const TH: f32 = 0.8;
@@ -27,11 +28,11 @@ pub fn gamut_compress(c: [f32; 3]) -> [f32; 3] {
     })
 }
 
-/// Bring a colour with negative components into gamut by desaturating towards its luminance
-/// (`luma` = the target gamut's Y weights) just enough that the smallest component is 0. In-gamut
-/// colours are unchanged. For positive target luminance, channel order and luminance are
-/// preserved. Colours at or below zero luminance become black. This does not cap positive
-/// components at display white.
+/// Remove negative components by desaturating towards target luminance until the smallest
+/// component is zero. Supply the target RGB luminance weights, normalized to sum to 1.
+/// With positive luminance this preserves luminance and channel order. An input that has
+/// negative components and nonpositive luminance becomes black. Inputs with no negative
+/// components pass through, including highlights above display white.
 #[inline]
 pub fn desaturate_into_gamut(c: [f32; 3], luma: [f32; 3]) -> [f32; 3] {
     let mn = c[0].min(c[1]).min(c[2]);
