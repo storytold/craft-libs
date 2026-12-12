@@ -1,5 +1,9 @@
 //! `Checkbox`: a box with a check mark, a dash while the value is mixed. Its text is the label step's (a `Field`'s,
 //! `PaintUi::labelled`'s, or the one `show` runs for a labelled instance); the control draws only the box.
+//!
+//! An app that paints its own box and label borrows the behaviour alone: a [`headless`](Checkbox::headless) check box
+//! shown with `show_at` over [`Checkbox::hit_area`] takes clicks on the box and the label, keys, drag sweeps and the
+//! accessible check box node, and paints nothing but its focus ring.
 
 use crate::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Role, Styled as _};
 use crate::primitives::{StrokeWidth, glyph};
@@ -38,12 +42,28 @@ pub struct Checkbox<'a> {
     #[style_key]
     #[prop]
     quiet: bool,
+    /// Paints no box: the app paints the box and its label itself, and shows the check box with `show_at` over
+    /// [`Checkbox::hit_area`]. Everything else is the check box's: a click on the box or the label toggles it,
+    /// Space and Enter toggle it while it holds key focus, a drag sweeps it with the other check boxes of the same `Ui`,
+    /// and its node is a check box named by `label` with its checked, mixed and disabled state. The response's hover
+    /// and press tell the app's painting how to look.
+    #[prop]
+    headless: bool,
 }
 
 impl<'a> Checkbox<'a> {
     /// A check box of `value`.
     pub fn new(value: Bind<'a, bool>) -> Self {
-        Checkbox { common: Common::new(), value, quiet: false }
+        Checkbox { common: Common::new(), value, quiet: false, headless: false }
+    }
+
+    /// The hit area of a [`headless`](Self::headless) check box whose app paints its box at `mark` and its label at
+    /// `label`: the box and the label as one target, the gap between them included, as a check box's own label is.
+    /// The label counts only left of `limit_x` (the end of the column it shows in), so a click past it reaches what
+    /// lies there; the box always counts.
+    pub fn hit_area(mark: Rect, label: Option<Rect>, limit_x: f32) -> Rect {
+        let label = label.map(|label| Rect::from_min_max(label.min, egui::pos2(label.max.x.min(limit_x), label.max.y)));
+        label.filter(|label| label.is_positive()).map_or(mark, |label| mark.union(label))
     }
 }
 
@@ -100,6 +120,9 @@ impl Component for Checkbox<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if self.headless {
+            return;
+        }
         let square = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.side));
         let draw = ui.draw();
         draw.surface_look(square, &cx.style.well, cx.state());
