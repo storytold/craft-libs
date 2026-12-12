@@ -3,8 +3,9 @@
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{BezPath, Point, Rect as DocRect, Shape as _, Size};
 use craft_ui::canvas::Canvas;
-use craft_ui::canvas_controls::{HoverOutline, HoverShape, Marquee, MarqueeLook, SelectionOutline, line_run, path_runs};
+use craft_ui::canvas_controls::{HoverMask, HoverOutline, HoverShape, Marquee, MarqueeLook, SelectionOutline, line_run, path_runs};
 use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::primitives::Serials;
 use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, trial};
 use egui::epaint::{ColorMode, Mesh, TessellationOptions, Tessellator};
@@ -134,8 +135,13 @@ fn spiked_path() -> BezPath {
 
 /// The shapes of one frame of `paint` on a canvas that shows the document unscaled.
 fn canvas_shapes(paint: impl Fn(&mut egui::Ui, Rect) + 'static) -> Vec<Shape> {
+    canvas_shapes_at(1.0, paint)
+}
+
+/// The shapes of one frame of `paint` on a canvas that shows the document at `zoom`.
+fn canvas_shapes_at(zoom: f64, paint: impl Fn(&mut egui::Ui, Rect) + 'static) -> Vec<Shape> {
     let mut fixture = Fixture::new(move |ui| {
-        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(200.0, 150.0), 1.0);
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(200.0, 150.0), zoom);
         let _ = Canvas::new("Document").document(Size::new(400.0, 300.0)).view(view).show(ui, |ui, body| paint(ui, body.rect));
     });
     fixture.settle();
@@ -304,4 +310,127 @@ fn assert_seam_on_straight_edge(points: &[Pos2]) {
     assert!(n >= 4 && points[0] == points[n - 1], "the open line ends where it starts: {points:?}");
     let (into, out) = ((points[0] - points[n - 2]).normalized(), (points[1] - points[0]).normalized());
     assert!(into.dot(out) > 0.999, "the seam lies on a straight edge: {points:?}");
+}
+
+/// The one red line of one frame: the box its points trace, the box its tessellated ink covers, and its width.
+fn red_line(shapes: Vec<Shape>) -> (Rect, Rect, f32) {
+    let mut lines = shapes.into_iter().filter_map(|shape| match shape {
+        Shape::Path(path) if path.stroke.color == ColorMode::Solid(RED) => Some(path),
+        _ => None,
+    });
+    let line = lines.next().expect("the frame strokes one red line");
+    assert!(lines.next().is_none(), "the frame strokes one red line, not several");
+    let options = TessellationOptions { feathering: false, coarse_tessellation_culling: false, ..Default::default() };
+    let mut tessellator = Tessellator::new(1.0, options, [1, 1], Vec::new());
+    let shape = Shape::Path(line.clone());
+    let mut mesh = Mesh::default();
+    tessellator.tessellate_shape(shape, &mut mesh);
+    let ink = Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.pos).collect::<Vec<_>>());
+    (Rect::from_points(&line.points), ink, line.stroke.width)
+}
+
+/// The hover outline of `bounds` stroked in RED: the shape's own edge, taken from the `Path` arm, which strokes the
+/// path it is given centred, and the `Rect` arm's line stroked at `width` (no host width for `None`).
+fn edge_and_rect(bounds: DocRect, width: Option<f32>) -> (Rect, (Rect, Rect, f32)) {
+    let red = DataColor::new(RED);
+    let edge = red_line(canvas_shapes(move |ui, at| {
+        let _ = HoverOutline::new("Edge", Some(HoverShape::Path(bounds.to_path(0.1)))).color(red).show_at(ui, at);
+    }))
+    .0;
+    let rect = red_line(canvas_shapes(move |ui, at| {
+        let outline = HoverOutline::new("Rollover", Some(HoverShape::Rect(bounds))).color(red);
+        let _ = match width {
+            Some(width) => outline.line_width(width).show_at(ui, at),
+            None => outline.show_at(ui, at),
+        };
+    }));
+    (edge, rect)
+}
+
+/// How far each side of `got` sits from `want`, in points: positive means `got` is inside `want`, negative outside.
+fn side_gaps(want: Rect, got: Rect) -> [f32; 4] {
+    [got.min.x - want.min.x, want.max.x - got.max.x, got.min.y - want.min.y, want.max.y - got.max.y]
+}
+
+fn assert_gaps(want: [f32; 4], got: [f32; 4], what: &str) {
+    let off = want.iter().zip(got).map(|(w, g): (&f32, f32)| (g - w).abs()).fold(0.0, f32::max);
+    assert!(off < 1e-2, "{what}: off by {off} points, {got:?} against {want:?}");
+}
+
+/// The bounds of the trial's hovered shape: 200 by 150 document units, the size the reference application measured.
+const HOVERED: DocRect = DocRect::new(100.0, 50.0, 300.0, 200.0);
+
+#[trial]
+fn a_host_that_gives_a_line_width_strokes_the_shapes_own_edge() {
+    let width = 1.0;
+    let (edge, (traced, ink, stroked)) = edge_and_rect(HOVERED, Some(width));
+    assert_eq!(stroked, width, "the line is as wide as the host asked");
+    // The line is centred half its width inside the shape's edge, and its ink stops on that edge.
+    assert_gaps([width / 2.0; 4], side_gaps(edge, traced), "the line runs half its width inside the shape's edge");
+    assert_gaps([0.0; 4], side_gaps(edge, ink), "the ink reaches the shape's edge and never goes past it");
+}
+
+#[trial]
+fn a_host_that_gives_no_line_width_keeps_the_line_outside_the_shape() {
+    let (edge, (traced, ink, stroked)) = edge_and_rect(HOVERED, None);
+    assert_gaps([-stroked / 2.0; 4], side_gaps(edge, traced), "the framework line runs half its width outside the shape's edge");
+    assert!(side_gaps(edge, ink).iter().all(|gap| *gap < -1e-2), "its ink stays outside the shape: {ink:?} against {edge:?}");
+}
+
+#[trial]
+fn a_host_line_width_that_is_not_a_number_or_not_positive_draws_as_no_width() {
+    let plain = edge_and_rect(HOVERED, None);
+    for width in [f32::NAN, f32::INFINITY, 0.0, -2.0] {
+        let given = edge_and_rect(HOVERED, Some(width));
+        assert_eq!(given.0, plain.0, "a width of {width} draws at the shape's edge as no width does");
+        assert_eq!(given.1, plain.1, "a width of {width} strokes as no width does");
+    }
+}
+
+#[trial]
+fn a_host_line_width_keeps_its_size_in_points_at_any_zoom() {
+    let width = 2.0;
+    for zoom in [0.5, 1.0, 3.0] {
+        let red = DataColor::new(RED);
+        let edge = red_line(canvas_shapes_at(zoom, move |ui, at| {
+            let _ = HoverOutline::new("Edge", Some(HoverShape::Path(HOVERED.to_path(0.1)))).color(red).show_at(ui, at);
+        }))
+        .0;
+        let (traced, ink, stroked) = red_line(canvas_shapes_at(zoom, move |ui, at| {
+            let _ = HoverOutline::new("Rollover", Some(HoverShape::Rect(HOVERED))).color(red).line_width(width).show_at(ui, at);
+        }));
+        assert_eq!(stroked, width, "at zoom {zoom} the line is still {width} points wide");
+        assert_gaps([width / 2.0; 4], side_gaps(edge, traced), "at zoom {zoom} the line runs half its width inside the shape's edge");
+        assert_gaps([0.0; 4], side_gaps(edge, ink), "at zoom {zoom} the ink stops on the shape's edge");
+    }
+}
+
+#[trial]
+fn a_host_line_width_reaches_the_path_arm_and_not_the_mask_arm() {
+    let red = DataColor::new(RED);
+    let (edge, (traced, _, _)) = edge_and_rect(HOVERED, None);
+    // The Path arm takes the width but stays centred on the path, as it is today.
+    let path = red_line(canvas_shapes(move |ui, at| {
+        let _ = HoverOutline::new("Object", Some(HoverShape::Path(HOVERED.to_path(0.1)))).color(red).line_width(3.0).show_at(ui, at);
+    }));
+    assert_eq!(path.2, 3.0, "the path arm takes the host width");
+    assert_gaps([0.0; 4], side_gaps(edge, path.0), "the path arm stays centred on its path");
+    assert_ne!(traced, path.0, "the rect arm's framework line is not the path arm's line");
+    // The Mask arm has no stroked line, so the host width draws none there either.
+    let mask_lines = |width: Option<f32>| {
+        canvas_shapes(move |ui, at| {
+            let mut serials = Serials::default();
+            let mask = HoverMask::sampled(&mut serials, HOVERED, |_, _| 1.0);
+            let outline = HoverOutline::new("Coverage", Some(HoverShape::Mask(mask))).color(red);
+            let _ = match width {
+                Some(width) => outline.line_width(width).show_at(ui, at),
+                None => outline.show_at(ui, at),
+            };
+        })
+        .into_iter()
+        .filter(|shape| matches!(shape, Shape::Path(path) if path.stroke.color == ColorMode::Solid(RED)))
+        .count()
+    };
+    assert_eq!(mask_lines(None), 0, "the mask arm strokes no line today");
+    assert_eq!(mask_lines(Some(3.0)), 0, "the mask arm strokes no line at a host width either");
 }

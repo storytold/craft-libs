@@ -172,8 +172,8 @@ const MAX_SEGMENT_POINTS: f64 = 1000.0;
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum HoverShape {
-    /// A layer's or group's bounds: the line sits just outside the rectangle, so it never covers the layer's edge
-    /// pixels.
+    /// A layer's or group's bounds: without a host line width the line sits just outside the rectangle, so it never
+    /// covers the layer's edge pixels; with one it sits on the rectangle's own edge.
     Rect(Rect),
     /// An object's outline: the line along the path.
     Path(BezPath),
@@ -388,6 +388,26 @@ fn stroke_run(painter: &ContentPainterCx<'_>, style: &OutlineStyle, run: Vec<Pos
     painter.painter.extend(run_shapes(style, run, closed, color, width));
 }
 
+/// The width of a [`HoverShape::Rect`] or [`HoverShape::Path`] line, in screen points: the host's own width when it
+/// gives a finite positive one, the framework's hover line otherwise.
+fn hover_line_width(style: &OutlineStyle, host: Option<f32>) -> f32 {
+    host.filter(|width| width.is_finite() && *width > 0.0).unwrap_or(style.medium)
+}
+
+/// The document rect a [`HoverShape::Rect`] line is stroked along, and its width in screen points. A host that gives
+/// no width keeps the framework's line: the hover line, grown outside the rectangle by half its width so it never
+/// covers the shape's edge pixels. A host that gives one gets that line on the shape's own edge: the rectangle shrunk
+/// by half the width, so the ink stays inside the shape and a line one unit wide covers the shape's first and last
+/// pixel row and column.
+fn hover_rect_line(view: &CanvasView, style: &OutlineStyle, bounds: Rect, host: Option<f32>) -> (Rect, f32) {
+    let bounds = bounds.abs();
+    let host = host.filter(|width| width.is_finite() && *width > 0.0);
+    let width = host.unwrap_or(style.medium);
+    let half = if host.is_some() { -width / 2.0 } else { width / 2.0 };
+    let (half_y, half_x) = (view.doc_len(half), f64::from(half) / view.zoom_x());
+    (Rect::new(bounds.x0 - half_x, bounds.y0 - half_y, bounds.x1 + half_x, bounds.y1 + half_y), width)
+}
+
 /// The shapes of one run of the key object's outline: a heavy line in `color`, or with no color a heavy overlay line
 /// over a halo that extends past it as far as the halo of a medium line does.
 fn key_shapes(style: &OutlineStyle, run: Vec<Pos2>, closed: bool, color: Option<DataColor>) -> Vec<Shape> {
@@ -430,6 +450,12 @@ pub struct HoverOutline {
     /// The line and tint colour (a layer's colour); the overlay line colour by default.
     #[prop]
     color: Option<DataColor>,
+    /// The width of the line of a `Rect` or `Path` shape, in screen points. The framework's hover line, outside the
+    /// rectangle of a `Rect` shape, by default; with a host width that line lies on the rectangle's own edge instead.
+    /// A value that is not a finite positive number is taken as no width. The `Mask` shape's own edge is not a stroked
+    /// line, so this does not reach it.
+    #[prop(quantity = "line width, in points")]
+    line_width: Option<f32>,
     /// The share of the tint's alpha a mask's coverage is multiplied by (0..=1, clamped); the
     /// framework's own fill alpha (0.42) by default.
     #[prop(quantity = "opacity share")]
@@ -443,7 +469,7 @@ pub struct HoverOutline {
 impl HoverOutline {
     /// The outline of `shape`, named `label`.
     pub fn new(label: impl Into<Label>, shape: Option<HoverShape>) -> Self {
-        HoverOutline { common: Common::new(), shape, color: None, tint_opacity: None, edge_width: None }.label(label)
+        HoverOutline { common: Common::new(), shape, color: None, line_width: None, tint_opacity: None, edge_width: None }.label(label)
     }
 }
 
@@ -472,16 +498,14 @@ impl Component for HoverOutline {
         let style = &cx.style;
         match shape {
             HoverShape::Rect(rect) => {
-                // The line sits outside the rectangle: grown by half its width.
-                let (half_y, half_x) = (view.doc_len(style.medium / 2.0), f64::from(style.medium / 2.0) / view.zoom_x());
-                let rect = rect.abs();
-                let grown = Rect::new(rect.x0 - half_x, rect.y0 - half_y, rect.x1 + half_x, rect.y1 + half_y);
-                stroke_run(&painter, style, view.quad(grown).to_vec(), true, self.color, style.medium);
+                let (line, width) = hover_rect_line(&view, style, *rect, self.line_width);
+                stroke_run(&painter, style, view.quad(line).to_vec(), true, self.color, width);
             }
             HoverShape::Path(path) => {
+                let width = hover_line_width(style, self.line_width);
                 for (points, closed) in path_runs(&view, path) {
                     let (points, closed) = line_run(points, closed);
-                    stroke_run(&painter, style, points, closed, self.color, style.medium);
+                    stroke_run(&painter, style, points, closed, self.color, width);
                 }
             }
             HoverShape::Mask(mask) => {
