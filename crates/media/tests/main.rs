@@ -8,6 +8,8 @@ mod fragment_cut;
 mod fuzz;
 #[cfg(feature = "matroska")]
 mod fuzz_matroska;
+#[cfg(feature = "isobmff")]
+mod held_samples;
 #[cfg(feature = "mpegts")]
 mod mpegts_mux;
 #[cfg(feature = "mpegts")]

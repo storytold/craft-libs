@@ -227,7 +227,8 @@ pub(super) fn parse_stbl(stbl: &[u8], t: &mut Track, is_qt: bool, file_len: u64,
             if spc == 0 {
                 continue;
             }
-            // A chunk past PCM_MAX_SAMPLE_BYTES becomes several samples.
+            // A chunk past PCM_MAX_SAMPLE_BYTES becomes several samples, and so does one the file
+            // ends inside: its whole units in the file, then the rest. One of empty units stays whole.
             let mut left = spc as u64;
             let mut pos = off;
             while left > 0 {
@@ -236,6 +237,8 @@ pub(super) fn parse_stbl(stbl: &[u8], t: &mut Track, is_qt: bool, file_len: u64,
                 }
                 let split = frame_bytes(left) > PCM_MAX_SAMPLE_BYTES;
                 let frames = if split { piece_frames } else { left };
+                let in_file = file_len.saturating_sub(pos).checked_div(unit_bytes).unwrap_or(0).saturating_mul(unit);
+                let frames = if in_file == 0 { frames } else { frames.min(in_file) };
                 let dur = stts_c.take(frames);
                 let size = frame_bytes(frames);
                 if split {

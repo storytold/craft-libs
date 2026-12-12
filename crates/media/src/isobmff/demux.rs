@@ -73,6 +73,13 @@ pub struct Sample {
     pub description_index: u32,
 }
 
+impl Sample {
+    /// Whether all its bytes lie in a file `len` bytes long.
+    fn is_in_file(&self, len: u64) -> bool {
+        self.offset.checked_add(u64::from(self.size)).is_some_and(|end| end <= len)
+    }
+}
+
 /// One edit list entry (`elst`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edit {
@@ -144,7 +151,8 @@ pub struct Track {
     pub matrix: [i32; 9],
     /// Sample entries from `stsd`. [`Sample::description_index`] is 1-based into this list.
     pub entries: Vec<SampleEntry>,
-    /// All samples of the track in decode order.
+    /// All samples of the track in decode order, as the file lists them: those a file cut short
+    /// lost may be among them ([`Track::held_samples`]).
     pub samples: Vec<Sample>,
     /// Edit list entries from `elst`; empty when the track has none.
     pub edits: Vec<Edit>,
@@ -157,9 +165,13 @@ pub struct Track {
     pub sdtp: Vec<u8>,
     /// Sample groups (`sbgp` with matching `sgpd`) of the track.
     pub sample_groups: Vec<SampleGroup>,
-    /// True if uncompressed audio samples were merged into one [`Sample`] per chunk.
+    /// True if uncompressed audio samples were merged into one [`Sample`] per chunk (several for a
+    /// large chunk, and two for one the file ends inside: its whole frames in the file, and the rest).
     pub pcm_chunked: bool,
+    /// How many samples [`Track::held_samples`] gives.
+    held: usize,
     sync_index: Vec<u32>,
+    /// The held samples in presentation order; all samples when the file holds none.
     pts_order: Vec<u32>,
     /// Per entry: the MPEG audio codec its first sample's frame header names, for the
     /// [`CodecConfig::Mp3`] entries, which name no layer themselves.
@@ -243,12 +255,27 @@ impl Track {
     pub fn audio(&self) -> Option<&crate::isobmff::codec::AudioParams> {
         self.entries.first().and_then(|e| e.audio.as_ref())
     }
+    /// The samples the file holds: [`samples`](Self::samples) up to the last one whose bytes are
+    /// all in the file, with the same indices. That is all of them, unless the file was cut short
+    /// (a recording that stopped, a download that did not finish): its `moov` still lists the
+    /// samples it lost, and reading one fails with [`Error::Truncated`]. Such a track plays to its
+    /// end when a player takes the end of this list for the end of the track and flushes the
+    /// decoder there.
+    ///
+    /// Only the samples after the last one in the file count as lost: one past the end of the file
+    /// with a later one inside it is damage, and is in this list. Empty when the file holds no
+    /// sample of the track, for example when only the headers of a file were opened.
+    pub fn held_samples(&self) -> &[Sample] {
+        self.samples.get(..self.held).unwrap_or(&self.samples)
+    }
     /// Presentation (edit-adjusted) pts of sample `i`.
     pub fn presentation_pts(&self, i: usize) -> Option<i64> {
         self.samples.get(i).map(|s| s.pts.saturating_add(self.edit_offset))
     }
     /// Index of the sample being presented at raw media time `pts` (the last sample, in
-    /// presentation order, whose pts is ≤ `pts`; the first sample if `pts` precedes all).
+    /// presentation order, whose pts is ≤ `pts`; the first sample if `pts` precedes all). In a
+    /// file cut short this goes by the samples it holds ([`Track::held_samples`]), so a time after
+    /// the cut gives the last one presented; by all samples when the file holds none.
     pub fn sample_at_pts(&self, pts: i64) -> Option<usize> {
         if self.pts_order.is_empty() {
             return None;
@@ -270,9 +297,12 @@ impl Track {
         &self.sync_index
     }
 
-    fn finish_indexes(&mut self) {
+    /// Builds the indexes over the samples of a file `file_len` bytes long.
+    fn finish_indexes(&mut self, file_len: u64) {
+        self.held = self.samples.iter().rposition(|s| s.is_in_file(file_len)).map_or(0, |i| i + 1);
+        let presented = if self.held == 0 { self.samples.len() } else { self.held };
         self.sync_index = self.samples.iter().enumerate().filter(|(_, s)| s.is_sync).map(|(i, _)| i as u32).collect();
-        let mut order: Vec<u32> = (0..self.samples.len() as u32).collect();
+        let mut order: Vec<u32> = (0..presented as u32).collect();
         order.sort_by_key(|&i| (self.samples[i as usize].pts, i));
         self.pts_order = order;
     }
@@ -556,8 +586,7 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
     // A file cut inside the media data of its last fragment still lists the samples of that
     // fragment whose bytes it lost. Each track ends at its last sample there that the file holds.
     for (t, from) in file.tracks.iter_mut().zip(before_last_moof) {
-        let held = |s: &Sample| s.offset.checked_add(u64::from(s.size)).is_some_and(|end| end <= len);
-        let keep = t.samples.get(from..).and_then(|run| run.iter().rposition(held)).map_or(from, |i| from + i + 1);
+        let keep = t.samples.get(from..).and_then(|run| run.iter().rposition(|s| s.is_in_file(len))).map_or(from, |i| from + i + 1);
         cut_short |= keep < t.samples.len();
         t.samples.truncate(keep);
     }
@@ -576,7 +605,7 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
                 file.duration = file.duration.max(md);
             }
         }
-        t.finish_indexes();
+        t.finish_indexes(len);
         // Timecode start frame from the first sample.
         if let Some(CodecConfig::Timecode(tc)) = t.entries.first_mut().map(|e| &mut e.codec)
             && let Some(s) = t.samples.first()
@@ -678,6 +707,7 @@ fn parse_trak(p: &[u8], file: &Mp4File, file_len: u64, budget: &mut SampleBudget
         sdtp: Vec::new(),
         sample_groups: Vec::new(),
         pcm_chunked: false,
+        held: 0,
         sync_index: Vec::new(),
         pts_order: Vec::new(),
         mpeg_audio: Vec::new(),
