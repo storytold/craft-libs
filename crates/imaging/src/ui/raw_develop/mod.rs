@@ -39,10 +39,10 @@ use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, Sam
 use craft_host::target::WindowChrome;
 use craft_theme::TypeRole;
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ToolHost, ViewCommands, ZoomTool};
-use craft_ui::contract::{Bind, Pattern, Politeness, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
+use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, Sizing, announce};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
-    FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
+    FullWindowWorkspace, FullWindowZoomBar, SideFooter, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
@@ -1205,6 +1205,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             .opened(open)
             .command_scope(RawDevelopCommands::SCOPE)
             .buttons(buttons)
+            // Five buttons are wider than the Settings column: among the side columns they would widen the column's
+            // region to their row and leave the controls in a part of it.
+            .side_footer(SideFooter::across())
             .sides(|ui, _| {
                 let mut guard = ws.borrow_mut();
                 let w = &mut **guard;
@@ -1214,7 +1217,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let (before, floating_now) = (w.before, w.floating);
                 let (at, has_selection) = (w.hover, source.has_selection());
                 let (offers_save, save_on, progress) = (!w.save_formats.is_empty(), w.save_enabled(RawDevelopCommands::SaveImages), w.save_progress);
-                FullWindowSide::new(words.settings.clone()).headerless().unscrolled().fill_rest().show(ui, |ui, _| {
+                // Above a footer across the dialog the side region is no taller than the canvas, and the column takes all
+                // of its height: as high as its content it would sit in the region's middle.
+                FullWindowSide::new(words.settings.clone()).headerless().unscrolled().sizing(Sizing::FillHeight).show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {
                         if offers_save && save_images::save_button(ui, &save_words, save_on) {
                             actions.borrow_mut().push(Action::Save(RawDevelopCommands::SaveImages));
