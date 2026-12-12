@@ -46,7 +46,7 @@ fn t_el_with_tail(text: &str, following: &[TextRun]) -> El {
     let t = El::new("t");
     let ws = [' ', '\t', '\n', '\r'];
     let t = if text.starts_with(ws) || text.ends_with(ws) || text.contains('\n') { t.with_attr("xml:space", "preserve") } else { t };
-    if text.is_empty() { t } else { t.with_text(encode_xstring_with_tail(text, following)) }
+    if text.is_empty() { t } else { t.with_text(encode_xstring_with_tail(text, following, needs_escape)) }
 }
 
 /// One string item: a shared string (`<si>`), an inline string (`<is>`) or comment text.
@@ -115,6 +115,22 @@ impl StringItem {
             run.push(t_el_with_tail(&r.text, if literal_runs { runs.as_slice() } else { &[] }));
             e.push(run);
         }
+        if !literal_runs && self.runs.iter().any(|r| r.text.contains('\r')) && rich_text(&e) != self.text.as_ref() {
+            // A split escape can already own the underscore we'd shield before a CR. Let the
+            // XML writer spell CR as &#13; instead, but only if that restores the joined text.
+            let mut alternative = e.clone();
+            for (run, r) in alternative.elements_mut().zip(&self.runs) {
+                if r.text.contains('\r')
+                    && let Some(t) = run.child_mut("t")
+                {
+                    let encoded = encode_xstring_with_tail(&r.text, &[], |c| c != '\r' && needs_escape(c));
+                    t.children = vec![encoded.into()];
+                }
+            }
+            if rich_text(&alternative) == self.text.as_ref() {
+                e = alternative;
+            }
+        }
         let len = u32::try_from(self.text.encode_utf16().count()).unwrap_or(u32::MAX);
         for r in &self.phonetic_runs {
             let (start, end) = (r.start.min(len), r.end.min(len));
@@ -178,10 +194,10 @@ fn escape_unit(chars: &[char], i: usize) -> Option<u32> {
 /// and line feed become `_xHHHH_`, and a literal `_xHHHH_` is protected with `_x005F_`. The
 /// result still needs XML escaping.
 pub fn encode_xstring(s: &str) -> String {
-    encode_xstring_with_tail(s, &[])
+    encode_xstring_with_tail(s, &[], needs_escape)
 }
 
-fn encode_xstring_with_tail(s: &str, following: &[TextRun]) -> String {
+fn encode_xstring_with_tail(s: &str, following: &[TextRun], needs_escape: impl Fn(char) -> bool) -> String {
     let mut chars: Vec<char> = s.chars().collect();
     let len = chars.len();
     // Look ahead to the end of a possible `_xHHHH_`, but emit only this run's characters.
@@ -280,6 +296,18 @@ mod tests {
             ("_x00", "41_", "A"),
         ] {
             let si = item(&format!(r#"<si><r><rPr><b/></rPr><t>{left}</t></r><r><t xml:space="preserve">{right}</t></r></si>"#));
+            assert_eq!(&*si.text, expected);
+            assert_eq!(item(&si.to_el("si").to_xml()), si);
+        }
+    }
+
+    #[test]
+    fn a_split_escape_and_a_literal_before_cr_both_survive_saving() {
+        for (runs, expected) in [
+            ("<r><t>_x00</t></r><r><t>41_</t></r><r><t>_x0041</t></r><r><t>&#13;</t></r>", "A_x0041\r"),
+            ("<r><t>_x005F</t></r><r><t>_x0041&#13;</t></r>", "_x0041\r"),
+        ] {
+            let si = item(&format!("<si>{runs}</si>"));
             assert_eq!(&*si.text, expected);
             assert_eq!(item(&si.to_el("si").to_xml()), si);
         }
