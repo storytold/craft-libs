@@ -4008,6 +4008,7 @@ version = "0.1.0"
 dependencies = [
  "craft-drawingml",
  "craft-opc",
+ "craft-png",
  "craft-xml",
  "kurbo",
  "log",

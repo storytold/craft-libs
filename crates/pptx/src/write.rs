@@ -222,6 +222,31 @@ impl<'a> Exp<'a> {
         let part = self.media_part(id)?;
         Some(o.rels.add(kind, &craft_opc::relative(&o.name, &part), false))
     }
+    /// Write retained relationships with their original ids and newly allocated part names.
+    pub fn kept_part_rels(&mut self, rels: &[crate::PartRel]) -> Option<()> {
+        use crate::PartRelTarget;
+        let mut out: Vec<(String, RelsOut, std::collections::HashSet<&str>)> = vec![];
+        let mut at: HashMap<String, usize> = HashMap::new();
+        for r in rels {
+            let from = self.media_part(r.from)?;
+            let (target, external) = match &r.target {
+                PartRelTarget::Part(m) => (craft_opc::relative(&from, &self.media_part(*m)?), false),
+                PartRelTarget::External(url) => (url.clone(), true),
+            };
+            let i = *at.entry(from.clone()).or_insert_with(|| {
+                out.push((from, RelsOut::default(), Default::default()));
+                out.len() - 1
+            });
+            let (_, part_rels, ids) = out.get_mut(i)?;
+            if ids.insert(r.id.as_str()) {
+                part_rels.items.push(craft_opc::RelOut { id: r.id.clone(), ty: r.rel_type.clone(), target, external });
+            }
+        }
+        for (part, part_rels, _) in &out {
+            self.pkg.rels(part, part_rels);
+        }
+        Some(())
+    }
     pub fn media_rel_new(&mut self, o: &mut Out, id: MediaId, kind: &str) -> Option<String> {
         let m = self.media(id)?;
         if m.data.is_empty() {

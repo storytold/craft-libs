@@ -19,3 +19,6 @@ craft-opc = { workspace = true }
 craft-xml = { workspace = true }
 log = "0.4"
 thiserror = { workspace = true }
+
+[dev-dependencies]
+craft-png = { workspace = true }
