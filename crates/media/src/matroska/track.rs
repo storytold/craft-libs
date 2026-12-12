@@ -307,9 +307,17 @@ pub struct Track {
     /// Frame table (empty unless the file was opened with indexing).
     pub samples: Vec<Sample>,
     pub(crate) sync: Vec<u32>,
+    pub(crate) padding: Vec<(usize, i64)>,
 }
 
 impl Track {
+    /// Nonzero DiscardPadding in nanoseconds, indexed only at the first sample of each
+    /// block. Positive values discard from the end of the whole block, negative from its start.
+    pub fn block_padding_ns(&self, first_sample: usize) -> Option<i64> {
+        let index = self.padding.binary_search_by_key(&first_sample, |&(i, _)| i).ok()?;
+        Some(self.padding[index].1)
+    }
+
     /// What a decoder needs for this track, in the container-neutral form the codec crates take
     /// (`CodecPrivate` is already in that form).
     pub fn codec_params(&self) -> crate::CodecParams {

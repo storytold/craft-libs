@@ -993,6 +993,10 @@ mod tests {
         m.write_frame_with_discard_padding(0, 40_000_000, false, &[3; 4], None, -2_500_000).unwrap();
         let bytes = m.finish().unwrap().into_inner();
         let mut d = Demuxer::from_slice(&bytes).unwrap();
+        let track = &d.file().tracks[0];
+        assert_eq!(track.block_padding_ns(0), None);
+        assert_eq!(track.block_padding_ns(1), Some(7_300_000));
+        assert_eq!(track.block_padding_ns(2), Some(-2_500_000));
         let mut frames = Vec::new();
         while let Some(p) = d.next_packet().unwrap() {
             frames.push((p.pts_ns, p.keyframe, p.discard_padding_ns, p.data));

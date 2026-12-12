@@ -29,10 +29,13 @@ const MAX_PACKET_FRAMES: u64 = 1 << 20;
 /// Frames per packet read from a WAV or AIFF file.
 const PCM_PACKET_FRAMES: u64 = 4096;
 
-/// A packet's bytes and the frames to drop from the end of its decoded audio (Matroska
+mod ac3_mkv;
+
+/// A packet's bytes and the frames to drop from either end of its decoded audio (Matroska
 /// `DiscardPadding`).
 struct Packet {
     data: Vec<u8>,
+    trim_start: u64,
     trim_end: u64,
     /// The packet follows an Ogg granule position jump that [`bound_gaps`] took out of the
     /// timeline: reading it counts one damaged packet.
@@ -54,6 +57,12 @@ enum Packets<'a> {
         per_packet: Option<u64>,
         /// Decoded packet starts for AC-3, whose MP4 samples can group different numbers of syncframes.
         ac3_timing: Option<Ac3Mp4Timing>,
+    },
+    Ac3Mkv {
+        demux: Box<matroska::Demuxer<Src<'a>>>,
+        track: usize,
+        timing: ac3_mkv::Timing,
+        next: usize,
     },
     /// Matroska is read packet by packet, which carries each block's `DiscardPadding`.
     Mkv {
@@ -85,15 +94,25 @@ enum Packets<'a> {
         jumps: Vec<bool>,
     },
     /// Frames of a raw stream: `(offset, length, decoded frames)`.
-    Raw { frames: Vec<(u64, u32, u32)>, src: Src<'a>, next: usize },
+    Raw {
+        frames: Vec<(u64, u32, u32)>,
+        src: Src<'a>,
+        next: usize,
+    },
     /// Interleaved PCM in `start..start + frames * frame_bytes` (WAV, AIFF).
-    Pcm { src: Src<'a>, start: u64, frames: u64, frame_bytes: u64, next_frame: u64 },
+    Pcm {
+        src: Src<'a>,
+        start: u64,
+        frames: u64,
+        frame_bytes: u64,
+        next_frame: u64,
+    },
 }
 
 impl Packets<'_> {
     /// The next packet of the track, or `None` at its end.
     fn next(&mut self) -> Option<Result<Packet>> {
-        let whole = |data: Vec<u8>| Packet { data, trim_end: 0, jumped: false };
+        let whole = |data: Vec<u8>| Packet { data, trim_start: 0, trim_end: 0, jumped: false };
         match self {
             Packets::Mp4 { file, src, track, next, .. } => {
                 let i = *next;
@@ -124,6 +143,17 @@ impl Packets<'_> {
                 *next_frame += n;
                 // A truncated file holds fewer bytes than its header says: decode what is there.
                 Some(src.read_upto(at, usize::try_from(n * *frame_bytes).unwrap_or(0)).map(whole))
+            }
+            Packets::Ac3Mkv { demux, track, timing, next } => {
+                let span = timing.spans.get(*next)?;
+                let i = *next;
+                *next += 1;
+                Some(
+                    demux
+                        .read_sample(*track, i)
+                        .map(|data| Packet { data, trim_start: span.front.into(), trim_end: span.back.into(), jumped: false })
+                        .map_err(mkv_error),
+                )
             }
             Packets::Mkv { demux, track, rate, pending, .. } => match pending.take() {
                 Some(p) => Some(Ok(p)),
@@ -210,6 +240,11 @@ impl Packets<'_> {
             Packets::Pcm { frames, next_frame, .. } => {
                 *next_frame = frame.min(*frames);
                 Ok(*next_frame)
+            }
+            Packets::Ac3Mkv { timing, next, .. } => {
+                // Short E-AC-3 frames can reuse exponents from earlier frames.
+                *next = if timing.has_short_frames || frame == 0 { 0 } else { timing.spans.partition_point(|s| s.start <= frame).saturating_sub(1) };
+                Ok(timing.spans[*next].start)
             }
             Packets::Mkv { demux, track, rate, first_ns, frames, pending, src } => {
                 let ns = i64::try_from(rescale(frame, u64::from(*rate), 1_000_000_000)).unwrap_or(i64::MAX).saturating_add(*first_ns);
@@ -342,7 +377,7 @@ fn mkv_next(demux: &mut matroska::Demuxer<Src<'_>>, track: usize, rate: u32) -> 
         match demux.next_packet() {
             Ok(Some(p)) if p.track == track => {
                 let pad = p.discard_padding_ns.and_then(|ns| u64::try_from(ns).ok()).unwrap_or(0);
-                let packet = Packet { data: p.data, trim_end: rescale_round(pad, 1_000_000_000, u64::from(rate)), jumped: false };
+                let packet = Packet { data: p.data, trim_start: 0, trim_end: rescale_round(pad, 1_000_000_000, u64::from(rate)), jumped: false };
                 return Some(Ok((packet, p.pts_ns)));
             }
             Ok(Some(_)) => continue,
@@ -465,7 +500,7 @@ impl<'a> Native<'a> {
                 }
                 let n = usize::try_from((s - self.pos).min(PCM_PACKET_FRAMES)).unwrap_or(0);
                 let block = AudioBuffer { sample_rate: self.info.sample_rate, channels: crate::pcm::silence(usize::from(self.info.channels), n)? };
-                if let Some(out) = self.present(block, 0) {
+                if let Some(out) = self.present(block, 0, 0) {
                     return Ok(Some(out));
                 }
                 continue;
@@ -474,7 +509,7 @@ impl<'a> Native<'a> {
                 self.check_decoded()?;
                 return Ok(None);
             };
-            let (block, trim_end) = match next {
+            let (block, trim_start, trim_end) = match next {
                 Ok(p) => {
                     let decoded = self.dec.decode(&p.data);
                     // A packet after a damaged granule position counts once, also when it fails.
@@ -488,11 +523,11 @@ impl<'a> Native<'a> {
                                 continue;
                             }
                             self.decoded = true;
-                            (block, p.trim_end)
+                            (block, p.trim_start, p.trim_end)
                         }
                         Err(e) => {
                             self.error(e)?;
-                            (self.dec.conceal(Some(&p.data))?, p.trim_end)
+                            (self.dec.conceal(Some(&p.data))?, p.trim_start, p.trim_end)
                         }
                     }
                 }
@@ -500,18 +535,18 @@ impl<'a> Native<'a> {
                 Err(e @ AudioError::Io(_)) => return Err(e),
                 Err(e) => {
                     self.error(e)?;
-                    (self.dec.conceal(None)?, 0)
+                    (self.dec.conceal(None)?, 0, 0)
                 }
             };
-            if let Some(out) = self.present(block, trim_end) {
+            if let Some(out) = self.present(block, trim_start, trim_end) {
                 return Ok(Some(out));
             }
         }
     }
 
-    /// The part of a decoded `block` (less its last `trim_end` frames) that is presented.
-    fn present(&mut self, mut block: AudioBuffer, trim_end: u64) -> Option<AudioBuffer> {
-        let n = (block.frames() as u64).saturating_sub(trim_end);
+    /// The part of a decoded `block` (less container padding) that is presented.
+    fn present(&mut self, mut block: AudioBuffer, trim_start: u64, trim_end: u64) -> Option<AudioBuffer> {
+        let n = (block.frames() as u64).saturating_sub(trim_start).saturating_sub(trim_end);
         let start = self.pos;
         self.pos += n;
         let end = match self.limit {
@@ -522,7 +557,7 @@ impl<'a> Native<'a> {
         if first >= end {
             return None;
         }
-        let (a, b) = ((first - start) as usize, (end - start) as usize);
+        let (a, b) = ((trim_start + first - start) as usize, (trim_start + end - start) as usize);
         for c in &mut block.channels {
             c.truncate(b);
             c.drain(..a);
@@ -1093,6 +1128,15 @@ fn open_mkv<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
         (0..t.samples.len().min(crate::track::LOOKAHEAD_PACKETS)).filter_map(|i| demux.read_sample(track, i).ok()).collect();
     let probe = TrackDecoder::new(&params, &lookahead.iter().map(Vec::as_slice).collect::<Vec<_>>()).ok()?;
     let rate = probe.sample_rate();
+    // `CodecDelay` (AAC priming, Opus pre-skip) is decoded audio that is not presented.
+    let skip = rescale_round(t.codec_delay_ns, 1_000_000_000, u64::from(rate));
+    if matches!(probe.codec(), CodecId::Ac3 | CodecId::Eac3)
+        && let Some(timing) = ac3_mkv::index(src, t, rate, track_duration_tag(&file.tags, t.uid))
+    {
+        let frames = Some(timing.frames.saturating_sub(skip));
+        let packets = Packets::Ac3Mkv { demux: Box::new(demux), track, timing, next: 0 };
+        return Some(Ok(with_decoder(container, packets, probe, skip, frames, frames)));
+    }
     // Packet starts come from the packets where they can: block timestamps are rounded (to
     // milliseconds by default). ALAC packets are all its frame length except the last, so every
     // start is a multiple of it, unless a short packet came earlier: then the timestamp is further
@@ -1111,8 +1155,6 @@ fn open_mkv<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
         _ if params.codec == CodecId::Opus => MkvFrames::Opus { samples: t.samples.iter().map(|s| (s.offset, s.size)).collect(), starts: None },
         _ => MkvFrames::Timestamps,
     };
-    // `CodecDelay` (AAC priming, Opus pre-skip) is decoded audio that is not presented.
-    let skip = rescale_round(t.codec_delay_ns, 1_000_000_000, u64::from(rate));
     // The presentation ends with the last frame (timestamps, with `CodecDelay` already taken off,
     // are in ticks of `timebase` seconds); known only when the last frame has a duration.
     // The decoded timeline starts at the first frame (negative when `CodecDelay` was taken off),
@@ -2098,3 +2140,6 @@ mod eac3_7_1_tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "ac3-encode", feature = "eac3-encode"))]
+mod ac3_mkv_tests;
