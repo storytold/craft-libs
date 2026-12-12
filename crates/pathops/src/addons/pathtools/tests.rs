@@ -417,7 +417,11 @@ fn add_anchors_spaces_them_by_count_or_distance() {
     let out = add_anchors(&sq, SegmentKind::All, AnchorSpacing::Distance(40.0), 100, 100).unwrap();
     assert_eq!(out.anchors.len(), 12, "at 40 and 80, none past the segment");
     assert!(near(out.anchors[2].p.x, 80.0, 1e-6));
-    assert_eq!(add_anchors(&sq, SegmentKind::All, AnchorSpacing::Distance(1.0), 3, 100).unwrap().anchors.len(), 16, "the cap");
+    let capped = add_anchors(&sq, SegmentKind::All, AnchorSpacing::Distance(1.0), 3, 100).unwrap();
+    assert_eq!(capped.anchors.len(), 16, "the cap");
+    for (anchor, x) in capped.anchors[1..=3].iter().zip([1.0, 2.0, 3.0]) {
+        assert!(near(anchor.p.x, x, 1e-6), "capped Distance spacing: {anchor:?}");
+    }
     assert_eq!(add_anchors(&sq, SegmentKind::All, AnchorSpacing::Distance(0.0), 3, 100).unwrap(), sq);
     assert_eq!(add_anchors(&sq, SegmentKind::Curved, AnchorSpacing::Count(1), 3, 100).unwrap(), sq, "no curves");
     assert_eq!(add_anchors(&sq, SegmentKind::All, AnchorSpacing::Count(3), 9, 12).unwrap().anchors.len(), 16, "room for all of them");
@@ -435,6 +439,21 @@ fn add_anchors_spaces_them_by_count_or_distance() {
     assert_eq!(out.anchors.len(), 6);
     assert!(near(length(&out), length(&bent), 1e-4));
     assert_eq!(add_anchors(&bent, SegmentKind::Straight, AnchorSpacing::Count(3), 9, 9).unwrap(), bent);
+}
+
+#[test]
+fn capped_anchor_counts_are_evenly_spaced_across_the_segment() {
+    for sp in [line(&[(0.0, 0.0), (90.0, 0.0)], false), quarter()] {
+        let step = length(&sp) / 4.0;
+        for count in [3, 9, usize::MAX] {
+            let out = add_anchors(&sp, SegmentKind::All, AnchorSpacing::Count(count), 3, 3).unwrap();
+            assert_eq!(out.segment_count(), 4, "requested count: {count}");
+            for i in 0..out.segment_count() {
+                let len = out.segment(i).arclen(ACCURACY);
+                assert!(near(len, step, 1e-4), "requested count {count}, segment {i}: {len} vs {step}");
+            }
+        }
+    }
 }
 
 #[test]
