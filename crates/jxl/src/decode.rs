@@ -2,7 +2,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use jxl::api::{
     AlphaMode, Endianness, Event, ExtraChannel, JxlBitDepth, JxlColorEncoding, JxlColorProfile, JxlColorType, JxlDataFormat, JxlDecoder,
-    JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat, JxlPrimaries, JxlTransferFunction, JxlWhitePoint, RenderingIntent,
+    JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat, JxlPrimaries, JxlTransferFunction, JxlWhitePoint, ProfileLevel, RenderingIntent,
 };
 
 use crate::brob;
@@ -35,13 +35,13 @@ fn decode_inner(bytes: &[u8], limits: DecodeLimits, output_color: OutputColor) -
 
     let mut options = JxlDecoderOptions::default();
     options.adjust_orientation = true;
+    options.render_spot_colors = false;
     options.skip_preview = true;
     options.alpha_mode = AlphaMode::AsIs;
-    // `jxl`'s `sample_limit` checks `xs.max(16) * ys * (3 + num_ec) >= limit`. Keep a generous
-    // defense-in-depth cap (non-zero even when `max_pixels == 0`) so exact `limits.max_pixels`
-    // is always reported as `Error::PixelLimitExceeded` at `Event::BasicInfo`.
-    let sample_limit = limits.max_pixels.saturating_add(1).saturating_mul(16).saturating_mul(8);
-    options.sample_limit = usize::try_from(sample_limit).ok();
+    options.max_profile_level = ProfileLevel::Main10;
+    // Enforce exact `limits.max_pixels` and `limits.max_tracked_bytes` at `Event::BasicInfo` before
+    // any frame buffer allocation so `1×N` images still report `Error::PixelLimitExceeded` / `LimitExceeded`.
+    options.sample_limit = None;
 
     let mut decoder = JxlDecoder::new(options);
     let mut input = bytes;
@@ -116,6 +116,13 @@ fn decode_inner(bytes: &[u8], limits: DecodeLimits, output_color: OutputColor) -
             .ok_or_else(|| Error::LimitExceeded("sample count overflows".into()))?,
     )
     .map_err(|_| Error::LimitExceeded("sample count exceeds addressable memory".into()))?;
+    let output_bytes =
+        sample_count.checked_mul(std::mem::size_of::<f32>()).ok_or_else(|| Error::LimitExceeded("output byte count overflows".into()))?;
+    if let Some(budget) = limits.max_tracked_bytes
+        && (output_bytes as u64) > budget
+    {
+        return Err(Error::LimitExceeded(format!("{output_bytes} output bytes exceed the {budget} byte allocation limit")));
+    }
     let mut out = Vec::new();
     out.try_reserve_exact(sample_count).map_err(|e| Error::LimitExceeded(format!("cannot reserve decoded pixels: {e}")))?;
     out.resize(sample_count, 0.0);
@@ -140,11 +147,11 @@ fn decode_inner(bytes: &[u8], limits: DecodeLimits, output_color: OutputColor) -
         output_color == OutputColor::LinearRec2020 && alpha_associated && !xyb_encoded && (has_source_icc || enum_source_has_supported_curve);
 
     let mut pixels_linear_rec2020 = false;
-    if output_color == OutputColor::LinearRec2020 && !has_source_icc {
+    if output_color == OutputColor::LinearRec2020 {
         if preserve_source_encoding {
             unpremultiply_in_place(&mut out, colors, keep);
-        } else {
-            pixels_linear_rec2020 = convert_to_linear_rec2020(&mut out, keep, &output_profile);
+        } else if !has_source_icc {
+            pixels_linear_rec2020 = convert_to_linear_rec2020(&mut out, keep, &output_profile, basic_info.tone_mapping.intensity_target);
         }
     }
 
@@ -206,22 +213,22 @@ fn unpremultiply_in_place(pixels: &mut [f32], colors: usize, channels: usize) {
     }
 }
 
-fn convert_to_linear_rec2020(pixels: &mut [f32], channels: usize, profile: &JxlColorProfile) -> bool {
+fn convert_to_linear_rec2020(pixels: &mut [f32], channels: usize, profile: &JxlColorProfile, intensity_target: f32) -> bool {
     let JxlColorProfile::Simple(encoding) = profile else {
         return false;
     };
     match encoding {
-        JxlColorEncoding::GrayscaleColorSpace { transfer_function, .. } => {
-            if matches!(transfer_function, JxlTransferFunction::PQ | JxlTransferFunction::HLG) {
+        JxlColorEncoding::GrayscaleColorSpace { white_point, transfer_function, .. } => {
+            if *white_point != JxlWhitePoint::D65 || matches!(transfer_function, JxlTransferFunction::HLG) {
                 return false;
             }
             for pixel in pixels.chunks_exact_mut(channels) {
-                pixel[0] = to_linear(pixel[0], transfer_function);
+                pixel[0] = to_linear(pixel[0], transfer_function, intensity_target);
             }
             true
         }
-        JxlColorEncoding::RgbColorSpace { primaries, transfer_function, .. } => {
-            if matches!(transfer_function, JxlTransferFunction::PQ | JxlTransferFunction::HLG) {
+        JxlColorEncoding::RgbColorSpace { white_point, primaries, transfer_function, .. } => {
+            if *white_point != JxlWhitePoint::D65 || matches!(transfer_function, JxlTransferFunction::HLG) {
                 return false;
             }
             let matrix = match primaries {
@@ -245,9 +252,9 @@ fn convert_to_linear_rec2020(pixels: &mut [f32], channels: usize, profile: &JxlC
             for pixel in pixels.chunks_exact_mut(channels) {
                 let mut rgb = [pixel[0], pixel[1], pixel[2]];
                 if needs_linear {
-                    rgb[0] = to_linear(rgb[0], transfer_function);
-                    rgb[1] = to_linear(rgb[1], transfer_function);
-                    rgb[2] = to_linear(rgb[2], transfer_function);
+                    rgb[0] = to_linear(rgb[0], transfer_function, intensity_target);
+                    rgb[1] = to_linear(rgb[1], transfer_function, intensity_target);
+                    rgb[2] = to_linear(rgb[2], transfer_function, intensity_target);
                 }
                 if let Some(m) = matrix {
                     let [r, g, b] = rgb;
@@ -266,7 +273,7 @@ fn convert_to_linear_rec2020(pixels: &mut [f32], channels: usize, profile: &JxlC
     }
 }
 
-fn to_linear(v: f32, tf: &JxlTransferFunction) -> f32 {
+fn to_linear(v: f32, tf: &JxlTransferFunction, intensity_target: f32) -> f32 {
     match *tf {
         JxlTransferFunction::Linear => v,
         JxlTransferFunction::SRGB => {
@@ -281,6 +288,16 @@ fn to_linear(v: f32, tf: &JxlTransferFunction) -> f32 {
         }
         JxlTransferFunction::DCI => v.abs().powf(2.6).copysign(v),
         JxlTransferFunction::Gamma(g) if g > 0.0 => v.abs().powf(1.0 / g).copysign(v),
+        JxlTransferFunction::PQ => {
+            let (m1, m2) = (0.159_301_76_f64, 78.84375_f64);
+            let (c1, c2, c3) = (0.835_937_5_f64, 18.851_563_f64, 18.6875_f64);
+            let mult = if intensity_target > 0.0 { 10_000.0 / f64::from(intensity_target) } else { 1.0 };
+            let xp = f64::from(v.abs()).powf(1.0 / m2);
+            let num = (xp - c1).max(0.0);
+            let den = c2 - c3 * xp;
+            let y = if den > 0.0 { (num / den).powf(1.0 / m1) } else { 0.0 };
+            ((y * mult) as f32).copysign(v)
+        }
         _ => v,
     }
 }

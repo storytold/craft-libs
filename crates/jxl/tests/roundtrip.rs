@@ -118,8 +118,8 @@ fn associated_alpha_is_unpremultiplied_before_color_conversion() {
 
 #[test]
 fn decoder_enforces_input_and_pixel_limits() {
-    let samples = [10_u8, 20, 30];
-    let image = ImageRef { width: 1, height: 1, layout: Layout::Rgb, samples: Samples::U8(&samples) };
+    let samples = [10_u8, 20, 30, 40, 50, 60, 70, 80, 90];
+    let image = ImageRef { width: 1, height: 3, layout: Layout::Rgb, samples: Samples::U8(&samples) };
     let encoded = encode(&image, EncodeOptions { lossless: true, ..EncodeOptions::default() }, &Metadata::default());
     assert!(encoded.is_ok(), "valid image should encode: {encoded:?}");
     let Ok(encoded) = encoded else { return };
@@ -127,7 +127,9 @@ fn decoder_enforces_input_and_pixel_limits() {
     let input_limit = DecodeLimits { max_input_bytes: encoded.len() - 1, ..DecodeLimits::default() };
     assert!(matches!(decode(&encoded, input_limit), Err(craft_jxl::Error::LimitExceeded(_))));
     let pixel_limit = DecodeLimits { max_pixels: 0, ..DecodeLimits::default() };
-    assert!(matches!(decode(&encoded, pixel_limit), Err(craft_jxl::Error::PixelLimitExceeded { width: 1, height: 1, max_pixels: 0 })));
+    assert!(matches!(decode(&encoded, pixel_limit), Err(craft_jxl::Error::PixelLimitExceeded { width: 1, height: 3, max_pixels: 0 })));
+    let alloc_limit = DecodeLimits { max_tracked_bytes: Some(0), ..DecodeLimits::default() };
+    assert!(matches!(decode(&encoded, alloc_limit), Err(craft_jxl::Error::LimitExceeded(_))));
 }
 
 #[test]
@@ -472,11 +474,15 @@ fn parity_against_jxl_oxide_srgb8() {
     for path in entries {
         let bytes = std::fs::read(&path).expect("read jxl");
         let got = decode_with_color(&bytes, DecodeLimits::default(), OutputColor::LinearRec2020).expect("craft_jxl decode");
+        let color_channels = match got.layout {
+            Layout::Rgb | Layout::Rgba => 3,
+            Layout::Gray | Layout::GrayAlpha => 1,
+        };
 
         let mut oxide = jxl_oxide::JxlImage::builder().read(bytes.as_slice()).expect("oxide read");
-        if got.metadata.icc.is_none() {
+        if got.pixels_linear_rec2020 {
             oxide.request_color_encoding(jxl_oxide::color::EnumColourEncoding {
-                colour_space: jxl_oxide::color::ColourSpace::Rgb,
+                colour_space: if color_channels == 1 { jxl_oxide::color::ColourSpace::Grey } else { jxl_oxide::color::ColourSpace::Rgb },
                 white_point: jxl_oxide::color::WhitePoint::D65,
                 primaries: if got.xyb_encoded { jxl_oxide::color::Primaries::Srgb } else { jxl_oxide::color::Primaries::Bt2100 },
                 tf: jxl_oxide::color::TransferFunction::Linear,
@@ -488,23 +494,24 @@ fn parity_against_jxl_oxide_srgb8() {
         assert_eq!((got.width as usize, got.height as usize), (buf.width(), buf.height()));
         let oxide_ch = buf.channels();
         let got_ch = got.layout.channels();
+        assert!(oxide_ch >= color_channels);
         assert_eq!(got.pixels.len(), buf.width() * buf.height() * got_ch);
         let mut max_diff = 0u8;
         let mut sum_diff = 0u64;
         let mut count = 0u64;
         for (gp, op) in got.pixels.chunks_exact(got_ch).zip(buf.buf().chunks_exact(oxide_ch)) {
-            let mut o_rgb = [op[0], op[1], op[2]];
-            if got.metadata.icc.is_none() && got.xyb_encoded {
-                let [r, g, b] = o_rgb;
-                o_rgb = [
+            let mut o_px = [op[0], if color_channels == 3 { op[1] } else { op[0] }, if color_channels == 3 { op[2] } else { op[0] }];
+            if got.pixels_linear_rec2020 && got.xyb_encoded && color_channels == 3 {
+                let [r, g, b] = o_px;
+                o_px = [
                     0.627_403_9 * r + 0.329_283_04 * g + 0.043_313_067 * b,
                     0.069_097_29 * r + 0.919_540_4 * g + 0.011_362_316 * b,
                     0.016_391_44 * r + 0.088_013_31 * g + 0.895_595_25 * b,
                 ];
             }
-            for c in 0..3 {
-                let a = if got.metadata.icc.is_some() { (gp[c].clamp(0.0, 1.0) * 255.0).round() as u8 } else { to_srgb8(gp[c]) };
-                let b = if got.metadata.icc.is_some() { (o_rgb[c].clamp(0.0, 1.0) * 255.0).round() as u8 } else { to_srgb8(o_rgb[c]) };
+            for c in 0..color_channels {
+                let a = if got.pixels_linear_rec2020 { to_srgb8(gp[c]) } else { (gp[c].clamp(0.0, 1.0) * 255.0).round() as u8 };
+                let b = if got.pixels_linear_rec2020 { to_srgb8(o_px[c]) } else { (o_px[c].clamp(0.0, 1.0) * 255.0).round() as u8 };
                 let d = a.abs_diff(b);
                 if d > max_diff {
                     max_diff = d;
