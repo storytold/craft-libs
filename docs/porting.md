@@ -1,6 +1,6 @@
 # Porting an app to the Craft framework
 
-This guide is for developers, and the agents they brief, who move a craft app's UI onto the Craft framework on craft-libs' `next` branch. It describes the whole workflow: from finding what the app has, through mapping it to framework components, to merging the port. It assumes no particular machine or tooling; where a step needs a tool, it says what the tool must do.
+This guide is for developers, and the agents they brief, who move a craft app's UI onto the Craft framework on craft-libs' `main` branch. It describes the whole workflow: from finding what the app has, through mapping it to framework components, to merging the port. It assumes no particular machine or tooling; where a step needs a tool, it says what the tool must do.
 
 Read first:
 
@@ -16,21 +16,21 @@ Read first:
 
 | Phase | Output | Section |
 |---|---|---|
-| Pin | The app builds against a `next` revision | [2](#2-branches-and-pins) |
+| Pin | The app builds against one fixed craft-libs `rev` merged into `main` | [2](#2-branches-and-pins) |
 | Inventory | Every user-visible part of the app's UI, with its code and tests | [3](#3-inventory) |
 | Map | For each part: the framework component, the gaps, the test verdicts | [4](#4-map) |
 | Plan | Tasks with dependencies, sizes and a done-when each | [5](#5-tasks) |
 | Port | One task at a time: plan, write, prune, compare, tests, review, merge | [6](#6-porting-one-task) |
 | Integrate | Repin, the app's full test run, a check on each platform | [7](#7-integration) |
 
-Framework work found on the way (a missing component, a missing option) is its own task on `next`, merged before the app task that needs it.
+Framework work found on the way (a missing component, a missing option) is its own craft-libs task targeting `main`. Merge it before the app adopts it.
 
 ## 2. Branches and pins
 
-- The framework lives on `next` in storytold/craft-libs. Apps keep pinning `main` until they port.
-- A port branch in the app pins one `next` revision by git rev. Move the pin forward deliberately (a "repin"), never to a moving branch name.
-- Framework changes go to `next` as normal PRs. Do not patch the framework inside the app.
-- `next` is synced with `main` regularly. When `main` changes code that `next` replaces, the sync ports the change across.
+- Develop the framework in storytold/craft-libs and target its `main` branch in framework PRs.
+- Pin every craft-libs crate the app uses to the same fixed Git `rev` from storytold/craft-libs. Use a commit SHA already merged into `main`.
+- Move all craft-libs pins together in a separate app PR. The app changes that need the new revision wait for that PR to merge.
+- In the repin PR, match the app's egui-family and winit `[patch.crates-io]` entries to the [workspace `Cargo.toml`](../Cargo.toml) at the selected craft-libs `rev`. At that revision, [`craft::egui_fork`](../crates/craft/src/egui_fork.rs) records the egui source and revision as `GIT` and `REV`, and the winit source and revision as `WINIT_GIT` and `WINIT_REV`.
 
 ## 3. Inventory
 
@@ -50,7 +50,7 @@ For each inventoried part, decide what it becomes. Record:
 |---|---|
 | Framework replacement | The component(s) that replace it, from components-index.md |
 | Fit | `direct` (use as is), `needs props` (the component lacks options; list them), `missing component` (describe it), `app-only` (stays app code, built from framework components) |
-| Gaps | Framework changes the part needs, each a `next` task |
+| Gaps | Framework changes the part needs, each a craft-libs task targeting `main` |
 | App glue | What the app still does: commands it sends, state it owns, settings it saves |
 | Test verdicts | Per test file: `delete` (the framework now owns the behaviour, or the code goes), `table` (event-to-command mapping, folded into a few table-driven tests per event family), `keep` (the app's own decisions: command ids, engine effects, saved settings), `new` |
 | States | The states to compare old against new (section [6.4](#64-compare-old-and-new)) |
@@ -270,7 +270,7 @@ Send the steps with `ControlClient::call`: a call returns after the input it que
 ### 6.6 Review and merge
 
 - A reviewer reads the diff and the last old/new comparison, then passes the task or lists fixes. Fixes go back to the same assignee; a fix that restructures gets reviewed again.
-- Merge the framework branch to `next` first, then the app branch onto the port branch.
+- Merge the framework PR into craft-libs `main` first. Land the separate repin on the app's port branch before merging the app changes that need it.
 
 ### 6.7 Rules the review checks
 
@@ -284,7 +284,7 @@ Send the steps with `ControlClient::call`: a call returns after the input it que
 
 At the end of a batch of tasks (a "wave"):
 
-1. Repin the port branch to the `next` head that holds the batch's framework merges, and run a compile check.
+1. Check that the port branch pins a fixed craft-libs `rev` from `main` containing the framework changes the batch needs. If the pin needs to move, use a separate app PR as described in [§2](#2-branches-and-pins). Run a compile check.
 2. Run the app's whole test suite once, and sort each failure to the task that caused it; it goes back to that task's assignee.
 3. Build and run the app on each platform it ships on, and check what the batch changed by eye. Platform-only behaviour (GPU drawing, cursors, window chrome) is checked here.
 4. Record what the batch cost (time, tool calls, review rounds) and change the process where it went wrong.
