@@ -13,6 +13,7 @@ use crate::dialog::{ButtonPlace, Dialog, DialogOutput, HeldAnswer};
 
 use crate::runtime::env::{Env, Label};
 
+use crate::runtime::focus::Initial;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
 
@@ -211,6 +212,7 @@ pub struct FormDialog<'a, V: Value + Default> {
     ok_enabled: bool,
     ok_reason: Option<Label>,
     alt_resets: bool,
+    initial_focus: Initial,
     outer_gesture: bool,
     history: bool,
     collection_body: bool,
@@ -252,6 +254,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             ok_enabled: true,
             ok_reason: None,
             alt_resets: true,
+            initial_focus: Initial::FirstField,
             outer_gesture: false,
             history: false,
             collection_body: false,
@@ -360,6 +363,12 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
     /// Whether the dialog holds one outer gesture over its fields, from open to close.
     pub fn outer_gesture(mut self, on: bool) -> Self {
         self.outer_gesture = on;
+        self
+    }
+
+    /// Where focus goes when the form opens.
+    pub fn initial_focus(mut self, initial: Initial) -> Self {
+        self.initial_focus = initial;
         self
     }
 
@@ -492,6 +501,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             ok_enabled,
             ok_reason,
             alt_resets,
+            initial_focus,
             outer_gesture,
             history,
             collection_body,
@@ -574,6 +584,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             .closable(closable)
             .close_unchanged(close_unchanged)
             .close_on_enter(enter_confirms && if no_ok { enter_extra } else { ok_enabled })
+            .initial_focus(initial_focus)
             .outer_gesture(outer_gesture)
             .button_place(button_place);
         if let Some(key) = automation_key {

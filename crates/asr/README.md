@@ -35,7 +35,7 @@ recognizer.finish()?;
   are one safe, portable (ASCII, no trailing period or space) path component, and URLs must be
   `https://` on `huggingface.co` / `hf.co`.
   `verify_file` checks the size first and the digest second. `whisper_tiny()` is
-  `openai/whisper-tiny` at a pinned revision.
+  `openai/whisper-tiny` at a pinned revision, with the three files streaming reads.
 - `Consent` is a three-state machine: `Pending` → `Accepted(manifest fingerprint)` or `Declined`.
   `permits` is true only for the exact manifest that was accepted — changing one digest, size,
   URL, revision or licence invalidates it. `download` refuses with `ConsentRequired` before it
@@ -55,15 +55,39 @@ recognizer.finish()?;
   against a caller-supplied `Transport`, plus the deterministic `FakeRecognizer`. No network and
   no model runtime.
 - `candle`: Whisper inference on the CPU through [candle](https://github.com/huggingface/candle)
-  (`WhisperEngine`, `WhisperRecognizer`). The model follows Radford et al., *Robust Speech
-  Recognition via Large-Scale Weak Supervision*
+  (`WhisperEngine`, `WhisperRecognizer` and `transcribe::whisper`). The model follows Radford et
+  al., *Robust Speech Recognition via Large-Scale Weak Supervision*
   ([arXiv:2212.04356](https://arxiv.org/abs/2212.04356)); its weights are Apache-2.0 and are
-  never shipped. Capture devices and worker threads stay with the app.
+  never shipped. Capture devices and worker threads stay with the app. It needs only
+  `candle-core` and `candle-nn`: see [One Whisper engine](#one-whisper-engine).
 - `download`: the HTTPS transport for model files.
 
 `transcribe` builds without `candle`; only `transcribe::whisper` needs it, and
 `transcribe::available()` says whether this build can transcribe. wasm builds use neither
 feature.
+
+## One Whisper engine
+
+The streaming recognizer and whole-file transcription share one Whisper engine: the network in
+`transcribe::whisper` (written against candle-core and candle-nn), its byte-level BPE token
+decoder, and the log-mel front end in `transcribe::mel`.
+
+- The network is ours rather than candle-transformers', because word timings read the
+  decoder's cross-attention weights, and candle-transformers keeps its attention private.
+- Whisper only turns tokens into text, so decoding `tokenizer.json`'s byte-level vocabulary is
+  enough. craft-asr depends on neither `candle-transformers` nor `tokenizers`, so the
+  Oniguruma C library that `tokenizers`' `onig` feature builds is gone. (candle-core 0.11.1
+  still brings `tokenizers` on native targets, with its pure-Rust regex.)
+- `WhisperEngine::load` reads each file once into a buffer bounded by its manifest size,
+  verifies those bytes, and checks `config.json`'s dimensions before they size anything.
+  `transcribe::whisper::Whisper::load` does the same. `WhisperEngine::load_manifest` loads any
+  catalogue model the same way.
+- Streaming decodes the last 30 seconds as text only, with the silence test on the start token's
+  no-speech probability. Whole-file transcription moves through the recording window by window
+  with timestamps, then aligns words.
+- The front end follows OpenAI's recipe, with frames centred on their time. Before the two
+  engines merged, the streaming engine used candle-transformers' `pcm_to_mel` (whisper.cpp's
+  framing), which starts each frame at its time instead.
 
 ## Whole-file transcription
 
@@ -87,7 +111,7 @@ transcript panels and text-based editing. It came from FilmCraft (see
   word timings use.
 - `whisper` (feature `candle`): Whisper inference on the CPU with timestamp decoding, language
   detection and word timings from cross-attention alignment (dynamic time warping).
-- `mel`: the log-mel front end shared by Whisper and diarization.
+- `mel`: the log-mel front end shared by Whisper (streaming and whole-file) and diarization.
 - `vad`: energy-based tightening of word bounds, which keeps pauses out of words.
 - `diarize`: speaker labels from clustering per-chunk MFCC statistics. It is classical signal
   processing and needs no model.
@@ -107,6 +131,9 @@ The `whisper_tiny` manifest records three files from
 | `tokenizer.json` | 2,480,466 | `27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566` |
 
 The licence is Apache-2.0; the source page is <https://huggingface.co/openai/whisper-tiny>.
+Whole-file transcription also needs `generation_config.json`, for word timings, so the catalogue's
+`whisper-tiny` lists four files. One directory serves both: `download_with` skips the files that
+already verify.
 
 The `transcribe::models` catalogue pins these revisions, each with `config.json`,
 `generation_config.json`, `tokenizer.json` and `model.safetensors`:
@@ -137,6 +164,11 @@ and speaker clustering keeps a single speaker when a recording splits into more 
 chunks (stretches of speech between pauses), because its work grows with the cube of that count.
 
 ## Origin and credits
+
+The streaming recognizer (`Recognizer`, `WhisperRecognizer`, `WhisperEngine`, the bounded audio,
+the manifest, consent and download) came from DeckCraft's live subtitles, by alosslessdev
+(storytold/craft-libs#3229). Its verified loading, streaming loop and silence test run unchanged
+on the shared engine.
 
 `transcribe` moved here from FilmCraft's `crates/speech` (`filmcraft-speech`) at
 storytold/filmcraft@8a88f547, with its history. Its authors there were Brandon Thomas, Earl Co,

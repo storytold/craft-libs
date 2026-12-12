@@ -408,10 +408,15 @@ impl Component for OutlineTrace<'_> {
         // A reduced mask's size scaled up can pass the canvas (3301 px at k = 3: 1101 × 3 = 3303), so its scaled segments
         // are clamped to the document the canvas reports, in the mask's own coordinates (before the offset). Without a
         // document size, no clamp.
-        let limit = space.document().filter(|_| k > 1).map(|document| {
+        let limit = space.document_bounds().filter(|_| k > 1).map(|document| {
             let [dx, dy] = self.offset.map(f64::from);
             let round = |v: f64, up: bool| (if up { v.ceil() } else { v.floor() }).clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
-            MaskRect::new(round(-dx, false), round(-dy, false), round(document.width - dx, true), round(document.height - dy, true))
+            MaskRect::new(
+                round(document.x0 - dx, false),
+                round(document.y0 - dy, false),
+                round(document.x1 - dx, true),
+                round(document.y1 - dy, true),
+            )
         });
         let key = (mask.revision(), step, region, k, limit);
         let cache = cx.memory::<TraceCache>();

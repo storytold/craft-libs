@@ -46,7 +46,7 @@ const ADWAITA_FRAME_STROKE: f32 = 2.0;
 const ADWAITA_CLOSE_STROKE: f32 = 1.5;
 
 /// The Windows restore glyph's offset of the front square from the back one.
-const RESTORE_OFFSET: f32 = 2.0;
+const RESTORE_OFFSET: f32 = 3.0;
 /// Breeze: down chevron to minimize, up chevron to maximize, diamond to restore, cross to close.
 const BREEZE_MINIMIZE: [(f32, f32); 3] = [(2.5, 5.5), (8.0, 11.0), (13.5, 5.5)];
 const BREEZE_MAXIMIZE: [(f32, f32); 3] = [(2.5, 10.5), (8.0, 5.0), (13.5, 10.5)];
@@ -422,23 +422,32 @@ impl Mark {
     fn windows(&self, painter: &Painter, rect: Rect, color: Color32) {
         let scale = rect.width() / WINDOWS_GLYPH;
         let stroke = Stroke::new(WINDOWS_STROKE * scale, color);
-        let offset = RESTORE_OFFSET * scale;
         match self.caption {
             Caption::Minimize => {
                 painter.line_segment([rect.left_center(), rect.right_center()], stroke);
             }
             // Restore: a front square with the corner of the one behind it.
             Caption::Maximize if self.maximized => {
+                let pixels_per_point = painter.pixels_per_point();
+                let rect = Rect::from_min_max(rect.min.round_to_pixels(pixels_per_point), rect.max.round_to_pixels(pixels_per_point));
+                let side = rect.width().min(rect.height());
+                let line = stroke.width.round_to_pixels(pixels_per_point).clamp(pixels_per_point.recip().min(side / 4.0), side / 4.0);
+                let offset = (RESTORE_OFFSET * scale).round_to_pixels(pixels_per_point).clamp(2.0 * line, side - 2.0 * line);
                 let front = Rect::from_min_max(rect.min + vec2(0.0, offset), rect.max - vec2(offset, 0.0));
-                painter.rect_stroke(front, 0.0, stroke, StrokeKind::Middle);
-                let back = vec![
-                    rect.min + vec2(offset, offset),
-                    rect.min + vec2(offset, 0.0),
-                    rect.right_top(),
-                    rect.max - vec2(0.0, offset),
-                    rect.max - vec2(offset, offset),
-                ];
-                painter.line(back, stroke);
+                let back = Rect::from_min_max(rect.min + vec2(offset, 0.0), rect.max - vec2(0.0, offset));
+                // Align the outlines to device pixels. Draw only the part of the back square visible around the front.
+                for (min, max) in [
+                    (front.min, pos2(front.right(), front.top() + line)),
+                    (pos2(front.left(), front.bottom() - line), front.max),
+                    (front.min, pos2(front.left() + line, front.bottom())),
+                    (pos2(front.right() - line, front.top()), front.max),
+                    (back.min, pos2(back.right(), back.top() + line)),
+                    (pos2(back.right() - line, back.top()), back.max),
+                    (back.min, pos2(back.left() + line, front.top())),
+                    (pos2(front.right(), back.bottom() - line), back.max),
+                ] {
+                    painter.rect_filled(Rect::from_min_max(min, max), 0.0, color);
+                }
             }
             Caption::Maximize => {
                 painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Middle);

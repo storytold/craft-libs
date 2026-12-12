@@ -361,12 +361,18 @@ impl State {
 /// Registers a taker for next pass's split. A layer that fades out takes no input, so a taker in its body registers
 /// none: it would hold the wheel over what already shows through it.
 pub(crate) fn register(ctx: &Context, taker: WheelTaker<Id>) {
+    register_in(ctx, taker, crate::runtime::overlay::drawing_parent(ctx));
+}
+
+/// [`register`] for a taker drawn in the layer `layer`. A memoized view's replay registers its takers in the layers its
+/// run drew them in: an overlay it shows (a menu's submenu) is not the layer drawing while it replays, and a taker of
+/// the window's base there would hold no wheel over the overlay.
+fn register_in(ctx: &Context, taker: WheelTaker<Id>, layer: Option<Id>) {
     if crate::runtime::overlay::drawing_exiting(ctx) {
         return;
     }
-    crate::runtime::replay::journal(ctx, || taker, |ctx, &taker| register(ctx, taker));
+    crate::runtime::replay::journal(ctx, || (taker, layer), |ctx, &(taker, layer)| register_in(ctx, taker, layer));
     crate::runtime::replay::note_taker(ctx, taker.owner);
-    let layer = crate::runtime::overlay::drawing_parent(ctx);
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
         state.this_layers.insert(taker.owner, layer);
         state.this.push(taker);
@@ -501,6 +507,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         {
             let read = wheel_in.unwrap_or(input::WheelRead {
                 scroll: Vec2::ZERO,
+                line_speed: 1.0,
                 unit: WheelUnit::Point,
                 phase: WheelPhase::Move,
                 mods: frame.mods,
@@ -597,7 +604,10 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                         state.stand_in = (owner != split_owner).then_some((split_owner, owner));
                     }
                     if unit == WheelUnit::Line {
-                        share.lines = share.scroll;
+                        // The device's own lines, without the user's wheel speed that scaled the scroll: a notch is one
+                        // line at any speed. The sum is rounded to a thousandth of a line, so the speed's rounding does
+                        // not leave a whole notch just short of its line.
+                        share.lines = (share.scroll / read.line_speed * 1000.0).round() / 1000.0;
                     }
                     if let Some(taker) = state.last.iter().find(|taker| taker.owner == owner) {
                         share.scroll = taker.points(share.scroll, unit);

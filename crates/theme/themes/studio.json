@@ -132,6 +132,14 @@
         "text.on_accent": "#ffffff",
         "text.on_strong": "#ffffff"
       }
+    },
+    "photocraft": {
+      "light": {
+        "overlay.cursor": "#ffffff"
+      },
+      "dark": {
+        "overlay.cursor": "#ffffff"
+      }
     }
   }
 }

@@ -114,11 +114,16 @@ pub(crate) struct FocusedRecord {
     pub(crate) menu: Option<Id>,
     /// The focused stop switches pages with Ctrl+Tab.
     pub(crate) pages: bool,
+    /// The focused stop reads what is typed: a text field, or a component with type-ahead or digits.
+    pub(crate) typed: bool,
     /// The component that registered as the window's menu bar (`register_menu_bar`) in the last pass: it takes the
     /// menu-bar keys, and its state-dependent claims (the letters keytips badges take) hold beside the focused one's.
     pub(crate) menu_bar: Option<Id>,
     /// The registered menu bar takes only the Alt+letter chords it claims as mnemonics (`register_menu_bar_by_claim`).
     pub(crate) menu_bar_by_claim: bool,
+    /// Alt does not reach the registered menu bar (`register_menu_bar_without_alt`): a lone Alt does not focus it and
+    /// Alt with a letter is no mnemonic.
+    pub(crate) menu_bar_without_alt: bool,
     /// The window's document canvas (`KeyUse::chrome_key`) the last pass registered, while no stop has focus and no
     /// modal layer is open: its state-dependent claims hold, as its tool takes the arrows, Enter and Escape with nothing
     /// focused.
@@ -240,11 +245,16 @@ pub(crate) struct State {
     pub(super) entered: bool,
     /// A component asked for the focus in the running pass (`request`), as an editor that appears under a press does.
     pub(super) asked: bool,
+    /// The last key or pointer press was a key, an app command's included.
+    pub(super) keyed: bool,
+    /// The focused stop shows its ring.
     pub(crate) visible: bool,
     pub(crate) record: FocusedRecord,
     pub(super) menu_bar: Option<Id>,
     /// The registered menu bar takes only the Alt+letter chords it claims as mnemonics.
     pub(super) menu_bar_by_claim: bool,
+    /// Alt does not reach the registered menu bar.
+    pub(super) menu_bar_without_alt: bool,
     /// The menu bar that took focus and the stop it took focus from, for the bar or a menu pick to give back.
     pub(super) bar_return: Option<(Id, StopKey)>,
     pub(crate) press: press::PressState,
@@ -809,6 +819,21 @@ pub(crate) fn end_body(ctx: &Context, container: Id) {
     });
 }
 
+/// Whether a container marked the body of the innermost open scope (`begin_body`).
+pub(crate) fn has_body_mark(ctx: &Context) -> bool {
+    with(ctx, |state| state.open.last().is_some_and(|(scope, _)| state.body_from.contains_key(scope)))
+}
+
+/// Removes the body mark of the innermost open scope and the end of that body: the next `begin_body` marks its body.
+pub(crate) fn clear_body_mark(ctx: &Context) {
+    with(ctx, |state| {
+        if let Some((scope, _)) = state.open.last().copied() {
+            state.body_from.remove(&scope);
+            state.body_end.remove(&scope);
+        }
+    });
+}
+
 /// Registers a roving group of the running pass.
 pub(crate) fn register_group(ctx: &Context, group: Group) {
     with(ctx, |state| {
@@ -943,11 +968,19 @@ pub(crate) fn pop_scope(ctx: &Context) {
 ///
 /// With `by_claim` the bar has no mnemonic letters of its own: an Alt+letter reaches it only as a chord it claims, and
 /// any other stays the app's shortcut. A menu bar's titles name their letters, so it registers without.
-pub(crate) fn register_menu_bar(ctx: &Context, id: Id, by_claim: bool) {
-    crate::runtime::replay::journal(ctx, || (id, by_claim), |ctx, &(id, by_claim)| register_menu_bar(ctx, id, by_claim));
+///
+/// With `without_alt` Alt does not reach the bar: a lone Alt does not focus it and an Alt+letter is no mnemonic. F10
+/// and the letters of the focused bar still do.
+pub(crate) fn register_menu_bar(ctx: &Context, id: Id, by_claim: bool, without_alt: bool) {
+    crate::runtime::replay::journal(
+        ctx,
+        || (id, by_claim, without_alt),
+        |ctx, &(id, by_claim, without_alt)| register_menu_bar(ctx, id, by_claim, without_alt),
+    );
     with(ctx, |state| {
         state.menu_bar = Some(id);
         state.menu_bar_by_claim = by_claim;
+        state.menu_bar_without_alt = without_alt;
     });
 }
 
@@ -1405,9 +1438,13 @@ pub(crate) fn tabbed_off(ctx: &Context, widget: Id) -> Option<bool> {
     with(ctx, |state| state.press.tabbed_from.filter(|(from, _)| *from == widget).map(|(_, forward)| forward))
 }
 
-/// Sets modality: keyboard use shows focus rings, a pointer press hides them.
-pub(crate) fn set_visible(ctx: &Context, viewport: ViewportId, visible: bool) {
-    with_viewport(ctx, viewport, |state| state.visible = visible);
+/// Sets modality: whether the keyboard was used last (`keyed`), and whether the focus ring shows, unchanged with `None`.
+/// Keyboard use shows it and a pointer press hides it; an app command's key leaves it as it is.
+pub(crate) fn set_modality(ctx: &Context, viewport: ViewportId, keyed: bool, visible: Option<bool>) {
+    with_viewport(ctx, viewport, |state| {
+        state.keyed = keyed;
+        state.visible = visible.unwrap_or(state.visible);
+    });
 }
 
 /// What the input hook may read: the viewport's focus record from its last end hook.
@@ -1706,9 +1743,18 @@ fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {
     })?;
     // A modeless dialog that holds its rows until OK (`FocusPolicy::holds_edits`) counts as a modal one: its typing is
     // the dialog's draft, not the app's edit.
-    let on_top = crate::runtime::overlay::top(ctx) == Some(id)
+    let on_top = crate::runtime::overlay::escape_reaches(ctx, id)
         && crate::runtime::overlay::entry(ctx, id).is_some_and(|entry| !modal || entry.rank.is_modal() || policy.holds_edits);
     on_top.then_some(policy)
+}
+
+/// Whether the layer `layer` has a focus scope that leaves the focus where it was (`Initial::Keep`) and the focus is
+/// somewhere outside it: the layer holds no focus, so the keys are not its.
+pub(crate) fn keeps_focus_elsewhere(ctx: &Context, layer: Id) -> bool {
+    let keeps = with(ctx, |state| {
+        state.scopes.get(&layer).or_else(|| state.last_scopes.get(&layer)).is_some_and(|scope| scope.policy.initial == Initial::Keep)
+    });
+    keeps && focus_in_scope(ctx, layer) == Some(false)
 }
 
 /// Whether the focus is in the focus scope of the layer `layer`, or, for an `Initial::KeepAnchor` scope, on the stop

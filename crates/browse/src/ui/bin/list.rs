@@ -416,7 +416,7 @@ impl<K: Clone + Eq + Hash> Walk<'_, K> {
     fn push_children<M: BinModel<K> + ?Sized>(&self, model: &M, parent: Option<&K>, depth: usize, rows: &mut Vec<Row<K>>) {
         let mut children = Vec::new();
         model.children(parent, &mut children);
-        for entry in sort_entries(model, self.sort, self.collator, children) {
+        for entry in sorted_entries(model, self.sort, self.collator, children) {
             match entry {
                 BinEntry::Bin(key) => {
                     let open = self.filter.is_some() || self.state.expanded.is_open(&key);
@@ -439,9 +439,13 @@ impl<K: Clone + Eq + Hash> Walk<'_, K> {
 }
 
 /// `entries` with bins before items, each kind in the model's order or sorted by `sort` in the interface
-/// language's order. Items sort by the column, items with the same value by name. A bin has no value in an item's
-/// column, so sorted bins stand in name order, and take the sort's direction only under the Name column.
-pub(super) fn sort_entries<K: Clone, M: BinModel<K> + ?Sized>(
+/// language's order: the order the List view shows a bin's children in and the Icon view its tiles. Items sort by the
+/// column (by its [`BinModel::sort_value`] where the model gives one, else by its text), items with the same value by
+/// name. A descending sort reverses the whole order of the items, including the group without a value, which then
+/// comes first. A bin has no value in an item's column, so sorted bins stand in name order, and take the sort's direction
+/// only under the Name column. A host that steps through the shown items itself (keyboard selection) orders them
+/// with this, so it follows the order drawn.
+pub fn sorted_entries<K: Clone, M: BinModel<K> + ?Sized>(
     model: &M,
     sort: Option<&ColumnSort>,
     collator: &Collator,
@@ -454,15 +458,23 @@ pub(super) fn sort_entries<K: Clone, M: BinModel<K> + ?Sized>(
             let (BinEntry::Bin(key) | BinEntry::Item(key)) = entry;
             let name = item_of(model, key).name;
             let value = match entry {
-                BinEntry::Item(key) if !by_name => model.cell(key, &sort.key),
-                _ => String::new(),
+                BinEntry::Item(key) if !by_name => (model.sort_value(key, &sort.key).filter(|n| !n.is_nan()), model.cell(key, &sort.key)),
+                _ => (None, String::new()),
             };
             (value, name)
         };
         for (group, follows) in [(&mut bins, by_name), (&mut items, true)] {
-            let mut keyed: Vec<((String, String), BinEntry<K>)> = group.drain(..).map(|entry| (keys(&entry), entry)).collect();
+            let mut keyed: Vec<_> = group.drain(..).map(|entry| (keys(&entry), entry)).collect();
             keyed.sort_by(|a, b| {
-                let order = collator.compare(&a.0.0, &b.0.0).then_with(|| collator.compare(&a.0.1, &b.0.1));
+                let ((a_number, a_text), a_name) = &a.0;
+                let ((b_number, b_text), b_name) = &b.0;
+                let value = match (a_number, b_number) {
+                    (Some(a), Some(b)) => a.total_cmp(b),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => collator.compare(a_text, b_text),
+                };
+                let order = value.then_with(|| collator.compare(a_name, b_name));
                 if sort.descending && follows { order.reverse() } else { order }
             });
             group.extend(keyed.into_iter().map(|(_, entry)| entry));

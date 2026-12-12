@@ -163,6 +163,8 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     pub live_out_of_range: Option<RangeAlert>,
     /// The committed text held more than the codec reads, in the pass it committed.
     pub cut: bool,
+    /// Enter committed text that is not a number, in that pass; the value and the draft stay and the host may say so.
+    pub rejected: bool,
     /// The field's link label was clicked in this pass (`Cx::link_activated`); false unless its side label is a link.
     pub link: bool,
 }

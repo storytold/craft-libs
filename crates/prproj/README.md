@@ -1,9 +1,9 @@
 # craft-prproj
 
 Premiere project files (`.prproj`): a bounded reader for the gzip or plain project XML. Bytes in,
-an app-free `Document` out, with exact times. Mapping the document onto an application's project
-(which effect, transition or generator becomes which, value ranges, rate fallbacks, finding media
-on disk, what is reported as lost) stays in the application.
+an app-free `Document` out, with exact times; and `import`, which maps that document onto
+craft-timeline's shared `interchange::Project`, the model its FCP7 XML, FCPXML and OTIO readers
+fill. Value ranges, finding media on disk, and which sequence to open stay in the application.
 
 ```rust
 let mut report = craft_prproj::Report::default();
@@ -15,6 +15,38 @@ for sequence in &document.sequences {
 
 No file or network access: callers pass the bytes and the project's folder, and media paths are
 strings. `read_input` reads a caller's stream with the same size limits.
+
+## Import onto the shared interchange project
+
+```rust
+use craft_timeline::interchange::ImportOptions;
+let opts = ImportOptions { base_dir: Some("/path/to/project folder"), name: None, catalog: &my_catalog, namespace: "" };
+let mut report = craft_prproj::Report::default();
+let imported = craft_prproj::import(&bytes, &opts, &mut report)?;
+// imported.project: bins, media, subclips and every sequence; imported.sequences: the top-level ones.
+```
+
+`import_document` maps a `Document` already read, for an app that also wants what the shared
+model has no place for (caption tracks, the media path fallbacks). The mapping:
+
+- **Project panel**: bins, media (one item per path, named as the panel names it), generated media
+  (black video, colour matte, transparent video, counting leader, bars and tone; others through
+  the catalog's `generator_by_name`), subclips and adjustment layers, filed in the bin that lists
+  them first.
+- **Sequences**: every sequence is an item; nested clips point at their sequence's item, and
+  `Imported::sequences` lists those no other sequence nests.
+- **Clips**: exact ticks, speed, Clip > Enable, links, master clip markers on their media; Motion
+  position (in frame pixels), scale and rotation; volume and channel levels in dB; Lumetri scalar
+  controls through the catalog's Lumetri effect, matched by control id; transitions joined across
+  the cut through `build::transition_effect`.
+- **Reported, not carried**: caption tracks, graphics (placeholder items whose layers are not
+  imported), a colour matte's colour, Lumetri when the catalog has none, and components the reader
+  does not read.
+- **Kept in `ext`** under `"prproj"`: a marker's exact colour (its label stays Green; the nearest
+  label is the app's choice), a graphic's text, a hard subclip's boundary flag, and the work area's
+  out point.
+
+`docs/prproj-format.md` lists the mapping field by field.
 
 ## What it reads
 
@@ -39,10 +71,14 @@ The field-by-field reference, with the reference chains it follows and its limit
 A damaged or crafted file gives an `Error` or a `Report` entry, never a panic, a hang or an
 allocation sized by a count in the file. Compressed input is capped at 64 MiB and expanded XML at
 512 MiB and 16 million nodes; sequences, tracks, items, bins, markers, keyframes, nesting, kept
-text and diagnostics are bounded; and a traversal budget charged for every visit stops repeated
-references from multiplying the work. `src/read/limits_tests.rs` and the hostile sweep in
+text and reader diagnostics are bounded; and a traversal budget charged for every visit stops
+repeated references from multiplying the reader's work. The reader caps distinct diagnostics at
+1,024; the mapping done by `import` or `import_document` has no such default cap. Use
+`import_with_report_limit` to bound new mapper diagnostics against the total entries already in the report.
+Reader and caller diagnostics already in the report count toward that budget; the mapper limit does not trim them. `src/read/limits_tests.rs` and the hostile sweep in
 `src/read/unit_tests.rs` (craft-testkit's truncations and byte edits over every kind of fixture,
-plain and gzip) cover them.
+plain and gzip) cover them; `tests/it/hostile.rs` runs the same mutations through `import`, over
+project XML and over documents.
 
 ## Sources
 
@@ -79,6 +115,8 @@ Thanks to the people who tested, reviewed or reported on the importer in those p
 in [storytold/filmcraft#978](https://github.com/storytold/filmcraft/issues/978): @danielbanariba,
 @Rich-McGrath, @Exposure-Marketing, @RaincloudTheDragon, @vangel76, @eliets2 and @cshapiro.
 
-FilmCraft's mapping onto its own project (its `import()`: effects, generators, bins, the dB
-floor, rate fallbacks, media search and provenance) is not part of this crate. A neutral
-`import()` onto `craft_timeline::interchange::Project` is planned as a separate change.
+`import` ports the neutral part of FilmCraft's mapping in storytold/filmcraft#4504 (by
+@treeleaves30760, building on @willluecke's #2312): bins and panel items, generated media,
+adjustment layers, links, transitions joined across a cut, Motion in pixels and levels in dB.
+FilmCraft's own policy (its effect ranges, rate fallbacks, media search, provenance and which
+sequence to open) stays in FilmCraft.

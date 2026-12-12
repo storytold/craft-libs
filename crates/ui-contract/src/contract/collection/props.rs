@@ -253,6 +253,10 @@ pub struct CollectionProps {
     /// A double click on the label of a renamable item opens its rename editor instead of activating it; a double
     /// click elsewhere on the row activates it, on the release.
     pub label_double_click_rename: bool,
+    /// A double click on the `rename_column` renames only on the item's painted name (`ItemOutput::name_rect`); a
+    /// double click on the rest of the column activates the item. An item that reports no name rect, or one with no
+    /// width (an empty label), still renames across the whole column. Off, the whole column renames for every item.
+    pub rename_on_name_only: bool,
     /// Empty: no columns and no header row.
     pub columns: Vec<ColumnSpec>,
     /// The sorted column and direction; `None` while the rows are unsorted.
@@ -361,6 +365,14 @@ pub struct CollectionProps {
     /// The scroll range of a collection that scrolls its own rows begins with empty room before the first row, as tall
     /// as the first row: room a drop past the first row lands in (a timeline's new track above its top video track).
     pub lead_room: bool,
+    /// The scroll bar of a collection that scrolls its own rows is docked ([`ScrollBarKind::Docked`]): a wide bar in a
+    /// gutter that cuts the rows, as a timeline's zoom bar is.
+    ///
+    /// [`ScrollBarKind::Docked`]: crate::style::ScrollBarKind::Docked
+    pub docked_bar: bool,
+    /// The docked scroll bar always shows, and dragging an end of its thumb zooms the rows: the collection reports
+    /// [`CollectionEvent::BarZoom`](super::CollectionEvent::BarZoom), and the app makes its rows taller or shorter by it.
+    pub bar_zooms: bool,
 }
 
 type Payload = Arc<dyn Any + Send + Sync>;
@@ -437,6 +449,7 @@ impl CollectionProps {
             rename_column: None,
             slow_click_rename: false,
             label_double_click_rename: false,
+            rename_on_name_only: false,
             columns: Vec::new(),
             sort: None,
             empty: None,
@@ -478,6 +491,8 @@ impl CollectionProps {
             scroll_anchor: ScrollAnchor::Start,
             content_align: ContentAlign::Start,
             lead_room: false,
+            docked_bar: false,
+            bar_zooms: false,
         }
     }
 
@@ -499,6 +514,20 @@ impl CollectionProps {
     #[must_use]
     pub const fn lead_room(mut self, on: bool) -> Self {
         self.lead_room = on;
+        self
+    }
+
+    /// Whether the scroll bar is docked (`docked_bar`).
+    #[must_use]
+    pub const fn docked_bar(mut self, on: bool) -> Self {
+        self.docked_bar = on;
+        self
+    }
+
+    /// Whether the ends of the docked scroll bar's thumb zoom the rows (`bar_zooms`).
+    #[must_use]
+    pub const fn bar_zooms(mut self, on: bool) -> Self {
+        self.bar_zooms = on;
         self
     }
 
@@ -586,6 +615,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn label_double_click_rename(mut self, on: bool) -> Self {
         self.label_double_click_rename = on;
+        self
+    }
+
+    /// A double click on the `rename_column` renames only on the item's painted name; on the rest of the column it
+    /// activates the item. An item that reports no name rect, or an empty one, renames across the whole column.
+    #[must_use]
+    pub const fn rename_on_name_only(mut self, on: bool) -> Self {
+        self.rename_on_name_only = on;
         self
     }
 

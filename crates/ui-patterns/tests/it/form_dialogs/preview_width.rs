@@ -72,6 +72,29 @@ fn a_preview_in_a_dialog_sized_from_its_content_sets_no_width() {
     assert_eq!(wide_dialog.width(), shown(large, true).0.width());
 }
 
+/// The opt-in document thumbnail grows at normal sizes and is capped in a short window.
+#[trial]
+fn a_document_thumbnail_override_is_scoped_and_window_bounded() {
+    fn pane(room: Vec2, width: Option<f32>) -> Rect {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut pane = PreviewPane::state("Page preview", PreviewState::Pending(None), &PreviewView::fixed()).thumbnail(true);
+            if let Some(width) = width {
+                pane = pane.thumbnail_width(width);
+            }
+            pane.show(ui);
+        });
+        fixture.window(room).settle();
+        fixture.by_label("Page preview").expect("the preview").rect
+    }
+    let normal = vec2(1000.0, 800.0);
+    let original = pane(normal, None);
+    let larger = pane(normal, Some(142.5));
+    assert!(larger.width() > original.width(), "only the opted-in thumbnail grows: {original:?} {larger:?}");
+    assert!((larger.height() / larger.width() - 4.0 / 3.0).abs() < 0.01);
+    let short = pane(vec2(500.0, 240.0), Some(142.5));
+    assert!(short.height() <= 240.0 * 0.35 + 1.0, "short windows bound the thumbnail: {short:?}");
+}
+
 /// The preview's rect and the list's beside it in a row of a window `width` wide; `content` sizes the preview to its
 /// content.
 fn beside_a_list(width: f32, content: bool) -> (Rect, Rect) {

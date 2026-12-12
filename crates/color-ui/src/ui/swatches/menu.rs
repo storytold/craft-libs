@@ -208,6 +208,7 @@ pub(super) fn event_edits(
     event: PresetEvent<SwatchKey>,
     foreground: Srgba,
     words: &SwatchesWords,
+    bulk_reorder_at: Option<usize>,
 ) -> Vec<SwatchEdit> {
     let groups = rows.groups();
     match event {
@@ -238,7 +239,14 @@ pub(super) fn event_edits(
             };
             vec![SwatchEdit::MoveTo { swatch: name, group: to.clone(), at: target.entries.len() }]
         }
-        PresetEvent::Reorder(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => reorder_edits(groups, &after),
+        PresetEvent::Reorder(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => {
+            let can_batch = |minimum| {
+                after.keys.len() >= minimum
+                    && !after.copy
+                    && after.keys.iter().all(|key| std::mem::discriminant(key) == std::mem::discriminant(&after.key))
+            };
+            if bulk_reorder_at.is_some_and(can_batch) { vec![SwatchEdit::Reorder(after)] } else { reorder_edits(groups, &after) }
+        }
         PresetEvent::Footer(footer) => footer_edits(rows, st, footer, foreground, words),
         _ => Vec::new(),
     }

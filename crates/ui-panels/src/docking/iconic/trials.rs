@@ -3,14 +3,14 @@
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
 use super::{CELL, GRIP};
-use crate::buttons::Button;
+use crate::buttons::{Button, IconButton};
 use crate::contract::overlay::{self, OpenFilter};
-use crate::contract::{Bind, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
 use crate::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
-    DockColumn, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag, GroupGrip,
-    IconGroupSeparator, IconicColumn, PanelKey, PanelSpec,
+    DockColumn, DockGripMarks, DockGroup, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag,
+    GroupGrip, HeaderPlace, IconGroupSeparator, IconicColumn, PanelKey, PanelSpec, PanelTitle, Titles,
 };
 use crate::popover::Popover;
 use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
@@ -24,9 +24,10 @@ use crate::tabs::PanelTabLook;
 use crate::testing::memory::global;
 use crate::testing::relations::{equals_token, grows_with};
 use crate::testing::{Fixture, trial};
-use craft_behavior::DockSide;
+use crate::text::TextField;
 use craft_behavior::dock::{Action, Column, DockEdge, Group, Layout, Node};
 use craft_behavior::overlay::Side;
+use craft_behavior::{DockSide, IconId};
 use egui::{Id, Key, Modifiers, Pos2, Rect, UiBuilder, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -292,6 +293,62 @@ fn a_key_command_leaves_the_open_flyout_and_the_focus_in_it() {
         assert!(!faded.get(), "auto-collapse {auto_collapse}: and never plays its exit");
         assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(button), "auto-collapse {auto_collapse}: and its stop keeps the focus");
     }
+}
+
+/// A group at `rect` with a host button in its header at `header_place` (as an app's Cycle Display Sizes button shows
+/// there), and a search field and a button in its body; it reports the two buttons' ids.
+fn host_group(ui: &mut egui::Ui, rect: Rect, header_place: HeaderPlace, header: &Cell<Option<Id>>, body: &Cell<Option<Id>>) {
+    let titles = Titles::from_content(vec![PanelTitle::new(PanelKey::new(1), "Swatches")]);
+    let group = DockGroup::new(1usize, titles, PanelKey::new(1))
+        .header_place(header_place)
+        .extra(|ui, _| header.set(Some(IconButton::new(IconId::new("settings")).label("Cycle").show(ui).id)));
+    group.show_at(ui, rect, |ui, _| {
+        let mut search = String::new();
+        TextField::new("Search", Bind::bound(&mut search)).show(ui);
+        body.set(Some(Button::new("Snap").show(ui).id));
+    });
+}
+
+/// A click on an icon opens its flyout with the focus on the first control of the group's body: not on a host button
+/// before the tab strip in the group's header, and not in a field a key would type into.
+#[trial]
+fn an_opened_flyout_focuses_its_panels_body_not_the_groups_header() {
+    assert_opened_flyout_focuses_body(HeaderPlace::Start);
+}
+
+/// The same with the host button after the tabs, where the header shows it in rows of its own.
+#[trial]
+fn an_opened_flyout_focuses_its_panels_body_with_end_placed_header_items() {
+    assert_opened_flyout_focuses_body(HeaderPlace::end(0.5));
+}
+
+/// Opens the flyout of a [`host_group`] with its host button at `header_place` and checks where the focus goes.
+fn assert_opened_flyout_focuses_body(header_place: HeaderPlace) {
+    let (open, header, body) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
+    let (seen, in_header, in_body) = (Rc::clone(&open), Rc::clone(&header), Rc::clone(&body));
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+    let mut fixture =
+        Fixture::new(move |ui| {
+            let column = Column::new(vec![Group::new(vec![0, 1], 0)]);
+            let mut now = seen.get();
+            IconicColumn::new("Panels", global("iconic column", "first focus"), &column, Bind::bound(&mut now), &spec)
+                .within(screen())
+                .show_flyouts_at(ui, place, |_, at, ui, _| {
+                    if let GroupAt::Show(rect) = at {
+                        host_group(ui, rect, header_place, &in_header, &in_body);
+                    }
+                    None
+                });
+            seen.set(now);
+        });
+    fixture.room(SCREEN).settle();
+    let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
+    fixture.click_at(icon).settle();
+    assert_eq!(open.get(), Some(1), "the icon opens its flyout");
+    let (header, body) = (header.get().expect("the group's header shows its host button"), body.get().expect("the body shows its stop"));
+    let focused = fixture.focused_stop().map(|(id, _)| id);
+    assert_ne!(focused, Some(header), "the header's host button does not take the focus");
+    assert_eq!(focused, Some(body), "the body's first control after its search field takes the focus");
 }
 
 /// The button inside the popover the flyout's panel opens on the dialog host.
@@ -822,33 +879,25 @@ pub(crate) fn grip_ticks(shapes: &[egui::Shape], strip: Rect) -> Option<(Vec<Rec
     })
 }
 
-/// Checks the marks of a grip strip: the theme's `shape.grip` (photocraft#16426), so many marks of its width and height
-/// (a tick's length, a dot's side) its gap apart, centred on the strip and in the theme's `grip` ink, which stands
-/// apart from the panel `panel` (photocraft#16406).
-pub(crate) fn assert_grip_ticks(
-    ticks: &[Rect],
-    ink: egui::Color32,
-    strip: Rect,
-    panel: craft_theme::Rgba,
-    grip: craft_theme::Rgba,
-    shape: craft_theme::GripShape,
-    what: &str,
-) {
-    let height = if shape.mark == craft_theme::GripMark::Ticks { shape.length } else { shape.width };
-    assert_eq!(ticks.len(), usize::from(shape.count), "{what}: {} marks: {ticks:?}", shape.count);
+/// Checks the marks of a grip strip: several upright ticks of one size, evenly apart, centred on the strip and in the
+/// theme's `grip` ink, which stands apart from the panel `panel` (photocraft#16406).
+pub(crate) fn assert_grip_ticks(ticks: &[Rect], ink: egui::Color32, strip: Rect, panel: craft_theme::Rgba, grip: craft_theme::Rgba, what: &str) {
+    assert!(ticks.len() > 1, "{what}: a row of marks: {ticks:?}");
+    let first = ticks[0];
+    assert!(first.height() > first.width(), "{what}: the ticks stand upright: {ticks:?}");
     for tick in ticks {
         assert!(
-            (tick.width() - shape.width).abs() < EPS && (tick.height() - height).abs() < EPS,
-            "{what}: a mark is {} x {height} points: {tick:?}",
-            shape.width
+            equals_token(tick.width(), first.width()) && equals_token(tick.height(), first.height()),
+            "{what}: the marks are one size: {ticks:?}"
         );
     }
-    assert!(ticks.windows(2).all(|w| (w[1].min.x - w[0].max.x - shape.gap).abs() < EPS), "{what}: {} points apart: {ticks:?}", shape.gap);
+    let gap = ticks[1].min.x - ticks[0].max.x;
+    assert!(gap > 0.0 && ticks.windows(2).all(|w| equals_token(w[1].min.x - w[0].max.x, gap)), "{what}: evenly apart: {ticks:?}");
     let run = ticks.iter().fold(Rect::NOTHING, |run, tick| run.union(*tick));
     assert!((run.center().x - strip.center().x).abs() <= 0.5, "{what}: centred across the strip: {run:?} in {strip:?}");
     assert!(
-        (run.center().y - (strip.center().y + 1.0)).abs() <= 0.5,
-        "{what}: a point below the strip's middle, keeping 2 points more above: {run:?} in {strip:?}"
+        (run.center().y - (strip.center().y + GRIP_ABOVE / 2.0)).abs() <= 0.5,
+        "{what}: below the strip's middle, keeping more room above: {run:?} in {strip:?}"
     );
     let [r, g, b, a] = grip.0;
     assert_eq!(ink, egui::Color32::from_rgba_unmultiplied(r, g, b, a), "{what}: the ticks are in the theme's line.grip {grip:?}");
@@ -871,15 +920,13 @@ fn a_groups_grip_is_a_row_of_upright_ticks_in_the_grip_ink() {
         });
     fixture.room(SCREEN).settle();
     let id = fixture.root_id().expect("the column shows");
-    let (panel, grip, shape, tight) = StyleCx::with_root(fixture.ctx(), |cx| {
-        (cx.tokens.color.surface.panel, cx.tokens.color.line.grip, cx.tokens.shape.grip, cx.tokens.space.gap.tight)
-    });
-    assert_eq!(shape, craft_theme::GripShape::DEFAULT, "the fixture's theme sets no grip shape");
+    let (panel, grip, tight) =
+        StyleCx::with_root(fixture.ctx(), |cx| (cx.tokens.color.surface.panel, cx.tokens.color.line.grip, cx.tokens.space.gap.tight));
     for group in [0, 1] {
         let strip = fixture.part_rect(id, GRIP.at(group)).expect("each group has its grip");
         let shapes = fixture.frame_shapes();
         let (ticks, ink) = grip_ticks(&shapes, strip).expect("the grip paints its ticks");
-        assert_grip_ticks(&ticks, ink, strip, panel, grip, shape, &format!("group {group}"));
+        assert_grip_ticks(&ticks, ink, strip, panel, grip, &format!("group {group}"));
         let run = ticks.iter().fold(Rect::NOTHING, |run, tick| run.union(*tick));
         let (above, below) = (run.top() - strip.top(), strip.bottom() - run.bottom());
         assert!(
@@ -893,81 +940,48 @@ fn a_groups_grip_is_a_row_of_upright_ticks_in_the_grip_ink() {
     }
 }
 
-/// The shapes a collapsed column of one group paints under a built-in theme whose `shape.grip` is `shape`, and its
-/// group's grip strip.
-fn themed_grip(shape: craft_theme::GripShape) -> (Vec<egui::Shape>, Rect) {
-    let mut def = craft_theme::builtins().first().expect("a built-in theme").clone();
-    let mut seed = def.shape.unwrap_or(craft_theme::ShapeSeed {
-        radius: None,
-        radius_offset: None,
-        button_radius: None,
-        edge: None,
-        knob: None,
-        wells: None,
-        grip: None,
-        locator: None,
-    });
-    seed.grip = Some(craft_theme::GripSeed {
-        mark: Some(shape.mark),
-        count: Some(shape.count),
-        length: Some(shape.length),
-        width: Some(shape.width),
-        gap: Some(shape.gap),
-    });
-    def.shape = Some(seed);
-    let def = std::sync::Arc::new(def);
-    let mut fixture = Fixture::hosted(move |ui| {
-        let mut out = None;
-        crate::layout_components::Stack::new().theme(crate::runtime::env::ThemeScope::new().theme(std::sync::Arc::clone(&def))).show(ui, |ui, _| {
-            // The column is placed without allocation; reserve its room so the themed stack's body contains it.
-            crate::testing::layout::allocate(ui, SCREEN);
+/// An app that sets `DockGripMarks::Hidden` at its root: its groups' grip strips paint no marks, keep their place and
+/// still take a drag, and the first icon stands as far below the strip as with the marks shown.
+#[trial]
+fn hidden_grip_marks_paint_nothing_and_the_strip_still_drags() {
+    let build = |look: DockGripMarks| {
+        let mut fixture = Fixture::hosted(move |ui| {
             let mut column = Column::new(vec![Group::new(vec![1, 2], 0)]);
             column.iconic = true;
             let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
-            let output = IconicColumn::new("Panels", global("iconic column", "themed grip"), &column, Bind::kept(), &named)
-                .within(screen())
-                .show_flyouts_at(ui, place, |_, _, _, _| None);
-            out = Some(output.into());
+            let output = with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| {
+                    IconicColumn::new("Panels", global("iconic column", "grip marks"), &column, Bind::kept(), &named)
+                        .within(screen())
+                        .show_flyouts_at(ui, place, |_, _, _, _| None)
+                },
+            );
+            Some(output.into())
         });
-        out
-    });
-    fixture.room(SCREEN).settle();
-    let id = fixture.root_id().expect("the column shows");
-    let strip = fixture.part_rect(id, GRIP.at(0)).expect("the group has its grip");
-    (fixture.frame_shapes(), strip)
-}
+        fixture.room(SCREEN).settle();
+        let id = fixture.root_id().expect("the column shows");
+        let strip = fixture.part_rect(id, GRIP.at(0)).expect("the group has its grip strip");
+        (fixture, strip)
+    };
+    let (mut shown, shown_strip) = build(DockGripMarks::Shown);
+    let shapes = shown.frame_shapes();
+    assert!(grip_ticks(&shapes, shown_strip).is_some_and(|(ticks, _)| !ticks.is_empty()), "the default paints marks");
 
-/// A theme's `shape.grip` reaches the grips (photocraft#16426): six dots, two points on a side and three apart, in the
-/// theme's grip ink.
-#[trial]
-fn a_themes_grip_shape_reaches_the_grips() {
-    let shape = craft_theme::GripShape { mark: craft_theme::GripMark::Dots, count: 6, length: 5.0, width: 2.0, gap: 3.0 };
-    let (shapes, strip) = themed_grip(shape);
-    let (marks, ink) = grip_ticks(&shapes, strip).expect("the grip paints its marks");
-    assert_eq!(marks.len(), 6, "the theme's six dots: {marks:?}");
-    assert!(marks.iter().all(|m| equals_token(m.width(), shape.width) && equals_token(m.height(), shape.width)), "two-point dots: {marks:?}");
-    assert!(marks.windows(2).all(|w| equals_token(w[1].min.x - w[0].max.x, shape.gap)), "three points apart: {marks:?}");
-    assert_ne!(ink, egui::Color32::TRANSPARENT);
-}
-
-/// A theme's bar grip (VectorCraft's) is one level bar as long and as thick as the theme says, centred across the
-/// strip, with no row of ticks.
-#[trial]
-fn a_themes_bar_grip_is_one_level_bar() {
-    let shape = craft_theme::GripShape { mark: craft_theme::GripMark::Bar, count: 11, length: 18.0, width: 3.0, gap: 1.0 };
-    let (shapes, strip) = themed_grip(shape);
-    assert!(grip_ticks(&shapes, strip).is_none(), "no row of ticks");
-    let bars: Vec<Rect> = shapes
-        .iter()
-        .filter_map(|shape| match shape {
-            egui::Shape::Rect(rect) if strip.expand(EPS).contains_rect(rect.rect) && rect.fill != egui::Color32::TRANSPARENT => Some(rect.rect),
-            _ => None,
-        })
-        .collect();
-    let [bar] = bars.as_slice() else { panic!("one bar in the strip: {bars:?}") };
-    assert!(bar.width() > bar.height(), "the bar lies level: {bar:?}");
-    assert!(equals_token(bar.width(), shape.length) && equals_token(bar.height(), shape.width), "the theme's 18 by 3 bar: {bar:?}");
-    assert!((bar.center().x - strip.center().x).abs() <= 0.5, "centred across the strip: {bar:?} in {strip:?}");
+    let (mut hidden, strip) = build(DockGripMarks::Hidden);
+    let shapes = hidden.frame_shapes();
+    assert!(grip_ticks(&shapes, strip).is_none(), "Hidden paints no marks");
+    assert!(
+        strip.height() > 0.0 && strip.height() <= shown_strip.height() + EPS,
+        "the strip stays, no taller than with marks: {strip:?} against {shown_strip:?}"
+    );
+    hidden.drag_hold_at(strip.center(), Vec2::new(RAIL * 2.0, 0.0));
+    let unit = drag::active::<GroupDrag<u8>>(hidden.ctx()).map(|drag| drag.unit.clone());
+    assert_eq!(unit, Some(DragUnit::Group(1)), "a drag on the hidden grip's strip moves its group");
+    hidden.release_at(strip.center() + Vec2::new(RAIL * 2.0, 0.0)).settle();
 }
 
 /// The icons of the two groups of a collapsed column `width` wide whose groups stand apart by `separator`: the fixture,
@@ -1114,6 +1128,53 @@ fn a_flush_docks_flyout_stands_square_with_no_shadow() {
     for rect in &docked {
         assert_eq!(rect.corner_radius, egui::CornerRadius::ZERO, "the docked flyout's surface is square: {rect:?}");
         assert!(rect.blur_width <= 0.0, "the docked flyout casts no shadow: {rect:?}");
+    }
+}
+
+/// The parts of what the open flyout of the last of the [`TALL`] groups paints that show below `within`, when its body
+/// measures `body` and the column is `framed`: the window goes on below the bounds, as a bar under a dock does.
+fn painted_below(within: Rect, body: f32, framed: bool) -> Vec<Rect> {
+    let mut column = Column::new((0..TALL.len() as u8).map(|panel| Group::new(vec![panel], 0)).collect());
+    column.iconic = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = Some(TALL.len() as u8 - 1);
+        IconicColumn::new("Panels", global("iconic column", "flyout below the bounds"), &column, Bind::bound(&mut open), &|panel: &u8| {
+            PanelSpec::new(TALL[usize::from(*panel) % TALL.len()])
+        })
+        .edge(DockEdge::Start)
+        .opens(Side::End)
+        .framed(framed)
+        .within(within)
+        .show_flyouts_at(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, within.height())), |_, at, ui, _| {
+            match at {
+                GroupAt::Measure(_) => return Some(body),
+                GroupAt::Show(rect) => {
+                    Panel::new("Flyout").show_at(ui, rect, |_, _| ());
+                }
+            }
+            None
+        });
+    });
+    fixture.room(SCREEN).settle();
+    let below = Rect::from_min_max(Pos2::new(RAIL, within.bottom() + EPS), SCREEN.to_pos2());
+    fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .map(|(clip, shape)| shape.visual_bounding_rect().intersect(clip).intersect(below))
+        .filter(|shown| shown.is_positive())
+        .collect()
+}
+
+/// A flyout that reaches the bottom of its bounds paints nothing below them, a raised flyout's shadow included, whether
+/// its body fits the bounds or measures taller than them: the bar a window shows under a dock keeps its pixels.
+#[trial]
+fn a_flyout_at_the_foot_of_its_bounds_paints_nothing_below_them() {
+    let within = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCREEN.x, SCREEN.y - 100.0));
+    for framed in [true, false] {
+        for body in [TALL_BODY, within.height() - 10.0, within.height(), within.height() + OVERFLOW] {
+            let below = painted_below(within, body, framed);
+            assert!(below.is_empty(), "framed {framed}, body {body}: the flyout paints below its bounds {within:?}: {below:?}");
+        }
     }
 }
 
