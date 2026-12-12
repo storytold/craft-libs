@@ -548,6 +548,8 @@ impl CropTool {
                 None
             }
             LeaveFrame::Apply(frame) => {
+                // An upright document never commits a turn, as in `apply_for`.
+                let frame = if document.upright { CropBox::upright(frame.rect) } else { frame };
                 let commit = CropCommit::new(frame, settings, document, units);
                 self.kept = Some((self.session.keep(None, commit.size()), true));
                 Some(CropEvent::Apply(commit))
