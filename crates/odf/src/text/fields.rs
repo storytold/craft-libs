@@ -169,7 +169,9 @@ pub(super) fn instr_of(local: &str, a: &Attrs, picture: impl Fn(&str) -> Option<
                 get(a, "text:ref-name").map(str::trim).filter(|n| !n.is_empty() && n.len() <= MAX_REF_NAME && !n.contains(char::is_whitespace))?;
             Some(match get(a, "text:reference-format").map(str::trim) {
                 Some("page") => format!("PAGEREF {name} \\h"),
-                Some("number" | "number-all-superior" | "number-no-superior") => format!("REF {name} \\r \\h"),
+                Some("number") => format!("REF {name} \\r \\h"),
+                Some("number-all-superior") => format!("REF {name} \\w \\h"),
+                Some("number-no-superior") => format!("REF {name} \\n \\h"),
                 _ => format!("REF {name} \\h"),
             })
         }
@@ -241,11 +243,15 @@ pub(super) fn element(instr: &str, result: &str, data_style: Option<&str>) -> Op
         }
         "REF" | "PAGEREF" => {
             let name = words.next().filter(|n| !n.starts_with('\\') && n.len() <= MAX_REF_NAME)?;
-            let rest: Vec<&str> = words.collect();
+            let has = |switch: &str| words.clone().any(|word| word.eq_ignore_ascii_case(switch));
             let format = if code == "PAGEREF" {
                 "page"
-            } else if rest.iter().any(|s| s.eq_ignore_ascii_case("\\r") || s.eq_ignore_ascii_case("\\n") || s.eq_ignore_ascii_case("\\w")) {
+            } else if has("\\w") {
+                "number-all-superior"
+            } else if has("\\r") {
                 "number"
+            } else if has("\\n") {
+                "number-no-superior"
             } else {
                 "text"
             };
