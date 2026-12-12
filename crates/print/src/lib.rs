@@ -767,7 +767,22 @@ pub(crate) fn whole_dev_mode(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
 /// interface language (`AppleLanguages`) unless `SOFTWARE` is set, in which case it uses `LANG`.
 fn lpstat_with(args: &[&str]) -> std::process::Command {
     let mut c = std::process::Command::new("lpstat");
-    c.args(args).env("LC_ALL", "C").env("LANG", "C").env("SOFTWARE", "Craft");
+    c.args(args);
+    untranslated(&mut c);
+    c
+}
+
+/// Gives a CUPS command the environment that keeps its messages in English (see [`lpstat_with`]).
+/// `lp` needs it as much as `lpstat`: [`job_message`] reads its reply.
+fn untranslated(c: &mut std::process::Command) {
+    c.env("LC_ALL", "C").env("LANG", "C").env("SOFTWARE", "Craft");
+}
+
+/// The `lp` command a job is submitted with, in the untranslated environment.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+pub(crate) fn lp_command() -> std::process::Command {
+    let mut c = std::process::Command::new("lp");
+    untranslated(&mut c);
     c
 }
 
@@ -1206,7 +1221,7 @@ pub(crate) fn send_to_spooler(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(us
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
         let _ = progress;
-        submit_via_with_receipt(std::process::Command::new("lp"), pdf, job, cancel)
+        submit_via_with_receipt(lp_command(), pdf, job, cancel)
     }
     #[cfg(windows)]
     {
