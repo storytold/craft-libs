@@ -427,7 +427,7 @@ pub(crate) struct PointerRelease {
     pub synthesized: bool,
 }
 
-const ALL_BUTTONS: [egui::PointerButton; 5] = [
+pub(crate) const ALL_BUTTONS: [egui::PointerButton; 5] = [
     egui::PointerButton::Primary,
     egui::PointerButton::Secondary,
     egui::PointerButton::Middle,
@@ -743,6 +743,9 @@ fn zoom_wheel_factor(unit: MouseWheelUnit, delta: Vec2, line: f32, page: f32, zo
 pub(crate) struct WheelRead {
     /// The summed scroll of the events without the zoom modifier, in points.
     pub scroll: Vec2,
+    /// The factor the user's line wheel speed (`scale_wheel`) multiplied the last event's delta by; 1 when it left the
+    /// delta as it came. Dividing a line scroll by it gives the device's lines.
+    pub line_speed: f32,
     /// The last event's unit.
     pub unit: WheelUnit,
     /// The last event's phase.
@@ -854,6 +857,7 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<WheelRea
     let (zoom_modifier, zoom_line, zoom_speed) = ctx
         .options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed, options.input_options.scroll_zoom_speed));
     let zoom_page = ctx.content_rect().height();
+    let speed = crate::runtime::frame::root_input(ctx).wheel;
     let is_alt = |key: &Key| matches!(key, Key::AltLeft | Key::AltRight);
     let folded: Vec<(Event, f32)> = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| {
         state
@@ -923,7 +927,8 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<WheelRea
                     Some(before) if before.source.fingers() && !source.fingers() => before.source,
                     _ => source,
                 };
-                read = Some(WheelRead { scroll, unit, phase, mods: Mods::from_egui(&held, os), source, held: held_scroll, held_zoom });
+                let line_speed = scaled_by(MouseWheelUnit::Line, modifiers, speed);
+                read = Some(WheelRead { scroll, line_speed, unit, phase, mods: Mods::from_egui(&held, os), source, held: held_scroll, held_zoom });
             }
         }
         read
@@ -959,15 +964,21 @@ pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool) {
 /// `delta` of a wheel event in `unit` with `modifiers` as the device sent it, before `scale_wheel` multiplied it by the
 /// user's `speed`.
 fn unscaled(unit: MouseWheelUnit, delta: Vec2, modifiers: &egui::Modifiers, speed: crate::runtime::env::WheelSpeed) -> Vec2 {
+    delta / scaled_by(unit, modifiers, speed)
+}
+
+/// The factor `scale_wheel` multiplied the delta of a wheel event in `unit` with `modifiers` by: 1 when it left the
+/// delta as it came.
+fn scaled_by(unit: MouseWheelUnit, modifiers: &egui::Modifiers, speed: crate::runtime::env::WheelSpeed) -> f32 {
     if modifiers.ctrl || modifiers.command || modifiers.mac_cmd {
-        return delta;
+        return 1.0;
     }
     let factor = match unit {
         MouseWheelUnit::Line => speed.line,
         MouseWheelUnit::Point => speed.point,
-        MouseWheelUnit::Page => return delta,
+        MouseWheelUnit::Page => return 1.0,
     };
-    if factor.is_finite() && factor > 0.0 { delta / factor } else { delta }
+    if factor.is_finite() && factor > 0.0 { factor } else { 1.0 }
 }
 
 /// `delta` of a wheel event in `unit` as wheel lines of `line` points, pages being `page` points; zero when it is not
@@ -1265,9 +1276,9 @@ pub(crate) fn button_down(ctx: &Context) -> bool {
     ctx.input(|input| input.pointer.any_down())
 }
 
-/// Where the press that is held down began, while a button is down.
-pub(crate) fn held_press_origin(ctx: &Context) -> Option<Pos2> {
-    ctx.input(|input| if input.pointer.any_down() { input.pointer.press_origin() } else { None })
+/// Whether a pointer button went down in this pass and where the press held down began, while a button is down.
+pub(crate) fn held_press_read(ctx: &Context) -> (bool, Option<Pos2>) {
+    ctx.input(|input| (input.pointer.any_pressed(), if input.pointer.any_down() { input.pointer.press_origin() } else { None }))
 }
 
 /// A plain Left or Right arrow press reached egui this pass, with no modifier held.

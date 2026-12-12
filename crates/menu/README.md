@@ -186,7 +186,11 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
   Alt with a letter opens the menu with that mnemonic. A Mac, also in a browser, has no mnemonics
   and leaves Alt alone; F10 still reaches the in-window bar of a browser. `.keyboard(false)`
   turns the bar's keys off (a modal dialog or the shortcut recorder has them); on `Target::Mac`
-  they are off unless set. `.mnemonics(&[("View", 'W'), ("file.open", 'P')])` names preferred
+  they are off unless set. With `.alt_keys(false)` a tap on Alt does not put the keyboard on the
+  bar, and Alt with a letter opens no menu (a keymap shortcut on it still runs). F10 still puts the
+  keyboard on the bar, a letter on the focused bar still opens its menu, and the titles underline
+  their mnemonics only while the bar has focus. A CJK title still shows its letter after the
+  label, as described below. `.mnemonics(&[("View", 'W'), ("file.open", 'P')])` names preferred
   letters by title as shown or by command id. A label without an ASCII letter or digit takes its
   English label's letter when the item, submenu or menu carries that English label
   (`Item::english`, `Node::english`, `Menu::english`). In a CJK interface language the letter
@@ -197,6 +201,10 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
   chord, else the item's own shortcut, in the shell's names (⌘ glyphs on a Mac). `.target(..)`
   chooses the platform that names the keys of a web build.
 - **Tint and tooltip:** an item's tint shades its row, and its tooltip is the row's tooltip.
+- **Disabled reason:** `Item::disabled_reason(text)` says why a row can't be chosen. While the row is disabled, whether by
+  the item, by its command (the alternate's while its modifiers are held) or by the scope around it, the in-window bar shows
+  `text` as the row's tooltip and its accessible description, and the row stays a keyboard stop so the reason can be read.
+  An enabled row ignores it, and the native macOS menu does too.
 - **Context menus:** `Menu::context(label, &response).show(ui, |ui, _| craft_menu::context::rows(ui, &nodes))`
   shows model rows as command rows.
 - **Quit and Minimize:** without an app Quit item, the Windows and Linux layouts add
