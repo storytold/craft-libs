@@ -302,7 +302,7 @@ impl<'a> VideoScopes<'a> {
                                 plot = plot.automation_key(key.clone());
                             }
                             if look == ScopeCells::Plot {
-                                plot = plot.caption(name);
+                                plot = plot.caption(name.clone());
                             }
                             plot.show_at(ui, plot_rect);
                             return;
