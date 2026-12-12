@@ -504,7 +504,7 @@ pub fn align(v: &str) -> Align {
     }
 }
 
-fn tab_stop(t: &El) -> Option<TabStop> {
+pub(crate) fn tab_stop(t: &El) -> Option<TabStop> {
     let pos = tw(t, "w:pos")?;
     let align = match t.attr("w:val").unwrap_or("left") {
         "center" => TabAlign::Center,
