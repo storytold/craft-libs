@@ -46,6 +46,9 @@ fixture_tests!(
     slices4,
     keyint10,
     open_gop,
+    mbaff_tff,
+    mbaff_bff_cavlc_temporal,
+    mbaff_constrained_intra,
     constrained_intra,
     no8x8dct,
     qp50,
@@ -76,14 +79,17 @@ wide_fixture_tests!(
     high422_intra_cavlc,
     high422_intra_cqm,
     high422_bpyramid,
+    high422_mbaff_bff_cavlc,
     high422_10_bpyramid,
     high422_10_cavlc_temporal,
     high422_10_weightp,
     high422_10_slices_deblock,
     high422_10_qp_low_cavlc,
     high422_10_qp_high,
+    high422_10_mbaff_tff,
     high422_10_crop_350x285,
     high10_bpyramid,
+    high10_mbaff_cavlc,
 );
 
 /// `Decoder::decode` returns 8-bit 4:2:0 pictures only: a 4:2:2 or 10-bit stream fails there as

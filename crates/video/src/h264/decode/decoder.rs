@@ -6,18 +6,19 @@
 //! jobs of later pictures block per row on the reference data they need, so several pictures decode
 //! concurrently (frame-level parallelism).
 
-use crate::h264::decode::dpb::{Dpb, Output, OutputMeta, RefMark};
+use crate::h264::decode::dpb::{DecodedField, Dpb, Output, OutputMeta, RefMark};
 use crate::h264::decode::error::{Error, Result, ensure, invalid, unsupported};
 use crate::h264::decode::params::{Pps, Sps};
-use crate::h264::decode::picture::{Frame, FrameRef, MbKind, MbState, Planes, RefPic, chroma_crop};
+use crate::h264::decode::picture::{Frame, FrameRef, MbKind, MbState, Planes, RefPic, RefSrc, Stored, chroma_crop};
 use crate::h264::decode::pixel::{PicFormat, Pixel};
 use crate::h264::decode::slice::{NalHeader, Poc, PocState, SliceHeader, SliceType, is_new_picture, nal_type};
 use crate::h264::decode::slicedec::{PicState, SliceDecoder};
 use crate::h264::decode::transform::LevelScale;
 use crate::h264::decode::{ChromaFormat, ColorInfo, DecodedPicture, Picture};
 use craft_media::bitstream::{BitReader, annexb_nals, length_prefixed_nals, unescape_rbsp};
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Most pictures one `decode` call may start: a chunk is an access unit, or a few in a transport
@@ -36,6 +37,8 @@ struct SliceJob {
     rbsp: Vec<u8>,
     refs: [Vec<RefPic>; 2],
     ls: Arc<LevelScale>,
+    /// TopFieldOrderCnt and BottomFieldOrderCnt of the picture (field macroblocks of MBAFF frames).
+    field_poc: [i32; 2],
 }
 
 /// A picture whose slices are being collected.
@@ -88,6 +91,8 @@ struct Shared {
     pool_wide: Mutex<Vec<PicState<u16>>>,
     /// Set by [`Decoder::reset`]: jobs still running stop at the next macroblock row.
     cancel: Arc<AtomicBool>,
+    /// Jobs that panicked. Each also reports an internal error, which an earlier error can hide.
+    panics: AtomicU64,
 }
 
 /// H.264 decoder.
@@ -95,7 +100,7 @@ pub struct Decoder {
     spss: Vec<Option<Arc<Sps>>>,
     ppss: Vec<Option<Arc<Pps>>>,
     nal_length_size: Option<usize>,
-    dpb: Dpb<FrameRef>,
+    dpb: Dpb<Stored>,
     poc_state: PocState,
     prev_ref_frame_num: u32,
     /// Pictures started by the current `decode` call (see [`MAX_PICTURES_PER_CALL`]).
@@ -105,7 +110,7 @@ pub struct Decoder {
     active_sps: Option<Arc<Sps>>,
     ls_cache: Vec<(Arc<Pps>, Arc<LevelScale>)>,
     /// Pictures leaving the DPB, converted once their decoding job has finished.
-    out_queue: VecDeque<Output<FrameRef>>,
+    out_queue: VecDeque<Output<Stored>>,
     /// Queued entries per frame id and their summed bytes, kept in step with `out_queue` so the
     /// budget check does not rescan it.
     queued_ids: HashMap<u32, u64>,
@@ -316,7 +321,7 @@ impl Decoder {
     }
 
     /// Decode `data` and convert the pictures ready for output with `out` (`None` leaves one out).
-    fn decode_with<P>(&mut self, data: &[u8], pts: i64, out: impl Fn(&Output<FrameRef>) -> Option<P>) -> Result<Vec<P>> {
+    fn decode_with<P>(&mut self, data: &[u8], pts: i64, out: impl Fn(&Output<Stored>) -> Option<P>) -> Result<Vec<P>> {
         let nals = match self.nal_length_size {
             Some(n) => length_prefixed_nals(data, n)?,
             None => annexb_nals(data),
@@ -339,10 +344,12 @@ impl Decoder {
         let max_queue = self.max_in_flight * 2;
         let mut pics = Vec::new();
         while let Some(o) = self.out_queue.front() {
-            if !o.frame.is_published(o.frame.mb_h() - 1) && self.out_queue.len() <= max_queue {
+            if !o.frame.is_complete() && self.out_queue.len() <= max_queue {
                 break;
             }
             let Some(o) = self.pop_out() else { break };
+            // (also the rows the crop leaves out: the error is recorded before the last row)
+            o.frame.wait_complete();
             pics.extend(out(&o));
         }
         Ok(pics)
@@ -356,7 +363,7 @@ impl Decoder {
     }
 
     /// Output all remaining pictures, converted with `out` while later ones still decode.
-    fn flush_with<P>(&mut self, out: impl Fn(&Output<FrameRef>) -> Option<P>) -> Vec<P> {
+    fn flush_with<P>(&mut self, out: impl Fn(&Output<Stored>) -> Option<P>) -> Vec<P> {
         let _ = self.submit_pending();
         let mut outs = Vec::new();
         self.dpb.flush(&mut outs);
@@ -366,6 +373,12 @@ impl Decoder {
             f.wait_complete();
         }
         pics
+    }
+
+    /// Decoding jobs that panicked so far (counted when the job ends: call after [`Decoder::flush`]).
+    #[cfg(test)]
+    pub(crate) fn caught_panics(&self) -> u64 {
+        self.shared.panics.load(Ordering::Relaxed)
     }
 
     /// Statistics accumulated so far (macroblock counts include finished pictures only).
@@ -380,7 +393,8 @@ impl Decoder {
     }
 
     /// First error reported by a decoding job since the last call (also returned by
-    /// [`Decoder::decode`]); useful after [`Decoder::flush`].
+    /// [`Decoder::decode`]), or an internal error if there was one after it. The error of a picture
+    /// is there before the picture comes out, so none is missed after [`Decoder::flush`].
     pub fn take_error(&mut self) -> Option<Error> {
         self.shared.error.lock().ok().and_then(|mut e| e.take())
     }
@@ -445,9 +459,6 @@ impl Decoder {
         if pps.num_slice_groups > 1 {
             return unsupported("slice groups (FMO)");
         }
-        if sh.field_pic {
-            return unsupported("field pictures");
-        }
         if matches!(sh.slice_type, SliceType::Sp | SliceType::Si) {
             return unsupported("SP/SI slices");
         }
@@ -469,9 +480,9 @@ impl Decoder {
         let Some(pending) = self.pending.as_mut() else {
             return invalid("slice without a started picture");
         };
-        let refs = self.dpb.build_ref_lists(&sh, pending.poc.frame(), sps.max_frame_num(), |e| RefPic {
-            frame: e.frame.clone(),
-            long_term: e.mark == RefMark::Long,
+        let refs = self.dpb.build_field_ref_lists(&sh, pending.poc.frame(), sps.max_frame_num(), |e, parity| match parity {
+            None => frame_ref(&e.frame, e.mark == RefMark::Long, e.poc, e.field_poc),
+            Some(p) => field_ref(&e.frame, p, sh.bottom_field as usize, e.field_mark[p] == RefMark::Long, e.field_poc[p]),
         })?;
         if !sh.slice_type.is_intra() {
             ensure!(!refs[0].is_empty(), "no reference pictures available for inter slice");
@@ -487,7 +498,8 @@ impl Decoder {
             sh.mmcos.len() as u64,
             sh.long_term_reference as u64 + sh.mmcos.iter().filter(|m| m.op == 3 || m.op == 6).count() as u64,
         );
-        pending.slices.push(SliceJob { sh, pps, sps, rbsp, refs, ls });
+        let field_poc = [pending.poc.top, pending.poc.bottom];
+        pending.slices.push(SliceJob { sh, pps, sps, rbsp, refs, ls, field_poc });
         self.stat(|s| {
             if cabac {
                 s.slices_cabac += 1;
@@ -537,12 +549,13 @@ impl Decoder {
         // entry is counted once.
         let pic = shape.bytes().unwrap_or(u64::MAX);
         // Queued bytes minus the queue entries that share a DPB frame (each distinct DPB frame once).
-        let mut ids: Vec<(u32, u64)> = self.dpb.entries.iter().map(|e| (e.frame.id, e.frame.bytes())).collect();
+        let mut ids: Vec<(u32, u64)> = self.dpb.entries.iter().map(|e| (e.frame.id(), e.frame.bytes())).collect();
         ids.sort_unstable();
         ids.dedup();
         let shared = ids.iter().fold(0u64, |n, (id, b)| n.saturating_add(self.queued_ids.get(id).copied().unwrap_or(0).saturating_mul(*b)));
         let queued = self.queued_bytes.saturating_sub(shared);
-        let in_dpb = self.dpb.entries.iter().fold(0u64, |n, e| n.saturating_add(e.frame.bytes()));
+        // (a field held for direct output, C.4.5.2, counts with the DPB)
+        let in_dpb = self.dpb.entries.iter().fold(self.dpb.held().map_or(0, |f| f.bytes()), |n, e| n.saturating_add(e.frame.bytes()));
         let dpb = sps.max_dpb_frames().max(self.dpb.entries.len()) as u64;
         // The DPB (the larger of its new slots and what it holds now), the picture being decoded,
         // and what is in flight or queued.
@@ -557,7 +570,9 @@ impl Decoder {
         if self.call_pictures > MAX_PICTURES_PER_CALL {
             return Err(Error::Invalid("too many pictures in one chunk".into()));
         }
-        // Activate SPS; a change of resolution or sample format flushes the DPB.
+        // Activate SPS; a change of resolution or sample format flushes the DPB. The pictures before
+        // the change are output even when an IDR picture asks for none (C.4.4 infers
+        // no_output_of_prior_pics_flag 1 for the HRD there; its NOTE 3 asks decoders to do better).
         let fmt = pic_format(sps);
         let changed = match &self.active_sps {
             None => true,
@@ -572,6 +587,7 @@ impl Decoder {
         self.active_sps = Some(sps.clone());
         self.dpb.capacity = sps.max_dpb_frames();
         self.dpb.max_reorder = sps.max_num_reorder_frames().min(self.dpb.capacity);
+        self.dpb.poc_type0 = sps.pic_order_cnt_type == 0;
         let mb_w = sps.pic_width_in_mbs as usize;
         let mb_h = sps.frame_height_in_mbs() as usize;
         if sh.idr {
@@ -590,9 +606,9 @@ impl Decoder {
                 // conforming streams; copy the latest decoded frame for concealment.
                 let meta = Arc::new(output_meta(sps, pts, false));
                 let next_id = &mut self.next_id;
-                let poc_state = &mut self.poc_state;
-                let last = self.dpb.entries.iter().filter(|e| !e.non_existing).max_by_key(|e| e.frame.id).map(|e| e.frame.clone());
-                let mut make = |_fnum: u32| {
+                let poc_state = Cell::new(self.poc_state);
+                let last = self.dpb.entries.iter().filter(|e| !e.non_existing).max_by_key(|e| e.frame.id()).map(|e| e.frame.clone());
+                let mut make = |fnum: u32| {
                     let id = *next_id;
                     *next_id += 1;
                     let frame = if fmt.wide() {
@@ -600,20 +616,29 @@ impl Decoder {
                     } else {
                         gap_frame::<u8>(id, last.as_ref(), (mb_w, mb_h), fmt)
                     };
-                    (Arc::new(frame), 0, meta.clone())
+                    (Stored::Frame(Arc::new(frame)), poc_state.get().gap_frame_poc(fnum, sps), meta.clone())
                 };
-                let mut upd = |fnum: u32| poc_state.update_gap_frame(fnum, sps);
+                let mut upd = |fnum: u32| {
+                    let mut state = poc_state.get();
+                    state.update_gap_frame(fnum, sps);
+                    poc_state.set(state);
+                };
                 self.shared.stats.lock().map(|mut s| s.frame_num_gaps += 1).ok();
                 self.dpb.fill_frame_num_gap(self.prev_ref_frame_num, sh.frame_num, max, sps.max_num_ref_frames as usize, &mut make, &mut upd);
+                self.poc_state = poc_state.get();
                 self.prev_ref_frame_num = (sh.frame_num + max - 1) % max;
             }
         }
         let poc = self.poc_state.compute(sh, sps);
-        // MMCO5: the picture's POC becomes relative to itself (tempPicOrderCnt, 8.2.1).
-        let frame_poc = if sh.has_mmco5() { 0 } else { poc.frame() };
+        // The picture decodes with its own order count; MMCO 5 makes it relative to itself
+        // (tempPicOrderCnt) only after decoding, when it is stored (8.2.1).
+        let frame_poc = poc.frame();
         let id = self.next_id;
         self.next_id += 1;
-        let frame = Arc::new(Frame::new(id, frame_poc, mb_w, mb_h, fmt));
+        // A field is a picture of its own with every other line of the frame (frame_height_in_mbs
+        // is even when frame_mbs_only_flag is 0).
+        let pic_mb_h = if sh.field_pic { mb_h / 2 } else { mb_h };
+        let frame = Arc::new(Frame::new(id, frame_poc, mb_w, pic_mb_h, fmt));
         self.pending = Some(PendingPic { frame, sps: sps.clone(), first: sh.clone(), poc, pts, key: sh.idr, slices: Vec::new() });
         Ok(())
     }
@@ -630,10 +655,29 @@ impl Decoder {
         }
         let meta = Arc::new(OutputMeta { draft, ..output_meta(&sps, pts, key) });
         let mut outs = Vec::new();
-        let fpoc = frame.poc;
-        self.dpb.store_picture(&first, frame, fpoc, (sps.max_frame_num(), sps.max_num_ref_frames as usize), meta, &mut outs)?;
+        let limits = (sps.max_frame_num(), sps.max_num_ref_frames as usize);
+        let stored = if first.field_pic {
+            let parity = first.bottom_field as usize;
+            let fpoc = if first.has_mmco5() { 0 } else { frame.poc };
+            let mut fields = [None, None];
+            fields[parity] = Some(frame.clone());
+            let size = (frame.mb_w, frame.mb_h());
+            let fits = |stored: &Stored| stored.pictures().all(|f| (f.mb_w, f.mb_h()) == size);
+            let field = DecodedField { frame: Stored::Fields(fields), poc: fpoc, meta };
+            self.dpb.store_field(&first, field, limits, &mut outs, fits, |stored, _| {
+                if let Stored::Fields(f) = stored {
+                    f[parity] = Some(frame);
+                }
+            })
+        } else {
+            // MMCO5 makes both field order counts relative to the frame's (8.2.1).
+            let base = if first.has_mmco5() { poc.frame() } else { 0 };
+            let field_poc = [poc.top.saturating_sub(base), poc.bottom.saturating_sub(base)];
+            self.dpb.store_frame(&first, Stored::Frame(frame), field_poc, limits, meta, &mut outs)
+        };
+        // pictures output before a failure still go out
         self.emit(outs);
-        Ok(())
+        stored
     }
 
     fn dispatch(&mut self, frame: FrameRef, slices: Vec<SliceJob>, draft: bool) {
@@ -653,20 +697,20 @@ impl Decoder {
         run_job(frame, slices, &shared, draft);
     }
 
-    fn emit(&mut self, outs: Vec<Output<FrameRef>>) {
+    fn emit(&mut self, outs: Vec<Output<Stored>>) {
         for o in &outs {
-            *self.queued_ids.entry(o.frame.id).or_insert(0) += 1;
+            *self.queued_ids.entry(o.frame.id()).or_insert(0) += 1;
             self.queued_bytes = self.queued_bytes.saturating_add(o.frame.bytes());
         }
         self.out_queue.extend(outs);
     }
 
-    fn pop_out(&mut self) -> Option<Output<FrameRef>> {
+    fn pop_out(&mut self) -> Option<Output<Stored>> {
         let o = self.out_queue.pop_front()?;
-        if let Some(n) = self.queued_ids.get_mut(&o.frame.id) {
+        if let Some(n) = self.queued_ids.get_mut(&o.frame.id()) {
             *n = n.saturating_sub(1);
             if *n == 0 {
-                self.queued_ids.remove(&o.frame.id);
+                self.queued_ids.remove(&o.frame.id());
             }
         }
         self.queued_bytes = self.queued_bytes.saturating_sub(o.frame.bytes());
@@ -685,9 +729,9 @@ fn pic_format(sps: &Sps) -> PicFormat {
 
 /// A "non-existing" frame for a frame_num gap (8.2.5.2): never used by conforming streams; a copy
 /// of the latest decoded frame `last` (gray without one of the same size and format) conceals.
-fn gap_frame<T: Pixel>(id: u32, last: Option<&FrameRef>, (mb_w, mb_h): (usize, usize), fmt: PicFormat) -> Frame {
+fn gap_frame<T: Pixel>(id: u32, last: Option<&Stored>, (mb_w, mb_h): (usize, usize), fmt: PicFormat) -> Frame {
     let planes = match last {
-        Some(f) if (f.mb_w, f.mb_h()) == (mb_w, mb_h) && f.fmt == fmt => {
+        Some(f) if f.mb_size() == (mb_w, mb_h) && f.format() == fmt => {
             let mut p = Planes::<T>::new(mb_w * 16, mb_h * 16, fmt);
             let (y, u, v) = f.copy_cropped((0, 0, mb_w * 16, mb_h * 16));
             p.y = y;
@@ -742,21 +786,30 @@ fn run_job_t<T: Pixel>(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, 
             // Nothing will show this picture: publish the remaining rows as they are.
             pic.skip_deblock = true;
         }
+        // before the last row: whoever waits for the picture finds its error
+        if let (Some(e), Ok(mut slot)) = (first_err, shared.error.lock()) {
+            slot.get_or_insert(e);
+        }
         pic.flush_rows(true);
-        (pic, first_err)
+        pic
     }));
-    let (pic, err) = match result {
-        Ok((pic, err)) => (Some(pic), err),
+    let pic = match result {
+        Ok(pic) => Some(pic),
         Err(_) => {
+            shared.panics.fetch_add(1, Ordering::Relaxed);
+            // (an error of damaged data must not hide this one)
+            if let Ok(mut slot) = shared.error.lock() {
+                *slot = Some(Error::Invalid("internal error while decoding a picture".into()));
+            }
             // Make sure readers never block on this frame.
             let fallback = Planes::<T>::gray(frame.width, frame.height, frame.fmt);
             let blank = vec![MbState::default(); frame.mb_w * frame.mb_h()];
             for r in 0..frame.mb_h() {
                 if !frame.is_published(r) {
-                    frame.publish(r, Frame::make_row(&fallback, r, &blank, &|_, _, _| u32::MAX));
+                    frame.publish(r, Frame::make_row(&fallback, r, &blank, &|_, _, _| u64::MAX));
                 }
             }
-            (None, Some(Error::Invalid("internal error while decoding a picture".into())))
+            None
         }
     };
     if let Ok(mut s) = shared.stats.lock() {
@@ -779,9 +832,6 @@ fn run_job_t<T: Pixel>(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, 
             }
         }
     }
-    if let (Some(e), Ok(mut slot)) = (err, shared.error.lock()) {
-        slot.get_or_insert(e);
-    }
     if let (Some(pic), Ok(mut p)) = (pic, pool.lock())
         && p.len() < 4
     {
@@ -790,14 +840,55 @@ fn run_job_t<T: Pixel>(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, 
 }
 
 fn decode_slice<T: Pixel>(s: &SliceJob, pic: &mut PicState<T>) -> Result<()> {
+    pic.field_poc = s.field_poc;
     let mut sd = SliceDecoder::new(&s.sh, &s.pps, &s.sps, pic, &s.refs, &s.ls)?;
-    if s.pps.entropy_coding_mode {
+    let result = if s.pps.entropy_coding_mode {
         sd.decode_cabac(&s.rbsp)
     } else {
         let mut r = BitReader::new(&s.rbsp);
         r.seek_bits(s.sh.header_bits);
         sd.decode_cavlc(&mut r)
+    };
+    if result.is_err() {
+        sd.drop_unfinished();
     }
+    result
+}
+
+/// A stored picture as a reference of a frame: the frame itself, or a field pair woven. A
+/// non-paired field (only reachable through the fallback for missing list entries of
+/// non-conforming streams) stands for both fields, so it has the height of a frame.
+fn frame_ref(stored: &Stored, long_term: bool, poc: i32, field_poc: [i32; 2]) -> RefPic {
+    let src = match stored {
+        Stored::Frame(f) => RefSrc::Whole(f.clone()),
+        Stored::Fields([Some(t), Some(b)]) => RefSrc::Pair(t.clone(), b.clone()),
+        Stored::Fields([Some(f), None] | [None, Some(f)]) => RefSrc::Pair(f.clone(), f.clone()),
+        Stored::Fields([None, None]) => RefSrc::Whole(Arc::new(Frame::from_planes(0, poc, &Planes::<u8>::gray(16, 16, PicFormat::default())))),
+    };
+    RefPic::new(src, long_term, poc, field_poc, stored.view_key(None))
+}
+
+/// Field `parity` of a stored picture as a reference of a field of parity `cur`: a field of a
+/// frame, or a decoded field. A missing field (only reachable through the fallback for missing
+/// list entries of non-conforming streams) is replaced by the other one, whose parity then sets
+/// the view key and the chroma offset.
+fn field_ref(stored: &Stored, parity: usize, cur: usize, long_term: bool, poc: i32) -> RefPic {
+    let (src, parity) = match stored {
+        Stored::Frame(f) => (RefSrc::FieldOf(f.clone(), parity), parity),
+        Stored::Fields(fields) => match [parity, parity ^ 1].into_iter().find_map(|p| fields[p].as_ref().map(|f| (f, p))) {
+            Some((f, p)) => (RefSrc::Whole(f.clone()), p),
+            None => (RefSrc::Whole(Arc::new(Frame::from_planes(0, poc, &Planes::<u8>::gray(16, 16, PicFormat::default())))), parity),
+        },
+    };
+    let mut r = RefPic::new(src, long_term, poc, [poc; 2], stored.view_key(Some(parity)));
+    // Table 8-10: a top field referencing a bottom field moves chroma up by a quarter chroma
+    // sample (-2 in 1/8 units), a bottom field referencing a top field down.
+    r.chroma_dy = match (parity, cur) {
+        (1, 0) => -2,
+        (0, 1) => 2,
+        _ => 0,
+    };
+    r
 }
 
 fn output_meta(sps: &Sps, pts: i64, key: bool) -> OutputMeta {
@@ -817,8 +908,8 @@ fn output_meta(sps: &Sps, pts: i64, key: bool) -> OutputMeta {
 
 /// The output picture of `o` for [`Decoder::decode`]: `None` for a picture that is not 8-bit
 /// 4:2:0.
-fn make_picture(o: &Output<FrameRef>) -> Option<Picture> {
-    if o.frame.fmt != PicFormat::default() {
+fn make_picture(o: &Output<Stored>) -> Option<Picture> {
+    if o.frame.format() != PicFormat::default() {
         return None;
     }
     let (cx, cy, cw, ch) = o.meta.crop;
@@ -846,12 +937,13 @@ fn make_picture(o: &Output<FrameRef>) -> Option<Picture> {
         },
         sar: o.meta.sar,
         draft: o.meta.draft,
+        structure: o.frame.structure(),
     })
 }
 
 /// The output picture of `o` for [`Decoder::decode_pictures`].
-fn make_decoded_picture(o: &Output<FrameRef>) -> DecodedPicture {
-    let fmt = o.frame.fmt;
+fn make_decoded_picture(o: &Output<Stored>) -> DecodedPicture {
+    let fmt = o.frame.format();
     let (cx, cy, cw, ch) = o.meta.crop;
     let crop = (cx as usize, cy as usize, cw as usize, ch as usize);
     let (y, u, v) = if fmt.wide() {
@@ -886,5 +978,6 @@ fn make_decoded_picture(o: &Output<FrameRef>) -> DecodedPicture {
         },
         sar: o.meta.sar,
         draft: o.meta.draft,
+        structure: o.frame.structure(),
     }
 }

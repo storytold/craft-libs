@@ -25,6 +25,9 @@ pub struct Fixture {
 }
 
 const NOISE: &str = "noise=alls=12:allf=t+u";
+/// [`NOISE`] with the fields of a frame from two source frames, top or bottom field first.
+const NOISE_TFF: &str = "noise=alls=12:allf=t+u,tinterlace=interleave_top";
+const NOISE_BFF: &str = "noise=alls=12:allf=t+u,tinterlace=interleave_bottom";
 
 pub const FIXTURES: &[Fixture] = &[
     // Apple VideoToolbox (hardware) encoder streams: different encoder design, generated on macOS only
@@ -285,6 +288,34 @@ pub const FIXTURES: &[Fixture] = &[
         filter: NOISE,
         args: &["-profile:v", "high", "-x264-params", "open-gop=1:keyint=12:bframes=3"],
     },
+    // MBAFF frames (libx264 codes interlaced video as MBAFF, never as field pictures)
+    Fixture {
+        name: "mbaff_tff",
+        source: "testsrc2",
+        width: 352,
+        height: 288,
+        frames: 20,
+        filter: NOISE_TFF,
+        args: &["-profile:v", "high", "-flags", "+ildct+ilme", "-x264-params", "interlaced=1:tff=1:bframes=3:b-pyramid=normal:weightb=1:ref=3"],
+    },
+    Fixture {
+        name: "mbaff_bff_cavlc_temporal",
+        source: "mandelbrot",
+        width: 352,
+        height: 288,
+        frames: 20,
+        filter: NOISE_BFF,
+        args: &["-profile:v", "high", "-flags", "+ildct+ilme", "-x264-params", "interlaced=1:bff=1:cabac=0:bframes=3:direct=temporal:slices=3"],
+    },
+    Fixture {
+        name: "mbaff_constrained_intra",
+        source: "testsrc2",
+        width: 350,
+        height: 280,
+        frames: 12,
+        filter: NOISE_TFF,
+        args: &["-profile:v", "high", "-flags", "+ildct+ilme", "-x264-params", "interlaced=1:tff=1:constrained-intra=1:cqm=jvt:bframes=1"],
+    },
     Fixture {
         name: "constrained_intra",
         source: "testsrc2",
@@ -352,6 +383,18 @@ pub const WIDE_FIXTURES: &[(Fixture, &str)] = &[
             frames: 20,
             filter: NOISE,
             args: &["-profile:v", "high422", "-x264-params", "bframes=3:b-pyramid=normal:ref=3"],
+        },
+        "yuv422p",
+    ),
+    (
+        Fixture {
+            name: "high422_mbaff_bff_cavlc",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 12,
+            filter: NOISE,
+            args: &["-profile:v", "high422", "-flags", "+ildct+ilme", "-x264-params", "interlaced=1:bff=1:cabac=0:bframes=2"],
         },
         "yuv422p",
     ),
@@ -428,6 +471,18 @@ pub const WIDE_FIXTURES: &[(Fixture, &str)] = &[
         },
         "yuv422p10le",
     ),
+    (
+        Fixture {
+            name: "high422_10_mbaff_tff",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 12,
+            filter: NOISE,
+            args: &["-profile:v", "high422", "-flags", "+ildct+ilme", "-x264-params", "interlaced=1:tff=1:bframes=2"],
+        },
+        "yuv422p10le",
+    ),
     // odd cropped height: 4:2:2 chroma is cropped by single lines
     (
         Fixture {
@@ -450,6 +505,18 @@ pub const WIDE_FIXTURES: &[(Fixture, &str)] = &[
             frames: 20,
             filter: NOISE,
             args: &["-profile:v", "high10", "-x264-params", "bframes=3:b-pyramid=normal:weightp=2"],
+        },
+        "yuv420p10le",
+    ),
+    (
+        Fixture {
+            name: "high10_mbaff_cavlc",
+            source: "mandelbrot",
+            width: 352,
+            height: 288,
+            frames: 12,
+            filter: NOISE,
+            args: &["-profile:v", "high10", "-flags", "+ildct+ilme", "-x264-params", "interlaced=1:tff=1:cabac=0:bframes=2"],
         },
         "yuv420p10le",
     ),
@@ -804,6 +871,9 @@ pub fn check_wide_fixture(name: &str) -> Result<bool, String> {
             }
         };
         compare_pictures(&pics, &reference, w, h, pix_fmt).map_err(|e| format!("{name} (threads {threads}): {e}"))?;
+        if pics.iter().any(|p| p.draft) {
+            return Err(format!("{name} (threads {threads}): draft picture without draft mode"));
+        }
         check_order(pics.iter().map(|p| (p.pts, p.key, p.poc))).map_err(|e| format!("{name} (threads {threads}): {e}"))?;
     }
     Ok(true)
