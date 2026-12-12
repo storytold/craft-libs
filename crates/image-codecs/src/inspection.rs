@@ -75,6 +75,15 @@ pub fn inspect_raster(bytes: &[u8]) -> Result<Option<RasterInspection>, CodecErr
     }
     let Some(format) = crate::detect(bytes) else { return Ok(None) };
     let i = match format {
+        Format::MacPaint => RasterInspection {
+            width: crate::codecs::macpaint::WIDTH,
+            height: crate::codecs::macpaint::HEIGHT,
+            channels: 1,
+            bits_per_sample: 1,
+            color_type: RasterColorType::Bitmap,
+            palette: None,
+            transparent_index: None,
+        },
         Format::Png => {
             let rows = crate::PngDecodeRows::new(bytes, &Limits::default())?;
             let h = rows.header();

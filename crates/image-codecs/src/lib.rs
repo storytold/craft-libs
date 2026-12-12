@@ -185,6 +185,7 @@ pub fn decode_as_with(format: Format, bytes: &[u8], opts: &DecodeOptions) -> Res
         Format::Cineon => gated!("dpx", format, dpx::decode_cineon(bytes, l)),
         Format::Dicom => gated!("dicom", format, dicom::decode(bytes, l)),
         Format::Iff => gated!("iff", format, iff::decode(bytes, l)),
+        Format::MacPaint => gated!("macpaint", format, codecs::macpaint::decode(bytes, l)),
         Format::SunRaster => gated!("sunraster", format, sunraster::decode(bytes, l)),
         Format::Sgi => gated!("sgi", format, sgi::decode(bytes, l)),
         Format::JpegLs => gated!("jpegls", format, jpegls::decode(bytes, l)),
@@ -329,6 +330,7 @@ pub fn probe_size(bytes: &[u8]) -> Result<(u32, u32), CodecError> {
             return Ok(if (5..=8).contains(&o) { (h, w) } else { (w, h) });
         }
         Format::WebP => gated!("webp", format, webp::probe(bytes, l))?,
+        Format::MacPaint => (codecs::macpaint::WIDTH, codecs::macpaint::HEIGHT, None),
         Format::OpenExr => gated!("exr", format, exr::probe(bytes, l).map(|(w, h)| (w, h, None)))?,
         #[cfg(all(feature = "avif-decode", not(target_arch = "wasm32")))]
         Format::Avif => codecs::avif_decode::probe(bytes, l).map(|(w, h)| (w, h, None))?,
@@ -633,6 +635,7 @@ pub fn encode(image: &Image, format: Format, opts: &EncodeOptions) -> Result<Vec
         Format::Cineon => gated!("dpx", format, dpx::encode_cineon(image, plan)),
         Format::Dicom => Err(CodecError::unsupported(format, "DICOM is import-only; save as TIFF or PNG instead")),
         Format::Iff => gated!("iff", format, iff::encode(image, plan)),
+        Format::MacPaint => Err(CodecError::unsupported(format, "MacPaint is import-only; save as PNG instead")),
         Format::SunRaster => gated!("sunraster", format, sunraster::encode(image, plan)),
         Format::Sgi => gated!("sgi", format, sgi::encode(image, plan)),
         Format::JpegLs => gated!("jpegls", format, jpegls::encode(image, plan)),

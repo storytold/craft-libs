@@ -43,6 +43,8 @@ pub enum Format {
     Dicom,
     /// Amiga IFF/ILBM (`FORM ... ILBM`): planar bitplanes with a palette or 24-bit RGB.
     Iff,
+    /// MacPaint data forks, raw or MacBinary-wrapped: a monochrome PackBits page.
+    MacPaint,
     /// JPEG 2000 (JP2 container or raw J2K codestream): read-only; see [`ASYMMETRIC_EXCEPTIONS`].
     Jp2,
     /// Sun Raster (`.ras`): 1-, 8-, 24- and 32-bit, uncompressed or RLE.
@@ -82,6 +84,7 @@ pub struct FormatCaps {
 /// Formats that are enabled but intentionally not symmetric, with the reason.
 /// The test-suite asserts that every other enabled format is read+write.
 pub const ASYMMETRIC_EXCEPTIONS: &[(Format, &str)] = &[
+    (Format::MacPaint, "MacPaint is imported to recover legacy monochrome pages; save new or edited images as PNG instead."),
     (
         Format::Xpm,
         "XPM is a legacy Unix icon interchange format. Reading existing XPM icons is supported; writing modern image assets should use PNG instead.",
@@ -128,7 +131,7 @@ const TIFF_LAYOUTS: &[ChannelLayout] = &[L::Gray, L::GrayA, L::Rgb, L::Rgba, L::
 
 impl Format {
     /// Every format known to the crate (enabled or not).
-    pub const ALL: [Format; 27] = [
+    pub const ALL: [Format; 28] = [
         Format::Png,
         Format::Jpeg,
         Format::Jp2,
@@ -153,6 +156,7 @@ impl Format {
         Format::Cineon,
         Format::Dicom,
         Format::Iff,
+        Format::MacPaint,
         Format::SunRaster,
         Format::Sgi,
         Format::JpegLs,
@@ -193,6 +197,7 @@ impl Format {
             Format::Cineon => "Cineon",
             Format::Dicom => "DICOM",
             Format::Iff => "Amiga IFF",
+            Format::MacPaint => "MacPaint",
             Format::Jp2 => "JPEG 2000",
             Format::SunRaster => "Sun Raster",
             Format::Sgi => "SGI",
@@ -227,6 +232,7 @@ impl Format {
             Format::Cineon => &["cin"],
             Format::Dicom => &["dcm", "dicom", "dc3"],
             Format::Iff => &["iff", "lbm", "ilbm"],
+            Format::MacPaint => &["mac", "pntg"],
             Format::Jp2 => &["jp2", "j2k", "j2c", "jpf", "jpx"],
             Format::SunRaster => &["ras", "sun"],
             Format::Sgi => &["sgi", "rgb", "rgba", "bw"],
@@ -259,6 +265,7 @@ impl Format {
             Format::Cineon => "image/x-cin",
             Format::Dicom => "application/dicom",
             Format::Iff => "image/x-iff",
+            Format::MacPaint => "image/x-macpaint",
             Format::Jp2 => "image/jp2",
             Format::SunRaster => "image/x-sun-raster",
             Format::Sgi => "image/x-sgi",
@@ -286,6 +293,7 @@ pub(crate) fn missing_feature(format: Format) -> Option<&'static str> {
         Format::OpenExr => ("exr", cfg!(feature = "exr")),
         Format::Fits => ("fits", cfg!(feature = "fits")),
         Format::Iff => ("iff", cfg!(feature = "iff")),
+        Format::MacPaint => ("macpaint", cfg!(feature = "macpaint")),
         Format::Jp2 => ("jp2", cfg!(feature = "jp2")),
         Format::JpegLs => ("jpegls", cfg!(feature = "jpegls")),
         Format::Pnm => ("pnm", cfg!(feature = "pnm")),
@@ -374,6 +382,7 @@ fn format_caps(format: Format) -> FormatCaps {
         Format::Cineon => FormatCaps { depths: &[S::U16], layouts: &[L::Gray, L::Rgb], alpha: false, ..base },
         Format::Dicom => FormatCaps { read: true, write: false, depths: &[S::U8, S::U16], layouts: &[L::Gray, L::Rgb], alpha: false, ..base },
         Format::Iff => FormatCaps { depths: &[S::U8], layouts: &[L::Rgb, L::Rgba], alpha: true, ..base },
+        Format::MacPaint => FormatCaps { write: false, layouts: &[L::Gray], alpha: false, dpi: true, ..base },
         Format::SunRaster => FormatCaps {
             read: cfg!(feature = "sunraster"),
             write: cfg!(feature = "sunraster"),
@@ -448,7 +457,9 @@ impl PrefixDetector {
 }
 
 /// Identify a format from its leading bytes (magic numbers). TGA has no
-/// magic and is recognized last, by header plausibility.
+/// magic and is recognized by header plausibility. MacPaint requires a complete
+/// structurally valid file and takes precedence over signatures that can occur
+/// in its pattern data, MacBinary filename or unused wrapper trailer.
 ///
 /// JPEG-LS is told from JPEG by the frame header that follows the marker segments, so `bytes`
 /// must reach that header; a buffer that ends before it is reported as [`Format::Jpeg`] when it
@@ -493,6 +504,11 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
     }
     if b.starts_with(b"#?RADIANCE") || b.starts_with(b"#?RGBE") {
         return Some(Format::Hdr);
+    }
+    // Full-page validation is stronger than coincidental ftyp/DICM/footer bytes
+    // in a MacPaint header or MacBinary wrapper. Keep detection feature-independent.
+    if crate::codecs::macpaint::looks_like_macpaint(b) {
+        return Some(Format::MacPaint);
     }
     if b.len() >= 12 && &b[4..8] == b"ftyp" {
         let prefix = &b[..b.len().min(64)];

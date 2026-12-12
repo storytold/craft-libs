@@ -39,6 +39,8 @@ pub enum Format {
     Cineon,
     Dicom,
     Iff,
+    /// A fixed monochrome MacPaint page, including wrappers accepted by the raster codec.
+    MacPaint,
     /// JPEG-LS (ITU-T T.87). Its files start with the same `FF D8 FF` bytes as JPEG files.
     JpegLs,
     Ase,
@@ -110,7 +112,7 @@ const fn availability(feature: bool, supported: bool) -> Availability {
 
 impl Format {
     /// Every known format, including formats whose reader or writer is not enabled in this build.
-    pub const ALL: [Format; 57] = [
+    pub const ALL: [Format; 58] = [
         Self::Pdf,
         Self::Eps,
         Self::PostScript,
@@ -141,6 +143,7 @@ impl Format {
         Self::Cineon,
         Self::Dicom,
         Self::Iff,
+        Self::MacPaint,
         Self::JpegLs,
         Self::Ase,
         Self::Psd,
@@ -203,6 +206,7 @@ impl Format {
             Self::Cineon => &["cin"],
             Self::Dicom => &["dcm", "dicom", "dc3"],
             Self::Iff => &["iff", "lbm", "ilbm"],
+            Self::MacPaint => &["mac", "pntg"],
             Self::JpegLs => &["jls"],
             Self::Ase => &["ase"],
             Self::Psd => &["psd", "psb", "psdt"],
@@ -274,6 +278,7 @@ impl Format {
             Self::Cineon => "image/x-cineon",
             Self::Dicom => "application/dicom",
             Self::Iff => "image/ilbm",
+            Self::MacPaint => "image/x-macpaint",
             Self::JpegLs => "image/jls",
             Self::Ase => "application/x-adobe-swatch-exchange",
             Self::Psd => "image/vnd.adobe.photoshop",
@@ -332,6 +337,7 @@ impl Format {
             Self::Cineon => Codec::Cineon,
             Self::Dicom => Codec::Dicom,
             Self::Iff => Codec::Iff,
+            Self::MacPaint => Codec::MacPaint,
             Self::JpegLs => Codec::JpegLs,
             _ => return None,
         })
@@ -376,7 +382,7 @@ impl Format {
                 file_sequence: false,
             },
             Self::Jxl => capability(raster, false, true, false, false),
-            Self::Pcx | Self::Xpm | Self::Dicom => capability(raster, true, false, false, false),
+            Self::Pcx | Self::Xpm | Self::Dicom | Self::MacPaint => capability(raster, true, false, false, false),
             Self::Tga
             | Self::Ico
             | Self::Pnm
@@ -492,6 +498,12 @@ pub fn detect(name: &str, bytes: &[u8]) -> Option<Format> {
     }
     if let Some(raster) = raster_signature(name, bytes) {
         return Some(raster);
+    }
+    // MacPaint has no strong prefix signature: use the codec's bounded full-page probe,
+    // including its wrapper validation, before falling back to a misleading extension.
+    #[cfg(feature = "raster-codecs")]
+    if craft_image_codecs::detect(bytes) == Some(craft_image_codecs::Format::MacPaint) {
+        return Some(Format::MacPaint);
     }
     if bytes.starts_with(b"silhouette04;") || bytes.starts_with(b"silhouette05;") {
         return Some(Format::Studio);

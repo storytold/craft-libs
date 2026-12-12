@@ -15,7 +15,7 @@ corpus = []
 # Every codec below is on by default; a build that never reads or writes a format can turn
 # `default-features` off and list the ones it needs. A format left out is still detected, and
 # reading or writing it returns `CodecError::Unsupported` naming the feature.
-default = ["dds", "dicom", "dpx", "exr", "fits", "iff", "jp2", "jpegls", "jxl-encode", "pnm", "tga", "tiff", "webp", "xpm"]
+default = ["dds", "dicom", "dpx", "exr", "fits", "iff", "jp2", "jpegls", "jxl-encode", "macpaint", "pnm", "tga", "tiff", "webp", "xpm"]
 dds = []
 dicom = []
 # DPX and Cineon.
@@ -24,6 +24,7 @@ dpx = []
 exr = ["dep:exr"]
 fits = []
 iff = []
+macpaint = []
 jpegls = []
 # Lossless JPEG XL export (zune-jpegxl). Decode is the separate `jxl` feature.
 jxl-encode = ["dep:zune-jpegxl"]

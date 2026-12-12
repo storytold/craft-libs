@@ -29,6 +29,10 @@ fn samples() -> Vec<(Format, Vec<u8>)> {
         v.push((Format::Heif, bytes));
     }
     // Extra variants: interlaced PNG, ASCII PNM, CMYK JPEG.
+    #[cfg(feature = "macpaint")]
+    v.push((Format::MacPaint, include_bytes!("../fixtures/macpaint/mixed.pntg").to_vec()));
+    #[cfg(feature = "macpaint")]
+    v.push((Format::MacPaint, include_bytes!("../fixtures/macpaint/macbinary-ii.bin").to_vec()));
     let img = synth(19, 13, ChannelLayout::Rgb, SampleType::U8, 1, 0.3);
     v.push((Format::Png, encode(&img, Format::Png, &EncodeOptions { png_interlaced: true, ..Default::default() }).unwrap()));
     v.push((Format::Pnm, b"P3\n2 2\n255\n0 1 2 3 4 5 6 7 8 9 10 11\n".to_vec()));
