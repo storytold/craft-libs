@@ -287,5 +287,9 @@ and procedural inputs. The generator and inputs are original contribution
 material, authored with Codex, under MIT OR Apache-2.0. No historical artwork,
 external decoder output or application assets are embedded. The format source
 is the public EA ILBM specification, January 17, 1986 with October 1988 CRNG
-update, BMHD/CMAP/BODY/CRNG/DEST sections and the July 2, 1989 CLUT supplement:
+update, BMHD/CMAP/BODY/CRNG/DEST sections and the CLUT/XBMI supplements:
 <https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap>.
+The unsupported DCOL marker is identified by the public Netpbm `ppmtoilbm`
+manual (January 15, 2022), Description and `-dcbits` sections:
+<https://netpbm.sourceforge.net/doc/ppmtoilbm.html>. No external implementation
+source or DCOL payload layout is used.

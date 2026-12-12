@@ -179,6 +179,11 @@ fn iff_crng_refuses_other_interpretations_without_changing_generic_still_decode(
         (b"CCRT", &[][..]),
         (b"CLUT", &clut[..]),
         (b"DEST", &dest[..]),
+        // A declared direct-color interpretation must not silently become
+        // palette indices, even when its payload cannot be interpreted here.
+        (b"DCOL", &[][..]),
+        // XBMI type 6 reverses black and white (source 0 is white, 1 is black).
+        (b"XBMI", &[0, 6, 0, 72, 0, 72][..]),
     ] {
         let bytes = form(&[(b"BMHD", &bmhd), (id, data), (b"BODY", &[0x40, 0])]);
         assert!(decode(&bytes).is_ok());

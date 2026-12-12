@@ -246,14 +246,15 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   the effective palette, exact source `CMAP`, initial RGB/RGBA image and every
   eight-byte `CRNG` record before `BODY`, in file order. Duplicate palette colors
   retain distinct source indices. Mask-plane and transparent-index alpha survive
-  in the initial image; the original BMHD masking/transparent-color words are
+  in the initial image; the original BMHD masking/transparent-color fields are
   available. Reserved words/flag bits, inactive ranges, signed rates (including
   the historical rate-36 inactive sentinel), and out-of-palette ranges are retained.
   The signed rate unit is 60/16384 steps per second, as specified by EA's
   [ILBM CRNG section (October 1988 update)](https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap#CRNG).
   The combined image, index, palette, range and temporary planar buffers share
   `DecodeOptions::limits.max_alloc`. This API refuses HAM/EHB, deep ILBM, PBM,
-  dual playfields, per-scanline palettes, `DEST`/`CLUT` mappings and `DRNG`/`CCRT`;
+  dual playfields, per-scanline palettes, `DEST`/`CLUT` mappings,
+  `DCOL`/`XBMI` pixel models and `DRNG`/`CCRT`;
   malformed CRNG lengths return `Malformed`. It does not play cycles or write
   indexed/cycling ILBM.
   Generic `decode` still returns only the initial image and discards CRNG.
