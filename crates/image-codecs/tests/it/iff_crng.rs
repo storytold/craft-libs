@@ -163,10 +163,26 @@ fn iff_crng_shares_one_allocation_budget_across_pixels_palettes_and_records() {
 #[test]
 fn iff_crng_refuses_other_interpretations_without_changing_generic_still_decode() {
     let bmhd = header(2, 1, 1, 0, 0);
-    for (id, data) in [(b"CAMG", &0x400u32.to_be_bytes()[..]), (b"PCHG", &[][..]), (b"DRNG", &[][..]), (b"CCRT", &[][..])] {
+    // DEST scatters the one source plane into destination plane 1, so source
+    // index 1 means color register 2. Raw source bits alone cannot represent
+    // the intended palette indices or CRNG behavior without this mapping.
+    let dest = [2, 0, 0, 2, 0, 0, 0, 3];
+    // The published CLUT supplement can transform color channels even for
+    // indexed ILBM. An inverse red table is not captured by CMAP alone.
+    let mut clut = vec![0; 8];
+    clut[3] = 1;
+    clut.extend((0..=255u8).rev());
+    for (id, data) in [
+        (b"CAMG", &0x400u32.to_be_bytes()[..]),
+        (b"PCHG", &[][..]),
+        (b"DRNG", &[][..]),
+        (b"CCRT", &[][..]),
+        (b"CLUT", &clut[..]),
+        (b"DEST", &dest[..]),
+    ] {
         let bytes = form(&[(b"BMHD", &bmhd), (id, data), (b"BODY", &[0x40, 0])]);
         assert!(decode(&bytes).is_ok());
-        assert!(matches!(decode_iff_indexed(&bytes, &DecodeOptions::default()), Err(CodecError::Unsupported { .. })));
+        assert!(matches!(decode_iff_indexed(&bytes, &DecodeOptions::default()), Err(CodecError::Unsupported { .. })), "{id:?}");
     }
     for (planes, mode) in [(6, 0x800u32), (8, 0x800), (6, 0x80), (24, 0)] {
         let bmhd = header(2, 1, planes, 0, 0);

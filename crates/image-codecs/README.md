@@ -253,8 +253,9 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   [ILBM CRNG section (October 1988 update)](https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap#CRNG).
   The combined image, index, palette, range and temporary planar buffers share
   `DecodeOptions::limits.max_alloc`. This API refuses HAM/EHB, deep ILBM, PBM,
-  dual playfields, per-scanline palettes and `DRNG`/`CCRT`; malformed CRNG lengths
-  return `Malformed`. It does not play cycles or write indexed/cycling ILBM.
+  dual playfields, per-scanline palettes, `DEST`/`CLUT` mappings and `DRNG`/`CCRT`;
+  malformed CRNG lengths return `Malformed`. It does not play cycles or write
+  indexed/cycling ILBM.
   Generic `decode` still returns only the initial image and discards CRNG.
 
 * **Camera raw files** (DNG, CR2, NEF, ARW… which are TIFF-structured) are recognised and refused

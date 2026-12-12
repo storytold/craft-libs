@@ -410,7 +410,8 @@ pub fn bmp_palette(bytes: &[u8]) -> Result<Option<Vec<[u8; 3]>>, CodecError> {
 ///
 /// This does not animate cycles or change [`decode`], which returns a still and
 /// does not preserve CRNG. Only 1–8-plane, single-playfield ILBM is accepted;
-/// HAM, EHB, deep ILBM, PBM, per-scanline palettes, DRNG and CCRT are unsupported.
+/// HAM, EHB, deep ILBM, PBM, per-scanline palettes, DEST/CLUT mappings, DRNG and
+/// CCRT are unsupported.
 /// CRNG records must be eight bytes and precede BODY. Inactive records, unusual
 /// rates, reserved bits, and ranges outside the palette are retained verbatim.
 /// `opts.limits.max_alloc` bounds the combined output image, indices, palettes,

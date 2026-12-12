@@ -93,9 +93,9 @@ struct IndexedData {
 /// interpret its CRNG instructions without guessing indices from RGB colors.
 ///
 /// This is data recovery, not animation playback or an indexed ILBM writer.
-/// HAM, EHB, deep images, PBM, dual playfields, per-scanline palettes and other
-/// cycling models are outside this API. [`crate::decode`] retains its existing
-/// broader still-image support.
+/// HAM, EHB, deep images, PBM, dual playfields, per-scanline palettes, DEST/CLUT
+/// mappings and other cycling models are outside this API. [`crate::decode`]
+/// retains its existing broader still-image support.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IffIndexedImage {
     image: Image,
@@ -317,6 +317,11 @@ pub(crate) fn decode_indexed(b: &[u8], limits: &Limits) -> Result<IffIndexedImag
             indexed.range_count = indexed.range_count.checked_add(1).ok_or_else(|| bad("too many CRNG chunks"))?;
         } else if matches!(id, b"DRNG" | b"CCRT") {
             return Err(unsupported("indexed CRNG recovery does not interpret DRNG or CCRT"));
+        } else if matches!(id, b"DEST" | b"CLUT") {
+            // ILBM DEST scatters source planes into destination color indices;
+            // the published ILBM.CLUT supplement translates color values.
+            // Raw indices and CMAP alone cannot describe either interpretation.
+            return Err(unsupported("indexed CRNG recovery does not interpret DEST or CLUT mappings"));
         }
         Ok(())
     })?;
