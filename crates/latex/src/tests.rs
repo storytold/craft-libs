@@ -732,6 +732,51 @@ fn a_label_in_text_still_anchors() {
 }
 
 #[test]
+fn a_label_with_a_comment_before_its_argument_still_anchors() {
+    let src = "\\begin{equation}\\label% note\n{eq:main} a^2+b^2=c^2 \\end{equation} By \\eqref{eq:main}.";
+    let ps = paras(src);
+    let anchors: Vec<&str> =
+        ps.iter().flat_map(|p| p.inlines.iter()).filter_map(|i| if let Inline::Anchor(n) = i { Some(n.as_str()) } else { None }).collect();
+    assert_eq!(anchors, ["eq:main"], "{:?}", ps.iter().map(|p| &p.inlines).collect::<Vec<_>>());
+    let tex = export(&import(src.as_bytes()));
+    assert!(tex.contains(r"\hypertarget{eq:main}"), "{tex}");
+}
+
+#[test]
+fn a_comment_inside_a_math_label_name_is_removed() {
+    let src = "\\begin{equation}\\label{eq:ma% note\n  in} a=1 \\end{equation} By \\eqref{eq:main}.";
+    let ps = paras(src);
+    let anchors: Vec<&str> =
+        ps.iter().flat_map(|p| p.inlines.iter()).filter_map(|i| if let Inline::Anchor(n) = i { Some(n.as_str()) } else { None }).collect();
+    assert_eq!(anchors, ["eq:main"], "{:?}", ps.iter().map(|p| &p.inlines).collect::<Vec<_>>());
+    assert!(ps.iter().flat_map(|p| p.inlines.iter()).any(|i| matches!(i, Inline::Text(_, f) if f.link.as_deref() == Some("#eq:main"))));
+}
+
+#[test]
+fn a_control_word_inside_a_math_label_name_matches_the_reference_target() {
+    let src = r"\begin{equation}\label{eq:\TeX} a=1 \end{equation} By \eqref{eq:\TeX}.";
+    let ps = paras(src);
+    let anchors: Vec<&str> =
+        ps.iter().flat_map(|p| p.inlines.iter()).filter_map(|i| if let Inline::Anchor(n) = i { Some(n.as_str()) } else { None }).collect();
+    assert_eq!(anchors, ["eq:TeX"], "{:?}", ps.iter().map(|p| &p.inlines).collect::<Vec<_>>());
+    assert!(ps.iter().flat_map(|p| p.inlines.iter()).any(|i| matches!(i, Inline::Text(_, f) if f.link.as_deref() == Some("#eq:TeX"))));
+    let tex = export(&import(src.as_bytes()));
+    assert!(tex.contains(r"\hypertarget{eq:TeX}") && tex.contains(r"\hyperlink{eq:TeX}{eq:TeX}"), "{tex}");
+}
+
+#[test]
+fn an_escaped_percent_inside_a_math_label_name_stays_literal() {
+    let src = r"\begin{equation}\label{eq:100\%} a=1 \end{equation} By \eqref{eq:100\%}.";
+    let ps = paras(src);
+    let anchors: Vec<&str> =
+        ps.iter().flat_map(|p| p.inlines.iter()).filter_map(|i| if let Inline::Anchor(n) = i { Some(n.as_str()) } else { None }).collect();
+    assert_eq!(anchors, ["eq:100%"], "{:?}", ps.iter().map(|p| &p.inlines).collect::<Vec<_>>());
+    assert!(ps.iter().flat_map(|p| p.inlines.iter()).any(|i| matches!(i, Inline::Text(_, f) if f.link.as_deref() == Some("#eq:100%"))));
+    let tex = export(&import(src.as_bytes()));
+    assert!(tex.contains(r"\hypertarget{eq:100\%}") && tex.contains(r"\hyperlink{eq:100\%}"), "{tex}");
+}
+
+#[test]
 fn a_starred_line_break_shows_no_star() {
     // `\\*` (a line break with no page break after it) left its `*` in the text.
     for src in ["a\\\\*b", "a\\\\*[3pt]b", "a\\\\b"] {

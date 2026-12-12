@@ -996,21 +996,50 @@ pub fn parse(src: &str) -> Flow {
     Flow { blocks, meta }
 }
 
+/// Skip a `%` comment: to the end of the line, the line end, and the next line's leading
+/// blanks, as `Lexer::comment` does.
+fn skip_comment(chars: &[char], i: &mut usize) {
+    while *i < chars.len() && chars[*i] != '\n' {
+        *i += 1;
+    }
+    if *i < chars.len() {
+        *i += 1;
+    }
+    while *i < chars.len() && matches!(chars[*i], ' ' | '\t') {
+        *i += 1;
+    }
+}
+
+/// Skip whitespace and comments in a math token's source.
+fn skip_ws_and_comments(chars: &[char], i: &mut usize) {
+    loop {
+        let mut skipped = false;
+        while *i < chars.len() && chars[*i].is_whitespace() {
+            *i += 1;
+            skipped = true;
+        }
+        if chars.get(*i) == Some(&'%') {
+            skip_comment(chars, i);
+            skipped = true;
+        }
+        if !skipped {
+            break;
+        }
+    }
+}
+
 /// The `\label{...}` names in a math token's source, in order. `latex_to_linear` drops
 /// `\label` and `\tag` arguments, so label names are recovered from the raw source here;
-/// `\tag` stays dropped. Braces inside a name are dropped, as `raw_text` drops them for a
-/// text `\label`, so the anchor matches the `#name` a `\ref` links to.
+/// `\tag` stays dropped. Each argument is normalized through `raw_text(tokenize(..))`,
+/// exactly as a text `\label` is read by `arg_raw`, so the anchor matches the `#name`
+/// a `\ref` links to (comments removed, `\TeX` becomes `TeX`, `\%` stays `%`).
 fn math_labels(m: &str) -> Vec<String> {
     let chars: Vec<char> = m.chars().collect();
     let mut labels = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         match chars[i] {
-            '%' => {
-                while i < chars.len() && chars[i] != '\n' {
-                    i += 1;
-                }
-            }
+            '%' => skip_comment(&chars, &mut i),
             '\\' => {
                 // A control symbol (`\\`, `\{`, `\%`…) is not a control word.
                 if !chars.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
@@ -1026,44 +1055,41 @@ fn math_labels(m: &str) -> Vec<String> {
                 if chars.get(start..j) != Some(&['l', 'a', 'b', 'e', 'l'][..]) {
                     continue;
                 }
-                while i < chars.len() && chars[i].is_whitespace() {
-                    i += 1;
-                }
+                skip_ws_and_comments(&chars, &mut i);
                 if chars.get(i) != Some(&'{') {
                     continue;
                 }
                 i += 1;
+                let arg_start = i;
                 let mut depth = 1;
-                let mut name = String::new();
                 while i < chars.len() && depth > 0 {
-                    let c = chars[i];
-                    i += 1;
-                    match c {
-                        '{' => depth += 1,
-                        '}' => depth -= 1,
-                        '%' => {
-                            while i < chars.len() && chars[i] != '\n' {
+                    match chars[i] {
+                        // An escaped character or a control word never opens or closes the group.
+                        '\\' => {
+                            i += 1;
+                            if chars.get(i).is_some_and(|c| c.is_ascii_alphabetic()) {
+                                while i < chars.len() && chars[i].is_ascii_alphabetic() {
+                                    i += 1;
+                                }
+                            } else if i < chars.len() {
                                 i += 1;
                             }
                         }
-                        '\\' => match chars.get(i) {
-                            Some(&n) if n.is_ascii_alphabetic() => {
-                                name.push('\\');
-                                while i < chars.len() && chars[i].is_ascii_alphabetic() {
-                                    name.push(chars[i]);
-                                    i += 1;
-                                }
-                            }
-                            Some(&n) => {
-                                name.push(n);
-                                i += 1;
-                            }
-                            None => {}
-                        },
-                        _ => name.push(c),
+                        '{' => {
+                            depth += 1;
+                            i += 1;
+                        }
+                        '}' => {
+                            depth -= 1;
+                            i += 1;
+                        }
+                        '%' => skip_comment(&chars, &mut i),
+                        _ => i += 1,
                     }
                 }
-                let name = name.trim().to_string();
+                let arg_end = if depth == 0 { i - 1 } else { i };
+                let arg: String = chars.get(arg_start..arg_end).unwrap_or_default().iter().collect();
+                let name = raw_text(&tokenize(&arg));
                 if !name.is_empty() {
                     labels.push(name);
                 }
