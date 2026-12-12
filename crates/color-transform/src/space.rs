@@ -231,7 +231,7 @@ mod tests {
             }
             close(&space.from_xyz().mul(&m), &Mat3::IDENTITY.0, 1e-12);
         }
-        assert_eq!(RgbSpace { white: ap0.b, ..ap0 }.to_xyz(), Mat3::IDENTITY);
+        assert_eq!(RgbSpace { white: Xy::new(0.31, -0.33), ..ap0 }.to_xyz(), Mat3::IDENTITY);
         assert_eq!(RgbSpace { b: Xy::new(0.1, 0.0), ..ap0 }.to_xyz(), Mat3::IDENTITY);
     }
 
