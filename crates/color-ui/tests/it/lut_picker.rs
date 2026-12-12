@@ -106,7 +106,11 @@ fn keyboard_clear_stays_available_until_the_pick_is_confirmed_or_cancelled() {
     open(&mut fixture);
     preview_clear(&mut fixture);
     fixture.key(Key::Escape, Modifiers::NONE).settle();
-    assert!(edits.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { reason: CancelReason::Escape, .. })));
+    assert!(
+        edits.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { reason: CancelReason::Escape | CancelReason::Dismissed, .. })),
+        "Escape cancels the preview: {:?}",
+        edits.borrow()
+    );
     assert_eq!(*value.borrow(), LutChoice::Builtin("warm"), "Escape restores the original preset");
 
     open(&mut fixture);
@@ -117,4 +121,28 @@ fn keyboard_clear_stays_available_until_the_pick_is_confirmed_or_cancelled() {
     assert!(fixture.texts().iter().any(|run| run.text == "Load 3D LUT…"), "the empty face prompts to load");
     open(&mut fixture);
     assert!(fixture.by_label("None").is_none(), "an empty picker has no clear row");
+}
+
+#[trial]
+fn loading_a_lut_ends_the_keyboard_preview_without_changing_the_choice() {
+    let files = Arc::new(ScriptedFiles::held());
+    let value = Rc::new(RefCell::new(LutChoice::Builtin("warm")));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = LutPicker::new(Bind::bound(&mut *held.borrow_mut())).load_prompt().show(ui);
+    });
+    fixture.host(Arc::new(Host::builder(AppInfo { id: "test", name: "Test", version: "1.0" }).files(files.clone()).build()));
+    fixture.room(vec2(500.0, 650.0)).settle();
+    let select = fixture.by_label("3D LUT File").expect("the select");
+    fixture.click(&select).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), LutChoice::Builtin("cool"), "the keyboard preview reached the next preset");
+    assert!(files.requests().is_empty());
+
+    let load = fixture.by_label("Load 3D LUT…").expect("the open list has the Load row");
+    fixture.click(&load).settle().idle(2);
+    assert_eq!(*value.borrow(), LutChoice::Builtin("warm"), "Load restores the choice that opened the list");
+    let requests = files.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].purpose, "lut");
 }

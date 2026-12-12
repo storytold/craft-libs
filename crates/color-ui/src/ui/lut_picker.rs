@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, EditEvents, Metrics, Mixed, Proposal, Sense};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, Metrics, Mixed, Proposal, Sense};
 use craft_cms::lutfile::{LutError, LutFile};
 use craft_host::{PickId, PickRequest, Picked};
 use craft_ui::contract::{
@@ -349,10 +349,16 @@ impl Component for LutPicker<'_> {
         let out = ui.child("select", cx.rect, self.select(&words, shown, &entries));
         let mut adopted = EditEvents::new();
         for event in &out.events {
-            match event.value() {
-                Some(Row::Load) => self.load_asked |= matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }),
-                Some(Row::Choice(_)) => adopted.push(event.clone()),
-                None => {}
+            match event {
+                EditEvent::Commit { id, before, after: Row::Load, .. } => {
+                    self.load_asked = true;
+                    // Load is a command. Restore the original choice before the file picker opens.
+                    adopted.push(EditEvent::cancel(*id, CancelReason::Dismissed, Some(before.clone())));
+                }
+                EditEvent::Set { after: Row::Load, .. } => self.load_asked = true,
+                EditEvent::Update { value: Row::Load, .. } => {}
+                // Begin saves the choice before keyboard previews; Cancel restores that choice.
+                _ => adopted.push(event.clone()),
             }
         }
         let adopted = EditResponse::lifted(out.response().clone(), adopted, None);
