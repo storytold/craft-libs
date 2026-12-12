@@ -36,6 +36,9 @@ pub(super) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_
         keyboard_toggle(ui, env, state);
     });
     holds(ui, env, state);
+    if state.can_edit(env) {
+        Text::new(env.text.words().edit_shortcut_hint.clone()).id_salt("shortcutEditHint").shade(Shade::Faint).show(ui);
+    }
 }
 
 /// With the app's hold setting: the Hold Shortcuts switch, the delay while it is on, and the sentence that says what
