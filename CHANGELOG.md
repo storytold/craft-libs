@@ -108,6 +108,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
   a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
 
+### craft-media: the samples an MP4 or MOV file cut short still holds
+
+- `isobmff::Track::held_samples` gives a track's samples up to the last one whose bytes are in the file, so an app can
+  play a file cut short (a recording that stopped, a download that did not finish) to its end. `Track::samples` and the
+  durations stay as the file declares them.
+- `Track::sample_at_pts`, `Track::sample_at_presentation_time` and `Mp4File::sample_at_pts` go by these samples in a
+  file cut short: a time after the cut gives the last sample the file holds, not one that fails to read. Whole files,
+  and files of which only the headers were opened, read as before.
+
 ### craft-media-source: a video stream's Dolby Vision configuration
 
 - `VideoStreamInfo::dolby_vision`, an `Option<craft_media::dolby_vision::DolbyVisionSummary>`, is the Dolby Vision
