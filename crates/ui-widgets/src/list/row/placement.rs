@@ -371,7 +371,8 @@ impl ListRow<'_> {
     /// The room on each side of a row's thumbnails that the frame round its targeted thumbnails takes, which lies
     /// outside them: the brackets' outset and half their line, or the ring's outset with its line inside; 0 when the
     /// row shows no targeted thumbnail. A `thumbnails_only` row keeps this room, so the row's clip does not cut the
-    /// frame. Whole points, so the thumbnails stay on whole points.
+    /// frame. Reserve the outset in whole points, plus half a point for placement rounding a thumbnail origin in
+    /// either direction. Measurement and placement use this same room, including for fractional thumbnail sizes.
     pub(super) fn target_room(&self, sizes: &Sizes) -> f32 {
         let targeted = self.shows_thumbs(sizes) && (0..=self.extras.len()).any(|at| self.targets.contains(target_at(at)));
         if !targeted {
@@ -381,7 +382,7 @@ impl ListRow<'_> {
             ThumbTargetLook::Brackets => sizes.tight + sizes.line(StrokeWidth::Medium) / 2.0,
             ThumbTargetLook::Ring => sizes.tight.max(2.0 * sizes.thumb_frame),
         };
-        room.ceil()
+        room.ceil() + 0.5
     }
 
     /// The width of the leading part: every thumbnail and what is between them, the leading text's slot, or the icon;
