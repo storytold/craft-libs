@@ -30,6 +30,8 @@ mod iff_container;
 #[cfg(feature = "iff")]
 mod iff_crng;
 #[cfg(feature = "iff")]
+mod iff_cycle;
+#[cfg(feature = "iff")]
 mod iff_ehb;
 #[cfg(feature = "iff")]
 mod iff_ham6;

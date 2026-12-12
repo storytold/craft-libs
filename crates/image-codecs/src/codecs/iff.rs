@@ -331,6 +331,18 @@ pub(crate) fn decode_indexed(b: &[u8], limits: &Limits) -> Result<IffIndexedImag
     Ok(IffIndexedImage { image, indexed })
 }
 
+pub(crate) fn has_color_cycling(b: &[u8]) -> Result<bool, CodecError> {
+    if !looks_like_iff(b) {
+        return Err(bad("not an IFF/ILBM file (no FORM ... ILBM)"));
+    }
+    let mut present = false;
+    walk_chunks(b, |id, _| {
+        present |= matches!(id, b"CRNG" | b"DRNG" | b"CCRT");
+        Ok(())
+    })?;
+    Ok(present)
+}
+
 fn decode_chunks(b: &[u8], limits: &Limits, chunks: Chunks<'_>, mut indexed: Option<&mut IndexedData>) -> Result<Image, CodecError> {
     let h = parse_header(chunks.bmhd, b.get(8..12) == Some(b"PBM "))?;
     let (mut ehb, mut ham) = (false, false);

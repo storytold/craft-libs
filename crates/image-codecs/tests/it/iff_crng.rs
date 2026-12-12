@@ -1,6 +1,6 @@
 //! Original generated ILBM/CRNG inputs, MIT OR Apache-2.0; see ATTRIBUTION.md.
 //! Layout from EA ILBM (1986, CRNG update 1988), BMHD/CMAP/BODY/CRNG sections.
-use craft_image_codecs::{CodecError, DecodeOptions, Limits, decode, decode_iff_indexed};
+use craft_image_codecs::{CodecError, DecodeOptions, Limits, decode, decode_iff_indexed, iff_has_color_cycling};
 
 fn chunk(bytes: &mut Vec<u8>, id: &[u8; 4], data: &[u8]) {
     bytes.extend_from_slice(id);
@@ -217,4 +217,22 @@ fn iff_crng_rejects_bad_record_lengths_and_hostile_containers_without_panics() {
             let _ = decode_iff_indexed(data, &options);
         });
     }
+}
+
+#[test]
+fn iff_crng_presence_query_reports_unsupported_records_without_decoding_pixels() {
+    let bmhd = header(2, 1, 1, 0, 0);
+    for id in [b"CRNG", b"DRNG", b"CCRT"] {
+        // Payload interpretation and empty pixel data do not hide the declaration.
+        let bytes = form(&[(b"BMHD", &bmhd), (id, &[1]), (b"BODY", &[])]);
+        assert!(iff_has_color_cycling(&bytes).unwrap());
+        assert!(decode_iff_indexed(&bytes, &DecodeOptions::default()).is_err());
+    }
+    let mut bytes = form(&[(b"BMHD", &bmhd), (b"BODY", &[0x40, 0])]);
+    chunk(&mut bytes, b"CRNG", &[1]);
+    finish(&mut bytes);
+    assert!(!iff_has_color_cycling(&bytes).unwrap(), "post-BODY records do not describe the image");
+    bytes.pop(); // container padding is still checked, even after BODY
+    finish(&mut bytes);
+    assert!(matches!(iff_has_color_cycling(&bytes), Err(CodecError::Malformed { .. })));
 }

@@ -293,3 +293,15 @@ The unsupported DCOL marker is identified by the public Netpbm `ppmtoilbm`
 manual (January 15, 2022), Description and `-dcbits` sections:
 <https://netpbm.sourceforge.net/doc/ppmtoilbm.html>. No external implementation
 source or DCOL payload layout is used.
+
+## CRNG palette playback tests
+
+`crates/image-codecs/tests/it/iff_cycle.rs` contains original procedural palettes,
+raw records and expected palette permutations, authored with Codex under
+MIT OR Apache-2.0. Rate/direction/sentinel relationships come from the EA ILBM
+CRNG specification's October 1988 update:
+<https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap#CRNG>.
+Exact boundary examples use rational arithmetic. Disjoint-only validation,
+elapsed-time phase, no-op handling and explicit ambiguity refusals are documented
+API policy, not copied historical application behavior. No external code,
+historical art or reference-renderer output is included.

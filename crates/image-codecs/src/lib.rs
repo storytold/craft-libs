@@ -53,6 +53,8 @@ pub use crate::codecs::exr_cryptomatte::{cryptomatte_id, cryptomatte_key, crypto
 pub use crate::codecs::gif_frames::{AnimationFrame, MAX_GIF_FRAMES};
 #[cfg(feature = "iff")]
 pub use crate::codecs::iff::{IffColorRange, IffIndexedImage};
+#[cfg(feature = "iff")]
+pub use crate::codecs::iff_cycle::IffPaletteCycle;
 pub use crate::codecs::jpeg::validate_jpeg_rgba8;
 pub use crate::codecs::png::{
     PngDecodeRows, PngExtras, PngHeader, PngPalette, PngRowSink, PngRows, SharedBytes, encode_indexed as encode_png_indexed,
@@ -419,6 +421,17 @@ pub fn bmp_palette(bytes: &[u8]) -> Result<Option<Vec<[u8; 3]>>, CodecError> {
 #[cfg(feature = "iff")]
 pub fn decode_iff_indexed(bytes: &[u8], opts: &DecodeOptions) -> Result<IffIndexedImage, CodecError> {
     crate::codecs::iff::decode_indexed(bytes, &opts.limits)
+}
+
+/// Reports whether a pre-BODY CRNG, DRNG or CCRT chunk is present.
+///
+/// This validates IFF container boundaries without decoding pixels or
+/// interpreting cycling payloads. `true` does not establish active or supported
+/// playback: inactive/default records and unsupported cycling models also count.
+/// Callers can use it to report playback limitations when falling back to a still.
+#[cfg(feature = "iff")]
+pub fn iff_has_color_cycling(bytes: &[u8]) -> Result<bool, CodecError> {
+    crate::codecs::iff::has_color_cycling(bytes)
 }
 
 /// Encodes `indices` (row-major, one byte per pixel) as an 8-bit palette BMP with the colour

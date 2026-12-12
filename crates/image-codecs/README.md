@@ -259,6 +259,23 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   indexed/cycling ILBM.
   Generic `decode` still returns only the initial image and discards CRNG.
 
+  `IffPaletteCycle::new(palette, raw_records)` separately validates a playback
+  plan from 1–256 RGB entries and persisted eight-byte CRNG records.
+  `palette_at(Duration)` returns only the palette at accumulated active playback
+  time; it never copies pixels. It uses exact integer rate arithmetic, starting
+  at the original palette and applying only completed steps. Query order and
+  skipped frames do not alter phase. Normal cycles move colors toward higher
+  registers; the reverse flag moves them lower. Inactive, zero-rate, rate-36 and
+  singleton records are no-ops, and reserved first words are ignored. Moving
+  ranges with negative rates, unknown flag bits, reversed/out-of-palette bounds
+  or overlaps return an explicit `Unsupported` error. The specification leaves
+  overlap order and clock phase undefined; these are deliberate API boundaries,
+  not claims about a historic application's timer. Callers retain source indices
+  and per-pixel alpha, pause by freezing elapsed time, resume from that duration,
+  and reset to zero. `iff_has_color_cycling` detects pre-BODY CRNG/DRNG/CCRT
+  declarations without decoding pixels, so an unsupported-playback still fallback
+  can report its limitation. Presence alone does not establish active playback.
+
 * **Camera raw files** (DNG, CR2, NEF, ARW… which are TIFF-structured) are recognised and refused
   with `CodecError::Unsupported`: they are sensor data, not flat images. `photocraft-raw` decodes
   and develops them, and `photocraft-io` routes them there.
