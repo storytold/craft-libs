@@ -403,50 +403,22 @@ fn knot(t: f32, k: &[f32; KNOTS]) -> f32 {
     k[i] + (k[i + 1] - k[i]) * (x - i as f32)
 }
 
-/// Applies Shadows and Highlights (−100 … 100) to straight RGBA pixels encoded with `enc`
-/// (`Encoding::of(DevelopInputs::encoding_gamma)`). The filter is deterministic, so it reads no grain seed.
-pub(crate) fn apply(px: &mut [[f32; 4]], w: usize, h: usize, shadows: f32, highlights: f32, enc: Encoding) {
-    let Some(tone) = LocalTone::new(shadows, highlights) else { return };
-    if w < 2 || h < 2 {
-        return;
-    }
-    let u = Plane { w, h, v: px.iter().map(|q| (luma([0, 1, 2].map(|c| enc.decode(q[c]))).max(0.0) + LOG_FLOOR).log2()).collect() };
-    // The filter on a copy at most WORK_SIDE across (box-averaged in log).
-    let f = w.max(h).div_ceil(WORK_SIDE).max(1);
-    let small = if f == 1 { Plane { w, h, v: u.v.clone() } } else { shrink(&u, f) };
-    let mut o = Plane { w: small.w, h: small.h, v: small.v.clone() };
-    for pass in &tone.passes {
-        o = pass.run(&o);
-    }
-    // The change in log luminance, at full size.
-    let change: Vec<f32> = if f == 1 {
-        o.v.iter().zip(&u.v).map(|(a, b)| a - b).collect()
-    } else {
-        let d: Vec<f32> = o.v.iter().zip(&small.v).map(|(a, b)| a - b).collect();
-        guided_upsample(&small, &d, &u)
-    };
-    par_rows(px, w, 1, |y, row| {
-        for (x, q) in row.iter_mut().enumerate() {
-            let gain = change[y * w + x].exp2();
-            for c in 0..3 {
-                q[c] = enc.encode(enc.decode(q[c]) * gain);
-            }
-        }
-    });
+fn log_luma(q: &[f32; 4], enc: Encoding) -> f32 {
+    (luma([0, 1, 2].map(|c| enc.decode(q[c]))).max(0.0) + LOG_FLOOR).log2()
 }
 
-/// `u` averaged over `f × f` blocks.
-fn shrink(u: &Plane, f: usize) -> Plane {
-    let (sw, sh) = (u.w.div_ceil(f), u.h.div_ceil(f));
+/// Source log luminance averaged over frame-aligned `f × f` blocks.
+fn shrink(w: usize, h: usize, f: usize, sample: impl Fn(usize, usize) -> f32 + Sync) -> Plane {
+    let (sw, sh) = (w.div_ceil(f), h.div_ceil(f));
     let mut v = vec![0.0f32; sw * sh];
     par_rows(&mut v, sw, 1, |y, row| {
         for (x, o) in row.iter_mut().enumerate() {
             let (x0, y0) = (x * f, y * f);
-            let (x1, y1) = ((x0 + f).min(u.w), (y0 + f).min(u.h));
+            let (x1, y1) = ((x0 + f).min(w), (y0 + f).min(h));
             let mut s = 0.0f64;
             for yy in y0..y1 {
                 for xx in x0..x1 {
-                    s += f64::from(u.v[yy * u.w + xx]);
+                    s += f64::from(sample(xx, yy));
                 }
             }
             *o = (s / ((x1 - x0) * (y1 - y0)) as f64) as f32;
@@ -455,10 +427,27 @@ fn shrink(u: &Plane, f: usize) -> Plane {
     Plane { w: sw, h: sh, v }
 }
 
-/// The change `d` computed on `small` brought to the size of `full`, following its edges: a local
-/// linear model of the change against the log luminance (the guided filter of K. He, J. Sun,
-/// *Fast Guided Filter*, 2015), fitted on the small copy and evaluated on the full one.
-fn guided_upsample(small: &Plane, d: &[f32], full: &Plane) -> Vec<f32> {
+struct GuidedChange {
+    size: [usize; 2],
+    scale: [f32; 2],
+    slope: Vec<f32>,
+    offset: Vec<f32>,
+}
+
+impl GuidedChange {
+    fn at(&self, x: usize, y: usize, log_luma: f32) -> f32 {
+        let [sw, sh] = self.size;
+        let sx = (x as f32 + 0.5) * self.scale[0] - 0.5;
+        let sy = (y as f32 + 0.5) * self.scale[1] - 0.5;
+        let a = super::util::bilinear(&self.slope, sw, sh, 1, 0, sx, sy);
+        let b = super::util::bilinear(&self.offset, sw, sh, 1, 0, sx, sy);
+        a * log_luma + b
+    }
+}
+
+/// Fit the change against log luminance on the small copy for guided interpolation at frame
+/// coordinates (K. He and J. Sun, *Fast Guided Filter*, 2015).
+fn guided_change(small: &Plane, d: &[f32], frame_size: [usize; 2]) -> GuidedChange {
     let (sw, sh) = (small.w, small.h);
     let r = 2;
     let eps = 0.01;
@@ -468,19 +457,100 @@ fn guided_upsample(small: &Plane, d: &[f32], full: &Plane) -> Vec<f32> {
     let (mu, md, mud, muu) = (mean(&small.v), mean(d), mean(&ud), mean(&uu));
     let a: Vec<f32> = (0..sw * sh).map(|i| (mud[i] - mu[i] * md[i]) / (muu[i] - mu[i] * mu[i] + eps)).collect();
     let b: Vec<f32> = (0..sw * sh).map(|i| md[i] - a[i] * mu[i]).collect();
-    let (ma, mb) = (mean(&a), mean(&b));
-    let (fx, fy) = (sw as f32 / full.w as f32, sh as f32 / full.h as f32);
-    let mut out = vec![0.0f32; full.w * full.h];
-    par_rows(&mut out, full.w, 1, |y, row| {
-        let sy = (y as f32 + 0.5) * fy - 0.5;
-        for (x, o) in row.iter_mut().enumerate() {
-            let sx = (x as f32 + 0.5) * fx - 0.5;
-            let av = super::util::bilinear(&ma, sw, sh, 1, 0, sx, sy);
-            let bv = super::util::bilinear(&mb, sw, sh, 1, 0, sx, sy);
-            *o = av * full.v[y * full.w + x] + bv;
+    GuidedChange { size: [sw, sh], scale: [sw as f32 / frame_size[0] as f32, sh as f32 / frame_size[1] as f32], slope: mean(&a), offset: mean(&b) }
+}
+
+enum ToneChange {
+    Direct(Vec<f32>),
+    Guided(GuidedChange),
+}
+
+pub(super) struct PreparedLocalTone {
+    frame_size: [usize; 2],
+    change: ToneChange,
+    enc: Encoding,
+}
+
+impl PreparedLocalTone {
+    pub(super) fn measure(
+        px: &[[f32; 4]],
+        frame_size: [usize; 2],
+        tone: &LocalTone,
+        enc: Encoding,
+        map: impl Fn(usize, usize, [f32; 4]) -> [f32; 4] + Sync,
+    ) -> Option<Self> {
+        let [w, h] = frame_size;
+        if w < 2 || h < 2 {
+            return None;
+        }
+        let f = w.max(h).div_ceil(WORK_SIDE);
+        let sample = |x, y| log_luma(&map(x, y, px[y * w + x]), enc);
+        let small = if f == 1 {
+            let sample = &sample;
+            Plane { w, h, v: (0..h).flat_map(|y| (0..w).map(move |x| sample(x, y))).collect() }
+        } else {
+            shrink(w, h, f, sample)
+        };
+        Some(Self::from_plane(&small, frame_size, tone, enc, f))
+    }
+
+    fn from_plane(small: &Plane, frame_size: [usize; 2], tone: &LocalTone, enc: Encoding, factor: usize) -> Self {
+        let mut o = Plane { w: small.w, h: small.h, v: small.v.clone() };
+        for pass in &tone.passes {
+            o = pass.run(&o);
+        }
+        for (value, before) in o.v.iter_mut().zip(&small.v) {
+            *value -= before;
+        }
+        let change = if factor == 1 { ToneChange::Direct(o.v) } else { ToneChange::Guided(guided_change(small, &o.v, frame_size)) };
+        Self { frame_size, change, enc }
+    }
+
+    fn apply_at(&self, q: &mut [f32; 4], x: usize, y: usize, log: impl FnOnce(&[f32; 4]) -> f32) {
+        let change = match &self.change {
+            ToneChange::Direct(d) => d[y * self.frame_size[0] + x],
+            ToneChange::Guided(d) => d.at(x, y, log(q)),
+        };
+        let gain = change.exp2();
+        for channel in &mut q[..3] {
+            *channel = self.enc.encode(self.enc.decode(*channel) * gain);
+        }
+    }
+
+    pub(super) fn apply_pixel(&self, q: &mut [f32; 4], x: usize, y: usize) {
+        self.apply_at(q, x, y, |pixel| log_luma(pixel, self.enc));
+    }
+
+    pub(super) fn apply(&self, px: &mut [[f32; 4]], w: usize, origin: [usize; 2]) {
+        par_rows(px, w, 1, |y, row| {
+            for (x, q) in row.iter_mut().enumerate() {
+                self.apply_pixel(q, origin[0] + x, origin[1] + y);
+            }
+        });
+    }
+}
+
+/// Applies Shadows and Highlights (−100 … 100) to straight RGBA pixels encoded with `enc`.
+pub(crate) fn apply(px: &mut [[f32; 4]], w: usize, h: usize, shadows: f32, highlights: f32, enc: Encoding) {
+    let Some(tone) = LocalTone::new(shadows, highlights) else { return };
+    if w < 2 || h < 2 {
+        return;
+    }
+    let full = Plane { w, h, v: px.iter().map(|q| log_luma(q, enc)).collect() };
+    let factor = w.max(h).div_ceil(WORK_SIDE);
+    let small;
+    let working = if factor == 1 {
+        &full
+    } else {
+        small = shrink(w, h, factor, |x, y| full.v[y * w + x]);
+        &small
+    };
+    let prepared = PreparedLocalTone::from_plane(working, [w, h], &tone, enc, factor);
+    par_rows(px, w, 1, |y, row| {
+        for (x, q) in row.iter_mut().enumerate() {
+            prepared.apply_at(q, x, y, |_| full.v[y * w + x]);
         }
     });
-    out
 }
 
 #[cfg(test)]
@@ -652,7 +722,7 @@ mod tests {
             apply(&mut px, n, n, 70.0, -60.0, SRGB);
             [px[(n / 8) * n + n / 8][0], px[(3 * n / 4) * n + 3 * n / 4][0]]
         };
-        let (a, b) = (at(96), at(384));
+        let (a, b) = (at(64), at(256));
         assert!((a[0] - b[0]).abs() < 0.02 && (a[1] - b[1]).abs() < 0.02, "{a:?} {b:?}");
     }
 }

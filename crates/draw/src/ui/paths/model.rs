@@ -50,12 +50,15 @@ pub struct PathRow<K> {
     pub outline: kurbo::BezPath,
     /// The row is the selected path.
     pub selected: bool,
+    /// The path is the document's active painting symmetry: its name is italic and its thumbnail carries the
+    /// symmetry badge, as the work path's name is italic.
+    pub symmetry: bool,
 }
 
 impl<K> PathRow<K> {
-    /// An unselected row of `kind` named `name` with `outline`.
+    /// An unselected row of `kind` named `name` with `outline`, not the active symmetry.
     pub fn new(key: K, kind: PathKind, name: impl Into<String>, outline: kurbo::BezPath) -> Self {
-        PathRow { key, kind, name: name.into(), outline, selected: false }
+        PathRow { key, kind, name: name.into(), outline, selected: false, symmetry: false }
     }
 }
 
@@ -89,6 +92,15 @@ pub enum PathsEvent<K> {
         command: super::PathsCommands,
         /// The row it acts on.
         key: Option<K>,
+    },
+    /// A pick in the host's entries of the row menu ([`PathsPanel::row_menu`](super::PathsPanel::row_menu)), with the
+    /// row the menu was opened on.
+    #[non_exhaustive]
+    Menu {
+        /// The row the menu was opened on.
+        key: K,
+        /// The host's command.
+        command: String,
     },
     /// A footer button was clicked, with the selected rows and the click's modifiers.
     #[non_exhaustive]
@@ -124,6 +136,11 @@ impl<K> PathsEvent<K> {
     /// `command` on the row `key`.
     pub fn command(command: super::PathsCommands, key: Option<K>) -> Self {
         PathsEvent::Command { command, key }
+    }
+
+    /// A pick of the host's `command` in the row menu opened on `key`.
+    pub fn menu(key: K, command: impl Into<String>) -> Self {
+        PathsEvent::Menu { key, command: command.into() }
     }
 
     /// A click on the footer `button` with `rows` selected and `mods` held.

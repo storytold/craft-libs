@@ -12,6 +12,7 @@ use craft_settings::Remembered;
 use egui::{Context, Id, IdSet, ViewportId};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use smallvec::{SmallVec, smallvec};
 use std::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -19,7 +20,7 @@ use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// A value kept in memory. `Clone` is required because egui's temp store clones on insert; large caches hold `Arc`s.
 pub trait Slot: Clone + Default + Send + Sync + 'static {}
@@ -198,16 +199,67 @@ fn persist_changed(entries: &[Entry]) {
     }
 }
 
-/// The last registration of an owner: the component id registered at step 3 whose pipeline opened a stage.
-struct OwnerRecord {
+/// The last registration of one owner or a stationary retained batch.
+#[derive(Clone, Copy, PartialEq)]
+struct OwnerStamp {
     viewport: ViewportId,
     pass: u64,
     at: f64,
-    /// The pass of the owner's registration before `pass`, in the same viewport.
     before: Option<u64>,
 }
 
+struct OwnerRecord {
+    stamp: OwnerStamp,
+    batch: Option<u64>,
+}
+
+struct RetainedOwners {
+    stamp: OwnerStamp,
+    members: usize,
+    valid: bool,
+}
+
+/// One immutable region's owner-registration identity. A rebuilt record gets a new identity.
+pub(crate) struct OwnerBatch(u64);
+
+impl Default for OwnerBatch {
+    fn default() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+fn owner_stamp(reg: &Registry, record: &OwnerRecord) -> OwnerStamp {
+    record.batch.and_then(|id| reg.owner_batches.get(&id)).map_or(record.stamp, |batch| batch.stamp)
+}
+
+fn next_owner_stamp(last: Option<OwnerStamp>, viewport: ViewportId, pass: u64, at: f64) -> OwnerStamp {
+    let before = match last {
+        Some(last) if last.viewport == viewport && last.pass == pass => last.before,
+        Some(last) if last.viewport == viewport => Some(last.pass),
+        _ => None,
+    };
+    OwnerStamp { viewport, pass, at, before }
+}
+
+/// A real registration, transfer or removal invalidates the old region's fast path.
+/// The batch stays until its last owner leaves, preserving its stamp during eviction grace.
+fn detach_owner(reg: &mut Registry, record: &OwnerRecord) {
+    let Some(id) = record.batch else { return };
+    if let Some(batch) = reg.owner_batches.get_mut(&id) {
+        batch.valid = false;
+        batch.members -= 1;
+        if batch.members == 0 {
+            reg.owner_batches.remove(&id);
+        }
+    }
+}
+
+/// The registry's key of a slot: `(slot id, tier, type)`.
+type SlotKey = (Id, u8, TypeId);
+
 /// One entry the runtime keeps for a component, and the owner that is tested for its eviction.
+#[derive(Clone, Copy)]
 struct SlotRecord {
     owner: Id,
     remove: Remover,
@@ -216,6 +268,7 @@ struct SlotRecord {
 #[derive(Default)]
 pub(crate) struct Registry {
     owners: FastMap<Id, OwnerRecord>,
+    owner_batches: FastMap<u64, RetainedOwners>,
     /// Keyed by `(slot id, tier, type)`.
     slots: FastMap<(Id, u8, TypeId), SlotRecord>,
     /// Evicted slots, moved out inside the end hook; the first pipeline run of the next pass drops them.
@@ -240,27 +293,29 @@ pub(crate) struct Registry {
 /// not show the base (a page left and opened again before its owner was evicted) makes its next showing an
 /// appearance again, as WordCraft told a reopened page by a gap in the frames it was drawn in.
 #[derive(Clone, Copy)]
-struct Seen {
-    first: u64,
-    last: u64,
+enum Seen {
+    /// A copied base has not yet been shown on the destination's own frame timeline.
+    Forked,
+    Shown {
+        first: u64,
+        last: u64,
+    },
 }
 
 impl Seen {
-    /// Whether the frames since the base was last shown leave a gap before `frame`.
-    fn gap_before(self, frame: u64) -> bool {
-        self.last.saturating_add(1) < frame
-    }
-
     /// Whether a stage of this base in `frame` is the base appearing.
     fn appears(self, frame: u64) -> bool {
-        self.first == frame || self.gap_before(frame)
+        match self {
+            Seen::Forked => true,
+            Seen::Shown { first, last } => first == frame || last.saturating_add(1) < frame,
+        }
     }
 
     /// The mark after a write-back in `frame`.
     fn shown(old: Option<Seen>, frame: u64) -> Seen {
         match old {
-            Some(seen) if !seen.gap_before(frame) => Seen { first: seen.first, last: frame.max(seen.last) },
-            _ => Seen { first: frame, last: frame },
+            Some(Seen::Shown { first, last }) if last.saturating_add(1) >= frame => Seen::Shown { first, last: frame.max(last) },
+            _ => Seen::Shown { first: frame, last: frame },
         }
     }
 }
@@ -268,18 +323,66 @@ impl Seen {
 /// Registers `owner`'s pass, at step 3: eviction tests only owners. Shown entries of an owner not registered
 /// for 3 passes of the viewport that last showed it and 0.5 s are evicted by `evict`.
 pub(crate) fn register_owner(ctx: &Context, owner: Id) {
-    crate::runtime::replay::journal(ctx, || owner, |ctx, &owner| register_owner(ctx, owner));
     crate::runtime::replay::note_owner(ctx, owner);
+    register_owners(ctx, &[owner]);
+}
+
+/// Registers a cached region's owners together, with one pass-state borrow.
+/// Owner registration has no ordering effect: repeated registrations in a pass
+/// keep the same previous-pass stamp.
+pub(crate) fn register_owners(ctx: &Context, owners: &[Id]) {
     let facts = frame::facts(ctx);
     pass_state::with::<Registry, _>(ctx, |reg| {
-        let before = match reg.owners.get(&owner) {
-            Some(last) if last.viewport == facts.viewport && last.pass == facts.pass_nr => last.before,
-            Some(last) if last.viewport == facts.viewport => Some(last.pass),
-            _ => None,
-        };
-        reg.owners.insert(owner, OwnerRecord { viewport: facts.viewport, pass: facts.pass_nr, at: facts.now, before });
-        reg.ended.remove(&owner);
+        for &owner in owners {
+            let last = reg.owners.remove(&owner);
+            let stamp = next_owner_stamp(last.as_ref().map(|last| owner_stamp(reg, last)), facts.viewport, facts.pass_nr, facts.now);
+            if let Some(last) = last {
+                detach_owner(reg, &last);
+            }
+            reg.owners.insert(owner, OwnerRecord { stamp, batch: None });
+            reg.ended.remove(&owner);
+        }
     });
+}
+
+/// Keeps a stationary region's owners with one stamp update. Mixed previous-pass histories
+/// fall back to individual records; they must not change another owner's appearance state.
+pub(crate) fn retain_owners(ctx: &Context, key: &OwnerBatch, owners: &[Id]) {
+    if owners.is_empty() {
+        return;
+    }
+    let facts = frame::facts(ctx);
+    let retained = pass_state::with::<Registry, _>(ctx, |reg| {
+        if let Some(batch) = reg.owner_batches.get_mut(&key.0)
+            && batch.valid
+            && batch.members == owners.len()
+            && batch.stamp.viewport == facts.viewport
+        {
+            batch.stamp = next_owner_stamp(Some(batch.stamp), facts.viewport, facts.pass_nr, facts.now);
+            return true;
+        }
+        let next = |reg: &Registry, owner| {
+            next_owner_stamp(reg.owners.get(&owner).map(|last| owner_stamp(reg, last)), facts.viewport, facts.pass_nr, facts.now)
+        };
+        let stamp = next(reg, owners[0]);
+        if owners.iter().any(|&owner| next(reg, owner) != stamp) {
+            return false;
+        }
+        for &owner in owners {
+            if let Some(last) = reg.owners.remove(&owner) {
+                detach_owner(reg, &last);
+            }
+        }
+        reg.owner_batches.insert(key.0, RetainedOwners { stamp, members: owners.len(), valid: true });
+        for &owner in owners {
+            reg.owners.insert(owner, OwnerRecord { stamp, batch: Some(key.0) });
+            reg.ended.remove(&owner);
+        }
+        true
+    });
+    if !retained {
+        register_owners(ctx, owners);
+    }
 }
 
 /// Whether `owner` was registered in the pass before the running one of its viewport, by a run or a replay: its
@@ -287,7 +390,7 @@ pub(crate) fn register_owner(ctx: &Context, owner: Id) {
 pub(crate) fn shown_last_pass(ctx: &Context, owner: Id) -> bool {
     let facts = frame::facts(ctx);
     pass_state::with::<Registry, _>(ctx, |reg| {
-        reg.owners.get(&owner).filter(|last| last.viewport == facts.viewport).is_some_and(|last| {
+        reg.owners.get(&owner).map(|last| owner_stamp(reg, last)).filter(|last| last.viewport == facts.viewport).is_some_and(|last| {
             let shown = if last.pass == facts.pass_nr { last.before } else { Some(last.pass) };
             shown.is_some_and(|shown| shown + 1 >= facts.pass_nr)
         })
@@ -326,18 +429,30 @@ fn end_lives(reg: &mut Registry, owners: impl IntoIterator<Item = Id>) {
 pub(crate) fn evict(ctx: &Context) {
     let now = frame::clock(ctx);
     let live = pass::live_viewports(ctx);
-    pass_state::with::<Registry, _>(ctx, |reg| {
-        let due = |r: &OwnerRecord| owner_due(r.pass, r.at, pass::pass_nr(ctx, r.viewport), now, live.contains(&r.viewport));
+    let running = frame::running(ctx);
+    let dead = pass_state::with::<Registry, _>(ctx, |reg| {
+        let due = |record: &OwnerRecord| {
+            let r = owner_stamp(reg, record);
+            owner_due(r.pass, r.at, pass::pass_nr_beside(ctx, running, r.viewport), now, live.contains(&r.viewport))
+        };
         let dead: IdSet = reg.owners.iter().filter(|(_, r)| due(r)).map(|(id, _)| *id).collect();
         if dead.is_empty() {
-            return;
+            return dead;
         }
-        reg.owners.retain(|id, _| !dead.contains(id));
+        for id in &dead {
+            if let Some(record) = reg.owners.remove(id) {
+                detach_owner(reg, &record);
+            }
+        }
         end_lives(reg, dead.iter().copied());
         let moved = take_shown(ctx, reg, |owner| dead.contains(&owner));
         QUEUED.fetch_add(moved.len(), Ordering::Release);
         reg.graveyard.extend(moved);
+        dead
     });
+    if !dead.is_empty() {
+        crate::runtime::access::text::forget_owners(ctx, dead);
+    }
 }
 
 /// Ends the shown life of `owner` at once, as eviction does once its grace ran out: its shown and press entries go
@@ -347,11 +462,15 @@ pub(crate) fn evict(ctx: &Context) {
 /// `owner` has no record: its life ended already, or it never ran.
 pub(crate) fn end_shown(ctx: &Context, owner: Id) -> bool {
     let moved = pass_state::with::<Registry, _>(ctx, |reg| {
-        reg.owners.remove(&owner).map(|_| {
+        reg.owners.remove(&owner).map(|record| {
+            detach_owner(reg, &record);
             end_lives(reg, [owner]);
             take_shown(ctx, reg, |of| of == owner)
         })
     });
+    if moved.is_some() {
+        crate::runtime::access::text::forget_owners(ctx, [owner]);
+    }
     moved.is_some()
 }
 
@@ -375,6 +494,33 @@ static QUEUED: AtomicUsize = AtomicUsize::new(0);
 pub(crate) fn forget(ctx: &Context, id: Id) {
     forget_tier(ctx, id, SESSION);
     pass_state::with::<Registry, _>(ctx, |reg| reg.session_writes += 1);
+}
+
+/// How long a remembered value lives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Lifetime {
+    /// The value goes through the host's saved state (the `SaveKey` tier).
+    #[default]
+    Saved,
+    /// The value lasts until the app quits.
+    Run,
+}
+
+/// The run-only value under `key`, in the session tier. It never reaches the host. It gives the default until a value
+/// is set, and it is readable outside a pass, as [`saved_value`] is.
+pub fn run_value<T: Slot>(ctx: &Context, key: &SaveKey) -> T {
+    MemoryStage::peek_session(ctx, global("craft_ui.run", key))
+}
+
+/// Sets the run-only value under `key`; see [`run_value`].
+pub fn set_run_value<T: Slot>(ctx: &Context, key: &SaveKey, value: T) {
+    let id = global("craft_ui.run", key);
+    let mut stage = MemoryStage::new(ctx, id, id, false);
+    // No component shows under the key's id, so the stage stamps no `Seen` for it.
+    stage.touched.get_mut().clear();
+    *stage.session::<T>(id) = value;
+    stage.write_back();
 }
 
 /// The saved value under `key`, outside a dialog: an app reads one SAVED value through the same store the dialogs'
@@ -425,6 +571,35 @@ fn forget_tier(ctx: &Context, id: Id, tier: u8) {
     drop(moved);
 }
 
+/// Replaces the destination's slot records to match the copied memory. Copied shown and press slots get an owner
+/// on the destination's clock, even when the owner never draws there; otherwise their normal eviction cannot run.
+/// The destination's other runtime services stay its own, and any cached run of a replaced owner is invalidated.
+fn adopt_copied_slots(from: &Context, to: &Context, facts: frame::PassFacts) {
+    let copied = pass_state::with::<Registry, _>(from, |reg| reg.slots.clone());
+    // Appearance is a property of the destination's frames, not the source's. Keep the remembered values,
+    // but let each base report its first appearance when first drawn in the fork.
+    store::locked(to, |data| {
+        for &(id, tier, ty) in copied.keys() {
+            if tier == SHOWN && ty == TypeId::of::<Seen>() {
+                store::mark_seen(data, id, |_| Seen::Forked);
+            }
+        }
+    });
+    let stamp = OwnerStamp { viewport: facts.viewport, pass: facts.pass_nr, at: facts.now, before: None };
+    let owners: IdSet = copied.iter().filter(|(key, _)| matches!(key.1, SHOWN | PRESS)).map(|(_, record)| record.owner).collect();
+    pass_state::with::<Registry, _>(to, |reg| {
+        let replaced = std::mem::take(&mut reg.owners);
+        if !replaced.is_empty() {
+            end_lives(reg, replaced.into_keys());
+        }
+        reg.owner_batches.clear();
+        reg.slots = copied;
+        for owner in owners {
+            reg.owners.insert(owner, OwnerRecord { stamp, batch: None });
+        }
+    });
+}
+
 /// Registers a slot the motion service wrote straight into context data, so it goes with its owner's shown entries.
 pub(crate) fn adopt<T: Any + Clone + Send + Sync>(ctx: &Context, owner: Id, id: Id) {
     fn remove<T: Any + Send + Sync>(data: &mut Map, id: Id) -> Option<Removed> {
@@ -433,6 +608,14 @@ pub(crate) fn adopt<T: Any + Clone + Send + Sync>(ctx: &Context, owner: Id, id: 
     pass_state::with::<Registry, _>(ctx, |reg| {
         reg.slots.insert((id, SHOWN, TypeId::of::<T>()), SlotRecord { owner, remove: remove::<T> });
     });
+}
+
+/// Edits the shown slot of type `T` under `id` in place, outside a memory stage: the slot moves out of context data,
+/// `f` edits it, and it moves back. `f` runs no call that reaches the context.
+pub(crate) fn edit_shown<T: Slot>(ctx: &Context, id: Id, f: impl FnOnce(&mut T)) {
+    let Some(mut moved) = store::take::<Wrapped<SHOWN, T>>(ctx, id) else { return };
+    f(&mut moved.0);
+    store::put(ctx, id, moved);
 }
 
 /// Moves the shown slot of type `T` under `id` out of context data into the graveyard, as eviction does.
@@ -447,6 +630,19 @@ pub(crate) fn dispose_shown<T: Slot>(ctx: &Context, id: Id) {
     }
 }
 
+/// How many slot records the registry of `ctx` holds: a fork copies its source's, so the destination can evict and forget
+/// what it was given instead of keeping it for ever.
+#[cfg(feature = "testing")]
+pub(crate) fn slot_records(ctx: &Context) -> usize {
+    pass_state::with::<Registry, _>(ctx, |reg| reg.slots.len())
+}
+
+/// How many slot records the registry holds under `id`.
+#[cfg(feature = "testing")]
+pub(crate) fn slot_records_at(ctx: &Context, id: Id) -> usize {
+    pass_state::with::<Registry, _>(ctx, |reg| reg.slots.keys().filter(|(slot_id, _, _)| *slot_id == id).count())
+}
+
 /// How many slot records write-back has written in `ctx` so far.
 #[cfg(feature = "testing")]
 pub(crate) fn records_written(ctx: &Context) -> usize {
@@ -455,7 +651,7 @@ pub(crate) fn records_written(ctx: &Context) -> usize {
 
 /// The pass of the viewport that last registered `owner` at step 3, `None` once the owner is evicted.
 pub(crate) fn owner_pass(ctx: &Context, owner: Id) -> Option<u64> {
-    pass_state::with::<Registry, _>(ctx, |reg| reg.owners.get(&owner).map(|record| record.pass))
+    pass_state::with::<Registry, _>(ctx, |reg| reg.owners.get(&owner).map(|record| owner_stamp(reg, record).pass))
 }
 
 /// Drops the evicted slots, outside every lock and hook, so a slot's `Drop` may touch the `Context`.
@@ -485,13 +681,13 @@ pub struct MemoryStage {
     owner: Id,
     entries: Vec<Entry>,
     /// Base ids whose `appeared()` was asked this pass; they are marked seen at write-back.
-    touched: RefCell<Vec<Id>>,
+    touched: RefCell<SmallVec<[Id; 2]>>,
     /// Bases this stage claimed (the component's own, its body's, its items').
     claimed: RefCell<Vec<Id>>,
     /// A sizing pass or `measure_in`: reads clone from context data, nothing moves, nothing is written back.
     peek_only: bool,
     /// The stage belongs to another component than its base, so what it writes back is recorded under that owner
-    /// even when the registry holds a record already.
+    /// even when the registry holds a record of it under another one.
     retags: bool,
     /// A face's stage: a `Remember` write is a debug assertion, because a face has no state of its own.
     pub(crate) face: bool,
@@ -537,7 +733,7 @@ impl MemoryStage {
             ctx: ctx.clone(),
             owner,
             entries: Vec::new(),
-            touched: RefCell::new(vec![base]),
+            touched: RefCell::new(smallvec![base]),
             claimed: RefCell::new(Vec::new()),
             peek_only,
             retags: owner != base,
@@ -719,7 +915,8 @@ impl MemoryStage {
 
     /// Step 17, after `finish` returned: every slot goes back to context data, and the registry gains a record
     /// for each slot and `Seen` mark it lacks. A slot the stage found in context data is recorded already; a stage
-    /// owned by another component than its base records everything it wrote under that owner.
+    /// owned by another component than its base records each slot it wrote under that owner, unless the registry
+    /// already records it there.
     #[doc(hidden)]
     pub fn write_back(self) {
         if self.peek_only {
@@ -730,11 +927,12 @@ impl MemoryStage {
         let touched = self.touched.into_inner();
         let ctx = self.ctx.clone();
         persist_changed(&self.entries);
-        let mut ended: Vec<(Id, u8, TypeId)> = Vec::new();
-        let mut record: Vec<((Id, u8, TypeId), Remover)> = Vec::new();
+        // A stage writes back a few slots: the lists stay inline.
+        let mut ended: SmallVec<[SlotKey; 2]> = SmallVec::new();
+        let mut records: SmallVec<[(SlotKey, Remover); 4]> = SmallVec::new();
         // One data lock for every slot; the values they replace and the ended presses drop outside it.
-        let mut replaced: Vec<Removed> = Vec::new();
-        let mut dropped: Vec<Box<dyn Any + Send + Sync>> = Vec::new();
+        let mut replaced: SmallVec<[Removed; 2]> = SmallVec::new();
+        let mut dropped: SmallVec<[Box<dyn Any + Send + Sync>; 2]> = SmallVec::new();
         store::locked(&ctx, |data| {
             for entry in self.entries {
                 let (tier, ty, id) = entry.key;
@@ -745,27 +943,23 @@ impl MemoryStage {
                     continue;
                 }
                 if retags || !entry.recorded {
-                    record.push(((id, tier, ty), entry.remove));
+                    records.push(((id, tier, ty), entry.remove));
                 }
                 replaced.extend((entry.write_back)(entry.value, data, id));
             }
             for base in touched {
                 if store::mark_seen(data, base, |old| Seen::shown(old, frame)) || retags {
-                    record.push(((base, SHOWN, TypeId::of::<Seen>()), take_raw::<Seen>));
+                    records.push(((base, SHOWN, TypeId::of::<Seen>()), take_raw::<Seen>));
                 }
             }
         });
-        if !ended.is_empty() || !record.is_empty() {
+        if !ended.is_empty() || !records.is_empty() {
             pass_state::with::<Registry, _>(&ctx, |reg| {
                 for key in &ended {
                     reg.slots.remove(key);
                 }
-                #[cfg(feature = "testing")]
-                {
-                    reg.written += record.len();
-                }
-                for (key, remove) in record {
-                    reg.slots.insert(key, SlotRecord { owner, remove });
+                for (key, remove) in records {
+                    record(reg, key, owner, remove);
                 }
             });
         }
@@ -789,11 +983,15 @@ pub trait StageAccess: sealed::Sealed {
     /// The id this context keys its memory by: the component id for `Cx`, `sub(id, "body")` for a body, the
     /// item id for an item, the popup id for a popup body.
     fn base(&self) -> Id;
+    /// The id `Remember::key` derives child ids from: `base` unless the context reads another body's memory.
+    fn key_base(&self) -> Id {
+        self.base()
+    }
 }
 
 impl<X: StageAccess> Remember for X {
     fn key(&self, part: impl Hash + Debug) -> Id {
-        self.base().with(part)
+        self.key_base().with(part)
     }
 
     fn memory<T: Slot>(&mut self) -> &mut T {
@@ -919,20 +1117,32 @@ impl<T: Clone + Send + Sync + 'static> Facts<T> {
         T: PartialEq + std::fmt::Debug + crate::runtime::Shift,
     {
         crate::runtime::replay::journal(ctx, || fact.clone(), |ctx, fact| Self::register(ctx, fact.clone()));
+        Self::register_unjournaled(ctx, fact);
+    }
+
+    /// Registers a fact whose caller already journals its registration.
+    /// The caller must preserve any condition that decides whether the
+    /// fact is registered when its journal entry replays.
+    pub(crate) fn register_unjournaled(ctx: &Context, fact: T) {
         Self::with_record(ctx, |record| record.this.push(fact));
     }
 
-    /// The facts the running viewport's previous pass registered, in registration order.
+    /// `f` on the facts the running viewport's previous pass registered, in registration order. `f` reaches no
+    /// service: the record is held while it runs.
     #[doc(hidden)]
-    pub fn of_last_pass(ctx: &Context) -> Vec<T> {
-        Self::with_record(ctx, |record| record.last.clone())
+    pub fn with_last_pass<R>(ctx: &Context, f: impl FnOnce(&[T]) -> R) -> R {
+        Self::with_record(ctx, |record| f(&record.last))
     }
 
     fn with_record<R>(ctx: &Context, f: impl FnOnce(&mut FactRecord<T>) -> R) -> R {
         let viewport = pass::current_viewport(ctx);
         let pass_nr = pass::pass_nr(ctx, viewport);
         let advance = |record: &mut FactRecord<T>, step: PassStep| match step {
-            PassStep::Next => record.last = std::mem::take(&mut record.this),
+            // The buffers swap, so a pass reuses the room the pass before it grew.
+            PassStep::Next => {
+                std::mem::swap(&mut record.last, &mut record.this);
+                record.this.clear();
+            }
             PassStep::Skipped => {
                 record.last.clear();
                 record.this.clear();
@@ -959,14 +1169,124 @@ pub(crate) fn claim_id(ctx: &Context, id: Id, what: &'static str) {
 /// pass, because no stage claims a base.
 #[doc(hidden)]
 pub fn with_session<T: Slot, R>(ctx: &Context, id: Id, f: impl FnOnce(&mut T) -> R) -> R {
-    let mut stage = MemoryStage::new(ctx, id, id, false);
-    let out = f(stage.session::<T>(id));
-    stage.write_back();
+    one_slot::<SESSION, T, R>(ctx, id, id, f)
+}
+
+/// A memory stage over the one slot of type `T` in the lifetime `TIER` under `id`, owned by `owner`: what a stage opened
+/// on `id` does when `f` reaches only that slot, without the stage's entry list. The slot moves out of context data, `f`
+/// edits it outside every lock, and it moves back with `id`'s `Seen` mark under one lock. The registry gains the records
+/// write-back would add.
+fn one_slot<const TIER: u8, T: Slot, R>(ctx: &Context, owner: Id, id: Id, f: impl FnOnce(&mut T) -> R) -> R {
+    let (mut value, recorded) = match store::take_boxed::<Wrapped<TIER, T>>(ctx, id).map(|boxed| boxed.downcast::<Wrapped<TIER, T>>()) {
+        Some(Ok(boxed)) => (boxed, true),
+        // A box of another type under the key cannot be stored; it drops here, outside the lock.
+        _ => (Box::new(Wrapped::<TIER, T>::default()), false),
+    };
+    let out = f(&mut value.0);
+    let frame = pass::frame_nr(ctx, pass::current_viewport(ctx));
+    let retags = owner != id;
+    let (replaced, first_seen) =
+        store::locked(ctx, |data| (store::put_boxed(data, id, value), store::mark_seen(data, id, |old| Seen::shown(old, frame))));
+    let record_slot = retags || !recorded;
+    let record_seen = retags || first_seen;
+    if record_slot || record_seen {
+        let records = [
+            record_slot.then_some(((id, TIER, TypeId::of::<T>()), remove_slot::<TIER, T> as Remover)),
+            record_seen.then_some(((id, SHOWN, TypeId::of::<Seen>()), take_raw::<Seen> as Remover)),
+        ];
+        pass_state::with::<Registry, _>(ctx, |reg| {
+            for (key, remove) in records.into_iter().flatten() {
+                record(reg, key, owner, remove);
+            }
+        });
+    }
+    drop(replaced);
     out
+}
+
+/// Writes `value` as the shown slot of type `T` of the component `component`, from outside that component's pipeline:
+/// the one way a service hands a component a request its own pass reads. The service knows `component` from a
+/// registry the component filled as it showed (a dock's groups); the component reads the slot once with
+/// [`Remember::take`], in this pass when it has not run yet, else in the next, which this asks for. The slot goes with
+/// the component's other shown slots, so a request for a component that never shows again is evicted with it.
+pub fn hand_to<T: Slot>(ctx: &Context, component: Id, value: T) {
+    let mut stage = MemoryStage::new(ctx, component, component, false);
+    // The component did not show here, so the stage stamps no `Seen` for it.
+    stage.touched.get_mut().clear();
+    *stage.shown::<T>(component) = value;
+    stage.write_back();
+    crate::runtime::egui::repaint::request(ctx);
+}
+
+/// Records the slot `key` under `owner`, unless the registry records it there already: a retagging stage writes back
+/// the same slots under the same owner on every pass.
+fn record(reg: &mut Registry, key: SlotKey, owner: Id, remove: Remover) {
+    if reg.slots.get(&key).is_some_and(|held| held.owner == owner) {
+        return;
+    }
+    #[cfg(feature = "testing")]
+    {
+        reg.written += 1;
+    }
+    reg.slots.insert(key, SlotRecord { owner, remove });
+}
+
+/// Runs `f` on the shown slot of `id`, owned by the component shown under `owner`: the slot is read, changed and
+/// written back in one call, and it is evicted with `owner`'s other shown entries. A caller that runs before
+/// `owner`'s `show` in a pass (a measuring probe) keeps state for that component without its context.
+#[doc(hidden)]
+pub fn with_shown<T: Slot, R>(ctx: &Context, owner: Id, id: Id, f: impl FnOnce(&mut T) -> R) -> R {
+    one_slot::<SHOWN, T, R>(ctx, owner, id, f)
 }
 
 /// An id no other `source` shares: the id of something with a stable key and no component of its own.
 #[doc(hidden)]
 pub fn unique(source: impl std::hash::Hash + std::fmt::Debug) -> Id {
     store::unique(source)
+}
+
+/// Why [`fork_into`] refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ForkError {
+    /// `to` is running a pass: fork into a context between its passes.
+    DuringPass,
+    /// `from` and `to` are the same context: a fork needs a second one to copy into.
+    SameContext,
+}
+
+impl std::fmt::Display for ForkError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ForkError::DuringPass => f.write_str("fork into a context between its passes, not during one"),
+            ForkError::SameContext => f.write_str("fork into a second context, not into the one copied from"),
+        }
+    }
+}
+
+impl std::error::Error for ForkError {}
+
+/// Gives `to` a copy of `from`'s UI memory, for a second context that draws what `from` shows (a headless capture of a
+/// window): egui's memory (areas, scroll areas, collapsing states, options) and the components' remembered state
+/// (scroll offsets, open sections, the session and shown slots of every component), copied by value. `to` keeps its
+/// own runtime: its pass state, focus, overlays, commands, windows and the rest of the services its install made, so
+/// a pass of `to` neither reads nor moves `from`'s, and `to` may run a pass inside one of `from`'s. A runtime service
+/// `to` has none of yet starts fresh in `to` on first use. Remembered values are preserved, but owners
+/// get a destination-local eviction grace and each base starts its own appearance history.
+///
+/// Copying egui's memory alone (`to.memory_mut(|m| *m = from.memory(Clone::clone))`) shares the runtime's state
+/// between the two: its services are handles, and a copy of a handle reaches the same state.
+pub fn fork_into(from: &Context, to: &Context) -> Result<(), ForkError> {
+    if frame::in_pass(to) {
+        return Err(ForkError::DuringPass);
+    }
+    // Two handles to one context share its data: copying it onto itself would detach the original's own state.
+    if store::aliased(from, to) {
+        return Err(ForkError::SameContext);
+    }
+    let facts = frame::facts(to);
+    store::copy_memory(from, to);
+    adopt_copied_slots(from, to, facts);
+    pending::detach_fork(from, to);
+    Ok(())
 }

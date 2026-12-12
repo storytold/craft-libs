@@ -3,27 +3,31 @@
 
 use super::commands::DockCommands;
 use super::drop::{self, DragUnit, start_group_drag};
+use super::panels::{HeaderPlace, HeaderShare};
 use super::targets::{DockSizes, DockSpot, DockTargets, ZoneRule};
 use super::words::DockWords;
 use super::{PanelDrag, PanelKey, PanelTitle, Titles};
 use crate::buttons::IconButton;
 use crate::contract::overlay::Anchor;
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, ContextMenuRequest, Cx, FooterRegion, HeaderEdge, HeaderParts,
+    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, ContextMenuRequest, Cx, FooterRegion, Gap, HeaderEdge, HeaderParts,
     HeaderRegion, ListDrag, MeasureCx, MemoProps, MemoView, Name, Outbox, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _,
-    PopupKind, Props as _, Role, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _,
+    PopupKind, Props as _, Role, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::display::{Shade, Text};
+use crate::layout_components::Row;
 use crate::menu::{GroupItem, Menu, PanelMenu, PanelRow};
+use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{self, CommandSet as _, CommandState, Commands as _};
-use crate::runtime::env::Label;
-use crate::runtime::focus::{self, FocusTarget};
-use crate::runtime::memory::sub;
+use crate::runtime::env::{EnvValue, Label};
+use crate::runtime::focus::{self, FocusRequest, FocusTarget};
+use crate::runtime::layout_memory;
+use crate::runtime::memory::{Remember as _, sub};
 use crate::sections::FooterBar;
-use crate::style::{ComponentStyle, Corners, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind, TypeRole};
-use crate::tabs::{Tab, TabKind, TabStrip, TornOff};
+use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind, TypeRole};
+use crate::tabs::{PanelTabLook, Tab, TabKind, TabStrip, TornOff};
 use craft_behavior::{CursorIcon, CursorPriority, DockSide, IconId, Metrics, PartKey, PressPhase, Sense, keyed};
-use craft_theme::{ControlSize, GripMark, GripShape, Tokens};
+use craft_theme::{ControlSize, Tokens};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 use std::borrow::Cow;
 use std::fmt::Debug;
@@ -36,34 +40,52 @@ use std::sync::Arc;
 pub struct GroupGripStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The ring the grip shows while it has keyboard focus.
+    #[style(focus)]
+    focus: FocusLook,
     /// The marks a grip with [`ticks`](GroupGrip::ticks) shows.
     marks: GripMarks,
 }
 
+/// Whether the dock's grips show their marks. An app sets it once at its root (`RootEnv::values`); this is how an app
+/// hides the grip marks. Every app that shows them shows the same marks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DockGripMarks {
+    /// Each grip shows a row of upright ticks in the theme's `line.grip`.
+    #[default]
+    Shown,
+    /// No marks. The grip strips stay, with their drag, their focus ring and the height they have when the marks are
+    /// zero high; a toolbar's grip and a floating panel's edge keep their hit areas.
+    Hidden,
+}
+
+/// How many ticks a grip's row has, at every display scale.
+const GRIP_TICK_COUNT: u16 = 11;
+/// How tall a grip tick is, in points.
+const GRIP_TICK_LENGTH: f32 = 5.0;
+/// How wide a grip tick is, in points.
+const GRIP_TICK_WIDTH: f32 = 1.0;
+/// The space between two grip ticks, in points.
+const GRIP_TICK_GAP: f32 = 1.0;
+
 /// The row of marks a dock grip shows, centred on the grip, in the theme's `line.grip` (photocraft#16406: the
-/// references' 0.83 of the panel was almost invisible on our darker panels). Its shape is the theme's `shape.grip`
-/// (photocraft#16426): ticks or dots, how many, how large and how far apart; by default eleven upright ticks, a thin
-/// stroke wide, five points tall and a thin stroke apart. The marks keep their ink under the pointer. A toolbar's grip
-/// under its column bar and the grip above each icon group of a collapsed column paint the same marks.
+/// references' 0.83 of the panel was almost invisible on our darker panels): upright ticks, [`GRIP_TICK_COUNT`] of
+/// them, the same in every app and theme. The marks keep their ink under the pointer. A toolbar's grip under its column
+/// bar and the grip above each icon group of a collapsed column paint the same marks, unless the app separates icon
+/// groups by a rule (`IconGroupSeparator::Rule`), where the groups have no grip strips, or hides them
+/// ([`DockGripMarks::Hidden`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct GripMarks {
     ink: StyleColor,
-    shape: GripShape,
+    look: DockGripMarks,
 }
 
 impl GripMarks {
-    /// The marks in the tokens of `cx`.
+    /// The marks in the tokens and environment of `cx`.
     pub(super) fn style(cx: &StyleCx<'_>) -> Self {
-        GripMarks { ink: cx.color(cx.tokens.color.line.grip), shape: cx.tokens.shape.grip }
-    }
-
-    /// How tall the row is, in points: a tick's length, or a dot's side.
-    pub(super) fn height(&self) -> f32 {
-        let GripShape { mark, length, width, .. } = self.shape;
-        match mark {
-            GripMark::Ticks => length,
-            GripMark::Dots => width,
-        }
+        GripMarks { ink: cx.color(cx.tokens.color.line.grip), look: cx.env::<DockGripMarks>() }
     }
 
     /// Paints the row in the grip strip `strip`: centred across it, and [`GRIP_ABOVE`] below its middle, so the strip
@@ -74,9 +96,19 @@ impl GripMarks {
 
     /// Paints the row centred on `centre`.
     fn paint(&self, ui: &PaintUi<'_>, centre: Pos2) {
-        let GripShape { count, width, gap, .. } = self.shape;
-        let look = RuleLook { color: self.ink.egui(), width: RuleWidth::Points(width) };
-        ui.draw().grip_ticks(&look, centre, count.max(1), gap, self.height());
+        if self.look == DockGripMarks::Hidden {
+            return;
+        }
+        let look = RuleLook { color: self.ink.egui(), width: RuleWidth::Points(GRIP_TICK_WIDTH) };
+        ui.draw().grip_ticks(&look, centre, GRIP_TICK_COUNT, GRIP_TICK_GAP, GRIP_TICK_LENGTH);
+    }
+}
+
+/// How tall a grip's row of marks is, in points; none when they are hidden.
+fn marks_height(look: DockGripMarks) -> f32 {
+    match look {
+        DockGripMarks::Shown => GRIP_TICK_LENGTH,
+        DockGripMarks::Hidden => 0.0,
     }
 }
 
@@ -85,16 +117,15 @@ impl GripMarks {
 pub(super) const GRIP_ABOVE: f32 = 2.0;
 
 /// The height of a grip strip (above an icon group, under a tool rail's column bar): at least the least hit size, and
-/// tall enough that the theme's marks keep `space.gap.tight` below them and that plus [`GRIP_ABOVE`] above them, so
+/// tall enough that the marks keep `space.gap.tight` below them and that plus [`GRIP_ABOVE`] above them, so
 /// they never touch the strip's edge (photocraft#16426).
-pub(crate) fn grip_strip(tokens: &Tokens) -> f32 {
-    let GripShape { mark, length, width, .. } = tokens.shape.grip;
-    let marks = if mark == GripMark::Ticks { length } else { width };
+pub(crate) fn grip_strip(cx: &StyleCx<'_>) -> f32 {
+    let (tokens, marks) = (cx.tokens, marks_height(cx.env::<DockGripMarks>()));
     tokens.size.hit.target.max(marks + 2.0 * tokens.space.gap.tight) + GRIP_ABOVE
 }
 
-/// What a group grip reports: its response, the second press of a double click and whether it started a group
-/// drag this pass.
+/// What a group grip reports: its response, the second press of a double click and where the press of a group drag
+/// it started this pass went down.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct GroupGripOutput {
@@ -156,7 +187,7 @@ impl<P: Clone + Send + Sync + 'static> Component for GroupGrip<P> {
     type Output = GroupGripOutput;
 
     fn style(cx: &StyleCx<'_>, _: GroupGripStyleKey<P>) -> GroupGripStyle {
-        GroupGripStyle { metrics: Metrics::new(), marks: GripMarks::style(cx) }
+        GroupGripStyle { metrics: Metrics::new(), focus: cx.focus_look(), marks: GripMarks::style(cx) }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -207,25 +238,49 @@ impl<P: Clone + Send + Sync + 'static> Component for GroupGrip<P> {
 const GRIP: PartKey = PartKey::new("grip");
 
 /// The width of the band a group is dragged by: an icon's room with the panel padding on each side. The strip keeps it
-/// free at its end, so long tab names shrink before the band narrows, as in the old dock headers.
+/// free at its end, so long tab names shrink before the band narrows, as in the old dock headers; beside
+/// [`PanelTabLook::Underline`] tabs the band narrows first (`DockGroup::tabs_keep`).
 fn grip_width(tokens: &Tokens) -> f32 {
     tokens.size.icon.lg + 2.0 * tokens.space.pad.regular
 }
+
+/// The least the drag band narrows to in a header too narrow for it and the shown tab: an icon's room.
+fn grip_least(tokens: &Tokens) -> f32 {
+    tokens.size.icon.lg
+}
+
+/// How many of the shown tab's first letters the header keeps room for before the drag band narrows, as many as a
+/// shrunk panel tab shows.
+const SHOWN_TAB_LETTERS: usize = 3;
+/// Where the header hands forward the width the host's items took before the tab strip, with the gap after them
+/// (`layout_memory::emit_width`), keyed under the group's body id.
+fn host_items_key(body: Id) -> Id {
+    sub(body, "host_items")
+}
+
 /// The panel menu button at the header's end edge.
 pub(super) const MENU: PartKey = PartKey::new("panel_menu");
 /// Where the group menu hangs while a context request on a tab holds it open: the request's point.
 const MENU_AT: &str = "menu_at";
-/// The point of a context request on a tab in the last pass, which opens the group menu.
-const MENU_ASKED: &str = "menu_asked";
 
 #[derive(Clone, Copy, Default)]
 struct MenuAt(Option<Pos2>);
 
+/// The point of a request to open the group menu, a shown slot of the group read once by its next `update`: a context
+/// request on a tab in the last pass, or a host's request ([`ask_menu`]).
 #[derive(Clone, Copy, Default)]
 struct MenuAsked(Option<Pos2>);
 
+/// Asks the group `group` (its component id, from the dock's group registry) to open its panel menu at `at`: the group
+/// reads it in this pass if it has not run yet, else in the next (`open_panel_menu`).
+pub(super) fn ask_menu(ctx: &egui::Context, group: Id, at: Pos2) {
+    crate::runtime::memory::hand_to(ctx, group, MenuAsked(Some(at)));
+}
+
 type HeaderHookFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 type MenuRowsFn<'a> = Box<dyn FnMut() -> Vec<PanelRow> + 'a>;
+/// The host's script name for a source's access node.
+type SourceKeyFn<'a, P> = &'a dyn Fn(&super::sources::SourceKind<P>) -> Option<Arc<str>>;
 
 /// The rows of a group's menu, built while the menu is open: the panel menu button and a context request on a tab open
 /// it.
@@ -242,7 +297,8 @@ impl<'a> MenuRows<'a> {
     }
 }
 
-/// A closure that adds the host's items to a group's header, before the tab strip.
+/// A closure that adds the host's items to a group's header, before the tab strip or after it
+/// ([`DockGroup::header_place`]).
 pub struct HeaderHook<'a>(HeaderHookFn<'a>);
 
 impl<'a> HeaderHook<'a> {
@@ -267,6 +323,10 @@ pub struct DockGroupOutput {
     pub picked: Option<PanelKey>,
     /// The panels whose close button or middle click closed their tab this pass.
     pub closed: Vec<PanelKey>,
+    /// The panel and document whose tab was picked this pass ([`PanelDocument`](super::PanelDocument)).
+    pub picked_document: Option<(PanelKey, u64)>,
+    /// The panels and documents whose close button or middle click closed their tab this pass.
+    pub closed_documents: Vec<(PanelKey, u64)>,
     /// A context request on a tab (right click, the Menu key, Shift+F10): the group menu opened at the pointer.
     pub menu: Option<ContextMenuRequest<PanelKey>>,
     /// The dock row of the group menu that ran this pass: a Move Panel To target. The menu's command rows fire their
@@ -283,6 +343,13 @@ pub struct DockGroupOutput {
     /// The host may add the size
     /// the dragged unit floats at with `drag::amend` in this pass.
     pub drag_started: bool,
+    /// The tabs the strip shows this pass, each with its rect and the id of its accessibility node; none for a
+    /// [`titled`](DockGroup::titled) group.
+    pub tabs: Vec<(PanelKey, Rect, Id)>,
+    /// The band the group is dragged by this pass, with the id of its accessibility node.
+    pub grip: Option<(Rect, Id)>,
+    /// The strip's overflow button, when some tabs do not fit, with the id of its accessibility node.
+    pub overflow: Option<(Rect, Id)>,
 }
 
 impl Outcome for DockGroupOutput {
@@ -299,6 +366,11 @@ impl Outcome for DockGroupOutput {
 pub struct DockGroupStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The ring around the drag band or the panel menu button while it has keyboard focus.
+    #[style(focus)]
+    focus: FocusLook,
+    /// The rule across the top of the body of the dock's current group: `line.focus`.
+    current: StyleColor,
     header: f32,
     sizes: DockSizes,
 }
@@ -307,6 +379,8 @@ pub struct DockGroupStyle {
 struct Reported {
     picked: Option<PanelKey>,
     closed: Vec<PanelKey>,
+    picked_document: Option<(PanelKey, u64)>,
+    closed_documents: Vec<(PanelKey, u64)>,
     menu: Option<ContextMenuRequest<PanelKey>>,
     item: Option<GroupItem>,
     commands: Vec<DockCommands>,
@@ -315,6 +389,8 @@ struct Reported {
     drag_started: bool,
     /// A drag started on the strip's empty room, which `finish` starts as a drag of the group.
     empty_drag: bool,
+    tabs: Vec<(PanelKey, Rect, Id)>,
+    overflow: Option<(Rect, Id)>,
 }
 
 /// A group of panels: a header of tab strip and panel menu button, dragged by its empty part, over the active panel's
@@ -347,10 +423,13 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The wheel over the tabs shows the next or previous panel, one per wheel notch.
     #[prop(flag)]
     wheel_selects_tabs: bool,
+    /// The look of the tabs: [`tab_look`](DockGroup::tab_look).
+    tab_look: PanelTabLook,
     /// The header shows the shown panel's title (with its count) and a close button in place of the tab strip, as a
     /// single titled panel does: the panels are shown from a rail, not by tabs.
-    #[prop(flag)]
     titled: bool,
+    /// The tab row takes key focus in this pass: [`take_focus`](DockGroup::take_focus).
+    take_focus: bool,
     /// The dock whose drop registry the group's spots go to.
     #[prop]
     dock: Option<Id>,
@@ -361,6 +440,13 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// sides take no drop, and its top, bottom and middle zones reach across them.
     #[prop(flag)]
     in_window: bool,
+    /// The group is the dock's current one (`DockConfig::current_outline`): its body shows the current outline.
+    #[prop(flag)]
+    current: bool,
+    /// The shown panel's body is the app's own egui code (`PanelSpec::host_body`): a press on the body is the app's,
+    /// and its widgets take egui focus themselves, so the press does not focus the group's tabs.
+    #[prop(flag)]
+    host_body: bool,
     /// The rows of the group menu, read while it is open: the panel menu button and a context request on a tab open
     /// it.
     #[prop(func = "FnMut() -> Vec<PanelRow>")]
@@ -368,16 +454,43 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// Whether the panel menu button shows beside the tabs; a context request on a tab opens the menu either way.
     #[prop]
     panel_menu_shown: bool,
+    /// The panel menu button's icon: `more` unless the dock gives another (`DockConfig::panel_menu_icon`).
+    #[prop]
+    panel_menu_icon: IconId,
+    /// The size of the panel menu button's glyph (`DockConfig::panel_menu_glyphs`).
+    #[prop]
+    panel_menu_glyphs: GlyphRole,
     /// The state of each panel command for the shown panel, published in the group's scope every pass.
     #[prop]
     command_states: Vec<(DockCommands, CommandState)>,
-    /// The host's items before the tab strip.
+    /// The host's items in the header: before the tab strip, or after it with [`header_place`](DockGroup::header_place).
     #[prop(func = "FnMut(&mut egui::Ui, &mut BodyCx<'_>)")]
     extra: Option<HeaderHook<'a>>,
+    /// Where the host's items sit in the header line: before the tabs, or after them and before the menu button,
+    /// at their own widths when there is room and within the chosen share when the tabs need more.
+    #[prop(name = "header_place")]
+    place: HeaderPlace,
     /// The shown panel's footer, pinned under the body: [`footer`](DockGroup::footer).
     footer: Option<HeaderHookFn<'a>>,
+    /// The script name the host gives each source's access node; none from the host, no key.
+    #[prop]
+    source_key: Option<SourceKeyFn<'a, P>>,
+    /// The panels the tabs show in tab order, which name the tab sources `source_key` keys. The titles hold only
+    /// panel keys, so a group asked to key its tabs needs the panels themselves.
+    #[prop]
+    members: &'a [P],
+    /// The script name the host gives the panel-menu button; `None` leaves the button unkeyed.
+    #[prop(optional)]
+    menu_key: Option<Arc<str>>,
+    /// The key the panel menu's rows are keyed under (`<key>.<row part>`); `None` keys them under `menu_key`.
+    #[prop(optional)]
+    menu_rows_key: Option<Arc<str>>,
     /// The size of the group this pass, where its drag starts.
     size: Vec2,
+    /// The group's rect this pass, which the header registers with the group's layer for `DockTargets::panel_at`.
+    rect: Rect,
+    /// The group's component id this pass, which the header registers so a host's request reaches the group.
+    id: Id,
     reported: Reported,
 }
 
@@ -385,8 +498,10 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
     /// The group named by `anchor` (one of its panels) with its `panels`, `active` showing. The group is named by the
     /// active panel's title.
     pub fn new(anchor: P, panels: Titles, active: PanelKey) -> Self {
-        let props =
-            ContainerProps::new().sizing(Sizing::Fill).header(HeaderRegion::new().fill(SurfaceKind::Background)).command_scope(DockCommands::SCOPE);
+        let props = ContainerProps::new()
+            .sizing(Sizing::Fill)
+            .header(HeaderRegion::new().fill(strip_surface(PanelTabLook::Plain)))
+            .command_scope(DockCommands::SCOPE);
         let title = panels.as_slice().iter().find(|panel| panel.key == active).map(|panel| panel.title.clone()).unwrap_or_default();
         DockGroup {
             common: Common::new(),
@@ -399,19 +514,48 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             movable: true,
             closable: false,
             wheel_selects_tabs: false,
+            tab_look: PanelTabLook::Plain,
             titled: false,
+            take_focus: false,
             dock: None,
             zones: ZoneRule::Fraction,
             in_window: false,
+            current: false,
+            host_body: false,
             menu: None,
             panel_menu_shown: true,
+            panel_menu_icon: IconId::new("more"),
+            panel_menu_glyphs: GlyphRole::Control,
             command_states: Vec::new(),
             extra: None,
+            place: HeaderPlace::Start,
             footer: None,
+            source_key: None,
+            members: &[],
+            menu_key: None,
+            menu_rows_key: None,
             size: Vec2::ZERO,
+            rect: Rect::NOTHING,
+            id: Id::NULL,
             reported: Reported::default(),
         }
         .label(title)
+    }
+
+    /// The host's key for each tab whose panel is a member, by the tab's panel key.
+    fn tab_keys(&self) -> Vec<(PanelKey, Arc<str>)> {
+        let Some(source_key) = self.source_key else { return Vec::new() };
+        self.members.iter().filter_map(|panel| Some((PanelKey::of(panel), source_key(&super::sources::SourceKind::Tab(panel.clone()))?))).collect()
+    }
+
+    /// Shows the active panel title with the standard panel inset, aligned with the body beneath it.
+    #[must_use]
+    pub fn titled(mut self) -> Self {
+        self.titled = true;
+        if let Some(header) = self.props.header.as_mut() {
+            header.inset = crate::contract::Pad::Regular;
+        }
+        self
     }
 
     /// The shown panel's footer: the closure fills a footer bar pinned under the body, across the group, that stays in
@@ -423,14 +567,97 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         self
     }
 
+    /// The group takes key focus in this pass, as a press on its body gives it: its tab row's stop takes it while the
+    /// row runs, so the keys of the next pass route through the group; a titled header, which has no tab row, focuses
+    /// its drag band. A request of the pass.
+    #[must_use]
+    pub fn take_focus(self) -> Self {
+        DockGroup { take_focus: true, ..self }
+    }
+
+    /// The look of the tabs ([`DockConfig::tab_look`](super::DockConfig::tab_look)). [`PanelTabLook::Block`] tabs
+    /// lie on a strip of `surface.canvas`, [`PanelTabLook::Underline`] tabs on the panel surface, the others
+    /// ([`PanelTabLook::Plain`], [`PanelTabLook::Pill`] and [`PanelTabLook::PillCaption`]) on the window's background.
+    #[must_use]
+    pub fn tab_look(mut self, look: PanelTabLook) -> Self {
+        if let Some(header) = self.props.header.as_mut() {
+            *header = header.fill(strip_surface(look));
+        }
+        self.tab_look = look;
+        self
+    }
+
     /// Whether the panel menu button shows: it is asked for and the group has a menu.
     fn shows_menu_button(&self) -> bool {
         self.panel_menu_shown && self.menu.is_some()
     }
 
     /// The panel menu button's face.
-    fn menu_face(name: Label) -> IconButton<'static> {
-        IconButton::new(IconId::new("more")).size(ControlSize::Sm).popup(PopupKind::Menu).label(name)
+    fn menu_face(&self, name: Label) -> IconButton<'static> {
+        IconButton::new(self.panel_menu_icon.clone()).size(ControlSize::Sm).glyphs(self.panel_menu_glyphs).popup(PopupKind::Menu).label(name)
+    }
+
+    /// Whether the drag band runs on over the gap before the panel menu button: under [`PanelTabLook::Underline`], whose
+    /// band narrows to that gap alone, so a cut title reaches up to the button.
+    fn band_takes_gap(&self) -> bool {
+        self.tab_look == PanelTabLook::Underline && self.shows_menu_button()
+    }
+
+    /// The drag band's width, and the least it narrows to.
+    fn band_widths(&self, tokens: &Tokens) -> (f32, f32) {
+        let gap = tokens.space.gap.item;
+        if self.band_takes_gap() { (grip_width(tokens) + gap, gap) } else { (grip_width(tokens), grip_least(tokens)) }
+    }
+
+    /// The gap between the drag band and the panel menu button.
+    fn menu_gap(&self, tokens: &Tokens) -> f32 {
+        if self.band_takes_gap() { 0.0 } else { tokens.space.gap.item }
+    }
+
+    /// The room the panel menu button takes past the drag band, with the gap before it; none when it does not show.
+    fn menu_room(&self, cx: &MeasureCx<'_, Self>) -> f32 {
+        if self.shows_menu_button() { self.menu_gap(cx.tokens) + cx.face(self.menu_face(cx.words::<DockWords>().panel_menu.clone())).x } else { 0.0 }
+    }
+
+    /// The least room the strip takes to show the shown tab's first letters: the tab as the strip builds it (icon,
+    /// count, mark and close button) with only those letters of its title, and beside other tabs the overflow
+    /// button, which is as wide as the tab is high.
+    fn shown_tab_least(&self, cx: &MeasureCx<'_, Self>) -> f32 {
+        let panels = self.panels.as_slice();
+        let tabs = strip_tabs(panels, self.closable);
+        let shown = shown_tab(panels, self.active);
+        let Some(tab) = tabs.iter().find(|tab| tab.key == shown) else { return 0.0 };
+        let letters: String = tab.title.as_str().chars().take(SHOWN_TAB_LETTERS).collect();
+        let marked = tab_marks(cx.ui.ctx(), panels).iter().any(|(key, _)| *key == shown);
+        let mut face = Tab::new(letters).kind(TabKind::Panel).panel_look(self.tab_look).closable(tab.closes).marked(marked);
+        if let Some(count) = tab.count {
+            face = face.detail(cx.env.format().integer(u64::try_from(count).unwrap_or(u64::MAX)));
+        }
+        match tab.swatch {
+            Some(Some(color)) => face = face.icon(IconSpec::swatch(color)),
+            Some(None) => face = face.icon(IconSpec::empty_swatch()),
+            None => {}
+        }
+        let size = cx.face(face);
+        if tabs.len() > 1 { size.x + size.y } else { size.x }
+    }
+
+    /// The room the header keeps for the tabs before the drag band narrows: the shown tab's least room. Under
+    /// [`PanelTabLook::Underline`], whose shown tab is cut with the rest, every tab's whole title, so the band is at
+    /// its least before any title is cut. Beside items after the tabs ([`HeaderPlace::End`]) it stays the least room:
+    /// those items fill the room the tabs leave, so a room that counts both would follow from itself.
+    fn tabs_keep(&self, cx: &MeasureCx<'_, Self>) -> f32 {
+        let items_follow = self.extra.is_some() && matches!(self.place, HeaderPlace::End { .. });
+        if self.tab_look != PanelTabLook::Underline || items_follow {
+            return self.shown_tab_least(cx);
+        }
+        let panels = self.panels.as_slice();
+        let env = crate::runtime::env::Env::of(cx.ui);
+        let (tabs, marks) = (strip_tabs(panels, self.closable), tab_marks(cx.ui.ctx(), panels));
+        let whole =
+            panel_strip(Label::default(), self.tab_look).ideal_width(cx.ui, tabs.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &[], &env)));
+        // A whole point up, so no rounding of the line leaves the strip a hair short of the titles.
+        whole.ceil()
     }
 
     /// Starts a drag of the whole group: its drop region shows the group's name.
@@ -447,7 +674,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
 
     fn style(cx: &StyleCx<'_>, _: DockGroupStyleKey<P>) -> DockGroupStyle {
         let sizes = DockSizes::style(cx);
-        DockGroupStyle { metrics: Metrics::new(), header: sizes.strip, sizes }
+        DockGroupStyle { metrics: Metrics::new(), focus: cx.focus_look(), current: cx.color(cx.tokens.color.line.focus), header: sizes.strip, sizes }
     }
 
     fn sense(&self) -> Sense {
@@ -455,19 +682,25 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
     }
 
     /// The band the group is dragged by and the panel menu button, at the end of the header: the band first. The
-    /// button sits at the strip's top, level with the tab labels' caps, as the "…" of the old tab strips did.
+    /// button sits at the strip's top, level with the tab labels' caps, as the "…" of the old tab strips did; beside
+    /// [`PanelTabLook::Pill`], [`PanelTabLook::PillCaption`], [`PanelTabLook::Block`] and [`PanelTabLook::Underline`]
+    /// tabs, in the strip's middle.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(slot) = cx.header_slot(HeaderEdge::End) else { return };
         let words = cx.words::<DockWords>();
         let flow = craft_behavior::Flow::new(slot, cx.flow.is_rtl());
-        let (band, rest) = flow.take_start(grip_width(cx.tokens));
+        // The band takes what the slot leaves past the panel menu button, which a narrowed header takes from the band.
+        let width = (slot.width() - self.menu_room(cx)).clamp(0.0, self.band_widths(cx.tokens).0);
+        let (band, rest) = flow.take_start(width);
         let sense = if self.movable { Sense::CLICK | Sense::DRAG | Sense::FOCUS } else { Sense::CLICK | Sense::FOCUS };
         let _ = cx.header_part(HeaderEdge::End, GRIP, band).sense(sense).focusable();
         if self.shows_menu_button() {
             // An icon button is square: its side is the slot's room past the band and the gap.
-            let side = (slot.width() - grip_width(cx.tokens) - cx.tokens.space.gap.item).max(0.0);
+            let side = (slot.width() - width - self.menu_gap(cx.tokens)).max(0.0);
             let end = rest.take_end(side).0;
-            let button = Rect::from_min_size(egui::Pos2::new(end.left(), slot.top()), Vec2::new(end.width(), side.min(slot.height())));
+            let height = side.min(slot.height());
+            let top = if self.tab_look == PanelTabLook::Plain { slot.top() } else { slot.center().y - height / 2.0 };
+            let button = Rect::from_min_size(egui::Pos2::new(end.left(), top), Vec2::new(end.width(), height));
             let _ = cx
                 .header_part(HeaderEdge::End, MENU, button)
                 .sense(Sense::CLICK | Sense::FOCUS)
@@ -485,11 +718,21 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let words = cx.words::<DockWords>();
+        // The band is the group-bar source (`DockGroupOutput::grip`); the host's key goes on it whole, as on the
+        // panel-menu button, which is no dock source and takes the key the area asked `menu_key` for.
         if cx.part_if_declared(GRIP).is_some() {
-            access.node(GRIP, Role::BUTTON).name = Name::Text(words.move_group.fill(&[]));
+            let node = access.node(GRIP, Role::BUTTON);
+            node.name = Name::Text(words.move_group.fill(&[]));
+            if let Some(key) = self.source_key.and_then(|source_key| source_key(&super::sources::SourceKind::GroupBar(self.anchor.clone()))) {
+                node.full_key(key);
+            }
         }
         if cx.part_if_declared(MENU).is_some() {
-            access.node(MENU, Role::BUTTON).name = Name::Text(words.panel_menu.as_str().to_owned());
+            let node = access.node(MENU, Role::BUTTON);
+            node.name = Name::Text(words.panel_menu.as_str().to_owned());
+            if let Some(key) = &self.menu_key {
+                node.full_key(key.clone());
+            }
         }
     }
 
@@ -511,33 +754,59 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         };
         let name = cx.words::<DockWords>().panel_menu.clone();
         let rows = menu.rows();
+        // The rows are keyed under the host's rows key, else the panel-menu button's (`<key>.<row part>`); the menu's own
+        // node takes none.
+        let rows_key = self.menu_rows_key.clone().or_else(|| self.menu_key.clone());
         let layer = crate::menu::layer(false).anchor(anchor);
         if let Some(item) = ui.show(popup, layer, |ui, _| {
-            Menu::inline(name.clone()).show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show(ui).picked).inner.flatten()
+            Menu::inline(name.clone())
+                .rows_key(rows_key.clone())
+                .show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show(ui).picked)
+                .inner
+                .flatten()
         }) {
             self.reported.item = item.or(self.reported.item);
         }
     }
 
     /// The panel menu button, over the header's band, and the group's frame, over the tabs and the body so the strip's
-    /// tabs meet it.
+    /// tabs meet it. The current group's outline goes over the body, so no surface the panel paints hides it.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if cx.part_if_declared(MENU).is_some() {
-            ui.face(MENU, Self::menu_face(cx.words::<DockWords>().panel_menu.clone()));
+            ui.face(MENU, self.menu_face(cx.words::<DockWords>().panel_menu.clone()));
         }
         ui.draw().surface(cx.rect, SurfaceKind::Frame, Corners::None);
+        if self.current && !self.minimized {
+            let body = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + cx.style.header), cx.rect.max);
+            // A rule across the body's top edge, under the tab row, as production marked its focused panel: a band just
+            // inside the edge, so it covers whole pixel rows and keeps its full ink, as an inside stroke does (a path on
+            // the edge would split it over the two rows the edge runs between, each at half strength).
+            if body.is_positive() {
+                let draw = ui.draw();
+                let band = Rect::from_min_max(body.left_top(), Pos2::new(body.right(), body.top() + draw.width(StrokeWidth::Thin)));
+                draw.fill(&PaintShape::Rect(band, egui::CornerRadius::ZERO), cx.style.current);
+            }
+        }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         self.size = cx.rect.size();
-        // A context request on a tab in the last pass opens the group menu at its point.
-        let asked = std::mem::take(&mut cx.core.memory.shown::<MenuAsked>(sub(cx.core.id, MENU_ASKED)).0);
+        self.rect = cx.rect;
+        self.id = cx.core.id;
+        // A context request on a tab in the last pass, or a host's request, opens the group menu at its point. The slot
+        // moves out, so a later pass of the frame opens nothing again, and a host's request made while the header or
+        // body runs stays for the next pass.
+        let asked = cx.take::<MenuAsked>().and_then(|asked| asked.0);
         if self.menu.is_some() {
             let popup = cx.popup("panel_menu");
             if let Some(at) = asked {
                 cx.core.memory.shown::<MenuAt>(sub(cx.core.id, MENU_AT)).0 = Some(at);
                 popup.open(cx);
             }
+        }
+        // A titled header has no tab row: its drag band is the group's stop.
+        if self.take_focus && self.titled && cx.part_if_declared(GRIP).is_some() {
+            focus::request(&cx.core.ctx, FocusTarget::Part(cx.core.id, GRIP.into()));
         }
         if let Some(grip) = cx.part_if_declared(GRIP).map(|grip| grip.press) {
             self.reported.toggle_minimized |= grip.double_pressed();
@@ -570,10 +839,40 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             self.start_drag(&mut cx);
         }
         if let Some(request) = &self.reported.menu {
-            cx.core.memory.shown::<MenuAsked>(sub(cx.core.id, MENU_ASKED)).0 = Some(request.at);
+            cx.memory::<MenuAsked>().0 = Some(request.at);
         }
-        let Reported { picked, closed, menu, item, commands, toggle_minimized, torn_off, drag_started, .. } = self.reported;
-        DockGroupOutput { response: cx.response.clone(), picked, closed, menu, item, commands, toggle_minimized, torn_off, drag_started }
+        let grip = cx.part_if_declared(GRIP).map(|grip| (grip.rect, crate::runtime::access::sub_node_id(cx.core.id, GRIP.into())));
+        let Reported {
+            picked,
+            closed,
+            picked_document,
+            closed_documents,
+            menu,
+            item,
+            commands,
+            toggle_minimized,
+            torn_off,
+            drag_started,
+            tabs,
+            overflow,
+            ..
+        } = self.reported;
+        DockGroupOutput {
+            response: cx.response.clone(),
+            picked,
+            closed,
+            picked_document,
+            closed_documents,
+            menu,
+            item,
+            commands,
+            toggle_minimized,
+            torn_off,
+            drag_started,
+            tabs,
+            grip,
+            overflow,
+        }
     }
 }
 
@@ -584,15 +883,19 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         Some(self.open.reborrow())
     }
 
-    /// The drag band, then the panel menu button when it shows, at the header's end edge.
+    /// The drag band, then the panel menu button when it shows, at the header's end edge. In a header too narrow for
+    /// them, the host's items and the tabs' room (`tabs_keep`), the band narrows to its least (`band_widths`), so the shown
+    /// tab stays visible. The host's items count with the width the header last handed forward for them; before it has, they
+    /// count as none.
     fn header_parts(&self, cx: &MeasureCx<'_, Self>) -> HeaderParts {
-        let band = grip_width(cx.tokens);
-        let button = if self.shows_menu_button() {
-            cx.tokens.space.gap.item + cx.face(Self::menu_face(cx.words::<DockWords>().panel_menu.clone())).x
-        } else {
-            0.0
-        };
-        HeaderParts::NONE.end(band + button)
+        let button = self.menu_room(cx);
+        let (band, least) = self.band_widths(cx.tokens);
+        let parts = HeaderParts::NONE.end(band + button);
+        if self.titled {
+            return parts;
+        }
+        let host = self.extra.as_ref().and_then(|_| layout_memory::width(cx.ui.ctx(), host_items_key(sub(cx.id, "body")))).unwrap_or(0.0);
+        parts.end_narrows(least + button, host + self.tabs_keep(cx))
     }
 
     fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
@@ -601,18 +904,33 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         }
     }
 
-    /// The host's items, then the tab row, on one line; then the shown panel's caption. The tab row is a memoized view
+    /// The host's items, then the tab row, on one line, or with [`HeaderPlace::End`] the tab row, then the items in the
+    /// room the tabs leave at their ideal widths, held to their share of the line only where the tabs need more; then
+    /// the shown panel's caption. The tab row is a memoized view
     /// (`tab_row`): it runs when its tabs, its room or the input on it change, else it replays, and what the user did
     /// on it comes out of its outbox. A titled group shows the shown panel's title, count and close button in place of
     /// the tab row.
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        for (command, state) in self.command_states.drain(..) {
-            cx.publish(command, state);
+        // A measuring run of the header comes before the real one in some passes: both read the states.
+        for (command, state) in &self.command_states {
+            cx.publish(*command, state.clone());
         }
         while let Some((command, _)) = cx.take_command::<DockCommands>() {
             self.reported.commands.push(command);
         }
         let started = drop::started(&cx.env);
+        // The group's layer is known here, where it paints: `panel_at` answers from it, so a floating group wins over
+        // a docked one under it. Its id and panel keys let `open_panel_menu` reach it.
+        if let Some(dock) = self.dock
+            && let Some(active) = self
+                .members
+                .iter()
+                .find(|panel| PanelKey::of(*panel) == self.active)
+                .or_else(|| (PanelKey::of(&self.anchor) == self.active).then_some(&self.anchor))
+        {
+            let keys = self.panels.as_slice().iter().map(|panel| panel.key).collect();
+            DockTargets::<P>::register_group(ui.ctx(), dock, self.id, ui.layer_id(), self.rect, active.clone(), keys);
+        }
         let mut extra = self.extra.take();
         let env = crate::runtime::env::Env::of(ui);
         let rtl = env.direction.is_rtl();
@@ -632,13 +950,63 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 let shown = self.panels.as_slice().iter().find(|panel| panel.key == self.active);
                 if titled && let Some(panel) = shown {
                     Text::new(panel.title.clone()).role(TypeRole::Title).show(ui);
+                    if let Some(document) = panel.documents.iter().find(|document| document.shown) {
+                        Text::new(document.label.clone()).role(TypeRole::Title).shade(Shade::Faint).show(ui);
+                    }
                     if let Some(count) = panel.count {
                         let count = env.format().integer(u64::try_from(count).unwrap_or(u64::MAX));
                         Text::new(count).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                     }
                 }
-                if let Some(hook) = extra.as_mut() {
-                    hook.run(ui, cx);
+                // A titled group has no tab row to follow, so its items stay before the close button.
+                let end_share = match self.place {
+                    HeaderPlace::End { share, when } if !titled => Some((share.clamp(0.0, 1.0), when)),
+                    _ => None,
+                };
+                let line_rect = ui.available_rect_before_wrap();
+                let mut items_width = 0.0;
+                // The panels' toggle commands resolve here, outside the memoized row, so the marks are part of its key
+                // and a mark that comes or goes repaints the row.
+                let marks = if titled { Vec::new() } else { tab_marks(ui.ctx(), self.panels.as_slice()) };
+                let keys = self.tab_keys();
+                // The host's items keep its order in a row of their own, `space.gap.item` apart.
+                let items = || Row::new().gap(Gap::Item);
+                match (extra.as_mut(), end_share) {
+                    // At the start the items go straight into the header's own layout, `space.gap.item` apart like
+                    // the tab row after them: no component runs around them, so a settled header replays.
+                    // The cursor moves past each item and the gap after it, so the distance it moves is the room the
+                    // items take before the tab row.
+                    (Some(hook), None) => {
+                        let before = ui.cursor();
+                        hook.run(ui, cx);
+                        let after = ui.cursor();
+                        let took = if rtl { before.max.x - after.max.x } else { after.min.x - before.min.x };
+                        layout_memory::emit_width(ui.ctx(), host_items_key(cx.id), took.max(0.0));
+                    }
+                    // The items run once, at the line's end in the room the tabs leave at their ideal widths, and in
+                    // at least `share` of the line where the tabs need more: a row aligned to the end sets their row
+                    // flush against the end parts, and the row fills that room, so the room is what the tab row gives
+                    // up. The tabs' width is a measure that runs nothing, so the tab row still runs once, after the
+                    // items. The room, not the width the row reports, is handed forward: a sizing run's row reports
+                    // none, and handing that forward made every real run's width a change, a discard pass each frame.
+                    (Some(hook), Some((share, when))) => {
+                        let listed = strip_tabs(self.panels.as_slice(), self.closable);
+                        let tabs_ideal = panel_strip(Label::default(), self.tab_look)
+                            .ideal_width(ui, listed.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &keys, &env)));
+                        let line_width = line_rect.width();
+                        let width = match when {
+                            HeaderShare::Always => line_width * share,
+                            _ => (line_width - tabs_ideal - gap).max(line_width * share).min(line_width),
+                        };
+                        let room = craft_behavior::Flow::new(line_rect, rtl).take_end(width).0;
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                            Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| items().fill_width().show(ui, |ui, _| hook.run(ui, cx)))
+                        });
+                        items_width = room.width();
+                        let took = if items_width > 0.0 { items_width + gap } else { 0.0 };
+                        layout_memory::emit_width(ui.ctx(), host_items_key(cx.id), took);
+                    }
+                    (None, _) => {}
                 }
                 if titled {
                     let close_name = cx.words::<DockWords>().close_panel.clone();
@@ -652,35 +1020,56 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     }
                     return None;
                 }
-                // The panels' toggle commands resolve here, outside the memoized row, so the marks are part of its key
-                // and a mark that comes or goes repaints the row.
-                let marks = tab_marks(ui.ctx(), self.panels.as_slice());
                 let row = TabRow {
                     anchor: self.anchor.clone(),
                     panels: self.panels.clone(),
                     marks,
+                    keys,
                     active: self.active,
                     closable: self.closable,
                     wheel_selects: self.wheel_selects_tabs,
+                    look: self.tab_look,
+                    take_focus: self.take_focus,
                     dock: self.dock,
                     sent: Outbox::new(&mut sent),
                 };
                 // The env around the tab row holds only values its key follows (the shell, the dock's arrangement, a
                 // floating window's layer), no handle or context rebuilt each pass, so it replays at rest.
-                MemoView::new(("tabs", cx.id), row, tab_row::<P>).show(ui)
+                let view = MemoView::new(("tabs", cx.id), row, tab_row::<P>);
+                if end_share.is_none() {
+                    return view.show(ui);
+                }
+                // The tab row keeps the line minus the items and the gap before them, from the line's start: its room is
+                // one of its memo inputs, so it reruns only when the items' width changes.
+                let before_items = if items_width > 0.0 { items_width + gap } else { 0.0 };
+                let tabs = craft_behavior::Flow::new(line_rect, rtl).take_start((line_rect.width() - before_items).max(0.0)).0;
+                ui.scope_builder(egui::UiBuilder::new().max_rect(tabs).layout(layout), |ui| view.show(ui)).inner
             })
             .inner;
         self.extra = extra;
-        // A press on the group's empty body focuses its panel, as in Photoshop.
-        if surface_pressed && let Some(strip) = strip {
-            focus::request(ui.ctx(), FocusTarget::Id(strip));
+        // A press on the group's empty body focuses its panel, as in Photoshop; an app's own egui body keeps its presses.
+        if surface_pressed
+            && !self.host_body
+            && let Some((strip, _, _)) = &strip
+        {
+            focus::request(ui.ctx(), FocusTarget::Id(*strip));
+        }
+        if let Some((strip, tabs, overflow)) = &strip {
+            self.reported.tabs = tabs.iter().map(|(key, rect)| (*key, *rect, crate::contract::item_node_in(ui.ctx(), *strip, key))).collect();
+            self.reported.overflow = *overflow;
         }
         let size = self.size;
-        let reported = &mut self.reported;
+        let (titles, reported) = (&self.panels, &mut self.reported);
         for event in sent {
             match event {
-                TabEvent::Picked(key) => reported.picked = Some(key),
-                TabEvent::Closed(key) => reported.closed.push(key),
+                TabEvent::Picked(key) => match titles.document_of(key) {
+                    Some(document) => reported.picked_document = Some(document),
+                    None => reported.picked = Some(key),
+                },
+                TabEvent::Closed(key) => match titles.document_of(key) {
+                    Some(document) => reported.closed_documents.push(document),
+                    None => reported.closed.push(key),
+                },
                 TabEvent::Menu(request) => reported.menu = Some(request),
                 TabEvent::TornOff(torn) => reported.torn_off = Some(torn),
                 // The strip's empty room is a handle the group is dragged by; a double click on it minimizes the group.
@@ -721,6 +1110,15 @@ enum TabEvent {
     DragStarted,
 }
 
+/// The surface a dock's strips lie on with tabs in `look`: its groups' tab strips and its columns' bars.
+pub(crate) fn strip_surface(look: PanelTabLook) -> SurfaceKind {
+    match look {
+        PanelTabLook::Block => SurfaceKind::Canvas,
+        PanelTabLook::Underline => SurfaceKind::Panel,
+        _ => SurfaceKind::Background,
+    }
+}
+
 /// The props of a group's tab row: the tabs and how they show, the group's size where a tab's drag starts, and the
 /// outbox for what the user did.
 #[derive(MemoProps)]
@@ -733,9 +1131,16 @@ struct TabRow<'a, P> {
     /// The marked tabs, each with the hint that says why: resolved outside the row, so the row's key follows them.
     #[memo_props(hash = "panel keys and hint texts are plain values")]
     marks: Vec<(PanelKey, Option<Arc<str>>)>,
+    /// The host's script name of each keyed tab, which the tab's member node carries.
+    #[memo_props(hash = "panel keys and key texts are plain values")]
+    keys: Vec<(PanelKey, Arc<str>)>,
     active: PanelKey,
     closable: bool,
     wheel_selects: bool,
+    look: PanelTabLook,
+    /// The strip takes key focus in this pass (`DockGroup::take_focus`): in the key, so the row runs and the strip
+    /// takes it while it runs.
+    take_focus: bool,
     dock: Option<Id>,
     sent: Outbox<'a, TabEvent>,
 }
@@ -751,47 +1156,141 @@ fn tab_marks(ctx: &egui::Context, panels: &[PanelTitle]) -> Vec<(PanelKey, Optio
         .collect()
 }
 
-/// A group's tab strip with its tab insertion spots. Returns the strip's id.
-fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mut TabRow<'_, P>, ui: &mut Ui) -> Id {
+/// One tab of a group's strip: a panel's, or one of a panel's documents.
+struct StripTab<'t> {
+    key: PanelKey,
+    title: &'t Label,
+    swatch: Option<Option<craft_theme::Srgba>>,
+    closes: bool,
+    count: Option<usize>,
+    /// A document's tab: it is not dragged.
+    document: bool,
+}
+
+/// The tabs of a group's strip: the panels' tabs, then every panel's documents in panel order.
+fn strip_tabs(panels: &[PanelTitle], closable: bool) -> Vec<StripTab<'_>> {
+    let documents = panels.iter().flat_map(|panel| {
+        panel.documents.iter().map(move |document| StripTab {
+            key: panel.document_key(document.id),
+            title: &document.label,
+            swatch: document.swatch,
+            closes: closable && document.closable,
+            count: None,
+            document: true,
+        })
+    });
+    panels
+        .iter()
+        .map(|panel| StripTab {
+            key: panel.key,
+            title: &panel.title,
+            swatch: panel.swatch,
+            closes: closable && panel.closable,
+            count: panel.count,
+            document: false,
+        })
+        .chain(documents)
+        .collect()
+}
+
+/// The tab the strip shows as selected: the shown document of the `active` panel, else that panel's own tab.
+fn shown_tab(panels: &[PanelTitle], active: PanelKey) -> PanelKey {
+    panels
+        .iter()
+        .find(|panel| panel.key == active)
+        .and_then(|panel| panel.documents.iter().find(|document| document.shown).map(|document| panel.document_key(document.id)))
+        .unwrap_or(active)
+}
+
+/// A group's tab strip as its run and its measure (`DockGroup::header`) both take it: panel tabs whether or not they
+/// close, which shrink to their first letters, the closable ones with a close button, in the group's `look`.
+fn panel_strip<'s>(name: Label, look: PanelTabLook) -> TabStrip<'s, PanelKey> {
+    TabStrip::new(name).kind(TabKind::Panel).panel_look(look)
+}
+
+/// The tab the strip shows for `key`, whose strip tab is `tab`: its title, close button, count and swatch, the mark of
+/// its panel's toggle command (`marks`) with the hint, and the host's key (`keys`) on its member node.
+fn strip_tab<'t>(
+    key: &PanelKey,
+    tab: Option<&StripTab<'_>>,
+    marks: &[(PanelKey, Option<Arc<str>>)],
+    keys: &[(PanelKey, Arc<str>)],
+    env: &crate::runtime::env::Env,
+) -> Tab<'t> {
+    let title = tab.map_or_else(Label::default, |tab| tab.title.clone());
+    // The panel's toggle command marks its tab as it marks the panel's rail button, with the hint to say why.
+    let mark = marks.iter().find(|(marked, _)| marked == key);
+    let mut shown = Tab::new(title).closable(tab.is_some_and(|tab| tab.closes)).marked(mark.is_some());
+    // The tab's key goes on its member node, the node the tab source names (`DockGroupOutput::tabs`).
+    if let Some((_, name)) = keys.iter().find(|(keyed, _)| keyed == key) {
+        shown = shown.automation_key(name.clone());
+    }
+    if let Some(count) = tab.and_then(|tab| tab.count) {
+        shown = shown.detail(env.format().integer(u64::try_from(count).unwrap_or(u64::MAX)));
+    }
+    // A data colour before the name, in the tab's icon slot; not part of its name.
+    match tab.and_then(|tab| tab.swatch) {
+        Some(Some(color)) => shown = shown.icon(IconSpec::swatch(color)),
+        Some(None) => shown = shown.icon(IconSpec::empty_swatch()),
+        None => {}
+    }
+    match mark.and_then(|(_, hint)| hint.clone()) {
+        Some(hint) => shown.tooltip(hint),
+        None => shown,
+    }
+}
+
+/// What a group's tab row shows: the strip's id, each shown tab's rect and the overflow button with its node id.
+type TabRowShown = (Id, Vec<(PanelKey, Rect)>, Option<(Rect, Id)>);
+
+/// A group's tab strip with its tab insertion spots. Returns the strip's id, the rect of each tab it shows and the
+/// overflow button with its node id, which a replay returns again, moved with the row. The panels' documents are tabs of the same strip after the panel tabs: one
+/// fit, one overflow menu and one keyboard order for both. Only panel tabs drag and take tab insertions.
+fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mut TabRow<'_, P>, ui: &mut Ui) -> TabRowShown {
     let env = crate::runtime::env::Env::of(ui);
     let name = Label::from(env.words::<DockWords>().panels.as_str().to_owned());
     let rtl = env.direction.is_rtl();
     let (panels, active, closable) = (row.panels.as_slice(), row.active, row.closable);
     let from = PanelKey::of(&row.anchor);
     let drags = crate::runtime::drag::started(ui.ctx());
-    let source = keyed(panels, |panel: &PanelTitle| panel.key).with_text(|panel| Cow::Borrowed(panel.title.as_str()));
-    let closes = |panel: &PanelTitle| closable && panel.closable;
-    let kind = if panels.iter().any(closes) { TabKind::Document } else { TabKind::Panel };
-    let mut strip = TabStrip::new(name)
-        .kind(kind)
-        .shown(active)
+    let tabs = strip_tabs(panels, closable);
+    let source = keyed(&tabs, |tab: &StripTab<'_>| tab.key).with_text(|tab| Cow::Borrowed(tab.title.as_str()));
+    let tabs = &tabs;
+    let documents: Vec<PanelKey> = tabs.iter().filter(|tab| tab.document).map(|tab| tab.key).collect();
+    // A press on a panel tab leaves key focus where it is, as in Photoshop: the document's keys keep working.
+    let mut strip = panel_strip(name, row.look)
+        .keeps_focus()
+        .shown(shown_tab(panels, active))
         .tear_off()
         .natural_height(true)
-        .can_close(move |key: &PanelKey| panels.iter().any(|panel| &panel.key == key && closes(panel)))
-        .drag_payload(move |drag: &ListDrag<PanelKey>| Some(PanelDrag { panel: drag.grabbed, from, source: None, started: None }));
+        // Group, column and icon drags name what they move inside the drop region; a tab drag does the same.
+        .drag_preview(crate::contract::RowPreview::Named)
+        .can_close(move |key: &PanelKey| tabs.iter().any(|tab| &tab.key == key && tab.closes))
+        .can_drag(move |key: &PanelKey| tabs.iter().any(|tab| &tab.key == key && !tab.document))
+        .drag_payload(move |drag: &ListDrag<PanelKey>| {
+            (!documents.contains(&drag.grabbed)).then_some(PanelDrag { panel: drag.grabbed, from, source: None, started: None })
+        });
     if row.wheel_selects {
         strip = strip.wheel_selects();
     }
+    // The strip takes the focus while it runs, so it runs focused and the keys of the next pass route through it.
+    if row.take_focus {
+        strip = strip.request_focus(FocusRequest::Take);
+    }
     let marks = &row.marks;
-    let strip = strip.show_items(ui, &source, &mut |key, _| {
-        let panel = panels.iter().find(|panel| &panel.key == key);
-        let title = panel.map_or_else(Label::default, |panel| panel.title.clone());
-        // The panel's toggle command marks its tab as it marks the panel's rail button, with the hint to say why.
-        let mark = marks.iter().find(|(marked, _)| marked == key);
-        let mut tab = Tab::new(title).closable(panel.is_some_and(closes)).marked(mark.is_some());
-        if let Some(count) = panel.and_then(|panel| panel.count) {
-            tab = tab.detail(env.format().integer(u64::try_from(count).unwrap_or(u64::MAX)));
-        }
-        match mark.and_then(|(_, hint)| hint.clone()) {
-            Some(hint) => tab.tooltip(hint),
-            None => tab,
-        }
-    });
+    let keys = &row.keys;
+    let strip = strip.show_items(ui, &source, &mut |key, _| strip_tab(key, tabs.iter().find(|tab| &tab.key == key), marks, keys, &env));
+    // A click on the shown tab picks it too: the strip keeps key focus where it was, so the pick is the host's only
+    // word that the user chose the panel.
     for event in strip.response.events {
-        if let crate::contract::CollectionEvent::Selection(craft_behavior::SelectionChange::Set(keys)) = event
-            && let Some(key) = keys.last()
-        {
-            row.sent.send(TabEvent::Picked(*key));
+        match event {
+            crate::contract::CollectionEvent::Selection { change: craft_behavior::SelectionChange::Set(keys), .. } => {
+                if let Some(key) = keys.last() {
+                    row.sent.send(TabEvent::Picked(*key));
+                }
+            }
+            crate::contract::CollectionEvent::Picked { key, .. } => row.sent.send(TabEvent::Picked(key)),
+            _ => {}
         }
     }
     if let Some(dock) = row.dock {
@@ -818,7 +1317,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
     if strip.empty_double {
         row.sent.send(TabEvent::EmptyDouble);
     }
-    strip.response.response.id
+    (strip.response.response.id, strip.tab_rects, strip.overflow)
 }
 
 /// Registers the tab insertion spots of a group: the half of each shown tab nearer the start edge inserts before

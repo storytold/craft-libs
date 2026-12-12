@@ -22,8 +22,20 @@ video-fixtures = { max-threads = 1 }
 # share the one test print queue the gate installs.
 print = { max-threads = 1 }
 # craft-video integration tests on Linux and macOS: the binaries generate and read the same fixture
-# directories (see the `ci` overrides below).
+# directories.
 video-integration = { max-threads = 1 }
+
+# Both local nextest and Sonar coverage use the default profile. The Workspace gate inherits
+# these groups through `ci`. Windows uses the narrower video and print groups below.
+[[profile.default.overrides]]
+platform = 'cfg(unix)'
+filter = 'package(craft-ui) | package(craft-keymap) | package(craft-update)'
+test-group = 'gpu'
+
+[[profile.default.overrides]]
+platform = 'cfg(unix)'
+filter = 'package(craft-video) & kind(test)'
+test-group = 'video-integration'
 
 [[profile.default.overrides]]
 filter = 'package(craft-video) & binary(it) & test(/^h264_decode::/)'
@@ -40,20 +52,6 @@ test-group = 'print'
 fail-fast = false
 slow-timeout = { period = "60s" }
 failure-output = "immediate-final"
-
-# Linux and macOS (the resource audit in craft-libs#2058): every GPU consumer shares the one `gpu`
-# slot, and the craft-video integration binaries share their fixture directories. Conservative on
-# purpose: the in-process mutexes these tests rely on do not reach across nextest's processes.
-# Windows keeps the default groups above, which its leg has passed with since it moved to nextest.
-[[profile.ci.overrides]]
-platform = 'cfg(unix)'
-filter = 'package(craft-ui) | package(craft-keymap) | package(craft-update)'
-test-group = 'gpu'
-
-[[profile.ci.overrides]]
-platform = 'cfg(unix)'
-filter = 'package(craft-video) & kind(test)'
-test-group = 'video-integration'
 
 # Slowest tests first (priority runs higher values earlier), so the longest ones start at the
 # beginning of the run instead of holding the tail. Every test that took over 30 s in the gate's
@@ -76,7 +74,6 @@ filter = '''
 | (package(craft-docx) & test(=read::chart::tests::hostile_radar_charts_never_panic))
 | (package(craft-drawingml) & test(=chart::chartex_tests::large_box_hierarchy_and_stacked_charts_take_linear_work))
 | (package(craft-audio) & test(=integration::flac_decode::hostile_input_is_an_error_not_a_panic))
-| (package(craft-docx) & test(=comment_save_cost::many_comments_save_without_quadratic_id_searches))
 | (package(craft-ui-widgets) & test(/menu::popup::Menu.*::activation$/))
 | (package(craft-scraft-format) & test(=b64::tests::size_cap_counts_the_partial_quartet))
 '''

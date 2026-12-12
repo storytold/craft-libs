@@ -19,9 +19,9 @@ use craft_ui::menu::{MenuBar as Bar, MenuHelp, MenuTitle};
 use craft_ui::runtime::env::{Env, Label};
 use egui::{Rect, Ui};
 
-use crate::context::Rows;
-use crate::layout::Target;
-use crate::model::{MenuBar, MenuRole};
+use crate::context::{Drawer, Rows};
+use crate::layout::{Target, node_commands};
+use crate::model::{Builtin, MenuBar, MenuRole};
 use crate::palette::entries_of;
 
 /// Whether a menu of the bar is open; the app's single-key shortcuts wait while it is true.
@@ -48,11 +48,11 @@ pub(crate) fn keymap_platform(target: Target, os: Platform) -> Platform {
 /// A replay at another place moves the titles' rect with the bar.
 impl craft_ui::runtime::Shift for MenuBarOutput {
     fn shifted(&self, by: &egui::RecordShift) -> Self {
-        MenuBarOutput { titles: by.rect(self.titles) }
+        MenuBarOutput { titles: by.rect(self.titles), natural: self.natural, opened: self.opened }
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
-        MenuBarOutput { titles: craft_ui::runtime::Shift::snapped(&self.titles, &to.titles, within) }
+        MenuBarOutput { titles: craft_ui::runtime::Shift::snapped(&self.titles, &to.titles, within), natural: self.natural, opened: self.opened }
     }
 }
 
@@ -63,6 +63,12 @@ pub struct MenuBarOutput {
     /// The menu titles alone, without the room the bar leaves after them
     /// ([`craft_ui::menu::MenuBarOutput::titles`]).
     pub titles: Rect,
+    /// The width every title takes side by side with none in "…", whatever room the bar had
+    /// ([`craft_ui::menu::MenuBarOutput::natural`]). Zero when the bar shows nothing.
+    pub natural: f32,
+    /// True in the one pass where a menu of the bar opened while none was open
+    /// ([`craft_ui::menu::MenuBarOutput::opened`]).
+    pub opened: bool,
 }
 
 /// The bar for one frame: `MenuBarUi::new(&bar).show(ui)`. Draw it at the top of the window, inside a `Stack` (a top
@@ -78,9 +84,11 @@ pub struct MenuBarUi<'a> {
     target: Option<Target>,
     preferred: &'a [(&'a str, char)],
     keyboard: Option<bool>,
+    alt_keys: bool,
     help_search: bool,
     icons: bool,
     compact: bool,
+    custom: Option<Drawer<'a>>,
 }
 
 /// Every input of the bar's view.
@@ -90,16 +98,21 @@ struct BarProps<'a> {
     target: Target,
     preferred: &'a [(&'a str, char)],
     keyboard: bool,
+    alt_keys: bool,
     help: Option<usize>,
     label: Label,
     icons: bool,
     compact: bool,
+    /// Runs only inside an open submenu, which asks for a repaint in every pass it draws it (`Rows::show`), so the view
+    /// runs again in the next pass and the content keeps up with what the drawer reads.
+    #[memo_props(covered_by = "bar", reason = "the drawer runs only inside an open submenu, which runs the view in every pass it is open")]
+    custom: Option<Drawer<'a>>,
 }
 
 impl<'a> MenuBarUi<'a> {
     /// The bar for `bar`, already laid out ([`crate::layout`]), on the shell's platform ([`Target::of_shell`]).
     pub fn new(bar: &'a Tracked<MenuBar>) -> MenuBarUi<'a> {
-        MenuBarUi { bar, target: None, preferred: &[], keyboard: None, help_search: false, icons: true, compact: false }
+        MenuBarUi { bar, target: None, preferred: &[], keyboard: None, alt_keys: true, help_search: false, icons: true, compact: false, custom: None }
     }
 }
 
@@ -116,6 +129,15 @@ impl<'a> MenuBarUi<'a> {
     /// app turns it off while a modal dialog or the shortcut recorder has the keys.
     pub fn keyboard(mut self, on: bool) -> MenuBarUi<'a> {
         self.keyboard = Some(on);
+        self
+    }
+
+    /// Whether Alt reaches the bar when it takes the keyboard (on by default). Off, a released lone Alt does not focus
+    /// the bar, and Alt with a letter opens no menu: a keymap shortcut on it still runs. F10 still focuses the bar, a
+    /// letter on the focused bar still opens its title, and the titles underline their mnemonics only while the bar
+    /// has focus.
+    pub fn alt_keys(mut self, on: bool) -> MenuBarUi<'a> {
+        self.alt_keys = on;
         self
     }
 
@@ -147,8 +169,24 @@ impl<'a> MenuBarUi<'a> {
         self
     }
 
+    /// Draw the body of each submenu marked with [`Node::custom_content`](crate::Node::custom_content): `draw` gets the submenu's
+    /// content key and the body's `Ui` every frame the submenu is open (the bar asks for a repaint while it is), in place of
+    /// its children. Rows drawn there should run commands
+    /// (`MenuItem::command`), so automation sees them, and keep keyboard focus and accessible names as menu rows do.
+    /// Without a drawer the submenu shows its children.
+    ///
+    /// The body closure may run more than once in one frame or pass. Reusing a plain egui widget ID there (an
+    /// `egui::TextEdit` with an explicit `.id(..)`, or `MenuItem::command` rows with no salt) triggers egui's
+    /// "Second use of widget ID" debug warning. Use craft-ui components, such as craft-ui's `TextField`, and give
+    /// repeated rows a stable `id_salt` that is unique to each row. The command key (`.id_salt(command.key())`,
+    /// as the menu's own command rows use) works as that salt only when each row has a distinct command.
+    pub fn custom_content(mut self, draw: &'a dyn Fn(&str, &mut Ui)) -> MenuBarUi<'a> {
+        self.custom = Some(draw);
+        self
+    }
+
     /// Draws the bar and its open menu. Disabled rows never run. A chosen item is a fired command in the frame's
-    /// output; [`Builtin::Quit`](crate::Builtin::Quit) and [`Builtin::Minimize`](crate::Builtin::Minimize) act on
+    /// output; [`Builtin::Quit`] and [`Builtin::Minimize`] act on
     /// the root window instead.
     pub fn show(self, ui: &mut Ui) -> MenuBarOutput {
         let env = Env::of(ui);
@@ -159,19 +197,22 @@ impl<'a> MenuBarUi<'a> {
             target,
             preferred: self.preferred,
             keyboard: self.keyboard.unwrap_or(target != Target::Mac),
+            alt_keys: self.alt_keys,
             help,
             label: env.words::<BarWords>().label.clone(),
             icons: self.icons,
             compact: self.compact,
+            custom: self.custom,
         };
-        MemoView::new("menu-bar", props, show_bar).show(ui).unwrap_or(MenuBarOutput { titles: Rect::NOTHING })
+        MemoView::new("menu-bar", props, show_bar).show(ui).unwrap_or(MenuBarOutput { titles: Rect::NOTHING, natural: 0.0, opened: false })
     }
 }
 
 /// The bar's view: the titles through [`craft_ui::menu::MenuBar`], each menu's rows as command rows.
 fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
-    let rows = Rows::new(props.target).preferred(props.preferred).icons(props.icons).compact(props.compact);
     let env = Env::of(ui);
+    let cjk = crate::context::cjk(&env);
+    let rows = Rows::new(props.target).cjk(cjk).preferred(props.preferred).icons(props.icons).compact(props.compact).custom(props.custom);
     let os = env.view().shell().os;
     // The text of every menu is worked out once for these inputs and kept: a pass that shows an open menu again writes none of it.
     let key = LabelKey {
@@ -179,6 +220,7 @@ fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
         target: props.target,
         os,
         preferred: props.preferred,
+        cjk,
         words: &env.words,
         keymap: craft_ui::runtime::commands::keymap_generation(ui.ctx()),
     };
@@ -192,26 +234,39 @@ fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
         .iter()
         .zip(&labels.titles)
         .zip(&labels.menus)
-        .map(|((menu, title), level)| MenuTitle::new(title.clone(), move |ui| shared.show(ui, &menu.children, level)))
+        .map(|((menu, title), level)| {
+            // The commands the title holds, for the palette's callout; a built-in has no command of the app.
+            let held = menu.children.iter().flat_map(node_commands).filter(|command| Builtin::of(command).is_none()).collect::<Vec<_>>();
+            let mut row = MenuTitle::new(title.label.clone(), move |ui| shared.show(ui, &menu.children, level)).holds(held);
+            if let Some(key) = &menu.key {
+                row = row.automation_key(key.as_str());
+            }
+            match title.hidden {
+                Some(letter) => row.mnemonic(letter),
+                None => row,
+            }
+        })
         .collect();
     // Collecting the search's commands walks every row of every menu: the bar does it only while Help is open.
     let bar_model: &MenuBar = props.bar;
     let entries = move || entries_of(bar_model);
-    let mut bar = Bar::new(props.label.clone(), titles).keyboard(props.keyboard);
+    let mut bar = Bar::new(props.label.clone(), titles).keyboard(props.keyboard).alt_keys(props.alt_keys);
     if let Some(menu) = props.help {
         bar = bar.help(MenuHelp::new(menu, &entries));
     }
-    MenuBarOutput { titles: bar.show(ui).titles }
+    let shown = bar.show(ui);
+    MenuBarOutput { titles: shown.titles, natural: shown.natural, opened: shown.opened }
 }
 
 /// What the kept text of a bar is made of: the model, the platform that names its shortcuts, the preferred mnemonics,
-/// the language and the keymap. The English names are part of the model.
+/// the language (its words, and whether it is CJK) and the keymap. The English names are part of the model.
 #[derive(MemoProps)]
 struct LabelKey<'a> {
     bar: &'a Tracked<MenuBar>,
     target: Target,
     os: Os,
     preferred: &'a [(&'a str, char)],
+    cjk: bool,
     words: &'a Words,
     keymap: u64,
 }

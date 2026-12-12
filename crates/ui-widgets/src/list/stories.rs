@@ -1,18 +1,122 @@
 //! Stories of the row types of the list family: `ListRow`.
 
-use super::{CellStatus, HueTarget, ListRow, RowInk, TrailingFace, TrailingPart};
-use crate::contract::Show as _;
-use crate::primitives::{IconSpec, Span};
-use crate::runtime::env::Env;
-use crate::style::DataColor;
+use super::{
+    CellStatus, HueTarget, LabelUnderline, LeadAlign, LeadColumn, ListRow, ProgressLayout, RowInk, RowProgress, RowRun, StripeLook, ThumbRows,
+    ThumbSize, TrailingFace, TrailingPart,
+};
+use crate::contract::{SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
+use crate::layout_components::Stack;
+use crate::primitives::{ContentPainterCx, IconSpec, Span, StrokeWidth};
+use crate::runtime::env::{Env, with_env};
+use crate::style::{Corners, DataColor, SurfaceKind};
 use crate::testing::{Drive, StoryData, StoryOutput, show_as_only_item, show_as_only_item_across, story};
 use craft_behavior::{ColumnKey, IconId};
 use craft_theme::variant::Tone;
-use egui::{Pos2, Rangef, Rect, Ui};
+use egui::{Color32, Pos2, Rangef, Rect, Ui};
 
 #[story(ListRow<'static>, covers = [Default], drive = Drive::Activate)]
 fn list_row(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     ListRow::new("Background").show(ui).into()
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_lead_column(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_as_only_item(ui, ListRow::new("A caption").lead_column(LeadColumn::new("00:00:00:00").text("12").text("00:01:24:10").text("00:01:27:04")))
+        .into()
+}
+
+/// `LeadAlign::Top`: the number heads its stack of times at the slot's start, and the label stands at the row's top.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_lead_column_top(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let lead = LeadColumn::new("00:00:00:00")
+        .align(LeadAlign::Top)
+        .text("2")
+        .field(crate::buttons::Link::new("00:00:04:23"), |_| {})
+        .field(crate::buttons::Link::new("00:00:07:23"), |_| {});
+    show_as_only_item(ui, ListRow::new("Tonight we look at the sea").lead_column(lead)).into()
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_lead_link(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_as_only_item(
+        ui,
+        ListRow::new("A caption").lead_column(LeadColumn::new("00:00:00:00").field(crate::buttons::Link::new("00:01:24:10"), |_| {})),
+    )
+    .into()
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_progress_states(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        vec![
+            ListRow::new("Rendering").progress(0.5),
+            ListRow::new("Working").progress(RowProgress::unknown()),
+            ListRow::new("Failed").progress(RowProgress::new(0.3).tone(Tone::Bad)),
+        ]
+    })
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_progress_cards(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        let card = |label: &'static str, detail: &'static str, progress: RowProgress| {
+            ListRow::new(label).strong(true).detail(detail).detail_tabular().progress(progress).progress_layout(ProgressLayout::Card)
+        };
+        vec![
+            card("Export", "40 % (40 / 100)", RowProgress::new(0.4)),
+            card("Conform audio", "Reading", RowProgress::unknown()),
+            card("Proxy", "Failed", RowProgress::new(0.3).tone(Tone::Bad)),
+        ]
+    })
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_detail_tones(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        vec![ListRow::new("Working").detail("00:01:24").detail_tabular(), ListRow::new("Failed").detail("Could not finish").detail_tone(Tone::Bad)]
+    })
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_thumb_scale(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        vec![
+            ListRow::new("Small").thumb(ThumbSize::Medium, thumb).thumb_scale(0.7),
+            ListRow::new("Large").thumb(ThumbSize::Medium, thumb).thumb_scale(1.5),
+        ]
+    })
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_label_chip(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const LABEL: ColumnKey = ColumnKey::new("label");
+    let (left, width, height) = (ui.cursor().min.x, ui.available_width(), ui.spacing().interact_size.y);
+    let split = left + width * 0.6;
+    let cells = [
+        (NAME, Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(split, height))),
+        (LABEL, Rect::from_min_max(Pos2::new(split, 0.0), Pos2::new(left + width, height))),
+    ];
+    let red = craft_theme::Srgba::rgb(0.8, 0.2, 0.2);
+    let row = ListRow::new("Labelled")
+        .cells(&cells)
+        .label_chip(red, "Red")
+        .icon(IconSpec::svg(IconId::new("eye")))
+        .cell(LABEL, "Red")
+        .cell_swatch(LABEL, red);
+    show_as_only_item_across(ui, row, Rangef::new(left, left + width)).into()
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_move_buttons(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_as_only_item(
+        ui,
+        ListRow::new("Item")
+            .trailing_part(TrailingPart::new(0), TrailingFace::Strong("Up".into()), "Move up")
+            .part_enabled(TrailingPart::new(0), false)
+            .trailing_part(TrailingPart::new(1), TrailingFace::Strong("Down".into()), "Move down"),
+    )
+    .into()
 }
 
 #[story(ListRow<'static>, covers = [LongText], drive = Drive::Never)]
@@ -83,6 +187,116 @@ fn list_row_clamped_description_with_rail(ui: &mut Ui, _: &mut StoryData) -> Sto
         cx.painter.circle_filled(rect.center(), rect.width() / 4.0, cx.ink());
     });
     show_as_only_item(ui, row).into()
+}
+
+/// Shows the rows `rows` builds one under the other, as the items of one set, and reports the last one's output.
+fn show_rows(ui: &mut Ui, rows: impl Fn() -> Vec<ListRow<'static>>) -> StoryOutput {
+    let mut shown = StoryOutput::default();
+    Stack::new().show(ui, |ui, _| {
+        let rows = rows();
+        let count = rows.len();
+        for (at, row) in rows.into_iter().enumerate() {
+            shown = show_item_in_flow(ui, row, SetPosition::new(at).of(count)).into();
+        }
+    });
+    shown
+}
+
+fn thumb(cx: &ContentPainterCx, rect: Rect) {
+    cx.surface(rect, SurfaceKind::Raised, Corners::None);
+}
+
+const STRIPE: DataColor = DataColor::new(Color32::from_rgb(0x2e, 0x7d, 0xd1));
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_label_emphasis(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        vec![
+            ListRow::new("Italic").italic(true),
+            ListRow::new("Solid underline").underline(LabelUnderline::Solid),
+            ListRow::new("Dashed underline").underline(LabelUnderline::Dashed),
+            ListRow::new("Italic and dashed").italic(true).underline(LabelUnderline::Dashed),
+            ListRow::new("A dashed label far longer than the room its row gives it").underline(LabelUnderline::Dashed),
+        ]
+    })
+}
+
+/// The stripe in the two widths, the current row's corner mark, a stripe on a nested row. The suite shows it in
+/// right-to-left too.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_stripe_and_corner_mark(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        vec![
+            ListRow::new("Thick").stripe(STRIPE, StrokeWidth::Thick),
+            ListRow::new("Heavy").stripe(STRIPE, StrokeWidth::Heavy),
+            ListRow::new("Heavy with corner mark").stripe(STRIPE, StrokeWidth::Heavy).corner_mark(true),
+            ListRow::new("Nested").depth(1).stripe(STRIPE, StrokeWidth::Heavy),
+        ]
+    })
+}
+
+/// The stripe as an inset bar with rounded corners (`StripeLook::Bar`), the label past it, as a list of markers
+/// draws its rows. The suite shows it in right-to-left too.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_stripe_bar(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        vec![
+            ListRow::new("Opening").stripe(STRIPE, StrokeWidth::Heavy).stripe_look(StripeLook::Bar),
+            ListRow::new("Music hit").stripe(STRIPE, StrokeWidth::Thick).stripe_look(StripeLook::Bar),
+            ListRow::new("Closing shot").detail("00:01:12:04").stripe(STRIPE, StrokeWidth::Heavy).stripe_look(StripeLook::Bar),
+        ]
+    })
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_runs(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        vec![
+            ListRow::new("Alone").run(RowRun::Alone),
+            ListRow::new("First").run(RowRun::First),
+            ListRow::new("Middle").run(RowRun::Middle),
+            ListRow::new("Last").run(RowRun::Last),
+        ]
+    })
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_thumbnails_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let row =
+        ListRow::new("Layer mask").thumbnails_only().thumb(ThumbSize::Medium, thumb).extra_thumb(thumb).thumb_link(true, "Link the mask to {row}");
+    row.show(ui).into()
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_thumb_height(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let icon = || IconSpec::svg(IconId::new("eye"));
+    show_rows(ui, || {
+        vec![
+            ListRow::new("Small").thumb_height(ThumbSize::Small).icon(icon()),
+            ListRow::new("Medium").thumb_height(ThumbSize::Medium).icon(icon()),
+            ListRow::new("Large").thumb_height(ThumbSize::Large).icon(icon()),
+        ]
+    })
+}
+
+/// Thumbnail rows of a list under `ThumbRows::Tight` (VectorCraft's Layers panel): the thumbnail with a tight gap, no
+/// taller than a control, and a nested row indented by a small icon and a tight gap.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_tight_thumb_rows(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ThumbRows::Tight);
+        },
+        |ui| {
+            show_rows(ui, || {
+                vec![
+                    ListRow::new("Layer 1").depth(0).thumb(ThumbSize::Medium, thumb),
+                    ListRow::new("Ellipse").depth(1).thumb(ThumbSize::Medium, thumb),
+                ]
+            })
+        },
+    )
 }
 
 /// A colour from the document's data: a bookmark's or a tag's own colour.

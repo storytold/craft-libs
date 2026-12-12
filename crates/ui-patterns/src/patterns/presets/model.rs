@@ -7,9 +7,8 @@ mod library;
 pub use library::{GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetItem, PresetKey, PresetLibrary, PresetNames};
 
 use crate::list::ThumbAspect;
-use crate::primitives::ContentPainterCx;
+use crate::primitives::{FacePaint, IconSpec};
 use craft_behavior::IconId;
-use egui::Rect;
 use std::fmt;
 use std::sync::Arc;
 
@@ -53,9 +52,31 @@ pub enum PresetTiles {
     /// library panel.
     #[default]
     Thumbnails,
+    /// Framed cards at the card thumbnail and the browser's zoom, each name (in the body type) and caption under its
+    /// picture at the reading start (`CardText::Library`): a library whose pictures show what the presets hold
+    /// (graphics templates).
+    Cards,
     /// Small bare chips, as a palette in a popover shows them: each picture a small thumbnail on its short edge, no
     /// captions (the name stays the tooltip and the accessible name), group headers a text row high, and no zoom.
     Chips,
+}
+
+/// How the list view shows its rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum PresetListStyle {
+    /// Size list thumbnails from the browser zoom, under folder rows that open and close: a library panel.
+    #[default]
+    Zoom,
+    /// Show names without thumbnail slots.
+    TextOnly,
+    /// Keep thumbnails and set the list row height in whole points.
+    /// The existing thumbnail size limits clamp the height.
+    ThumbnailRows(u16),
+    /// The presets' names alone, with no room for a thumbnail, each group always open under its title in the caption
+    /// role and the muted ink, which takes no focus: a list of settings presets with no pictures (an export preset
+    /// menu).
+    Names,
 }
 
 /// What the thumbnail painter is told about the cell it paints.
@@ -77,9 +98,6 @@ impl<'a, K> ThumbInfo<'a, K> {
     }
 }
 
-/// Paints a [`Preview`] band into its rect.
-pub type PreviewPaint = Arc<dyn Fn(&ContentPainterCx, Rect) + Send + Sync>;
-
 /// A second band of a list row, in list view only: the brush's stroke preview.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -87,7 +105,7 @@ pub struct Preview {
     /// Width over height of the band.
     pub aspect: ThumbAspect,
     /// Paints the band into the rect, clipped to it.
-    pub paint: PreviewPaint,
+    pub paint: FacePaint,
 }
 
 impl fmt::Debug for Preview {
@@ -133,6 +151,34 @@ pub struct PresetRow<K> {
     pub tooltip: Option<String>,
     /// The name a screen reader reads, instead of the label (and caption): the label stays what a rename starts from.
     pub accessible_name: Option<String>,
+    /// List view: icons after the label at the row's end, each with its accessible name; the grid ignores them.
+    pub trailing: Vec<(IconSpec<'static>, String)>,
+    /// The name the browser's Find also matches, beside the label: a library item's stored name beside its shown,
+    /// translated name.
+    pub search_name: Option<String>,
+    /// Extra texts the browser's search matches, never shown.
+    pub keywords: Vec<String>,
+    /// List view: the row's state in the mark column; `None` when the row has no mark.
+    pub mark: Option<bool>,
+    /// List view: a muted trailing text; the grid ignores it.
+    pub tag: Option<String>,
+    /// The row's script name: the browser writes it as the list row's automation key; a row without one has no key.
+    pub automation_key: Option<Arc<str>>,
+}
+
+/// What the row menu of a browser or picker shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum PresetRowMenu {
+    /// Rename, Move to, Delete, a divider, then the host's `row_items`. The divider and the host's rows show only when
+    /// one of those rows is an item.
+    #[default]
+    Standard,
+    /// Only the host's `row_items`. A row whose host rows hold no item (none, or only separators and headings) opens
+    /// no menu.
+    Host,
+    /// No row menu.
+    Off,
 }
 
 impl<K> PresetRow<K> {
@@ -149,6 +195,12 @@ impl<K> PresetRow<K> {
             dimmed: false,
             tooltip: None,
             accessible_name: None,
+            trailing: Vec::new(),
+            search_name: None,
+            keywords: Vec::new(),
+            mark: None,
+            tag: None,
+            automation_key: None,
         }
     }
 
@@ -183,10 +235,10 @@ impl<K> PresetRow<K> {
         self
     }
 
-    /// Adds a band of `aspect` in list view, painted by `paint`.
+    /// Adds a band of `aspect` in list view, painted by `face`, which the host keys by the picture's identity.
     #[must_use]
-    pub fn preview(mut self, aspect: ThumbAspect, paint: impl Fn(&ContentPainterCx, Rect) + Send + Sync + 'static) -> Self {
-        self.preview = Some(Preview { aspect, paint: Arc::new(paint) });
+    pub fn preview_face(mut self, aspect: ThumbAspect, face: FacePaint) -> Self {
+        self.preview = Some(Preview { aspect, paint: face });
         self
     }
 
@@ -208,6 +260,34 @@ impl<K> PresetRow<K> {
     #[must_use]
     pub fn accessible_name(mut self, name: impl Into<String>) -> Self {
         self.accessible_name = Some(name.into());
+        self
+    }
+
+    /// Adds texts the browser's search matches besides the label; they are never shown.
+    #[must_use]
+    pub fn keywords<S: Into<String>>(mut self, words: impl IntoIterator<Item = S>) -> Self {
+        self.keywords = words.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Sets the row's state in the list view's mark column.
+    #[must_use]
+    pub fn mark(mut self, on: bool) -> Self {
+        self.mark = Some(on);
+        self
+    }
+
+    /// Sets a muted trailing text shown in list view.
+    #[must_use]
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tag = Some(tag.into());
+        self
+    }
+
+    /// Sets the row's script name, which the browser gives the list row as its automation key.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
         self
     }
 

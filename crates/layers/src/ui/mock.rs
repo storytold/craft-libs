@@ -2,14 +2,18 @@
 
 use craft_theme::LabelColor;
 use craft_ui::contract::{Entry, PlainData};
+use craft_ui::list::LabelUnderline;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut as S, blend_entries};
 use craft_ui::runtime::env::Label;
+use craft_ui::style::DataColor;
+use egui::Color32;
 
 use super::filter::{EffectKind, FilterBy, LayerAttribute, LayerFilter, SmartKind, SmartSource};
+use super::panel::MenuTarget;
 use super::tree::LayerRowKey;
 use super::tree::{
-    LayerInfo, LayerKind, LayerLocks, LayerPart, LayerProperties, LayerSelection, LayerTree, LayersFooterState, MaskInfo, SubRow, SubRowGroup,
-    SubRows, ThumbBadge,
+    LayerInfo, LayerKind, LayerLocks, LayerPart, LayerProperties, LayerSelection, LayerTree, LayerView, LayersFooterState, MaskInfo, SubRow,
+    SubRowGroup, SubRows, ThumbBadge,
 };
 
 /// One layer of a [`FakeLayers`] tree.
@@ -48,6 +52,11 @@ pub struct FakeLayers {
     /// The linked smart objects whose file is not there, which only the app knows: the Smart Object
     /// filter's Missing.
     pub missing: Vec<u32>,
+    /// The [order revision](LayerTree::order_revision) the tree reports; `None` keys the display order by the tracked
+    /// revision.
+    pub order: Option<u64>,
+    /// The title the tree gives the row menu's label colour submenu on a group's row; `None` keeps the panel's.
+    pub group_color_menu: Option<String>,
 }
 
 impl FakeLayers {
@@ -295,6 +304,51 @@ impl FakeLayers {
         tree.selection.sub_row = Some(LayerRowKey::Filters(smart, Some(0)));
         tree
     }
+
+    /// VectorCraft's rows (story `composites/layers-panel/color-bar`): a layer holding a sublayer, which holds a group
+    /// and a template path, the group holding a path with an italic solid-underlined label and an outline path with a
+    /// dashed one (neither shows a thumbnail), a horizontal and a vertical guide, and a spine; the sublayer is active.
+    pub fn row_looks() -> Self {
+        let mut tree = Self::default();
+        let tint = |red: u8, green: u8, blue: u8| Some(DataColor::new(Color32::from_rgb(red, green, blue)));
+        let layer = tree.add(None, named("Layer 1", LayerKind::Layer, |i| i.color = tint(0x4f, 0x80, 0xff)), true);
+        let sub = tree.add(Some(layer), named("Sublayer", LayerKind::Layer, |i| i.color = tint(0x2e, 0xb8, 0x5c)), true);
+        let group = tree.add(Some(sub), named("Group", LayerKind::Group, |i| i.color = tint(0xe0, 0x8a, 0x1e)), true);
+        tree.add(
+            Some(group),
+            named("Path", LayerKind::Path, |i| {
+                i.color = tint(0xe0, 0x8a, 0x1e);
+                i.thumbnail = false;
+                i.italic = true;
+                i.underline = LabelUnderline::Solid;
+            }),
+            false,
+        );
+        tree.add(
+            Some(group),
+            named("Outline Path", LayerKind::Path, |i| {
+                i.color = tint(0xe0, 0x8a, 0x1e);
+                i.thumbnail = false;
+                i.view = LayerView::Outline;
+                i.underline = LabelUnderline::Dashed;
+            }),
+            false,
+        );
+        tree.add(
+            Some(sub),
+            named("Template Path", LayerKind::Path, |i| {
+                i.color = tint(0x2e, 0xb8, 0x5c);
+                i.thumbnail = false;
+                i.view = LayerView::Template;
+            }),
+            false,
+        );
+        tree.add(Some(sub), named("Horizontal Guide", LayerKind::Guide, |i| i.color = tint(0x2e, 0xb8, 0x5c)), false);
+        tree.add(Some(sub), named("Vertical Guide", LayerKind::Guide, |i| i.color = tint(0x2e, 0xb8, 0x5c)), false);
+        tree.add(Some(layer), named("Spine", LayerKind::Spine, |i| i.color = tint(0x4f, 0x80, 0xff)), false);
+        tree.selection = LayerSelection::new(vec![sub], Some(sub), LayerPart::Pixels);
+        tree
+    }
 }
 
 impl FakeLayers {
@@ -361,6 +415,10 @@ impl LayerTree for FakeLayers {
 
     fn effects_open(&self, id: &u32) -> bool {
         self.layer(id).is_some_and(|layer| layer.effects_open)
+    }
+
+    fn order_revision(&self) -> Option<u64> {
+        self.order
     }
 
     fn info(&self, id: &u32) -> LayerInfo {
@@ -448,6 +506,12 @@ impl LayerTree for FakeLayers {
 
     fn hovered(&self) -> Option<u32> {
         self.hovered
+    }
+
+    fn label_color_menu_title(&self, target: &MenuTarget<u32>) -> Option<Label> {
+        let Some(LayerRowKey::Layer(id)) = &target.row else { return None };
+        let group = self.layers.iter().any(|l| l.id == *id && l.info.kind == LayerKind::Group);
+        self.group_color_menu.clone().filter(|_| group).map(Label::from)
     }
 
     fn footer(&self) -> LayersFooterState {

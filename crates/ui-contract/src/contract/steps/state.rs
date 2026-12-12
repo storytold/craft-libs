@@ -33,6 +33,11 @@ fn ease(p: &mut dyn ErasedPass<'_>, targets: [bool; 3]) -> StateMix {
     StateMix::new(hover, press, on)
 }
 
+/// The component's shown value when it is a `bool`: a two-state value, on or off.
+pub(crate) fn shown_bool<C: Component>(cx: &Cx<'_, C>) -> Option<bool> {
+    cx.shown.as_deref().and_then(|value| (value as &dyn std::any::Any).downcast_ref::<bool>()).copied()
+}
+
 /// The flags of step 12 that the component's own inputs give, for a run, a face and a collection member alike: its
 /// own `flags`, READ_ONLY and SELECTED from its props, CHECKED from a shown `bool`, MIXED from a mixed binding and the
 /// binding's validity.
@@ -44,7 +49,10 @@ pub(crate) fn value_flags<C: Component>(comp: &C, cx: &Cx<'_, C>) -> Flags {
     if cx.core.resolved.selected == Some(true) {
         flags |= Flags::SELECTED;
     }
-    if cx.shown.as_deref().and_then(|value| (value as &dyn std::any::Any).downcast_ref::<bool>()) == Some(&true) {
+    if cx.core.resolved.live == crate::contract::Live::Recording {
+        flags |= Flags::RECORDING;
+    }
+    if shown_bool(cx) == Some(true) {
         flags |= Flags::CHECKED;
     }
     if cx.mixed {
@@ -87,6 +95,7 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
     if visible {
         flags |= Flags::FOCUS_VISIBLE;
     }
+    let core_live = core.looks_enabled() && core.resolved.enabled;
     let state = if !core.looks_enabled() {
         State::Disabled
     } else if !core.resolved.enabled {
@@ -112,7 +121,9 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
         let core = p.core();
         *core.memory.shown::<Hover>(super::ShownState::hover_slot(core.id)) = report;
     }
-    let t = ease(p, [hovered, pressed, flags.intersects(Flags::ON)]);
+    // An open control (`Flags::OPEN`) shows the press it counts as.
+    let open = flags.contains(Flags::OPEN) && core_live;
+    let t = ease(p, [hovered, pressed || open, flags.intersects(Flags::ON)]);
     let core = p.core();
     core.state = StateSet::new(state, flags, t);
     core.ink = surface_ink(style.surface(), &core.state, inherited);

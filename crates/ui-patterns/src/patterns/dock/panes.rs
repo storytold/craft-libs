@@ -170,6 +170,8 @@ const MOVES: [PaneCommands; 5] =
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct PaneSpec {
+    /// `false`: a docked pane has no header menu; a closable pane keeps Close.
+    pub menu: bool,
     /// The title; it may follow the selection.
     pub title: Label,
     /// The state used when the app keeps none.
@@ -224,6 +226,7 @@ impl PaneSpec {
     /// A movable, closable pane titled `title` with a title row and no size limits.
     pub fn new(title: impl Into<Label>, default_state: PaneState, float_size: Vec2) -> Self {
         PaneSpec {
+            menu: true,
             title: title.into(),
             default_state,
             limits: SizeLimits::default(),
@@ -561,6 +564,7 @@ impl<'a> PaneFrame<'a> {
         let mut props = ContainerProps::new()
             .mount(Mount::Pane(pane))
             .surface(SurfaceKind::Panel)
+            .edge_rule(true)
             .pad(Pad::Regular)
             .sizing(Sizing::Fill)
             .focus(FocusPolicy::PANE)
@@ -717,25 +721,27 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> PaneArea<'a, P> {
 
         let shown_root = root.show(ui, |ui, cx| {
             let Some(sizes) = cx.style::<DockRoot<'_, Vec<PaneRequest<P>>>>().map(|style| *style.sizes()) else { return };
-            let (docks, floats) = cx.shell().as_ref().map_or((true, true), |shell| (shell.dock_visible(), shell.floating_visible()));
-            let bounds = cx.shell().map_or(cx.rect, |shell| shell.float_bounds());
+            let shell = cx.shell();
+            let floats = shell.as_ref().is_none_or(|shell| shell.floating_visible());
+            let bounds = shell.as_ref().map_or(cx.rect, |shell| shell.float_bounds());
             let float = FloatPlace { bounds, inset: sizes.cascade_inset };
             pass.float.set(Some(float));
             let mut order = [PaneEdge::Bottom, PaneEdge::Top, PaneEdge::Start, PaneEdge::End];
             if rtl {
                 order.swap(2, 3);
             }
-            if docks {
-                for edge in order {
-                    let on_edge: Vec<&Shown<P>> = shown.iter().filter(|s| s.docked_at() == Some(edge)).collect();
-                    let slot = on_edge.iter().rposition(|s| s.spec.closable);
-                    for (at, pane) in on_edge.iter().enumerate() {
-                        if policy == SidePolicy::OneSlot && pane.spec.closable && slot != Some(at) {
-                            continue;
-                        }
-                        if show_docked(ui, &pass, pane, edge) {
-                            *pass.focused.borrow_mut() = Some(pane.pane.clone());
-                        }
+            for edge in order {
+                if !shell.as_ref().is_none_or(|shell| shell.dock_visible(edge)) {
+                    continue;
+                }
+                let on_edge: Vec<&Shown<P>> = shown.iter().filter(|s| s.docked_at() == Some(edge)).collect();
+                let slot = on_edge.iter().rposition(|s| s.spec.closable);
+                for (at, pane) in on_edge.iter().enumerate() {
+                    if policy == SidePolicy::OneSlot && pane.spec.closable && slot != Some(at) {
+                        continue;
+                    }
+                    if show_docked(ui, &pass, pane, edge) {
+                        *pass.focused.borrow_mut() = Some(pane.pane.clone());
                     }
                 }
             }
@@ -779,13 +785,13 @@ fn within_limits<P>(pane: &Shown<P>, edge: PaneEdge, size: f32) -> f32 {
 /// Shows one docked pane and queues what the user did with it. Returns whether the pane holds focus.
 fn show_docked<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(ui: &mut Ui, pass: &Pass<'_, P>, pane: &Shown<P>, edge: PaneEdge) -> bool {
     let mut frame = PaneFrame::new(&pane.spec, edge, extent_of(pane, edge));
-    if pane.spec.movable || pane.spec.closable {
+    if pane.spec.menu && (pane.spec.movable || pane.spec.closable) {
         frame.actions.push(HeaderAction::Menu);
+        frame.menu = Some(MenuRows::new(|ui, menu| pane_menu(ui, menu, pane, &pass.content)));
     }
     if pane.spec.closable {
         frame.actions.push(HeaderAction::Close);
     }
-    frame.menu = Some(MenuRows::new(|ui, menu| pane_menu(ui, menu, pane, &pass.content)));
     let key = pane.key;
     frame.take_drop = Some(taker(|cx: &mut Cx<'_, PaneFrame<'_>>| {
         let zone = Zone::Over { pane: key, edge, rect: cx.rect };

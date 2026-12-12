@@ -27,7 +27,8 @@ use std::sync::Arc;
 pub struct Activation {
     /// By `Intent::Activate` (Enter, Space or an AccessKit click) rather than a primary click.
     pub by_key: bool,
-    /// The modifiers held at the activation: with the click for a pointer activation, in the pass for a key or AccessKit one.
+    /// The modifiers held at the activation: those of the click's release, latched ones included, for a pointer
+    /// activation; those held in the pass for a key or AccessKit one.
     pub mods: craft_keymap::Mods,
 }
 
@@ -42,6 +43,10 @@ pub(crate) trait TextResult {
     fn tab(&self) -> Option<bool>;
     /// The part's caret as a byte offset into its text after the pass; `None` while its widget has no caret.
     fn caret(&self) -> Option<usize>;
+    /// Whether the part lost key focus this pass, edited or not.
+    fn text_lost_focus(&self) -> bool;
+    /// The line break a `LineBreaks::Host` part reported this pass and did not apply.
+    fn line_break(&self) -> Option<crate::primitives::LineBreak>;
     fn as_any(&self) -> &dyn Any;
 }
 
@@ -51,6 +56,8 @@ pub(crate) struct RecordedText<V> {
     pub(crate) left_by_tab: Option<bool>,
     pub(crate) tab: Option<bool>,
     pub(crate) caret: Option<usize>,
+    pub(crate) text_lost_focus: bool,
+    pub(crate) line_break: Option<crate::primitives::LineBreak>,
 }
 
 impl<V: 'static> TextResult for RecordedText<V> {
@@ -68,6 +75,14 @@ impl<V: 'static> TextResult for RecordedText<V> {
 
     fn caret(&self) -> Option<usize> {
         self.caret
+    }
+
+    fn text_lost_focus(&self) -> bool {
+        self.text_lost_focus
+    }
+
+    fn line_break(&self) -> Option<crate::primitives::LineBreak> {
+        self.line_break.clone()
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -91,6 +106,9 @@ pub struct CxCore<'a> {
     pub content_rect: Rect,
     /// The rect intersected with the clip rect.
     pub visible: Rect,
+    /// The clip rect of the `Ui` the component runs in, taken after a bar's view cuts the component (`Rect::NOTHING`
+    /// for a member the cut hides): the access step clamps the component's node and its parts' nodes into it.
+    pub(crate) clip: Rect,
     /// Start and end geometry of the rect.
     pub flow: Flow,
     /// The root widget's response.
@@ -101,9 +119,9 @@ pub struct CxCore<'a> {
     pub(crate) state: StateSet,
     /// True once step 12 wrote `state` in this pass.
     pub(crate) stated: bool,
-    /// True once the run reached step 7. A measuring run, a sizing pass of the parent or host `Ui`, and a host that
-    /// shows nothing (a layer in its parent's sizing pass) stop before it: their core is blank and every part reads
-    /// idle.
+    /// True once the run reached step 7 with something to show. A measuring run, a sizing pass of the parent or host
+    /// `Ui`, and a host that shows nothing (a layer in its parent's sizing pass) stop before it, and an inert run (a
+    /// size the guard refuses) declares no parts: their core is blank and every part reads idle.
     pub(crate) parted: bool,
     /// Read with `Styled::ink`, valid from step 12.
     pub(crate) ink: Ink,
@@ -165,12 +183,12 @@ pub struct CxCore<'a> {
     pub(crate) reset_part: Option<PartRef>,
     /// The sense the root's egui widget carries, for the forwarding widget of a transformed body.
     pub(crate) root_sense: Sense,
-    /// The member of the container's roving group Tab arrives at, set by the group's pick.
-    pub(crate) roving_arrival: Option<Id>,
     /// The member of the container's roving group that moves start from, set by `Cx::roving_lead`.
     pub(crate) roving_lead: Option<Id>,
     /// The component joined the roving group of the body it is shown in this pass (`Cx::join_roving`).
     pub(crate) roving_member: bool,
+    /// The focus request `update` made for this pass (`Cx::request_focus`).
+    pub(crate) focus_request: Option<crate::runtime::focus::FocusRequest>,
     /// The collection's selection (a `Selection<K>`) and lead as the item step holds them, for `Cx::collection_selection`.
     pub(crate) collection_selection: Option<Box<dyn std::any::Any>>,
     /// The events and visible range the item step left for `collection_response`.
@@ -202,8 +220,9 @@ pub struct CxCore<'a> {
     pub(crate) surface_slot: Option<egui::layers::ShapeIdx>,
     /// The editor part as step 8b set it up.
     pub(crate) editor: Option<crate::contract::editor::EditorInfo>,
-    /// The editor part's inputs of this pass, until `editor_input` takes them.
-    pub(crate) editor_inputs: Vec<craft_behavior::EditorInput>,
+    /// The editor part's inputs of this pass, each with its order among the pass's events, until `editor_input` or
+    /// `editor_steps` takes them.
+    pub(crate) editor_inputs: Vec<(crate::contract::editor::Order, craft_behavior::EditorInput)>,
     /// The text part's draft is not a value of its codec.
     pub(crate) text_invalid: bool,
     /// The text part's `TextOptions::unparsed` while its draft does not parse: the refusal the pass reports when the
@@ -214,6 +233,8 @@ pub struct CxCore<'a> {
     pub(crate) text_takes_pointer: bool,
     /// The row and column counts of the collection, which the item step records for its node.
     pub(crate) grid: crate::runtime::access::GridPlace,
+    /// The collection's body parts are document content (`Collection::body_is_document`), as the item step records.
+    pub(crate) body_document: bool,
     /// The text part's completion list is open: Escape belongs to its popup, not to the component's gesture.
     pub(crate) escape_to_list: bool,
     /// The text facts step 16 gives AccessKit, from the text adapter or the editor's `editor_state`.
@@ -225,6 +246,8 @@ pub struct CxCore<'a> {
     pub(crate) submitted: bool,
     /// Escape abandoned the text part's edit.
     pub(crate) escaped: bool,
+    /// The text part let go of text that does not parse.
+    pub(crate) rejected: bool,
 }
 
 impl<C: Component> Cx<'_, C> {
@@ -240,9 +263,14 @@ impl<C: Component> Cx<'_, C> {
         text.layout(&self.core.ctx, &Env::of_root(&self.core.ctx).tokens, craft_i18n::Direction::Ltr)
     }
 
+    /// Whether the control's link label was clicked in this pass.
+    pub fn link_activated(&self) -> bool {
+        crate::runtime::access::scope::field_label(&self.core.ctx).is_some_and(|label| label.link)
+    }
+
     /// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set.
     pub fn open_url(&mut self, url: &str, new_tab: bool) {
-        crate::runtime::egui::output::open_url(&self.core.ctx, url, new_tab);
+        crate::runtime::open::request_open(&self.core.ctx, crate::runtime::open::OpenRequest::url(url, new_tab));
     }
 
     /// Makes this component a member of the roving group of the body it is shown in: its stop and its focusable parts
@@ -250,6 +278,13 @@ impl<C: Component> Cx<'_, C> {
     /// pass. A component that does not call it in a pass keeps its own Tab stop in that pass.
     pub fn join_roving(&mut self) {
         self.core.roving_member = true;
+    }
+
+    /// Asks for focus on the component's stop in this pass, as `Props::request_focus` does, for a component that
+    /// decides in `update` from what it shows (a canvas whose document changed). Called from `update`: the stops
+    /// register after it, in the same pass. A request the props made wins.
+    pub fn request_focus(&mut self, request: crate::runtime::focus::FocusRequest) {
+        self.core.focus_request = Some(request);
     }
 
     /// The shape the component's own focus ring takes this pass, as a part's `focus_shape` shapes the part's: the
@@ -264,7 +299,8 @@ impl<C: Component> Cx<'_, C> {
     /// activation came from (`part_activated` gives it). Returns whether the command was queued.
     pub fn fire(&mut self, command: impl Into<CommandRef>, source: FireSource) -> bool {
         let Some(resolved) = commands::resolve_scoped(&self.core.ctx, self.core.env.command_chain(), &command.into()) else { return false };
-        commands::fire_resolved(&self.core.ctx, &resolved, source)
+        let mods = self.core.activation.map_or(craft_keymap::Mods::NONE, |activation| activation.mods);
+        commands::fire_resolved(&self.core.ctx, &resolved, source, mods)
     }
 
     /// Where an activation of `part` came from this pass: `Key` for a keyboard activation while `part` is the
@@ -275,7 +311,7 @@ impl<C: Component> Cx<'_, C> {
         let result = self.core.part_if_declared(part)?;
         if self.core.activation.is_some_and(|activation| activation.by_key) && self.core.active_now() == Some(part) {
             Some(FireSource::Key)
-        } else if result.press.phase.is_click() {
+        } else if result.press.phase.is_click() && !crate::contract::steps::scrub_press_blocked(self.core, result.press) {
             Some(FireSource::Pointer)
         } else if self.core.intents.access_click(part) {
             Some(FireSource::Access)
@@ -289,6 +325,40 @@ impl<C: Component> Cx<'_, C> {
     /// itself. The request is recorded after `update`, so `finish` reads it.
     pub fn context_part(&self) -> Option<PartRef> {
         crate::runtime::keys::context_part(&self.core.ctx, self.core.id)
+    }
+
+    /// Where `part` was asked for its own context menu in this pass, for a component that opens one per part: a
+    /// secondary click released on it (at the pointer, `true`), or the Menu key or Shift+F10 while it is the active
+    /// part (for a value part, also while no part is active), or AccessKit's `ShowContextMenu` on its node, or on the
+    /// root's for a value part (at its bottom start corner, `false`). The request is taken, so
+    /// it goes no further, and it is the component's context request of the pass, made at `part`, as a secondary click
+    /// on the part is: a context opener on the component opens. A part that is not declared is never asked.
+    ///
+    /// The component answers the part's request itself, so a menu opens: while enabled, the call declares it as a
+    /// `Trigger::Context` opener does (`overlay::offer_context_menu`), and the component's node and its parts that take
+    /// context requests offer the context menu action. Call it in each pass that shows the part.
+    pub fn part_context_menu(&mut self, part: impl Into<PartRef>) -> Option<(egui::Pos2, bool)> {
+        let part = part.into();
+        let result = self.core.part_if_declared(part)?;
+        let (press, rect) = (result.press, result.rect);
+        if self.core.resolved.enabled {
+            crate::contract::overlay::offer_context_menu(&self.core.ctx, self.core.id);
+        }
+        if let craft_behavior::PressPhase::Release { start, pos, .. } = press.phase
+            && start.button == craft_behavior::PointerButton::Secondary
+        {
+            return Some((pos, true));
+        }
+        // A value part has no node of its own: the root's node offers its menu (step 16), and a request there (the Menu
+        // key, or AccessKit's action on the root's node) is the part's while no other part is active.
+        let active = self.core.active_now();
+        let value_part = self.core.value_parts.contains(&(part.key, part.index));
+        let by_key = (active == Some(part) || (value_part && active.is_none())) && self.core.intents.take(crate::runtime::keys::Intent::ContextMenu);
+        if !(by_key || self.core.intents.take_access_context(part)) {
+            return None;
+        }
+        crate::runtime::keys::request_context(&self.core.ctx, self.core.id, rect, Some(part));
+        Some((rect.left_bottom(), false))
     }
 
     /// Whether the component was asked for its context menu in this pass: a secondary click on it, the Menu key or
@@ -307,9 +377,10 @@ impl<C: Component> Cx<'_, C> {
     }
 
     /// Names the member of this container's roving group (`ContainerProps.roving`) that Tab arrives at; the
-    /// first member when none is named.
+    /// first member when none is named. Called from `finish`, once the body's members have registered, so the arrival
+    /// is one of this run's members and the run's own record holds it.
     pub fn roving_arrival(&mut self, member: Id) {
-        self.core.roving_arrival = Some(member);
+        focus::name_group_arrival(&self.core.ctx, crate::contract::steps::body_group(self.core.id), (member, None));
     }
 
     /// Names the member of this container's roving group that the next move starts from, in place of the focused one:
@@ -332,10 +403,11 @@ impl<C: Component> Cx<'_, C> {
         self.core.sync_focus();
     }
 
-    /// Moves focus to the component's own stop (not a part), under the rule of `focus_part`.
+    /// Moves focus to the component's own stop (not a part), under the rule of `focus_part`; an AccessKit click on
+    /// one of its parts this pass counts as its press, since it stands for a click there.
     pub fn focus_own(&mut self) {
         debug_assert!(
-            self.core.focus.focused || self.core.press_held(),
+            self.core.focus.focused || self.core.press_held() || self.core.part_clicked,
             "`focus_own` is for a component that holds focus or was just pressed; `update` never steals focus"
         );
         focus::request(&self.core.ctx, focus::FocusTarget::Id(self.core.id));
@@ -434,7 +506,7 @@ pub(crate) fn child_env(env: &Env, under: &Under) -> Env {
         scoped.enabled &= under.enabled;
         scoped.size = under.size;
         scoped.inside_label = under.inside.clone().map(|inside| inside as crate::runtime::env::Held);
-        scoped.cell_fills = false;
+        scoped.cell_fills = crate::runtime::env::CellFill::Own;
         scoped.egui_cell = false;
     })
 }

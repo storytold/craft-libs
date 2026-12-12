@@ -7,6 +7,7 @@ use crate::contract::Show as _;
 use crate::primitives::Serials;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_behavior::kurbo::{self, BezPath, Circle, Point, Rect, Shape as _};
+use craft_theme::variant::Tone;
 use egui::{Color32, Ui};
 
 fn bounds() -> Rect {
@@ -51,6 +52,12 @@ fn solid(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 }
 
 #[story(SelectionOutline<'static>, covers = [Default], drive = Drive::Never)]
+fn selection_outline_tone(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let paths = paths();
+    on_canvas(ui, |ui, at, _| SelectionOutline::solid("Selected paths", &paths).color(Tone::Bad).show_at(ui, at))
+}
+
+#[story(SelectionOutline<'static>, covers = [Default], drive = Drive::Never)]
 fn faint(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let paths = paths();
     on_canvas(ui, |ui, at, _| SelectionOutline::faint("Editable objects", &paths).show_at(ui, at))
@@ -60,4 +67,11 @@ fn faint(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn dashed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let paths = paths();
     on_canvas(ui, |ui, at, _| SelectionOutline::dashed("Selected paths", &paths).show_at(ui, at))
+}
+
+#[story(SelectionOutline<'static>, covers = [Default], drive = Drive::Never)]
+fn key_outline(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let paths = paths();
+    let key = paths[0].clone();
+    on_canvas(ui, |ui, at, _| SelectionOutline::solid("Selected paths", &paths).key(&key).revision(1).show_at(ui, at))
 }

@@ -6,17 +6,21 @@ use super::words::RailWords;
 use crate::buttons::{Button, IconButton};
 use crate::contract::overlay::{Anchor, Dismiss, Overlay, Place};
 use crate::contract::{
-    ActivateOn, Bind, CollectionEvent, Gap, ListDrag, NoValue, Outcome, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
-    Sizing, clicked,
+    ActivateOn, Bind, CollectionEvent, Gap, ListDrag, NoValue, Outcome, Pad, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing, Trigger, clicked,
 };
-use crate::display::{Shade, Text};
+use crate::display::{Shade, TargetMark, Text};
 use crate::layout_components::{Row, Stack};
-use crate::list::{List, ListRow, RowInk};
+use crate::list::{List, ListRow, RowInk, RowRun};
+use crate::menu::{Menu, PanelMenu, PanelRow};
 use crate::popover::Popover;
 use crate::primitives::IconSpec;
+use crate::runtime::access::{Politeness, announce};
 use crate::runtime::commands::{self, ResolvedCommand};
 use crate::runtime::env::{Env, Label};
+use crate::runtime::focus::{self, FocusTarget};
 use crate::runtime::memory::Remember as _;
+use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::os_of;
 use crate::sections::DropAction;
 use crate::style::TypeRole;
@@ -25,6 +29,7 @@ use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{DisplayOrder, IconId, ItemSource, Value};
 use egui::{Rect, Response, Ui};
 use std::borrow::Cow;
+use std::cell::Cell;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -37,12 +42,21 @@ pub struct DrawerGroup<T> {
     pub label: Label,
     /// The group's tools, in the order the drawer lists them.
     pub tools: Vec<RailTool<T>>,
+    /// Run lengths over `tools`: the rows of each slot, by position. Empty for a group without slots.
+    pub slots: Vec<usize>,
 }
 
 impl<T> DrawerGroup<T> {
     /// A group headed `label` that lists `tools`.
     pub fn new(label: impl Into<Label>, tools: Vec<RailTool<T>>) -> Self {
-        DrawerGroup { label: label.into(), tools }
+        DrawerGroup { label: label.into(), tools, slots: Vec::new() }
+    }
+
+    /// A group headed `label` that lists the tools of `slots` one after another; each row carries its slot's run by
+    /// position.
+    pub fn slotted(label: impl Into<Label>, slots: Vec<Vec<RailTool<T>>>) -> Self {
+        let lengths = slots.iter().map(Vec::len).collect();
+        DrawerGroup { label: label.into(), tools: slots.into_iter().flatten().collect(), slots: lengths }
     }
 }
 
@@ -144,8 +158,10 @@ impl<T: Value> Outcome for ToolbarDrawerOutput<T> {
 }
 
 /// The All Tools drawer: a popover beside the rail with one list over all groups, a heading row for each group. A
-/// tool that is on the toolbar is dimmed. The drawer is as tall as its rows, up to the share of the window a dialog
-/// takes, and the list scrolls inside that height.
+/// tool that is on the toolbar is grayed in `text.disabled` and shows an "On toolbar" note, whose tooltip says how to
+/// remove it; for a tool grouped with others in its slot, the tooltip says to close the drawer and pick it from its
+/// group first. The drawer is as tall as its rows, up to the share of the window a dialog takes, and the list scrolls
+/// inside that height.
 ///
 /// - **Rows.** A click on a row, or Enter on the lead row, reports its tool as `select`. The rows pick without
 ///   selecting: no row keeps a selection fill.
@@ -155,6 +171,8 @@ impl<T: Value> Outcome for ToolbarDrawerOutput<T> {
 /// - **Closing.** Escape, the close button or a press outside the drawer and the rail closes it: `closed` is set and
 ///   the host stops showing it. A press on the rail is the start of a drag or a pick there, so it leaves the drawer open.
 ///   The focus then returns to the drawer's [opener](ToolbarDrawer::opened_by), the rail's Edit Toolbar button.
+/// - **Menu and footer.** With [`menu`](ToolbarDrawer::menu) rows the header holds a menu button, and
+///   [`show_with`](ToolbarDrawer::show_with) draws the host's content in the footer above Restore Defaults.
 #[must_use = "show the drawer with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 #[pattern(probe(ToolbarDrawer<'static, u8>))]
@@ -165,11 +183,25 @@ pub struct ToolbarDrawer<'a, T: Value + 'static> {
     /// The side of the rail the drawer opens on, as given to `ToolRail::opens`: the side of the canvas.
     #[prop]
     opens: Side,
+    /// The tool whose row wears the target mark.
+    #[prop]
+    mark: Option<&'a T>,
+    /// A request of the pass: scrolls the tool's row into the list's view and clears a searchable drawer's query so
+    /// the tool is not filtered out. Send it in the pass that needs it, not every pass.
+    #[prop]
+    reveal: Option<&'a T>,
+    /// With rows, an icon button after the title opens a menu of them.
+    #[prop]
+    menu: Vec<PanelRow>,
     dropped: Option<ToolDropped>,
     opener: Option<Response>,
     /// Whether the drawer searches: a searchable drawer shows a search field under its title and filters its tool rows.
     #[prop]
     kind: DrawerKind,
+    /// Optional feedback when a nonempty search matches no tools. The caller supplies its translated label; by
+    /// default an empty search result adds no message.
+    #[prop(into)]
+    no_matches: Option<Label>,
     /// PdfCraft's drawer: a tool the toolbar holds only inside a group (behind another tool of its slot) stays
     /// draggable and undimmed, so it can also get a slot of its own. By default any tool on the toolbar is dimmed and
     /// does not drag.
@@ -193,7 +225,20 @@ impl<'a, T: Value + 'static> ToolbarDrawer<'a, T> {
     /// A drawer beside `rail` (the rail's rect), listing `groups`, over a toolbar of `toolbar` slots. `dropped` is the
     /// drag the rail took in this pass (`ToolRailOutput::dropped`); the drawer turns it into an edit.
     pub fn new(rail: Rect, groups: &'a [DrawerGroup<T>], toolbar: &'a [ToolSlot<T>], dropped: Option<ToolDropped>) -> Self {
-        ToolbarDrawer { rail, groups, toolbar, opens: Side::End, dropped, opener: None, kind: DrawerKind::Plain, grouped_tools_drag: false }
+        ToolbarDrawer {
+            rail,
+            groups,
+            toolbar,
+            opens: Side::End,
+            mark: None,
+            reveal: None,
+            menu: Vec::new(),
+            dropped,
+            opener: None,
+            kind: DrawerKind::Plain,
+            no_matches: None,
+            grouped_tools_drag: false,
+        }
     }
 
     /// The control that opened the drawer, the rail's Edit Toolbar button (`ToolRailOutput::edit_toolbar`): the focus
@@ -258,11 +303,30 @@ impl DisplayOrder<DrawerKey> for Rows<'_> {
 
 impl ItemSource<DrawerKey> for Rows<'_> {}
 
+/// The place of the row at `tool` in the runs `slots` count: `None` without slots or past the last run.
+fn run_of(slots: &[usize], tool: usize) -> Option<RowRun> {
+    let mut start = 0;
+    for length in slots {
+        let end = start + length;
+        if tool < end {
+            return Some(match (tool == start, tool + 1 == end) {
+                (true, true) => RowRun::Alone,
+                (true, false) => RowRun::First,
+                (false, true) => RowRun::Last,
+                (false, false) => RowRun::Middle,
+            });
+        }
+        start = end;
+    }
+    None
+}
+
 /// What a searchable drawer keeps in its stack's memory while it is open: the query its search field edits and its
 /// list filters by.
 #[derive(Clone, Default)]
 struct DrawerSearch {
     query: String,
+    no_matches_shown: bool,
 }
 
 /// The texts a query finds a tool by: its label as shown, its catalogue (English) label and its command id.
@@ -282,7 +346,12 @@ fn on_toolbar<T: PartialEq>(toolbar: &[ToolSlot<T>], id: &T, own_slot: bool) -> 
 impl<T: Value + 'static> ToolbarDrawer<'_, T> {
     /// Shows the drawer and reports what the user changed.
     pub fn show(self, ui: &mut Ui) -> ToolbarDrawerOutput<T> {
-        let ToolbarDrawer { rail, groups, toolbar, opens, dropped, opener, kind, grouped_tools_drag } = self;
+        self.show_with(ui, |_| {})
+    }
+
+    /// [`show`](ToolbarDrawer::show) with `below` drawn in the footer above Restore Defaults.
+    pub fn show_with(self, ui: &mut Ui, mut below: impl FnMut(&mut Ui)) -> ToolbarDrawerOutput<T> {
+        let ToolbarDrawer { rail, groups, toolbar, opens, mark, reveal, menu, dropped, opener, kind, no_matches, grouped_tools_drag } = self;
         let searchable = kind == DrawerKind::Searchable;
         let env = Env::of(ui);
         let words = env.words::<RailWords>();
@@ -297,7 +366,17 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
         let mut restore = false;
         let layout = env.view().keyboard_layout();
         let chord_of = |command: &ResolvedCommand| command.chord.as_ref().map(|chord| chord.display_for(os, layout));
+        let key_of = |id: &T| {
+            groups
+                .iter()
+                .enumerate()
+                .find_map(|(group, held)| held.tools.iter().position(|tool| tool.id == *id).map(|tool| DrawerKey::Tool { group, tool }))
+        };
 
+        let reveal_key = reveal.and_then(key_of);
+        // Consume the request once, even if the stack measures its header again in this pass. A later edit keeps
+        // its query; a mark alone, or a request for a tool the drawer does not hold, does not clear it.
+        let mut clear_search = searchable && reveal_key.is_some();
         let mut popover = Popover::new(words.drawer_title.clone(), Bind::bound(&mut open));
         if let Some(opener) = &opener {
             popover = popover.opened_by(opener);
@@ -320,23 +399,45 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
                 let list_id = ui.scope_id().with("drawer-tools");
                 // The search field is the stack's header and the list its body; both read the query from the stack's
                 // memory, which lives while the drawer is open.
+                // The stack fills the drawer, so the footer stands at its foot and the list takes the room between. The
+                // header's text starts where the list's headings do.
                 Stack::new()
+                    .fill()
                     .gap(Gap::Row)
                     .header(|ui, stack| {
                         Row::new().show(ui, |ui, _| {
                             Text::new(words.drawer_title.clone()).role(TypeRole::Title).show(ui);
+                            if !menu.is_empty() {
+                                let more = IconButton::new(IconId::new("menu")).label(words.drawer_menu.clone()).popup(PopupKind::Menu).show(ui);
+                                let _ = Menu::new(words.drawer_menu.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
+                                    PanelMenu::new(menu.clone(), Vec::new()).show(ui);
+                                });
+                            }
                             let close = IconButton::new(IconId::new("close")).label(words.drawer_close.clone()).show(ui);
                             leave |= clicked(&close);
                         });
                         if searchable {
                             let state = stack.memory::<DrawerSearch>();
-                            TextField::search(words.drawer_search.clone(), Bind::bound(&mut state.query)).drives(list_id).show(ui);
+                            if clear_search {
+                                state.query.clear();
+                                if !crate::runtime::measure::active(ui.ctx()) {
+                                    clear_search = false;
+                                }
+                            }
+                            let field = TextField::search(words.drawer_search.clone(), Bind::bound(&mut state.query));
+                            field.drives(list_id).show(ui);
                         }
                         Text::new(words.drawer_hint.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                     })
-                    .footer(|ui, _| restore |= clicked(&Button::new(words.drawer_restore.clone()).show(ui)))
+                    .footer(|ui, _| {
+                        below(ui);
+                        restore |= clicked(&Button::new(words.drawer_restore.clone()).show(ui));
+                    })
+                    .footer_rule()
+                    .header_inset(Pad::Control)
                     .show(ui, |ui, stack| {
                         let query = stack.memory::<DrawerSearch>().query.clone();
+                        let count = Cell::new(0);
                         let mut list = List::<DrawerKey>::new(words.drawer_tools.clone())
                             .id(list_id)
                             .select(SelectMode::None)
@@ -350,23 +451,38 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
                                 DrawerKey::Group(_) => None,
                             })
                             .sizing(Sizing::Content);
+                        if let Some(key) = reveal_key {
+                            list = list.reveal(key);
+                        }
                         if searchable {
                             // A heading has no text of its own: the list keeps it while a tool under it matches.
-                            list = list.filter(&query, |key: &DrawerKey| match *key {
+                            let texts = |key: &DrawerKey| match *key {
                                 DrawerKey::Tool { group, tool } => match_texts(&resolved[group][tool], &groups[group].tools[tool]),
                                 DrawerKey::Group(_) => Vec::new(),
-                            });
+                            };
+                            list = if no_matches.is_some() { list.filter_counted(&query, texts, &count) } else { list.filter(&query, texts) };
                         }
                         let out = list.show_items(ui, &rows, &mut |key, _| match *key {
                             DrawerKey::Group(group) => ListRow::new(groups[group].label.clone()).section_heading(),
                             DrawerKey::Tool { group, tool } => {
                                 let command = &resolved[group][tool];
                                 let mut row = ListRow::new(command.label.to_string());
-                                if let Some(icon) = &command.icon {
+                                if let Some(run) = run_of(&groups[group].slots, tool) {
+                                    row = row.run(run);
+                                }
+                                if let Some(icon) = &groups[group].tools[tool].icon {
+                                    row = row.icon(icon.clone());
+                                } else if let Some(icon) = &command.icon {
                                     row = row.icon(IconSpec::svg(IconId::from(icon.clone())));
                                 }
-                                if on_toolbar(toolbar, &groups[group].tools[tool].id, grouped_tools_drag) {
-                                    row = row.ink(RowInk::Dimmed).description(words.in_toolbar.as_str());
+                                let id = &groups[group].tools[tool].id;
+                                if on_toolbar(toolbar, id, grouped_tools_drag) {
+                                    // A drag from the toolbar takes the tool its button shows, and the group menus are
+                                    // off while the drawer is open, so a tool only grouped behind others is first picked
+                                    // from its group with the drawer closed. The note's tooltip is also the row's
+                                    // description for a screen reader.
+                                    let tip = if on_toolbar(toolbar, id, true) { &words.on_toolbar_tip } else { &words.on_toolbar_grouped_tip };
+                                    row = row.ink(RowInk::Disabled).trailing_named(words.on_toolbar.clone(), tip.clone());
                                 }
                                 match chord_of(command) {
                                     Some(chord) => row.trailing(chord),
@@ -374,6 +490,23 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
                                 }
                             }
                         });
+                        let empty = searchable && !query.trim().is_empty() && count.get() == 0 && no_matches.is_some();
+                        if empty && let Some(label) = &no_matches {
+                            Text::new(label.clone()).shade(Shade::Muted).show(ui);
+                        }
+                        let was_empty = stack.memory::<DrawerSearch>().no_matches_shown;
+                        // Measuring/peek runs must neither consume the transition nor attempt an effect.
+                        if empty != was_empty && !crate::runtime::measure::active(ui.ctx()) && crate::runtime::measure::effect(ui.ctx(), "announce") {
+                            stack.memory::<DrawerSearch>().no_matches_shown = empty;
+                            if empty && let Some(label) = &no_matches {
+                                announce(ui.ctx(), label.resolved(&env.words).as_str().to_owned(), Politeness::Polite);
+                            }
+                        }
+                        if let Some(key) = mark.and_then(key_of)
+                            && let Some(row) = out.shown.iter().find(|row| row.key == key)
+                        {
+                            TargetMark::new(row.rect).show_mark(ui);
+                        }
                         let tool_of = |key: &DrawerKey| match *key {
                             DrawerKey::Tool { group, tool } => groups[group].tools.get(tool),
                             DrawerKey::Group(_) => None,
@@ -397,6 +530,14 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
             edits.push(ToolbarEdit::Reset);
         }
         let closed = leave || !open || shown.output.closed.is_some();
+        if searchable
+            && shown.output.closed == Some(CloseReason::Escape)
+            && let Some(opener) = &opener
+        {
+            // The search's empty Escape closes the drawer; give its recorded rail button real
+            // focus now, while its stop is registered, rather than leaving focus on removed text.
+            focus::request(&ctx, FocusTarget::Id(opener.id));
+        }
         ToolbarDrawerOutput { response: shown.output.response, edits, select, closed }
     }
 }

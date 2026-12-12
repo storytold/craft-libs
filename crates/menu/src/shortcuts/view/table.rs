@@ -1,5 +1,6 @@
-//! The command table: command and shortcut columns over the lines `rows` builds, group headers that open and
-//! close, and rows whose shortcut chips, add button and restore button are children of the row.
+//! The command table: command and shortcut columns, and a Hold column while hold shortcuts are on, over the lines
+//! `rows` builds, group headers that open and close, and rows whose chips, add buttons and restore button are
+//! children of the row.
 //!
 //! A group header is a section row of the collection, which takes its press, keys and AccessKit node; the table paints
 //! its look, a heading row with the disclosure triangle, over the row.
@@ -10,7 +11,7 @@ use craft_behavior::{
     ColumnKey, ColumnWidth, DisplayOrder, Flow, Insets, ItemSource, Metrics, PartKey, Proposal, Selection, SelectionChange, Sense, SpanLayout,
 };
 use craft_keymap::chord::Chord;
-use craft_keymap::keymap::{Binding, MAX_BINDINGS};
+use craft_keymap::keymap::Binding;
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnSpec, Common, Component, ContainerProps, Cx,
@@ -33,9 +34,12 @@ use crate::shortcuts::view::{area_key, recording_text};
 
 const COMMAND: ColumnKey = ColumnKey::new("command");
 const SHORTCUT: ColumnKey = ColumnKey::new("shortcut");
+const HOLD: ColumnKey = ColumnKey::new("hold");
 /// The most of the table the shortcut column takes; it is as wide as its widest row of chips with the add and restore
 /// buttons, and the command column takes the rest.
 const SHORTCUT_MOST: f32 = 0.4;
+/// The most of the table the Hold column takes; it is as wide as its widest row of hold chips with the add button.
+const HOLD_MOST: f32 = 0.25;
 const PATH_SEPARATOR: &str = " \u{203a} ";
 /// The look of a group header, over its section row; the index is the header's line.
 const HEADER: PartKey = PartKey::new("group_header");
@@ -47,6 +51,8 @@ const HEADER_DISCLOSURE: PartKey = PartKey::new("group_disclosure");
 pub(crate) enum RowAct {
     /// A chip (`Some`), or the add button (`None`), asked to record.
     Record(Option<usize>),
+    /// A hold chip (`Some`), or the Hold column's add button (`None`), asked to record.
+    RecordHold(Option<usize>),
     /// The restore button was pressed.
     Reset,
     /// The recording cell took these chords this pass.
@@ -295,12 +301,22 @@ impl ItemOutput<RowAct> for RowOut {
 /// What a row needs of the dialog this pass.
 pub(crate) struct RowEnv<'r> {
     editable: bool,
+    /// The Hold column is shown.
+    holds: bool,
     /// The cell the recorder replaces: the row's command, the chip it replaces (`None` adds one) and the text it
     /// shows.
     recording: Option<(&'r Target, String)>,
+    /// The recorder records now. False while a chord waits in a cell whose recording ended: the cell shows the chord
+    /// and does not take key focus back.
+    focus: bool,
     /// The recording cell has not been shown yet: it takes key focus in the pass it first is.
     start: bool,
     words: &'r crate::shortcuts::words::ShortcutWords,
+    /// `<dialog key>.row`, which each command's row is keyed under by its command's key; `None` without a dialog key.
+    rows_key: Option<std::sync::Arc<str>>,
+    /// `<dialog key>.cell`, which each command's shortcut cell is keyed under by its command's key; `None` without a
+    /// dialog key.
+    cells_key: Option<std::sync::Arc<str>>,
 }
 
 /// One row of the table: a command with its chips, or a read-only fixed row.
@@ -346,12 +362,44 @@ impl<'r> CommandRow<'r> {
             Line::Header { name, .. } => name.clone(),
         };
         let conflict = matches!(line, Line::Row(row) if row.conflict);
-        let row = CommandRow { common: Common::new(), line, env, cells: cells.to_vec(), widths: std::collections::BTreeMap::new(), act: None };
+        let mut row = CommandRow { common: Common::new(), line, env, cells: cells.to_vec(), widths: std::collections::BTreeMap::new(), act: None };
+        if let (Line::Row(line), Some(rows)) = (line, env.rows_key.as_deref()) {
+            row = row.automation_key(craft_ui::runtime::access::part_key(rows, &line.key));
+        }
         if conflict { row.description(words.shares_a_shortcut.as_str().to_owned()).label(name) } else { row.label(name) }
     }
 
     fn cell(&self, column: ColumnKey) -> Rect {
         self.cells.iter().find(|(key, _)| *key == column).map_or(Rect::NOTHING, |(_, rect)| *rect)
+    }
+
+    /// The recording in this row's shortcut cell, or its hold cell with `hold`: the binding it replaces (`None` adds
+    /// one) and the text it shows.
+    fn recording(&self, line: &Row, hold: bool) -> Option<(Option<Binding>, String)> {
+        let (target, shown) = self.env.recording.as_ref()?;
+        match target {
+            Target::Cell { command, old } if !hold && *command == line.command => Some((old.clone(), shown.clone())),
+            Target::HoldCell { command, old } if hold && *command == line.command => Some((old.clone(), shown.clone())),
+            _ => None,
+        }
+    }
+
+    /// The width of a cell's chips and of the recorder when it records into the cell, each measured as the child that
+    /// shows it.
+    fn measure_chips(&mut self, cx: &MeasureCx<'_, Self>, line: &Row, hold: bool) -> f32 {
+        let gap = cx.style.gap;
+        let mut cell = 0.0;
+        for chip in if hold { &line.hold_chips } else { &line.chips } {
+            let width = cx.child(("chip", &chip.text), &mut ChordChip::new(chip.text.clone()), Proposal::Ideal).x;
+            self.widths.insert((Shown::Chip, chip.text.clone()), width);
+            cell += width + gap;
+        }
+        if let Some((_, shown)) = self.recording(line, hold) {
+            let width = ChordRecorder::new(String::new(), true, shown.clone()).width(cx, ("record", &line.key));
+            self.widths.insert((Shown::Recording, shown), width);
+            cell += width + gap;
+        }
+        cell
     }
 }
 
@@ -383,38 +431,33 @@ impl Component for CommandRow<'_> {
         }
     }
 
-    /// The row's height, and the width its shortcut cell takes for the shortcut column.
+    /// The row's height, and the widths its shortcut cell and its hold cell take for their columns.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.widths.clear();
         let (gap, height) = (cx.style.gap, cx.style.height);
         match self.line {
             Line::Row(line) => {
-                let mut cell = 0.0;
-                for chip in &line.chips {
-                    let width = cx.child(("chip", &chip.text), &mut ChordChip::new(chip.text.clone()), Proposal::Ideal).x;
-                    self.widths.insert((Shown::Chip, chip.text.clone()), width);
-                    cell += width + gap;
-                }
+                let mut cell = self.measure_chips(cx, line, false);
                 if line.chips.is_empty() {
-                    cell += cx.child(("chip", "none"), &mut ChordChip::new(self.env.words.none.as_str().to_owned()), Proposal::Ideal).x + gap;
+                    let none = self.env.words.none.as_str().to_owned();
+                    let width = cx.child(("chip", "none"), &mut ChordChip::new(none.clone()), Proposal::Ideal).x;
+                    self.widths.insert((Shown::Chip, none), width);
+                    cell += width + gap;
                 }
                 for text in &line.unparsed {
                     let width = cx.child(("unparsed", text), &mut unparsed_note(text, String::new()), Proposal::Ideal).x;
                     self.widths.insert((Shown::Unparsed, text.clone()), width);
                     cell += width + gap;
                 }
-                if let Some((Target::Cell { command, .. }, shown)) = &self.env.recording
-                    && *command == line.command
-                {
-                    let width = ChordRecorder::new(String::new(), true, shown.clone()).width(cx, ("record", &line.key));
-                    self.widths.insert((Shown::Recording, shown.clone()), width);
-                    cell += width + gap;
-                }
+                let add = if self.env.editable && !line.full() { height + gap } else { 0.0 };
                 if self.env.editable {
-                    let add = if line.chips.len() < MAX_BINDINGS { height + gap } else { 0.0 };
                     cell += add + height;
                 }
                 cx.cell_width(&SHORTCUT, cell);
+                if self.env.holds {
+                    let cell = self.measure_chips(cx, line, true) + add;
+                    cx.cell_width(&HOLD, cell);
+                }
             }
             Line::Fixed(fixed) => {
                 let keys = cx.layout(&TextRun::new(fixed.keys.as_str()).role(cx.style.label.role)).size().x;
@@ -431,7 +474,10 @@ impl Component for CommandRow<'_> {
         match self.line {
             Line::Row(line) => {
                 self.paint_label(ui, cx, command, line);
-                self.paint_shortcuts(ui, cx, rtl, line);
+                self.paint_cell(ui, cx, rtl, line, false);
+                if self.env.holds {
+                    self.paint_cell(ui, cx, rtl, line, true);
+                }
             }
             Line::Fixed(fixed) => self.paint_fixed(ui, cx, rtl, command, fixed),
             Line::Header { .. } => {}
@@ -488,32 +534,39 @@ impl CommandRow<'_> {
         }
     }
 
-    /// The chips in a row, the recording cell in place of the chip it replaces, the add button after them and the
-    /// restore button at the end of the cell.
-    fn paint_shortcuts(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, rtl: bool, line: &Row) {
+    /// The chips of the row's shortcut cell, or of its hold cell with `hold`: the recording cell in place of the chip
+    /// it replaces and the add button after them. The shortcut cell also shows None when it has no chip, the saved
+    /// texts that do not parse, and the restore button at its end.
+    fn paint_cell(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, rtl: bool, line: &Row, hold: bool) {
         let words = self.env.words;
-        let cell = self.cell(SHORTCUT);
+        let cell = self.cell(if hold { HOLD } else { SHORTCUT });
         let flow = Flow::new(cell, rtl);
         let (gap, height) = (cx.style.gap, cx.style.height);
         let editable = self.env.editable;
+        let chips = if hold { &line.hold_chips } else { &line.chips };
+        let record = |chip: Option<usize>| if hold { RowAct::RecordHold(chip) } else { RowAct::Record(chip) };
+        let salt = if hold { "hold" } else { "chip" };
+        let recording = self.recording(line, hold);
         let widths = &self.widths;
         let width_of = |kind: Shown, text: &str| widths.get(&(kind, text.to_owned())).copied().unwrap_or(0.0);
-        let recording = self.env.recording.as_ref().and_then(|(target, shown)| match target {
-            Target::Cell { command, old } if *command == line.command => Some((old.clone(), shown.clone())),
-            _ => None,
-        });
-        let reset_at = (cell.width() - height).max(0.0);
+        // The restore button ends the shortcut cell; the hold cell has none.
+        let reset_at = if hold { cell.width() } else { (cell.width() - height).max(0.0) };
         let adding = matches!(&recording, Some((None, _)));
-        let adds = editable && line.chips.len() < MAX_BINDINGS && !adding;
+        let adds = editable && !line.full() && !adding;
         // The add button keeps its place after the chips: they take the room before it and the reset button.
         let chips_end = if adds { (reset_at - height - gap).max(0.0) } else { reset_at };
         let mut at = 0.0;
         let mut act = None;
         let mut cells: Vec<(Option<&Chip>, bool)> =
-            line.chips.iter().map(|chip| (Some(chip), recording.as_ref().is_some_and(|(old, _)| old.as_ref() == Some(&chip.binding)))).collect();
-        if matches!(&recording, Some((None, _))) {
+            chips.iter().map(|chip| (Some(chip), recording.as_ref().is_some_and(|(old, _)| old.as_ref() == Some(&chip.binding)))).collect();
+        if adding {
             cells.push((None, true));
         }
+        // One node stands for the shortcut cell, keyed `<dialog key>.cell.<command key>`: the recorder while the cell
+        // records, else its first chip (None when it has none), whose press records over it. The hold cell has no key.
+        let cell_key = (!hold).then(|| self.env.cells_key.as_deref().map(|cells| craft_ui::runtime::access::part_key(cells, &line.key))).flatten();
+        let records = cells.iter().any(|(_, recording_here)| *recording_here);
+        let chip_key = |n: usize| cell_key.clone().filter(|_| !records && n == 0);
         for (n, (chip, recording_here)) in cells.iter().enumerate() {
             let shown = match (&recording, recording_here) {
                 (Some((_, shown)), true) => shown.clone(),
@@ -526,7 +579,12 @@ impl CommandRow<'_> {
             if *recording_here {
                 let label = words.label_press_keys.fill(&[("label", &line.label)]);
                 let start = self.env.start;
-                let out: RecorderOutput = ChordRecorder::new(label, true, shown).child(ui, ("record", line.key.as_str()), rect);
+                let recorder = ChordRecorder::new(label, true, shown).take_focus(self.env.focus);
+                let recorder = match cell_key.clone() {
+                    Some(key) => recorder.automation_key(key),
+                    None => recorder,
+                };
+                let out: RecorderOutput = recorder.child(ui, ("record", line.key.as_str()), rect);
                 if !out.chords.is_empty() {
                     act = Some(RowAct::Chords(out.chords));
                 } else if out.response.lost_focus() {
@@ -538,22 +596,30 @@ impl CommandRow<'_> {
             }
             let Some(chip) = chip else { continue };
             let name = words.label_chord.fill(&[("label", &line.label), ("chord", &chip.text)]);
-            let chip = ChordChip::new(chip.text.clone()).label(name).id_salt(("chip", line.key.as_str(), n)).enabled(editable);
-            if ui.child(("chip", line.key.as_str(), n), rect, chip).pressed {
-                act = Some(RowAct::Record(Some(n)));
+            let mut chip = ChordChip::new(chip.text.clone()).label(name).id_salt((salt, line.key.as_str(), n)).enabled(editable);
+            if let Some(key) = chip_key(n) {
+                chip = chip.automation_key(key);
+            }
+            if ui.child((salt, line.key.as_str(), n), rect, chip).pressed {
+                act = Some(record(Some(n)));
             }
         }
-        if cells.is_empty() {
-            let rect = band(&flow, cell, 0.0, chips_end.max(height));
+        if cells.is_empty() && !hold {
             let none = words.none.as_str();
+            let width = width_of(Shown::Chip, none).min(chips_end.max(0.0));
+            let rect = band(&flow, cell, 0.0, width);
             let name = words.label_chord.fill(&[("label", &line.label), ("chord", none)]);
-            let chip = ChordChip::new(none.to_owned()).label(name).id_salt(("chip", line.key.as_str(), 0)).enabled(editable);
+            let mut chip = ChordChip::new(none.to_owned()).label(name).id_salt(("chip", line.key.as_str(), 0)).enabled(editable);
+            if let Some(key) = chip_key(0) {
+                chip = chip.automation_key(key);
+            }
             if ui.child(("chip", line.key.as_str(), 0), rect, chip).pressed {
                 act = Some(RowAct::Record(None));
             }
-            at = chips_end.max(height) + gap;
+            at = width + gap;
         }
-        for (n, text) in line.unparsed.iter().enumerate() {
+        let unparsed: &[String] = if hold { &[] } else { &line.unparsed };
+        for (n, text) in unparsed.iter().enumerate() {
             let width = width_of(Shown::Unparsed, text).min((chips_end - at).max(0.0));
             let rect = band(&flow, cell, at, width);
             at += width + gap;
@@ -563,16 +629,20 @@ impl CommandRow<'_> {
         }
         if adds && at + height <= reset_at {
             let rect = band(&flow, cell, at, height);
-            let name = words.add_a_shortcut_to_label.fill(&[("label", &line.label)]);
+            let (name, add_salt) = if hold {
+                (words.add_a_hold_shortcut_to_label.fill(&[("label", &line.label)]), "addHold")
+            } else {
+                (words.add_a_shortcut_to_label.fill(&[("label", &line.label)]), "add")
+            };
             let add = IconButton::new(IconSpec::svg(craft_behavior::IconId::new("plus")))
-                .id_salt(("add", line.key.as_str()))
+                .id_salt((add_salt, line.key.as_str()))
                 .label(name.clone())
                 .tooltip(name);
-            if clicked(&ui.child(("add", line.key.as_str()), rect, add)) {
-                act = Some(RowAct::Record(None));
+            if clicked(&ui.child((add_salt, line.key.as_str()), rect, add)) {
+                act = Some(record(None));
             }
         }
-        if editable {
+        if editable && !hold {
             let rect = band(&flow, cell, reset_at, height);
             let name = words.restore_the_default_for_label.fill(&[("label", &line.label)]);
             let reset = IconButton::new(IconSpec::svg(craft_behavior::IconId::new("reset")))
@@ -601,11 +671,27 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
     let editable = env.options.editable;
     let shown = recording_text(env, state);
     let start = state.recording.as_ref().is_some_and(|recording| !recording.started);
-    let row_env = RowEnv { editable, recording: state.recording.as_ref().map(|recording| (&recording.target, shown.clone())), start, words };
-    let columns = vec![
+    let holds = env.holds.as_deref().is_some_and(|setting| setting.on);
+    // A chord waiting in a cell keeps the cell open after its recording ended.
+    let target = state.recording.as_ref().map(|recording| &recording.target).or(state.pending.as_ref().map(|pending| &pending.target));
+    let focus = state.recording.is_some();
+    let row_env = RowEnv {
+        editable,
+        holds,
+        recording: target.map(|target| (target, shown.clone())),
+        focus,
+        start,
+        words,
+        rows_key: env.part_key("row"),
+        cells_key: env.part_key("cell"),
+    };
+    let mut columns = vec![
         ColumnSpec::new(COMMAND, words.command.clone(), ColumnWidth::fill(1.0)),
         ColumnSpec::new(SHORTCUT, words.shortcut.clone(), ColumnWidth::Content).at_most(SHORTCUT_MOST),
     ];
+    if holds {
+        columns.push(ColumnSpec::new(HOLD, words.hold_column.clone(), ColumnWidth::Content).at_most(HOLD_MOST));
+    }
     let mut selection = Selection::new(position.into_iter().collect(), position, position);
     let reveal = if state.reveal { position } else { None };
     let source = Lines(&built.lines);
@@ -627,8 +713,9 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
 fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], out: CollectionResponse<usize, RowAct>) {
     for event in out.events {
         match event {
-            CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 if let Some(Line::Row(row)) = keys.last().and_then(|key| lines.get(*key)) {
+                    state.leave_for(env, &row.command);
                     state.select_row(&row.command);
                 }
             }
@@ -669,14 +756,25 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
                         state.record(env, Target::Cell { command: row.command.clone(), old });
                         state.chip = chip.unwrap_or(row.chips.len());
                     }
+                    RowAct::RecordHold(chip) => {
+                        let old: Option<Binding> = chip.and_then(|n| row.hold_chips.get(n)).map(|chip| chip.binding.clone());
+                        state.record(env, Target::HoldCell { command: row.command.clone(), old });
+                    }
                     RowAct::Reset => {
                         state.select_row(&row.command);
                         state.use_default(env, &row.command);
                     }
                     RowAct::Chords(chords) => {
+                        // Keys in a cell whose chord waits there after its recording ended: it records again.
+                        state.reopen_pending();
                         state.feed(env, &chords, now);
                     }
-                    RowAct::Stopped => state.stop_recording(),
+                    // A cell left for Accept, OK or another row keeps a press still waiting out the double-press
+                    // window as its chord.
+                    RowAct::Stopped => {
+                        state.stop_pending_recording(env);
+                        state.stop_recording();
+                    }
                     RowAct::Started => {
                         if let Some(recording) = state.recording.as_mut() {
                             recording.started = true;

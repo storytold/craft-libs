@@ -5,7 +5,8 @@
 //! arrives on a later pass through [`Files::take_answer`]. One picker shows at a time; later
 //! requests wait in order. A request starts in its own [`PickRequest::directory`] when it names
 //! one; otherwise the service starts it in the last folder it remembers for the
-//! [`PickRequest::purpose`]. It applies the extension policy to a saved name before the app sees it.
+//! [`PickRequest::purpose`]. It applies the extension policy to a saved name before the app sees it,
+//! and a Save answer ([`Picked::Saved`]) reports the file type picked in the panel.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -69,6 +70,20 @@ pub struct PickRequest {
     pub fallback: bool,
     /// The save makes the document a new file on the host page; other services ignore it.
     pub save_as: bool,
+    /// The browser answers in [`Files::take_handles`] with files it holds and has not read; native services ignore it.
+    pub by_reference: bool,
+}
+
+/// A file the browser holds (picked by reference or dropped): its name and size, with no bytes read. `key` indexes the
+/// page table of craft-platform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileHandle {
+    /// The file's name.
+    pub name: String,
+    /// The file's size in bytes.
+    pub size: u64,
+    /// The index into the platform page table.
+    pub key: u64,
 }
 
 impl PickRequest {
@@ -85,6 +100,7 @@ impl PickRequest {
             suggested_extension: None,
             fallback: false,
             save_as: false,
+            by_reference: false,
         }
     }
 
@@ -157,6 +173,12 @@ impl PickRequest {
         self.save_as = on;
         self
     }
+
+    /// Asks the browser for handles ([`Files::take_handles`]) instead of file contents; native services ignore it.
+    pub fn by_reference(mut self) -> Self {
+        self.by_reference = true;
+        self
+    }
 }
 
 /// The ticket of a pending pick; the answer carries it back.
@@ -169,9 +191,17 @@ pub struct PickId(pub u64);
 pub enum Picked {
     /// The user cancelled.
     Cancelled,
-    /// One or more paths. For [`PickKind::Save`] the extension policy has been applied, and the
-    /// service has already asked about replacing an existing file the OS panel did not check.
+    /// One or more existing paths, the answer of an Open or Folder pick.
     Paths(Vec<PathBuf>),
+    /// Every [`PickKind::Save`] answer: the extension policy has been applied, and the service has
+    /// already asked about replacing an existing file the OS panel did not check. `file_type` is the index into the request's `filters` of the
+    /// type picked in the panel, when the panel reports one.
+    Saved {
+        /// The path chosen.
+        path: PathBuf,
+        /// The index of the picked type in the request's `filters`.
+        file_type: Option<usize>,
+    },
     /// Files read by the browser (wasm): name and contents.
     Contents(Vec<(String, Vec<u8>)>),
     /// No picker could be shown (no desktop portal or `zenity` on Linux, no window to attach to);
@@ -190,28 +220,39 @@ impl Picked {
     pub fn first_path(&self) -> Option<PathBuf> {
         match self {
             Picked::Paths(paths) => paths.first().cloned(),
+            Picked::Saved { path, .. } => Some(path.clone()),
             Picked::Contents(files) => files.first().map(|(name, _)| PathBuf::from(name)),
             Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => None,
         }
     }
 
     /// Whether the document is now the file a finished save made. A save answers
-    /// [`Picked::Paths`] with the file it made: the path a native service wrote, or the name
+    /// [`Picked::Saved`] with the file it made: the path a native service wrote, or the name
     /// under which a hosted browser page now holds the document. A browser download answers
     /// [`Picked::Downloaded`], which names a file the page does not hold, so this is false for it.
     /// The app sets its session path only when this is true.
     pub fn records_file(&self) -> bool {
-        matches!(self, Picked::Paths(paths) if !paths.is_empty())
+        matches!(self, Picked::Saved { .. })
     }
 
     /// Every chosen path; on wasm the files' names. Empty when cancelled or unavailable.
     pub fn paths(&self) -> Vec<PathBuf> {
         match self {
             Picked::Paths(paths) => paths.clone(),
+            Picked::Saved { path, .. } => vec![path.clone()],
             Picked::Contents(files) => files.iter().map(|(name, _)| PathBuf::from(name)).collect(),
             Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => Vec::new(),
         }
     }
+}
+
+/// A pick that is on screen or waiting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingPick {
+    /// The request.
+    pub request: PickRequest,
+    /// Whether the panel is attached to the app window (macOS Save), so the window must not close.
+    pub sheet: bool,
 }
 
 /// One answered pick.
@@ -283,11 +324,34 @@ pub trait Files: Send + Sync {
     /// The answer of ticket `id`, once it has come; it is removed. Other tickets' answers stay
     /// where they are, so a feature that never asks for its answer blocks no other feature.
     fn take_answer(&self, id: PickId) -> Option<Picked>;
+    /// The files a [`by_reference`](PickRequest::by_reference) pick of ticket `id` chose, held by the browser and not
+    /// read, once they have come; they are removed. Such a pick that chose files answers here and never in
+    /// [`take_answer`](Files::take_answer); one that chose nothing, or failed, answers there as any pick does. A
+    /// service that never answers by reference keeps the default, `None`.
+    fn take_handles(&self, id: PickId) -> Option<Vec<FileHandle>> {
+        let _ = id;
+        None
+    }
     /// Drops ticket `id`: its answer, if it has come, and the answer that has yet to come. An
     /// owner that closes with a pick outstanding calls it.
     fn forget(&self, id: PickId);
-    /// Whether a picker is on screen or waiting.
-    fn pick_pending(&self) -> bool;
+    /// The oldest pick not yet answered (the one on screen), including one waiting on the service's
+    /// Replace question; `None` when none.
+    fn pending_pick(&self) -> Option<PendingPick>;
+    /// Returns whether the path is a regular file and its byte length before reading.
+    /// Native metadata failures are preserved; browser file systems report unsupported.
+    fn read_metadata(&self, path: &Path) -> Result<(bool, u64), FileError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            std::fs::metadata(path).map(|metadata| (metadata.is_file(), metadata.len())).map_err(|error| with_path(error, path))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            Err(FileError::Unsupported)
+        }
+    }
+
     /// Reads the whole file at `path`.
     fn read(&self, path: &Path) -> Result<Vec<u8>, FileError>;
     /// Writes atomically where the platform allows (temp file and rename). `Ok(true)` when a host page took the bytes
@@ -304,12 +368,17 @@ pub trait Files: Send + Sync {
     /// Queues a save of `bytes` as ticket `request`'s answer, taken with
     /// [`take_answer`](Files::take_answer): the desktop service asks for the path, then writes
     /// atomically; the browser service opens the save picker or makes one download. Counted in
-    /// [`pick_pending`](Files::pick_pending).
+    /// [`pending_pick`](Files::pending_pick).
     fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId;
     /// Whether a pick can answer paths that [`read`](Files::read) opens again.
     fn can_pick(&self) -> bool;
     /// Whether [`save`](Files::save) hands the bytes to the browser instead of writing a path.
     fn browser_saves(&self) -> bool;
+    /// Whether [`save`](Files::save) and [`write`](Files::write) hand the bytes to a page that hosts the app and keeps
+    /// its file. [`browser_saves`](Files::browser_saves) keeps its own meaning: the browser takes the save, not a page.
+    fn saves_to_page(&self) -> bool {
+        false
+    }
     /// Answers the next pick, or the oldest pick still open, with `picked` instead of showing a
     /// picker; the answer arrives through [`take_answer`](Files::take_answer) on a later pass.
     fn answer_next(&self, picked: Picked) -> Result<(), FileError> {
@@ -345,8 +414,8 @@ impl Files for NoPickFiles {
         self.answered.lock().unwrap_or_else(|e| e.into_inner()).retain(|a| a.id != id);
     }
 
-    fn pick_pending(&self) -> bool {
-        false
+    fn pending_pick(&self) -> Option<PendingPick> {
+        None
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -405,7 +474,7 @@ impl Files for NoPickFiles {
 /// records every [`PickRequest`], keeps files in memory, and answers each pick in order from the
 /// answers the test queued: the first queued answer goes to the first pick, and a pick with
 /// nothing queued is `Cancelled`. A [`save`](Files::save) is a pick whose bytes go to the chosen
-/// path in memory when it is answered with `Paths`.
+/// path in memory when it is answered with `Saved`.
 ///
 /// A test that expects no picker asserts [`requests`](ScriptedFiles::requests) is empty. Every
 /// method takes `&self`, so a test keeps its own `Arc<ScriptedFiles>` and hands a clone to the
@@ -425,6 +494,8 @@ struct ScriptState {
     held: bool,
     /// A Save is answered with the suggested name in the suggested folder.
     save_suggested: bool,
+    /// Picks report `sheet: true` in [`PendingPick`].
+    sheets: bool,
     /// Picks the test has not answered yet, oldest first.
     open: Vec<(PickId, PickRequest)>,
     answered: Vec<PickAnswer>,
@@ -437,16 +508,20 @@ struct ScriptState {
     saves: HashMap<PickId, Vec<u8>>,
     /// Stands in for a browser host.
     browser: bool,
+    /// Stands in for a page that hosts the app ([`ScriptedFiles::hosted`]).
+    hosted: bool,
+    /// Picks answered by reference ([`ScriptedFiles::answer_handles`]), for [`Files::take_handles`].
+    handles: HashMap<PickId, Vec<FileHandle>>,
 }
 
 impl ScriptState {
-    /// Files `picked` as ticket `id`'s answer; a save's bytes go to the path it chose.
+    /// Files `picked` as ticket `id`'s answer; a save's bytes go to the path it chose, which counts as a write.
     fn settle(&mut self, id: PickId, request: PickRequest, picked: Picked) {
         if let Some(bytes) = self.saves.remove(&id)
-            && let Picked::Paths(paths) = &picked
-            && let Some(path) = paths.first()
+            && let Picked::Saved { path, .. } = &picked
         {
             self.files.insert(path.clone(), bytes);
+            self.written.push(path.clone());
         }
         self.answered.push(PickAnswer { id, request, picked });
     }
@@ -482,10 +557,23 @@ impl ScriptedFiles {
         self
     }
 
+    /// Scripted picks report `sheet: on`.
+    pub fn sheets(self, on: bool) -> Self {
+        self.state().sheets = on;
+        self
+    }
+
     /// A service that stands in for a browser host: [`Files::can_pick`] answers false and
     /// [`Files::browser_saves`] true.
     pub fn in_browser(self) -> Self {
         self.state().browser = true;
+        self
+    }
+
+    /// A service that stands in for a page that hosts the app and keeps its file: [`Files::saves_to_page`] answers true.
+    /// Combines with [`in_browser`](ScriptedFiles::in_browser) and [`saving_suggested`](ScriptedFiles::saving_suggested).
+    pub fn hosted(self) -> Self {
+        self.state().hosted = true;
         self
     }
 
@@ -526,6 +614,16 @@ impl ScriptedFiles {
         Some(id)
     }
 
+    /// Answers the newest open pick by reference, as a browser does for a [`PickRequest::by_reference`] pick: the
+    /// files reach [`Files::take_handles`] and [`Files::take_answer`] has nothing for it. Its ticket, or `None` when
+    /// none is open.
+    pub fn answer_handles(&self, handles: Vec<FileHandle>) -> Option<PickId> {
+        let mut state = self.state();
+        let (id, _) = state.open.pop()?;
+        state.handles.insert(id, handles);
+        Some(id)
+    }
+
     /// Answers the open pick `id`; `false` when it is not open.
     pub fn answer_to(&self, id: PickId, picked: Picked) -> bool {
         let mut state = self.state();
@@ -553,7 +651,7 @@ impl ScriptedFiles {
     /// The suggested name of a Save in its suggested folder.
     fn suggested(request: &PickRequest) -> Picked {
         let name = PathBuf::from(request.file_name.clone().unwrap_or_default());
-        Picked::Paths(vec![request.directory.as_ref().map_or_else(|| name.clone(), |dir| dir.join(&name))])
+        Picked::Saved { path: request.directory.as_ref().map_or_else(|| name.clone(), |dir| dir.join(&name)), file_type: None }
     }
 
     /// Records `request` and answers it from the script; a save's `bytes` wait for the answer.
@@ -577,6 +675,10 @@ impl ScriptedFiles {
 }
 
 impl Files for ScriptedFiles {
+    fn read_metadata(&self, path: &Path) -> Result<(bool, u64), FileError> {
+        self.state().files.get(path).map(|bytes| (true, bytes.len() as u64)).ok_or_else(|| FileError::NotFound(path.to_owned()))
+    }
+
     fn pick(&self, request: PickRequest) -> PickId {
         self.ask(request, None)
     }
@@ -592,10 +694,16 @@ impl Files for ScriptedFiles {
         state.answered.retain(|a| a.id != id);
         state.open.retain(|(open, _)| *open != id);
         state.saves.remove(&id);
+        state.handles.remove(&id);
     }
 
-    fn pick_pending(&self) -> bool {
-        !self.state().open.is_empty()
+    fn take_handles(&self, id: PickId) -> Option<Vec<FileHandle>> {
+        self.state().handles.remove(&id)
+    }
+
+    fn pending_pick(&self) -> Option<PendingPick> {
+        let state = self.state();
+        state.open.first().map(|(_, request)| PendingPick { request: request.clone(), sheet: state.sheets })
     }
 
     fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> {
@@ -645,6 +753,10 @@ impl Files for ScriptedFiles {
 
     fn browser_saves(&self) -> bool {
         self.state().browser
+    }
+
+    fn saves_to_page(&self) -> bool {
+        self.state().hosted
     }
 }
 

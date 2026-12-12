@@ -8,7 +8,7 @@ name = "ClipLane"
 old = "craft_timeline::ui::clips::ClipLane"
 new = "craft_timeline::ui::clips::ClipLane"
 status = "same"
-note = "The lane helper of `TrackRow`: `ClipLane::new(clips)` with `tool`, `no_modifier_trims`, `snap`, `locked`, `selection`, `track_label`, `content`; `parts`, `update`, `paint` and `access` take the row's context, the `TimeAxis` and a `ClipLook`. Its drags are the host's gesture of `ClipEdit`; clicks, opens and menus come back as `ClipLaneEvents`."
+note = "The lane helper of `TrackRow`: `ClipLane::new(clips)` with `tool`, `no_modifier_trims`, `snap`, `locked`, `selection`, `track_label`, `content`, `edit_points(&[EditPointInfo])`, `gap(Option<TimeRange>)`, `in_out(Option<TimeRange>)`, `lines(clip, track)` (`ValueLineInfo`s) and `transitions(&[TransitionInfo])`; `parts`, `update`, `paint` and `access` take the row's context, the `TimeAxis` and a `ClipLook`. Its drags are the host's gesture of `ClipEdit`; clicks, opens, menus (`context: (ContextTarget, Rect, Option<Pos2>)`), edit points, gaps, Track Select, Zoom, pans, transitions, line edits and refused presses come back as `ClipLaneEvents`."
 
 [[type]]
 name = "ClipLaneResponse"
@@ -22,7 +22,7 @@ name = "ClipPainter"
 old = "craft_timeline::ui::clips::ClipPainter"
 new = ""
 status = "removed"
-note = "`ClipContent`: a named closure over the content-paint kit."
+note = "`ClipContent::new(|cx, face, rect, clip| ..)`: a named closure over the content-paint kit, given the `ClipFace` (fill, name band, picture rect) the lane drew."
 
 [[type]]
 name = "TimelineTool"
@@ -47,7 +47,7 @@ name = "KeyframeLane"
 old = "craft_timeline::ui::keyframes::KeyframeLane"
 new = "craft_timeline::ui::keyframes::KeyframeLane"
 status = "same"
-note = "A leaf: `new(label, keys, &Selection)` with `playhead` and `bounds`; the `view` and `rate` arguments are the `TimeAxis` of the enclosing `TimelineView`. The key drag comes back as an `EditEvent<Tick>` (the delta) in the output, not as a value; the selection comes back as `SelectionChange`s."
+note = "A leaf: `new(label, keys, &Selection)` with `group(&KeyGroup)`, which carries the playhead and every lane's bounds; the `view` and `rate` arguments are the `TimeAxis` of the enclosing `TimelineView`. The key drag comes back as an `EditEvent<Tick>` (the delta) in the output, not as a value; the selection comes back as `SelectionChange`s."
 
 [[type]]
 name = "KeyframeLaneResponse"
@@ -61,7 +61,7 @@ name = "KeyframeLaneOutput"
 old = ""
 new = "craft_timeline::ui::keyframes::KeyframeLaneOutput"
 status = "replaced"
-note = "`KeyframeLaneOutput { response, delta: Option<EditEvent<Tick>>, select, double_clicked, context, delete }`; the value is `NoValue`."
+note = "`KeyframeLaneOutput { response, delta: Option<EditEvent<Tick>>, select, double_clicked, context, delete, clicked, marquee, marquee_ended, snapped_at, places }`; the value is `NoValue`."
 
 [[type]]
 name = "KeyframeNavigator"
@@ -157,7 +157,7 @@ name = "MarkerDialog"
 old = "craft_timeline::ui::markers::MarkerDialog"
 new = "craft_timeline::ui::markers::MarkerDialog"
 status = "same"
-note = "`MarkerDialog::new(&marker, format)`; `palette` and `labels` are gone: the label colours come from `LabelPalette` and their names from `TimelineWords`."
+note = "`MarkerDialog::new(&marker, format)` with `fields(MarkerFields)`, `draft(MarkerDraft)`, `custom_colors`, `owner`, `neighbours(previous, next)`, `link_rule`, `error` (on the held dialog, `set_error`) and `automation_key`; `palette` and `labels` are gone: the label colours come from `LabelPalette` and their names from `TimelineWords`."
 
 [[type]]
 name = "MarkerDialogAction"

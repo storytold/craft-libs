@@ -130,16 +130,17 @@ impl PathEdit {
     ///   the point at `t` (clamped to 0.05..=0.95, 0.5 when not finite) moves exactly `by`, the
     ///   nearer handle more; smooth end knots stay smooth.
     /// - `Convert`: `None` a corner with retracted handles; `Some(out)` a smooth knot with the out
-    ///   handle at `out` and the in handle mirrored.
+    ///   handle at `out` and the in handle mirrored; `Some(out)` with `alone` moves only the out
+    ///   handle to `out`, the in handle stays where it is and the knot becomes a corner.
     /// - `MoveCurvature`: `MoveAnchors`, then [`EditSubpath::reflow`] on every subpath touched.
     /// - `InsertCurvature`: [`EditSubpath::insert_at`] (the new knot made smooth, on a straight
     ///   segment too, as Photoshop's Curvature Pen adds a smooth point), the new knot moved by
     ///   `by`, then the subpath reflowed.
     /// - `InsertAnchor`: [`EditSubpath::insert_at`], the new knot with its handles moved by `by`; no
     ///   reflow and no smoothing, so a straight segment gets a corner knot.
-    /// - `PullAnchor`: [`EditSubpath::insert_at`], then the new knot's out handle at `out` and its in
-    ///   handle at `in_ctrl` (a corner), or mirrored through the anchor (smooth). Nothing changes when
-    ///   a handle is not finite.
+    /// - `PullAnchor`: [`EditSubpath::insert_at`], then the new anchor moved by `by`, its out handle at
+    ///   `out` and its in handle at `in_ctrl` (a corner), or mirrored through the moved anchor (smooth).
+    ///   Nothing changes when the offset, moved anchor or a resulting handle is not finite.
     /// - `ToggleCurvature`: a smooth knot becomes a corner with retracted handles, a corner
     ///   becomes smooth, then the subpath reflows.
     /// - `DuplicateSubpath`: a copy of the subpath goes last and moves, with its handles, by `by`;
@@ -160,6 +161,14 @@ impl PathEdit {
                     reflow_all(path, anchors);
                 }
             }
+            PathEdit::MoveSubpath { subpath, by, .. } => {
+                let Some(sub) = path.subpaths.get(*subpath) else { return false };
+                if !by.x.is_finite() || !by.y.is_finite() {
+                    return false;
+                }
+                let anchors: Vec<_> = (0..sub.knots.len()).map(|knot| KnotRef::new(*subpath, knot)).collect();
+                move_knots(path, &anchors, *by);
+            }
             PathEdit::MoveHandle { knot, side, to, alone, .. } => {
                 if !knot_ok(path, *knot) {
                     return false;
@@ -174,11 +183,45 @@ impl PathEdit {
                 }
                 keep_smooth(k, *side);
             }
-            PathEdit::BendSegment { segment, t, by, .. } => {
+            PathEdit::BendSegment { segment, t, by, constrain, .. } => {
                 let sub = &mut path.subpaths[..];
                 let Some(sp) = sub.get_mut(segment.subpath) else { return false };
                 let Some((a, b)) = sp.segment_ends(segment.knot) else { return false };
-                if sp.is_straight(segment.knot) {
+                let constrained = if *constrain {
+                    if !by.x.is_finite() || !by.y.is_finite() {
+                        return false;
+                    }
+                    let (ka, kb) = (sp.knots[a], sp.knots[b]);
+                    let (la, lb) = (ka.out_ctrl.distance(ka.anchor), kb.in_ctrl.distance(kb.anchor));
+                    (la >= 1e-9 && lb >= 1e-9 && (0.05..=0.95).contains(t)).then_some((ka, kb, la, lb))
+                } else {
+                    None
+                };
+                if let Some((ka, kb, la, lb)) = constrained {
+                    if *by == Vec2::ZERO {
+                        return false;
+                    }
+                    let va = (ka.out_ctrl - ka.anchor) / la;
+                    let vb = (kb.in_ctrl - kb.anchor) / lb;
+                    let det = va.x * vb.y - va.y * vb.x;
+                    let (na, nb) = if det.abs() < 1e-9 {
+                        // Parallel rays cannot put the curve point under every pointer move.
+                        // Keep each ray and take the handle length after that translation.
+                        ((ka.out_ctrl + *by).distance(ka.anchor), (kb.in_ctrl + *by).distance(kb.anchor))
+                    } else {
+                        let t = *t;
+                        let u = 1.0 - t;
+                        let da = (by.x * vb.y - by.y * vb.x) / (det * 3.0 * u * u * t);
+                        let db = (va.x * by.y - va.y * by.x) / (det * 3.0 * u * t * t);
+                        let (na, nb) = (la + da, lb + db);
+                        if !da.is_finite() || !db.is_finite() || !na.is_finite() || !nb.is_finite() {
+                            return false;
+                        }
+                        (na.max(0.0), nb.max(0.0))
+                    };
+                    sp.knots[a].out_ctrl = ka.anchor + va * na;
+                    sp.knots[b].in_ctrl = kb.anchor + vb * nb;
+                } else if sp.is_straight(segment.knot) {
                     for i in [a, b] {
                         let k = &mut sp.knots[i];
                         k.anchor += *by;
@@ -206,27 +249,38 @@ impl PathEdit {
                 k.in_ctrl += *by;
                 k.out_ctrl += *by;
             }
-            PathEdit::PullAnchor { segment, t, out, in_ctrl, .. } => {
+            PathEdit::PullAnchor { segment, t, by, out, in_ctrl, .. } => {
                 let finite = |p: &Point| p.x.is_finite() && p.y.is_finite();
-                if !finite(out) || !in_ctrl.as_ref().is_none_or(finite) {
+                if !by.x.is_finite() || !by.y.is_finite() || !finite(out) || !in_ctrl.as_ref().is_none_or(finite) {
                     return false;
                 }
                 let Some(sp) = path.subpaths.get_mut(segment.subpath) else { return false };
                 let Some(at) = sp.insert_at(segment.knot, *t) else { return false };
                 let k = &mut sp.knots[at];
+                let anchor = k.anchor + *by;
+                let incoming = in_ctrl.unwrap_or(anchor - (*out - anchor));
+                if !finite(&anchor) || !finite(&incoming) {
+                    *path = before;
+                    return false;
+                }
+                k.anchor = anchor;
                 k.out_ctrl = *out;
-                k.in_ctrl = in_ctrl.unwrap_or(k.anchor - (*out - k.anchor));
+                k.in_ctrl = incoming;
                 k.smooth = in_ctrl.is_none();
             }
-            PathEdit::Convert { knot, out, .. } => {
+            PathEdit::Convert { knot, out, alone, .. } => {
                 if !knot_ok(path, *knot) {
                     return false;
                 }
                 let k = &mut path.subpaths[knot.subpath].knots[knot.knot];
-                *k = match out {
-                    Some(o) => Knot::smooth(k.anchor, *o),
-                    None => Knot::corner(k.anchor),
-                };
+                match out {
+                    Some(o) if *alone => {
+                        k.out_ctrl = *o;
+                        k.smooth = false;
+                    }
+                    Some(o) => *k = Knot::smooth(k.anchor, *o),
+                    None => *k = Knot::corner(k.anchor),
+                }
             }
             PathEdit::InsertCurvature { segment, t, by, .. } => {
                 let Some(sp) = path.subpaths.get_mut(segment.subpath) else { return false };
@@ -256,6 +310,16 @@ impl PathEdit {
                 *k = if k.smooth { Knot::corner(k.anchor) } else { Knot { smooth: true, ..*k } };
                 sp.reflow();
             }
+        }
+        if matches!(self, PathEdit::MoveSubpath { .. } | PathEdit::BendSegment { constrain: true, .. })
+            && path
+                .subpaths
+                .iter()
+                .flat_map(|sub| &sub.knots)
+                .any(|knot| [knot.anchor, knot.in_ctrl, knot.out_ctrl].iter().any(|point| !point.x.is_finite() || !point.y.is_finite()))
+        {
+            *path = before;
+            return false;
         }
         *path != before
     }

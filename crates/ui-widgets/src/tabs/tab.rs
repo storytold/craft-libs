@@ -2,24 +2,26 @@
 //!
 //! Selection, the lead, the focus ring and the drag ghost belong to the collection that shows the tab; the tab draws
 //! the look the item step gives it and reports what its own parts do. The strip gives the tab a rect: the tab's
-//! measure is its natural width (`Proposal::Min` the room for the first letters of its title), and a narrower rect cuts the label
-//! first, then the detail, and shows the whole text as a tooltip.
+//! measure is its natural width (`Proposal::Min` the room for the first letters of its title beside its icon and close
+//! button), and a narrower rect cuts the label first, then the detail, and shows the whole text as a tooltip.
 
-use super::rules::{CloseSide, TabKind, close_side};
+use super::rules::{CloseSide, PanelTabLook, TabCloseLook, TabKind, close_side};
 use super::words::TabWords;
+use std::borrow::Cow;
 
 /// The width, in digits of the label role, a document tab shows of its name at most.
 const MAX_NAME_DIGITS: usize = 22;
 use crate::buttons::IconButton;
 use crate::buttons::icon_button::{MarkerStyle, paint_marker};
 use crate::contract::{
-    Access, Common, Component, Cx, ItemOutput, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Props as _, Role, SetPosition, Styled as _,
-    WordSetCx as _,
+    Access, Common, Component, Cx, ItemOutput, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, SetPosition,
+    Styled as _, WordSetCx as _,
 };
 use crate::display::Progress;
 use crate::primitives::{IconSpec, PaintShape, RectSide, StrokeWidth, TextRun, Wrap};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, Flags, IconLook, RuleKind, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
+use crate::style::{ComponentStyle, Flags, IconLook, RuleKind, Span, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
+use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{Flow, IconId, Insets, Metrics, PartKey, Proposal, Sense};
 use craft_theme::{Contrast, Rgba, Stateful, States, TypeRole};
 use egui::{Pos2, Rect, Response, Vec2};
@@ -74,17 +76,58 @@ const TEXT: PartKey = PartKey::new("text");
 const CLOSE: PartKey = PartKey::new("close");
 const PROGRESS: PartKey = PartKey::new("progress");
 
-/// How many of a title's first letters a shrunk tab still shows.
+/// How many of a title's first letters a shrunk tab still shows, where its panel look sets none.
 const MIN_LETTERS: usize = 3;
 
 /// The modified mark of a tab whose look shows no marker dot for it.
 const MARK: &str = "*";
+/// [`MARK`] set off from the text before it by a space, for a tab with [`Tab::spaced_mark`].
+const SPACED_MARK: &str = " *";
 const CLOSE_REASON: &str = "The Close command closes the focused tab";
 
 /// The padding on each side of a ribbon tab's label: the strip insets its sliding underline by it, so the underline
 /// runs under the label.
 pub(super) fn ribbon_pad(tokens: &UiTokens) -> f32 {
     tokens.space.gap.item + tokens.space.gap.tight
+}
+
+/// The type roles a tab's label measures and rests in: `(role, idle_role)`. `strong` is a semibold document tab and
+/// `semibold_text` a text tab whose `TextTabLook` sets the shown label semibold.
+fn label_roles(key: &TabStyleKey, strong: bool, semibold_text: bool) -> (TypeRole, TypeRole) {
+    let (text_only, ribbon, filled) = (key.kind.text_only(), key.kind == TabKind::Ribbon, key.kind == TabKind::Filled);
+    // A ribbon tab measures at the shown tab's semibold type, so showing a tab does not move its neighbours. A
+    // semibold document tab's title is in the tab-title role: the condensed face where the app embeds it.
+    let role = if ribbon {
+        TypeRole::BodyStrong
+    } else if text_only || filled {
+        key.text_role.unwrap_or(if key.large || semibold_text { TypeRole::BodyStrong } else { TypeRole::Body })
+    } else if key.large {
+        TypeRole::Body
+    } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::PillCaption {
+        TypeRole::SectionCaption
+    } else if strong {
+        TypeRole::TabTitle
+    } else {
+        TypeRole::Label
+    };
+    // A ribbon tab, and a semibold-shown text tab without its own role, rest in the regular weight but measure at the
+    // semibold one, so showing a tab does not move its neighbours.
+    let idle_role = if ribbon || (semibold_text && key.text_role.is_none()) { TypeRole::Body } else { role };
+    (role, idle_role)
+}
+
+/// The padding on each side of a tab's contents: a ribbon tab's, an even text tab's segment pad, none for another
+/// text tab, and the control pad twice over for the others.
+fn side_pad(tokens: &UiTokens, ribbon: bool, even: bool, text_only: bool) -> f32 {
+    if ribbon {
+        ribbon_pad(tokens)
+    } else if even {
+        tokens.space.pad.segment
+    } else if text_only {
+        0.0
+    } else {
+        2.0 * tokens.space.pad.control
+    }
 }
 
 /// The sizes a tab takes from its kind and the tokens.
@@ -98,11 +141,19 @@ struct Sizes {
     label_line: f32,
     detail_line: f32,
     underline_gap: f32,
+    /// How far the shown label's underline runs on past the label's end, into the tail.
+    underline_run: f32,
     /// The height of the selected tab's indicator bar.
     indicator: f32,
     text_only: bool,
+    /// Whether the shown tab underlines its own label: a text tab, a panel tab in [`PanelTabLook::Underline`] and a
+    /// document tab in [`DocumentTabLook::Underline`](super::DocumentTabLook::Underline).
+    underlined: bool,
     /// Whether the label stands in the middle of the tab's height: a ribbon tab, whose strip is a bar.
     middle: bool,
+    /// An even text tab ([`TabWidth::Even`](super::TabWidth::Even)): the label centred across the tab's width and
+    /// the shown tab's underline across the whole tab.
+    even: bool,
 }
 
 /// The look of a tab.
@@ -126,23 +177,65 @@ pub struct TabStyle {
     /// The icon before the label, in the label's ink.
     #[style(icon)]
     icon: IconLook,
-    /// Under the selected text tab's label.
+    /// Under the selected text tab's label: the text colour, the accent under [`TextTabLook::Accent`](super::TextTabLook).
     underline: StyleColor,
-    /// The bar along the selected tab's top edge: the accent in high contrast, none otherwise and on text tabs.
+    /// The bar along the selected tab's top edge: the accent in high contrast and on a document tab in
+    /// [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold), none otherwise and on text tabs.
     indicator: Option<StyleColor>,
     /// A divider at the tab's trailing edge.
     divider: bool,
+    /// The pill a panel tab in [`PanelTabLook::Pill`] or [`PanelTabLook::PillCaption`] shows under its label in place
+    /// of the surface.
+    pill: Option<Pill>,
     close_side: CloseSide,
+    /// The close glyph's side and its ink at rest and under the pointer under [`TabCloseLook::Glyph`]; none for the icon
+    /// button.
+    close_glyph: Option<(f32, StyleColor, StyleColor)>,
     sizes: Sizes,
     /// Document tabs in [`DocumentTabLook::Shrinking`](super::DocumentTabLook::Shrinking): a name capped at
     /// `MAX_NAME_DIGITS` digits' width, a readable prefix at their least, and the marker dot for a modified tab.
     shrinking: bool,
+    /// A label too long for the tab is clipped at its edge, as panel tabs that shrink to their first letters are
+    /// in most looks ([`PanelTabLook::clips_label`]), instead of ending in an ellipsis.
+    clips: bool,
+    /// A tab shrunk to its least letters keeps room for an ellipsis after them ([`PanelTabLook::least_ellipsis`]).
+    least_ellipsis: bool,
+    /// How many of the title's first letters the tab shows at its least ([`PanelTabLook::least_letters`]).
+    least_letters: usize,
+    /// Document tabs in [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold): the label and its `*` in the
+    /// role's semibold face, the [`TypeRole::TabTitle`] role for a tab that is not large.
+    strong: bool,
     /// The marker dot's diameter.
     marker: f32,
     /// The marker dot of a marked tab.
     marker_color: StyleColor,
     /// The ring around the marker dot.
     marker_edge: StyleColor,
+}
+
+/// The pill of a panel tab in [`PanelTabLook::Pill`] or [`PanelTabLook::PillCaption`]: its fill in each state, its
+/// corners and its height, in the middle of the tab's height.
+#[derive(Clone, Debug, PartialEq)]
+struct Pill {
+    fill: Stateful<StyleColor>,
+    radius: egui::CornerRadius,
+    height: f32,
+}
+
+/// The least of `label` a shrunk tab shows: its first `least` letters, and the ellipsis after them where the label is
+/// longer and `ellipsis` (a panel tab whose look keeps room for one at its least, [`PanelTabLook::least_ellipsis`]).
+fn least_prefix(label: &str, least: usize, ellipsis: bool) -> String {
+    let mut first: String = label.chars().take(least).collect();
+    if ellipsis && label.chars().nth(least).is_some() {
+        first.push('…');
+    }
+    first
+}
+
+/// `text` as a run of the label: in the role's semibold face where the look sets the label strong.
+fn label_text<'t>(style: &TabStyle, text: impl Into<Cow<'t, str>>) -> TextRun<'t> {
+    let span = Span::new(text);
+    TextRun::spans(vec![if style.strong { span.strong() } else { span }])
 }
 
 /// Where the parts of a tab lie in its content rect.
@@ -175,10 +268,26 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop]
     role: TabRole,
-    /// Large Tabs: the strip's taller form with the body type.
+    /// The text-tab label role when the strip shares a row with another control, such as a menu bar.
+    #[style_key]
+    #[prop]
+    text_role: Option<TypeRole>,
+    /// Large Tabs: the strip's taller form with the body type; text tabs take the strong body type and stand further apart.
     #[style_key]
     #[prop(flag)]
     large: bool,
+    /// The look of a panel tab ([`TabKind::Panel`]); the other kinds have their own.
+    #[style_key]
+    #[prop]
+    panel_look: PanelTabLook,
+    /// The room after the label, in a strip of text tabs.
+    #[style_key]
+    #[prop]
+    spacing: super::TabSpacing,
+    /// The tab's width rule, in a strip of text tabs.
+    #[style_key]
+    #[prop]
+    width: super::TabWidth,
     /// Secondary text after the label (a colour mode, a zoom).
     #[prop(into)]
     detail: Option<Label>,
@@ -189,6 +298,14 @@ pub struct Tab<'a> {
     /// [`DocumentTabLook::Shrinking`](super::DocumentTabLook::Shrinking).
     #[prop(flag)]
     modified: bool,
+    /// The `*` that follows the whole text is set off from it by a space (`Title *`, not `Title*`). The `*` after a
+    /// name part and the marker dot are unchanged.
+    #[prop(flag)]
+    spaced_mark: bool,
+    /// The length in bytes of the label's name part (a document's name before its zoom and colour mode): a modified
+    /// tab under the `*` look shows the mark right after the name, inside the label.
+    #[prop]
+    name_len: Option<usize>,
     /// Whether the tab can be closed; by default whether the kind shows a close button.
     #[prop]
     closable: Option<bool>,
@@ -198,6 +315,10 @@ pub struct Tab<'a> {
     /// The close button's name and tooltip in place of "Close {tab}" (a tab still opening names it "Cancel opening").
     #[prop(into)]
     close_label: Option<Label>,
+    /// The close button stands before the title, at the reading start, on every platform
+    /// ([`TabCloses::ShownBeforeTitle`](super::TabCloses::ShownBeforeTitle)).
+    #[prop(flag)]
+    close_before_title: bool,
     /// The marker dot after the last text: the tab's content has something to show.
     #[prop]
     marked: bool,
@@ -214,13 +335,20 @@ impl<'a> Tab<'a> {
             common: Common::new(),
             kind: TabKind::Document,
             role: TabRole::default(),
+            text_role: None,
             large: false,
+            panel_look: PanelTabLook::Plain,
+            spacing: super::TabSpacing::Standard,
+            width: super::TabWidth::Natural,
             detail: None,
             icon: None,
             modified: false,
+            spaced_mark: false,
+            name_len: None,
             closable: None,
             progress: None,
             close_label: None,
+            close_before_title: false,
             marked: false,
             position: None,
             event: None,
@@ -230,7 +358,7 @@ impl<'a> Tab<'a> {
 
     /// Whether the tab can be closed.
     fn can_close(&self) -> bool {
-        self.closable.unwrap_or(self.kind.shows_close())
+        self.closable.unwrap_or(self.kind.closes_by_default())
     }
 
     /// Whether the tab shows a close button.
@@ -243,7 +371,7 @@ impl<'a> Tab<'a> {
     }
 
     fn label_run<'t>(&self, style: &TabStyle, text: &'t str) -> TextRun<'t> {
-        TextRun::new(text).role(style.label.role)
+        label_text(style, text).role(style.label.role)
     }
 
     /// Whether the marker dot shows: the tab's content has something to show, or the document is modified and the
@@ -252,26 +380,43 @@ impl<'a> Tab<'a> {
         self.marked || (self.modified && style.shrinking)
     }
 
-    /// Whether the modified mark `*` shows: a modified tab whose look shows no dot for it.
-    fn starred(&self, style: &TabStyle) -> bool {
-        self.modified && !style.shrinking
+    /// Where in `label` the modified mark `*` goes: after the name part, for a modified tab whose look shows no dot for
+    /// it.
+    fn mark_at(&self, style: &TabStyle, label: &str) -> Option<usize> {
+        self.name_len.filter(|at| self.modified && !style.shrinking && label.is_char_boundary(*at))
+    }
+
+    /// Whether the modified mark `*` shows after the text: a modified tab whose look shows no dot for it, and whose
+    /// label holds no name part for the mark to follow.
+    fn starred(&self, style: &TabStyle, label: &str) -> bool {
+        self.modified && !style.shrinking && self.mark_at(style, label).is_none()
+    }
+
+    /// The text the tab shows for `label`: the label, with the modified mark after its name part where it has one.
+    fn shown_label<'t>(&self, style: &TabStyle, label: &'t str) -> Cow<'t, str> {
+        match self.mark_at(style, label) {
+            Some(at) => Cow::Owned(format!("{}{MARK}{}", &label[..at], &label[at..])),
+            None => Cow::Borrowed(label),
+        }
     }
 
     /// The modified mark, in the label's type.
     fn mark_run(&self, style: &TabStyle) -> TextRun<'static> {
-        TextRun::new(MARK).role(style.label.role)
+        label_text(style, if self.spaced_mark { SPACED_MARK } else { MARK }).role(style.label.role)
     }
 
-    /// Where the parts lie in `content`, with `natural` the unbounded width of a run. `parts` registers its parts
-    /// here and `paint` paints here, so a tab worn as a face, which runs no `parts`, paints the same.
-    fn place(&self, style: &TabStyle, content: Rect, rtl: bool, label: &str, natural: impl Fn(&TextRun<'_>) -> f32) -> Placed {
+    /// Where the parts lie in `content`, with `natural` the unbounded width of a run and `tolerance` the width under
+    /// which a run that misses its room still fits ([`measure_tolerance`]). `parts` registers its parts here and
+    /// `paint` paints here, so a tab worn as a face, which runs no `parts`, paints the same.
+    fn place(&self, style: &TabStyle, content: Rect, rtl: bool, label: &str, tolerance: f32, natural: impl Fn(&TextRun<'_>) -> f32) -> Placed {
         let sizes = style.sizes;
         let mut flow = Flow::new(content, rtl);
         let mut close = None;
         if self.shows_close() {
-            let at_start = style.close_side == if rtl { CloseSide::Right } else { CloseSide::Left };
+            let at_start = self.close_before_title || style.close_side == if rtl { CloseSide::Right } else { CloseSide::Left };
             let (slot, rest) = if at_start { flow.take_start(sizes.close_box) } else { flow.take_end(sizes.close_box) };
-            close = Some(slot);
+            // The glyph takes clicks in a square of the button's width, not the content's whole height.
+            close = Some(if style.close_glyph.is_some() { Rect::from_center_size(slot.center(), Vec2::splat(sizes.close_box)) } else { slot });
             flow = if at_start { rest.take_start(sizes.gap).1 } else { rest.take_end(sizes.gap).1 };
         }
         flow = flow.take_end(sizes.tail).1;
@@ -285,16 +430,23 @@ impl<'a> Tab<'a> {
         let label_natural = natural(&self.label_run(style, label));
         let detail_natural = self.detail_text().map_or(0.0, |text| natural(&TextRun::new(text).role(style.detail.role)));
         // The marks keep their room; the label is cut first, then the detail.
-        let mark_width = if self.starred(style) { natural(&self.mark_run(style)) } else { 0.0 };
+        let mark_width = if self.starred(style, label) { natural(&self.mark_run(style)) } else { 0.0 };
         let marker_width = if self.dotted(style) { sizes.gap + style.marker } else { 0.0 };
         let marks = mark_width + marker_width;
         let detail_gap = if detail_natural > 0.0 { sizes.gap } else { 0.0 };
         let label_width = label_natural.min((band.width() - marks - detail_gap - detail_natural).max(0.0));
+        // A label cut narrower than its least letters and their ellipsis shows nothing, not a fragment of the
+        // ellipsis that reads as a stray dot, as production's narrowest tab (FilmCraft's Tools) showed no title.
+        let least = least_prefix(label, style.least_letters, style.least_ellipsis);
+        let label_width = if label_width < label_natural && label_width < natural(&self.label_run(style, &least)) { 0.0 } else { label_width };
         let detail_width = detail_natural.min((band.width() - marks - label_width - detail_gap).max(0.0));
         let line = |rect: Rect, height: f32| {
             let top = if sizes.text_only && !sizes.middle { content.top() } else { content.center().y - height / 2.0 };
             Rect::from_x_y_ranges(rect.x_range(), top..=top + height)
         };
+        // An even tab centres its label in the room it was given.
+        let flow =
+            if sizes.even { flow.take_start(((band.width() - label_width - marks - detail_gap - detail_width) / 2.0).max(0.0)).1 } else { flow };
         let (label, rest) = flow.take_start(label_width);
         let (detail, after) = if detail_width > 0.0 {
             let (detail, after) = rest.take_start(detail_gap).1.take_start(detail_width);
@@ -313,7 +465,8 @@ impl<'a> Tab<'a> {
             let slot = after.take_start(sizes.gap).1.take_start(style.marker).0;
             Rect::from_center_size(Pos2::new(slot.center().x, label.center().y), Vec2::splat(style.marker))
         });
-        let cut = label_width < label_natural || detail_width < detail_natural;
+        // A label or detail short of its natural width by less than `tolerance` is painted whole, so it is not cut.
+        let cut = label_width + tolerance < label_natural || detail_width + tolerance < detail_natural;
         Placed { close, icon, label, detail, mark, marker, band, cut }
     }
 
@@ -337,17 +490,17 @@ impl Component for Tab<'_> {
         let (colors, space, size, stroke) = (&tokens.color, &tokens.space, &tokens.size, &tokens.stroke);
         let text_only = key.kind.text_only();
         let ribbon = key.kind == TabKind::Ribbon;
+        let filled = key.kind == TabKind::Filled;
+        // A filled tab is the chosen one of its categories: the fill and ink of the app's chosen option.
+        let chosen = cx.env::<crate::list::ChosenOption>().fill_and_ink(colors);
         let c = |rgba: Rgba| cx.color(rgba);
         let clear = Rgba::TRANSPARENT;
-        // A ribbon tab measures at the shown tab's semibold type, so showing a tab does not move its neighbours.
-        let role = if ribbon {
-            TypeRole::BodyStrong
-        } else if text_only || key.large {
-            TypeRole::Body
-        } else {
-            TypeRole::Label
-        };
-        let idle_role = if ribbon { TypeRole::Body } else { role };
+        let strong = key.kind == TabKind::Document && cx.env::<super::DocumentTabLook>() == super::DocumentTabLook::Semibold;
+        // Text tabs under `TextTabLook::Accent` or `Strong`: a semibold selected label, over an accent underline
+        // under `Accent`.
+        let text_look = if key.kind == TabKind::Text { cx.env::<super::TextTabLook>() } else { super::TextTabLook::Plain };
+        let accent_text = text_look == super::TextTabLook::Accent;
+        let (role, idle_role) = label_roles(&key, strong, text_look.semibold_shown());
         let line = |role: TypeRole| tokens.typography.get(role).line_height;
         // A ribbon tab is a bar's tab, its label in the middle of the old ribbon's 28-point strip (compact sizes) and
         // padded by an item and a tight gap on each side (10 points in the compact sizes, as the old ribbon padded them).
@@ -355,30 +508,62 @@ impl Component for Tab<'_> {
             size.bar.tab + space.gap.tight
         } else if text_only {
             line(role) + space.gap.tight + stroke.thick
+        } else if filled {
+            size.control.sm
         } else if key.large {
-            size.bar.title
+            size.bar.tab_large
         } else if key.kind == TabKind::Panel {
             size.panel_header
         } else {
             size.bar.tab
         };
-        let pad_x = if ribbon {
-            ribbon_pad(tokens)
-        } else if text_only {
-            0.0
-        } else {
-            2.0 * space.pad.control
-        };
+        let even = text_only && !ribbon && key.width == super::TabWidth::Even;
+        let pad_x = side_pad(tokens, ribbon, even, text_only);
         let panel = colors.surface.panel;
         let hover = c(colors.state.hover);
+        // FilmCraft's panel and document tabs: bare labels, the shown one underlined.
+        let bare_underlined = (key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Underline)
+            || (key.kind == TabKind::Document && cx.env::<super::DocumentTabLook>() == super::DocumentTabLook::Underline);
+        let shrinking = key.kind.shrinks_in(cx.env::<super::DocumentTabLook>());
         let fill = if ribbon {
             Stateful::new(c(clear)).off(States::new(c(clear), hover, c(clear), c(clear))).on(States::new(c(clear), c(clear), c(clear), c(clear)))
-        } else if text_only {
+        } else if filled {
+            let selected = c(chosen.0);
+            Stateful::new(c(clear)).off(States::new(c(clear), hover, hover, c(clear))).on(States::new(selected, selected, selected, selected))
+        } else if text_only || bare_underlined {
             Stateful::new(c(clear))
+        } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Block {
+            let control = c(colors.surface.control);
+            Stateful::new(c(clear)).off(States::new(c(clear), hover, hover, c(clear))).on(States::new(control, control, control, control))
+        } else if shrinking || strong {
+            // PdfCraft's and VectorCraft's tabs: an inactive tab under the pointer takes the hover fill, a step short of
+            // the selected tab's panel fill, so hovering never reads as selecting.
+            let pressed = c(colors.state.pressed);
+            Stateful::new(c(clear)).off(States::new(c(clear), hover, pressed, c(clear))).on(States::new(c(panel), c(panel), c(panel), c(panel)))
         } else {
             Stateful::new(c(clear)).off(States::new(c(clear), c(panel), c(panel), c(clear))).on(States::new(c(panel), c(panel), c(panel), c(panel)))
         };
-        let surface = if ribbon { SurfaceLook::new(fill).radius(UiTokens::corner(tokens.shape.radius.sm)) } else { SurfaceLook::new(fill) };
+        // A pill panel tab shows its fill as the pill instead of the surface.
+        let pill = (key.kind == TabKind::Panel && matches!(key.panel_look, PanelTabLook::Pill | PanelTabLook::PillCaption)).then(|| {
+            let control = c(colors.surface.control);
+            Pill {
+                fill: Stateful::new(c(clear))
+                    .off(States::new(c(clear), control, control, c(clear)))
+                    .on(States::new(control, control, control, control)),
+                radius: UiTokens::corner(tokens.shape.radius.control),
+                height: size.control.sm,
+            }
+        });
+        let fill = if pill.is_some() { Stateful::new(c(clear)) } else { fill };
+        let surface = if ribbon || filled {
+            SurfaceLook::new(fill).radius(UiTokens::corner(tokens.shape.radius.sm))
+        } else if shrinking {
+            // Rounded at the top only: the tab stands on the bar under it.
+            let round = UiTokens::corner(tokens.shape.radius.control);
+            SurfaceLook::new(fill).radius(egui::CornerRadius { sw: 0, se: 0, ..round })
+        } else {
+            SurfaceLook::new(fill)
+        };
         let disabled = c(colors.text.disabled);
         let ink = |off: Rgba, on: Rgba| {
             Stateful::new(c(off)).off(States::new(c(off), c(off), c(off), disabled)).on(States::new(c(on), c(on), c(on), disabled))
@@ -388,19 +573,39 @@ impl Component for Tab<'_> {
             // A ribbon look may rest its tabs in the normal text colour (`RibbonLook::tabs`).
             (true, _) if cx.env::<crate::buttons::RibbonLook>().tab_ink => ink(colors.text.normal, colors.accent.text),
             (true, _) => ink(colors.text.muted, colors.accent.text),
+            _ if filled => ink(colors.text.normal, chosen.1),
+            // With no fill to show it, a tab under the pointer takes the shown tab's ink.
+            _ if bare_underlined => {
+                let (muted, normal) = (c(colors.text.muted), c(colors.text.normal));
+                Stateful::new(muted).off(States::new(muted, normal, normal, disabled)).on(States::new(normal, normal, normal, disabled))
+            }
+            // The faint text tabs: the other labels a step dimmer, lit to the shown tab's ink under the pointer.
+            _ if text_look == super::TextTabLook::Faint => {
+                let (faint, normal) = (c(colors.text.faint), c(colors.text.normal));
+                Stateful::new(faint).off(States::new(faint, normal, normal, disabled)).on(States::new(normal, normal, normal, disabled))
+            }
             _ => ink(colors.text.muted, colors.text.normal),
         };
         let sizes = Sizes {
             gap: space.gap.inline,
             icon: size.icon.sm,
             close_box: size.icon.md,
-            tail: if text_only && !ribbon { space.gap.section } else { 0.0 },
+            // Large text tabs stand further apart; a wide strip's further still.
+            tail: match (text_only && !ribbon && !even, key.spacing) {
+                (false, _) => 0.0,
+                (true, super::TabSpacing::Wide) => space.gap.wide_tab,
+                (true, _) => space.gap.section + if key.large { space.gap.item } else { 0.0 },
+            },
             label_line: line(role),
             detail_line: line(TypeRole::Caption),
             underline_gap: space.gap.tight,
+            underline_run: if key.spacing == super::TabSpacing::Wide { space.gap.item } else { 0.0 },
             indicator: stroke.thick,
             text_only,
+            // A strip that slides its underline paints the one underline itself.
+            underlined: (text_only && !key.kind.slides_underline()) || bare_underlined,
             middle: ribbon,
+            even,
         };
         let marker = MarkerStyle::of(cx);
         TabStyle {
@@ -408,14 +613,21 @@ impl Component for Tab<'_> {
             metrics: Metrics::new().padding(Insets::new(pad_x, pad_x, 0.0, 0.0)).min_size(Vec2::new(0.0, height)).gap(sizes.gap),
             label: TextLook::new(role, label_ink.clone()),
             idle_role,
-            detail: TextLook::new(TypeRole::Caption, ink(colors.text.faint, colors.text.faint)),
+            // On a filled tab's chosen fill the detail takes that fill's ink.
+            detail: TextLook::new(TypeRole::Caption, ink(colors.text.faint, if filled { chosen.1 } else { colors.text.faint })),
             icon: IconLook::new(sizes.icon, label_ink),
-            underline: c(colors.text.normal),
-            indicator: (!text_only && cx.contrast() == Contrast::High).then(|| c(colors.accent.solid)),
-            divider: key.kind.trailing_divider(),
+            underline: c(if accent_text { colors.accent.solid } else { colors.text.normal }),
+            indicator: (!text_only && (strong || cx.contrast() == Contrast::High)).then(|| c(colors.accent.solid)),
+            divider: key.kind.trailing_divider() && !bare_underlined,
+            pill,
             close_side: close_side(cx.os, cx.direction.is_rtl()),
+            close_glyph: (cx.env::<TabCloseLook>() == TabCloseLook::Glyph).then(|| (size.icon.sm, c(colors.text.muted), c(colors.text.normal))),
             sizes,
-            shrinking: key.kind.shrinks_in(cx.env::<super::DocumentTabLook>()),
+            shrinking,
+            clips: key.kind == TabKind::Panel && key.panel_look.clips_label(),
+            least_ellipsis: key.kind == TabKind::Panel && key.panel_look.least_ellipsis(),
+            least_letters: if key.kind == TabKind::Panel { key.panel_look.least_letters() } else { MIN_LETTERS },
+            strong,
             marker: marker.side,
             marker_color: marker.color,
             marker_edge: marker.edge,
@@ -424,40 +636,45 @@ impl Component for Tab<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let sizes = &cx.style.sizes;
-        // The first letters of the title: the least a shrunk tab shows.
+        let shown = self.shown_label(cx.style, cx.resolved.label);
+        let label: &str = &shown;
+        // What `place` takes before the label: the tail, the icon and the close button, each with its gap.
+        let mut parts = sizes.tail;
+        if self.icon.is_some() {
+            parts += sizes.icon + sizes.gap;
+        }
+        if self.shows_close() {
+            parts += sizes.gap + sizes.close_box;
+        }
+        // The first letters of the title: the least a shrunk tab shows, and the ellipsis after them where the panel
+        // tab's look keeps room for one.
         let letters = || {
-            let first: String = cx.resolved.label.chars().take(MIN_LETTERS).collect();
+            let first = least_prefix(label, cx.style.least_letters, cx.style.least_ellipsis);
             cx.layout_at(&self.label_run(cx.style, &first), f32::INFINITY).size().x
         };
         if cx.proposal == Proposal::Min && !cx.style.shrinking {
-            return Vec2::new(letters(), sizes.label_line);
+            return Vec2::new(parts + letters(), sizes.label_line);
         }
         let width = |run: &TextRun<'_>| cx.layout_at(run, f32::INFINITY).size().x;
-        let label_width = width(&self.label_run(cx.style, cx.resolved.label));
+        let label_width = width(&self.label_run(cx.style, label));
         // A document tab never takes more than a name of `MAX_NAME_DIGITS` digits' width, as production's tabs cut a long
         // name short so the other tabs and the Open control keep their room; the label is cut with an ellipsis.
         let capped = if cx.style.shrinking { label_width.min(width(&self.label_run(cx.style, &"0".repeat(MAX_NAME_DIGITS)))) } else { label_width };
-        let mut natural = sizes.tail + capped;
-        if self.icon.is_some() {
-            natural += sizes.icon + sizes.gap;
-        }
+        let mut natural = parts + capped;
         if let Some(detail) = self.detail_text() {
             natural += sizes.gap + width(&TextRun::new(detail).role(cx.style.detail.role));
         }
-        if self.starred(cx.style) {
+        if self.starred(cx.style, label) {
             natural += width(&self.mark_run(cx.style));
         }
         if self.dotted(cx.style) {
             natural += sizes.gap + cx.style.marker;
         }
-        if self.shows_close() {
-            natural += sizes.gap + sizes.close_box;
-        }
         let measured = if cx.proposal == Proposal::Min {
-            let end = cx.resolved.label.char_indices().nth(12).map_or(cx.resolved.label.len(), |(index, _)| index);
-            let prefix = cx.resolved.label.get(..end).unwrap_or(cx.resolved.label);
+            let end = label.char_indices().nth(12).map_or(label.len(), |(index, _)| index);
+            let prefix = label.get(..end).unwrap_or(label);
             let readable = natural - capped + width(&self.label_run(cx.style, prefix));
-            readable.max(letters()).min(natural)
+            readable.max(parts + letters()).min(natural)
         } else {
             natural
         };
@@ -469,7 +686,9 @@ impl Component for Tab<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let placed = self.place(cx.style, cx.content_rect, cx.flow.is_rtl(), cx.resolved.label, |run| cx.layout_at(run, f32::INFINITY).size().x);
+        let shown = self.shown_label(cx.style, cx.resolved.label);
+        let tolerance = measure_tolerance(cx.ui.ctx().pixels_per_point());
+        let placed = self.place(cx.style, cx.content_rect, cx.flow.is_rtl(), &shown, tolerance, |run| cx.layout_at(run, f32::INFINITY).size().x);
         if placed.cut {
             let full = match self.detail_text() {
                 Some(detail) => format!("{}, {detail}", cx.resolved.label),
@@ -485,7 +704,7 @@ impl Component for Tab<'_> {
         }
         if let Some(slot) = placed.close {
             let name = self.close_label.clone();
-            let part = cx.part(CLOSE, slot).sense(Sense::CLICK).pointer_only(CLOSE_REASON);
+            let part = cx.part(CLOSE, slot).sense(Sense::CLICK | Sense::PASSES_DRAG).drag_to_root().pointer_only(CLOSE_REASON);
             if let Some(name) = name {
                 let _ = part.tooltip(name);
             }
@@ -521,7 +740,9 @@ impl Component for Tab<'_> {
                 Some(name) => name.as_str().to_owned(),
                 None => words.close.fill(&[("tab", label)]),
             };
-            access.node(CLOSE, Role::BUTTON).name = Name::Text(name);
+            let close = access.node(CLOSE, Role::BUTTON);
+            close.name = Name::Text(name);
+            close.automation_key("close");
         }
     }
 
@@ -530,23 +751,41 @@ impl Component for Tab<'_> {
         let sizes = style.sizes;
         let selected = cx.resolved.selected == Some(true) || cx.state().flags.contains(Flags::SELECTED);
         let draw = ui.draw();
-        let placed = self.place(style, cx.content_rect, cx.flow.is_rtl(), cx.resolved.label, |run| draw.layout(run, f32::INFINITY).size().x);
+        let shown = self.shown_label(style, cx.resolved.label);
+        let tolerance = measure_tolerance(cx.response.ctx.pixels_per_point());
+        let placed = self.place(style, cx.content_rect, cx.flow.is_rtl(), &shown, tolerance, |run| draw.layout(run, f32::INFINITY).size().x);
         if style.divider {
             draw.edge_rule(RuleKind::Divider, rect, RectSide::end(cx.flow.is_rtl()));
+        }
+        if let Some(pill) = &style.pill {
+            let band = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), pill.height.min(rect.height())));
+            draw.fill(&PaintShape::Rect(band, pill.radius), cx.resolve(&pill.fill));
         }
         if let (Some(color), true) = (style.indicator, selected) {
             let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), sizes.indicator.min(rect.height())));
             draw.fill(&PaintShape::Rect(bar, egui::CornerRadius::ZERO), color);
         }
-        // A strip that slides its underline paints the one underline itself.
-        if sizes.text_only && selected && !self.kind.slides_underline() {
+        if sizes.underlined && selected {
             let y = placed.label.bottom() + sizes.underline_gap;
-            let line = PaintShape::Path(vec![Pos2::new(placed.label.left(), y), Pos2::new(placed.label.right(), y)]);
+            // A wide strip's underline runs on past the label's end, at the reading end.
+            let run = sizes.underline_run.min(sizes.tail);
+            let (left, right) = if sizes.even {
+                (rect.left(), rect.right())
+            } else if cx.flow.is_rtl() {
+                (placed.label.left() - run, placed.label.right())
+            } else {
+                (placed.label.left(), placed.label.right() + run)
+            };
+            let line = PaintShape::Path(vec![Pos2::new(left, y), Pos2::new(right, y)]);
             draw.stroke(&line, StrokeWidth::Thick, style.underline);
         }
         let role = if selected { style.label.role } else { style.idle_role };
-        let label = TextRun::new(cx.resolved.label).role(role).color(cx.resolve(&style.label.color));
-        draw.text(placed.label, &if self.kind.clips_label() { label.wrap(Wrap::Clip) } else { label.elide() });
+        let label = label_text(style, &*shown).role(role).color(cx.resolve(&style.label.color));
+        // A label given no room shows nothing: an elided run still paints its ellipsis, which a narrow tab clips to a
+        // stray dot.
+        if placed.label.width() > 0.0 {
+            draw.text(placed.label, &if style.clips { label.wrap(Wrap::Clip) } else { label.elide() });
+        }
         if let (Some(at), Some(detail)) = (placed.detail, self.detail_text()) {
             draw.text(at, &TextRun::new(detail).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide());
         }
@@ -562,7 +801,11 @@ impl Component for Tab<'_> {
             }
             ui.draw().icon(at, icon);
         }
-        if placed.close.is_some() {
+        if let (Some(at), Some((side, rest, hover))) = (placed.close, style.close_glyph) {
+            let mut glyph = IconSpec::from(IconId::new("close"));
+            glyph.color = Some(if cx.part_if_declared(CLOSE).is_some_and(|result| result.hovered) { hover } else { rest });
+            ui.draw().icon(Rect::from_center_size(at.center(), Vec2::splat(side)), &glyph);
+        } else if placed.close.is_some() {
             let words = cx.words::<TabWords>();
             let name = match &self.close_label {
                 Some(name) => name.as_str().to_owned(),

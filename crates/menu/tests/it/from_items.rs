@@ -114,3 +114,17 @@ fn tidy_drops_edge_and_repeated_separators_and_empty_submenus_in_place() {
         .collect();
     assert_eq!(labels, ["A", "-", "Kept"]);
 }
+
+/// An item node holds its `Item` by value: an app builds `Node::Item(Item::new(..))`, matches `Node::Item(item)` and
+/// collects the items it takes out into a `Vec<Item>`.
+#[trial]
+fn an_item_node_holds_its_item_by_value() {
+    let nodes = vec![
+        Node::Item(craft_menu::Item::new(CommandRef::new("file.open"), "Open…")),
+        Node::Separator,
+        craft_menu::Item::new(CommandRef::new("file.save"), "Save").into(),
+    ];
+    let items: Vec<craft_menu::Item> = nodes.into_iter().filter_map(|node| if let Node::Item(item) = node { Some(item) } else { None }).collect();
+    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+    assert_eq!(labels, ["Open…", "Save"]);
+}

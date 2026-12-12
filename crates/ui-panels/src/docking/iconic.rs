@@ -2,22 +2,28 @@
 
 use super::divider::{self, Divider, Drag};
 use super::dock_column::{
-    BarRecord, CHEVRON, ColumnArrow, ColumnBar, bar_band, bar_slots, column_grip, describe_chevron, paint_chevron, register_edges, show_bar,
+    BarRecord, CHEVRON, ColumnArrow, ColumnBar, bar_band, bar_slots, card_bar_style, card_rect, card_style, column_grip, describe_chevron,
+    paint_card, paint_chevron, register_edges, show_bar,
 };
 use super::group::GripMarks;
-use super::{DockSizes, DockSpot, DockTargets, DockWords, DragUnit, Flyout, GroupAt, PanelKey, PanelSpec, Splitter, start_icon_drag};
-use crate::buttons::IconButton;
+use super::{
+    CardInset, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, Flyout, FlyoutHeight, GroupAt, PanelKey, PanelSpec, Splitter, start_group_drag,
+    start_icon_drag,
+};
+use crate::buttons::{ActiveLook, IconButton};
 use crate::contract::overlay::Anchor;
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, HeaderEdge, HeaderParts, HeaderRegion,
     MeasureCx, Name, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, Sizing,
     WordSetCx as _,
 };
-use crate::menu::GroupItem;
+use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow};
 use crate::primitives::{IconSpec, TextRun};
-use crate::runtime::env::Label;
+use crate::runtime::env::{Env, EnvValue, Label, with_env};
 use crate::runtime::focus::KeyUse;
-use crate::style::{ComponentStyle, Corners, GlyphRole, StyleColor, StyleCx, SurfaceKind};
+use crate::runtime::memory::sub;
+use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, StyleColor, StyleCx, SurfaceKind, SurfaceStyle};
+use crate::tabs::PanelTabLook;
 use craft_behavior::dock::{Column, DockEdge, Group};
 use craft_behavior::overlay::Side;
 use craft_behavior::{Axis, CursorIcon, DockSide, Metrics, PartKey, PressPhase, Sense, Value};
@@ -36,6 +42,20 @@ const NAME: PartKey = PartKey::new("name");
 const GRIP: PartKey = PartKey::new("grip");
 const EDGE: PartKey = PartKey::new("edge");
 
+/// The panel whose icon menu is open and the point the menu hangs from.
+const ICON_MENU_AT: &str = "icon_menu_at";
+/// The panel and point of a context request on an icon in the last pass, which opens its icon menu.
+const ICON_MENU_ASKED: &str = "icon_menu_asked";
+
+#[derive(Clone, Copy, Default)]
+struct IconMenuAt(Option<(PanelKey, Pos2)>);
+
+#[derive(Clone, Copy, Default)]
+struct IconMenuAsked(Option<(PanelKey, Pos2)>);
+
+/// The rows a host adds to the top of an icon's menu, for the icon's panel.
+type IconRowsFn<'a, P> = &'a dyn Fn(&P) -> Vec<PanelRow>;
+
 /// The sizes of an iconic column on top of the column sizes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -44,9 +64,14 @@ pub struct IconicSizes {
     pub column: DockSizes,
     /// The height of an icon cell (the rail button).
     pub cell: f32,
-    /// The height of the grip strip at the top of each icon group, above its first icon.
+    /// The height of the grip strip at the top of each icon group, above its first icon: none with
+    /// [`IconGroupSeparator::Rule`].
     pub grip: f32,
-    /// The room between two icon groups.
+    /// How far a group's grip band reaches into its first icon: none with [`IconGroupSeparator::Grip`], whose strip is
+    /// the band, `space.gap.inline` with [`IconGroupSeparator::Rule`].
+    pub band: f32,
+    /// The room between two icon groups: the tight gap, or with [`IconGroupSeparator::Rule`] the stack gap and the
+    /// rule.
     pub separator: f32,
     /// The column width from which each cell shows its panel's name beside its icon.
     pub labels: f32,
@@ -59,13 +84,12 @@ impl IconicSizes {
     /// The sizes of the style context `cx`.
     pub fn style(cx: &StyleCx<'_>) -> Self {
         let size = &cx.tokens.size;
-        IconicSizes {
-            column: DockSizes::style(cx),
-            cell: size.rail.button,
-            grip: super::group::grip_strip(cx.tokens),
-            separator: cx.tokens.space.gap.tight,
-            labels: size.rail.width * LABELS_IN_RAIL_WIDTHS,
-        }
+        let gap = &cx.tokens.space.gap;
+        let (grip, band, separator) = match cx.env::<IconGroupSeparator>() {
+            IconGroupSeparator::Grip => (super::group::grip_strip(cx), 0.0, gap.tight),
+            IconGroupSeparator::Rule => (0.0, gap.inline, gap.stack + cx.rule(RuleKind::Edge).width.points(cx.frame_ctx().pixels_per_point())),
+        };
+        IconicSizes { column: DockSizes::style(cx), cell: size.rail.button, grip, band, separator, labels: size.rail.width * LABELS_IN_RAIL_WIDTHS }
     }
 
     /// The sizes in the root scope's style, for code outside a style pass:
@@ -96,6 +120,23 @@ pub enum IconicMode {
     Rail,
 }
 
+/// What marks the icon groups of a collapsed column apart. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum IconGroupSeparator {
+    /// Each group has a grip strip above its first icon, which shows the dock's grip marks (in `line.grip`, unless
+    /// the app sets [`DockGripMarks::Hidden`](super::DockGripMarks::Hidden)) and drags the group.
+    #[default]
+    Grip,
+    /// No grip strips: a group's first icon stands right under the column's bar, and an edge rule (`line.border`) lies
+    /// level in the middle of the `space.gap.stack` between two groups, `space.gap.inline` short of the column's sides.
+    /// A bare band drags the group: the first group's top `space.gap.inline` of its first icon, a later group's room
+    /// above it and that much of its first icon. The band takes a press there, so a click in it opens no flyout;
+    /// below it the icon drags its own panel. VectorCraft's icon groups, as production drew them.
+    Rule,
+}
+
 /// What an iconic column reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -113,6 +154,10 @@ pub struct IconicColumnOutput<P> {
     pub front: Option<P>,
     /// The dock row the user picked in the column menu.
     pub picked: Option<GroupItem>,
+    /// The row the user picked in an icon's menu, with that icon's panel: one of the host's rows
+    /// ([`icon_menu`](IconicColumn::icon_menu)), Expand Panels (Collapse to Icons beside a rail's expanded column) or
+    /// Auto-Collapse Iconic Panels.
+    pub icon_picked: Option<(P, GroupItem)>,
     /// The width the user gave a docked iconic column on its inner edge this pass. A floating window's sides set the
     /// width of the column it holds (`FloatingGroupOutput::collapsed_width`).
     pub width: Option<f32>,
@@ -154,6 +199,9 @@ impl<P: Value + Hash + 'static> Outcome for IconicColumnOutput<P> {
 pub struct IconicColumnStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The ring around the chevron, the icon cell or the edge divider that has keyboard focus.
+    #[style(focus)]
+    focus: FocusLook,
     sizes: IconicSizes,
     /// The ink of a panel's name in a wide column.
     name: StyleColor,
@@ -163,6 +211,14 @@ pub struct IconicColumnStyle {
     name_gap: f32,
     /// The marks of a group's grip.
     grip: GripMarks,
+    /// What marks the icon groups apart.
+    separator: IconGroupSeparator,
+    /// How far short of the column's sides a [`IconGroupSeparator::Rule`] stops.
+    rule_inset: f32,
+    /// The card of a column shown as one ([`card`](IconicColumn::card)).
+    card: SurfaceStyle,
+    /// The bar across a card's top beside block tabs.
+    card_bar: SurfaceStyle,
 }
 
 /// A column collapsed to icons: the column bar over icon groups, one cell per panel. A panel without an icon shows the
@@ -170,19 +226,25 @@ pub struct IconicColumnStyle {
 /// icon, cut with an ellipsis to the cell; a click or drag on the name acts as one on the icon. A click or Enter on an icon
 /// opens the flyout of its panel beside the column, switches it to that panel or closes it; one flyout is open at a
 /// time. A drag of an icon starts a move of its panel, a drag of the grip on top of a group a move of the group, a
-/// drag of the bar beside its button a move of the column; each starts through the drag session, and a press outside
-/// the flyout closes it. Escape and a press
-/// outside close the flyout; with `auto_collapse` the focus leaving it does too.
+/// drag of the bar beside its button a move of the column; each starts through the drag session. Escape closes the
+/// flyout; with `auto_collapse` a press outside it and the focus leaving it do too.
+///
+/// A right click on an icon or its name, or the Menu key or Shift+F10 on a focused icon, opens that icon's menu under
+/// it: the host's rows for the icon's panel ([`icon_menu`](IconicColumn::icon_menu)), then Expand Panels (Collapse to
+/// Icons beside a rail's expanded column) and Auto-Collapse Iconic Panels. The picked row comes back with the panel in
+/// [`IconicColumnOutput::icon_picked`].
 ///
 /// The open flyout is the bound `Option<P>` of [`new`](IconicColumn::new), owned by the host like the layout: a click
 /// on an icon, Escape and auto-collapse write it, and the host opens a panel (the Window menu) by writing it. The
 /// column registers its drop spots with the dock `dock` as an expanded column does: its edges, the seams between its
 /// icon groups, the top and bottom of the stack and each icon group's cells, which join its tabs. The flyout shows
 /// its group through the `view` of [`show_flyouts`](IconicColumn::show_flyouts), with the opened panel active, as tall as the view measures the
-/// group within the room and at least the height of its panels' default heights; a group the user sized keeps that
-/// size. The flyout's top is level with its group's icons, shifted by the group's `flyout_offset`, inside `within`.
+/// group within the room and at least the height of its panels' default heights, which a panel whose
+/// [`FlyoutHeight`] is `Content` leaves to its group docked in a column; a group the user sized keeps that size. The
+/// flyout's top is level with its group's icons, shifted by the group's `flyout_offset`, inside `within`; a flyout
+/// taller than the room below that top moves up by what it overflows and no further.
 /// The user resizes it by its top and bottom edges and the edge away from the column; each step comes back in
-/// [`IconicColumnOutput::flyout`], which the host keeps in the group (`flyout_width`, `height`, `flyout_offset`).
+/// [`IconicColumnOutput::flyout`], which the host keeps in the group (`flyout_width`, `flyout_height`, `flyout_offset`).
 ///
 /// In a floating window ([`ColumnBar::Window`]) the window's title row is the column's bar and the window's sides set
 /// its width: the column shows its icons under it, with no divider on its inner edge, and registers no edge bands.
@@ -223,6 +285,23 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// palette window, the work area.
     #[prop]
     within: Rect,
+    /// Which inset the outer side of the docked column's card takes, when it shows as one
+    /// ([`DockConfig::column_cards`](super::DockConfig::column_cards), [`DockSizes::card_place`]): its bar and icons
+    /// sit inside the card, inset by that on its outer side and by [`DockSizes::card`] on its top and bottom.
+    #[prop]
+    card: Option<CardInset>,
+    /// The look of the dock's panel tabs ([`DockConfig::tab_look`](super::DockConfig::tab_look)): the column's bar
+    /// lies on the surface the groups' tab strips do.
+    #[prop]
+    tab_look: PanelTabLook,
+    /// How the open panel's icon shows ([`DockConfig::rail_active_look`](super::DockConfig::rail_active_look)); `None`
+    /// keeps the look the tab look gives it.
+    #[prop(into)]
+    active_look: Option<ActiveLook>,
+    /// The docked column shows the `line.border` frame an expanded docked column shows, and its flyouts stand as docked
+    /// columns do ([`Flyout::docked`], [`DockConfig::flush_docks`](super::DockConfig::flush_docks)).
+    #[prop]
+    framed: bool,
     open: Bind<'a, Option<P>>,
     view: Option<FlyoutView<'a, P>>,
     /// The bar's rect this pass.
@@ -240,6 +319,12 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     rail_iconic: Option<bool>,
     /// In rail mode, the panel a click on its icon brought to the front this pass.
     front: Option<P>,
+    /// The rows the host puts at the top of an icon's menu for the icon's panel, above the column's own rows; a row
+    /// picked there comes back in [`IconicColumnOutput::icon_picked`]. The rows are built only while the menu is open.
+    #[prop]
+    icon_menu: Option<IconRowsFn<'a, P>>,
+    /// The row picked in an icon's menu this pass, with the icon's panel.
+    icon_picked: Option<(P, GroupItem)>,
 }
 
 /// Where the flyout of one cell shows: the group with the cell's panel active, its top left, its size, whether the
@@ -260,7 +345,7 @@ struct Plan {
     cells: Vec<(usize, usize, Rect)>,
     /// The rest of each row in a wide column, where the panel's name shows; empty in a narrow column.
     names: Vec<Rect>,
-    /// `(group, rect)` of each group's grip strip, above its first icon.
+    /// `(group, rect)` of each group's grip: its strip above its first icon, or its band (`IconicSizes::band`).
     grips: Vec<(usize, Rect)>,
     /// `(group, rect)` of the whole of each group: its grip strip and its cells.
     groups: Vec<(usize, Rect)>,
@@ -284,6 +369,10 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             auto_collapse: false,
             mode: IconicMode::Flyouts,
             within: Rect::NOTHING,
+            card: None,
+            tab_look: PanelTabLook::Plain,
+            active_look: None,
+            framed: false,
             open,
             view: None,
             bar_rect: Rect::NOTHING,
@@ -295,32 +384,80 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             flyout: None,
             rail_iconic: None,
             front: None,
+            icon_menu: None,
+            icon_picked: None,
         }
         .label(label)
+    }
+
+    /// The rows of the menu of `panel`'s icon: the host's rows, then Expand Panels (Collapse to Icons beside a rail's
+    /// expanded column) and Auto-Collapse Iconic Panels.
+    fn icon_menu_rows(&self, panel: &P, words: &MenuWords) -> Vec<PanelRow> {
+        let mut rows = self.icon_menu.map_or_else(Vec::new, |rows| rows(panel));
+        if !rows.is_empty() {
+            rows.push(PanelRow::Separator);
+        }
+        let toggle = if self.expanded() { &words.panel_collapse_to_icons } else { &words.panel_expand_panels };
+        let auto = Label::from(words.panel_auto_collapse.as_str().to_owned());
+        rows.push(PanelRow::Item(crate::contract::Entry::new(GroupItem::CollapseToIcons, Label::from(toggle.as_str().to_owned()))));
+        rows.push(PanelRow::Item(crate::contract::Entry::new(GroupItem::AutoCollapse, auto).checked(self.auto_collapse)));
+        rows
     }
 
     /// Shows the column; `view` measures the group of an open flyout at the width it gets and returns its height
     /// (`None` takes the flyout's least height), then shows it in the rect it gets.
     pub fn show_flyouts(
-        mut self,
+        self,
         ui: &mut Ui,
         view: impl FnMut(&Group<P>, GroupAt, &mut Ui, &mut BodyCx<'_>) -> Option<f32> + 'a,
     ) -> IconicColumnOutput<P> {
-        self.view = Some(Box::new(view));
-        self.show(ui, |_, _| ()).output
+        self.in_look(ui, view, |column, ui| column.show(ui, |_, _| ()).output)
     }
 
     /// Shows the column at `rect` with no allocation, so its paint is clipped by the dock and not by a region of its
     /// own: the accent line of its edge reaches into the gutter beside it.
     #[doc(hidden)]
     pub fn show_flyouts_at(
-        mut self,
+        self,
         ui: &mut Ui,
         rect: Rect,
         view: impl FnMut(&Group<P>, GroupAt, &mut Ui, &mut BodyCx<'_>) -> Option<f32> + 'a,
     ) -> IconicColumnOutput<P> {
-        self.view = Some(Box::new(view));
-        self.show_at(ui, rect, |_, _| ()).output
+        self.in_look(ui, view, |column, ui| column.show_at(ui, rect, |_, _| ()).output)
+    }
+
+    /// Shows the column through `show` with its flyouts' `view`. The open panel's icon shows in the column's own active
+    /// look where one is set ([`DockConfig::rail_active_look`](super::DockConfig::rail_active_look)), else beside
+    /// [`PanelTabLook::Block`] tabs on `surface.control`, as the shown tab does ([`ActiveLook::Control`]); the flyouts'
+    /// groups keep the active look around the column.
+    fn in_look(
+        mut self,
+        ui: &mut Ui,
+        mut view: impl FnMut(&Group<P>, GroupAt, &mut Ui, &mut BodyCx<'_>) -> Option<f32> + 'a,
+        show: impl FnOnce(Self, &mut Ui) -> IconicColumnOutput<P>,
+    ) -> IconicColumnOutput<P> {
+        let column_look = self.active_look.or((self.tab_look == PanelTabLook::Block).then_some(ActiveLook::Control));
+        let Some(column_look) = column_look else {
+            self.view = Some(Box::new(view));
+            return show(self, ui);
+        };
+        let outer = Env::of(ui).get::<ActiveLook>();
+        self.view = Some(Box::new(move |group, at, ui, body| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(outer);
+                },
+                |ui| view(group, at, ui, body),
+            )
+        }));
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(column_look);
+            },
+            |ui| show(self, ui),
+        )
     }
 
     /// Whether the column is a rail beside its expanded column: its chevron collapses the column.
@@ -353,9 +490,12 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         }
     }
 
-    /// The divider on the column's inner edge: the width runs from the rail to the width the column expands to.
+    /// The divider on the column's inner edge: the width runs from the rail to the width the column expands to, and
+    /// a card's inset on top.
     fn edge_divider(&self, rect: Rect, sizes: &DockSizes) -> Divider {
         let (least, most) = sizes.iconic_bounds(self.column, self.spec);
+        let inset = self.card.map_or(0.0, |place| sizes.inset(place));
+        let (least, most) = (least + inset, most + inset);
         let most = most.min((self.within.width() - sizes.least_pane).max(rect.width()));
         Divider::column_edge(rect, self.edge, (least, most), sizes.reach)
     }
@@ -376,18 +516,22 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         self.column.groups.get(group).and_then(|group| group.panels.get(panel))
     }
 
+    /// Where the parts sit in the column's `rect`: inside its card, if it shows as one.
     fn plan(&self, rect: Rect, sizes: &IconicSizes, rtl: bool) -> Plan {
+        let rect = card_rect(rect, self.card, &sizes.column, self.edge, rtl);
         let bar = Rect::from_min_max(rect.min, Pos2::new(rect.right(), (rect.top() + self.bar.height(&sizes.column)).min(rect.bottom())));
         let body = Rect::from_min_max(Pos2::new(rect.left(), bar.bottom()), rect.max);
         let wide = body.width() >= sizes.labels;
         let (mut y, mut cells, mut names, mut grips, mut groups) = (body.top(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (at, group) in self.column.groups.iter().enumerate() {
+            let above = y;
             if at > 0 {
                 y += sizes.separator;
             }
             let top = y;
-            let grip = Rect::from_min_max(Pos2::new(body.left(), top), Pos2::new(body.right(), top + sizes.grip));
-            y = grip.bottom();
+            y = top + sizes.grip;
+            // The grip strip, or a band that reaches into the first icon and covers the room above the group.
+            let band = if sizes.band > 0.0 { above..=y + sizes.band } else { top..=y };
             for panel in 0..group.panels.len() {
                 let row = Rect::from_min_size(Pos2::new(body.left(), y), Vec2::new(body.width(), sizes.cell));
                 if wide {
@@ -399,21 +543,24 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
                 }
                 y += sizes.cell;
             }
-            grips.push((at, grip));
+            grips.push((at, Rect::from_x_y_ranges(body.x_range(), *band.start()..=band.end().min(y))));
             groups.push((at, Rect::from_min_max(Pos2::new(body.left(), top), Pos2::new(body.right(), y))));
         }
         Plan { bar, cells, names, grips, groups, body }
     }
 
-    /// The height of the flyout of `group`: the group's own height, else what its panels ask for, else the least.
+    /// The height of the flyout of `group`: the group's own height, else the docked default heights of its panels
+    /// whose flyout takes them ([`FlyoutHeight::Docked`]), else the least.
     fn flyout_height(&self, group: &Group<P>, sizes: &DockSizes) -> f32 {
         let content = group
             .panels
             .iter()
-            .filter_map(|panel| (self.spec)(panel).heights.filter(|heights| heights.valid()))
+            .map(|panel| (self.spec)(panel))
+            .filter(|spec| spec.flyout_height == FlyoutHeight::Docked)
+            .filter_map(|spec| spec.heights.filter(|heights| heights.valid()))
             .map(|heights| heights.default + sizes.strip)
             .fold(sizes.strip + sizes.least, f32::max);
-        group.height.filter(|height| height.is_finite() && *height > 0.0).unwrap_or(content).max(sizes.strip + sizes.least)
+        group.flyout_height.filter(|height| height.is_finite() && *height >= 0.0).unwrap_or(content).max(sizes.strip + sizes.least)
     }
 
     /// The flyout of the cell `at`: the group with that cell's panel active.
@@ -441,7 +588,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         let icons = self.laid.as_ref()?.cells.iter().find(|(group, _, _)| *group == group_at)?.2.top();
         let group = self.flyout_group(at)?;
         let width = group.flyout_width.filter(|width| width.is_finite() && *width > 0.0).unwrap_or(expanded).max(least.x).min(bounds.width());
-        let fixed = group.height.is_some_and(|height| height.is_finite() && height > 0.0);
+        let fixed = group.flyout_height.is_some_and(|height| height.is_finite() && height >= 0.0);
         let height = self.flyout_height(&group, sizes).max(least.y).min(bounds.height());
         let offset = group.flyout_offset.filter(|offset| offset.is_finite()).unwrap_or(0.0);
         let top = (icons + offset).min(bounds.bottom() - height).max(bounds.top());
@@ -468,12 +615,17 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let colors = &cx.tokens.color;
         IconicColumnStyle {
             metrics: Metrics::new(),
+            focus: cx.focus_look(),
             sizes: IconicSizes::style(cx),
             name: cx.color(colors.text.normal),
             name_open: cx.color(colors.accent.text),
             name_gap: cx.tokens.space.gap.item,
             // The references' grip: a row of upright ticks, in the theme's grip ink.
             grip: GripMarks::style(cx),
+            separator: cx.env::<IconGroupSeparator>(),
+            rule_inset: cx.tokens.space.gap.inline,
+            card: card_style(cx),
+            card_bar: card_bar_style(cx),
         }
     }
 
@@ -501,12 +653,17 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             let label = (self.spec)(panel).label;
             // A rail's icons expand and collapse the column, which `update` reads from their activation.
             let rail = self.mode == IconicMode::Rail;
-            let part = cx.part(CELL.at(at as u64), *cell).sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS).focusable().tooltip(label);
+            // A right click on an icon or its name opens the icon's menu, which `finish` reads from the request.
+            let part = cx
+                .part(CELL.at(at as u64), *cell)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS | Sense::CONTEXT_CLICK)
+                .focusable()
+                .tooltip(label);
             if !rail {
                 part.toggles_at("flyout", at).on_click();
             }
             if let Some(name) = plan.names.get(at) {
-                let part = cx.part(NAME.at(at as u64), *name).sense(Sense::CLICK | Sense::DRAG).keyboard_via(CELL);
+                let part = cx.part(NAME.at(at as u64), *name).sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK).keyboard_via(CELL);
                 if !rail {
                     part.toggles_at("flyout", at).on_click();
                 }
@@ -516,6 +673,8 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             cx.part(GRIP.at(*group as u64), *grip)
                 .sense(Sense::DRAG)
                 .exact_hit()
+                // A band over the first icon's top takes the press there, as production's, drawn after the icons, did.
+                .stacking(u32::from(sizes.band > 0.0))
                 .cursor(CursorIcon::Grab)
                 .drag_cursor(CursorIcon::Grabbing)
                 .pointer_only("Move Panel To in the panel menu moves the group's panels");
@@ -533,9 +692,19 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let Some(plan) = self.laid.take() else { return };
         let flat = self.flat();
         let popup = cx.popup("flyout");
+        // A context request on an icon in the last pass opens its menu at the request's point.
+        let asked = std::mem::take(&mut cx.core.memory.shown::<IconMenuAsked>(sub(cx.core.id, ICON_MENU_ASKED)).0);
+        let icon_menu = cx.popup("icon_menu");
+        if let Some(asked) = asked {
+            cx.core.memory.shown::<IconMenuAt>(sub(cx.core.id, ICON_MENU_AT)).0 = Some(asked);
+            icon_menu.open(cx);
+        }
         let dragging =
             |phase: PressPhase| matches!(phase, PressPhase::DragStart { start, .. } if start.button == craft_behavior::PointerButton::Primary);
         let mut began = false;
+        // All of the column floats collapsed with its strip under the pointer; part of it floats expanded, as the
+        // layout makes it.
+        let panels = self.column.panels().count();
         for (group, extent) in &plan.groups {
             if dragging(cx.part(GRIP.at(*group as u64)).press.phase)
                 && let Some(lead) = self.column.groups.get(*group)
@@ -543,7 +712,12 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             {
                 let shown = lead.active_panel().unwrap_or(anchor);
                 let label = Label::from((self.spec)(shown).label.as_str().to_owned());
-                start_icon_drag(cx, DragUnit::Group(anchor.clone()), PanelKey::of(shown), extent.size(), label);
+                let unit = DragUnit::Group(anchor.clone());
+                if lead.panels.len() == panels {
+                    start_icon_drag(cx, unit, PanelKey::of(shown), extent.size(), label);
+                } else {
+                    start_group_drag(cx, unit, PanelKey::of(shown), None, Some(label));
+                }
                 began = true;
             }
         }
@@ -553,13 +727,17 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
                 && let Some(panel) = self.panel(*group, *panel)
             {
                 let label = Label::from((self.spec)(panel).label.as_str().to_owned());
-                start_icon_drag(cx, DragUnit::Panel(panel.clone()), PanelKey::of(panel), cell.size(), label);
+                if panels == 1 {
+                    start_icon_drag(cx, DragUnit::Panel(panel.clone()), PanelKey::of(panel), cell.size(), label);
+                } else {
+                    start_group_drag(cx, DragUnit::Panel(panel.clone()), PanelKey::of(panel), None, Some(label));
+                }
                 began = true;
             }
         }
         if self.bar == ColumnBar::Own {
             let edge = self.edge_divider(rect, &sizes.column);
-            if let Some(Drag::To(coord)) = divider::pointer(cx, EDGE, 0, &edge) {
+            if let Some(coord) = divider::pointer(cx, EDGE, 0, &edge).and_then(Drag::coord) {
                 self.move_edge(rect, &edge, coord);
             }
             if let Some((_, coord)) = divider::keys(cx, EDGE, &[(0, edge)], sizes.column.step, sizes.column.jump) {
@@ -614,9 +792,10 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         // Painted here, not as the container's surface, which lies over what `paint` draws.
-        ui.draw().surface(cx.rect, SurfaceKind::Panel, Corners::All);
+        let card = card_rect(cx.rect, self.card, &cx.style.sizes.column, self.edge, cx.flow.is_rtl());
+        let bar = (self.bar == ColumnBar::Own).then_some(self.bar_rect);
+        paint_card(ui, cx.rect, card, &cx.style.card, &cx.style.card_bar, bar, self.tab_look);
         if self.bar == ColumnBar::Own {
-            ui.draw().surface(self.bar_rect, SurfaceKind::Background, Corners::None);
             paint_chevron(ui, self.edge, ColumnArrow::Collapse, self.expanded(), cx.flow.is_rtl(), &cx.words::<DockWords>());
         }
         let flat = self.flat();
@@ -642,8 +821,21 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             ui.face(CELL.at(at as u64), cell);
         }
         let style = &cx.style;
-        for (_, strip) in self.laid.as_ref().map_or(&[][..], |plan| &plan.grips[..]) {
-            style.grip.paint_in(ui, *strip);
+        if let Some(plan) = self.laid.as_ref() {
+            match style.separator {
+                IconGroupSeparator::Grip => plan.grips.iter().for_each(|(_, strip)| style.grip.paint_in(ui, *strip)),
+                IconGroupSeparator::Rule => {
+                    let xs = plan.body.x_range().shrink(style.rule_inset);
+                    // In the middle of the room from a group's last icon to the next group's first.
+                    for pair in plan.groups.windows(2) {
+                        let y = (pair[0].1.bottom() + pair[1].1.top()) / 2.0;
+                        ui.draw().rule(RuleKind::Edge, Pos2::new(xs.min, y), Pos2::new(xs.max, y));
+                    }
+                }
+            }
+        }
+        if self.framed {
+            ui.draw().surface(cx.rect, SurfaceKind::Frame, Corners::None);
         }
         // The edge's line lies on the column's inner edge; its handle stays inside the column. A floating window's
         // edges are the window's.
@@ -676,6 +868,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
     /// The flyout of every cell whose popup is open, beside the column on the side it opens on. A resize the user makes
     /// comes back as the open group's new size and, when its top moved, its top's offset from the group's icons.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+        self.show_icon_menu(ui, cx);
         if self.mode == IconicMode::Rail {
             return;
         }
@@ -699,7 +892,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let mut resized = None;
         for (at, plan) in plans.into_iter().enumerate() {
             let Some(FlyoutPlan { group, top_left, size, fixed, icons_top }) = plan else { continue };
-            let shown = Flyout::new(opens, size, auto_collapse).within(bounds).least(least).show_popup(
+            let shown = Flyout::new(opens, size, auto_collapse).within(bounds).least(least).docked(self.framed).show_popup(
                 ui,
                 popup.at(at),
                 Anchor::Point(top_left),
@@ -730,15 +923,21 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         self.flyout = resized;
     }
 
+    /// A context request on an icon or its name is kept for the next pass's `update` to open the icon's menu under it:
+    /// the request is recorded after `update`.
     fn finish(self, cx: Cx<'_, Self>) -> IconicColumnOutput<P> {
         // The chevron expands a collapsed column, and collapses the expanded one a rail stands beside.
         let iconic = self.record.iconic.or(self.expand.then_some(self.expanded())).or(self.rail_iconic);
+        if let Some(asked) = self.icon_menu_request(&cx) {
+            cx.core.memory.shown::<IconMenuAsked>(sub(cx.core.id, ICON_MENU_ASKED)).0 = Some(asked);
+        }
         IconicColumnOutput {
             edit: cx.edit_response(),
             placed: cx.rect,
             iconic,
             front: self.front,
             picked: self.record.picked,
+            icon_picked: self.icon_picked,
             width: self.width,
             flyout: self.flyout,
         }
@@ -746,6 +945,43 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
 }
 
 impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
+    /// The panel of the icon this pass's context request was made at, on the icon or its name, and the point its menu
+    /// hangs from: the bottom of the request's rect at the reading start.
+    fn icon_menu_request(&self, cx: &Cx<'_, Self>) -> Option<(PanelKey, Pos2)> {
+        let part = cx.context_part().filter(|part| part.key == CELL || part.key == NAME)?;
+        let (group, panel) = *self.flat().get(usize::try_from(part.index?).ok()?)?;
+        let panel = self.panel(group, panel)?;
+        let (_, rect) = cx.context_requests().into_iter().find(|(id, _)| *id == cx.core.id)?;
+        let at = if cx.flow.is_rtl() { rect.right_bottom() } else { rect.left_bottom() };
+        Some((PanelKey::of(panel), at))
+    }
+
+    /// The menu of the icon a context request opened, hanging from the request's point. Its rows are built only while it
+    /// is open; it closes when its panel has left the column.
+    fn show_icon_menu(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+        let popup = cx.popup("icon_menu");
+        let at_id = sub(cx.core.id, ICON_MENU_AT);
+        if !popup.is_open(cx) {
+            cx.core.memory.shown::<IconMenuAt>(at_id).0 = None;
+            return;
+        }
+        let shown = cx.core.memory.shown::<IconMenuAt>(at_id).0;
+        let found = shown.and_then(|(key, at)| Some((self.column.panels().find(|panel| PanelKey::of(*panel) == key)?.clone(), at)));
+        let Some((panel, at)) = found else {
+            popup.close(cx);
+            return;
+        };
+        let rows = self.icon_menu_rows(&panel, &cx.words::<MenuWords>());
+        let name = (self.spec)(&panel).label;
+        let layer = crate::menu::layer(false).anchor(Anchor::Point(at));
+        let picked = ui.show(popup, layer, |ui, _| {
+            Menu::inline(name.clone()).show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show(ui).picked).inner.flatten()
+        });
+        if let Some(item) = picked.flatten() {
+            self.icon_picked = Some((panel, item));
+        }
+    }
+
     /// Registers the drop spots of the column the way an expanded column registers them: the bands of a dock
     /// column's two edges (a new column beside it), the seam on the separator between two icon groups (a new group
     /// between them), the top of the first group and the bottom of the last down to the column's foot (a new group

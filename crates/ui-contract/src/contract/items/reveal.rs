@@ -4,6 +4,7 @@ use super::measure::{Known, RowMeasure};
 use super::{ItemsHooks, rows};
 use crate::contract::Collection;
 use crate::runtime::env::{Env, EnvView};
+use crate::runtime::lazy;
 use crate::runtime::memory::MemoryStage;
 use craft_behavior::{ItemLayout, Proposal, ScrollPos};
 use egui::{Id, Rect, Ui, Vec2};
@@ -25,12 +26,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// Brings row `at` into view: the collection's own scroll moves before the rows are built (`place_reveal`), or,
-    /// without one, the page's scroll owner is asked at the end of the item step (`page_reveal`).
+    /// without one, the page's scroll owner is asked at the end of the item step (`page_reveal`). A collection in a
+    /// view's body scrolls nothing, so the view pans to the row, wires and all.
     pub(super) fn reveal_with(&mut self, layout: &C::ItemLayout, at: usize) {
         if !layout.shown(at) {
             return;
         }
-        if self.scrolls {
+        if self.scrolls && !self.in_view {
             self.revealing = Some(at);
         } else {
             self.page_reveal = Some(at);
@@ -60,15 +62,24 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let mut in_view = Vec::new();
             layout.visible(ScrollPos { x: self.offset_x, y: self.offset }, view.size(), &mut in_view);
             let source = &*self.source;
-            let unmeasured: Vec<usize> = rows::measured_heights(&ctx, id, |height| {
+            let candidates: Vec<(usize, u64)> = super::members::with_item_hashes(&ctx, id, |hash| {
                 in_view
                     .into_iter()
                     .chain([at])
-                    .filter(|&row| row <= at && layout.is_auto(row) && !source.section_stop(row))
-                    .filter(|row| !measured.contains(row) && height(rows::measured_id(id, &source.key(*row))).is_none())
+                    .filter(|&row| row <= at && layout.is_auto(row) && !source.section_stop(row) && !measured.contains(&row))
+                    .map(|row| (row, hash(&source.key(row))))
                     .collect()
             });
+            let unmeasured: Vec<usize> = rows::measured_heights(&ctx, id, |height| {
+                candidates.into_iter().filter(|&(_, hash)| height(rows::measured_id(id, hash)).is_none()).map(|(row, _)| row).collect()
+            });
             if unmeasured.is_empty() {
+                // The revealed row is the anchor: rows that came or went before it this pass (an undo that put a row
+                // back above the view) do not move it out of view again. The anchor's place is at the offset the pass
+                // read, as the anchor rule takes the reveal's own move off it.
+                let read = layout.rect(at, ScrollPos { x: self.offset_x, y: self.offset_at_read });
+                let child = super::members::item_id(&ctx, id, &self.source.key(at));
+                self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y), edge: false });
                 return measured;
             }
             let mut memory = MemoryStage::open_peek(&ctx, id);
@@ -82,18 +93,25 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 let odd = striped && self.stripe_run(None, row).is_multiple_of(2) && !self.source.is_section(row);
                 let (state, flags) = self.known_row(row, known, odd);
                 let measure = RowMeasure { at: row, rect, cells, state, flags, tree };
-                let (size, _) = crate::contract::steps::measuring(&ctx, || {
-                    self.measure_row(comp, ui, (id, view_env, installed), &mut memory, measure, |measure| measure(Proposal::Width(rect.width())))
+                let (size, fits) = crate::contract::steps::measuring(&ctx, || {
+                    self.measure_row(comp, ui, (id, view_env, installed), &mut memory, measure, |measure, _, fits| {
+                        (measure(Proposal::Width(rect.width())).0, fits)
+                    })
                 });
-                let height_id = rows::measured_id(id, &self.source.key(row));
+                // After the measure, which took the row's place among the keys of its hash.
+                let item_hash = super::members::item_hash(&ctx, id, &self.source.key(row));
+                let height_id = rows::measured_id(id, item_hash);
                 #[cfg(feature = "testing")]
                 crate::runtime::measure::count_row_measure(&ctx, height_id);
                 rows::record_measure(&ctx, id, height_id, Vec2::new(rect.width(), size.y));
                 Arc::make_mut(layout).set_height(row, size.y);
+                let fit = fits.then_some(size.x);
+                if rows::keep_fit(&ctx, id, item_hash, fit) {
+                    Arc::make_mut(layout).set_fit(row, fit);
+                }
                 measured.push(row);
             }
-            let content = layout.content_size();
-            self.content = Vec2::new(content.x as f32, content.y as f32);
+            self.take_extent(&**layout, comp.items().lead_room);
         }
     }
 
@@ -103,9 +121,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let rect = layout.rect(at, ScrollPos { x: 0.0, y: self.offset });
         if rect.min.y < 0.0 {
             self.offset += f64::from(rect.min.y);
+            self.follows_end = false;
         } else if rect.max.y > view {
             self.offset += f64::from(rect.max.y - view);
         }
-        self.offset = self.offset.clamp(0.0, self.max_offset(view));
+        self.offset = self.in_range(self.offset, view);
     }
 }
