@@ -284,7 +284,7 @@ fn flat_title(ui: &mut Ui, row: TitleRow<'_>, pad: Pad, room: f32) -> TitleOutpu
     }
     let bounds = region.expand2(egui::vec2(bleed, 0.0)).translate(egui::vec2(0.0, stroke - room));
     let shown = row.show_at(ui, bounds);
-    ui.allocate_space(region.size());
+    crate::runtime::egui::alloc::space(ui, region.size());
     shown
 }
 
