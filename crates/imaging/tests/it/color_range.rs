@@ -16,6 +16,7 @@ use craft_ui::primitives::Revision;
 use craft_ui::runtime::env::Scale;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, ColorImage, Modifiers, Pos2, Rect, Vec2, vec2};
+use serde_json::json;
 
 /// The proxy: 40 × 20 pixels shown in a square well, so the picture is letterboxed and the well has room off it. It is
 /// large enough that the fitted zoom stays inside the pane's zoom range, so the picture spans the well's width.
@@ -24,6 +25,30 @@ const SCALE: u32 = 5;
 const DOCUMENT: [u32; 2] = [200, 100];
 
 struct Flat;
+
+#[trial]
+fn hosted_sample_replacement_discards_recorded_colors_and_exposes_the_count() {
+    for replacement in [json!({"add": [], "subtract": [], "order": []}), json!({"add": [[7.0, 8.0]], "subtract": [], "order": []})] {
+        let mut value = ColorRangeValue::default();
+        value.samples.set_recorded_color_count(2);
+        let mut host = DialogHost::new();
+        let id = host.open(HostedColorRange::new("Color Range", value, DOCUMENT));
+        let ctx = egui::Context::default();
+        let fields = |host: &DialogHost| host.open_dialogs().pop().unwrap().fields.unwrap();
+
+        assert_eq!(fields(&host)["recordedColorCount"], 2);
+        let error = host.set_json_field(&ctx, id, "recordedColorCount", json!(0)).expect_err("the count is read only");
+        assert!(error.contains("read only"), "{error}");
+        host.set_json_field(&ctx, id, "invert", json!(true)).unwrap();
+        assert_eq!(fields(&host)["invert"], true);
+        assert_eq!(fields(&host)["recordedColorCount"], 2, "unrelated edits preserve the count");
+        assert!(host.set_json_field(&ctx, id, "samples", json!(null)).is_err());
+        assert_eq!(fields(&host)["recordedColorCount"], 2, "failed replacement preserves the count");
+        host.set_json_field(&ctx, id, "samples", replacement.clone()).unwrap();
+        assert_eq!(fields(&host)["samples"], replacement);
+        assert_eq!(fields(&host)["recordedColorCount"], 0, "explicit sample replacement clears recorded colors");
+    }
+}
 
 impl RasterSource for Flat {
     fn size(&self) -> PixelSize {
@@ -238,4 +263,52 @@ fn color_range_15558_hosted_controls_respond_to_pointer() {
     assert!(dialog.value().invert);
     assert!(dialog.shows_image());
     assert_eq!(dialog.preview_mode(), PreviewMode::BlackMatte);
+}
+
+/// A batch with a refused field changes nothing, and that includes the recorded colours: the
+/// rollback must not rebuild `samples` and drop them.
+#[trial]
+fn a_rejected_hosted_batch_keeps_the_recorded_colors() {
+    let mut value = ColorRangeValue::default();
+    value.samples.set_recorded_color_count(2);
+    let mut host = DialogHost::new();
+    let id = host.open(HostedColorRange::new("Color Range", value, DOCUMENT));
+    let ctx = egui::Context::default();
+    let fields = |host: &DialogHost| host.open_dialogs().pop().unwrap().fields.unwrap();
+
+    let batch = [("invert".to_string(), json!(true)), ("fuzziness".to_string(), json!("not a number"))];
+    assert!(host.set_json_fields(&ctx, id, &batch).is_err());
+    assert_eq!(fields(&host)["invert"], false, "the accepted part of the batch is rolled back");
+    assert_eq!(fields(&host)["recordedColorCount"], 2, "a rolled-back batch keeps the recorded colors");
+
+    let batch = [("invert".to_string(), json!(true)), ("fuzziness".to_string(), json!(40.0))];
+    host.set_json_fields(&ctx, id, &batch).unwrap();
+    assert_eq!(fields(&host)["recordedColorCount"], 2, "an accepted batch of unrelated fields keeps them too");
+}
+
+/// Steps can carry fixed colours without any sample points. Adding or subtracting changes the
+/// points, while a plain eyedropper or Clear Samples replaces the recorded sample set.
+#[trial]
+fn recorded_colours_survive_add_and_subtract_but_not_replace_or_clear() {
+    let mut value = ColorRangeValue::default();
+    value.samples.set_recorded_color_count(2);
+    let state = Rc::new(RefCell::new(State { value, tool: SampleTool::Add }));
+    let twice = Rc::new(Cell::new(false));
+    let mut fixture = fixture(&state, &twice);
+    assert!(fixture.by_label("Clear Samples").is_some(), "recorded colours alone can be cleared");
+    let well = fixture.by_label("Color Range preview").expect("the preview pane").rect;
+    fixture.click_at(cell(well, 2.0, 3.0)).settle();
+    assert_eq!(state.borrow().value.samples.recorded_color_count(), 2);
+    state.borrow_mut().tool = SampleTool::Subtract;
+    fixture.click_at(cell(well, 3.0, 4.0)).settle();
+    assert_eq!(state.borrow().value.samples.recorded_color_count(), 2);
+    state.borrow_mut().tool = SampleTool::Sample;
+    fixture.click_at(cell(well, 4.0, 5.0)).settle();
+    assert_eq!(state.borrow().value.samples.recorded_color_count(), 0);
+    state.borrow_mut().value.samples.set_recorded_color_count(2);
+    fixture.settle();
+    let clear = fixture.by_label("Clear Samples").expect("Clear Samples");
+    fixture.click(&clear).settle();
+    assert_eq!(state.borrow().value.samples.recorded_color_count(), 0);
+    assert!(state.borrow().value.samples.add.is_empty());
 }
