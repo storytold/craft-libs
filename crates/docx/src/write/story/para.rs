@@ -202,24 +202,34 @@ impl Writer<'_> {
                 i += 1;
                 continue;
             }
-            // Hyperlinks with different ScreenTips or history settings stay separate even if their target is shared.
-            let base = link_target_and_tip;
+            // Hyperlinks with different ScreenTips, destination locations or history settings
+            // stay separate even if their target is shared.
+            let base = link_target_tip_location;
             // Text with no history of its own (typed into a link) takes the history of the link it
             // is in: the open one, or else the first of the following text in the same link that has one.
-            let link = base(props).map(|(target, tip)| {
+            let link = base(props).map(|(target, tip, location)| {
                 let history = match open_link {
-                    Some((open_target, open_tip, open_history)) if (open_target, open_tip) == (target, tip) => props.link_history.or(open_history),
+                    Some((open_target, open_tip, open_location, open_history))
+                        if (open_target, open_tip, open_location) == (target, tip, location) =>
+                    {
+                        props.link_history.or(open_history)
+                    }
                     _ => props.link_history.or_else(|| {
-                        pieces.iter().skip(i + 1).map(|(_, p)| *p).take_while(|p| base(p) == Some((target, tip))).find_map(|p| p.link_history)
+                        pieces
+                            .iter()
+                            .skip(i + 1)
+                            .map(|(_, p)| *p)
+                            .take_while(|p| base(p) == Some((target, tip, location)))
+                            .find_map(|p| p.link_history)
                     }),
                 };
-                (target, tip, history)
+                (target, tip, location, history)
             });
             if link != open_link {
                 if open_link.is_some() {
                     w.close("w:hyperlink");
                 }
-                if let Some((link, tip, hist)) = link {
+                if let Some((link, tip, location, hist)) = link {
                     let id;
                     let target = if let Some(anchor) = link.strip_prefix('#') {
                         ("w:anchor", anchor)
@@ -227,7 +237,7 @@ impl Writer<'_> {
                         id = rels.add(rt::HYPERLINK, link, true);
                         ("r:id", id.as_str())
                     };
-                    let mut attrs = [("", ""); 3];
+                    let mut attrs = [("", ""); 5];
                     let mut n = 0;
                     attrs[n] = target;
                     n += 1;
@@ -237,6 +247,10 @@ impl Writer<'_> {
                     }
                     if let Some(tip) = tip {
                         attrs[n] = ("w:tooltip", tip);
+                        n += 1;
+                    }
+                    if let Some(location) = location {
+                        attrs[n] = ("w:docLocation", location);
                         n += 1;
                     }
                     w.open("w:hyperlink", &attrs[..n]);
@@ -381,9 +395,12 @@ fn char_piece(c: char, sym_font: Option<&str>) -> Option<Piece<'_>> {
     }
 }
 
-/// A run's hyperlink target and the ScreenTip it is written with, or `None` outside a link.
-fn link_target_and_tip(p: &CharProps) -> Option<(&str, Option<&str>)> {
-    p.link.as_deref().filter(|target| !target.is_empty()).map(|target| (target, p.link_tooltip.as_deref().and_then(crate::bounded_link_tooltip)))
+/// A run's hyperlink target with the ScreenTip and destination location it is written with, or
+/// `None` outside a link.
+fn link_target_tip_location(p: &CharProps) -> Option<(&str, Option<&str>, Option<&str>)> {
+    p.link.as_deref().filter(|target| !target.is_empty()).map(|target| {
+        (target, p.link_tooltip.as_deref().and_then(crate::bounded_link_tooltip), p.link_location.as_deref().and_then(crate::bounded_doc_location))
+    })
 }
 
 /// The `w:history` value a hyperlink is written with: off or none when a .docx file gave that,
