@@ -371,12 +371,23 @@ fn max_cnvpr(el: &El, m: &mut u32) {
     }
 }
 
-/// The theme of a `.thmx` theme file (its `officeDocument` is a theme part), or of the first
-/// master of a `.pptx` / `.potx`, with the media its format scheme uses (ids from 1).
+/// The theme of a `.thmx` theme file or of the first master of a `.pptx` / `.potx`,
+/// with the media its format scheme uses (ids from 1).
 pub fn import_theme(bytes: &[u8]) -> Result<(crate::theme::Theme, Vec<MediaItem>), Error> {
     let pkg = Package::open(bytes)?;
     let target = pkg.rels("").first("officeDocument").map(|r| r.target.clone());
     let theme_path = match &target {
+        Some(path) if pkg.content_type(path).as_deref() == Some("application/vnd.openxmlformats-officedocument.themeManager+xml") => {
+            // ISO/IEC 29500-1:2008 defines a:themeManager as the starting part of a theme file.
+            if !load(&pkg, path).is_some_and(|doc| doc.root.is(Local("themeManager"))) {
+                return Err(Error::NotPptx(format!("{path} is missing, unreadable, or not a theme manager part")));
+            }
+            pkg.rels(path)
+                .all("theme")
+                .find(|rel| !rel.external)
+                .map(|rel| rel.target.clone())
+                .ok_or_else(|| Error::NotPptx(format!("theme manager {path} has no internal theme relationship")))?
+        }
         Some(t) if pkg.xml(t).is_some_and(|d| d.root.is(Local("theme"))) => t.clone(),
         _ => {
             // A presentation: its first master's theme.
