@@ -724,6 +724,11 @@ impl<'a> Draw<'a> {
         self.stroke_placed(shape, shape.stroke_place(), width, color);
     }
 
+    /// Move an open path into the painter with the same theme and data stroke as an ordinary path.
+    pub fn stroke_path(&self, points: Vec<Pos2>, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {
+        self.painter.add(Shape::line(points, self.line(width.into(), color.into())));
+    }
+
     /// Strokes `shape` as [`stroke`](Self::stroke) does, with the stroke `place`d against the shape's edge: an outline
     /// around a selected item that must not cover it strokes `Outside`.
     pub fn stroke_placed(&self, shape: &PaintShape, place: StrokePlace, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {

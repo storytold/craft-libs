@@ -900,7 +900,9 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
                         .intents
                         .clone()
                         .take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down | NavMove::PageUp | NavMove::PageDown))
-                        .is_some()))
+                        .is_some())
+                || (input.options.commit_before_arrow_step
+                    && input.intents.clone().take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down)).is_some()))
     };
     // On a part that opts in (`commit_before_step`), a wheel notch on the component applies the draft first too, as an
     // Arrow key does; the share with no scroll that ends a wheel run steps nothing and leaves the draft. Elsewhere the

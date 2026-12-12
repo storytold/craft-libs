@@ -4,7 +4,9 @@
 //! naming how many parts exist; [`info`] lists every part and [`decode_part`]
 //! decodes a chosen one. Pixel data is taken from the data window.
 
-use std::io::Cursor;
+mod image_stream;
+
+use std::io::{Cursor, Seek, SeekFrom};
 
 use exr::meta::MetaData;
 use exr::prelude::{
@@ -435,6 +437,19 @@ pub(crate) fn decode_channels(bytes: &[u8], index: usize, names: &[&str], limits
 
 /// Encode an image as named floating-point EXR channels using the requested compression.
 pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
+    let mut cursor = Cursor::new(Vec::new());
+    write_image(&mut cursor, src, plan, opts)?;
+    Ok(cursor.into_inner())
+}
+
+pub(crate) fn encode_to(out: impl std::io::Write + std::io::Seek, src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<(), CodecError> {
+    let mut stream = image_stream::ImageStream::new(out).map_err(|e| CodecError::encode(F, e))?;
+    write_image(&mut stream, src, plan, opts)?;
+    stream.seek(SeekFrom::End(0)).map_err(|e| CodecError::encode(F, e))?;
+    Ok(())
+}
+
+fn write_image(out: impl std::io::Write + Seek, src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<(), CodecError> {
     let img = src.converted(plan.layout, plan.sample);
     let (w, h) = (img.width() as usize, img.height() as usize);
     let layout = img.layout();
@@ -484,12 +499,10 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
             white: Vec2(white[0], white[1]),
         });
     }
-    let mut cursor = Cursor::new(Vec::new());
     let writer = image.write();
     #[cfg(target_arch = "wasm32")]
     let writer = writer.non_parallel();
-    writer.to_buffered(&mut cursor).map_err(|e| CodecError::encode(F, e))?;
-    Ok(cursor.into_inner())
+    writer.to_buffered(out).map_err(|e| CodecError::encode(F, e))
 }
 
 #[cfg(test)]
