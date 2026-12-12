@@ -66,6 +66,7 @@ where noted below.
 | [#2974](https://github.com/storytold/pdfcraft/pull/2974) | mtlcl410 | [bae6981](https://github.com/mtlcl410/pdfcraft/commit/bae69819594a6385a027fec1f67e6b3c36c259b4) | hayro-interpret `device.rs`, `x_object.rs`; hayro `renderer.rs` | Knockout groups (`/K true`) knock out: while one is innermost, fills, strokes, glyph outlines and shadings are drawn with `Compose::Copy` (weighted by coverage); an unmasked image's rectangle (`Device::knockout_image`) and a nested group's shape (an erase pass between `Device::begin_knockout_erase` and `end_knockout_erase`) are cleared before their layer composites; a transparency group drawn in a knockout group always gets a layer of its own. Masked images and stencils composite as before |
 | [#4898](https://github.com/storytold/pdfcraft/pull/4898) | KenM76 | [6a76d28](https://github.com/KenM76/pdfcraft/commit/6a76d280168ebad42198de184d03ac11bf31f647) | hayro-interpret `device.rs`, `ocg.rs`, `x_object.rs`; hayro `renderer.rs` | A non-isolated knockout group entered at full opacity, without a soft mask and with Normal blending, composites each element with the backdrop in the element's own blend mode: the group is drawn once per blend mode its elements use (`Device::begin_knockout_pass`, `end_knockout_pass`), each pass a layer composited in its mode, in which elements of other modes clear their shape; a shading in a knockout group clears only where it paints (`Compose::DestOut`), so a mesh or a `/BBox` no longer clears its whole path |
 | [#7665](https://github.com/storytold/pdfcraft/pull/7665) | alehel | [6276f86](https://github.com/alehel/pdfcraft/commit/6276f8665c87f830c3f950aa47f5af41f25f9558) | hayro-interpret `font/cid.rs` | Patch 107, vertical forms (PdfCraft #7167): for a font of an Adobe CJK collection (Japan1, GB1, CNS1, Korea1) that the PDF doesn't embed, a CID that is its character's vertical form draws the substitute's vertical glyph. A CID counts when the collection's UTF-16 `-V` CMap gives it for its character and the `-H` CMap gives another, or, for the few vertical forms only they name (Adobe-Japan1 CIDs 8270, 8279 and 8281), the UCS-2 `-V` and `-H` CMaps do. The glyph comes from the substitute's GSUB `vert` lookups (`vrt2` when it has no `vert`): single substitutions, directly or through an extension lookup, from the collection's script (`kana`, `hani`, `hang`), else `DFLT`, including a language system's required feature. A face without vertical forms draws the ordinary glyph; embedded fonts and text extraction are unchanged |
+| [#7757](https://github.com/storytold/pdfcraft/pull/7757) | jayzed80 | [5d79fe5](https://github.com/jayzed80/pdfcraft/commit/5d79fe5e27b792f5813d9cc335878abe9e33d77d) | hayro `lib.rs`, `renderer.rs` | Thin lines (PdfCraft #7097): a stroke widened to the one-pixel hairline is snapped to pixel centres so it inks whole pixels; strokes on the page's outer edges stay on the canvas, tiles share the page's snapping box, a dash pattern that only fits the unsnapped path strokes that path, and a Type 3 glyph restores the glyph flag instead of clearing it |
 
 Code comments label #2974's changes `Knockout patch (pdfcraft #2974)` instead of a number: the
 pull request numbers them hayro-interpret patch 39 and hayro patch 19, and PdfCraft may
@@ -84,6 +85,19 @@ Its tests are adapted in `crates/pdf/tests/interpretation/vertical_forms.rs`, wi
 fixture `Tiny-glyf.ttf` as the substitute instead of PdfCraft's bundled Inter. Two changes
 are not in #7665: the UCS-2 CMaps alone decide when a resolver lacks the UTF-16 ones, and a script
 that lists no vertical feature leaves the lookups to `DFLT`, then to every script of the face.
+
+#7757 (fixes PdfCraft #7097) was open in PdfCraft when it was ported, at 5d79fe5. Its comments keep the label `PdfCraft patch (#7097)`. A stroke
+widened to the one-pixel hairline is snapped to pixel centres (`snap_hairline` in hayro
+`renderer.rs`), so it inks one whole row or column instead of two half-grey ones. Points on the
+page's outer edges snap onto the last pixel instead of off the canvas; `render_into` computes
+that box once per page and scale (`snap_bounds`), so tiles share it; its far edge is the
+scaled size floored exactly as `render_size` floors it, so it never lies past the canvas. A dash pattern that fits
+the given path but not the snapped one strokes the given path, a hairline is rejected before
+snapping when even the snapped path could not reach the canvas, and a Type 3 glyph saves and
+restores the glyph flag instead of clearing it. In this tree `snap_bounds` also reaches the
+renderers of the CMYK-mask patch (`soft_mask_renderer`, `cmyk_luminosity`). Tests:
+`renderer::hairline_dash_tests` and `hairline_viewport_tests` in hayro. The PR's renderer-level
+tests (`crates/render/src/raster/tests/thin_lines.rs`) stay in PdfCraft.
 
 A craft-libs patch, labeled `Craft patch (CMYK masks)` in code comments,
 takes a luminosity soft mask whose group is DeviceCMYK from the group's inks: ISO 32000-2
