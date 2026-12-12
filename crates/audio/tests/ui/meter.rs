@@ -443,3 +443,39 @@ fn a_short_video_bridge_keeps_a_denser_scale_than_the_standard_one() {
     }
     assert!(denser, "some short bridge keeps a denser video scale");
 }
+
+/// Every painted zone, including the shaded floor, must stand out from the empty track.
+#[trial]
+fn meter_zones_contrast_with_the_well() {
+    use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, non_text_contrast_min};
+
+    let room = Rect::from_min_size(pos2(20.0, 20.0), vec2(20.0, 400.0));
+    let mut failures = Vec::new();
+    for theme in craft_theme::builtins() {
+        for mode in [Mode::Light, Mode::Dark] {
+            for contrast in [Contrast::Standard, Contrast::High] {
+                for look in [MeterLook::Standard, MeterLook::Video] {
+                    let mut fixture = Fixture::new(move |ui| {
+                        LevelMeter::new("Level", 0.0).show_at(ui, room);
+                    });
+                    fixture.root_value(look);
+                    fixture.room(vec2(120.0, 450.0)).theme_id(theme.id.clone()).theme(mode, contrast).settle();
+                    let mut painted = Vec::new();
+                    fills(&fixture.frame_shapes(), &mut painted);
+                    let well = painted.iter().find(|(rect, _)| *rect == room).expect("empty track").1;
+                    let zones = painted.iter().filter(|(rect, _)| room.contains_rect(*rect) && *rect != room);
+                    let mut count = 0;
+                    for (_, fill) in zones {
+                        count += 1;
+                        let ratio = contrast_ratio(Rgba::from(*fill), Rgba::from(well));
+                        if ratio < non_text_contrast_min(contrast) {
+                            failures.push(format!("{} {mode:?} {contrast:?} {look:?} {fill:?} on {well:?} {ratio:.2}", theme.id.as_str()));
+                        }
+                    }
+                    assert_eq!(count, if look == MeterLook::Video { 34 } else { 3 });
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} failing fills: {:?}", failures.len(), &failures[..failures.len().min(5)]);
+}

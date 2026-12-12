@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 
 use craft_behavior::{Axis, Metrics, PartKey, Proposal, Sense};
 use craft_theme::{
-    Mix as _, Stateful, Variant,
+    Mix as _, Rgba, Stateful, Variant, contrast_ratio, ensure_contrast, non_text_contrast_min,
     variant::{Emphasis, Tone},
 };
 use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, Name, Numeric, PaintUi, Props, Role, Styled as _};
@@ -29,8 +29,8 @@ pub struct LevelMeterStyle {
     thin: f32,
     /// The app's meter look ([`MeterLook`]).
     look: MeterLook,
-    /// What the video look's good zone darkens toward at the floor: the shadow's ink, opaque, in either mode.
-    shade: StyleColor,
+    /// The video look's shaded good tone at the floor, checked against the same well.
+    floor: Stateful<StyleColor>,
 }
 
 /// How meters and meter bridges draw, app-wide. An app sets it once at its root (`RootEnv::values`).
@@ -88,16 +88,44 @@ impl Component for LevelMeter {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: LevelMeterStyleKey) -> LevelMeterStyle {
-        let fill = |tone| cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look().fill;
+        // Solid variants are backgrounds elsewhere. Here they carry the reading against the sunken bar track.
+        let well = cx.tokens.color.surface.sunken;
+        let minimum = non_text_contrast_min(cx.contrast());
+        let fill = |tone| {
+            let mut fill = cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look().fill;
+            let states = &mut fill.off;
+            for ink in [&mut states.rest, &mut states.hover, &mut states.pressed] {
+                *ink = cx.color(ensure_contrast(Rgba::from(ink.egui()), well, minimum));
+            }
+            fill
+        };
+        let good = fill(Tone::Good);
+        let look = cx.env::<MeterLook>();
+        let mut floor = good.clone();
+        if look == MeterLook::Video {
+            // On a dark well the usual shadow can hide the bottom of the bar. Back off in the same
+            // increments as the gradient, keeping the corrected green if no shade passes.
+            let shadow = cx.color(cx.tokens.color.surface.shadow.with_alpha(u8::MAX));
+            let states = &mut floor.off;
+            for ink in [&mut states.rest, &mut states.hover, &mut states.pressed, &mut states.disabled] {
+                for step in (1..=SHADE_STEPS).rev() {
+                    let shaded = ink.mix(shadow, SHADE_AT_FLOOR * step as f32 / SHADE_STEPS as f32);
+                    if contrast_ratio(Rgba::from(shaded.egui()), well) >= minimum {
+                        *ink = shaded;
+                        break;
+                    }
+                }
+            }
+        }
         LevelMeterStyle {
             metrics: Metrics::new(),
             track: craft_ui::display::bar_track(cx),
-            good: fill(Tone::Good),
+            good,
             warn: fill(Tone::Warn),
             bad: fill(Tone::Bad),
             thin: cx.tokens.stroke.thin,
-            look: cx.env::<MeterLook>(),
-            shade: cx.color(cx.tokens.color.surface.shadow.with_alpha(u8::MAX)),
+            look,
+            floor,
         }
     }
 
@@ -181,7 +209,7 @@ impl Component for LevelMeter {
                 // The good zone shades in steps from a darker tone at the floor up to the good tone at the warning
                 // threshold, as production's meters did.
                 let top = cx.resolve(color);
-                let floor = top.mix(cx.style.shade, SHADE_AT_FLOOR);
+                let floor = cx.resolve(&cx.style.floor);
                 let whole = share(self.zones.warn).max(f32::EPSILON);
                 let steps = (b / whole * SHADE_STEPS as f32).ceil().max(1.0) as usize;
                 for step in 0..steps {
