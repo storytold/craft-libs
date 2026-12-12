@@ -12,7 +12,7 @@
 //! start of the first one, where the coding headers a header probe validates sit), a CR3's image
 //! tracks (keeping the raw track's coding headers and quantization maps, and the timed-metadata
 //! track where Canon puts the as-shot white balance), a RAF's CFA strip (keeping its compression
-//! header) and a Panasonic RW2's raw data. Formats whose header probe reads samples (NEF: masked
+//! header), an IIQ RawC sensor block and a Panasonic RW2's raw data. Formats whose header probe reads samples (NEF: masked
 //! columns; ORF: bit depth and CFA phase; PEF: dark borders; ARW6, for its header plan only: the
 //! start of every tile) and anything else get [`HeaderPlan::Whole`], as does a structure that is
 //! incomplete, inconsistent or keeps metadata inside its sample data: the plan never guesses.
@@ -216,7 +216,12 @@ fn plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     if !w.want(0, 16) {
         return w.into_plan().unwrap_or(HeaderPlan::Whole("file too short"));
     }
-    if crate::probe(bytes) == Some(RawFormat::Cr3) {
+    let format = crate::probe(bytes);
+    #[cfg(feature = "iiq")]
+    if format == Some(RawFormat::Iiq) && !preview {
+        return iiq_plan(bytes, loaded);
+    }
+    if format == Some(RawFormat::Cr3) {
         #[cfg(feature = "cr3")]
         return if is_cr3(bytes) { cr3_plan(bytes, loaded, preview) } else { HeaderPlan::Whole("CR3 structure") };
         #[cfg(not(feature = "cr3"))]
@@ -287,6 +292,34 @@ fn finish(len: u64, loaded: &Ranges, holes: &Ranges, meta: &Ranges, ready: impl 
     }
     let missing = holes.gaps(0, len).minus(loaded);
     if missing.is_empty() { ready() } else { HeaderPlan::Need(missing) }
+}
+
+// The RawC directory usually follows the sensor block. Ask for it
+// before walking TIFF so that the Exif MakerNote wrapping the whole
+// RawC never gets materialized. Keep the preview and all other metadata.
+#[cfg(feature = "iiq")]
+fn iiq_plan(bytes: &[u8], loaded: &Ranges) -> HeaderPlan {
+    let mut w = Want::new(bytes, loaded);
+    if !w.want(0, 20) {
+        return w.into_plan().unwrap_or(HeaderPlan::Whole("IIQ header"));
+    }
+    let Some(off) = ByteOrder::Little.read_u32(bytes, 16).map(|v| 8 + u64::from(v)) else { return HeaderPlan::Whole("IIQ directory") };
+    if !w.want(off, off + 8 + 4096 * 16) {
+        return w.into_plan().unwrap_or(HeaderPlan::Whole("IIQ directory"));
+    }
+    let Some((start, end)) = crate::iiq::sensor_range(bytes) else { return HeaderPlan::Whole("IIQ data ranges") };
+    let meta = match walk_tiff(&mut w, 0, bytes, &[]) {
+        Ok(m) => m,
+        Err(why) => return HeaderPlan::Whole(why),
+    };
+    if let Some(plan) = w.into_plan() {
+        return plan;
+    }
+    let mut holes = Ranges::new();
+    if end - start >= BULK {
+        holes.insert(start + HEAD, end);
+    }
+    finish(bytes.len() as u64, loaded, &holes, &meta, || HeaderPlan::Ready)
 }
 
 fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
@@ -412,7 +445,10 @@ fn walk_tiff(w: &mut Want, origin: u64, data: &[u8], extra: &[u16]) -> Result<Ra
                 }
             };
             let Some(value_end) = start.checked_add(total).filter(|&e| e <= len) else { continue };
-            if total > inline {
+            // RawC is itself the MakerNote at byte 8. Its out-of-line
+            // metadata is accounted for separately by sensor_range.
+            let rawc_note = tag == t::MAKER_NOTE && start == 8 && origin == 0 && data.get(8..16) == Some(b"IIIICwaR") && cfg!(feature = "iiq");
+            if total > inline && !rawc_note {
                 spans.push((at(start), at(value_end)));
             }
             let child = matches!(tag, t::SUB_IFDS | t::EXIF_IFD | t::GPS_IFD | t::INTEROP_IFD) || extra.contains(&tag);
@@ -566,7 +602,7 @@ fn raf_plan(bytes: &[u8], loaded: &Ranges) -> HeaderPlan {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Run a plan to its end, loading from `file` what it asks for; the buffer's unloaded bytes are `fill`.

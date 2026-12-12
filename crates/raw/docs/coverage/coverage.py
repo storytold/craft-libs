@@ -56,6 +56,8 @@ def classify(maker, camera, ext_field):
     """(class, format, reason) from the format rules alone."""
     es = exts(ext_field)
     for e in es:
+        if e == "IIQ" or (e == "TIF" and maker == "Phase One"):
+            return "unverified", e, "Phase One / Leaf RawC decoder (little-endian Bayer)"
         if e == "DNG":
             return "unverified", "DNG", "DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)"
         if e == "CR2":
@@ -98,7 +100,7 @@ def classify(maker, camera, ext_field):
         return "preview", "CRW", "pre-CIFF CRW is not decoded"
     if e == "MRW":
         return "unverified", "MRW", "MRW decoder (12-bit packed, 16-bit words)"
-    if e in ("3FR", "FFF", "IIQ", "MOS", "KDC", "X3F", "RAW", "ORI"):
+    if e in ("3FR", "FFF", "MOS", "KDC", "X3F", "RAW", "ORI"):
         return "preview", e, f"{e} is opened from its embedded JPEG only"
     return "unsupported", e, f"{e or 'unknown'} is not imported"
 

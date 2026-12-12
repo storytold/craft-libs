@@ -9,14 +9,17 @@
 //! checking the code lengths, and the RGB IFD gives a reference for
 //! orientation, crop and colour. No external decoder is needed.
 //!
-//! Only black trims and sensor defects are interpreted here. The
-//! remaining factory calibration records are not applied.
+//! Sensor defects, black trims and measured split CCD response records
+//! are interpreted here. See docs/iiq.md for the calibration scope.
 //! See also DNG 1.7 ch. 7 for the representation of sensor defects.
 use crate::{
     BlackLevel, Camera, Cfa, ColorData, LevelSource, LevelSources, Limits, Mode, Opcode, OpcodeLists, Orientation, RawData, RawError, RawFormat,
     RawImage, Rect, Result,
 };
-use craft_tiff::Tiff;
+use craft_tiff::{ParseOptions, Tiff};
+use rayon::prelude::*;
+
+mod calibration;
 
 fn corrupt() -> RawError {
     RawError::Corrupt("invalid IIQ directory or data range".into())
@@ -52,7 +55,9 @@ impl<'a> Directory<'a> {
         word(&e[4..])
     }
     fn block(&self, tag: usize) -> Result<&'a [u8]> {
-        let e = self.entry(tag).ok_or_else(corrupt)?;
+        self.value(self.entry(tag).ok_or_else(corrupt)?)
+    }
+    fn value(&self, e: &[u8]) -> Result<&'a [u8]> {
         let start = word(&e[4..])?;
         self.base.get(start..).and_then(|b| b.get(..word(e).ok()?)).ok_or_else(corrupt)
     }
@@ -67,6 +72,30 @@ impl<'a> Directory<'a> {
         }
         v.iter().all(|x| x.is_finite()).then_some(v)
     }
+}
+
+/// Return the only range that a header read may omit. Reject overlaps
+/// with the directory itself or another out-of-line RawC value.
+pub(super) fn sensor_range(bytes: &[u8]) -> Option<(u64, u64)> {
+    let base = bytes.get(8..)?;
+    let dir = Directory::new(base, 16).ok()?;
+    let e = dir.entry(0x10f)?;
+    let start = word(&e[4..]).ok()?;
+    let end = start.checked_add(dir.block(0x10f).ok()?.len())?;
+    let off = word(base.get(8..)?).ok()?;
+    if start < 12 || (start < off + 8 + dir.entries.len() && end > off) {
+        return None;
+    }
+    for entry in dir.entries.as_chunks::<16>().0 {
+        let len = word(&entry[8..]).ok()?;
+        if len > 4 && word(entry).ok()? != 0x10f {
+            let at = word(&entry[12..]).ok()?;
+            if at < end && at.checked_add(len)? > start {
+                return None;
+            }
+        }
+    }
+    Some((8 + start as u64, 8 + end as u64))
 }
 
 // Read high bits first from little-endian 32-bit words.
@@ -171,7 +200,15 @@ fn sv2(bits: &mut Bits<'_>, row: &mut [u16]) -> Result<()> {
 fn predictive(bits: &mut Bits<'_>, row: &mut [u16], format: usize) -> Result<()> {
     let mut widths = [0; 2];
     let mut last = [0i32; 2];
+
     for group in row.chunks_mut(8) {
+        // The literal tail of S can contain linear 14-bit monitor
+        // values outside the companded range (CC0 4220, last six sites).
+        let max_code = match format {
+            5 if group.len() == 8 => 255,
+            8 => 65535,
+            _ => 16383,
+        };
         // Even and odd sites have independent predictors. A partial group
         // at the right edge is always literal, without a width prefix.
         for n in &mut widths {
@@ -181,7 +218,7 @@ fn predictive(bits: &mut Bits<'_>, row: &mut [u16], format: usize) -> Result<()>
             let k = j % 2;
             let n = widths[k];
             let code = if n == 14 { bits.take(16)? } else { last[k] + bits.take(n)? + 1 - (1 << (n - 1)) };
-            if !(0..=65535).contains(&code) {
+            if !(0..=max_code).contains(&code) {
                 return Err(RawError::Corrupt("IIQ predictor outside range".into()));
             }
             last[k] = code;
@@ -190,7 +227,7 @@ fn predictive(bits: &mut Bits<'_>, row: &mut [u16], format: usize) -> Result<()>
             *sample = match format {
                 8 => code as u16,
                 5 if code < 256 => (code * code) as u16,
-                _ => (code as u16).saturating_mul(4),
+                _ => (code as u16) << 2,
             };
         }
     }
@@ -221,12 +258,12 @@ fn pixels(dir: &Directory<'_>, width: usize, height: usize, format: usize, mode:
         return Err(RawError::Unsupported(format!("IIQ encoding {format}")));
     }
     let offsets = dir.block(0x21c)?;
-    let min_bits = if format == 6 { 3 } else { 5 };
-    if offsets.len() != height * 4 || (src.len() as u64) * 8 < count as u64 * min_bits {
+    // Include both range prefixes per group and the literal tail.
+    let groups = width / 8;
+    let tail = width % 8;
+    let row_bits = if format == 6 { 16 + groups * (8 * 3 + 5) + tail * 14 } else { groups * (8 * 5 + 2) + tail * 16 };
+    if offsets.len() != height * 4 || src.len() / height < 4 + 4 * row_bits.div_ceil(32) {
         return Err(corrupt());
-    }
-    if mode == Mode::Header {
-        return Ok(Vec::new());
     }
     // The bottom sensor half can be written in reverse or interleaved.
     // Sort for bounds, keeping the logical row number for placement.
@@ -238,20 +275,21 @@ fn pixels(dir: &Directory<'_>, width: usize, height: usize, format: usize, mode:
     }
     // Validate the row index and each physical size before reserving
     // the full mosaic. Even the shortest row has a trailer word.
+    let mut payloads = vec![&[][..]; height];
     for pair in order.windows(2) {
         let start = pair[0].0;
         let record = src.get(start..pair[1].0).ok_or_else(corrupt)?;
         let (payload, trailer) = record.split_last_chunk::<4>().ok_or_else(corrupt)?;
-        if word(trailer)? != record.len() || !payload.len().is_multiple_of(4) || (payload.len() as u64) * 8 < width as u64 * min_bits {
+        if (mode == Mode::Full && word(trailer)? != record.len()) || !payload.len().is_multiple_of(4) || payload.len() < row_bits.div_ceil(8) {
             return Err(corrupt());
         }
+        payloads[pair[0].1] = payload;
+    }
+    if mode == Mode::Header {
+        return Ok(Vec::new());
     }
     let mut out = vec![0; count];
-    for pair in order.windows(2) {
-        let (start, y) = pair[0];
-        let payload = &src[start..pair[1].0 - 4];
-        unpack(payload, &mut out[y * width..][..width], format)?;
-    }
+    out.par_chunks_exact_mut(width).zip(payloads).try_for_each(|(row, payload)| unpack(payload, row, format))?;
     Ok(out)
 }
 
@@ -279,12 +317,12 @@ fn correct_black(dir: &Directory<'_>, width: usize, height: usize, data: &mut [u
         let [a, b, c, d] = p.copied().unwrap_or_default();
         i16::from_le_bytes(if second { [c, d] } else { [a, b] }) as i32
     };
-    for (y, line) in data.chunks_exact_mut(width).enumerate() {
+    data.par_chunks_exact_mut(width).enumerate().for_each(|(y, line)| {
         for (x, v) in line.iter_mut().enumerate() {
             let offset = delta(rows.get(y), x >= mx) + delta(cols.get(x), y >= my);
             *v = (*v as i32 - offset).clamp(0, 65535) as u16;
         }
-    }
+    });
     Ok(())
 }
 
@@ -353,6 +391,17 @@ fn color(dir: &Directory<'_>) -> ColorData {
     color
 }
 
+fn outer_tiff(bytes: &[u8]) -> Result<Tiff> {
+    // The Exif MakerNote can encompass the entire RawC (including
+    // hundreds of megabytes of samples). Only IFD0 supplies camera tags.
+    Ok(Tiff::parse_with(bytes, &ParseOptions { follow_children: false, max_ifds: 1, value_budget: Some(1 << 20), ..Default::default() })?)
+}
+
+pub(super) fn preview(bytes: &[u8]) -> Option<Vec<u8>> {
+    let turns = Directory::new(bytes.get(8..)?, 16).ok()?.scalar(0x100).ok()?;
+    crate::preview::rgb_preview(&outer_tiff(bytes).ok()?, bytes, turns)
+}
+
 pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> {
     let dir = Directory::new(bytes.get(8..).ok_or_else(corrupt)?, 16)?;
     let width = dir.scalar(0x108)?;
@@ -367,20 +416,29 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     if w == 0 || h == 0 || x > width || y > height || w > width - x || h > height - y {
         return Err(corrupt());
     }
-    let tiff = Tiff::parse(bytes)?;
+    let tiff = outer_tiff(bytes)?;
     let format = dir.scalar(0x10e)?;
-    let mut samples = pixels(&dir, width, height, format, mode)?;
+
     // Clip in the same scale as the expanded samples.
     let white = match format {
         3 | 6 => 16383 << 2,
         5 => 255 * 255,
         _ => 65535,
     };
-    correct_black(&dir, width, height, &mut samples)?;
+
     let (black, source) = if dir.entry(0x21d).is_some() { (dir.scalar(0x21d)?, LevelSource::Metadata) } else { (0, LevelSource::Fallback) };
     if black >= white {
         return Err(corrupt());
     }
+    let orientation = Orientation::from_exif(match dir.scalar(0x100)? {
+        1 => 6,
+        2 => 3,
+        3 => 8,
+        _ => 1,
+    });
+    let mut samples = pixels(&dir, width, height, format, mode)?;
+    correct_black(&dir, width, height, &mut samples)?;
+    calibration::apply(&dir, width, &mut samples, black as u16, (x, y));
     let wb_multipliers = dir.floats::<3>(0x107).filter(|v| v.iter().all(|x| (0.01..100.).contains(x))).map(|v| v.map(|x| x / v[1]));
     // RGGB starts at the active origin, including on sensors with odd margins.
     let phase = ((y % 2) * 2 + x % 2) as u32;
@@ -399,12 +457,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         white: vec![white as f32],
         active_area: Rect::new(x, y, w, h),
         crop: Rect::new(0, 0, w, h),
-        orientation: Orientation::from_exif(match dir.scalar(0x100)? {
-            1 => 6,
-            2 => 3,
-            3 => 8,
-            _ => 1,
-        }),
+        orientation,
         color: color(&dir),
         wb_multipliers,
         linearized: false,
@@ -568,5 +621,106 @@ mod tests {
         assert!(crate::decode(&file(0, &[0; 15])).is_err());
         b[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(crate::decode(&b).is_err());
+    }
+
+    #[test]
+    fn header_rejects_duplicate_or_out_of_bounds_row_offsets() {
+        let mut bytes = file(8, &[0; 24]);
+        for off in [0u32, 8, 13, 24, u32::MAX] {
+            bytes[328..332].copy_from_slice(&off.to_le_bytes());
+            assert!(crate::probe_info(&bytes).is_err(), "row offset {off}");
+        }
+    }
+
+    #[test]
+    fn rejects_out_of_range_codes_instead_of_wrapping_the_tone_curve() {
+        for (format, value) in [(5, 256u16), (3, 16384)] {
+            let mut out = [0; 8];
+            let src = pack(format!("000000000000{value:016b}{}", "0".repeat(112)));
+            assert!(unpack(&src, &mut out, format).is_err());
+        }
+    }
+
+    #[test]
+    fn s_literals_can_include_linear_monitor_words() {
+        let mut out = [0; 2];
+        unpack(&0x00200100u32.to_le_bytes(), &mut out, 5).unwrap();
+        assert_eq!(out, [1024, 1024]);
+    }
+
+    #[test]
+    fn rawc_header_plan_skips_the_mosaic_even_inside_an_exif_note() {
+        let mut b = file(0, &vec![0; 512 * 1024]);
+        let end = b.len();
+        let ifd = word(&b[4..]).unwrap();
+        b[ifd..ifd + 2].copy_from_slice(&2u16.to_le_bytes());
+        b.truncate(end - 4);
+        b.extend([34665u16, 4, 1, 0].into_iter().flat_map(u16::to_le_bytes));
+        b.extend(((end + 12) as u32).to_le_bytes());
+        b.extend([0; 4]);
+        b.extend([1u16, 37500, 7].into_iter().flat_map(u16::to_le_bytes));
+        b.extend([512 * 1024u32, 8, 0].into_iter().flat_map(u32::to_le_bytes));
+        let (plan, buf, loaded) = crate::sparse::tests::run(&b, 32, 0xcc);
+        assert!(matches!(plan, crate::sparse::HeaderPlan::Ready));
+        assert!(!loaded.contains(0, b.len() as u64));
+        assert_eq!(crate::probe_info(&buf).unwrap(), crate::probe_info(&b).unwrap());
+    }
+
+    #[test]
+    fn two_tap_response_is_applied_above_the_pedestal_after_black_trims() {
+        // Uniform target. The right amplifier needs 0.95 times the signal.
+        let mut b = file(0, &[1978u16, 1978, 2026, 2026, 1973, 1973, 2019, 2019].into_iter().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+        b[8 + 400 + 20..8 + 400 + 32].copy_from_slice(&[0x419u32, 36, 32].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>());
+        b[8 + 400 + 32..8 + 400 + 68].copy_from_slice(
+            &[f32::from_bits(84297), 0., 0., -0.05, -0.05, 0., 0., 0., 25.].into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>(),
+        );
+        b[8 + 20 + 17 * 16 + 8..8 + 20 + 17 * 16 + 12].copy_from_slice(&68u32.to_le_bytes());
+        let raw = crate::decode(&b).unwrap();
+        assert_eq!(raw.data, RawData::U16(vec![1974; 8]));
+    }
+
+    #[test]
+    fn upright_rgb_preview_returns_in_sensor_order() {
+        let mut b = file(0, &[0; 16]);
+        let at = word(&b[4..]).unwrap();
+        b.truncate(at);
+        let start = at as u32 + 2 + 7 * 12 + 4;
+        b.extend(7u16.to_le_bytes());
+        for (tag, value) in [(256u16, 2), (257, 1), (258, 8), (262, 2), (273, start), (277, 3), (279, 6)] {
+            b.extend([tag, 4, 1, 0].into_iter().flat_map(u16::to_le_bytes));
+            b.extend(value.to_le_bytes());
+        }
+        b.extend([0; 4]);
+        b.extend([1, 2, 3, 4, 5, 6]);
+        let result = crate::embedded_preview(&b).unwrap();
+        let t = Tiff::parse(&result).unwrap();
+        let info = t.ifds[0].image().unwrap();
+        assert_eq!((info.width, info.height), (1, 2));
+        let chunk = info.single_chunk(result.len() as u64).unwrap();
+        assert_eq!(craft_tiff::image::chunk_bytes(&result, &chunk).unwrap(), [4, 5, 6, 1, 2, 3]);
+        assert!(crate::embedded_jpeg_preview(&b).is_none());
+        b.pop();
+        assert!(crate::embedded_preview(&b).is_none());
+    }
+
+    #[test]
+    fn hostile_rawc_ranges_and_every_truncation_are_bounded() {
+        let good = file(0, &[0; 16]);
+        for n in 0..good.len() - 18 {
+            assert!(crate::decode(&good[..n]).is_err());
+        }
+        let limits = Limits { max_samples: 8, ..Default::default() };
+        // Exercise the TIFF pointer, directory count, and every RawC
+        // size and offset, including the embedded calibration directory.
+        for at in [4, 16, 20, 416, 420, 436, 440].into_iter().chain((0..18).flat_map(|i| [36 + 16 * i, 40 + 16 * i])) {
+            for v in [0u32, 1, 65536, u32::MAX - 1, u32::MAX] {
+                let mut b = good.clone();
+                b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+                if let Ok(raw) = crate::decode_with(&b, &limits) {
+                    assert!(raw.data.len() <= limits.max_samples);
+                    assert_eq!(raw.info(), crate::probe_info_with(&b, &limits).unwrap());
+                }
+            }
+        }
     }
 }
