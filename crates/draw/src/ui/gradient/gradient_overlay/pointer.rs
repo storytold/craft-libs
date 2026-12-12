@@ -3,16 +3,16 @@
 
 use craft_behavior::geometry::turn_to_45;
 use craft_behavior::kurbo::Point;
-use craft_behavior::{Axis, CanvasView, PointerButton, PressPhase};
+use craft_behavior::{Axis, CanvasView, PartRef, PointerButton, PressPhase};
 use craft_keymap::Mods;
 use craft_ui::canvas::{CanvasSpace, Snap, context_click};
 use craft_ui::contract::{Cx, Edit as _, Focus as _, Pointer as _, Remember as _};
 use egui::Pos2;
 
 use super::GradientOverlay;
-use super::parts::{keyboard_order, part_ref, selection_of};
+use super::parts::{RADIUS, keyboard_order, part_ref, selection_of};
 use crate::ui::gradient::gradient_line::{MIN_MIDPOINT_GAP, project};
-use crate::ui::gradient::{GradientLine, LineGradient, LinePart};
+use crate::ui::gradient::{GradientLine, GradientStyle, LineGradient, LinePart};
 use craft_color_ui::ui::gradient::stops::{self, round_location};
 use craft_color_ui::ui::gradient::{Sampler, StopRef, StopRow, default_sampler};
 
@@ -21,6 +21,8 @@ use craft_color_ui::ui::gradient::{Sampler, StopRef, StopRow, default_sampler};
 pub(super) struct Held {
     part: LinePart,
     base: LineGradient,
+    /// The incoming press hit the painted radius circle, an alias for the end handle's length, not its angle.
+    on_radius: bool,
     /// An Alt-drag of a stop: the drag moves a copy of it.
     copy: bool,
     /// The selection before the press, restored when the press is cancelled.
@@ -36,6 +38,17 @@ struct Dragged {
     selected: Option<Option<StopRef>>,
     /// The dragged stop is torn off the line.
     torn: bool,
+}
+
+/// Scale the current axis by the change in distance to the painted circle's centre. Starting slightly inside the
+/// circle or on its opposite side keeps the handle on the original axis and does not jump at the start of the drag.
+fn radial_endpoint(line: GradientLine, center: Pos2, end: Pos2, origin: Pos2, pointer: Pos2) -> Point {
+    let radius = center.distance(end);
+    if radius == 0.0 {
+        return line.end;
+    }
+    let change = center.distance(pointer) - center.distance(origin);
+    line.start + (line.end - line.start) * f64::from((radius + change).max(0.0) / radius)
 }
 
 /// `p` moved to what the canvas snaps it to.
@@ -59,18 +72,21 @@ impl GradientOverlay<'_> {
             by_priority(|p| matches!(p, LinePart::Midpoint(_))),
             vec![LinePart::Line],
         ];
-        self.report.hovered = ranked.iter().flatten().copied().find(|part| hovered(cx, part));
-        for part in order {
-            let Some(result) = cx.part_if_declared(part_ref(part)) else { continue };
+        let radius: PartRef = RADIUS.into();
+        let radius_hovered = cx.part_if_declared(radius).is_some_and(|result| result.hovered);
+        self.report.hovered = ranked.iter().flatten().copied().find(|part| hovered(cx, part)).or(radius_hovered.then_some(LinePart::End));
+        for (key, part) in order.into_iter().map(|part| (part_ref(part), part)).chain([(radius, LinePart::End)]) {
+            let Some(result) = cx.part_if_declared(key) else { continue };
+            let on_radius = key == radius;
             let press = result.press;
             let (mods, view) = (press.mods, &space.view);
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary && !mods.cmd => {
-                    *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods));
+                    *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods, on_radius));
                     if let Some(selected) = selection_of(part) {
                         self.select(cx, Some(selected));
                     }
-                    if press.double_pressed() {
+                    if !on_radius && press.double_pressed() {
                         self.report.color_requested = self.color_request(value, part);
                         if let Some(held) = cx.press_slot::<Held>().as_mut() {
                             held.requested = self.report.color_requested.is_some();
@@ -81,7 +97,7 @@ impl GradientOverlay<'_> {
                     if start.button == PointerButton::Primary && !mods.cmd =>
                 {
                     if cx.press_slot::<Held>().is_none() {
-                        *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods));
+                        *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods, on_radius));
                     }
                     if cx.press_slot::<Held>().as_ref().is_some_and(|held| held.requested) {
                         continue;
@@ -115,7 +131,7 @@ impl GradientOverlay<'_> {
                 }
                 _ => {}
             }
-            if context_click(&press).is_some() {
+            if !on_radius && context_click(&press).is_some() {
                 self.report.context = Some(part);
                 if let Some(selected) = selection_of(part) {
                     self.select(cx, Some(selected));
@@ -125,10 +141,11 @@ impl GradientOverlay<'_> {
     }
 
     /// The press on `part` of `value`, taken now: the gradient and the selection it starts from.
-    fn held(&mut self, cx: &mut Cx<'_, Self>, part: LinePart, value: &LineGradient, mods: Mods) -> Held {
+    fn held(&mut self, cx: &mut Cx<'_, Self>, part: LinePart, value: &LineGradient, mods: Mods, on_radius: bool) -> Held {
         Held {
             part,
             base: value.clone(),
+            on_radius,
             copy: mods.alt && self.alt_copies && matches!(part, LinePart::Stop(_)),
             before: self.selection(cx),
             requested: false,
@@ -163,7 +180,12 @@ impl GradientOverlay<'_> {
     fn drag_to(&self, view: &CanvasView, snap: Option<&Snap>, held: &Held, origin: Pos2, pointer: Pos2, mods: Mods, tear_off: f32) -> Dragged {
         let base = &held.base;
         let mut out = Dragged { value: base.clone(), selected: None, torn: false };
-        match held.part {
+        if held.on_radius {
+            out.value.line.end = radial_endpoint(base.line, view.to_screen(base.line.start), view.to_screen(base.line.end), origin, pointer);
+            return out;
+        }
+        let part = if self.style == GradientStyle::Radial && held.part == LinePart::Start { LinePart::Line } else { held.part };
+        match part {
             LinePart::Start | LinePart::End => {
                 let (fixed, moved) = match held.part {
                     LinePart::Start => (base.line.end, &mut out.value.line.start),
@@ -218,5 +240,74 @@ impl GradientOverlay<'_> {
         let screen = GradientLine { start: point(view.to_screen(line.start)), end: point(view.to_screen(line.end)) };
         let (t, distance) = project(&screen, point(p), self.reverse);
         (t, distance as f32)
+    }
+}
+
+#[cfg(all(test, feature = "screen-testing"))]
+mod tests {
+    use super::*;
+    use craft_color_ui::ui::gradient::{ColorStop, GradientStops};
+    use craft_theme::Srgba;
+    use craft_ui::canvas::Canvas;
+    use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+    use craft_ui::testing::{Fixture, trial};
+    use egui::{Vec2, vec2};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    fn drag(style: GradientStyle, from: impl FnOnce(Pos2, f32) -> Pos2, by: Vec2) -> (GradientLine, GradientLine, usize) {
+        let original = GradientLine::new(Point::new(240.0, 200.0), Point::new(340.0, 200.0));
+        let black = Srgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+        let stops = GradientStops::new(vec![ColorStop::new(0.0, black), ColorStop::new(1.0, black)]);
+        let value = Rc::new(RefCell::new(LineGradient::new(original, stops)));
+        let commits = Rc::new(Cell::new(0));
+        let screen = Rc::new(Cell::new((Pos2::ZERO, 0.0)));
+        let (held, count, geometry) = (Rc::clone(&value), Rc::clone(&commits), Rc::clone(&screen));
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+            let center = view.to_screen(original.start);
+            geometry.set((center, center.distance(view.to_screen(original.end))));
+            Canvas::new("Document").view(view).show(ui, |ui, body| {
+                let mut value = held.borrow_mut();
+                let out = GradientOverlay::new("Gradient", Bind::bound(&mut *value)).style(style).show_at(ui, body.rect);
+                count.set(count.get() + usize::from(out.edit.events.committed().is_some()));
+            });
+        });
+        fixture.settle();
+        let (center, radius) = screen.get();
+        fixture.drag_at(from(center, radius), by).settle();
+        (original, value.borrow().line, commits.get())
+    }
+
+    #[trial]
+    fn radial_center_translates_both_ends_once() {
+        let by = vec2(30.0, 20.0);
+        let (before, after, commits) = drag(GradientStyle::Radial, |center, _| center, by);
+        let delta = Point::new(f64::from(by.x), f64::from(by.y)) - Point::ORIGIN;
+        assert_eq!(after, GradientLine::new(before.start + delta, before.end + delta));
+        assert_eq!(commits, 1);
+
+        let (before, after, commits) = drag(GradientStyle::Linear, |center, _| center, by);
+        assert_eq!(after, GradientLine::new(before.start + delta, before.end));
+        assert_eq!(commits, 1);
+    }
+
+    #[trial]
+    fn radial_circle_changes_radius_without_turning() {
+        for outward in [vec2(-1.0, 0.0), vec2(0.0, 1.0)] {
+            let (before, after, commits) = drag(GradientStyle::Radial, |center, radius| center + outward * (radius - 2.0), outward * 50.0);
+            assert_eq!(after.start, before.start);
+            assert_eq!(after.end, before.end + craft_behavior::kurbo::Vec2::new(50.0, 0.0));
+            assert_eq!(commits, 1);
+        }
+
+        let (before, after, commits) = drag(GradientStyle::Radial, |center, radius| center + vec2(0.0, radius / 2.0), vec2(0.0, 50.0));
+        assert_eq!(after, before);
+        assert_eq!(commits, 0);
+
+        let (before, after, commits) = drag(GradientStyle::Angle, |center, radius| center + vec2(-radius, 0.0), vec2(-50.0, 0.0));
+        assert_eq!(after, before);
+        assert_eq!(commits, 0);
     }
 }
