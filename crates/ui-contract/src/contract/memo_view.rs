@@ -53,7 +53,8 @@ use std::sync::Arc;
 ///   room, whether it starts that body's flow and the gap a `Stack` body leaves before it), compared for every view and
 ///   for each kind of run on its own;
 /// - what the scope around it hands down beyond those (enabled, read-only, size, ink, the command chain, motion, every
-///   app value, and the rest of `Scoped::scope_key`), in the key;
+///   app value, and the rest of `Scoped::scope_key`), in the key. Resize geometry enters the key when a real or
+///   sizing run read the corresponding value;
 /// - the framework inputs it reads outside its props (`runtime::inputs`: the modifiers, the pointer, the keys held, the
 ///   window facts, the keyboard layout, the keymap, a drag, the focus, the open layers, the requests to collections,
 ///   the scroll view of a nested `Lazy`): a change of one runs only the views that read it;
@@ -179,7 +180,7 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
             (env, None)
         };
         let id = lazy.id(ui, &env);
-        let (key, follows) = Self::key(&ctx, &env, &props, show);
+        let (key, follows) = Self::key(&ctx, &env, id, &props, show);
         let on_line = super::lazy::children_on_line(&ctx, &env, id, ui.is_sizing_pass());
         let wrap_line = crate::layout::view_line(ui, &env, id);
         let shown = lazy.run_keyed((ui, env.clone()), std::any::type_name::<P>(), crate::runtime::lazy::Key::Memo(key), |ui, run| {
@@ -200,6 +201,12 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
                     scoped.start_view_room(id, (flow, cell, wrap_line), crate::layout::view_fill_axis(&ctx, &env), on_line);
                     scoped.view_version = match layout {
                         Some(layout) => Some(u128::from(layout)),
+                        None if env.values.has_read_keys() => {
+                            let mut version = MemoKey::of_view(&ctx);
+                            version.write(&key.to_le_bytes());
+                            env.values.read_key(&mut version, None);
+                            (follows && version.follows()).then(|| version.finish())
+                        }
                         None => follows.then_some(key),
                     };
                 }),
@@ -230,14 +237,19 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
     /// and what the scope hands down beyond its style inputs (`Scoped::scope_key`). Two `fn`s the compiler merged into
     /// one address differ in their props type or show the same. The flag says whether the key follows every input it
     /// holds (`MemoKey::follows`).
-    fn key(ctx: &egui::Context, env: &Env, props: &P, show: fn(&mut P, &mut Ui) -> R) -> (u128, bool) {
+    fn key(ctx: &egui::Context, env: &Env, id: egui::Id, props: &P, show: fn(&mut P, &mut Ui) -> R) -> (u128, bool) {
         let mut key = MemoKey::of_view(ctx);
         key.feed_hash(&P::identity());
         key.write(&(show as usize).to_le_bytes());
         // A run inside an inspected region records the steps that a replay adds to the region.
         key.write(&[u8::from(crate::runtime::inspect::recording(ctx))]);
-        let (scope, scope_follows) = env.scope_key(ctx);
+        let (scope, scope_follows) = env.memo_scope_key(ctx);
         key.write(&scope.to_le_bytes());
+        if env.values.has_read_keys() {
+            let reads = crate::runtime::lazy::app_value_reads(ctx, id);
+            env.values.read_key(&mut key, Some(&reads));
+            crate::runtime::replay::note_app_values(ctx, &reads);
+        }
         props.key(&mut key);
         #[cfg(feature = "testing")]
         crate::runtime::measure::count_memo_key_bytes(ctx, key.bytes());

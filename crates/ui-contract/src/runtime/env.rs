@@ -816,9 +816,9 @@ impl Scoped {
     /// the flow facts, which its place compares): the scope's state (enabled, read-only, size, glyphs, ink, surface,
     /// wheel and a bar's area, directions), the containers around it (arena, roving group, view scale, collection item and row, inside
     /// label, footer slot, line length, scroll owner), the command chain, motion, the host's formats and date, and every
-    /// app value. Computed once per scope, on the first view that asks; the bytes it fed are counted then. The flag says
-    /// whether the key follows every input it holds (`MemoKey::follows`).
-    pub(crate) fn scope_key(&self, ctx: &Context) -> (u128, bool) {
+    /// eagerly keyed app value. Computed and counted once per scope. The flag says whether the key follows every
+    /// input it holds (`MemoKey::follows`).
+    pub(crate) fn memo_scope_key(&self, ctx: &Context) -> (u128, bool) {
         *self.scope_key.get_or_init(|| {
             use crate::contract::{MemoKey, MemoProps as _};
             let mut key = MemoKey::of_view(ctx);
@@ -854,6 +854,19 @@ impl Scoped {
             let _ = value_bytes;
             (key.finish(), key.follows())
         })
+    }
+
+    /// A key for caches that follow the whole scope, including inherited geometry.
+    pub(crate) fn scope_key(&self, ctx: &Context) -> (u128, bool) {
+        let (scope, follows) = self.memo_scope_key(ctx);
+        crate::runtime::replay::note_app_values(ctx, &AppValues::read_types());
+        if !self.values.has_read_keys() {
+            return (scope, follows);
+        }
+        let mut key = crate::contract::MemoKey::of_view(ctx);
+        key.write(&scope.to_le_bytes());
+        self.values.read_key(&mut key, None);
+        (key.finish(), follows && key.follows())
     }
 
     /// The flow facts of the enclosing body a memoized view shown in this scope is laid out by (`Flow`), without where
@@ -1133,7 +1146,7 @@ impl Env {
 
     /// A clone of the innermost app value, else `T::root()`. Large values hold an `Arc`.
     pub fn get<T: EnvValue>(&self) -> T {
-        self.values.get::<T>()
+        self.view().get::<T>()
     }
 
     /// The inherited group only; layer-local fields start fresh where the capture is installed.

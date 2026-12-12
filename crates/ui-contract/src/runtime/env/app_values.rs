@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// An app-defined value inherited down the tree like the library's own. `MemoProps`, because a memoized view under a
-/// scope that sets it keys on it (`MemoView`): its key follows every value the view can read.
+/// scope that sets it keys on it (`MemoView`).
 pub trait EnvValue: Clone + PartialEq + MemoProps + Send + Sync + 'static {
     /// A value that changes how components look is folded into the style key, so cached styles follow it.
     const AFFECTS_STYLE: bool = false;
@@ -47,6 +47,8 @@ struct ValueEntries {
     map: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
     /// How each value feeds a key, by type.
     keyers: HashMap<TypeId, Keyer>,
+    /// Geometry that only enters a memoized view's key when it read it.
+    read_keyers: HashMap<TypeId, Keyer>,
     /// The hash of each style-affecting value, by type.
     style: HashMap<TypeId, u64>,
     /// The hash of every style-affecting value, independent of the order they were set in.
@@ -68,6 +70,11 @@ impl ValueEntries {
 }
 
 impl AppValues {
+    /// Geometry that a memoized view keys on only when a run reads it.
+    pub(crate) fn read_types() -> [TypeId; 2] {
+        [TypeId::of::<super::ShellEntry>(), TypeId::of::<crate::contract::overlay::PopupRegion>()]
+    }
+
     /// Sets the value of type `T`.
     pub fn set<T: EnvValue>(&mut self, value: T) -> &mut Self {
         debug_assert!(
@@ -81,7 +88,8 @@ impl AppValues {
             None => entries.style.remove(&TypeId::of::<T>()),
         };
         entries.map.insert(TypeId::of::<T>(), Arc::new(value));
-        entries.keyers.insert(TypeId::of::<T>(), keyer::<T>);
+        let keyers = if Self::read_types().contains(&TypeId::of::<T>()) { &mut entries.read_keyers } else { &mut entries.keyers };
+        keyers.insert(TypeId::of::<T>(), keyer::<T>);
         entries.rehash();
         self
     }
@@ -91,12 +99,28 @@ impl AppValues {
         self.entries.style_hash
     }
 
-    /// Feeds every value into `key`, independent of the order they were set in: each value keys its own `MemoKey` (of
-    /// `key`'s view), and the sum of those keys is fed. Returns the bytes the values fed.
+    /// Feeds the eagerly keyed values into `key`, independent of the order they were set in.
     pub(crate) fn key(&self, key: &mut MemoKey) -> usize {
+        self.feed(key, self.entries.keyers.iter())
+    }
+
+    pub(crate) fn has_read_keys(&self) -> bool {
+        !self.entries.read_keyers.is_empty()
+    }
+
+    /// Feeds the geometry the view read, or all geometry for a layout key.
+    pub(crate) fn read_key(&self, key: &mut MemoKey, reads: Option<&[TypeId]>) -> usize {
+        match reads {
+            Some(reads) => self.feed(key, reads.iter().filter_map(|ty| self.entries.read_keyers.get_key_value(ty))),
+            None => self.feed(key, self.entries.read_keyers.iter()),
+        }
+    }
+
+    /// Each value keys its own child key; the sum keeps the result independent of iteration order.
+    fn feed<'a>(&self, key: &mut MemoKey, keyers: impl Iterator<Item = (&'a TypeId, &'a Keyer)>) -> usize {
         let (mut sum, mut bytes) = (0u128, 0);
-        for (ty, value) in &self.entries.map {
-            let Some(keyer) = self.entries.keyers.get(ty) else { continue };
+        for (ty, keyer) in keyers {
+            let Some(value) = self.entries.map.get(ty) else { continue };
             let mut one = key.child();
             one.feed_hash(ty);
             keyer(&**value, &mut one);
@@ -104,7 +128,9 @@ impl AppValues {
             bytes += one.bytes();
             key.absorb(&one);
         }
-        key.write(&sum.to_le_bytes());
+        if bytes != 0 {
+            key.write(&sum.to_le_bytes());
+        }
         bytes
     }
 
@@ -125,6 +151,9 @@ impl AppValues {
             entries.map.insert(*ty, Arc::clone(value));
             if let Some(keyer) = other.entries.keyers.get(ty) {
                 entries.keyers.insert(*ty, *keyer);
+            }
+            if let Some(keyer) = other.entries.read_keyers.get(ty) {
+                entries.read_keyers.insert(*ty, *keyer);
             }
             match other.entries.style.get(ty) {
                 Some(hash) => entries.style.insert(*ty, *hash),

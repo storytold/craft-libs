@@ -957,6 +957,21 @@ pub(crate) fn kept_output(ctx: &Context, id: Id) -> Option<Output> {
     with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.settled.as_ref()?.output.clone()))
 }
 
+/// The scoped geometry the kept real run and sizing runs read.
+pub(crate) fn app_value_reads(ctx: &Context, id: Id) -> crate::runtime::layout_memory::AppValueReads {
+    with(ctx, |store, _, _| {
+        let Some(entry) = store.entries.get(&id) else { return Default::default() };
+        let mut reads = crate::runtime::layout_memory::AppValueReads::new();
+        for (_, _, handed) in &entry.measures {
+            crate::runtime::layout_memory::extend_app_value_reads(&mut reads, &handed.app_values);
+        }
+        if let Some(run) = &entry.settled {
+            crate::runtime::layout_memory::extend_app_value_reads(&mut reads, &run.record.facts.app_values);
+        }
+        reads
+    })
+}
+
 /// The bindings the last real run of the memoized view `id` read, and whether it read a framework input, for a
 /// replay that layout memory records in place of the run.
 pub(crate) fn kept_reads(ctx: &Context, id: Id) -> Option<(Vec<BindKey>, bool)> {

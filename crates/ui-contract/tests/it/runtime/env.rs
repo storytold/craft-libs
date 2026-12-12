@@ -69,6 +69,188 @@ fn the_hit_reach_is_one_read_in_a_scope_and_from_the_context() {
     });
 }
 
+#[trial]
+fn resize_geometry_runs_only_memo_views_that_read_it() {
+    use craft_ui::contract::overlay::PopupRegion;
+    use craft_ui::contract::{MemoProps, MemoView};
+    use craft_ui::runtime::env::{BodyMode, ShellCx, ShellEntry, ShellRegions, WindowKey};
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
+    use egui::{Pos2, Rect, Ui, Vec2};
+
+    #[derive(MemoProps)]
+    struct UnrelatedResizeSlot;
+
+    #[derive(MemoProps)]
+    struct ResizeReader;
+
+    fn read_region(_: &mut ResizeReader, ui: &mut Ui) -> Option<f32> {
+        let _ = ui.allocate_space(Vec2::new(12.0, 10.0));
+        Env::of(ui).get::<PopupRegion>().0.map(|rect| rect.width())
+    }
+
+    fn nested_reader(_: &mut bool, ui: &mut Ui) -> Option<f32> {
+        MemoView::new("nested-reader", ResizeReader, read_region).show(ui).flatten()
+    }
+
+    #[derive(MemoProps)]
+    struct ShellResizeReader;
+
+    fn read_shell(_: &mut ShellResizeReader, ui: &mut Ui) -> Option<f32> {
+        let _ = ui.allocate_space(Vec2::new(12.0, 10.0));
+        Env::of(ui).view().get::<ShellEntry>().0.map(|shell| shell.regions().body.width())
+    }
+
+    let mut frames = Frames::new();
+    let frame = |frames: &mut Frames, width, shell_width, change_outer| {
+        frames.frame(vec![], |ui| {
+            with_env(
+                ui,
+                |scope| {
+                    let shell_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(shell_width, 100.0));
+                    let shell = ShellCx::new(WindowKey::main(), BodyMode::Normal, ShellRegions::new(shell_rect));
+                    scope.values.set(ShellEntry(Some(shell)));
+                    if let Some(width) = width {
+                        scope.values.set(PopupRegion::new(Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 100.0)))));
+                    }
+                },
+                |ui| {
+                    for index in 0..12 {
+                        MemoView::new(index, UnrelatedResizeSlot, |_, ui| {
+                            let _ = ui.allocate_space(Vec2::new(12.0, 10.0));
+                        })
+                        .show(ui);
+                    }
+                    let observed = MemoView::new("outer-reader", change_outer, nested_reader).show(ui).flatten();
+                    assert_eq!(observed, width, "the nested reader sees the current region");
+                    let observed_shell = MemoView::new("shell-reader", ShellResizeReader, read_shell).show(ui).flatten();
+                    assert_eq!(observed_shell, Some(shell_width), "the shell reader sees the current body width");
+                },
+            );
+        });
+    };
+    for _ in 0..4 {
+        frame(&mut frames, Some(140.0), 200.0, false);
+    }
+    // Changing only the outer props first makes it run while its inner reader can replay. The outer
+    // record must still take the inner reader's dependency on the region into the next frame.
+    frame(&mut frames, Some(140.0), 200.0, true);
+    for width in [Some(145.0), Some(150.0), None, Some(160.0)] {
+        frame(&mut frames, width, 200.0, true);
+        let runs = last_frame_memo_runs(&frames.ctx);
+        let calls: Vec<_> = runs.iter().filter(|(name, ..)| name.ends_with("::UnrelatedResizeSlot")).collect();
+        assert_eq!(calls.len(), 12, "every mounted slot was visible");
+        assert!(calls.iter().all(|(_, _, run)| *run == MemoRun::Replayed), "geometry-only resize reran an unrelated slot: {calls:?}");
+        assert!(runs.iter().any(|(name, _, run)| name.ends_with("::ShellResizeReader") && *run == MemoRun::Replayed));
+    }
+    frame(&mut frames, Some(160.0), 220.0, true);
+    let runs = last_frame_memo_runs(&frames.ctx);
+    assert!(runs.iter().any(|(name, _, run)| *name == "bool" && *run == MemoRun::Replayed), "the outer reader replayed: {runs:?}");
+}
+
+#[trial]
+fn kept_measure_follows_changed_popup_bounds() {
+    use craft_ui::contract::overlay::PopupRegion;
+    use craft_ui::contract::{Common, Component, Cx, MeasureCx, MemoView, Props as _, Role, Show as _};
+    use craft_ui::style::StyleCx;
+    use craft_ui_test_kit::contract::PlainStyle;
+    use egui::{Pos2, Rect, Response, Ui, Vec2};
+
+    #[derive(Component)]
+    struct RegionSized {
+        #[common]
+        common: Common,
+    }
+
+    impl Component for RegionSized {
+        const ROLE: Role = Role::GROUP;
+        type Style = PlainStyle;
+        type Output = Response;
+
+        fn style(_: &StyleCx<'_>, _: RegionSizedStyleKey) -> PlainStyle {
+            PlainStyle::default()
+        }
+
+        fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+            cx.kept((), || {
+                let region = cx.env.get::<PopupRegion>().0.expect("the fixture set a popup region");
+                Vec2::new(region.width(), 10.0)
+            })
+        }
+
+        fn finish(self, cx: Cx<'_, Self>) -> Response {
+            cx.response.clone()
+        }
+    }
+
+    fn measure(_: &mut bool, ui: &mut Ui) -> f32 {
+        RegionSized { common: Common::new() }.id_salt("region-sized").show(ui).rect.width()
+    }
+
+    let mut frames = Frames::new();
+    for (width, change_props) in [(32.0, false), (32.0, false), (32.0, true), (56.0, true), (32.0, true)] {
+        frames.frame(vec![], |ui| {
+            let shown = with_env(
+                ui,
+                |scope| {
+                    scope.values.set(PopupRegion::new(Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 100.0)))));
+                },
+                |ui| MemoView::new("kept-measure", change_props, measure).show(ui),
+            );
+            assert_eq!(shown, Some(width));
+        });
+    }
+}
+
+#[trial]
+fn popup_read_only_while_sizing_survives_a_discarded_draft() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::contract::overlay::PopupRegion;
+    use craft_ui::runtime::layout_memory;
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
+    use egui::{Id, Pos2, Rect, Ui, UiBuilder, Vec2};
+
+    fn view(_: &mut u8, ui: &mut Ui) {
+        if ui.is_sizing_pass() {
+            let region = Env::of(ui).get::<PopupRegion>().0.expect("the fixture set a popup region");
+            layout_memory::emit_width(ui.ctx(), Id::NULL.with("popup width"), region.width());
+        }
+        let _ = ui.allocate_space(Vec2::new(20.0, 10.0));
+    }
+
+    for drafted in [false, true] {
+        let mut frames = Frames::new();
+        for (step, width) in [32.0, 32.0, 32.0, 32.0, 56.0].into_iter().enumerate() {
+            frames.frame(vec![], |ui| {
+                with_env(
+                    ui,
+                    |scope| {
+                        scope.values.set(PopupRegion::new(Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 100.0)))));
+                    },
+                    |ui| {
+                        let room = Rect::from_min_size(ui.cursor().min, Vec2::new(160.0, 200.0));
+                        let cell = UiBuilder::new().max_rect(room).scope_id(ui.scope_id().with("sizing cell"));
+                        let ctx = ui.ctx().clone();
+                        let mut sizing = || {
+                            MemoView::new("popup", 0_u8, view).show(&mut ui.new_child(cell.clone().sizing_pass().invisible()));
+                            assert_eq!(layout_memory::width(&ctx, Id::NULL.with("popup width")), Some(width));
+                        };
+                        if drafted {
+                            layout_memory::taken_back_draft(&ctx, sizing);
+                        } else {
+                            sizing();
+                        }
+                        MemoView::new("popup", 0_u8, view).show(&mut ui.new_child(cell));
+                    },
+                );
+            });
+            if step == 3 {
+                let runs = last_frame_memo_runs(&frames.ctx);
+                assert!(runs.len() >= 2 && runs.iter().all(|(_, _, run)| *run == MemoRun::Replayed), "{runs:?}");
+            }
+        }
+    }
+}
+
 #[craft_ui::testing::trial]
 fn a_media_unit_reads_only_its_own_spelling() {
     use craft_behavior::quantity::is_unit_spelling;
