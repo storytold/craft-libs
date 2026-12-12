@@ -478,6 +478,26 @@ impl Reader {
                 }
             }
         }
+        // A paragraph without text is as tall as the formatting in effect at its mark (`\par`,
+        // `\cell`), as Word lays it out (#4386): that formatting is its mark's. A size set only
+        // in a group closed before the mark is no longer in effect, so it doesn't count.
+        if p.textless() {
+            let mut f = self.st.fmt.clone();
+            let (size, bold) = (f.size, f.bold);
+            drop_style_formatting(p.kind, &base, &mut f);
+            // Code drops a run's size and bold outright (its text takes the style's); a mark keeps
+            // its bold, and a size other than the Code style the document gets (`style_fmt`, not
+            // the file's): they are the empty paragraph's own.
+            if p.kind == Kind::Code {
+                if size != style_fmt(Kind::Code).size {
+                    f.size = size;
+                }
+                f.bold = bold;
+            }
+            if f != Fmt::default() {
+                p.mark = Some(Box::new(craft_flow::char_props(&f)));
+            }
+        }
         self.para_has = false;
         if self.st.intbl || in_cell {
             self.cell.push(FBlock::Para(p));
