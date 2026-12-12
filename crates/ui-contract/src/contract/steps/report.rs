@@ -303,7 +303,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         };
     }
     let parent = access::fold::owner_of(ctx, id).unwrap_or(id);
-    report_parts(core, input.decls, &access.nodes, &paint.faces, parent);
+    report_parts(core, input.decls, &mut access.nodes, &paint.faces, parent);
 }
 
 /// The declaration and the painted face of each of a component's parts, by part. For a part declared or painted more
@@ -352,15 +352,16 @@ impl<'a> PartIndex<'a> {
 
 /// The sub-nodes of a component's parts: the nodes its `access` declared, each with the face painted for it, then a
 /// node for every other face. `parent` is the node a part attaches to unless it names one (`SubNode::under`).
-pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &[SubNode], faces: &[FaceRecord], parent: Id) {
+pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &mut [SubNode], faces: &[FaceRecord], parent: Id) {
     let index = PartIndex::new(decls, faces);
     let mut seen = HashSet::with_capacity(nodes.len());
     for node in nodes {
         seen.insert(node.part);
-        report_sub(core, &index, node, index.face(node.part), parent);
+        let face = index.face(node.part);
+        report_sub(core, &index, node, face, parent);
     }
     for face in faces.iter().filter(|face| !seen.contains(&face.part)) {
-        report_sub(core, &index, &SubNode::new(face.part, face.role), Some(face), parent);
+        report_sub(core, &index, &mut SubNode::new(face.part, face.role), Some(face), parent);
     }
     for (decl, extras) in decls {
         let part = PartRef { key: decl.key, index: decl.index };
@@ -373,7 +374,7 @@ pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &[SubNode], 
         if let Some(key) = &extras.node_key {
             node.full_key(key.clone());
         }
-        report_sub(core, &index, &node, None, parent);
+        report_sub(core, &index, &mut node, None, parent);
     }
     #[cfg(feature = "testing")]
     crate::runtime::measure::count_part_reads(&core.ctx, index.reads.get());
@@ -389,11 +390,11 @@ fn item_share(core: &CxCore<'_>, id: Id, rect: Rect) -> Rect {
     if shown.is_positive() { shown } else { rect }
 }
 
-fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &SubNode, face: Option<&FaceRecord>, parent: Id) {
+fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face: Option<&FaceRecord>, parent: Id) {
     let key = (node.part.key, node.part.index);
     let result = core.results.get(&key);
     let declared = index.decl(node.part);
-    let mut node = node.clone();
+    // This is the last consumer of this pass's nodes. Attach the resolved facts in place.
     node.flags |= result.map_or(Flags::empty(), |result| result.flags);
     // A key set whole (`SubNode::full_key`) stays; a part name joins the owner's key, and an owner with none gives none.
     if node.key.is_none() {
@@ -412,7 +413,7 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &SubNode, face: Op
     let decl = SubDecl {
         owner: core.id,
         component: "",
-        node: &node,
+        node,
         rect,
         clip: crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, core.clip),
         enabled: core.resolved.enabled && node.enabled && face.is_none_or(|face| face.enabled),
