@@ -163,13 +163,11 @@ fn is_void(name: &str) -> bool {
 #[derive(Default)]
 struct SvgContext {
     stack: Vec<SvgScope>,
-    // Counts make an unmatched close constant time. A matching close visits
-    // only scopes it removes, so a long sequence of closes stays linear.
-    counts: [usize; 4],
-    // HTML elements opened outside SVG, each with the SVG stack height when it opened.
-    // An end tag for one of them also closes the SVG scopes opened inside it.
+    // Indexed heights let a close compare matching HTML and SVG elements without scanning either stack.
+    scope_heights: [Vec<usize>; 4],
+    // HTML elements with the SVG stack height when they opened, including children of integration points.
     html: Vec<(String, usize)>,
-    html_counts: HashMap<String, usize>,
+    html_positions: HashMap<String, Vec<usize>>,
     // Ordinary SVG elements with the height of the named scope that contains them.
     foreign: Vec<(String, usize)>,
     // Open positions per name, so an unmatched close never scans the foreign elements.
@@ -183,12 +181,12 @@ impl SvgContext {
 
     fn push(&mut self, scope: SvgScope) {
         self.stack.push(scope);
-        self.counts[scope as usize] += 1;
+        self.scope_heights[scope as usize].push(self.stack.len());
     }
 
     fn pop(&mut self) -> Option<SvgScope> {
         let scope = self.stack.pop()?;
-        self.counts[scope as usize] -= 1;
+        self.scope_heights[scope as usize].pop();
         while self.foreign.last().is_some_and(|(_, height)| *height > self.stack.len()) {
             self.pop_foreign();
         }
@@ -199,39 +197,35 @@ impl SvgContext {
         Some(scope)
     }
 
-    fn pop_html(&mut self) -> Option<usize> {
-        let (name, height) = self.html.pop()?;
-        if let Some(count) = self.html_counts.get_mut(&name) {
-            *count -= 1;
-            if *count == 0 {
-                self.html_counts.remove(&name);
+    fn pop_html(&mut self) {
+        let Some((name, _)) = self.html.pop() else { return };
+        if let Some(positions) = self.html_positions.get_mut(&name) {
+            positions.pop();
+            if positions.is_empty() {
+                self.html_positions.remove(&name);
             }
         }
-        Some(height)
     }
 
     fn open_html(&mut self, name: &str) {
         if name.is_empty() || matches!(name, "title" | "textarea") || is_void(name) {
             return;
         }
+        self.html_positions.entry(name.to_owned()).or_default().push(self.html.len());
         self.html.push((name.to_owned(), self.stack.len()));
-        *self.html_counts.entry(name.to_owned()).or_insert(0) += 1;
     }
 
-    /// An HTML end tag closes the nearest open element of its name, and the SVG scopes inside it.
-    fn close_html(&mut self, name: &str) {
-        if !self.html_counts.contains_key(name) {
-            return;
+    /// Close the HTML element and any SVG scopes that opened inside it.
+    fn close_html(&mut self, index: usize, height: usize) {
+        while self.html.len() > index {
+            self.pop_html();
         }
-        while let Some((open, _)) = self.html.last() {
-            let found = open == name;
-            let Some(height) = self.pop_html() else { break };
-            if found {
-                while self.stack.len() > height {
-                    let _ = self.pop();
-                }
-                break;
-            }
+        self.unwind_scopes(height);
+    }
+
+    fn unwind_scopes(&mut self, height: usize) {
+        while self.stack.len() > height {
+            let _ = self.pop();
         }
     }
 
@@ -260,9 +254,7 @@ impl SvgContext {
         if self.html.last().is_some_and(|(_, open_height)| *open_height >= height) {
             return false;
         }
-        while self.stack.len() > height {
-            let _ = self.pop();
-        }
+        self.unwind_scopes(height);
         while self.foreign.len() > index {
             self.pop_foreign();
         }
@@ -275,13 +267,25 @@ impl SvgContext {
         }
     }
 
-    fn close(&mut self, scope: SvgScope) {
-        if self.counts[scope as usize] != 0 {
-            while let Some(open) = self.pop() {
-                if open == scope {
-                    break;
-                }
+    fn close_element(&mut self, name: &str) {
+        let html = self.html_positions.get(name).and_then(|positions| {
+            let &index = positions.last()?;
+            self.html.get(index).map(|(_, height)| (index, *height))
+        });
+        if let Some(scope) = SvgScope::named(name) {
+            // An HTML child of a named SVG scope can have the same tag name.
+            // Close whichever matching element opened later.
+            if let Some(&height) = self.scope_heights[scope as usize].last()
+                && html.is_none_or(|(_, html_height)| html_height < height)
+            {
+                self.unwind_scopes(height - 1);
+                return;
             }
+        } else if self.close_foreign(name) {
+            return;
+        }
+        if let Some((index, height)) = html {
+            self.close_html(index, height);
         }
     }
 }
@@ -467,19 +471,22 @@ impl<'a, 'o> Lexer<'a, 'o> {
 
     fn start_context(&mut self, tag: &Tag<'_>, font_breakout: bool, dropped: bool) -> Option<&'static str> {
         let scopes = self.svg_scopes.as_mut()?;
-        let foreign = scopes.in_svg();
-        let named_scope = SvgScope::named(&tag.name);
+        let mut foreign = scopes.in_svg();
         if foreign && breaks_out_of_svg(&tag.name, font_breakout) {
             scopes.leave_svg();
-        } else if !dropped && !tag.self_close {
-            if let Some(scope) = named_scope.filter(|scope| foreign || *scope == SvgScope::Svg) {
-                scopes.push(scope);
-            } else if foreign {
-                scopes.open_foreign(&tag.name);
-            }
+            foreign = false;
         }
-        if !scopes.in_svg() && !dropped && named_scope.is_none() {
-            scopes.open_html(&tag.name);
+        if !dropped {
+            let scope = SvgScope::named(&tag.name).filter(|scope| foreign || *scope == SvgScope::Svg);
+            if !foreign && scope.is_none() {
+                scopes.open_html(&tag.name);
+            } else if !tag.self_close {
+                if let Some(scope) = scope {
+                    scopes.push(scope);
+                } else {
+                    scopes.open_foreign(&tag.name);
+                }
+            }
         }
         if !foreign {
             match tag.name.as_str() {
@@ -495,10 +502,8 @@ impl<'a, 'o> Lexer<'a, 'o> {
         let Some(scopes) = self.svg_scopes.as_mut() else { return };
         if scopes.in_svg() && matches!(name, "br" | "p") {
             scopes.leave_svg();
-        } else if let Some(scope) = SvgScope::named(name) {
-            scopes.close(scope);
-        } else if !scopes.close_foreign(name) {
-            scopes.close_html(name);
+        } else {
+            scopes.close_element(name);
         }
     }
 

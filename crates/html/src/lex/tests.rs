@@ -260,6 +260,49 @@ fn closing_an_html_link_inside_svg_keeps_the_integration_point() {
 }
 
 #[test]
+fn closing_same_named_html_and_svg_elements_uses_the_nearest_context() {
+    // Synthetic balanced markup: the middle element is HTML, between two true SVG scopes.
+    for name in ["desc", "foreignobject"] {
+        let open = format!("<{name}>");
+        let close = format!("</{name}>");
+        let src = format!(
+            "<svg>{open}{open}<svg>{open}Nested{close}<title><!-- caption -->Label</title></svg>{close}\
+             <textarea>Draft <!-- note --></textarea>{close}<title><!-- caption -->Diagram</title></svg>"
+        );
+        for (actual, draft) in
+            [(show(Lexer::with_html_text(&src, Options::default())), "T:Draft <!-- note -->"), (show(Lexer::new(&src)), "T:Draft ")]
+        {
+            assert_eq!(
+                actual,
+                [
+                    "<svg>",
+                    &open,
+                    &open,
+                    "<svg>",
+                    &open,
+                    "T:Nested",
+                    &close,
+                    "<title>",
+                    "T:Label",
+                    "</title>",
+                    "</svg>",
+                    &close,
+                    "<textarea>",
+                    draft,
+                    "</textarea>",
+                    &close,
+                    "<title>",
+                    "T:Diagram",
+                    "</title>",
+                    "</svg>",
+                ],
+                "{name}",
+            );
+        }
+    }
+}
+
+#[test]
 fn svg_breakout_and_unquoted_slash_select_the_correct_text_context() {
     let src = "<svg data=diagram/><title><b>SVG title</b></title><table><textarea><table>example</table></textarea></table>";
     assert_eq!(
