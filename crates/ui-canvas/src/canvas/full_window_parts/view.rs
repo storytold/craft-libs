@@ -137,9 +137,9 @@ impl FullWindowView {
         changed
     }
 
-    /// Applies a view command: the zoom commands (zoom in and out, fit on screen, 100 %), as
-    /// [`ViewCommands::apply`] runs them on the image. The rest (fill screen, the other zooms and the rotations) leave
-    /// the view as it is. Returns whether the view changed. Fit on screen refits on the rect and image size of the last
+    /// Applies a view command: the zoom commands (zoom in and out, fit on screen, fill screen, 100 %), as
+    /// [`ViewCommands::apply`] runs them on the image. The rest (the other zooms and the rotations) leave the view as
+    /// it is. Returns whether the view changed. Fit on screen refits on the rect and image size of the last
     /// settled pass, so the zoom it reports is the fitted one at once.
     pub fn apply(&mut self, command: ViewCommands) -> bool {
         match command {
@@ -156,7 +156,7 @@ impl FullWindowView {
                 ViewCommands::FitOnScreen.apply(&mut self.view, &target, None, self.pixels_per_point, &self.scheme);
                 *self != before
             }
-            ViewCommands::ActualPixels => {
+            ViewCommands::FillScreen | ViewCommands::ActualPixels => {
                 let target = self.target();
                 let changed = command.apply(&mut self.view, &target, None, self.pixels_per_point, &self.scheme) || self.fit;
                 self.fit = false;

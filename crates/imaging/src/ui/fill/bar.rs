@@ -5,6 +5,7 @@ use egui::{Response, Ui};
 use craft_behavior::IconId;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, IconButton};
+use craft_ui::canvas::NavigateBar;
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, Entry, NoValue, Outcome, Pattern, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Divider;
@@ -45,7 +46,12 @@ impl Outcome for FillBarOutput {
 ///   (px, 1..=5000).
 /// - **Lasso**: the four selection operations (New, Add, Subtract, Intersect), Expand and Contract with
 ///   their amount (px, 1..=100) and a Reset icon button for the fill area.
-/// - **Hand**, **Zoom**: no options.
+/// - **Hand**: 100%, Fit Screen and Fill Screen ([`NavigateBar::workspace_hand`]).
+/// - **Zoom**: Zoom In and Zoom Out over [`FillToolOptions::zoom_out`], Scrubby Zoom over
+///   [`FillToolOptions::scrubby_zoom`], then 100%, Fit Screen and Fill Screen ([`NavigateBar::workspace_zoom`]).
+///
+/// The view buttons are the canvas view commands, fired in the workspace's own scope: they change the workspace's
+/// canvas view, which applies them, and leave the Preview panel's zoom as it is.
 #[derive(Pattern)]
 pub struct FillBar<'a> {
     tool: FillTool,
@@ -101,7 +107,12 @@ impl<'a> FillBar<'a> {
                     reset_fill_area = true;
                 }
             }
-            FillTool::Hand | FillTool::Zoom => {}
+            FillTool::Hand => {
+                NavigateBar::workspace_hand().show(ui);
+            }
+            FillTool::Zoom => {
+                NavigateBar::workspace_zoom(Bind::bound(&mut options.zoom_out), Bind::bound(&mut options.scrubby_zoom)).show(ui);
+            }
         });
         FillBarOutput { response: shown.output.response, edit, reset_fill_area }
     }
