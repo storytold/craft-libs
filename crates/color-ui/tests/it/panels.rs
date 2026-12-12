@@ -1066,6 +1066,26 @@ fn a_fill_stroke_panels_warnings_keep_their_room_so_the_spectrum_holds_still() {
     assert_eq!(clean, warned, "the spectrum with no warning and with both");
 }
 
+/// The spectrum of the FillStroke layout grows with its panel up to a limit, and in a panel taller than that the Recent
+/// Colors stay next to it, with the empty room under them.
+#[trial]
+fn a_fill_stroke_panels_spectrum_stops_growing_in_a_tall_panel() {
+    let shown = |height: f32| {
+        let mut fixture = Fixture::new(|ui| {
+            let mut state = ColorPanelState::default();
+            let _ = ColorPanel::new(Bind::bound(&mut state), [RED, BLUE]).layout(ColorPanelLayout::FillStroke).recent(&[BLUE]).show(ui);
+        });
+        fixture.room(Vec2::new(300.0, height)).settle();
+        let ramp = fixture.by_label("Color Ramp").expect("the spectrum").rect;
+        let chip = fixture.by_label(&BLUE.to_hex()).expect("the recent color's chip").rect;
+        (ramp, chip)
+    };
+    let [short, tall, taller] = [260.0, 600.0, 900.0].map(shown);
+    assert!(tall.0.height() > short.0.height(), "the spectrum grows with its panel: {:?} then {:?}", short.0, tall.0);
+    assert_eq!(taller, tall, "the spectrum and the chip under it keep their places in a taller panel");
+    assert!((tall.1.top() - tall.0.bottom() - (short.1.top() - short.0.bottom())).abs() < 0.5, "the chip stays next to it: {tall:?}");
+}
+
 /// The out-of-gamut and web-color chips a panel shows, by their tips.
 fn shown_chips(fixture: &Fixture) -> (bool, bool) {
     let gamut = fixture.by_label("Out of gamut for printing: click for the nearest printable color").is_some();

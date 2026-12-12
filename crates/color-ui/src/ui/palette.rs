@@ -89,6 +89,8 @@ pub struct SwatchPalette<'a> {
     wells: bool,
     /// Whether the tables wrap to the width the host's other content sets instead of asking for every cell in a row.
     follow_width: bool,
+    /// The number of cells the grid keeps height for.
+    room_for: usize,
     drag: Option<TableMap>,
     /// The Other… cell: the key of its colour request and its name.
     other: Option<(String, Label)>,
@@ -163,6 +165,7 @@ impl<'a> SwatchPalette<'a> {
             spacing: SwatchSpacing::Touching,
             wells: true,
             follow_width: false,
+            room_for: 0,
             drag: None,
             other: None,
             recent: None,
@@ -182,6 +185,7 @@ impl<'a> SwatchPalette<'a> {
             spacing: SwatchSpacing::Touching,
             wells: true,
             follow_width: false,
+            room_for: 0,
             drag: None,
             other: None,
             recent: None,
@@ -225,6 +229,13 @@ impl<'a> SwatchPalette<'a> {
         self
     }
 
+    /// The number of cells the grid keeps height for (none by default), passed on to its `SwatchTable` as `room_for`:
+    /// a list that fills up does not make the palette taller until it holds more.
+    pub fn room_for(mut self, cells: usize) -> Self {
+        self.room_for = cells;
+        self
+    }
+
     /// The payload a cell drags, passed on to its `SwatchTable`.
     pub fn drag_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(&ListDrag<usize>) -> Option<P> + Send + Sync + 'static) -> Self {
         let map = Arc::new(map);
@@ -250,12 +261,28 @@ impl<'a> SwatchPalette<'a> {
 
     /// Shows the palette.
     pub fn show(self, ui: &mut Ui) -> SwatchPaletteOutput {
-        let SwatchPalette { label, mut color, swatches, selected_swatch, select_by_color, spacing, wells, follow_width, drag, other, recent } = self;
+        let SwatchPalette {
+            label,
+            mut color,
+            swatches,
+            selected_swatch,
+            select_by_color,
+            spacing,
+            wells,
+            follow_width,
+            room_for,
+            drag,
+            other,
+            recent,
+        } = self;
         let recent = recent.filter(|(_, colors)| !colors.is_empty());
         let recent_cells: Vec<(Label, Srgba)> =
             recent.iter().flat_map(|(_, colors)| colors.iter()).map(|color| (Label::from(color.to_hex()), *color)).collect();
         let name = label.clone();
-        let mut shown = Stack::new().show(ui, |ui, cx| {
+        // Tables that follow the width take the width of the palette, so the palette takes its column's: sized by its
+        // content it would stay one cell wide in a host that measures its content first, with a row for every cell.
+        let stack = if follow_width { Stack::new().fill_width() } else { Stack::new() };
+        let mut shown = stack.show(ui, |ui, cx| {
             let before = color.read(cx)?;
             let bound = before.same().copied().flatten();
             let preferred = selected_swatch.filter(|&index| index < swatches.len());
@@ -269,6 +296,7 @@ impl<'a> SwatchPalette<'a> {
                     .tips(true)
                     .wells(wells)
                     .follow_width(follow_width)
+                    .room_for(room_for)
                     .spacing(spacing)
                     .activate(ActivateOn::Click)
                     .space(SpaceAction::ActivateLead)

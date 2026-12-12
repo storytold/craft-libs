@@ -4,7 +4,7 @@
 
 use craft_behavior::{EditEvent, Mixed};
 use craft_theme::{ModelValues, Srgba};
-use craft_ui::choice::{Swatch, SwatchSpacing};
+use craft_ui::choice::{Swatch, SwatchRoom, SwatchSpacing};
 use craft_ui::contract::{Bind, Gap, LabelScheme, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::{Field, FieldGroup};
@@ -134,7 +134,7 @@ impl Body<'_> {
     }
 
     /// The Spectrum ramp (gray in Grayscale) with a tooltip naming the shown mode, at least as tall as its square end
-    /// boxes. A Cmd or Ctrl click recolors and picks nothing; a Shift click moves to the next mode.
+    /// boxes and at most four times that, so the rows under it stay next to it in a tall panel. A Cmd or Ctrl click recolors and picks nothing; a Shift click moves to the next mode.
     fn spectrum(&mut self, ui: &mut Ui) {
         let mode = self.shown_mode();
         let kind = if mode == ColorPanelMode::GrayscaleSlider { RampKind::Grayscale } else { RampKind::Spectrum };
@@ -166,7 +166,11 @@ impl Body<'_> {
             return;
         };
         Text::new(self.words.recent_colors.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+        let room = self.inputs.recent_room;
         if recent.is_empty() {
+            if room > 0 {
+                let _ = SwatchRoom::new(room).show(ui);
+            }
             return;
         }
         let labels = self.inputs.recent_labels;
@@ -180,7 +184,8 @@ impl Body<'_> {
         let mut palette = SwatchPalette::new(self.words.recent_colors.clone(), Bind::bound(&mut current), &swatches)
             .spacing(SwatchSpacing::Spaced)
             .wells(false)
-            .follow_width(true);
+            .follow_width(true)
+            .room_for(room);
         if let Some(setup) = self.inputs.recent_setup {
             palette = setup(palette);
         }
