@@ -2208,6 +2208,33 @@ fn a_band_header_is_tighter_than_the_ruled_one() {
     assert!(band_title.center().y < band_body.top(), "the title stands over the body: {band_title:?} {band_body:?}");
 }
 
+/// PhotoCraft's flat title strip (`DialogHeaderLook::Flat`): the title nearer the dialog's top than under the ruled
+/// row, on the close square's centre line, and the close square in the top end corner, while the body stays put.
+#[trial]
+fn a_flat_header_sets_the_close_square_in_the_corner() {
+    let (dialog, title, body) = header_rects(None);
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Paste Attributes").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+            Text::new("Video Attributes").show(ui);
+        });
+    });
+    fixture.root_value(craft_ui::dialog::DialogHeaderLook::Flat);
+    fixture.settle();
+    let flat_dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    let flat_title = fixture.by_role(craft_ui::contract::Role::HEADING).first().map(|d| d.rect).expect("the title is shown");
+    let flat_body = fixture.by_label("Video Attributes").expect("the body text").rect;
+    let close = fixture.by_label("Close").expect("the close square").rect;
+    assert!(flat_title.top() - flat_dialog.top() < title.top() - dialog.top(), "the title stands nearer the top: {flat_title:?} against {title:?}");
+    assert!((close.center().y - flat_title.center().y).abs() < 1.0, "the title is on the close square's centre line: {flat_title:?} {close:?}");
+    assert!(
+        close.top() - flat_dialog.top() < 1.5 && flat_dialog.right() - close.right() < 1.5,
+        "the close square is in the corner: {close:?} in {flat_dialog:?}"
+    );
+    assert!((close.width() - close.height()).abs() < 0.5, "the close square is square: {close:?}");
+    assert!(flat_body.top() - flat_dialog.top() <= body.top() - dialog.top() + 0.5, "the body stays put: {flat_body:?} against {body:?}");
+}
+
 /// The rects of a Save / Don't Save / Cancel dialog's buttons on Linux and the dialog's, with the app's
 /// `DialogFooterLook` when `look` names one, and the variants its buttons show.
 fn start_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, [Rect; 3], Vec<craft_theme::Variant>) {
