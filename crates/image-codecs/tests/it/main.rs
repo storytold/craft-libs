@@ -21,6 +21,8 @@ mod exr_cryptomatte;
 #[cfg(feature = "exr")]
 mod exr_multipart;
 #[cfg(feature = "exr")]
+mod exr_probe;
+#[cfg(feature = "exr")]
 mod exr_stream;
 mod fidelity;
 mod gif_frames;
