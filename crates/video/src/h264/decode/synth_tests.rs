@@ -864,6 +864,32 @@ fn a_frame_num_gap_takes_its_place_in_the_lists_of_a_b_picture() {
     }
 }
 
+/// When a damaged picture comes out, its error is there for [`Decoder::take_error`], also with
+/// worker threads: a caller that flushes and then asks misses none.
+#[test]
+fn the_error_of_a_picture_is_there_when_it_comes_out() {
+    let (head, _) = skip_stream(0);
+    let mut w = BitWriter::new();
+    slice_header(&mut w, &Pic { frame_num: 1, ref_idc: 2, mbs: vec![None; NMB], ..Default::default() }, false);
+    w.write_ue(1); // mb_skip_run
+    w.write_ue(31); // no mb_type (Table 7-13)
+    w.rbsp_trailing();
+    // (the next IDR picture sends the damaged one out)
+    let damaged = [nal(2, 1, &w.finish()), head.clone()].concat();
+    let mut dec = Decoder::with_threads(3);
+    for _ in 0..3000 {
+        dec.reset();
+        dec.decode(&head, 0).unwrap();
+        // (a call without data returns the pictures finished so far, without waiting)
+        let mut got = dec.decode(&damaged, 1);
+        while got.as_ref().is_ok_and(|pics| pics.iter().all(|p| p.pts != 1)) {
+            got = dec.decode(&[], 1);
+        }
+        let err = got.err().or_else(|| dec.take_error()).map(|e| e.to_string());
+        assert!(err.as_ref().is_some_and(|e| e.contains("mb_type")), "{err:?}");
+    }
+}
+
 /// An IDR picture followed by `pictures` reference P pictures of P_Skip macroblocks.
 fn skip_stream(pictures: u32) -> (Vec<u8>, Vec<Vec<u8>>) {
     let mut seed = 11u32;
