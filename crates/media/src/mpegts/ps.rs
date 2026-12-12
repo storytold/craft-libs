@@ -126,7 +126,15 @@ fn unwrap_time(epoch: &mut Unwrap, stream: &mut Option<Unwrap>, raw: i64) -> i64
 /// Length of the packet (pack header, system header, PES…) starting at `b` (which begins with a
 /// start code), `None` if it is not one.
 fn packet_len(b: &[u8]) -> Option<usize> {
-    if b.len() < 6 || b[0] != 0 || b[1] != 0 || b[2] != 1 {
+    if b.len() < 4 || b[0] != 0 || b[1] != 0 || b[2] != 1 {
+        return None;
+    }
+    // The program end code has no length field and can occupy the last four bytes. Other
+    // packets still need the following header bytes before their fields can be inspected.
+    if b[3] == 0xB9 {
+        return Some(4);
+    }
+    if b.len() < 6 {
         return None;
     }
     match b[3] {
@@ -143,7 +151,6 @@ fn packet_len(b: &[u8]) -> Option<usize> {
                 None
             }
         }
-        0xB9 => Some(4),
         0xBB..=0xFF => Some(6 + u16::from_be_bytes([b[4], b[5]]) as usize),
         _ => None,
     }

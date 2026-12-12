@@ -348,9 +348,9 @@ fn send_to_field(text_enabled: bool, action: AccessAction, data: AccessData) -> 
 /// reaches the field, or sets its value, only while the text part is enabled.
 #[trial]
 fn a_disabled_text_part_disables_its_owners_node_for_requests_that_act_on_it() {
-    let replace = |enabled| send_to_field(enabled, AccessAction::ReplaceSelectedText, AccessData::Value("Typed".into())).0;
-    assert!(replace(true).contains(&AccessAction::ReplaceSelectedText), "an enabled text part takes ReplaceSelectedText");
-    assert!(replace(false).is_empty(), "a disabled text part takes no ReplaceSelectedText");
+    let replace = |enabled| send_to_field(enabled, AccessAction::ReplaceSelectedText, AccessData::Value("Typed".into()));
+    assert_eq!(replace(true).1, "KeptTyped", "an enabled text part takes ReplaceSelectedText");
+    assert_eq!(replace(false), (Vec::new(), String::from("Kept")), "a disabled text part takes no ReplaceSelectedText");
     let set = |enabled| send_to_field(enabled, AccessAction::SetValue, AccessData::Value("Typed".into())).1;
     assert_eq!(set(true), "Typed", "an enabled text part takes the value");
     assert_eq!(set(false), "Kept", "a disabled text part keeps its value");
@@ -422,9 +422,9 @@ fn send_to_wrapper(text_enabled: bool, action: AccessAction, data: AccessData) -
 /// is enabled.
 #[trial]
 fn a_disabled_inner_text_part_disables_the_wrappers_node_for_requests_that_act_on_it() {
-    let replace = |enabled| send_to_wrapper(enabled, AccessAction::ReplaceSelectedText, AccessData::Value("Typed".into())).0;
-    assert!(replace(true).contains(&AccessAction::ReplaceSelectedText), "an enabled inner text part takes ReplaceSelectedText");
-    assert!(replace(false).is_empty(), "a disabled inner text part takes no ReplaceSelectedText");
+    let replace = |enabled| send_to_wrapper(enabled, AccessAction::ReplaceSelectedText, AccessData::Value("Typed".into()));
+    assert_eq!(replace(true).1, "KeptTyped", "an enabled inner text part takes ReplaceSelectedText");
+    assert_eq!(replace(false), (Vec::new(), String::from("Kept")), "a disabled inner text part takes no ReplaceSelectedText");
     let set = |enabled| send_to_wrapper(enabled, AccessAction::SetValue, AccessData::Value("Typed".into())).1;
     assert_eq!(set(true), "Typed", "an enabled inner text part takes the value");
     assert_eq!(set(false), "Kept", "a disabled inner text part keeps its value");

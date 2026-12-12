@@ -1,6 +1,14 @@
 use super::*;
 use craft_ui::testing::trial;
 
+#[trial]
+fn an_all_files_pattern_stays_a_bare_wildcard_on_the_portal() {
+    let (_, patterns) = wire(&Filter::new("files", &["*", "png"]));
+    assert!(patterns.iter().any(|(_, pattern)| pattern == "*"));
+    assert!(patterns.iter().any(|(_, pattern)| pattern == "*.png"));
+    assert!(!patterns.iter().any(|(_, pattern)| pattern == "*.*"));
+}
+
 /// A portal answer falls back to another dialog only when the portal failed: a quick code 2 is a
 /// dialog that never showed, a slow one is Esc, a queued cancel wins over a late answer, and a
 /// failed or empty answer is unavailable.
@@ -68,4 +76,49 @@ fn an_answer_of_another_shape_is_not_read() {
         let shape = uris.value_signature().to_string();
         assert!(answer_with(uris, None).is_err(), "{shape}");
     }
+}
+
+/// X11 windows identify themselves to the desktop portal as `x11:<xid>`, while Wayland (which
+/// would require `unsafe` xdg-foreign handles) and unparented dialogs send an empty identifier.
+#[trial]
+fn x11_windows_are_named_to_the_portal() {
+    use std::num::NonZeroU32;
+    use std::ptr::NonNull;
+
+    use raw_window_handle::{RawWindowHandle, WaylandWindowHandle, XcbWindowHandle, XlibWindowHandle};
+
+    assert_eq!(parent_id(Some(RawWindowHandle::Xlib(XlibWindowHandle::new(0x3a0000f)))), "x11:3a0000f");
+    let xcb_id = NonZeroU32::new(0x420000f).unwrap();
+    assert_eq!(parent_id(Some(RawWindowHandle::Xcb(XcbWindowHandle::new(xcb_id)))), "x11:420000f");
+    assert_eq!(parent_id(Some(RawWindowHandle::Wayland(WaylandWindowHandle::new(NonNull::dangling())))), "");
+    assert_eq!(parent_id(None), "");
+}
+
+/// The Save dialog shows the suggested name's stem and starts on its type; a dialog that keeps the
+/// extension (asked again for a name the document portal did not grant) shows the whole name and
+/// starts on the type picked before, even where an earlier type lists the same extension.
+#[trial]
+fn a_save_dialog_shows_the_stem_unless_it_keeps_the_extension() {
+    let mut dialog = FileDialog::save();
+    dialog.filters = vec![Filter::new("PNG", &["png"]), Filter::new("PDF", &["pdf"]), Filter::new("PDF, print", &["pdf"])];
+    dialog.file_name = Some("poster.pdf".into());
+    let shown = SaveRequest::new(&dialog, SaveHint::default(), String::new());
+    assert_eq!((shown.name.as_deref(), shown.current), (Some("poster"), Some(1)));
+    let again = SaveHint { keeps_extension: true, filter: Some(2) };
+    let shown = SaveRequest::new(&dialog, again, String::new());
+    assert_eq!((shown.name.as_deref(), shown.current), (Some("poster.pdf"), Some(2)));
+    let out_of_range = SaveHint { keeps_extension: true, filter: Some(3) };
+    assert_eq!(SaveRequest::new(&dialog, out_of_range, String::new()).current, Some(1));
+}
+
+/// An extension with a dot in it (`tar.gz`) picks the type that lists it whole, and a name ending
+/// with it is not ambiguous.
+#[trial]
+fn a_compound_extension_is_compared_whole() {
+    let mut dialog = FileDialog::save();
+    dialog.filters = vec![Filter::new("Zip", &["zip"]), Filter::new("Archive", &["tar.gz"])];
+    dialog.file_name = Some("backup.tar.gz".into());
+    assert_eq!(SaveRequest::new(&dialog, SaveHint::default(), String::new()).current, Some(1));
+    assert!(!is_ambiguous(&dialog.filters, Path::new("/s/backup.TAR.GZ")));
+    assert!(is_ambiguous(&dialog.filters, Path::new("/s/backup.gz")));
 }

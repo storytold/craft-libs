@@ -64,6 +64,18 @@ fn a_column_that_takes_its_room_leaves_the_next_column_its_least() {
 }
 
 #[trial]
+fn a_fill_column_with_a_least_keeps_it_where_its_share_is_less() {
+    const SIDEBAR: f32 = 200.0;
+    const SIDEBAR_AND_PAGE: &[ColumnWidth] = &[ColumnWidth::fill_at_least(1.0, SIDEBAR), ColumnWidth::fill(4.0)];
+    // The page column's word starts where the sidebar column ends.
+    let (side, page, _) = cells(SIDEBAR_AND_PAGE, 600.0, "Start");
+    assert!(page.left() - side.left() >= SIDEBAR - SNAP, "the sidebar keeps its least where its share by weight is narrower");
+    assert!(page.right() <= 600.0 + SNAP, "the other fill column takes what is left, inside the room");
+    let (wide_side, wide_page, _) = cells(SIDEBAR_AND_PAGE, 1500.0, "Start");
+    assert!(wide_page.left() - wide_side.left() > SIDEBAR + SNAP, "in a wide room the sidebar takes its share by weight");
+}
+
+#[trial]
 fn a_grid_that_fits_asks_no_column_for_its_least() {
     let (_, _, frames) = cells(HALVES, 400.0, "Exposure");
     assert!(shrink_least_runs(&frames.ctx).is_empty(), "a grid whose columns fit measures once");

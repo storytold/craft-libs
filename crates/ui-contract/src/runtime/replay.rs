@@ -200,8 +200,16 @@ pub(crate) struct Facts {
     pub(crate) sensors: IdSet,
     /// The screen rects the run's content follows the pointer in (`pointer::follows_pointer`).
     pub(crate) follows: Vec<Rect>,
+    /// The rects inside the run, in its layer's space, that show content the run left to a run after it (`hole`): a dock's
+    /// host view shown apart from its tree. The run painted nothing and placed nothing there, so a press held, or a tap,
+    /// that lies in one is not the run's (`lazy::settled`). Each goes on to as many records open around the run as also
+    /// close before the later run ([`Hole::outward`]); the records open around the later run hold its content.
+    pub(crate) holes: Vec<Hole>,
     /// The wheel takers the run registered (`wheel::register`): a share of the wheel for one runs it.
     pub(crate) takers: Vec<egui::Id>,
+    /// The run opened a `WheelScope::Bar` scope (`note_bar`): its fields' wheel takers hold the area the scope showed,
+    /// in screen space (`WheelTaker::field_area`), which a move of the record would leave behind, so it is pinned.
+    pub(crate) opens_bar: bool,
 }
 
 /// An overlay layer a run showed: its egui layer and its rect in screen space.
@@ -257,9 +265,10 @@ impl Record {
     }
 
     /// Whether the record replays only where it ran, at the offset and clip of its run: it shows an overlay, which a
-    /// host places in screen space by its anchor, so a move of the record is no move of the layer.
+    /// host places in screen space by its anchor, so a move of the record is no move of the layer; or it opens a bar
+    /// scope, whose area its fields' wheel takers hold as the scope showed it (`Facts::opens_bar`).
     pub(crate) fn pinned(&self) -> bool {
-        !self.facts.overlays.is_empty()
+        !self.facts.overlays.is_empty() || self.facts.opens_bar
     }
 }
 
@@ -336,7 +345,10 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             outer.facts.layers.extend(open.facts.layers.iter().copied());
             outer.facts.sensors.extend(open.facts.sensors.iter().copied());
             outer.facts.follows.extend(open.facts.follows.iter().copied());
+            // A hole is the outer record's too while that record also closes before the content shown in it runs.
+            outer.facts.holes.extend(open.facts.holes.iter().filter_map(Hole::outward_one));
             outer.facts.takers.extend(open.facts.takers.iter().copied());
+            outer.facts.opens_bar |= open.facts.opens_bar;
         } else {
             recorder.journal.clear();
         }
@@ -502,6 +514,9 @@ pub(crate) fn replay(ctx: &Context, record: &Record, shift: &RecordShift) {
         facts.reads.extend(record.facts.reads.iter().copied());
         facts.inputs.extend(record.facts.inputs);
         facts.wake = min_wake(facts.wake, record.facts.wake);
+        facts.opens_bar |= record.facts.opens_bar;
+        // The replayed record's holes reach the record around the replay as a close of its run would have passed them.
+        facts.holes.extend(record.facts.holes.iter().filter_map(Hole::outward_one).map(|hole| Hole { rect: shift.rect(hole.rect), ..hole }));
     });
 }
 
@@ -599,7 +614,15 @@ pub(crate) fn note_read(ctx: &Context, key: BindKey) {
 
 /// Notes that the running code read the framework input `input`.
 pub(crate) fn note_input(ctx: &Context, input: Input) {
+    crate::runtime::layout_memory::note_sensed(ctx, input);
     with_open(ctx, |facts| facts.inputs.insert(input));
+}
+
+/// An environment can outlive a pass (or its context). Only a live recorder in the originating context gets the read.
+pub(crate) fn note_env_input(owner: &pass_state::ContextOwner, input: Input) {
+    if any_open() {
+        pass_state::with_held_context(owner, |ctx| note_input(ctx, input));
+    }
 }
 
 /// Notes that the command scope instance `id` registered in the running code.
@@ -642,6 +665,44 @@ pub(crate) fn note_follows(ctx: &Context, rect: Rect) {
     with_open(ctx, |facts| facts.follows.push(rect));
 }
 
+/// A rect a record left to content a later run of the pass shows there (`Facts::holes`), and how many of the records
+/// open around the record also close before that run: the hole is theirs too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Hole {
+    pub(crate) rect: Rect,
+    pub(crate) outward: usize,
+}
+
+impl Hole {
+    /// The hole as the next record out holds it, if that record also closes before the content runs.
+    fn outward_one(&self) -> Option<Hole> {
+        self.outward.checked_sub(1).map(|outward| Hole { rect: self.rect, outward })
+    }
+}
+
+/// How many records are open around the running code: the depth a later [`hole`] counts from.
+pub fn open_depth(ctx: &Context) -> usize {
+    if any_open() && frame::running(ctx).is_some() { pass_state::with::<Recorder, _>(ctx, |recorder| recorder.open.len()) } else { 0 }
+}
+
+/// Notes that the running code leaves `rect` (its layer's space) to a later run of the pass that shows content there
+/// with `outer` records open around it ([`open_depth`] where that run happens: a dock's host view shown apart from the
+/// docked tree, `DockPanels::group_view_apart`). The records open now beyond those `outer` close before the content
+/// runs and paint and place nothing in `rect`, so a press held or a tap in `rect` runs the later content, not their
+/// views (`Facts::holes`): the innermost notes the hole, and each passes it outward on close, or on a replay, as far
+/// as those records reach. Not journaled.
+pub fn hole(ctx: &Context, rect: Rect, outer: usize) {
+    if !any_open() || frame::running(ctx).is_none() {
+        return;
+    }
+    pass_state::with::<Recorder, _>(ctx, |recorder| {
+        let open = recorder.open.len();
+        if let Some(innermost) = recorder.open.last_mut().filter(|_| open > outer) {
+            innermost.facts.holes.push(Hole { rect, outward: open - 1 - outer });
+        }
+    });
+}
+
 /// Notes that the running code registered the wheel taker `owner`, by a run or a replay.
 pub(crate) fn note_taker(ctx: &Context, owner: egui::Id) {
     with_open(ctx, |facts| facts.takers.push(owner));
@@ -650,6 +711,11 @@ pub(crate) fn note_taker(ctx: &Context, owner: egui::Id) {
 /// Notes that the running code recorded the layer stack entry `id`, by a run or a replay.
 pub(crate) fn note_layer(ctx: &Context, id: egui::Id) {
     with_open(ctx, |facts| facts.layers.push(id));
+}
+
+/// Notes that the running code opened a `WheelScope::Bar` scope (`Facts::opens_bar`).
+pub(crate) fn note_bar(ctx: &Context) {
+    with_open(ctx, |facts| facts.opens_bar = true);
 }
 
 /// Notes that the running code did something a replay cannot repeat.

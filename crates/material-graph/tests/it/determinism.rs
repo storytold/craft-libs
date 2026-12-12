@@ -24,6 +24,34 @@ fn bits(t: &Tex) -> Bits {
     (t.w, t.h, t.px.iter().flat_map(|p| p.map(f32::to_bits)).collect())
 }
 
+/// Compare the float representation directly, without allocating an image-sized bit vector.
+fn same_image_bits(a: Option<&Arc<Tex>>, b: Option<&Arc<Tex>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => (a.w, a.h) == (b.w, b.h) && a.px.iter().map(|p| p.map(f32::to_bits)).eq(b.px.iter().map(|p| p.map(f32::to_bits))),
+        _ => false,
+    }
+}
+
+#[test]
+fn image_comparison_keeps_float_bits_shape_and_missing_outputs() {
+    let image = |w, h, px: &[[u32; 4]]| Arc::new(Tex { w, h, px: px.iter().map(|p| p.map(f32::from_bits)).collect() });
+    let pixels = [[0x7fc0_0001, 0, 0x8000_0000, 0x3f80_0000], [0; 4]];
+    let a = image(2, 1, &pixels);
+    let b = image(2, 1, &pixels);
+    assert!(same_image_bits(Some(&a), Some(&b)), "identical NaN payloads compare equal");
+    for (channel, bits) in [(0, 0x7fc0_0002), (1, 0x8000_0000), (2, 0), (3, 0x3f80_0001)] {
+        let mut changed = pixels;
+        changed[0][channel] = bits;
+        assert!(!same_image_bits(Some(&a), Some(&image(2, 1, &changed))), "channel {channel}: every bit matters");
+    }
+    assert!(!same_image_bits(Some(&a), Some(&image(1, 2, &pixels))), "dimensions matter independently of pixel count");
+    assert!(!same_image_bits(Some(&a), Some(&image(2, 1, &pixels[..1]))), "a missing pixel differs even with matching dimensions");
+    assert!(same_image_bits(None, None));
+    assert!(!same_image_bits(Some(&a), None));
+    assert!(!same_image_bits(None, Some(&a)));
+}
+
 /// An image as (width, height, the bits of every component).
 type Bits = (usize, usize, Vec<u32>);
 
@@ -64,9 +92,8 @@ fn cached_and_uncached_evaluations_give_the_same_bytes() {
             not_reused.push(kind);
         }
         for r in [&first, &again] {
-            let same = keep.iter().all(|id| fresh.kept.get(id).map(|t| bits(t)) == r.kept.get(id).map(|t| bits(t)))
-                && fresh.errors == r.errors
-                && fresh.thumbs == r.thumbs;
+            let same =
+                keep.iter().all(|id| same_image_bits(fresh.kept.get(id), r.kept.get(id))) && fresh.errors == r.errors && fresh.thumbs == r.thumbs;
             if !same {
                 differ.push(kind);
             }

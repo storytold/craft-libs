@@ -74,8 +74,9 @@ hidden, when `ui` does not run. If the window is hidden, show it again before sh
 does not use egui. `D` is the app's document id. `CloseGuard::new(scope, modified)` takes the
 documents with unsaved changes in the order they are asked about. An empty list is already finished.
 
-The app shows the question for `current()` (craft-ui's `UnsavedChangesDialog`), passes the answer to
-`answer(CloseAnswer)`, or to `answer_all` when "Apply to All" is ticked, and acts on the
+The app shows the question for `current()`: craft-ui's `UnsavedChangesDialog` drawn in a pass, or on a
+dialog host `HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(scope, name))`, since the dialog
+itself borrows its open binding and cannot be hosted. It passes the answer to `answer(CloseAnswer)`, or to `answer_all` when "Apply to All" is ticked, and acts on the
 `GuardStep` it gets back:
 
 | Step | The app |
@@ -86,8 +87,8 @@ The app shows the question for `current()` (craft-ui's `UnsavedChangesDialog`), 
 | `Cancelled` | Drops the guard. Nothing more closes, and a quit does not happen. |
 | `Finished` | Finishes the operation. For `CloseScope::Quit`, it drops the guard and sends the root window `ViewportCommand::Close`; with nothing unsaved, `intercept_close` lets that close go on and the app calls `quit()` as above. |
 
-- For `CloseScope::Revert`, the prompt asks Revert and Cancel, and Revert answers
-  `CloseAnswer::DontSave`. On `Discard(doc)` the app reloads `doc` from its file instead of closing
+- For `CloseScope::Revert`, the prompt asks Cancel and Revert, and Revert answers
+  `CloseAnswer::DontSave`. Enter does not answer it: Cancel has the focus first. On `Discard(doc)` the app reloads `doc` from its file instead of closing
   it, then calls `discarded()`.
 - `CloseAnswer::Cancel` ends the whole operation. Documents already closed stay closed.
 - `answer_all` applies one answer to every remaining document, Save included. A canceled Save As

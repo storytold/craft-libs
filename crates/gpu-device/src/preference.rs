@@ -133,10 +133,9 @@ pub struct Selection {
 /// The adapter to draw with for `preference`, or `None` when no adapter is usable.
 ///
 /// - [`Preference::Auto`] and [`Preference::LowPower`] use [`choose`].
-/// - [`Preference::Adapter`] uses the usable entry that matches the key (the one exposing the most
-///   features when a driver lists it twice), with [`choose`]'s corrections; without one, or when
-///   it is an Intel Vulkan entry [`choose`] never draws with, the automatic choice and
-///   [`Notice::AdapterMissing`].
+/// - [`Preference::Adapter`] prefers a usable entry with the exact saved key, then a tolerant
+///   match, ordered by exposed features, with [`choose`]'s corrections over the full inventory;
+///   when no corrected match remains, the automatic choice and [`Notice::AdapterMissing`].
 /// - [`Preference::Software`] uses the first usable software adapter, with [`choose`]'s
 ///   corrections; without one, the automatic choice and [`Notice::NoSoftwareAdapter`].
 ///
@@ -149,8 +148,11 @@ pub fn select(candidates: &[Candidate], preference: &Preference) -> Option<Selec
             // An entry that reports no bus id matches any saved bus. When it is the same model on
             // the same driver it cannot be told apart from an older version of that driver, and
             // the correction draws with the entry exposing the most features.
-            let found =
-                candidates.iter().enumerate().filter(|(_, c)| c.usable && key.matches(c)).max_by_key(|(i, c)| (c.features, std::cmp::Reverse(*i)));
+            let found = candidates
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.usable && key.matches(c))
+                .max_by_key(|(i, c)| (AdapterKey::of(c) == *key, c.features, std::cmp::Reverse(*i)));
             let found = found.and_then(|(index, _)| drawn_with(candidates, index));
             if found.is_none() {
                 notices.push(Notice::AdapterMissing(key.clone()));
@@ -418,5 +420,18 @@ mod tests {
         let p: Preference = serde_json::from_str(r#"{"kind":"adapter","name":"x","backend":"vulkan"}"#).unwrap();
         assert_eq!(p, Preference::Adapter(AdapterKey { name: "x".into(), backend: "vulkan".into(), ..Default::default() }));
         assert!(serde_json::from_str::<Preference>(r#"{"kind":"fastest"}"#).is_err());
+    }
+
+    #[test]
+    fn an_exact_saved_driver_wins_over_a_more_capable_partial_match() {
+        let radv = gpu("AMD Radeon RX 6800M", Vulkan, DiscreteGpu, 0x1002, 0x73df, "0000:03:00.0", "RADV", "", 36);
+        let driverless = Candidate { driver: String::new(), features: 68, ..radv.clone() };
+        let key = AdapterKey::of(&radv);
+        let partial = AdapterKey { pci_bus_id: String::new(), driver: String::new(), ..key.clone() };
+        for (adapters, exact_index) in [(vec![radv.clone(), driverless.clone()], 0), (vec![driverless.clone(), radv.clone()], 1)] {
+            assert_eq!(select(&adapters, &Preference::Adapter(key.clone())), Some(Selection { index: exact_index, notices: vec![] }));
+            // Neither full key equals this older key. Tolerant matches still prefer more features.
+            assert_eq!(select(&adapters, &Preference::Adapter(partial.clone())), Some(Selection { index: 1 - exact_index, notices: vec![] }));
+        }
     }
 }

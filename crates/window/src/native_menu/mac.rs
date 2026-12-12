@@ -26,8 +26,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use objc2::{MainThreadMarker, sel};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType};
+use objc2::{ClassType, MainThreadMarker, sel};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType, NSPanel};
 use objc2_foundation::{NSBundle, NSLocale, NSObjectProtocol, NSString};
 
 use super::{AppMenu, Bar, Chosen, Handler, Held, Item, Menu, MenuKind, Node, Options, Platform, Shortcut, Wake};
@@ -90,8 +90,11 @@ fn handle_event(e: MenuEvent) {
         .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
         .map(|ev| {
             let flags = ev.modifierFlags();
+            let key_down = ev.r#type() == NSEventType::KeyDown;
             Chosen {
-                key_down: ev.r#type() == NSEventType::KeyDown,
+                key_down,
+                // Asked of key events only: AppKit raises for any other type.
+                repeat: key_down && ev.isARepeat(),
                 held: Held {
                     command: flags.contains(NSEventModifierFlags::Command),
                     control: flags.contains(NSEventModifierFlags::Control),
@@ -382,6 +385,12 @@ impl Installed {
         menu_tracking()
     }
 
+    pub(super) fn system_panel_has_keys(&self) -> bool {
+        MainThreadMarker::new()
+            .and_then(|mtm| NSApplication::sharedApplication(mtm).keyWindow())
+            .is_some_and(|window| window.isKindOfClass(NSPanel::class()))
+    }
+
     pub(super) fn take_began(&self) -> bool {
         take_menu_began()
     }
@@ -421,6 +430,13 @@ fn append(entries: &mut Entries, sub: &Submenu, nodes: &[Node]) -> muda::Result<
                     Platform::Zoom => PredefinedMenuItem::maximize(text),
                     Platform::BringAllToFront => PredefinedMenuItem::bring_all_to_front(text),
                     Platform::CloseWindow => PredefinedMenuItem::close_window(text),
+                    Platform::Undo => PredefinedMenuItem::undo(text),
+                    Platform::Redo => PredefinedMenuItem::redo(text),
+                    Platform::Cut => PredefinedMenuItem::cut(text),
+                    Platform::Copy => PredefinedMenuItem::copy(text),
+                    Platform::Paste => PredefinedMenuItem::paste(text),
+                    Platform::Delete => PredefinedMenuItem::delete(text),
+                    Platform::SelectAll => PredefinedMenuItem::select_all(text),
                 };
                 sub.append(&p)?;
             }

@@ -5,15 +5,15 @@ use super::group::MENU;
 use super::stack::{StackSection, StackSections};
 use super::tree::FrameRules;
 use super::{
-    DockCommands, DockGroup, DragUnit, GroupGrip, HANDLE, PanelDocument, PanelKey, PanelSpec, PanelSpecs, PanelTitle, SplitArea, Splitter, Titles,
-    WindowMenuRows,
+    DockCommands, DockGroup, DragUnit, GroupGrip, HANDLE, HeaderPlace, PanelDocument, PanelKey, PanelSpec, PanelSpecs, PanelTitle, SplitArea,
+    Splitter, Titles, WindowMenuRows,
 };
 use crate::buttons::Button;
 use crate::contract::SizeLimits;
 use crate::contract::{Bind, MemoKey, Props as _, Show as _, ShowContainer as _, Tracked, Validity};
 use crate::menu::{Menu, PanelRow};
 use crate::runtime::commands::CommandRef;
-use crate::runtime::env::Message;
+use crate::runtime::env::{Env, Message};
 use crate::tabs::PanelTabLook;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_behavior::dock::{Layout, Node, SplitSize};
@@ -71,6 +71,35 @@ fn columns(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (layout, layout_at) = data.value_at("dock", two_columns());
     let shown = layout.clone();
     dock(ui, layout_at.bind(layout), &shown, revision)
+}
+
+const PAIR_DEFAULT: SplitSize = SplitSize::FixedFirst(120.0);
+
+/// A pair whose first pane is 120 points wide: a drag keeps the points, and a double click on the divider sets the
+/// default back.
+#[story(SplitArea<'static, usize>, covers = [], drive = Drive::Custom(drag_handle))]
+fn a_pair_sized_in_points(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let size = *data.value("size", PAIR_DEFAULT);
+    let least = Env::of(ui).tokens.size.control.md;
+    let limits = move |_: &usize| SizeLimits::at_least(Vec2::splat(least));
+    // The rules read only `least`: it is their revision.
+    let area =
+        SplitArea::pair("Pair", Axis::X, (LAYERS, CHANNELS), size, FrameRules::new(&limits), u128::from(least.to_bits())).show(ui, |ui, body| {
+            for (anchor, rect) in body.group_frames::<usize>() {
+                let panels = titles(&[anchor]);
+                let active = panels[0].key;
+                DockGroup::new(anchor, Titles::from_content(panels), active).show_at(ui, rect, |_, _| ());
+            }
+        });
+    for event in area.output.pair_size() {
+        if let Some(next) = event.value() {
+            *data.value("size", PAIR_DEFAULT) = *next;
+        }
+    }
+    if area.output.reset.is_some() {
+        *data.value("size", PAIR_DEFAULT) = PAIR_DEFAULT;
+    }
+    area.output.edit.into()
 }
 
 #[story(SplitArea<'static, usize>, covers = [Mixed], drive = Drive::Custom(drag_handle))]
@@ -174,6 +203,23 @@ fn pill_tabs_and_the_panel_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// A group whose host items follow its tabs (`HeaderPlace::End`): a sequence's own controls after its tabs, in at most
+/// their share of the header, before the panel menu button.
+#[story(DockGroup<'static, usize>, covers = [Default])]
+fn a_group_with_an_end_header(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let panels = titles(&[LAYERS, CHANNELS]);
+    let rows = [DockCommands::FloatPanel, DockCommands::FloatGroup].map(|command| PanelRow::Command(CommandRef::from(command))).to_vec();
+    DockGroup::new(LAYERS, Titles::from_content(panels.clone()), panels[0].key)
+        .menu(move || rows.clone())
+        .extra(|ui, _| {
+            Button::new("New Sequence").show(ui);
+        })
+        .header_place(HeaderPlace::end(0.4))
+        .show(ui, |_, _| ())
+        .output
+        .into()
+}
+
 /// VectorCraft 0.24's group header (`DockConfig::tab_look(PanelTabLook::Block)`): the shown tab a square
 /// `surface.control` block as tall as the strip, the strip on `surface.canvas`, and the panel menu button in the
 /// strip's middle at its end.
@@ -185,6 +231,36 @@ fn block_tabs_and_the_panel_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput 
         .menu(move || rows.clone())
         .panel_menu_icon(IconId::new("menu"))
         .tab_look(PanelTabLook::Block)
+        .show(ui, |_, _| ())
+        .output
+        .into()
+}
+
+/// FilmCraft's group header (`DockConfig::tab_look(PanelTabLook::Underline)`): the strip on the panel surface, the
+/// shown tab's label underlined, and the panel menu button in the strip's middle at its end.
+#[story(DockGroup<'static, usize>, covers = [Default])]
+fn underlined_tabs_and_the_panel_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let panels = titles(&[LAYERS, CHANNELS]);
+    let rows = [DockCommands::FloatPanel, DockCommands::FloatGroup].map(|command| PanelRow::Command(CommandRef::from(command))).to_vec();
+    DockGroup::new(LAYERS, Titles::from_content(panels.clone()), panels[0].key)
+        .menu(move || rows.clone())
+        .tab_look(PanelTabLook::Underline)
+        .show(ui, |_, _| ())
+        .output
+        .into()
+}
+
+/// The dock's current group (`DockConfig::current_outline`, FilmCraft's dock): a `line.focus` rule across the top of its
+/// body, under its tab row and over the panel's own content.
+#[story(DockGroup<'static, usize>, covers = [Default])]
+fn the_current_group(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let panels = titles(&[LAYERS, CHANNELS]);
+    let rows = [DockCommands::FloatPanel, DockCommands::FloatGroup].map(|command| PanelRow::Command(CommandRef::from(command))).to_vec();
+    DockGroup::new(LAYERS, Titles::from_content(panels.clone()), panels[0].key)
+        .menu(move || rows.clone())
+        .panel_menu_icon(IconId::new("menu"))
+        .tab_look(PanelTabLook::Underline)
+        .current()
         .show(ui, |_, _| ())
         .output
         .into()

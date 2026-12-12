@@ -106,6 +106,84 @@ fn by_id(d: &Document, id: i64) -> ContentControl {
     controls(d).into_iter().find(|c| c.id == Some(id)).unwrap_or_else(|| panic!("control {id}"))
 }
 
+fn radio_choices() -> Document {
+    let mut doc = read(&package(&p(&format!(
+        "{}{}",
+        sdt(r#"<w:id w:val="1"/><w:alias w:val="North"/><w:tag w:val="Direction"/><w14:checkbox><w14:checked w14:val="0"/><w14:checkedState w14:val="25C9"/><w14:uncheckedState w14:val="25CB"/></w14:checkbox>"#, &t("○")),
+        sdt(r#"<w:id w:val="2"/><w:alias w:val="South"/><w:tag w:val="Direction"/><w14:checkbox><w14:checked w14:val="1"/><w14:checkedState w14:val="25C9"/><w14:uncheckedState w14:val="25CB"/></w14:checkbox>"#, &t("◉"))
+    )))).unwrap();
+    for r in doc.control_ranges(StoryRef::Body) {
+        let c = doc.control_mut(&r.start).unwrap();
+        c.radio = Some(craft_wordmodel::control::RadioState { form: 1, group: "Direction".into(), default_selected: c.title == "North" });
+    }
+    doc
+}
+
+#[test]
+fn radio_choices_require_an_explicit_noninteractive_conversion() {
+    let doc = radio_choices();
+    assert!(doc.has_radio_controls());
+    assert!(write(&doc).is_err(), "a radio group must not silently become independent editable checkboxes");
+    let options = craft_docx::WriteOptions { flatten_radio_controls: true, ..Default::default() };
+    let bytes = craft_docx::write_as_with_options(&doc, craft_docx::Flavor::Document, options).unwrap();
+    let xml = document_xml(&bytes);
+    assert!(!xml.contains("<w14:checkbox"), "{xml}");
+    assert_eq!(xml.matches(r#"<w:lock w:val="contentLocked"/>"#).count(), 2, "{xml}");
+    let restored = read(&bytes).unwrap();
+    let ranges = restored.control_ranges(StoryRef::Body);
+    assert_eq!(restored.control_text(&ranges[0]), "North ○");
+    assert_eq!(restored.control_text(&ranges[1]), "South ◉");
+    assert!(ranges.iter().all(|r| !r.control.lock.can_edit() && matches!(r.control.kind, ControlKind::RichText)));
+    assert!(doc.has_radio_controls(), "conversion must leave the native document editable");
+}
+
+#[test]
+fn radio_wrappers_at_every_table_level_require_explicit_conversion() {
+    use craft_wordmodel::Table;
+    use std::sync::Arc;
+
+    let mut radio = radio_choices().control_ranges(StoryRef::Body)[1].control.clone();
+    radio.title.clear();
+    radio.block = true;
+    let mut bypassed = Vec::new();
+    for nesting in [0, 1, 3] {
+        for level in ["table", "row", "cell"] {
+            let mut table = Table::new(1, 1, 144.0);
+            table.rows[0].cells[0].blocks = Document::from_text("◉").body;
+            let wrap = match level {
+                "table" => &mut table.controls,
+                "row" => &mut table.rows[0].controls,
+                _ => &mut table.rows[0].cells[0].controls,
+            };
+            wrap.open.push(radio.clone());
+            wrap.close = 1;
+            let mut blocks = vec![Arc::new(Block::Table(table))];
+            for _ in 0..nesting {
+                let mut outer = Table::new(1, 1, 144.0);
+                outer.rows[0].cells[0].blocks = blocks;
+                blocks = vec![Arc::new(Block::Table(outer))];
+            }
+            let mut doc = Document::new();
+            doc.body = blocks;
+            // Exercise the actual default writer, not just its preflight helper. Collect all
+            // bypasses so a regression names every structural level it silently converted.
+            if !matches!(write(&doc), Err(craft_docx::DocxError::RadioControls)) {
+                bypassed.push(format!("{level}, nesting={nesting}"));
+            }
+            let options = craft_docx::WriteOptions { flatten_radio_controls: true, ..Default::default() };
+            let bytes = craft_docx::write_as_with_options(&doc, craft_docx::Flavor::Document, options).unwrap();
+            let xml = document_xml(&bytes);
+            assert!(!xml.contains("<w14:checkbox"), "{level}, nesting={nesting}: {xml}");
+            let restored = read(&bytes).unwrap();
+            let controls = controls(&restored);
+            assert_eq!(controls.len(), 1, "{level}, nesting={nesting}");
+            assert!(!controls[0].lock.can_edit() && matches!(controls[0].kind, ControlKind::RichText));
+            assert!(restored.plain_text(StoryRef::Body).contains('◉'));
+        }
+    }
+    assert!(bypassed.is_empty(), "default export silently flattened radio wrappers: {bypassed:?}");
+}
+
 #[test]
 fn every_kind_reads_with_its_properties() {
     let d = read(&form()).unwrap();
@@ -346,7 +424,7 @@ fn toc_gallery_around_a_toc_whose_heading_is_in_a_block_control_round_trips() {
 #[test]
 fn word_toc_gallery_with_field_end_after_entries_round_trips_without_update() {
     let style = |s: &str, inner: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="{s}"/></w:pPr>{inner}</w:p>"#);
-    let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+    let begin = r#"<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="TocForm1"/><w:enabled/></w:ffData></w:fldChar></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
     let content = format!(
         "{}{}{}<w:p><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>",
         style("TOCHeading", &t("Contents")),
@@ -361,6 +439,7 @@ fn word_toc_gallery_with_field_end_after_entries_round_trips_without_update() {
         let xml = document_xml(&bytes);
         assert_eq!(xml.matches("<w:sdt>").count(), 1, "pass {pass}: {xml}");
         assert!(xml.contains(r#"<w:docPartGallery w:val="Table of Contents"/>"#), "pass {pass}: {xml}");
+        assert!(xml.contains(r#"w:fldCharType="begin"><w:ffData><w:name w:val="TocForm1"/>"#), "pass {pass}: {xml}");
         assert!(xml.find("</w:sdt>").unwrap() < xml.rfind(">Chapter One<").unwrap(), "pass {pass}: {xml}");
     }
 }
@@ -395,4 +474,45 @@ fn range_toc_without_control_stays_unwrapped_and_section_break_toc_control_hands
     assert!(d_sect.body[0].as_para().unwrap().section.is_some());
     let xml_sect = document_xml(&write(&d_sect).unwrap());
     assert!(xml_sect.contains("Chapter One") && xml_sect.contains("Section"), "{xml_sect}");
+}
+
+#[test]
+fn list_item_omits_empty_display_text_on_round_trip() {
+    let combo = sdt(
+        r#"<w:id w:val="41"/><w:comboBox><w:listItem w:value="Choose an item."/><w:listItem w:displayText="Option A" w:value="a"/></w:comboBox>"#,
+        &t("Choose an item."),
+    );
+    let dropdown = sdt(
+        r#"<w:id w:val="42"/><w:dropDownList><w:listItem w:value="Select one"/><w:listItem w:displayText="Option B" w:value="b"/></w:dropDownList>"#,
+        &t("Select one"),
+    );
+    let docx = package(&p(&format!("{combo}{dropdown}")));
+    let doc = read(&docx).unwrap();
+    let bytes = write(&doc).unwrap();
+    let xml = document_xml(&bytes);
+
+    assert!(!xml.contains(r#"w:displayText="""#), "empty w:displayText must be omitted: {xml}");
+    assert!(xml.contains(r#"<w:listItem w:value="Choose an item."/>"#), "{xml}");
+    assert!(xml.contains(r#"<w:listItem w:displayText="Option A" w:value="a"/>"#), "{xml}");
+    assert!(xml.contains(r#"<w:listItem w:value="Select one"/>"#), "{xml}");
+    assert!(xml.contains(r#"<w:listItem w:displayText="Option B" w:value="b"/>"#), "{xml}");
+
+    let back = read(&bytes).unwrap();
+    assert_eq!(
+        by_id(&back, 41).kind,
+        ControlKind::ComboBox {
+            items: vec![
+                ListItem { display: String::new(), value: "Choose an item.".into() },
+                ListItem { display: "Option A".into(), value: "a".into() },
+            ],
+            last_value: String::new(),
+        }
+    );
+    assert_eq!(
+        by_id(&back, 42).kind,
+        ControlKind::DropDown {
+            items: vec![ListItem { display: String::new(), value: "Select one".into() }, ListItem { display: "Option B".into(), value: "b".into() },],
+            last_value: String::new(),
+        }
+    );
 }

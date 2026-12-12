@@ -7,11 +7,11 @@ use super::title_row::{HeaderAction, HeaderStrength, MenuRows, TitleRow};
 use super::words::SectionWords;
 use crate::contract::overlay::Popup;
 use crate::contract::{
-    Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Gap, HeaderRegion, NoValue, Outcome, Pointer as _,
-    Props as _, REORDER_BAND, Role, SaveKey, Show as _, Sizing, WordSetCx as _, reorder,
+    Access, Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Gap, HeaderRegion, NoValue, Outcome, Pad,
+    Pointer as _, Props as _, REORDER_BAND, Role, SaveKey, Show as _, Sizing, WordSetCx as _, reorder,
 };
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{BandFill, ComponentStyle, StyleCx, SurfaceKind};
 use craft_behavior::{Metrics, PointerButton, PressPhase, Sense};
 use egui::{Id, Response, Ui};
 
@@ -52,6 +52,18 @@ impl Outcome for SectionOutput {
 /// The closure that fills a section's trailing header region.
 type Controls<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
+/// Which node a collapsible section's automation key names. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum SectionKeyOn {
+    /// The section's own node.
+    #[default]
+    Section,
+    /// The header's disclosure, the part a click opens and closes the section by; the section's own node gives the
+    /// key away, so the key names one node. FilmCraft's.
+    Disclosure,
+}
+
 /// An inline section of a panel that fills the width offered: a rule over a section-strength title row over a body. The open state is the container's own (it starts open), the caller's binding, or remembered across runs
 /// under a key; a fixed section is always open and shows the title alone.
 #[derive(crate::contract::Component, crate::contract::Props)]
@@ -74,6 +86,8 @@ pub struct Section<'a> {
     taken: Option<HeaderAction>,
     menu_opener: Option<Id>,
     nudged: Option<reorder::ItemMove>,
+    /// The section's resolved key, which its header's disclosure carries under `SectionKeyOn::Disclosure`.
+    key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> Section<'a> {
@@ -101,6 +115,7 @@ impl<'a> Section<'a> {
             taken: None,
             menu_opener: None,
             nudged: None,
+            key: None,
         }
         .label(title)
     }
@@ -159,11 +174,17 @@ impl<'a> Section<'a> {
     }
 
     /// The header's weight: `Section` by default, under a rule; `Caption`, `Subheading`, `Quiet` or `Overline` for a
-    /// heading over a group of controls, with no rule.
+    /// heading over a group of controls, with no rule; `Band` on a canvas-filled band across the section's width, its
+    /// content inset by the control padding.
     #[must_use]
     pub fn strength(mut self, strength: HeaderStrength) -> Self {
         self.strength = strength;
-        self.update_header(|header| header.rule_above(strength.ruled()));
+        let band = strength == HeaderStrength::Band;
+        self.update_header(|mut header| {
+            header.fill = band.then_some(BandFill::Surface(SurfaceKind::Canvas));
+            header.inset = if band { Pad::Control } else { Pad::None };
+            header.rule_above(strength.ruled())
+        });
         self
     }
 
@@ -197,7 +218,16 @@ impl Component for Section<'_> {
         Sense::empty()
     }
 
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        // Under `SectionKeyOn::Disclosure` the header's disclosure carries the key (`Container::header`).
+        if self.collapsible && cx.env.get::<SectionKeyOn>() == SectionKeyOn::Disclosure {
+            access.key_moved();
+        }
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let on_disclosure = cx.env.get::<SectionKeyOn>() == SectionKeyOn::Disclosure;
+        self.key = cx.resolved.automation_key.filter(|_| on_disclosure).map(std::sync::Arc::from);
         if self.props.header.is_some_and(|header| header.band == DragBand::Reorder) {
             self.nudged = reorder::take_move_item(&mut cx.core.intents);
         }
@@ -228,8 +258,14 @@ impl Container for Section<'_> {
     }
 
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        let row = TitleRow::new(cx.label()).strength(self.strength).level(SECTION_LEVEL).actions(self.actions.iter().copied());
-        let row = if self.collapsible { row.disclosure(Bind::bound(cx.open())) } else { row };
+        let row = TitleRow::new(cx.label()).heads_section().strength(self.strength).level(SECTION_LEVEL).actions(self.actions.iter().copied());
+        // Under `SectionKeyOn::Disclosure` a collapsible section's key names its disclosure, the part a click opens and
+        // closes it by.
+        let row = match (self.collapsible, self.key.clone()) {
+            (true, Some(key)) => row.disclosure(Bind::bound(cx.open())).lead_key(key),
+            (true, None) => row.disclosure(Bind::bound(cx.open())),
+            (false, _) => row,
+        };
         let shown = row.show(ui);
         if let Some(action) = shown.action {
             self.taken = Some(action);

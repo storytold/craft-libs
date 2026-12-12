@@ -5,7 +5,7 @@ use crate::contract::collection::{CollectionEvent, HoverLead, LeadOnOpen, LeadSo
 use crate::contract::{Collection, Cx};
 use crate::runtime::memory::sub;
 use crate::runtime::{drag, pointer};
-use craft_behavior::{Flow, ItemLayout, PointerEvent, SelectionChange, SelectionModel, Sense};
+use craft_behavior::{Flow, ItemLayout, NavShape, PointerEvent, SelectionChange, SelectionModel, Sense};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::any::TypeId;
@@ -146,7 +146,17 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                 // With nothing picked, the current item counts as picked: a modified click adds to it, as a file
                 // manager's or a page grid's does.
                 let seed = if extend || toggle { self.current_when_unpicked(comp) } else { None };
-                if extend && toggle {
+                // Items at points have no order a range could follow: Shift adds, Cmd (with or without Shift) toggles.
+                let spatial = self.layout.as_ref().is_some_and(|layout| matches!(layout.nav(), NavShape::Spatial));
+                if spatial && toggle {
+                    self.change_by(SelectionChange::Toggle(key), by);
+                } else if spatial && extend {
+                    if !self.holds(at) {
+                        let mut keys = self.selected_keys(&self.selection);
+                        keys.push(key);
+                        self.change_by(SelectionChange::Set(keys), by);
+                    }
+                } else if extend && toggle {
                     self.add_range(at, by);
                 } else if extend {
                     let anchor = self.selection.anchor().and_then(|key| self.index_of(key)).or(seed).unwrap_or(self.lead.at);
@@ -204,6 +214,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
+    /// The item the collection asks the lead to move to (`Collection::lead_to`), with no scroll and no report. A bound
+    /// keyboard lead, set or cleared, takes precedence and the request is ignored.
+    pub(super) fn requested_lead(&mut self, comp: &C) {
+        if comp.items().keyboard_lead.as_deref().and_then(|lead| lead.downcast_ref::<Option<C::Key>>()).is_some() {
+            return;
+        }
+        let Some(key) = comp.lead_to() else { return };
+        let takes = |at: usize| self.source.enabled(at) && !self.source.is_section(at);
+        let Some(at) = self.index_of(key).filter(|&at| takes(at)) else { return };
+        self.lead.key = Some(key.clone());
+        self.lead.at = at;
+    }
+
     /// The row under the pointer while it is over the collection and the row can be picked and shows: the row whose
     /// `ROW` part contains it.
     fn hovered_row(&self, cx: &Cx<'_, C>, layout: &C::ItemLayout) -> Option<usize> {
@@ -255,6 +278,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let over = self.hovered_row(cx, layout);
         let held = lead.is_some() && self.lead.rested != lead && over.is_some_and(|row| lead.as_ref() == Some(&self.source.key(row)));
         let (ctx, id) = (cx.core.ctx.clone(), cx.core.id);
+        // Another lead restarts the wait: a rest that fired for the last lead does not hold off the next one, even when
+        // the pointer is on it in the first pass after.
+        let timed = cx.core.memory.shown::<Option<C::Key>>(sub(id, "rest key"));
+        if *timed != lead {
+            *timed = lead.clone();
+            crate::contract::overlay::dwell(&ctx, &mut *cx.core.memory, id, "rest", false, crate::contract::tooltip::DELAY);
+        }
         if crate::contract::overlay::dwell(&ctx, &mut *cx.core.memory, id, "rest", held, crate::contract::tooltip::DELAY)
             && let Some(key) = lead
         {

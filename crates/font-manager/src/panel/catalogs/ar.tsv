@@ -22,8 +22,6 @@
 @id	fontsBrowse.allCategories	كل الفئات
 @id	fontsBrowse.language	اللغة
 @id	fontsBrowse.anyLanguage	أي لغة
-@id	fontsBrowse.languagePlaceholder	الاسم بالإنجليزية أو باللغة نفسها
-@id	fontsBrowse.findLanguage	ابحث عن لغة
 @id	fontsBrowse.script	نظام الكتابة
 @id	fontsBrowse.anyScript	أي نظام كتابة
 @id	fontsBrowse.source	المصدر

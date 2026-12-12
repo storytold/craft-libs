@@ -8,8 +8,9 @@ use crate::primitives::{
     ContentPainterCx, Priority, Revision, TextureState, TextureStore, TextureStoreOptions, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails,
     fit_rect, svg_tree,
 };
+use crate::primitives::{HAlign, TextRun};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{ComponentStyle, StyleCx, TypeRole};
 use craft_behavior::{Metrics, Proposal, Sense};
 use egui::{Color32, ColorImage, Id, Rect, Response, Vec2};
 use std::collections::hash_map::DefaultHasher;
@@ -99,6 +100,10 @@ pub struct Picture<'a> {
     /// a picture that is a mask on the surface it sits on, such as an equation.
     #[prop]
     checker: bool,
+    /// Paints `text` muted, in the body type, centred in the picture's rect, over what the content paints, and gives it to a
+    /// screen reader as the image's description: a picture with nothing of its own to show ("Audio only").
+    #[prop(into)]
+    placeholder: Option<Label>,
 }
 
 impl<'a> Picture<'a> {
@@ -144,7 +149,16 @@ impl<'a> Picture<'a> {
     }
 
     fn from_source(label: impl Into<Label>, source: Source<'a>) -> Self {
-        Picture { common: Common::new(), revision: Revision::default(), source, aspect: None, extent: PictureSize::Icon, checker: true }.label(label)
+        Picture {
+            common: Common::new(),
+            revision: Revision::default(),
+            source,
+            aspect: None,
+            extent: PictureSize::Icon,
+            checker: true,
+            placeholder: None,
+        }
+        .label(label)
     }
 
     /// The width of the picture's rect at `height`: the set aspect, else the SVG's own, else a square.
@@ -223,7 +237,10 @@ impl Component for Picture<'_> {
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
-        if cx.resolved.label.is_empty() {
+        if let Some(placeholder) = self.placeholder.as_ref().map(|text| cx.env.resolve(text)).filter(|text| !text.as_str().is_empty()) {
+            access.description(placeholder.as_str());
+        }
+        if cx.resolved.label.is_empty() && self.placeholder.is_none() {
             access.role(Role::None);
         }
     }
@@ -232,6 +249,23 @@ impl Component for Picture<'_> {
         if cx.style.height <= 0.0 {
             return;
         }
+        self.paint_content(ui, cx);
+        if let Some(placeholder) = self.placeholder.as_ref().map(|text| cx.env.resolve(text)).filter(|text| !text.as_str().is_empty()) {
+            let draw = ui.draw();
+            // The body type, as a centred empty-state notice says what a surface lacks: production set "Audio only" so.
+            let run = TextRun::new(placeholder.as_str()).role(TypeRole::Body).color(draw.role(|c| c.text.muted)).align(HAlign::Center);
+            draw.text(cx.content_rect, &run);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Picture<'_> {
+    /// What the source paints into the picture's rect.
+    fn paint_content(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Picture<'_>>) {
         // A centred picture's rect is its room; it draws at its aspect in the room's middle.
         let aspect = Vec2::new(self.width(cx.style.height), cx.style.height);
         let rect = if self.extent == PictureSize::FitCentred { fit_rect(cx.content_rect, aspect) } else { cx.content_rect };
@@ -274,10 +308,6 @@ impl Component for Picture<'_> {
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
             }
         }
-    }
-
-    fn finish(self, cx: Cx<'_, Self>) -> Response {
-        cx.response.clone()
     }
 }
 
