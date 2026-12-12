@@ -11,4 +11,4 @@ description = "A durable relay behind craft-live's Session: a versioned wire env
 workspace = true
 
 [dependencies]
-craft-live.workspace = true
+craft-live = { path = "../live" }
