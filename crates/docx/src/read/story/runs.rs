@@ -474,10 +474,14 @@ impl Reader<'_> {
     }
 
     pub(super) fn emit_obj(&mut self, sc: &mut StoryCtx, pb: &mut PB, o: InlineObject, props: &CharProps) {
+        self.emit_result_obj(sc, pb, o, props, false);
+    }
+
+    pub(super) fn emit_result_obj(&mut self, sc: &mut StoryCtx, pb: &mut PB, o: InlineObject, props: &CharProps, interior_end: bool) {
         match sink(sc) {
             Some(f) => {
                 if f.phase == Phase::Result && f.buf.len() < 100_000 {
-                    f.buf.push((Item::Obj(Box::new(o)), props.clone()));
+                    f.buf.push((Item::Obj { value: Box::new(o), interior_end }, props.clone()));
                 }
             }
             _ => pb.push_obj(o, props),

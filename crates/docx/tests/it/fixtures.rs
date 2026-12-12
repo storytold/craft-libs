@@ -4982,6 +4982,103 @@ mod field_markers {
         }
     }
 
+    /// A range round the whole page number, or an empty one between two numbers, can
+    /// straddle field characters without changing which number it covers. Compare with
+    /// the same markers outside the fields, including the empty control between them.
+    #[test]
+    fn ranges_at_compact_result_edges_keep_their_span() {
+        let start = r#"<w:bookmarkStart w:id="2" w:name="value"/><w:commentRangeStart w:id="1"/><w:permStart w:id="3" w:edGrp="everyone"/>"#;
+        let end = r#"<w:permEnd w:id="3"/><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:bookmarkEnd w:id="2"/>"#;
+        let empty = r#"<w:sdt><w:sdtPr><w:tag w:val="box"/></w:sdtPr><w:sdtContent/></w:sdt>"#;
+        let (page, pages, two, seven) = (complex("PAGE"), complex("NUMPAGES"), t("2"), t("7"));
+        let whole = format!("{start}{empty}{page}{two}{END}{end}{pages}{seven}{END}");
+        let point = format!("{page}{two}{END}{start}{empty}{end}{pages}{seven}{END}");
+        for (inside, outside) in [
+            (format!("{page}{start}{empty}{two}{END}{pages}{end}{seven}{END}"), &whole),
+            (format!("{page}{start}{empty}{two}{end}{END}{pages}{seven}{END}"), &whole),
+            (format!("{page}{two}{start}{empty}{END}{pages}{end}{seven}{END}"), &point),
+            (format!("{page}{two}{END}{pages}{start}{empty}{end}{seven}{END}"), &point),
+        ] {
+            let expected = read_body(&format!("<w:p>{outside}</w:p>"));
+            let mut doc = read_body(&format!("<w:p>{inside}</w:p>"));
+            for cycle in 0..=2 {
+                let p = doc.body[0].as_para().unwrap();
+                assert_eq!(p.objects, expected.body[0].as_para().unwrap().objects, "{inside}, save {cycle}");
+                if cycle < 2 {
+                    doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+
+    /// Only the end paired with a leading start can make its range partial. In particular
+    /// an empty bookmark between two runs doesn't shorten the bookmark around both.
+    #[test]
+    fn only_a_bookmark_spanning_the_whole_result_wraps_the_field() {
+        let start = r#"<w:bookmarkStart w:id="2" w:name="outer"/>"#;
+        let end = r#"<w:bookmarkEnd w:id="2"/>"#;
+        let point = r#"<w:bookmarkStart w:id="3" w:name="point"/><w:bookmarkEnd w:id="3"/>"#;
+        let (one, two) = (t("1"), t("2"));
+        for (result, whole) in [(format!("{start}{one}{point}{two}{end}"), true), (format!("{start}{one}{point}{end}{two}"), false)] {
+            let mut doc = read_body(&format!(r#"<w:p><w:fldSimple w:instr="PAGE">{result}</w:fldSimple></w:p>"#));
+            for cycle in 0..=2 {
+                let p = doc.body[0].as_para().unwrap();
+                assert_eq!(matches!(p.objects.first(), Some(InlineObject::BookmarkStart { name }) if name == "outer"), whole);
+                let from = if whole { "" } else { "12" };
+                assert_eq!(
+                    markers(p),
+                    [("bookmark+", from.into()), ("bookmark+", "12".into()), ("bookmark-", "12".into()), ("bookmark-", "12".into())]
+                );
+                if cycle < 2 {
+                    doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+
+    /// Compacting a nested field moves an interior end past its text. The parent must
+    /// still distinguish that end from one that really followed the whole result.
+    #[test]
+    fn a_partial_editable_range_in_a_nested_result_does_not_expand() {
+        let start = r#"<w:permStart w:id="3" w:edGrp="everyone"/>"#;
+        let end = r#"<w:permEnd w:id="3"/>"#;
+        let (one, six) = (t("1"), t("6"));
+        for (result, from) in [(format!("{one}{end}{six}"), "16"), (format!("{one}{six}{end}"), "")] {
+            let inner = format!(r#"<w:fldSimple w:instr="NUMPAGES" w:fldLock="1">{result}</w:fldSimple>"#);
+            let mut doc = read_body(&format!(r#"<w:p><w:fldSimple w:instr="QUOTE 16" w:fldLock="1">{start}{inner}</w:fldSimple></w:p>"#));
+            for cycle in 0..=2 {
+                let p = doc.body[0].as_para().unwrap();
+                assert_eq!(markers(p), [("permission+", from.into()), ("permission-", "16".into())], "{result}, save {cycle}");
+                if cycle < 2 {
+                    doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+
+    /// The range ending at the second field's leading edge covers the first field or
+    /// nothing. A bookmark ending inside the second result cannot move that edge.
+    #[test]
+    fn a_partial_bookmark_does_not_extend_an_adjacent_editable_range() {
+        let start = r#"<w:permStart w:id="3" w:edGrp="everyone"/>"#;
+        let end = r#"<w:permEnd w:id="3"/>"#;
+        let bookmark = r#"<w:bookmarkStart w:id="3" w:name="part"/>"#;
+        let (page, pages, four) = (complex("PAGE"), complex("NUMPAGES"), t("4"));
+        let rest = format!(r#"{}<w:bookmarkEnd w:id="3"/>{}{END}"#, t("1"), t("6"));
+        for left in [format!("{start}{four}"), format!("{four}{start}")] {
+            let expected = read_body(&format!("<w:p>{page}{left}{END}{end}{pages}{bookmark}{rest}</w:p>"));
+            for edge in [format!("{end}{bookmark}"), format!("{bookmark}{end}")] {
+                let mut doc = read_body(&format!("<w:p>{page}{left}{END}{pages}{edge}{rest}</w:p>"));
+                for cycle in 0..=2 {
+                    assert_eq!(doc.body[0].as_para().unwrap().objects, expected.body[0].as_para().unwrap().objects, "{edge}, save {cycle}");
+                    if cycle < 2 {
+                        doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                    }
+                }
+            }
+        }
+    }
+
     fn nested_in_code(result: &str) -> String {
         format!(
             r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/><w:instrText>IF </w:instrText></w:r><w:fldSimple w:instr="QUOTE x">{result}</w:fldSimple><w:r><w:instrText> = "a" "yes" "no"</w:instrText><w:fldChar w:fldCharType="separate"/><w:t>yes</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
