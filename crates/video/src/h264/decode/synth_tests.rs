@@ -29,6 +29,12 @@ enum PocType {
 }
 
 fn sps(profile: u8, max_refs: u32, gaps: bool, poc: PocType) -> Vec<u8> {
+    sps_of(profile, max_refs, gaps, poc, (MB_W, MB_H), 0)
+}
+
+/// `sps` for pictures of `mb_w` x `mb_h` macroblocks whose crop leaves out the last `hidden`
+/// macroblock rows.
+fn sps_of(profile: u8, max_refs: u32, gaps: bool, poc: PocType, (mb_w, mb_h): (usize, usize), hidden: usize) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.write_bits(profile as u32, 8);
     w.write_bits(0, 8);
@@ -52,11 +58,17 @@ fn sps(profile: u8, max_refs: u32, gaps: bool, poc: PocType) -> Vec<u8> {
     }
     w.write_ue(max_refs);
     w.write_bit(gaps);
-    w.write_ue(MB_W as u32 - 1);
-    w.write_ue(MB_H as u32 - 1);
+    w.write_ue(mb_w as u32 - 1);
+    w.write_ue(mb_h as u32 - 1);
     w.write_bit(true); // frame_mbs_only
     w.write_bit(true); // direct_8x8_inference
-    w.write_bit(false); // cropping
+    w.write_bit(hidden > 0); // cropping
+    if hidden > 0 {
+        w.write_ue(0);
+        w.write_ue(0);
+        w.write_ue(0);
+        w.write_ue(8 * hidden as u32); // frame_crop_bottom_offset (in units of 2 luma lines)
+    }
     w.write_bit(false); // vui
     w.rbsp_trailing();
     nal(3, 7, &w.finish())
@@ -937,6 +949,37 @@ fn the_error_of_a_picture_is_there_when_it_comes_out() {
         while got.as_ref().is_ok_and(|pics| pics.iter().all(|p| p.pts != 1)) {
             got = dec.decode(&[], 1);
         }
+        let err = got.err().or_else(|| dec.take_error()).map(|e| e.to_string());
+        assert!(err.as_ref().is_some_and(|e| e.contains("mb_type")), "{err:?}");
+    }
+}
+
+/// With many pictures waiting, one comes out that a worker still decodes. Its error is there then
+/// too, also from the rows that the crop leaves out.
+#[test]
+fn the_error_of_hidden_rows_is_there_when_the_picture_comes_out() {
+    let (mb_w, mb_h) = (4, 100);
+    let n = mb_w * mb_h;
+    let mut seed = 37u32;
+    let mut idr =
+        |mbs| slice_nal(&Pic { idr: true, ref_idc: 3, poc_delta: Some(0), mbs: vec![Some(random_mb(&mut seed)); mbs], ..Default::default() }, false);
+    let p = |frame_num, poc_delta| Pic { frame_num, ref_idc: 2, poc_delta: Some(poc_delta), mbs: vec![None; n], ..Default::default() };
+    // (one macroblock row of 100 is visible)
+    let mut head = [sps_of(66, 1, false, PocType::T1, (mb_w, mb_h), mb_h - 1), pps(false, false), idr(n)].concat();
+    head.extend((1..11).flat_map(|k| slice_nal(&p(k, 0), false)));
+    // the last picture before the next IDR picture, but the first one in output order (POC -6)
+    let mut w = BitWriter::new();
+    slice_header(&mut w, &p(11, -50), false);
+    w.write_ue(n as u32 - 1); // mb_skip_run
+    w.write_ue(31); // no mb_type (Table 7-13)
+    w.rbsp_trailing();
+    let damaged = [nal(2, 1, &w.finish()), idr(1)].concat();
+    let mut dec = Decoder::with_threads(3);
+    for _ in 0..50 {
+        dec.reset();
+        assert!(dec.decode(&head, 0).unwrap().is_empty());
+        let got = dec.decode(&damaged, 1);
+        assert!(got.as_ref().map_or(true, |pics| pics.first().is_some_and(|p| p.poc == -6)), "the damaged picture waits");
         let err = got.err().or_else(|| dec.take_error()).map(|e| e.to_string());
         assert!(err.as_ref().is_some_and(|e| e.contains("mb_type")), "{err:?}");
     }

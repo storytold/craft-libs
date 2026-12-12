@@ -346,6 +346,8 @@ impl Decoder {
                 break;
             }
             let Some(o) = self.pop_out() else { break };
+            // (also the rows the crop leaves out: the error is recorded before the last row)
+            o.frame.wait_complete();
             pics.extend(out(&o));
         }
         Ok(pics)

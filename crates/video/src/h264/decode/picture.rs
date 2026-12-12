@@ -444,6 +444,11 @@ impl Stored {
         self.pictures().all(|f| f.mb_h().checked_sub(1).is_none_or(|r| f.is_published(r)))
     }
 
+    /// Wait until every picture has published its last row.
+    pub fn wait_complete(&self) {
+        self.pictures().for_each(|f| f.wait_complete());
+    }
+
     /// Frame line `y` of a plane as (picture, line in it): the field lines interleave, and a
     /// missing field repeats the lines of the other one.
     fn frame_line(&self, y: usize) -> Option<(&Frame, usize)> {
