@@ -223,15 +223,16 @@ pub fn differential<A: TextEngine, B: TextEngine>(left: &A, right: &B, replicas:
                 return Err(OracleFailure { replica, step, left: a, right: b });
             }
         }
-    }
-    let Some((first, rest)) = left_states.split_first() else {
-        return Ok(());
-    };
-    let expected = left.text(first);
-    for (replica, state) in rest.iter().enumerate() {
-        let got = left.text(state);
-        if got != expected {
-            return Err(OracleFailure { replica: replica + 1, step: rounds, left: expected, right: got });
+        // The documented promise is "at every step", so replicas are compared as soon as each has
+        // the round's operation set: a split that a later round happens to heal is still a split.
+        if let Some((first, rest)) = left_states.split_first() {
+            let expected = left.text(first);
+            for (replica, state) in rest.iter().enumerate() {
+                let got = left.text(state);
+                if got != expected {
+                    return Err(OracleFailure { replica: replica + 1, step, left: expected, right: got });
+                }
+            }
         }
     }
     Ok(())

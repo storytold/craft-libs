@@ -245,4 +245,7 @@ impl TextEngine for DeliveryOrder {
 fn replicas_on_different_delivery_orders_are_caught() {
     let failure = differential(&DeliveryOrder, &DeliveryOrder, 4, 20, 0x0dd5).expect_err("an order-dependent engine diverges");
     assert!(failure.replica > 0, "the divergence is between replicas, not between engines");
+    // A split is reported in the round that makes it, even when a later round would heal it.
+    let early = differential(&DeliveryOrder, &DeliveryOrder, 2, 2, 6).expect_err("the first round already splits the replicas");
+    assert_eq!(early.step, 0);
 }
