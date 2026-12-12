@@ -172,7 +172,7 @@ struct Globals {
     formats: HashMap<u16, String>,
     styles: styles::StyleRecords,
     /// The workbook's pictures (the drawing group's BStore), `pib` 1 first.
-    blips: Vec<drawing::Blip>,
+    blips: drawing::BlipStore,
     sst: Vec<Arc<str>>,
     links: Links,
     names: Vec<Lbl>,
@@ -390,7 +390,7 @@ fn globals(stream: &[u8], budget: &mut Budget, report: &mut Report) -> Result<Gl
     // The same test `defined_names` applies, before any cell formula is decoded.
     let skipped = g.names.iter().map(|l| !l.rgce.is_empty() && decode(&l.rgce, &l.rgcb, CellRef::new(0, 0), Mode::Name, &g.links).is_err()).collect();
     g.links.skipped = skipped;
-    g.blips = drawing::blip_store(&dgg);
+    g.blips = drawing::BlipStore::new(dgg);
     Ok(g)
 }
 
@@ -703,7 +703,7 @@ fn finish_sheet(mut st: SheetState<'_>, budget: &mut Budget, report: &mut Report
     // A drawing the workbook's record allowance cut short may have lost pictures.
     let (shapes, mut skipped_pictures) = drawing::picture_shapes(&std::mem::take(&mut st.drawing), &mut budget.drawing_records);
     for shape in shapes {
-        let blip = usize::try_from(shape.pib).ok().and_then(|i| i.checked_sub(1)).and_then(|i| st.g.blips.get(i)).cloned().flatten();
+        let blip = st.g.blips.get(shape.pib);
         match blip {
             Some((data, mime)) if st.sheet.pictures.len() < MAX_PICTURES => st.sheet.pictures.push(Picture { anchor: shape.anchor, data, mime }),
             _ => skipped_pictures = true,
