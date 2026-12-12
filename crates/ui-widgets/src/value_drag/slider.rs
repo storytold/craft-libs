@@ -340,6 +340,21 @@ impl<'a> Slider<'a> {
         Some(scale.snap(current + offset))
     }
 
+    fn update_key_moves(&self, cx: &mut Cx<'_, Self>, scale: &Scale, pressing: bool) {
+        while let Some((mv, mods, horizontal_key)) = cx.intents().take_keyed_move() {
+            // The access fallback supplies Back/Forward without a physical arrow key.
+            if pressing || (!self.arrow_keys && (horizontal_key || matches!(mv, NavMove::Up | NavMove::Down))) {
+                continue;
+            }
+            if cx.in_wheel_run() {
+                cx.commit();
+            }
+            if let Some(next) = self.key_value(cx.value().copied(), scale, mv, mods) {
+                cx.set(next);
+            }
+        }
+    }
+
     fn key_value(&self, from: Option<f64>, scale: &Scale, movement: NavMove, mods: MoveMods) -> Option<f64> {
         let Some(stepper) = self.stepper.as_ref() else {
             return scale.stepped(from.unwrap_or_else(|| scale.middle()), (scale.min, scale.max), movement, mods);
@@ -611,18 +626,7 @@ impl Component for Slider<'_> {
         let pressing = cx.gesture().is_some() && !cx.in_wheel_run();
         let wheel = cx.take_wheel().filter(|_| !pressing);
         let set_value = cx.intents().take_set_value().filter(|_| !pressing);
-        while let Some((mv, mods, horizontal_key)) = cx.intents().take_keyed_move() {
-            // The access fallback supplies Back/Forward without a physical arrow key.
-            if pressing || (!self.arrow_keys && (horizontal_key || matches!(mv, NavMove::Up | NavMove::Down))) {
-                continue;
-            }
-            if cx.in_wheel_run() {
-                cx.commit();
-            }
-            if let Some(next) = self.key_value(cx.value().copied(), &scale, mv, mods) {
-                cx.set(next);
-            }
-        }
+        self.update_key_moves(cx, &scale, pressing);
         while let Some((movement, modifiers)) = cx.intents().take_scalar_move() {
             if pressing || !cx.resolved.enabled || cx.resolved.read_only {
                 continue;
