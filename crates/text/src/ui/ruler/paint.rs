@@ -1,14 +1,21 @@
 //! The ruler's drawing.
 
+use super::TabAlign;
 use super::geometry::glyph;
 use super::items::{RulerItem, SELECTOR};
 use super::run::{Held, ruler_text};
-use super::{TextRuler, TextRulerStyle};
+use super::{RulerNumbers, TextRuler, TextRulerStyle};
 use craft_ui::canvas::{RulerTick, Rulers, TickRule};
 use craft_ui::contract::{Cx, Edit as _, PaintUi, Remember as _, Styled as _};
 use craft_ui::primitives::{PaintShape, RulerFace, StrokeWidth, TextRun, Tick, TickEdge, TickRank};
 use craft_ui::style::StyleColor;
 use egui::{CornerRadius, Pos2, Rect, pos2, vec2};
+
+/// The share of the tab selector's box between its edge and the mark on each side.
+const INSET: f32 = 0.3;
+
+/// The most a decimal stop's dot takes of the way from its stem, as a share of that way.
+const DOT_CLEARANCE: f32 = 0.4;
 
 impl TextRuler<'_> {
     pub(super) fn paint_ruler(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -37,7 +44,7 @@ impl TextRuler<'_> {
             }
         }
 
-        let items = RulerItem::all(&values);
+        let items = RulerItem::all(&values, self.model);
         let column_boxes: Vec<Rect> = self.columns.iter().map(|at| shapes.column_marker(g.strip, g.x(*at))).collect();
         let keep_clear: Vec<Rect> = items.iter().map(|item| shapes.rect(&g, *item, &values)).chain(column_boxes.iter().copied()).collect();
         self.paint_ticks(ui, cx, &keep_clear);
@@ -92,26 +99,42 @@ impl TextRuler<'_> {
         let boxed = rect(shapes.left_box(g.strip, left));
         draw.fill(&boxed, style.marker_fill);
         draw.stroke(&boxed, StrokeWidth::Thin, line(RulerItem::LeftBox));
-        let end = shapes.right(g.strip, right);
-        triangle(end.left_bottom(), end.right_bottom(), pos2(right, end.min.y), RulerItem::Right);
+        if self.model.right_indent() {
+            let end = shapes.right(g.strip, right);
+            triangle(end.left_bottom(), end.right_bottom(), pos2(right, end.min.y), RulerItem::Right);
+        }
 
         if let (Some(kind), Some(corner)) = (self.kind, layout.corner) {
             // The corner continues the strip round it, the box is the column's colour.
             let surround = if style.face == RulerFace::Centred { style.strip } else { style.margin };
             draw.fill(&rect(corner), surround);
-            let side = style.selector_side.min(corner.width()).min(corner.height());
-            let boxed = PaintShape::Rect(Rect::from_center_size(corner.center(), vec2(side, side)), style.selector_radius);
-            draw.fill(&boxed, cx.resolve_part(SELECTOR, &style.selector));
-            draw.stroke(&boxed, StrokeWidth::Thin, style.tick);
-            // The glyph is centred on the box by its own bounds: a left or right stop's foot runs to one side of its stem.
-            let (segments, dot) = glyph(&shapes, 0.0, 0.0, kind, false);
-            let bounds = Rect::from_points(&segments.iter().flatten().copied().chain(dot).collect::<Vec<_>>());
-            let shift = corner.center() - bounds.center();
-            for [a, b] in segments {
-                draw.stroke(&path(a + shift, b + shift), StrokeWidth::Thin, cx.resolve(&style.marker));
-            }
-            if let Some(centre) = dot {
-                draw.fill(&PaintShape::Circle(centre + shift, style.dot), cx.resolve(&style.marker));
+            // The layout's selector box is the one test of whether the selector shows: with none, nothing is drawn,
+            // and the corner neither takes a press nor is announced.
+            if let Some(selector) = layout.selector {
+                let side = selector.width();
+                let room = side - 2.0 * INSET * side;
+                let boxed = PaintShape::Rect(selector, style.selector_radius);
+                draw.fill(&boxed, cx.resolve_part(SELECTOR, &style.selector));
+                draw.stroke(&boxed, StrokeWidth::Thin, style.tick);
+                // One scale for every kind, set by the stem standing inside the room (never grown); a mark wider or
+                // taller than the room is squeezed along that axis only, so the stems stay alike. It is centred on the
+                // box by its own bounds (a left or right stop's foot runs to one side of its stem).
+                let stem = glyph(&shapes, 0.0, 0.0, TabAlign::Left, false).0.first().map_or(0.0, |[a, b]| (b.y - a.y).abs());
+                let scale = (room / stem.max(f32::EPSILON)).min(1.0);
+                let (segments, dot) = glyph(&shapes, 0.0, 0.0, kind, false);
+                let bounds = Rect::from_points(&segments.iter().flatten().copied().chain(dot).collect::<Vec<_>>());
+                let sx = scale.min(room / bounds.width().max(f32::EPSILON));
+                let sy = scale.min(room / bounds.height().max(f32::EPSILON));
+                let at = |p: egui::Pos2| corner.center() + (p - bounds.center()) * vec2(sx, sy);
+                for [a, b] in segments {
+                    draw.stroke(&path(at(a), at(b)), StrokeWidth::Thin, cx.resolve(&style.marker));
+                }
+                if let Some(centre) = dot {
+                    // The dot keeps clear of the stem it stands beside.
+                    let from_stem = (at(centre).x - at(pos2(0.0, 0.0)).x).abs();
+                    let radius = style.dot.min(DOT_CLEARANCE * from_stem);
+                    draw.fill(&PaintShape::Circle(at(centre), radius), cx.resolve(&style.marker));
+                }
             }
         }
     }
@@ -122,20 +145,25 @@ impl TextRuler<'_> {
         let numbers = cx.env.units();
         let text = ruler_text(self.unit, &numbers);
         let per_doc = text.units.per_doc;
+        // The numbers' zero, in points ahead of the column's start edge; column numbers stand in the column only.
+        let (before, in_column_only) = match self.numbers {
+            RulerNumbers::Column => (0.0, true),
+            RulerNumbers::Document { before } => (before, false),
+        };
         let (lo, hi) = g.shown_span();
-        let ticks: Vec<RulerTick> =
-            Rulers::ticks(&text.units, TickRule::of_unit(self.unit.kind), f64::from(g.scale), (f64::from(lo) * per_doc)..=(f64::from(hi) * per_doc));
+        let span = (f64::from(lo + before) * per_doc)..=(f64::from(hi + before) * per_doc);
+        let ticks: Vec<RulerTick> = Rulers::ticks(&text.units, TickRule::of_unit(self.unit.kind), f64::from(g.scale), span);
+        let at = |tick: &RulerTick| (tick.value / per_doc) as f32 - before;
         let bar = ui.content_painter(cx).ruler_bar(g.strip, TickEdge::Bottom, style.face);
         let draw = ui.draw();
         let color: StyleColor = cx.resolve(&style.label.color);
-        // Numbers count from the column's start edge, so none stand in the margins.
         let in_column = |at: f32| (0.0..=g.width).contains(&at);
         let mut runs = Vec::new();
         for tick in ticks.iter().filter(|tick| matches!(tick.rank, TickRank::Major)) {
-            if !in_column((tick.value / per_doc) as f32) {
+            if in_column_only && !in_column(at(tick)) {
                 continue;
             }
-            let x = g.x((tick.value / per_doc) as f32);
+            let x = g.x(at(tick));
             let label = text.tick_label(&numbers, tick.value, tick.step);
             let run = TextRun::new(label).role(style.label.role).color(color);
             let size = draw.layout(&run, f32::INFINITY).size();
@@ -154,7 +182,7 @@ impl TextRuler<'_> {
         let covered = g.visible().x_range();
         let marks: Vec<Tick> = ticks
             .iter()
-            .map(|tick| (g.x((tick.value / per_doc) as f32), tick))
+            .map(|tick| (g.x(at(tick)), tick))
             .filter(|(x, _)| covered.contains(*x))
             .map(|(x, tick)| Tick::new(x - bar.min.x, tick.rank))
             .collect();

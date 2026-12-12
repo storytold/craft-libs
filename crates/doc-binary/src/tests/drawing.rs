@@ -436,11 +436,12 @@ fn a_group_named_by_many_anchors_is_built_once() {
     let text = "A\u{8}\u{8}\u{8}B\r";
     let ccp = text.chars().count() as u32;
     let spec = StructSpec { text, extra_pairs: vec![(40, plc(&cps, &spas)), (50, art)], ..structured_spec(text, ccp) };
-    let t = std::time::Instant::now();
+    crate::drawing::LEAVES.with(|n| n.set(0));
     let doc = read(&struct_doc(&spec)).expect("opens");
-    // About 10 ms on a loaded machine, so 10 s is a backstop; the old code (a copy per entry,
-    // 6-8 s here) is caught by the group count below, one group per anchor ([1000; 3]).
-    assert!(t.elapsed().as_secs() < 10, "opened in {:?}", t.elapsed());
+    // The reader's work, not its wall time: a copy of the group per entry built its 1,000
+    // members 5,000 times over; built once, each member is built once.
+    let built = crate::drawing::LEAVES.with(std::cell::Cell::get);
+    assert_eq!(built, 1000, "built {built} shapes for a group of 1,000 named by {n} anchors");
     let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
     let groups: Vec<usize> =
         p0.objects.iter().filter_map(|o| if let InlineObject::Group { children, .. } = o { Some(children.len()) } else { None }).collect();
@@ -462,7 +463,7 @@ fn a_floating_copy_is_charged_its_alt_text() {
     };
     let bare = crate::object_cost(&image(String::new()));
     assert_eq!(crate::object_cost(&image("€".repeat(4096))), bare + 3 * 4096);
-    let member = |obj| craft_wordmodel::para::GroupChild { x: 0.0, y: 0.0, obj };
+    let member = |obj| craft_wordmodel::para::GroupChild { link: None, x: 0.0, y: 0.0, obj };
     let group = InlineObject::Group {
         w: 1.0,
         h: 1.0,

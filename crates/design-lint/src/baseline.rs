@@ -72,8 +72,23 @@ impl Baseline {
         self.counts.values().flat_map(BTreeMap::values).sum()
     }
 
+    /// Every file and rule with its count, sorted by file and rule.
+    pub fn counts(&self) -> impl Iterator<Item = (&str, &str, usize)> {
+        self.counts.iter().flat_map(|(path, rules)| rules.iter().map(move |(rule, n)| (path.as_str(), rule.as_str(), *n)))
+    }
+
+    /// The count of a file (with `/` separators) and rule; 0 when the baseline does not list them.
+    pub fn count(&self, path: &str, rule: &str) -> usize {
+        self.counts.get(path).and_then(|r| r.get(rule)).copied().unwrap_or(0)
+    }
+
     /// The baseline as a TOML file: one table per file, one count per rule.
     pub fn to_toml(&self) -> String {
+        self.to_toml_with_header(HEADER)
+    }
+
+    /// [`Baseline::to_toml`] with `header` (comment lines ending in a blank line) in place of the default one.
+    pub fn to_toml_with_header(&self, header: &str) -> String {
         let mut doc = DocumentMut::new();
         for (path, rules) in &self.counts {
             let mut table = Table::new();
@@ -82,7 +97,7 @@ impl Baseline {
             }
             doc[path] = Item::Table(table);
         }
-        format!("{HEADER}{doc}")
+        format!("{header}{doc}")
     }
 
     /// Reads a baseline file written by [`Baseline::to_toml`]; fails with [`Error::Io`] or

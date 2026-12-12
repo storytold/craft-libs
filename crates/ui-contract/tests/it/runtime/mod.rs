@@ -1,4 +1,5 @@
 pub(crate) mod alt_code;
+pub(crate) mod arrow_mods;
 pub(crate) mod chord_fallthrough;
 pub(crate) mod command_states;
 // `clipboard.rs` is platform-w3's trial (F-28); this file is shell-w1's, so its line is written here.
@@ -6,17 +7,28 @@ pub(crate) mod clipboard;
 pub(crate) mod control_click;
 pub(crate) mod cursor;
 pub(crate) mod derived;
+pub(crate) mod disabled_requests;
 pub(crate) mod elapsed;
 pub(crate) mod env;
 pub(crate) mod fingers;
 pub(crate) mod focus;
+pub(crate) mod fork;
 pub(crate) mod frame;
+pub(crate) mod key_releases;
 pub(crate) mod latch;
+pub(crate) mod layout_memory;
+pub(crate) mod leftover_events;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod lifetime;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod links;
 pub(crate) mod memory;
+pub(crate) mod param_commands;
 pub(crate) mod part_request;
 pub(crate) mod paste;
 pub(crate) mod pen;
 pub(crate) mod pointer;
+pub(crate) mod popup_registry;
 pub(crate) mod repeats;
 pub(crate) mod theme_app;
 pub(crate) mod typed_keys;
@@ -26,3 +38,4 @@ pub(crate) mod windows;
 pub(crate) mod words;
 
 pub(crate) mod screenshot;
+pub(crate) mod shown;

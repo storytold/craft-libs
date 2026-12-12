@@ -345,12 +345,3 @@ pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &dyn Fn(Axis, f64) -> f64
     };
     Vec2::new(nearest(Axis::Y, rect.x0, rect.x1, by.x), nearest(Axis::X, rect.y0, rect.y1, by.y))
 }
-
-/// The reason a gesture ends for the press cancel that ended its press.
-pub(crate) fn cancel_reason(cancel: craft_behavior::PressCancel) -> CancelReason {
-    match cancel {
-        craft_behavior::PressCancel::Escape => CancelReason::Escape,
-        craft_behavior::PressCancel::FocusLost => CancelReason::Blur,
-        _ => CancelReason::Removed,
-    }
-}

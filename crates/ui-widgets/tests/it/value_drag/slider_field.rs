@@ -1,0 +1,96 @@
+//! `SliderField`'s typed range, wider than its track, and a field whose limits come reversed.
+
+use craft_ui::contract::{Bind, Role, Show as _};
+use craft_ui::form::SliderField;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers, Vec2};
+use std::cell::Cell;
+use std::ops::RangeInclusive;
+use std::rc::Rc;
+
+/// A slider field over `range` holding its value, and whether a commit reported a range alert.
+struct Rig {
+    value: Rc<Cell<f64>>,
+    alerted: Rc<Cell<bool>>,
+    fixture: Fixture,
+}
+
+impl Rig {
+    /// The field at `start` over the track `range`, its typed values held to `typed` and snapped to `step` where set.
+    fn new(start: f64, range: RangeInclusive<f64>, typed: Option<RangeInclusive<f64>>, step: Option<f64>) -> Rig {
+        let (value, alerted) = (Rc::new(Cell::new(start)), Rc::new(Cell::new(false)));
+        let (held, alert) = (Rc::clone(&value), Rc::clone(&alerted));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = SliderField::new("Strength", Bind::bound(&mut now), range.clone());
+            let field = match &typed {
+                Some(typed) => field.typed_range(typed.clone()),
+                None => field,
+            };
+            let field = match step {
+                Some(step) => field.step(step),
+                None => field,
+            };
+            if field.show(ui).out_of_range.is_some() {
+                alert.set(true);
+            }
+            held.set(now);
+        });
+        fixture.settle();
+        Rig { value, alerted, fixture }
+    }
+
+    /// Types `text` over the field's value and commits it with Enter.
+    fn type_in(&mut self, text: &str) {
+        self.alerted.set(false);
+        let field = self.fixture.by_label("Strength").expect("the number field");
+        self.fixture.click(&field).settle();
+        self.fixture.key(Key::A, Modifiers::COMMAND);
+        self.fixture.type_text(text);
+        self.fixture.key(Key::Enter, Modifiers::NONE).settle();
+    }
+
+    /// The value the slider's node reports.
+    fn on_slider(&self) -> Option<f64> {
+        let slider = self.fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        self.fixture.tree().numeric_of(slider.node).and_then(|numeric| numeric.value)
+    }
+}
+
+/// A value typed past the track but inside the typed range is kept, with no alert, and the slider shows the track's
+/// nearer end; one past the typed range is held to it and alerted; a drag on the slider stays on the track; with an
+/// unbounded typed range the typed value still snaps to the step.
+#[trial]
+fn a_slider_field_keeps_typed_values_inside_its_typed_range() {
+    let mut rig = Rig::new(0.5, 0.0..=1.0, Some(-10.0..=10.0), None);
+    rig.type_in("5");
+    assert_eq!(rig.value.get(), 5.0, "a value inside the typed range was not kept");
+    assert!(!rig.alerted.get(), "a value inside the typed range raised a range alert");
+    let shown = rig.on_slider().expect("the slider's value");
+    assert!((0.0..=1.0).contains(&shown) && shown > 0.5, "the slider does not sit at the track's nearer end: {shown}");
+
+    rig.type_in("25");
+    let held = rig.value.get();
+    assert!(held <= 10.0 && held > 1.0, "a value past the typed range was not held to it: {held}");
+    assert!(rig.alerted.get(), "a value past the typed range raised no range alert");
+
+    let slider = rig.fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+    rig.fixture.drag_at(slider.center(), Vec2::new(-slider.rect.width() / 4.0, 0.0)).settle();
+    let dragged = rig.value.get();
+    assert!((0.0..=1.0).contains(&dragged), "a drag on the slider left the track: {dragged}");
+
+    let mut open = Rig::new(0.5, 0.0..=1.0, Some(f64::NEG_INFINITY..=f64::INFINITY), Some(0.5));
+    open.type_in("1.38");
+    assert_eq!(open.value.get(), 1.5, "a value typed into an unbounded range did not snap to the step");
+    assert!(!open.alerted.get(), "an unbounded range raised a range alert");
+}
+
+/// Limits imported high end first: the field neither panics nor refuses a value typed between them.
+#[trial]
+fn a_slider_field_with_reversed_limits_takes_typed_values_between_them() {
+    // Reversed on purpose: imported limits can arrive high end first.
+    let mut rig = Rig::new(0.5, std::ops::RangeInclusive::new(1.0, 0.0), None, None);
+    rig.type_in("0.25");
+    assert_eq!(rig.value.get(), 0.25, "a value between reversed limits was not taken");
+    assert!(!rig.alerted.get(), "a value between reversed limits raised a range alert");
+}

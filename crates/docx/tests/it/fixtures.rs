@@ -385,7 +385,10 @@ fn toc_complex_field_spanning_paragraphs() {
     let p = paras(&d);
     assert_eq!(p.len(), 5);
     assert_eq!(p[0].text, "\u{FFFC}Intro\t\u{FFFC}");
-    assert_eq!(p[0].objects[0], InlineObject::FieldStart { instr: r#"TOC \o "1-3" \h \z \u"#.into(), locked: false, dirty: false });
+    assert_eq!(
+        p[0].objects[0],
+        InlineObject::FieldStart { instr: r#"TOC \o "1-3" \h \z \u"#.into(), locked: false, dirty: false, form: String::new() }
+    );
     assert_eq!(
         p[0].objects[1],
         InlineObject::Field {
@@ -508,6 +511,36 @@ fn a_sym_character_round_trips_as_w_sym() {
     let again = craft_docx::read(&bytes).unwrap();
     assert_eq!(paras(&again)[0].shown_text(), "Done \u{2713}\u{3B1}");
     assert_eq!(sym_elements(&craft_docx::write(&again).unwrap()), sym_elements(&bytes));
+}
+
+#[test]
+fn a_symbol_at_a_hyphen_code_keeps_its_font_through_a_save() {
+    for code in ["2011", "00AD"] {
+        let body = format!(r#"<w:p><w:r><w:t>a</w:t></w:r><w:r><w:sym w:font="Synthetic Symbols" w:char="{code}"/></w:r></w:p>"#);
+        let d = craft_docx::read(&docx(&body, &[], &[])).unwrap();
+        let again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+        let (p, q) = (paras(&d)[0], paras(&again)[0]);
+        assert_eq!(q.plain_text(), p.plain_text(), "{code}");
+        assert!(p.props_of_char(1).sym_font.is_some(), "{code}");
+        assert_eq!(q.props_of_char(1).sym_font, p.props_of_char(1).sym_font, "{code}");
+    }
+}
+
+#[test]
+fn a_tracked_formatting_change_on_a_sym_character_keeps_the_symbol_in_the_formatting_before_it() {
+    // A symbol's font is its `w:sym` element's own (ECMA-376 Part 1 §17.3.3.30): run content,
+    // which the formatting before a tracked change (`w:rPrChange`, §17.13.5.31) has no place
+    // for. A change of the run's font leaves the symbol as it is, so rejecting the change must
+    // too, also after the file is saved and opened again.
+    let body = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif"/><w:rPrChange w:id="1" w:author="Reviewer" w:date="2026-11-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr><w:sym w:font="Wingdings" w:char="F0E0"/></w:r></w:p>"#;
+    let d = read_body(body);
+    let again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    for doc in [&d, &again] {
+        let now = paras(doc)[0].props_of_char(0);
+        let before = &now.fmt_change.as_deref().expect("the tracked change").old;
+        assert_ne!(before.font, now.font, "the change is still the run's font change");
+        assert_eq!(before.shown_font(), now.shown_font(), "before the change the symbol is shown in its own font too");
+    }
 }
 
 #[test]
@@ -1280,17 +1313,17 @@ fn compatibility_mode_is_read_and_defaults_to_word_2007() {
     let compat = |v: &str| {
         format!(r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="{v}"/></w:compat>"#)
     };
-    assert_eq!(with_settings(Some(&compat("15"))).settings.compat_mode, 15);
-    assert_eq!(with_settings(Some(&compat("14"))).settings.compat_mode, 14);
+    assert_eq!(with_settings(Some(&compat("15"))).settings.compat_mode, Some(15));
+    assert_eq!(with_settings(Some(&compat("14"))).settings.compat_mode, Some(14));
     // Unnamed, out of range or junk values.
-    assert_eq!(with_settings(Some("<w:compat/>")).settings.compat_mode, craft_wordmodel::LEGACY_COMPAT_MODE);
-    assert_eq!(with_settings(None).settings.compat_mode, craft_wordmodel::LEGACY_COMPAT_MODE);
-    assert_eq!(with_settings(Some(&compat("-3"))).settings.compat_mode, 11);
-    assert_eq!(with_settings(Some(&compat("99999"))).settings.compat_mode, 99);
-    assert_eq!(with_settings(Some(&compat("abc"))).settings.compat_mode, craft_wordmodel::LEGACY_COMPAT_MODE);
+    assert_eq!(with_settings(Some("<w:compat/>")).settings.compat_mode, None);
+    assert_eq!(with_settings(None).settings.compat_mode, None);
+    assert_eq!(with_settings(Some(&compat("-3"))).settings.compat_mode, Some(11));
+    assert_eq!(with_settings(Some(&compat("99999"))).settings.compat_mode, Some(99));
+    assert_eq!(with_settings(Some(&compat("abc"))).settings.compat_mode, None);
     // Another vendor's setting of the same name is ignored.
     let other = r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="urn:example" w:val="15"/></w:compat>"#;
-    assert_eq!(with_settings(Some(other)).settings.compat_mode, craft_wordmodel::LEGACY_COMPAT_MODE);
+    assert_eq!(with_settings(Some(other)).settings.compat_mode, None);
 }
 
 #[test]
@@ -1458,7 +1491,9 @@ fn anchor_stacking_order_is_read_and_kept() {
 
 #[test]
 fn documents_without_a_compatibility_mode_are_laid_out_as_word_2007() {
-    assert_eq!(read_body("<w:p/>").settings.compat_mode, craft_wordmodel::LEGACY_COMPAT_MODE);
+    let d = read_body("<w:p/>");
+    assert_eq!(d.settings.compat_mode, None);
+    assert_eq!(d.settings.effective_compat_mode(), craft_wordmodel::LEGACY_COMPAT_MODE);
 }
 
 #[test]
@@ -2706,6 +2741,42 @@ fn move_revisions_round_trip() {
     check(&craft_docx::read(&out).unwrap());
 }
 
+/// Two insertions by one author with one local `w:date`, told apart (or not) by `dateUtc`.
+fn two_insertions_at_one_local_time(utc: [&str; 2]) -> String {
+    let ins = |id: u32, utc: &str, text: &str| {
+        format!(r#"<w:ins w:id="{id}" w:author="Ada" w:date="2026-11-01T01:30:00Z" {utc}><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:ins>"#)
+    };
+    format!("<w:p>{}{}</w:p>", ins(1, utc[0], " One"), ins(2, utc[1], " Two"))
+}
+
+/// Issue #3206: a tracked change's `dateUtc` is read under any prefix bound to Word's namespace
+/// for it, and saved under that namespace.
+#[test]
+fn a_tracked_change_utc_time_is_read_under_any_prefix_for_its_namespace() {
+    let du = r#"xmlns:du="http://schemas.microsoft.com/office/word/2023/wordml/word16du""#;
+    let body = two_insertions_at_one_local_time([
+        &format!(r#"{du} du:dateUtc="2026-11-01T05:30:00Z""#),
+        &format!(r#"{du} du:dateUtc="2026-11-01T06:30:00Z""#),
+    ]);
+    let d = read_body(&body);
+    let utc: Vec<_> = d.revisions.iter().map(|r| r.date_utc.as_deref()).collect();
+    assert_eq!(utc, [Some("2026-11-01T05:30:00Z"), Some("2026-11-01T06:30:00Z")]);
+    let xml = text(&unzip(&craft_docx::write(&d).unwrap()), "word/document.xml");
+    assert_eq!(attr_values(&xml, "w:ins", "w16du:dateUtc"), ["2026-11-01T05:30:00Z", "2026-11-01T06:30:00Z"]);
+}
+
+/// Issue #3206: an unqualified `dateUtc` doesn't say it's Word's UTC time, so it neither tells
+/// changes apart nor is saved under Word's namespace.
+#[test]
+fn an_unqualified_date_utc_is_not_a_tracked_change_utc_time() {
+    let body = two_insertions_at_one_local_time([r#"dateUtc="2026-11-01T05:30:00Z""#, r#"dateUtc="2026-11-01T06:30:00Z""#]);
+    let d = read_body(&body);
+    assert_eq!(d.revisions.len(), 1, "one author, kind and local date is one change");
+    assert_eq!(d.revisions[0].date_utc, None);
+    let xml = text(&unzip(&craft_docx::write(&d).unwrap()), "word/document.xml");
+    assert!(!xml.contains("dateUtc="), "{xml}");
+}
+
 /// A document's own footnote separators and continuation notice are kept (ECMA-376 §17.11), and
 /// written back as Word numbers them: -1, 0 and 1, the notes after them.
 #[test]
@@ -2752,6 +2823,63 @@ fn note_separators_and_continuation_notice_round_trip() {
     let settings = part("word/settings.xml");
     assert!(settings.contains(r#"<w:footnote w:id="-1"/><w:footnote w:id="0"/><w:footnote w:id="1"/>"#), "{settings}");
     check(&craft_docx::read(&out).unwrap());
+}
+
+// Synthetic numbering parts written from ISO/IEC 29500-1 §17.9.25, not a third-party document.
+fn list_start_fixture(start: &str, instance_override: &str) -> Document {
+    let numbering = format!(
+        r#"<w:numbering {W_NS}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0">{start}<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/>{instance_override}</w:num></w:numbering>"#
+    );
+    let body = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>"#.repeat(3);
+    craft_docx::read(&docx(&body, &[("rId1", "numbering", "numbering.xml")], &[("word/numbering.xml", &numbering)])).unwrap()
+}
+
+fn list_start_labels(doc: &Document) -> Vec<String> {
+    let mut counters = craft_wordmodel::numbering::Counters::default();
+    paras(doc).iter().filter_map(|p| p.props.numbering).map(|n| counters.next_label(&doc.numbering, n.num, n.level).unwrap().0).collect()
+}
+
+#[test]
+fn missing_list_start_reads_as_zero_and_round_trips() {
+    for (start, first) in [("", 0), (r#"<w:start w:val="0"/>"#, 0), (r#"<w:start w:val="1"/>"#, 1)] {
+        let doc = list_start_fixture(start, "");
+        let expected: Vec<_> = (first..first + 3).map(|n| format!("{n}.")).collect();
+        assert_eq!(list_start_labels(&doc), expected, "{start}");
+        let back = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        assert_eq!(list_start_labels(&back), expected, "{start}");
+    }
+}
+
+#[test]
+fn missing_list_start_keeps_instance_overrides() {
+    for (definition, explicit_override, first) in [
+        ("", "", 0),
+        ("", r#"<w:startOverride w:val="0"/>"#, 0),
+        ("", r#"<w:startOverride w:val="1"/>"#, 1),
+        (r#"<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 0),
+        (r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 1),
+        (r#"<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, r#"<w:startOverride w:val="5"/>"#, 5),
+    ] {
+        let instance = format!(r#"<w:lvlOverride w:ilvl="0">{explicit_override}{definition}</w:lvlOverride>"#);
+        let doc = list_start_fixture("", &instance);
+        let expected: Vec<_> = (first..first + 3).map(|n| format!("{n}.")).collect();
+        assert_eq!(list_start_labels(&doc), expected, "{instance}");
+        let back = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        assert_eq!(list_start_labels(&back), expected, "{instance}");
+    }
+}
+
+#[test]
+fn malformed_present_list_start_keeps_existing_fallback() {
+    for start in ["<w:start/>", r#"<w:start w:val=""/>"#, r#"<w:start w:val="bad"/>"#] {
+        assert_eq!(list_start_labels(&list_start_fixture(start, "")), ["1.", "2.", "3."], "{start}");
+    }
+    // This import-only default must not change the starts authored by the native model.
+    let mut doc = Document::new();
+    let num = Arc::make_mut(&mut doc.numbering).add_list(craft_wordmodel::numbering::ListKind::Numbered);
+    let back = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+    let label = craft_wordmodel::numbering::Counters::default().next_label(&back.numbering, num, 0).unwrap().0;
+    assert_eq!(label, "1.");
 }
 
 /// Issue #534: East Asian number formats are read, labelled and written back as they were; a
@@ -2879,7 +3007,10 @@ fn includepicture_keeps_its_embedded_picture() {
             let p = paras(d);
             let objs = &p[0].objects;
             assert_eq!(objs.len(), 3, "{objs:?}");
-            assert_eq!(objs[0], InlineObject::FieldStart { instr: "INCLUDEPICTURE \"picture.png\"".into(), locked, dirty: false });
+            assert_eq!(
+                objs[0],
+                InlineObject::FieldStart { instr: "INCLUDEPICTURE \"picture.png\"".into(), locked, dirty: false, form: String::new() }
+            );
             let InlineObject::Image { media, .. } = &objs[1] else { panic!("{objs:?}") };
             assert_eq!(d.media.get(media).unwrap().as_slice(), png);
             assert_eq!(objs[2], InlineObject::FieldEnd);
@@ -3630,7 +3761,7 @@ const INK_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessi
 const INK_XML: &str = r##"<ink xmlns="http://www.w3.org/2003/InkML"><definitions><context xml:id="ctx"><inkSource xml:id="src"><traceFormat><channel name="X" type="integer" units="cm"/><channel name="Y" type="integer" units="cm"/></traceFormat></inkSource></context><brush xml:id="blue"><brushProperty name="color" value="#2563EB"/><brushProperty name="width" value="0.08" units="cm"/></brush></definitions><trace contextRef="#ctx" brushRef="#blue">0 0, 1 1, 2 0</trace></ink>"##;
 const INK_TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/ink/ink1.xml" ContentType="application/inkml+xml"/><Default Extension="png" ContentType="image/png"/></Types>"#;
 
-fn ink_docx(fallback: bool, alias: bool) -> Vec<u8> {
+pub(super) fn ink_docx(fallback: bool, alias: bool) -> Vec<u8> {
     let content = r#"<q:contentPart xmlns:q="http://schemas.microsoft.com/office/word/2010/wordml" r:id="rInk"><q:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/></q:xfrm></q:contentPart>"#;
     let drawing = format!(
         r#"<w:drawing><wp:inline><wp:extent cx="1828800" cy="914400"/><wp:docPr id="1" name="Study ink"/><a:graphic><a:graphicData uri="{INK_NS}">{content}</a:graphicData></a:graphic></wp:inline></w:drawing>"#
@@ -4458,6 +4589,31 @@ fn bidi_theme_slots_follow_the_theme_font_language() {
         let fonts: Vec<_> = paras(&d).iter().map(|p| p.runs[0].props.font.clone().unwrap_or_default()).collect();
         assert_eq!(fonts, [want[0], want[1], "Verdana"], "case {i}");
     }
+}
+
+#[test]
+fn east_asian_theme_script_follows_theme_font_language() {
+    let cases = [
+        (None, None),
+        (Some(r#"w:val="en-US""#), None),
+        (Some(r#"w:eastAsia="en-US""#), None),
+        (Some(r#"w:eastAsia="   ""#), None),
+        (Some(r#"w:eastAsia="zh-CN""#), Some("Hans")),
+        (Some(r#"w:eastAsia="zh-TW""#), Some("Hant")),
+        (Some(r#"w:eastAsia="zh-Hant-CN""#), Some("Hant")),
+        (Some(r#"w:eastAsia="ja-JP""#), Some("Jpan")),
+        (Some(r#"w:eastAsia="ko-KR""#), Some("Hang")),
+    ];
+    for (lang, want) in cases {
+        let font_lang = lang.map(|l| format!("<w:themeFontLang {l}/>")).unwrap_or_default();
+        let settings = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings {W_NS}>{font_lang}</w:settings>"#);
+        let rels = [("rId7", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings", "settings.xml")];
+        let parts = [("word/settings.xml", settings.as_str())];
+        let d = craft_docx::read(&docx("<w:p/>", &rels, &parts)).unwrap();
+        assert_eq!(d.settings.theme_ea_script.as_deref(), want, "lang={lang:?}");
+    }
+    assert_eq!(craft_docx::lang_script("zh-Hant-CN"), "Hant");
+    assert_eq!(craft_docx::lang_script("ja-JP"), "Jpan");
 }
 
 /// A `w:rFonts` fallback list longer than the reader keeps is cut at the last complete family

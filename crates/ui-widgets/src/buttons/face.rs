@@ -4,8 +4,10 @@
 use super::{ActiveLook, ControlPlace, GroupLevel, RibbonLook};
 use crate::contract::{Component, Cx, MeasureCx, PaintUi, Styled as _};
 use crate::list::ThumbAspect;
-use crate::primitives::{HAlign, IconSpec, TextLayout, TextRun};
-use crate::style::{FocusLook, GlyphRole, IconLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens, VariantParts};
+use crate::primitives::{HAlign, IconSpec, TextLayout, TextRun, Wrap};
+use crate::style::{
+    ComponentStyle as _, FocusLook, GlyphRole, IconLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens, VariantParts,
+};
 use craft_behavior::{Flow, Insets, Metrics, Proposal};
 use craft_theme::{
     Stateful, States, Variant,
@@ -28,6 +30,8 @@ pub(crate) struct FaceLook {
     pub stacked_top: bool,
     /// The room of a trailing menu arrow where the ribbon sets one (`RibbonLook::arrow`); else the icon side.
     pub arrow: Option<f32>,
+    /// Most characters a stacked ribbon label keeps on one line.
+    pub one_line: usize,
 }
 
 impl FaceLook {
@@ -41,6 +45,7 @@ impl FaceLook {
             divide_gap: cx.tokens.space.gap.tight,
             stacked_top: stacked_lines(cx.env::<ControlPlace>()) > 0,
             arrow: arrow_room(cx.env::<ControlPlace>(), cx.env::<RibbonLook>()),
+            one_line: one_line_chars(cx.env::<ControlPlace>(), cx.env::<RibbonLook>()),
         }
     }
 }
@@ -66,7 +71,12 @@ pub(crate) fn arrow_room(place: ControlPlace, icons: RibbonLook) -> Option<f32> 
 
 /// The most characters a stacked label keeps on one line, as the ribbon's large buttons always kept them: a longer
 /// label breaks at the space nearest its middle.
-const ONE_LINE_CHARS: usize = 10;
+pub(crate) const DEFAULT_ONE_LINE: usize = 10;
+
+/// The ribbon's explicit line limit, or the framework's limit outside that placement.
+fn one_line_chars(place: ControlPlace, look: RibbonLook) -> usize {
+    if place == ControlPlace::Ribbon && look.one_line > 0 { usize::from(look.one_line) } else { DEFAULT_ONE_LINE }
+}
 
 /// The label and icon looks of the instance's variant: the variant's text colours at the control's icon side.
 pub(super) fn ink(cx: &StyleCx<'_>) -> (TextLook, IconLook) {
@@ -106,8 +116,8 @@ pub(crate) struct FaceSpec<'a> {
     pub align: HAlign,
     /// The command's chord, shown after the label of an inline face and dropped before the label elides.
     pub chord: Option<&'a str>,
-    /// A caption-role second line under the icon and label of an inline face, wrapped to the face's width.
-    pub detail: Option<&'a str>,
+    /// A caption under the icon and label of an inline face, with its wrapping policy.
+    pub detail: Option<(&'a str, Wrap)>,
 }
 
 impl FaceSpec<'_> {
@@ -154,8 +164,8 @@ impl FaceSpec<'_> {
         })
     }
 
-    fn detail_run(&self) -> Option<TextRun<'_>> {
-        self.detail.filter(|detail| !detail.is_empty()).map(|detail| TextRun::new(detail).role(TypeRole::Caption))
+    pub(super) fn detail_run(&self) -> Option<TextRun<'_>> {
+        self.detail.filter(|(detail, _)| !detail.is_empty()).map(|(detail, wrap)| TextRun::new(detail).role(TypeRole::Caption).wrap(wrap))
     }
 }
 
@@ -210,8 +220,8 @@ impl<'a> FaceSpec<'a> {
 
     /// The lines of a stacked label: broken where the label breaks its line itself (`"Page\nNumber"`, as the ribbon's
     /// large buttons name the break), else whole, or broken at its middle space when it has more than
-    /// `ONE_LINE_CHARS` characters. The mnemonic stays on the character it marks.
-    fn lines(&self) -> Vec<TextRun<'a>> {
+    /// `one_line` characters (`DEFAULT_ONE_LINE` unless the ribbon sets a limit). The mnemonic stays on its character.
+    fn lines(&self, one_line: usize) -> Vec<TextRun<'a>> {
         if self.label.is_empty() {
             return Vec::new();
         }
@@ -219,7 +229,7 @@ impl<'a> FaceSpec<'a> {
         let whole = self.line(label, self.mnemonic);
         let split = match label.split_once('\n') {
             Some(lines) => Some(lines),
-            None => middle_space(label).filter(|_| label.chars().count() > ONE_LINE_CHARS).and_then(|at| label.split_at_checked(at)),
+            None => middle_space(label).filter(|_| label.chars().count() > one_line).and_then(|at| label.split_at_checked(at)),
         };
         let Some((first, rest)) = split else { return vec![whole] };
         let (first, second) = (first.trim_end(), rest.trim_start());
@@ -344,6 +354,26 @@ pub(super) fn stacked_metrics(cx: &StyleCx<'_>, parts: &VariantParts) -> Metrics
     metrics
 }
 
+/// The corners of a face that is a tile rather than a capsule (an icon face, a stacked face): an explicitly
+/// full-radius variant keeps its resolved maximal corners; the other variants use the control corners.
+fn tile_corners(cx: &StyleCx<'_>, parts: &VariantParts) -> egui::CornerRadius {
+    if cx.variant.resolve(cx.tokens).radius == craft_theme::RadiusStep::Full {
+        parts.radius
+    } else {
+        UiTokens::corner(cx.tokens.shape.radius.control)
+    }
+}
+
+/// The variant's parts for a face of `arrangement`. A stacked face takes the tile corners: a capsule's round ends would
+/// cut into the icon and the label lines stacked between them.
+pub(super) fn arranged_look(cx: &StyleCx<'_>, arrangement: Arrangement) -> VariantParts {
+    let mut parts = cx.variant_look();
+    if arrangement == Arrangement::Stacked {
+        parts.radius = tile_corners(cx, &parts);
+    }
+    parts
+}
+
 /// `metrics` or `stacked_metrics`, by `arrangement`.
 pub(super) fn metrics_of(cx: &StyleCx<'_>, parts: &VariantParts, arrangement: Arrangement) -> Metrics {
     match arrangement {
@@ -394,30 +424,61 @@ pub(crate) struct IconFace {
 
 /// The icon-only look of the instance's variant: a square of the control height with control corners, as a ghost
 /// button of the old look (a capsule would round the on plate), showing the on look while on. The scope's glyph role
-/// sets the glyph's side and, in a rail, the quieter ink it rests in.
+/// sets the glyph's side and, in a rail, the quieter ink it rests in. An explicitly full-radius variant keeps its
+/// resolved maximal corners; the other variants use the control corners.
 pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
-    let on = match cx.env::<ActiveLook>() {
+    // A lead slot's button is only its glyph, with no room for a plate: it shows on by lighting the glyph.
+    let look = if cx.glyph_role() == GlyphRole::Lead { ActiveLook::Ink } else { cx.env::<ActiveLook>() };
+    icon_face_on(cx, &active_parts(cx, look))
+}
+
+/// The on plate, edge and ink of `look`.
+pub(super) fn active_parts(cx: &StyleCx<'_>, look: ActiveLook) -> VariantParts {
+    match look {
         ActiveLook::Accent => on_parts(cx),
-        ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed),
-        ActiveLook::Control => filled_parts(cx, cx.tokens.color.surface.control),
-    };
+        ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed, cx.tokens.color.text.normal),
+        ActiveLook::Control => filled_parts(cx, cx.tokens.color.surface.control, cx.tokens.color.text.normal),
+        ActiveLook::Inverted => filled_parts(cx, cx.tokens.color.surface.inverse, cx.tokens.color.text.on_inverse),
+        ActiveLook::Solid => solid_parts(cx),
+        ActiveLook::Ink => glyph_parts(cx, Some(cx.tokens.color.accent.text)),
+        ActiveLook::Bare => glyph_parts(cx, None),
+    }
+}
+
+/// [`icon_face`] with `on` as its on look in place of the place's (a toggle lit in its meaning's tone).
+pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     let off = cx.variant_look();
     let (icon, text) = (&cx.tokens.size.icon, &cx.tokens.color.text);
     let (side, rest) = match cx.glyph_role() {
-        GlyphRole::Tool => (icon.md, None),
+        GlyphRole::Tool | GlyphRole::Header => (icon.md, None),
         GlyphRole::ToolRail => (icon.lg, Some(text.muted)),
+        GlyphRole::Transport => ((icon.md + icon.lg) / 2.0, Some(text.faint)),
         GlyphRole::PanelRail => (cx.glyph(), Some(text.faint)),
-        GlyphRole::Compact => (icon.glyph_sm, None),
+        GlyphRole::Compact | GlyphRole::Lead => (icon.glyph_sm, None),
         _ => (cx.glyph(), None),
     };
-    let side = if cx.glyph_role() == GlyphRole::Compact { side } else { super::small_icon(cx, side) };
+    let fixed = matches!(cx.glyph_role(), GlyphRole::Compact | GlyphRole::Lead);
+    let side = if fixed { side } else { super::small_icon(cx, side) };
+    // A lead slot's button is its glyph's square: the slot before a field's label is a glyph wide.
+    let square = match cx.glyph_role() {
+        GlyphRole::Lead => side,
+        // A header's quick action stands its glyph and a control's padding on each side.
+        GlyphRole::Header => side + 2.0 * cx.tokens.space.pad.control,
+        // A transport's button is a header action's square, its larger glyph filling more of it.
+        GlyphRole::Transport => icon.md + 2.0 * cx.tokens.space.pad.control,
+        _ => super::row_height(cx, cx.control().height),
+    };
+    // A header's quick action is a tight gap wider than high, so neighbours an item apart stand 38 points apart
+    // (FilmCraft's header pitch) where their faces keep the glyph's square.
+    let header_room = if cx.glyph_role() == GlyphRole::Header { cx.tokens.space.gap.tight } else { 0.0 };
     let mut ink = off.text.clone();
     if let Some(rest) = rest {
         ink.off.rest = cx.color(rest);
     }
+    let radius = tile_corners(cx, &off);
     IconFace {
-        surface: on_surface(cx, &off, &on).radius(UiTokens::corner(cx.tokens.shape.radius.control)),
-        metrics: Metrics::new().min_size(Vec2::splat(super::row_height(cx, cx.control().height))),
+        surface: on_surface(cx, &off, on).radius(radius),
+        metrics: Metrics::new().min_size(Vec2::new(square + header_room, square)),
         glyph: IconLook::new(side, ink.on(on.text.off)),
     }
 }
@@ -432,11 +493,85 @@ pub(super) fn on_parts(cx: &StyleCx<'_>) -> VariantParts {
     VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), ..soft }
 }
 
-/// The on look under `ActiveLook::Pressed` and `ActiveLook::Control`: `fill` with no edge, the normal text colour.
-fn filled_parts(cx: &StyleCx<'_>, fill: craft_theme::Rgba) -> VariantParts {
+/// The on look of a switch lit in a status `tone` (`SwitchTones::Status`): the tone's solid fill and the ink the solid
+/// variant of that tone writes on it, with no edge.
+pub(super) fn tone_parts(cx: &StyleCx<'_>, tone: Tone) -> VariantParts {
     let soft = on_parts(cx);
-    let (fill, ink) = (cx.color(fill), cx.color(cx.tokens.color.text.normal));
+    let solid = cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look();
+    let (fill, ink) = (solid.fill.off.rest, solid.text.off.rest);
     VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), edge: None, ..soft }
+}
+
+/// The metrics of a labelled switch lit in a status tone (`SwitchTones::Status`): a small tile, a small control high
+/// and at least as wide, its letter a small control's gap from each side, as audio editors draw a strip's M, S and R.
+pub(super) fn tile_metrics(cx: &StyleCx<'_>) -> Metrics {
+    let small = cx.control_of(craft_theme::ControlSize::Sm);
+    Metrics::new().padding(Insets::horizontal(small.gap)).min_size(Vec2::splat(small.height)).gap(small.gap)
+}
+
+/// The on look of a labelled switch that lights only its glyph (`ActiveLook::Ink`) in a status `tone` under
+/// `SwitchTones::Status`: its off face kept, the glyph in the tone's solid, as a player's labelled Record pill lights
+/// its dot. The label keeps its colour ([`ToggleButton`](super::ToggleButton) writes it in the off ink).
+pub(super) fn tone_glyph_parts(off: &VariantParts, cx: &StyleCx<'_>, tone: Tone) -> VariantParts {
+    let lit = cx.color(tone_colors(cx, tone).solid);
+    VariantParts { text: Stateful::new(lit).off(States::new(lit, lit, lit, off.text.off.disabled)), ..off.clone() }
+}
+
+/// The status colours of `tone`, the bad tone's for a tone that has none of its own.
+fn tone_colors<'t>(cx: &'t StyleCx<'_>, tone: Tone) -> &'t craft_theme::StatusColors {
+    match tone {
+        Tone::Good => &cx.tokens.color.status.good,
+        Tone::Warn => &cx.tokens.color.status.warn,
+        Tone::Info => &cx.tokens.color.status.info,
+        _ => &cx.tokens.color.status.bad,
+    }
+}
+
+/// The icon face of an icon-only switch lit in a status `tone` (a transport's Record under `SwitchTones::Status`): no
+/// plate, the glyph in the tone's quieter step at rest (its edge colour) and in its solid while on, as players light their
+/// record dot.
+pub(crate) fn tone_icon_face(cx: &StyleCx<'_>, tone: Tone) -> IconFace {
+    let off = cx.variant_look();
+    let colors = tone_colors(cx, tone);
+    let (rest, lit) = (cx.color(colors.border), cx.color(colors.solid));
+    let on = VariantParts {
+        fill: off.fill.clone(),
+        text: Stateful::new(lit).off(States::new(lit, lit, lit, off.text.off.disabled)),
+        edge: None,
+        ..off.clone()
+    };
+    let mut face = icon_face_on(cx, &on);
+    face.glyph.color.off.rest = rest;
+    face.glyph.color.off.hover = rest;
+    face
+}
+
+/// The on look under `ActiveLook::Pressed`, `ActiveLook::Control` and `ActiveLook::Inverted`: `fill` with no edge, the
+/// glyph in `ink`.
+fn filled_parts(cx: &StyleCx<'_>, fill: craft_theme::Rgba, ink: craft_theme::Rgba) -> VariantParts {
+    let soft = on_parts(cx);
+    let (fill, ink) = (cx.color(fill), cx.color(ink));
+    VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), edge: None, ..soft }
+}
+
+/// The on look under `ActiveLook::Solid`: the solid accent variant's fill and text, with no edge.
+fn solid_parts(cx: &StyleCx<'_>) -> VariantParts {
+    VariantParts { edge: None, ..cx.with_variant(Variant::look(Emphasis::Solid, Tone::Accent)).variant_look() }
+}
+
+/// The on look under `ActiveLook::Ink` and `ActiveLook::Bare`: no fill and no edge, the glyph in `ink` while on, or
+/// in the variant's own text colour.
+fn glyph_parts(cx: &StyleCx<'_>, ink: Option<craft_theme::Rgba>) -> VariantParts {
+    let off = cx.variant_look();
+    let clear = cx.color(craft_theme::Rgba::TRANSPARENT);
+    let text = match ink {
+        Some(ink) => {
+            let ink = cx.color(ink);
+            Stateful::new(ink).off(States::new(ink, ink, ink, off.text.off.disabled))
+        }
+        None => off.text.clone(),
+    };
+    VariantParts { fill: Stateful::new(clear), text, edge: None, ..off }
 }
 
 /// The focus ring of a button.
@@ -444,24 +579,19 @@ pub(crate) fn focus(cx: &StyleCx<'_>) -> FocusLook {
     cx.focus_look()
 }
 
-/// The side of a non-stacked icon as a measure takes it: the side the style paints (`small_icon`), the ribbon's small
-/// side where one is set, else the control's icon.
-pub(crate) fn measured_icon<C: Component>(cx: &MeasureCx<'_, C>) -> f32 {
-    let small = cx.env.get::<RibbonLook>().small;
-    if small > 0 && cx.env.get::<ControlPlace>() == ControlPlace::Ribbon { f32::from(small) } else { cx.icon() }
-}
-
 /// The size of the face: its parts and the gaps between them, the detail line under them.
 /// The chord is dropped before the label elides; the label then elides in the room the icons and gaps leave, so a
 /// squeezed face is as wide as its room; at its least the label is at its readable least and the chord is dropped.
 /// The group level comes from the env (`GroupLevel` is a style value, so the measurement is keyed on it): a compact
-/// group's inline face measures without its label.
-pub(crate) fn measure<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>) -> Vec2 {
+/// group's inline face measures without its label. `icon_side` is the icon side the style paints (`style.icon.side`),
+/// so places that widen or shrink the icon (a side menu's large icon, a rack's caption line, a ribbon's small icon)
+/// measure with the same fixed width they paint.
+pub(crate) fn measure<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, icon_side: f32) -> Vec2 {
     let spec = &spec.at(cx.env.get::<GroupLevel>());
     if spec.arrangement == Arrangement::Stacked {
-        let side = arrow_room(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()).unwrap_or_else(|| measured_icon(cx));
+        let side = arrow_room(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()).unwrap_or(icon_side);
         let lead_side = stacked_side(cx.tokens, cx.icon(), cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>());
-        let lines = spec.lines();
+        let lines = spec.lines(one_line_chars(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()));
         let sizes = stacked_sizes(cx, spec, &lines, cx.room.unwrap_or(f32::INFINITY), side);
         let size = stack(spec, (lead_side, side), cx.gap(), &sizes, Rect::ZERO, false, false).size;
         // Room for the lines the place keeps (`stacked_lines`) under the icon, whatever the label's own count.
@@ -473,10 +603,24 @@ pub(crate) fn measure<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>) 
         let icon = if spec.leads() { lead_side + cx.gap() } else { 0.0 };
         return Vec2::new(size.x, size.y.max(icon + keep as f32 * line.max(if spec.trail.is_some() { side } else { 0.0 })));
     }
-    let (icon, gap) = (measured_icon(cx), cx.gap());
+    let (icon, gap) = (icon_side, cx.gap());
     let trail = arrow_room(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()).unwrap_or(icon);
     let fixed = spec.icons_width(icon, trail) + gap * spec.gaps() as f32;
-    let room = cx.room.unwrap_or(f32::INFINITY);
+    let detail = spec.detail_run();
+    let wraps = detail.as_ref().is_some_and(|run| run.wrap == Wrap::Wrap);
+    let room = cx.room.or_else(|| {
+        if !wraps {
+            return None;
+        }
+        let width = match cx.proposal {
+            Proposal::Width(width) => width,
+            Proposal::Size(size) => size.x,
+            _ => return None,
+        };
+        let pad = cx.style.metrics().padding;
+        width.is_finite().then(|| (width - pad.start - pad.end).max(0.0))
+    });
+    let room = room.unwrap_or(f32::INFINITY);
     let (text, chord) = if spec.label.is_empty() {
         (Vec2::ZERO, None)
     } else if cx.proposal == Proposal::Min {
@@ -493,15 +637,16 @@ pub(crate) fn measure<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>) 
         }
     };
     let row = Vec2::new(text.x + fixed + chord.map_or(0.0, |width| width + gap), text.y.max(icon));
-    let Some(detail) = spec.detail_run() else { return row };
+    let Some(detail) = detail else { return row };
     let detail = if cx.proposal == Proposal::Min { cx.least(&detail).size() } else { cx.layout_at(&detail, room).size() };
     Vec2::new(row.x.max(detail.x), row.y + gap + detail.y)
 }
 
-/// `icon` in `color`, unless the spec names a colour of its own.
+/// `icon` in `color`, unless the spec names a colour of its own or asks for the accent ink: an icon that reads as a
+/// state readout (a keyframe at the playhead) keeps the accent in every state of the control around it.
 pub(super) fn tinted<'a>(icon: &IconSpec<'a>, color: StyleColor) -> IconSpec<'a> {
     let icon = icon.clone();
-    if icon.color.is_some() { icon } else { icon.color(color) }
+    if icon.color.is_some() || icon.ink == crate::style::Ink::Accent { icon } else { icon.color(color) }
 }
 
 /// The slots of the parts a face shows, placed in an area by the spec's alignment.
@@ -514,8 +659,20 @@ struct Slots {
 
 /// Places the leading icon (or picture) of `side` and the trailing icon of `trail`, a label `text_width` wide and the
 /// chord of `chord` width after the label, with `gap` between them, in `area` by `spec.align`: the leading part at the
-/// reading start, the trailing icon at the reading end.
+/// reading start, the trailing icon after the label. A face aligned to the reading start (a full-width face that names
+/// an item, as a mixer's effect slot) keeps its trailing icon at the reading end, as a dropdown keeps its arrow,
+/// whatever its label's length or with no label shown.
 fn slots(spec: &FaceSpec<'_>, (side, trail): (f32, f32), gap: f32, text_width: f32, chord: Option<f32>, area: Rect, rtl: bool) -> Slots {
+    if spec.align == HAlign::Start && spec.trail.is_some() {
+        let (end, rest) = Flow::new(area, rtl).take_end(trail);
+        let spec = FaceSpec { trail: None, ..*spec };
+        let gaps = if spec.leads() || !spec.label.is_empty() { gap } else { 0.0 };
+        let (_, rest) = rest.take_end(gaps);
+        let (rest, _) = rest.take_start(f32::INFINITY);
+        let mut slots = slots(&spec, (side, 0.0), gap, text_width, chord, rest, rtl);
+        slots.trail = Some(end);
+        return slots;
+    }
     let width = spec.icons_width(side, trail) + gap * spec.gaps() as f32 + text_width + chord.map_or(0.0, |width| width + gap);
     let lead = lead_offset(spec.align, (area.width() - width).max(0.0));
     let (_, mut rest) = Flow::new(area, rtl).take_start(lead);
@@ -630,7 +787,7 @@ fn paint_stacked<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextLook
     let (text_color, icon_color) = (cx.resolve(&text_look.color), cx.resolve(&icon_look.color));
     let side = look.arrow.unwrap_or(icon_look.side);
     let draw = ui.draw();
-    let lines = spec.lines();
+    let lines = spec.lines(look.one_line);
     let colored: Vec<TextRun<'_>> = lines.into_iter().map(|run| run.color(text_color)).collect();
     let count = colored.len();
     let layouts: Vec<TextLayout> =
@@ -654,7 +811,7 @@ fn paint_stacked<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextLook
 
 /// A stacked face placed in `area` as `paint_stacked` places it, its lines laid out for `area`'s width.
 fn stacked_in<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, look: &FaceLook, side: f32, area: Rect, rtl: bool) -> Stack {
-    let lines = spec.lines();
+    let lines = spec.lines(look.one_line);
     let count = lines.len();
     let sizes: Vec<Vec2> =
         lines.iter().enumerate().map(|(i, run)| cx.layout_at(run, line_room(spec, i + 1 == count, area.width(), side, look.gap)).size()).collect();

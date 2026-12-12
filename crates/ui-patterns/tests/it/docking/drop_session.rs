@@ -4,7 +4,9 @@
 use craft_behavior::Axis;
 use craft_behavior::dock::{Layout, Node, Permissions, SplitSize, Workspace};
 use craft_ui::contract::SizeLimits;
-use craft_ui::contract::{Bind, BodyCx, Common, Component, Cx, MeasureCx, PlainData, Pointer as _, Role, Show as _, ShowContainer as _, Tracked};
+use craft_ui::contract::{
+    Bind, BodyCx, Common, Component, Cx, MeasureCx, MemoKey, PlainData, Pointer as _, Role, Show as _, ShowContainer as _, Tracked,
+};
 use craft_ui::docking::tree::{self, FrameRules};
 use craft_ui::docking::{
     DockConfig, DockDropTarget, DockDropped, DockGroup, DockPanels, DockSizes, GroupDrag, PanelDrag, PanelKey, PanelSpec, PanelSpecs, PanelTitle,
@@ -131,13 +133,19 @@ fn bed(layout: Layout<String>) -> Bed {
         Host { common: Common::new(), target: &target, seen: &shared_taken }.show(ui);
         let limits = |_: &String| SizeLimits::default();
         let placed = placed_groups(&shown, origin);
-        SplitArea::new("Panels", Bind::given(shown.clone()), FrameRules::new(&limits)).show_at(ui, Rect::from_min_size(origin, AREA), |ui, _| {
-            for (anchor, panels, rect) in &placed {
-                let titles: Vec<PanelTitle> = panels.iter().map(|panel| PanelTitle::new(PanelKey::of(panel), panel.clone())).collect();
-                let active = titles.first().map_or(PanelKey::new(0), |title| title.key);
-                DockGroup::new(anchor.clone(), Titles::from_content(titles.clone()), active).dock(dock_id()).show_at(ui, *rect, |_, _| ());
-            }
-        });
+        // The layout's saved form stands for it: the rules read nothing else.
+        let revision = MemoKey::of(&serde_json::to_value(&shown).expect("a layout saves"));
+        SplitArea::new("Panels", Bind::given(shown.clone()), FrameRules::new(&limits), revision).show_at(
+            ui,
+            Rect::from_min_size(origin, AREA),
+            |ui, _| {
+                for (anchor, panels, rect) in &placed {
+                    let titles: Vec<PanelTitle> = panels.iter().map(|panel| PanelTitle::new(PanelKey::of(panel), panel.clone())).collect();
+                    let active = titles.first().map_or(PanelKey::new(0), |title| title.key);
+                    DockGroup::new(anchor.clone(), Titles::from_content(titles.clone()), active).dock(dock_id()).show_at(ui, *rect, |_, _| ());
+                }
+            },
+        );
         for dropped in shared_taken.borrow_mut().drain(..) {
             shared_layout.borrow_mut().apply_with_permissions(dropped.action, permissions).expect("the model takes what the dock accepted");
         }
@@ -175,6 +183,26 @@ fn a_header_drag_shows_the_drop_mark_over_a_group_side_and_docks_on_release() {
     assert!(taken.borrow().is_empty(), "the drop was applied in the pass it was taken");
     assert_eq!(groups(&layout.borrow()).len(), 2, "the group moved beside the right group");
     assert_eq!(groups(&layout.borrow())[1], panels(&["Layers", "Channels"]));
+}
+
+// A group drag released where no dock target lies (outside the dock, in a room larger than it) is dropped: the layout
+// keeps every group where it was and the drag ends.
+#[trial]
+fn a_release_over_no_target_changes_nothing() {
+    let (mut fixture, layout, taken) = bed(wide_left_group());
+    fixture.room(AREA * 2.0).settle();
+    let before = layout.borrow().clone();
+    let grip = left_grip(&fixture);
+    // Below and right of the dock, which takes AREA from the room's origin, inside the room.
+    let nowhere = fixture.shown().min + AREA * 1.5;
+    hold_and_move(&mut fixture, grip, nowhere);
+    assert!(drag::active::<GroupDrag<String>>(fixture.ctx()).is_some(), "the header drag started a group drag");
+    assert!(drag::mark(fixture.ctx()).is_none(), "no target takes the drag outside the dock");
+    fixture.frame(vec![release(nowhere)]);
+    fixture.idle(2);
+    assert!(taken.borrow().is_empty(), "no target took a drop");
+    assert!(*layout.borrow() == before, "the layout is as it was before the drag");
+    assert!(drag::active::<GroupDrag<String>>(fixture.ctx()).is_none(), "the release ended the drag");
 }
 
 /// Panels with no body: the drag is all the trial needs.

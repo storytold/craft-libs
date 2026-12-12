@@ -3,15 +3,17 @@
 use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace, node_at};
 use craft_theme::{AppSizes, SizeValue};
-use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Show as _, SizeLimits, Tracked};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Show as _, ShowContainer as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
 use craft_ui::docking::{
     ColumnCards, DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, GroupSize, IconicMode, PanelSpec, PanelSpecs, group_heights,
 };
+use craft_ui::layout_components::Row;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::env::{Direction, RootEnv};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Pos2, Rect, Ui, Vec2};
+use egui::{Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -375,6 +377,85 @@ fn rail_footer_stays_clear_of_icons_on_either_dock_side() {
     }
 }
 
+/// Named panels whose bodies name them too.
+#[derive(PlainData)]
+struct NamedBodies;
+
+impl PanelSpecs<u32> for NamedBodies {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        PanelSpec::new(format!("Panel {panel}"))
+    }
+}
+
+impl DockPanels<u32> for NamedBodies {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        Text::new(format!("Body {panel}")).show(ui);
+    }
+}
+
+/// An iconic column without host controls scrolls its icons when they are taller than the window, so the last
+/// group's icons can be reached and still open their flyouts.
+#[trial]
+fn icons_taller_than_the_column_scroll_into_reach() {
+    let groups = (0..9).map(|at| Group::new((10 + at * 3..13 + at * 3).collect(), 0)).collect();
+    let side = Column::new(groups).with_iconic(true);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(NamedBodies));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = Arc::clone(&held.borrow());
+        let out = DockArea::new("Icon dock", Bind::given(Arc::clone(&workspace)), &specs, &mut NamedBodies, DockConfig::default()).show(ui);
+        for action in out.actions {
+            drop(Arc::make_mut(&mut workspace).apply(action, false, |_| Permissions::ALL));
+        }
+        *held.borrow_mut() = workspace;
+    });
+    fixture.room(Vec2::new(900.0, 300.0)).settle();
+    let first = fixture.by_label("Panel 10").expect("the first icon shows").rect;
+    let hidden = fixture.by_label("Panel 36").map(|node| node.rect);
+    assert!(hidden.is_none_or(|rect| rect.top() >= 300.0), "the last icon starts below the window: {hidden:?}");
+    fixture.frame(vec![pointer::moved(first.center())]);
+    for _ in 0..12 {
+        fixture.frame(vec![pointer::wheel(-200.0)]);
+    }
+    fixture.settle();
+    let last = fixture.by_label("Panel 36").expect("the last icon shows after scrolling").rect;
+    assert!(last.top() >= 0.0 && last.bottom() <= 300.0, "scrolling brings the last icon inside the window: {last:?}");
+    let last = fixture.by_label("Panel 36").expect("the last icon can be clicked");
+    fixture.click(&last).settle();
+    assert!(fixture.by_label("Body 36").is_some(), "the scrolled icon opens its panel's flyout");
+}
+
+#[trial]
+fn clicking_a_tab_in_an_open_flyout_switches_the_bound_panel_and_its_body() {
+    let side = Column::new(vec![Group::new(vec![10, 11], 0)]).with_iconic(true);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let specs = Tracked::new(Sides);
+    let opened = Rc::new(Cell::new(Some(10)));
+    let held = Rc::clone(&opened);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panel = held.get();
+        let out = DockArea::new("Flyout dock", Bind::given(Arc::clone(&workspace)), &specs, &mut Sides, DockConfig::default())
+            .flyout(Bind::bound(&mut panel))
+            .show(ui);
+        held.set(panel);
+        for action in out.actions {
+            drop(Arc::make_mut(&mut workspace).apply(action, false, |_: &u32| Permissions::ALL));
+        }
+    });
+    fixture.room(Vec2::new(900.0, 500.0)).settle();
+    let tab = fixture
+        .by_role(Role::TAB)
+        .into_iter()
+        .find(|tab| craft_ui::testing::access::name(fixture.tree(), tab.node) == Some("Beta"))
+        .expect("the neighboring tab is visible")
+        .rect;
+    fixture.click_at(tab.center()).settle();
+    assert_eq!(opened.get(), Some(11));
+    assert!(fixture.by_label("Beta body").is_some());
+}
+
 /// With the rail mode, a click on an icon expands its column with that panel in front, and the icons stay beside
 /// it, between the panel and the window edge; a click on another icon switches the panel, and a click on the icon of
 /// the panel in front collapses the column again.
@@ -420,6 +501,213 @@ fn rail_icons_stay_beside_the_expanded_column_and_the_open_panels_icon_collapses
     fixture.click(&alpha).settle();
     assert!(iconic(), "the icon of the panel in front collapses the column");
     assert!(!shown(&fixture, "Alpha body"), "and its panel no longer shows");
+}
+
+/// An icon dragged out of a docked column collapsed to icons and released outside the dock area: from a column that
+/// keeps other panels it floats expanded, its title row's middle at the pointer and no edge kept; from a column of its
+/// own panel alone it floats collapsed at the edge nearer its strip.
+#[trial]
+fn an_icon_dragged_out_of_a_collapsed_column_floats_expanded_unless_it_is_the_whole_column() {
+    for groups in [vec![Group::new(vec![10], 0), Group::new(vec![11], 0)], vec![Group::new(vec![10], 0)]] {
+        let whole = groups.len() == 1;
+        let side = Column::new(groups).with_iconic(true);
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let (held, specs) = (Rc::clone(&workspace), Tracked::new(Sides));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut workspace = Arc::clone(&held.borrow());
+            let out = DockArea::new("Icon drag dock", Bind::given(Arc::clone(&workspace)), &specs, &mut Sides, DockConfig::default()).show(ui);
+            for action in out.actions {
+                drop(Arc::make_mut(&mut workspace).apply(action, false, |_: &u32| Permissions::ALL));
+            }
+            *held.borrow_mut() = workspace;
+        });
+        fixture.room(Vec2::new(900.0, 500.0)).settle();
+        let tree = fixture.tree();
+        let alpha = fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .find(|button| craft_ui::testing::access::name(tree, button.node) == Some("Alpha"))
+            .expect("the column shows the Alpha icon")
+            .rect;
+        // Released over the canvas with the key that floats.
+        let outside = Pos2::new(300.0, 250.0);
+        fixture.frame(vec![pointer::moved(alpha.center())]).frame(vec![pointer::press(alpha.center())]);
+        for step in 1..=4 {
+            fixture.frame(vec![pointer::moved(alpha.center() + (outside - alpha.center()) * (step as f32 / 4.0))]);
+        }
+        fixture.hold(Modifiers::COMMAND);
+        fixture.frame(vec![pointer::moved(outside)]).frame_held(vec![pointer::release(outside)]);
+        fixture.hold(Modifiers::NONE);
+        fixture.settle();
+        let layout = workspace.borrow().layout().clone();
+        let window = layout.floating.iter().find(|window| window.contains(&10)).unwrap_or_else(|| panic!("Alpha floats: {layout:?}"));
+        assert_eq!(window.column.iconic, whole, "whole column {whole}: {window:?}");
+        if whole {
+            assert!(window.edge.is_some(), "the collapsed window keeps to an edge: {window:?}");
+        } else {
+            assert_eq!(window.edge, None, "the expanded window keeps no edge: {window:?}");
+            assert!((window.rect.center().x - outside.x).abs() <= 1.0, "its title row's middle is at the pointer: {window:?}, {outside:?}");
+            assert!(end_columns(&layout)[0].iconic, "the column it left stays collapsed");
+        }
+    }
+}
+
+/// How tall the flyout of [`UnderWindow`]'s Alpha group measures.
+const FLYOUT_HEIGHT: f32 = 300.0;
+
+/// The frames a flyout closed in a pass still shows its group over: its 150 ms `motion.open` exit fade at 1/60 s, which
+/// is nine, and a few to spare. A `settle` runs four.
+const FLYOUT_FADE_FRAMES: usize = 12;
+
+/// Panels for a docked flyout under a floating window: Alpha's group, in the flyout, is a view that measures
+/// [`FLYOUT_HEIGHT`] and records the rect it shows in, this pass; Beta, in the window, shows a button that counts its
+/// clicks.
+struct UnderWindow {
+    flyout: Rc<Cell<Option<Rect>>>,
+    clicks: Rc<Cell<u32>>,
+}
+
+impl DockPanels<u32> for UnderWindow {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if *panel == 11 {
+            self.clicks.set(self.clicks.get() + Button::new("Beta button").show(ui).clicks);
+        }
+    }
+
+    fn group_view(&mut self, panels: &[u32], _: usize, _: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+        if !panels.contains(&10) {
+            return None;
+        }
+        Some(match at {
+            GroupAt::Measure(_) => FLYOUT_HEIGHT,
+            GroupAt::Show(rect) => {
+                self.flyout.set(Some(rect));
+                rect.height()
+            }
+        })
+    }
+}
+
+/// A start dock whose column, collapsed to icons, holds Alpha, beside the canvas, and a floating window holding Beta
+/// at `window`.
+fn flyout_dock(window: Option<Rect>) -> Arc<Workspace<u32>> {
+    let side = Column::new(vec![Group::new(vec![10], 0)]).with_iconic(true);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.4), Node::dock(DockEdge::Start, vec![side]), Node::tabs(vec![1], 0));
+    let windows = window.map(|at| Floating::new(100, Column::new(vec![Group::new(vec![11], 0)]), at)).into_iter().collect();
+    Arc::new(Workspace::new(Layout::new(Some(root), windows)))
+}
+
+/// The rect of the floating window of [`flyout_dock`] over the flyout at `flyout`: it starts 40 points inside the
+/// flyout, so the window's button lies over it, and it reaches past the flyout's foot; at the flyout's own width, the
+/// dock's column, its end edge meets the flyout's, so the window's foot alone lies clear of the flyout.
+fn window_over(flyout: Rect) -> Rect {
+    Rect::from_min_size(flyout.min + Vec2::new(40.0, 30.0), Vec2::new(300.0, 360.0))
+}
+
+/// A collapsed column's flyout stands among the floating windows, for every app, in the order egui keeps for them: a
+/// flyout opened after a window is drawn over it and takes the presses where they overlap, and a press on the window
+/// then brings the window back in front of the flyout. The flyout stays open throughout, and its own presses raise it.
+#[trial]
+fn a_flyout_stands_among_the_floating_windows_in_their_order() {
+    let workspace = Rc::new(RefCell::new(flyout_dock(None)));
+    let (flyout, clicks) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+    let mut panels = UnderWindow { flyout: Rc::clone(&flyout), clicks: Rc::clone(&clicks) };
+    let (held, specs, pass_rect) = (Rc::clone(&workspace), Tracked::new(Sides), Rc::clone(&flyout));
+    let mut fixture = Fixture::new(move |ui| {
+        // The cell holds this pass's flyout rect, so a flyout that does not show reads as `None`.
+        pass_rect.set(None);
+        let config = DockConfig::default().native_windows(false);
+        let shown = Bind::given(Arc::clone(&held.borrow()));
+        DockArea::new("Flyout dock", shown, &specs, &mut panels, config).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 600.0)).settle();
+    let icon = fixture.by_label("Alpha").expect("Alpha's icon").rect.center();
+    fixture.click_at(icon).settle();
+    let open = flyout.get().expect("Alpha's flyout shows its group");
+    // The floating window shows over the flyout. It is raised as the newest layer while the flyout stands there; the
+    // flyout is then closed and opened again, so it is the one opened after the window.
+    let window = window_over(open);
+    *workspace.borrow_mut() = flyout_dock(Some(window));
+    fixture.settle();
+    // The window is there and the flyout too; a point of the window's foot, below the flyout's foot, names the window's
+    // layer. The flyout opens as wide as the dock's column, while the window starts 40 points inside it and is 300
+    // wide, so the window's end edge meets the flyout's: of the window, only its foot lies clear of the flyout.
+    let clear = Pos2::new(open.center().x, open.bottom() + 24.0);
+    assert!(
+        window.contains(clear) && !open.contains(clear),
+        "the window's foot lies in the window and clear of the flyout: {clear:?} in {window:?}, clear of {open:?}"
+    );
+    let ctx = fixture.ctx().clone();
+    let window_layer = ctx.layer_id_at(clear).expect("the floating window shows");
+    let flyout_layer = ctx.layer_id_at(Pos2::new(open.left() + 8.0, open.center().y)).expect("the flyout shows beside the window");
+    assert_ne!(flyout_layer, window_layer, "the flyout and the window are layers of their own: {flyout_layer:?}");
+
+    // Closed and opened again, the flyout is the one opened after the window. A closed flyout keeps showing over the
+    // frames of its exit fade, more than a settle runs, so the icon is clicked again once they have run.
+    fixture.click_at(icon);
+    for _ in 0..FLYOUT_FADE_FRAMES {
+        if flyout.get().is_none() {
+            break;
+        }
+        fixture.frame(Vec::new());
+    }
+    assert!(flyout.get().is_none(), "the icon of the open panel closes its flyout");
+    fixture.click_at(icon).settle();
+    let open = flyout.get().expect("the flyout is open again");
+    let button = fixture.by_label("Beta button").expect("the floating window shows Beta's button").center();
+    assert!(open.contains(button), "the window's button lies over the open flyout: {button:?} in {open:?}");
+    assert_eq!(ctx.layer_id_at(button), Some(flyout_layer), "the flyout opened after the window is on top where they overlap");
+    fixture.click_at(button).settle();
+    assert_eq!(clicks.get(), 0, "and the press there does not reach the window's button");
+
+    // A press on the window where the flyout does not reach raises the window, as a press raises any floating window.
+    assert!(!open.contains(clear), "the window's foot lies clear of the reopened flyout: {clear:?} in {open:?}");
+    fixture.frame(vec![pointer::moved(clear)]).frame(vec![pointer::press(clear)]).frame(vec![pointer::release(clear)]).settle();
+    assert!(flyout.get().is_some(), "the flyout stays open: Auto-Collapse Iconic Panels is off");
+    assert_eq!(ctx.layer_id_at(button), Some(window_layer), "the pressed window is in front of the flyout");
+    fixture.click_at(button).settle();
+    assert_eq!(clicks.get(), 1, "and a press at the button now reaches it");
+}
+
+/// A flyout closed and opened again while its exit fade runs is raised over the window the fade let in front of it. A
+/// flyout stands in the floating windows' order, where egui raises a layer when it first shows and when it is pressed,
+/// and it does neither for a layer that shows again while its area is still up.
+#[trial]
+fn a_flyout_opened_again_during_its_fade_is_above_the_window_over_it() {
+    let workspace = Rc::new(RefCell::new(flyout_dock(None)));
+    let flyout = Rc::new(Cell::new(None));
+    let mut panels = UnderWindow { flyout: Rc::clone(&flyout), clicks: Rc::new(Cell::new(0)) };
+    let (held, specs, pass_rect) = (Rc::clone(&workspace), Tracked::new(Sides), Rc::clone(&flyout));
+    let mut fixture = Fixture::new(move |ui| {
+        // The cell holds this pass's flyout rect, so a flyout that does not show reads as `None`.
+        pass_rect.set(None);
+        let config = DockConfig::default().native_windows(false);
+        let shown = Bind::given(Arc::clone(&held.borrow()));
+        DockArea::new("Flyout dock", shown, &specs, &mut panels, config).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 600.0)).settle();
+    let icon = fixture.by_label("Alpha").expect("Alpha's icon").rect.center();
+    fixture.click_at(icon).settle();
+    let open = flyout.get().expect("Alpha's flyout shows its group");
+    // A point of the flyout's own top that the floating window covers too.
+    let tab = Pos2::new(open.left() + 60.0, open.top() + 40.0);
+    let ctx = fixture.ctx().clone();
+    let flyout_layer = ctx.layer_id_at(tab).expect("the flyout shows at its tab");
+
+    // The floating window shows over the flyout, as the newest layer, so it is on top where they overlap.
+    *workspace.borrow_mut() = flyout_dock(Some(window_over(open)));
+    fixture.settle();
+    let window_layer = ctx.layer_id_at(tab).expect("the window over the flyout shows");
+    assert_ne!(window_layer, flyout_layer, "the window over the flyout is the layer on top at its tab");
+
+    // Closed, the flyout fades out over the nine frames of its 150 ms fade at 1/60 s rather than at once.
+    fixture.frame(vec![pointer::moved(icon)]).frame(vec![pointer::press(icon)]).frame(vec![pointer::release(icon)]);
+    assert!(flyout.get().is_some(), "the closed flyout still shows while its exit fade runs");
+    // Opened again in the fade, the flyout is the newer layer and takes the top back.
+    fixture.frame(vec![pointer::moved(icon)]).frame(vec![pointer::press(icon)]).frame(vec![pointer::release(icon)]).frame(Vec::new());
+    assert!(flyout.get().is_some(), "the icon opens the flyout again while it fades");
+    assert_eq!(ctx.layer_id_at(tab), Some(flyout_layer), "the flyout opened again during its fade is above the window over it");
 }
 
 #[derive(PlainData)]
@@ -765,4 +1053,268 @@ fn a_flush_dock_meets_the_canvas() {
         assert!(gap > 0.5, "{direction:?}: a gap {gap} parts the canvas from the dock by default");
         assert!(flush.abs() <= 0.5, "{direction:?}: the flush dock stands {flush} from the canvas");
     }
+}
+
+/// The panel whose body holds a row of buttons wider than the room the layout gives it.
+const WIDE: u32 = 7;
+/// The buttons' label.
+const WIDE_LABEL: &str = "A button with a long label";
+
+/// The wide panel's group follows its content's least width (`PanelSpec::least_width_from_content`).
+#[derive(PlainData)]
+struct FromContent;
+
+/// The wide panel's group takes only its limits.
+#[derive(PlainData)]
+struct LimitsOnly;
+
+/// The wide panel's spec, with `from_content` asking for its content's least width.
+fn wide_spec(panel: &u32, from_content: bool) -> PanelSpec {
+    let spec = PanelSpec::new(format!("Panel {panel}"));
+    if *panel == WIDE && from_content { spec.least_width_from_content() } else { spec }
+}
+
+impl PanelSpecs<u32> for FromContent {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        wide_spec(panel, true)
+    }
+}
+
+impl PanelSpecs<u32> for LimitsOnly {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        wide_spec(panel, false)
+    }
+}
+
+/// The wide panel's group follows its content's least width under limits whose largest width is narrower than the
+/// layout's pane.
+#[derive(PlainData)]
+struct CappedFromContent;
+
+impl PanelSpecs<u32> for CappedFromContent {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        let spec = wide_spec(panel, true);
+        if *panel == WIDE { spec.limits(SizeLimits { min: Vec2::ZERO, max: Some(Vec2::new(20.0, SizeLimits::BOUND)) }) } else { spec }
+    }
+}
+
+/// The wide panel asks for its content's least width, and its body is the app's own egui code
+/// (`PanelSpec::host_body`), which the area does not measure.
+#[derive(PlainData)]
+struct HostedFromContent;
+
+impl PanelSpecs<u32> for HostedFromContent {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        let spec = wide_spec(panel, true);
+        if *panel == WIDE { spec.host_body() } else { spec }
+    }
+}
+
+/// The wide panel's row of buttons, as many as the cell holds. With `kept`, the shown body keeps the count in memory
+/// under its own id and every run reads it from there, as a body that shows state it keeps by id does.
+struct WideBody {
+    buttons: Rc<Cell<usize>>,
+    kept: bool,
+}
+
+impl DockPanels<u32> for WideBody {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if *panel == WIDE {
+            let count = if self.kept {
+                let key = ui.scope_id().with("buttons");
+                if ui.is_visible() {
+                    ui.ctx().data_mut(|data| data.insert_temp(key, self.buttons.get()));
+                }
+                ui.ctx().data(|data| data.get_temp::<usize>(key)).unwrap_or(1)
+            } else {
+                self.buttons.get()
+            };
+            Row::new().show(ui, |ui, _| {
+                for _ in 0..count {
+                    Button::new(WIDE_LABEL).show(ui);
+                }
+            });
+        }
+    }
+}
+
+/// A dock area over `layout` with `specs`, its wide panel showing as many buttons as `body` holds.
+fn wide_area<S: PanelSpecs<u32> + PlainData + 'static>(layout: Layout<u32>, specs: S, mut body: WideBody) -> Fixture {
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(specs));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = held.borrow().clone();
+        DockArea::new("Wide dock", Bind::bound(&mut workspace), &specs, &mut body, DockConfig::default()).show(ui);
+        *held.borrow_mut() = workspace;
+    });
+    fixture.room(Vec2::new(900.0, 500.0)).settle();
+    fixture
+}
+
+/// The rects of the wide panel's group and of its buttons.
+fn wide_shown(fixture: &Fixture) -> (Rect, Vec<Rect>) {
+    let tree = fixture.tree();
+    let buttons: Vec<Rect> = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .filter(|button| craft_ui::testing::access::name(tree, button.node) == Some(WIDE_LABEL))
+        .map(|button| button.rect)
+        .collect();
+    let first = *buttons.first().expect("the wide panel shows its buttons");
+    let group = fixture
+        .by_role(Role::TAB_PANEL)
+        .into_iter()
+        .map(|group| group.rect)
+        .find(|rect| rect.x_range().contains(first.left() + 0.5) && rect.y_range().contains(first.center().y))
+        .expect("the wide panel's group shows");
+    (group, buttons)
+}
+
+/// The rects of the wide panel's group and of its one button, in a dock area over `layout` with `specs`.
+fn wide_group<S: PanelSpecs<u32> + PlainData + 'static>(layout: Layout<u32>, specs: S) -> (Rect, Rect) {
+    let (group, buttons) = wide_shown(&wide_area(layout, specs, WideBody { buttons: Rc::new(Cell::new(1)), kept: false }));
+    (group, buttons[0])
+}
+
+/// A split that gives the wide panel a first pane narrower than its button.
+fn narrow_split() -> Layout<u32> {
+    Layout::new(Some(Node::split(Axis::X, SplitSize::FixedFirst(40.0), Node::tabs(vec![WIDE], 0), Node::tabs(vec![1], 0))), Vec::new())
+}
+
+/// A dock column, at the end of the window, narrower than the wide panel's button.
+fn narrow_column() -> Layout<u32> {
+    let columns = vec![Column::new(vec![Group::new(vec![WIDE], 0)]).with_width(40.0)];
+    Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.7), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, columns))), Vec::new())
+}
+
+/// A floating window narrower than the wide panel's button.
+fn narrow_window() -> Layout<u32> {
+    let at = Rect::from_min_size(Pos2::new(100.0, 80.0), Vec2::new(40.0, 200.0));
+    Layout::new(None, vec![Floating::new(100, Column::new(vec![Group::new(vec![WIDE], 0)]), at)])
+}
+
+/// A panel whose least width follows its content keeps its group wide enough for its button at the button's least, in
+/// a split pane, a dock column and a floating window that the layout makes narrower; a panel that asks only for its
+/// limits narrows past the button, which then sticks out of its group.
+#[trial]
+fn a_panels_least_width_from_its_content_keeps_its_group_as_wide_as_its_content() {
+    for (place, layout) in [("split", narrow_split as fn() -> Layout<u32>), ("column", narrow_column), ("window", narrow_window)] {
+        let (narrow, cut) = wide_group(layout(), LimitsOnly);
+        assert!(!narrow.contains_rect(cut), "{place}: without it the button {cut:?} sticks out of the group {narrow:?}");
+        let (group, button) = wide_group(layout(), FromContent);
+        assert!(group.contains_rect(button), "{place}: the button {button:?} stands inside the group {group:?}");
+        assert!(group.width() > narrow.width(), "{place}: the group {group:?} is wider than the layout gave it {narrow:?}");
+    }
+}
+
+/// The least width follows the content as it changes: a row that gains buttons widens its group in the next passes,
+/// and every button stays inside it, also where the body keeps what it shows in memory by its id; a row that loses
+/// them narrows it again.
+#[trial]
+fn a_panels_least_width_from_its_content_follows_the_content_as_it_changes() {
+    for kept in [false, true] {
+        let buttons = Rc::new(Cell::new(1));
+        let mut fixture = wide_area(narrow_split(), FromContent, WideBody { buttons: Rc::clone(&buttons), kept });
+        let (before, _) = wide_shown(&fixture);
+        buttons.set(3);
+        fixture.frame(Vec::new()).settle();
+        let (after, shown) = wide_shown(&fixture);
+        assert_eq!(shown.len(), 3, "kept {kept}: the row shows its three buttons");
+        assert!(after.width() > before.width(), "kept {kept}: the group {after:?} widened from {before:?}");
+        assert!(shown.iter().all(|button| after.contains_rect(*button)), "kept {kept}: every button {shown:?} stands inside {after:?}");
+        buttons.set(1);
+        fixture.frame(Vec::new()).settle();
+        let (fewer, _) = wide_shown(&fixture);
+        assert!(fewer.width() < after.width(), "kept {kept}: the group {fewer:?} narrowed from {after:?}");
+    }
+}
+
+/// The least width from the content wins over a largest width in the panel's limits that is narrower: the group still
+/// holds its button.
+#[trial]
+fn a_panels_least_width_from_its_content_wins_over_a_narrower_largest_width() {
+    for (place, layout) in [("split", narrow_split as fn() -> Layout<u32>), ("column", narrow_column), ("window", narrow_window)] {
+        let (group, button) = wide_group(layout(), CappedFromContent);
+        assert!(group.contains_rect(button), "{place}: the button {button:?} stands inside the group {group:?}");
+    }
+}
+
+/// A panel whose body is the app's own egui code is not measured: asking for its content's least width leaves its group
+/// at the width the layout gives it, as a panel that asks only for its limits.
+#[trial]
+fn a_host_body_panel_keeps_the_width_the_layout_gives_it() {
+    let (limits, _) = wide_group(narrow_split(), LimitsOnly);
+    let (hosted, button) = wide_group(narrow_split(), HostedFromContent);
+    assert!(!hosted.contains_rect(button), "the button {button:?} sticks out of the group {hosted:?}");
+    assert!((hosted.width() - limits.width()).abs() <= 0.5, "the group {hosted:?} keeps the layout's width {limits:?}");
+}
+
+/// The wide panel is a later tab or a later group in the same floating window.
+fn non_anchor_window(stacked: bool) -> Layout<u32> {
+    let mut layout = narrow_window();
+    layout.floating[0].column.groups =
+        if stacked { vec![Group::new(vec![1], 0), Group::new(vec![WIDE], 0)] } else { vec![Group::new(vec![1, WIDE], 1)] };
+    layout
+}
+
+/// Every tab and group shares its floating window's width floor, even when the content-sized panel is not the
+/// anchor. The floor follows changes in its content and wins over a narrower maximum on the anchor.
+#[trial]
+fn a_non_anchor_panels_content_sizes_its_floating_window() {
+    for stacked in [false, true] {
+        let layout = || non_anchor_window(stacked);
+        let (narrow, cut) = wide_group(layout(), LimitsOnly);
+        assert!(!narrow.contains_rect(cut), "without the option the button {cut:?} sticks out of {narrow:?}");
+        let (hosted, _) = wide_group(layout(), HostedFromContent);
+        assert!((hosted.width() - narrow.width()).abs() <= 0.5, "a hosted panel keeps the saved width");
+        let buttons = Rc::new(Cell::new(1));
+        let mut fixture = wide_area(layout(), FromContent, WideBody { buttons: Rc::clone(&buttons), kept: false });
+        let (before, shown) = wide_shown(&fixture);
+        assert!(before.contains_rect(shown[0]), "the non-anchor button {:?} fits {before:?}", shown[0]);
+        buttons.set(3);
+        fixture.frame(Vec::new()).settle();
+        let (after, shown) = wide_shown(&fixture);
+        assert!(after.width() > before.width(), "the window widens with its non-anchor panel");
+        assert!(shown.iter().all(|button| after.contains_rect(*button)), "all buttons {shown:?} fit {after:?}");
+        buttons.set(1);
+        fixture.frame(Vec::new()).settle();
+        assert!(wide_shown(&fixture).0.width() < after.width(), "the window narrows with its content");
+        let (capped, button) = wide_group(layout(), CappedAnchor);
+        assert!(capped.contains_rect(button), "the anchor's maximum gives way to the content floor");
+    }
+}
+
+#[derive(PlainData)]
+struct CappedAnchor;
+
+impl PanelSpecs<u32> for CappedAnchor {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        let spec = wide_spec(panel, true);
+        if *panel == 1 { spec.limits(SizeLimits::new(Vec2::ZERO, Vec2::new(40.0, SizeLimits::BOUND))) } else { spec }
+    }
+}
+
+#[derive(PlainData)]
+struct SteppedFromContent;
+
+impl PanelSpecs<u32> for SteppedFromContent {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        let spec = wide_spec(panel, true);
+        if *panel == WIDE { spec.grid(grid()) } else { spec }
+    }
+}
+
+/// A floating column with steps keeps their width even when a later panel measures wider content.
+#[trial]
+fn a_non_anchor_panels_content_does_not_widen_a_stepped_window() {
+    let mut layout = non_anchor_window(false);
+    layout.floating[0].column.steps = Some(1);
+    let buttons = Rc::new(Cell::new(1));
+    let mut fixture = wide_area(layout, SteppedFromContent, WideBody { buttons: Rc::clone(&buttons), kept: false });
+    let (before, shown) = wide_shown(&fixture);
+    assert!(!before.contains_rect(shown[0]), "the steps stay narrower than the content");
+    buttons.set(3);
+    fixture.frame(Vec::new()).settle();
+    let (after, _) = wide_shown(&fixture);
+    assert!((after.width() - before.width()).abs() <= 0.5, "the steps keep their width as content grows");
 }

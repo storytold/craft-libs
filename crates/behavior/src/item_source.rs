@@ -48,6 +48,11 @@ pub trait DisplayOrder<K> {
         false
     }
 
+    /// Whether a pointer drop in the middle of entry `at` may land inside it.
+    fn allows_center_drop(&self, at: usize) -> bool {
+        self.has_children(at)
+    }
+
     /// Whether the children of entry `at` show.
     fn open(&self, _at: usize) -> bool {
         false
@@ -165,6 +170,10 @@ impl<K> NavOutline for Outline<'_, K> {
 
     fn has_children(&self, at: usize) -> bool {
         self.order.has_children(at)
+    }
+
+    fn allows_center_drop(&self, at: usize) -> bool {
+        self.order.allows_center_drop(at)
     }
 
     fn open(&self, at: usize) -> bool {

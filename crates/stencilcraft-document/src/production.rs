@@ -7,13 +7,85 @@
 use kurbo::{Affine, BezPath, PathEl};
 use serde::{Deserialize, Serialize};
 
-use crate::Shape;
+use crate::{DocError, Shape, Tip};
 
-/// What the machine does with a shape. `None` on a shape means "follow its cut/engrave style".
+/// The physical process a pass runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Operation {
-    /// Cut the outline (the default for cut shapes).
+pub enum Process {
+    Laser,
+    Mill,
+    Knife,
+    Pen,
+    Creaser,
+    Punch,
+    Print,
+}
+
+/// The cutting strategy within a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Strategy {
+    Line,
+    Fill,
+    Pocket,
+    Drill,
+    Score,
+    KissCut,
+    DieCut,
+    Perforate,
+    Guide,
+}
+
+/// One bridge tab keeping a cut part in the sheet: starts `offset_mm` along the
+/// contour, `width_mm` wide.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Tab {
+    pub offset_mm: f64,
+    pub width_mm: f64,
+}
+
+/// The complete per-operation settings snapshot an operation carries (D-09). Emission of
+/// these settings is a later phase; here they are stored and validated only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OperationSettings {
+    /// Laser power, percent.
+    pub power: f64,
+    pub speed_mm_per_min: f64,
+    pub passes: u32,
+    pub focus_mm: f64,
+    pub kerf_mm: f64,
+    pub tabs: Vec<Tab>,
+    /// Score/emboss tip, when the pass uses one.
+    pub tip: Option<Tip>,
+    /// Emboss from the reverse side (deboss) instead of the front.
+    pub deboss: bool,
+    /// Punch diameter for `OperationKind::Punch`.
+    pub punch_diameter_mm: Option<f64>,
+}
+
+impl Default for OperationSettings {
+    fn default() -> Self {
+        Self {
+            power: 0.0,
+            speed_mm_per_min: 0.0,
+            passes: 1,
+            focus_mm: 0.0,
+            kerf_mm: 0.0,
+            tabs: Vec::new(),
+            tip: None,
+            deboss: false,
+            punch_diameter_mm: None,
+        }
+    }
+}
+
+/// The kind of a production pass: what the machine does with the member shapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OperationKind {
+    /// Cut the outline.
     Cut,
     /// Sticker kiss cut: through the face material only, the backing stays whole.
     KissCut,
@@ -23,14 +95,148 @@ pub enum Operation {
     Draw,
     /// Crease a fold line.
     Score,
-    /// Engrave the line (the default for engrave shapes).
+    /// Engrave the surface.
     Engrave,
     /// A dashed tear line.
     Perforate,
     /// Print on a home printer, then cut around the print using registration marks.
     PrintThenCut,
+    /// One punch per contour.
+    Punch,
     /// Shown on the canvas only, never sent to the machine or printer.
     Guide,
+}
+
+impl OperationKind {
+    /// The physical process this pass runs on; `None` for `Guide`.
+    pub fn process(&self) -> Option<Process> {
+        Some(match self {
+            OperationKind::Cut | OperationKind::KissCut | OperationKind::DieCut | OperationKind::Engrave | OperationKind::Perforate => Process::Laser,
+            OperationKind::Draw => Process::Pen,
+            OperationKind::Score => Process::Creaser,
+            OperationKind::Punch => Process::Punch,
+            OperationKind::PrintThenCut => Process::Print,
+            OperationKind::Guide => return None,
+        })
+    }
+
+    /// The cutting strategy within the process.
+    pub fn strategy(&self) -> Strategy {
+        match self {
+            OperationKind::Cut | OperationKind::Draw | OperationKind::PrintThenCut => Strategy::Line,
+            OperationKind::KissCut => Strategy::KissCut,
+            OperationKind::DieCut => Strategy::DieCut,
+            OperationKind::Score => Strategy::Score,
+            OperationKind::Engrave => Strategy::Fill,
+            OperationKind::Perforate => Strategy::Perforate,
+            OperationKind::Punch => Strategy::Drill,
+            OperationKind::Guide => Strategy::Guide,
+        }
+    }
+
+    /// Whether this pass is canvas-only guidance and excluded from production output.
+    pub fn is_guide(&self) -> bool {
+        matches!(self, OperationKind::Guide)
+    }
+
+    /// Kebab-case wire name of the pass.
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            OperationKind::Cut => "cut",
+            OperationKind::KissCut => "kiss-cut",
+            OperationKind::DieCut => "die-cut",
+            OperationKind::Draw => "draw",
+            OperationKind::Score => "score",
+            OperationKind::Engrave => "engrave",
+            OperationKind::Perforate => "perforate",
+            OperationKind::PrintThenCut => "print-then-cut",
+            OperationKind::Punch => "punch",
+            OperationKind::Guide => "guide",
+        }
+    }
+}
+
+/// A first-class production entity (GEO-05): one pass over its `members`, in
+/// `Document::operations` order. Geometry is never duplicated here — `members`
+/// holds shape ids only, and a shape may belong to many operations (N:M).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Operation {
+    /// Stable identity; unique within the document.
+    pub id: u64,
+    pub name: String,
+    pub kind: OperationKind,
+    /// The full settings snapshot for the pass (D-09). Emission is a later phase.
+    #[serde(default)]
+    pub settings: OperationSettings,
+    /// Material colour label, `#rrggbb`; display/filter only, never identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Whether exports and cuts include this operation.
+    #[serde(default = "crate::yes")]
+    pub visible: bool,
+    /// A locked operation's shapes cannot be selected or edited.
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub locked: bool,
+    /// Member shape ids, in pass order (D-20). Geometry lives once in
+    /// `Document::shapes`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<u64>,
+    /// Optional icon name for the operations panel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+impl Operation {
+    /// Whether exports and cuts include this operation: visible, not Guide.
+    pub fn is_output(&self) -> bool {
+        self.visible && !self.kind.is_guide()
+    }
+
+    /// Kebab-case wire name of the pass kind.
+    pub fn kind_name(&self) -> &'static str {
+        self.kind.kind_name()
+    }
+
+    /// Rejects non-finite or nonsensical settings before they reach a file or machine.
+    pub fn validate(&self) -> Result<(), DocError> {
+        let s = &self.settings;
+        let finite = |value: f64, field: &'static str| {
+            if value.is_finite() { Ok(()) } else { Err(DocError::Model(format!("{field} must be finite"))) }
+        };
+        finite(s.power, "power")?;
+        finite(s.speed_mm_per_min, "speed")?;
+        finite(s.focus_mm, "focus")?;
+        finite(s.kerf_mm, "kerf")?;
+        if !(0.0..=100.0).contains(&s.power) {
+            return Err(DocError::Model("power must be between 0 and 100".to_string()));
+        }
+        if s.speed_mm_per_min < 0.0 {
+            return Err(DocError::Model("speed cannot be negative".to_string()));
+        }
+        if s.kerf_mm < 0.0 {
+            return Err(DocError::Model("kerf cannot be negative".to_string()));
+        }
+        if s.passes < 1 {
+            return Err(DocError::Model("passes must be at least 1".to_string()));
+        }
+        if let Some(diameter) = s.punch_diameter_mm {
+            finite(diameter, "punch diameter")?;
+            if diameter <= 0.0 {
+                return Err(DocError::Model("punch diameter must be positive".to_string()));
+            }
+        }
+        for (i, tab) in s.tabs.iter().enumerate() {
+            finite(tab.offset_mm, "tab offset")?;
+            finite(tab.width_mm, "tab width")?;
+            if tab.offset_mm < 0.0 {
+                return Err(DocError::Model(format!("tab {i} offset cannot be negative")));
+            }
+            if tab.width_mm < 0.0 {
+                return Err(DocError::Model(format!("tab {i} width cannot be negative")));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A per-shape tool assignment from the send preview, overriding the group settings.
@@ -137,11 +343,9 @@ fn bounds_map(old: &BezPath, new: &BezPath) -> Affine {
     Affine::translate((b.x0, b.y0)) * Affine::scale_non_uniform(sx, sy) * Affine::translate((-a.x0, -a.y0))
 }
 
-/// Production metadata of one shape. Every field is optional.
+/// Metadata of one shape. Every field is optional; operation membership lives on the document.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ShapeProduction {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operation: Option<Operation>,
     /// Canonical `#rrggbb` line colour: the cut-by-line-colour key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_color: Option<String>,
@@ -165,6 +369,75 @@ pub struct ShapeProduction {
     pub hidden_contours: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<Box<SourceGroup>>,
+    /// Line weight in millimetres (Silhouette Studio's line width): how thick the line draws
+    /// and prints, and the width Outline Stroke outlines at. `None` is a hairline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_width_mm: Option<f64>,
+    /// A picture repeated inside the shape instead of a plain fill (Silhouette's pattern
+    /// fill). Printed and shown; the cut follows the path as always.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_pattern: Option<Box<FillPattern>>,
+    /// A two-colour linear gradient instead of a plain fill (Silhouette's gradient fill).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_gradient: Option<Box<FillGradient>>,
+}
+
+/// A gradient fill: `from` blends into `to` across the shape along `angle_deg` (0 runs left
+/// to right, 90 bottom to top).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FillGradient {
+    /// Canonical `#rrggbb` colours at the start and end.
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub angle_deg: f64,
+}
+
+impl FillGradient {
+    /// Both colours are `#rrggbb` and the angle is finite.
+    pub fn validate(&self) -> Result<(), crate::DocError> {
+        let hex = |c: &str| c.len() == 7 && c.starts_with('#') && c.get(1..).is_some_and(|d| d.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !hex(&self.from) || !hex(&self.to) {
+            return Err(crate::DocError::Model("gradient fill: colours must be #rrggbb".to_string()));
+        }
+        if !self.angle_deg.is_finite() {
+            return Err(crate::DocError::Model("gradient fill: angle must be a number".to_string()));
+        }
+        Ok(())
+    }
+}
+
+/// A pattern fill: a picture tiled across the shape.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FillPattern {
+    /// The tile's pixels as base64 PNG, like placed images.
+    pub png_base64: std::sync::Arc<str>,
+    /// Width of one tile in millimetres (its height follows the picture's aspect).
+    pub tile_mm: f64,
+    /// Rotation of the tiling in degrees.
+    #[serde(default)]
+    pub angle_deg: f64,
+}
+
+/// The smallest and largest pattern tile, in millimetres.
+pub const PATTERN_TILE_MM: std::ops::RangeInclusive<f64> = 0.5..=2000.0;
+/// The most pixel data one pattern holds (base64 bytes).
+pub const MAX_PATTERN_DATA: usize = 16 * 1024 * 1024;
+
+impl FillPattern {
+    /// Tile size and angle are finite and in range, and the data within [`MAX_PATTERN_DATA`].
+    pub fn validate(&self) -> Result<(), crate::DocError> {
+        if !(self.tile_mm.is_finite() && PATTERN_TILE_MM.contains(&self.tile_mm)) {
+            return Err(crate::DocError::Model("pattern fill: tile size must be 0.5 to 2000 mm".to_string()));
+        }
+        if !self.angle_deg.is_finite() {
+            return Err(crate::DocError::Model("pattern fill: angle must be a number".to_string()));
+        }
+        if self.png_base64.is_empty() || self.png_base64.len() > MAX_PATTERN_DATA {
+            return Err(crate::DocError::Model("pattern fill: pixel data must be 1 byte to 16 MiB".to_string()));
+        }
+        Ok(())
+    }
 }
 
 impl ShapeProduction {
@@ -194,13 +467,5 @@ impl Shape {
             }
         }
         std::borrow::Cow::Owned(out)
-    }
-
-    /// The shape's operation, falling back to its cut/engrave style.
-    pub fn operation(&self) -> Operation {
-        self.production.operation.unwrap_or(match self.style {
-            crate::CutStyle::Cut => Operation::Cut,
-            crate::CutStyle::Engrave => Operation::Engrave,
-        })
     }
 }

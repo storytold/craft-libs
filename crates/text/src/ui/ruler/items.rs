@@ -1,6 +1,6 @@
 //! The things a ruler edits (the indent markers and the stops), their parts, and the edits on [`RulerValues`].
 
-use super::{GapEdge, RulerValues, SAME_POSITION, TabStop};
+use super::{GapEdge, ParagraphModel, RulerValues, SAME_POSITION, TabStop};
 use craft_behavior::PartKey;
 use craft_behavior::part::PartRef;
 
@@ -56,9 +56,12 @@ pub enum RulerItem {
 
 impl RulerItem {
     /// Every item in the order Page Down visits them: the markers, then the stops.
-    pub(super) fn all(values: &RulerValues) -> Vec<RulerItem> {
-        let markers = [RulerItem::FirstLine, RulerItem::Hanging, RulerItem::LeftBox, RulerItem::Right];
-        markers.into_iter().chain((0..values.stops.len()).map(RulerItem::Stop)).collect()
+    pub(super) fn all(values: &RulerValues, model: ParagraphModel) -> Vec<RulerItem> {
+        [RulerItem::FirstLine, RulerItem::Hanging, RulerItem::LeftBox]
+            .into_iter()
+            .chain(model.right_indent().then_some(RulerItem::Right))
+            .chain((0..values.stops.len()).map(RulerItem::Stop))
+            .collect()
     }
 
     /// The part of the item.

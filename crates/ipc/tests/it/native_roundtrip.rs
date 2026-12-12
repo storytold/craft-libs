@@ -78,7 +78,7 @@ fn native_transport_authenticates_and_delivers_commands() {
     client.subscribe(&["doc.changed"]).unwrap();
     let start = Instant::now();
     assert!(client.next_event(Some(Duration::from_millis(50))).unwrap().is_none());
-    assert!(start.elapsed() < Duration::from_secs(2), "quiet native transport must respect its deadline");
+    assert!(start.elapsed() < Duration::from_secs(2), "quiet native transport must respect its deadline"); // time-bound: allow(the native transport's receive timeout is the subject)
     server.emit("doc.changed", json!({"after_timeout": true})).unwrap();
     let event = client.next_event(Some(Duration::from_secs(2))).unwrap().expect("event after timeout");
     assert_eq!(event.data, json!({"after_timeout": true}));
