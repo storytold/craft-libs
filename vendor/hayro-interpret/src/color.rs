@@ -390,7 +390,8 @@ impl ColorSpace {
     }
 
     /// Get the default decode array for the color space.
-    pub(crate) fn default_decode_arr(&self, n: f32) -> SmallVec<[(f32, f32); 4]> {
+    /// Craft patch (mesh ranges): public. The range of each component, from `n`-bit samples.
+    pub fn default_decode_arr(&self, n: f32) -> SmallVec<[(f32, f32); 4]> {
         match self.0.as_ref() {
             ColorSpaceType::DeviceCmyk => smallvec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0), (0.0, 1.0)],
             ColorSpaceType::DeviceGray => smallvec![(0.0, 1.0)],
