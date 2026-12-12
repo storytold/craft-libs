@@ -108,6 +108,7 @@ pub mod scowl;
 mod script_checks;
 mod slot;
 mod spelling;
+pub mod sr;
 pub mod tr;
 mod user_dict;
 pub mod vi;
