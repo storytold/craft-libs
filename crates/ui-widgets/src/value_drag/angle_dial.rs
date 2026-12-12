@@ -49,6 +49,8 @@ pub enum AngleOrientation {
     CounterClockwise,
     /// 0 at 12 o'clock, clockwise.
     Clockwise,
+    /// 0 at 6 o'clock, clockwise.
+    ClockwiseFromDown,
 }
 
 impl AngleOrientation {
@@ -58,16 +60,20 @@ impl AngleOrientation {
         match self {
             AngleOrientation::CounterClockwise => Vec2::new(cos as f32, -sin as f32),
             AngleOrientation::Clockwise => Vec2::new(sin as f32, -cos as f32),
+            AngleOrientation::ClockwiseFromDown => Vec2::new(-sin as f32, cos as f32),
         }
     }
 
     /// The angle in degrees, in `(-180, 180]`, of the screen offset `offset` (y down) from the centre.
     pub fn angle_of(self, offset: Vec2) -> f64 {
         let (across, up) = (f64::from(offset.x), f64::from(-offset.y));
-        match self {
+        let angle = match self {
             AngleOrientation::CounterClockwise => up.atan2(across).to_degrees(),
             AngleOrientation::Clockwise => across.atan2(up).to_degrees(),
-        }
+            AngleOrientation::ClockwiseFromDown => (-across).atan2(-up).to_degrees(),
+        };
+        // atan2 can choose the negative half-turn on a signed-zero axis; the documented endpoint is positive.
+        if angle == -180.0 { 180.0 } else { angle }
     }
 }
 
@@ -287,8 +293,12 @@ impl Pointing {
             angle = snap_angle(angle, OCTANT);
         }
         let current = current.unwrap_or(self.min);
-        let nearest = (-2..=2)
-            .map(|turns| angle + TURN * f64::from(turns))
+        // The nearest in-range equivalent is one of the two turns around the range-clamped current value.
+        // Keep the lower turn first so equal distances retain the existing lower-angle tie choice.
+        let turn = ((current.clamp(self.min, self.max) - angle) / TURN).floor();
+        let nearest = [turn, turn + 1.0]
+            .into_iter()
+            .map(|turns| angle + TURN * turns)
             .filter(|candidate| (self.min..=self.max).contains(candidate))
             .min_by(|a, b| (a - current).abs().total_cmp(&(b - current).abs()));
         Some(match nearest {
