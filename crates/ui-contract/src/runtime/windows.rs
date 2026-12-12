@@ -166,9 +166,9 @@ pub(crate) struct Record {
     facts: Option<viewports::Facts>,
     /// The input hook finds a held key with an answer or no read yet ([`let_go_keys`]): the pass asks for a poll.
     poll_keys: bool,
-    /// The keys a synthetic release lets go, whose presses are dropped until a current down read admits a new hold,
-    /// or a real release or focus loss clears the record. Typed-only events match typed keys before physical keys;
-    /// a release that matches a live held key keeps its event.
+    /// The keys a synthetic release lets go, whose presses are dropped until admission starts a new hold, or a real
+    /// release or focus loss clears the record. Typed-only events match typed keys before physical keys; a release
+    /// owned by a live hold reaches the key stage.
     released_keys: Vec<(egui::Key, Option<egui::Key>)>,
     /// The measured traffic-lights inset, kept until the scale changes or full screen ends.
     lights: craft_window::mac::Cache,
@@ -498,11 +498,13 @@ fn follow_key_reads(before: &[KeyRead], told: &[(ViewportId, craft_keymap::Key, 
 /// new hold if injected input holds its physical or typed key, this viewport's latest platform read reports that record's
 /// key down, or a release of the incoming press's normalized identity follows in `events` or `held`; its repeat flag is
 /// cleared so the key stage records the hold. Delivered events, buffered events and tap lookahead use the same admission
-/// rules, add fresh holds and consume intervening releases. A focus loss stops tap lookahead. A tap keeps its press, text
-/// and release even when the platform reads the key up. If speculative work exhausts the batch budget, the whole plan
+/// rules, add fresh holds and consume intervening releases. A focus loss stops tap lookahead. In lookahead, a release already owed
+/// to another hold rejects a remapped tap. An admitted tap keeps its press, text and release even when the
+/// platform reads the key up. If speculative work exhausts the batch budget, the whole plan
 /// uses only down reads and injected holds for admission; tap-only presses may be dropped. Otherwise the press is a stale
 /// repeat, whatever its repeat flag, and keeps the record. A real release or focus loss clears the record. Release ownership matches live held keys and released
-/// records together, with typed matches before physical fallbacks. New presses use normalized physical-or-typed identity to
+/// records together, with typed matches before physical fallbacks. Modal-blocked presses leave released records intact
+/// and remain in the stream for the modal and sampler stages. New presses use normalized physical-or-typed identity to
 /// distinguish holds. A new press adds its held identity to the live holds, and a kept release ends that hold for the events
 /// after it in `events`. Matching for synthetic releases also adds fresh holds and consumes each released hold in order
 /// through `events` and `held`, so successive typed-only releases can end separate holds of the same typed key. A focus loss
@@ -516,7 +518,7 @@ pub(crate) fn let_go_keys(ctx: &Context, viewport: ViewportId, events: &mut Vec<
         .collect();
     let reads = shared(ctx, |shared| shared.system_keys.clone());
     let delivered = events.len();
-    let all_events: Vec<_> = events.iter().map(|arrived| arrived.event.clone()).chain(held.iter().cloned()).collect();
+    let all_events: Vec<_> = events.iter().map(|arrived| &arrived.event).chain(held.iter()).collect();
     let admitted: Vec<_> = PerViewport::<Record>::with(ctx, viewport, |record| record.released_keys.clone())
         .into_iter()
         .filter(|&(key, typed)| {
@@ -527,24 +529,47 @@ pub(crate) fn let_go_keys(ctx: &Context, viewport: ViewportId, events: &mut Vec<
         })
         .collect();
     let plan = PerViewport::<Record>::with(ctx, viewport, |record| {
-        raw_input::plan_key_events(&all_events, delivered, &pressed, &mut record.released_keys, |hold| admitted.contains(&hold))
+        raw_input::plan_key_events(
+            &all_events,
+            delivered,
+            &pressed,
+            &mut record.released_keys,
+            |hold| admitted.contains(&hold),
+            overlay::modal_elsewhere(ctx, viewport),
+        )
     });
+    let pending: Vec<_> = all_events
+        .iter()
+        .zip(&plan)
+        .skip(delivered)
+        .filter_map(|(event, action)| {
+            if *action == raw_input::KeyEventAction::Drop {
+                return None;
+            }
+            let mut event = (*event).clone();
+            if *action == raw_input::KeyEventAction::Promote {
+                raw_input::start_key_hold(&mut event);
+            }
+            Some(event)
+        })
+        .collect();
     let mut changed = false;
     let mut drop_next_text = false;
     let mut next = plan.iter();
     events.retain_mut(|arrived| {
-        let planned = next.next().and_then(Option::as_ref);
+        let action = next.next().copied().unwrap_or(raw_input::KeyEventAction::Keep);
         if std::mem::take(&mut drop_next_text) && matches!(arrived.event, egui::Event::Text(_)) {
             changed = true;
             return false;
         }
-        let Some(event) = planned else {
+        if action == raw_input::KeyEventAction::Drop {
             drop_next_text = !raw_input::is_key_release(&arrived.event);
             changed = true;
             return false;
-        };
-        changed |= arrived.event != *event;
-        arrived.event = event.clone();
+        }
+        if action == raw_input::KeyEventAction::Promote {
+            changed |= raw_input::start_key_hold(&mut arrived.event);
+        }
         true
     });
     // Delivered focus loss clears the old hold's reads even if focus and a new press follow in this batch.
@@ -552,8 +577,7 @@ pub(crate) fn let_go_keys(ctx: &Context, viewport: ViewportId, events: &mut Vec<
     if events.iter().any(|arrived| matches!(arrived.event, egui::Event::WindowFocused(false))) {
         shared(ctx, |shared| shared.system_keys.retain(|read| read.viewport != viewport));
     }
-    let pending: Vec<_> = plan.iter().skip(delivered).filter_map(Option::as_ref).collect();
-    let all = || events.iter().map(|arrived| &arrived.event).chain(pending.iter().copied());
+    let all = || events.iter().map(|arrived| &arrived.event).chain(pending.iter());
     if crate::runtime::frame::window_input(ctx) == crate::runtime::frame::WindowInput::Dropped
         || all().any(|event| matches!(event, egui::Event::WindowFocused(false)))
     {
