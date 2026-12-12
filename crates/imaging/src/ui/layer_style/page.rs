@@ -371,7 +371,8 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .id_salt(key)
                 .show(ui, |ui, _| {
                     let mut field = ContourField::new(name.clone(), Bind::given(contour.clone()), &rows, Bind::<PresetState<ContourKey>>::kept())
-                        .user(input.user_contours);
+                        .user(input.user_contours)
+                        .sampler(input.sampler);
                     if anti_alias.is_some() {
                         field = field.anti_alias(Bind::bound(&mut checked));
                     }
