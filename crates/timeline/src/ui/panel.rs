@@ -1583,8 +1583,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         let clips_in = |track: TrackId, range: TimeRange| {
                             model.clips(track, range).into_iter().map(|clip| (clip.id, clip.range)).collect::<Vec<_>>()
                         };
-                        let pointer = pointer_state::frame(ui.ctx()).pos;
-                        let (select, shown) = laid.marquee(report, &mut held.marquee, &clips_in, &selection, pointer);
+                        let (select, shown) = laid.marquee(report, &mut held.marquee, &clips_in, &selection);
                         edits.extend(select);
                         marquee_rect = shown;
                     }
@@ -1928,11 +1927,11 @@ impl Laid<'_, '_> {
         anchor: &mut Option<MarqueeAnchor>,
         clips: &dyn Fn(TrackId, TimeRange) -> Vec<(ClipId, TimeRange)>,
         selection: &[ClipId],
-        pointer: Option<Pos2>,
     ) -> (Option<TimelineEdit>, Option<Rect>) {
         let (axis, lane_left) = (self.axis, self.lane_left);
         let mut marquee = report.marquee.clone();
-        let cursor = pointer.unwrap_or(marquee.rect().max);
+        // Not where the pointer is now: after a release it may have gone on.
+        let cursor = marquee.pos();
         // Where the movement came with the release the press is gone already: the marquee has the corner it began at.
         let held = anchor.get_or_insert_with(|| {
             let origin = report.origin.unwrap_or_else(|| marquee.origin());

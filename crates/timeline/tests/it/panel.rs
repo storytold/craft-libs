@@ -2547,12 +2547,12 @@ fn a_marquee_swept_in_one_frame_picks_the_rows_it_crosses() {
     assert!(panel.selection().contains(&ClipId(1)), "{:?}", panel.selection());
 }
 
-/// A marquee whose first movement came with its release keeps the corner it began at when the pointer has gone on by
-/// the pass that ends it.
+/// A marquee whose first movement came with its release keeps both its corners when the pointer has gone on by the pass
+/// that ends it.
 #[trial]
 fn a_marquee_swept_in_one_frame_keeps_its_corner_when_the_pointer_goes_on() {
     let mut panel = long_panel();
-    panel.set(|sequence| sequence.clips.push((ClipId(4), V2, span(2.0, 3.0))));
+    panel.set(|sequence| sequence.clips.extend([(ClipId(4), V2, span(2.0, 3.0)), (ClipId(5), A1, span(2.0, 3.0))]));
     let from = panel.at(V2, 1.0);
     let to = Pos2::new(panel.at(V1, 4.0).x, panel.shown_row(A1).rect.center().y);
     let back = Pos2::new(to.x, panel.at(V1, 4.0).y);
@@ -2562,6 +2562,7 @@ fn a_marquee_swept_in_one_frame_keeps_its_corner_when_the_pointer_goes_on() {
     panel.fixture.settle();
     let picked = panel.selection();
     assert!(picked.contains(&ClipId(4)) && picked.contains(&ClipId(1)), "{picked:?}");
+    assert!(picked.contains(&ClipId(5)), "it ends on A1, where it was released: {picked:?}");
 }
 
 #[trial]
