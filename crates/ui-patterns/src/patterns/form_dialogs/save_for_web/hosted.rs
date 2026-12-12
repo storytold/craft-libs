@@ -49,6 +49,9 @@ pub struct HostedSaveForWeb {
     frame: u32,
     requests: HostRequests,
     saving: bool,
+    variant_pending: bool,
+    confirm_after_variant: bool,
+    accepted_after_variant: Option<(Option<u64>, SaveForWebResult)>,
     /// Whether the dialog is open: bound to the dialog's `opened` prop.
     open: bool,
     /// The document's slices.
@@ -223,6 +226,9 @@ impl HostedSaveForWeb {
             frame: 0,
             requests: HostRequests::new(),
             saving: false,
+            variant_pending: false,
+            confirm_after_variant: false,
+            accepted_after_variant: None,
             open: true,
             slices: Vec::new(),
             slice_warning: None,
@@ -319,6 +325,8 @@ impl HostedSaveForWeb {
 
     /// The host cancelled its picker or file dialog: the requests not taken yet are dropped and Save… works again.
     pub fn cancel_requests(&mut self) {
+        self.accepted_after_variant = None;
+        self.confirm_after_variant = false;
         self.saving = false;
         self.requests.cancel();
     }
@@ -346,8 +354,16 @@ impl StackDialog for HostedSaveForWeb {
 
     /// Done (the `choice` field) answers at once with the settings and no path. Otherwise it answers only once the app
     /// answered the save request with a path, as the dialog's own Save… does: without a path it asks for the file
-    /// dialog as Save… does and answers none.
+    /// dialog as Save… does and answers none. A pending variant holds the confirmation until the choice resolves.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
+        if let Some((_, result)) = self.accepted_after_variant.take() {
+            return Some(result);
+        }
+        if self.variant_pending {
+            self.confirm_after_variant = true;
+            return None;
+        }
+        self.confirm_after_variant = false;
         if std::mem::take(&mut self.done) {
             return Some(result_of(self.options.clone(), None, self.options.output_size(self.size), self.view, self.remember.clone()));
         }
@@ -371,7 +387,11 @@ impl StackDialog for HostedSaveForWeb {
 
     /// Waiting while the file dialog Save… asked for is open.
     fn held_state(&self) -> Option<HeldOk> {
-        self.saving.then_some(HeldOk::Waiting)
+        if self.accepted_after_variant.is_some() {
+            Some(HeldOk::Accepted)
+        } else {
+            (self.saving || self.confirm_after_variant).then_some(HeldOk::Waiting)
+        }
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
@@ -526,34 +546,46 @@ impl StackDialog for HostedSaveForWeb {
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<SaveForWebResult>> {
         // A measuring run keeps the host's answers and the inputs: the real run of the pass takes them.
         let measuring = crate::runtime::measure::active(ui.ctx());
+        let frame = crate::runtime::frame::running(ui.ctx()).map(|pass| pass.frame_nr);
+        if !measuring
+            && self.accepted_after_variant.as_ref().is_some_and(|(accepted_frame, _)| *accepted_frame != frame)
+            && let Some((_, result)) = self.accepted_after_variant.take()
+        {
+            return Some(DialogResult::Ok(result));
+        }
         let answers = if measuring { Vec::new() } else { self.requests.take_answers() };
-        let dialog = SaveForWebDialog::new(self.name.clone(), self.size, self.pictures.clone(), Bind::bound(&mut self.options))
-            .presets(self.presets.clone())
-            .saving(self.saving)
-            .answers(answers);
-        let dialog = SaveForWebDialog {
-            animation: self.animation,
-            remember: self.remember.clone(),
-            slices: &self.slices,
-            slice_warning: self.slice_warning.clone(),
-            view: Some(Bind::bound(&mut self.view)),
-            frame: Some(Bind::bound(&mut self.frame)),
-            open: Some(Bind::bound(&mut self.open)),
-            document: self.document.clone(),
-            formats: &self.formats,
-            color_tables: &self.color_tables,
-            marks: Some(&self.marks),
-            optimize: self.optimize,
-            table_files: self.table_files,
-            browser_preview: self.browser.clone(),
-            optimize_start: if measuring { None } else { self.optimize_start.take() },
-            optimize_answer: if measuring { None } else { self.optimize_answer.take() },
-            optimize_forget: !measuring && std::mem::take(&mut self.optimize_forget),
-            ok_label: self.ok_label.clone(),
-            inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
-            ..dialog
+        let mut shown = {
+            let dialog = SaveForWebDialog::new(self.name.clone(), self.size, self.pictures.clone(), Bind::bound(&mut self.options))
+                .presets(self.presets.clone())
+                .saving(self.saving)
+                .answers(answers);
+            let dialog = SaveForWebDialog {
+                animation: self.animation,
+                remember: self.remember.clone(),
+                slices: &self.slices,
+                slice_warning: self.slice_warning.clone(),
+                view: Some(Bind::bound(&mut self.view)),
+                frame: Some(Bind::bound(&mut self.frame)),
+                open: Some(Bind::bound(&mut self.open)),
+                document: self.document.clone(),
+                formats: &self.formats,
+                color_tables: &self.color_tables,
+                marks: Some(&self.marks),
+                optimize: self.optimize,
+                table_files: self.table_files,
+                browser_preview: self.browser.clone(),
+                optimize_start: if measuring { None } else { self.optimize_start.take() },
+                optimize_answer: if measuring { None } else { self.optimize_answer.take() },
+                optimize_forget: !measuring && std::mem::take(&mut self.optimize_forget),
+                ok_label: self.ok_label.clone(),
+                inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
+                ..dialog
+            };
+            dialog.show(ui)
         };
-        let mut shown = dialog.show(ui);
+        if !measuring {
+            self.variant_pending = shown.variant_pending;
+        }
         if let Some(last) = shown.wanted_variants.first() {
             self.taken = last.request.revision;
             self.wanted = shown.wanted_variants;
@@ -576,6 +608,15 @@ impl StackDialog for HostedSaveForWeb {
         self.zoom = shown.zoom;
         self.selection = shown.selection;
         self.optimize_state = shown.optimize_state;
+        if !measuring && shown.result.is_none() && shown.closed.is_none() && self.confirm_after_variant && !self.variant_pending {
+            if !self.done && self.optimize_state.is_some() {
+                self.confirm_after_variant = false;
+            } else if let Some(result) = self.confirm(ui.ctx()) {
+                // The automation control channel polls accepted answers before the next dialog pass closes them.
+                self.accepted_after_variant = Some((frame, result));
+                ui.ctx().request_repaint();
+            }
+        }
         match (shown.result, shown.closed) {
             (Some(result), _) => Some(DialogResult::Ok(result)),
             (None, Some(_)) => {
