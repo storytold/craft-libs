@@ -29,6 +29,8 @@ pub enum BodyLayout {
         /// Where the block of children sits along the row.
         align: RowAlign,
     },
+    /// Children side by side from the reading start, each at the top of the row.
+    TopRow,
     /// Children row-major over `columns`: a child in flow takes the next cell.
     #[non_exhaustive]
     Grid {
@@ -2647,7 +2649,8 @@ pub(crate) fn run_body_measured<R>(
         BodyLayout::Stack => (run_stack(ui, env, &line, body), None),
         BodyLayout::Row { wrap: false, align: RowAlign::SpaceBetween } => run_spread_row(ui, env, &line, None, body),
         BodyLayout::Row { wrap: true, align: RowAlign::SpaceBetween } if fits.is_some() => run_spread_row(ui, env, &line, fits, body),
-        BodyLayout::Row { wrap: false, align: RowAlign::Start } => (run_start_row(ui, env, &line, body), None),
+        BodyLayout::Row { wrap: false, align: RowAlign::Start } => (run_start_row(ui, env, &line, false, body), None),
+        BodyLayout::TopRow => (run_start_row(ui, env, &line, true, body), None),
         BodyLayout::Row { wrap, align } => run_row(ui, env, &line, (*wrap, *align), body),
         BodyLayout::Grid { columns, fit, cells } => (run_grid(ui, env, id, (&columns[..], *fit, *cells), gap, body), None),
     }
@@ -2735,22 +2738,26 @@ fn run_spread_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, fits: Option<Vec2>, mut
 }
 
 /// An unwrapped `Row` placed from its start, whose children share and shrink to its room.
-fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, mut body: impl FnMut(&mut Ui) -> R) -> R {
+fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, top: bool, mut body: impl FnMut(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
     let RowIn { id, shared, sizing, rtl, .. } = *at;
     let room = ui.available_rect_before_wrap();
-    let line = on_line(id, row_line(&ctx, sizing, id, shared), shared);
+    let line = (!top).then(|| on_line(id, row_line(&ctx, sizing, id, shared), shared));
     run_sharing(ui, env, id, Axis::X, child::row_layout(rtl, false), |ui, sweep| {
         let row = sweep.derive_local(|scoped| {
             scoped.row_room = Some(room.width());
-            scoped.row_line = Some(line);
-            scoped.first_line = None;
+            scoped.row_line = line;
+            if line.is_some() {
+                scoped.first_line = None;
+            }
             scoped.flow_body = Some(id);
         });
         let installed = Env::install_for(ui, row.clone());
         let inner = run_shrinking(ui, &row, id, &mut body);
         Env::restore(&ctx, installed);
-        record_line(ui, sizing, id, shared, env.first_line);
+        if line.is_some() {
+            record_line(ui, sizing, id, shared, env.first_line);
+        }
         inner
     })
 }

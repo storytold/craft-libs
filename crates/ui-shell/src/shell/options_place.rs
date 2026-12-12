@@ -4,15 +4,15 @@ use super::app_shell::ShellRegionOutput;
 use super::canvas_shell::slots as keys;
 use super::words::ShellWords;
 use crate::contract::{
-    Access, Bind, Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropOperation, DropTarget, MeasureCx, Mount, Name,
-    Overlay, Pad, PaintUi, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
+    Access, Bind, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropOperation, DropTarget, MeasureCx, Mount,
+    Name, Overlay, Pad, PaintUi, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
 };
-use crate::primitives::IconSpec;
+use crate::primitives::{IconSpec, PaintShape};
 use crate::runtime::env::{Label, ShellEntry};
 use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceKind};
 use craft_behavior::{CursorIcon, CursorPriority, IconId, Metrics, PressPhase, Sense};
 use craft_theme::Stateful;
-use egui::{Pos2, Rect, Response, Vec2, pos2, vec2};
+use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 /// Where the options bar sits: docked at the top or the bottom, or floating with its top-left corner `at`, relative to
 /// the body. A non-finite `at` counts as unset. Floating keeps the edge; docking keeps `at`.
@@ -63,6 +63,36 @@ pub(super) struct Landing {
     rect: Rect,
 }
 
+/// The dimensions of the opt-in floating bar. The docked bar still follows the shell's slots.
+#[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps)]
+pub(super) struct FloatingOptionsBar {
+    pub(super) width: f32,
+    pub(super) strip_width: f32,
+    /// The regular Options bar can inset the grip from the slot's leading edge.
+    pub(super) leading_inset: f32,
+    pub(super) rtl: bool,
+}
+
+impl FloatingOptionsBar {
+    /// Use the same placement for a saved corner and a dropped preview. Keep the leading strip reachable.
+    pub(super) fn rect(self, corner: Pos2, height: f32, window: Rect) -> Rect {
+        let visible_x = (self.strip_width / 2.0).min(window.width());
+        let visible_y = (height / 2.0).min(window.height());
+        let strip_left = if self.rtl { self.width - self.strip_width } else { 0.0 };
+        let left = window.left() + visible_x - self.strip_width - strip_left;
+        let right = window.right() - visible_x - strip_left;
+        // Keep room for an inset grip at the far edge while still allowing a bare grip at either edge.
+        let inset = self.leading_inset.min((right - left).max(0.0));
+        let (left, right) = if self.rtl { ((left + inset).min(right), right) } else { (left, (right - inset).max(left)) };
+        let x = corner.x.clamp(left, right);
+        let y = corner.y.clamp(window.top() + visible_y - height, window.bottom() - visible_y);
+        Rect::from_min_size(pos2(x, y), vec2(self.width, height))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
+pub(super) struct FloatingBarGrip(pub(super) Option<(Rect, f32)>);
+
 /// The drop target over the body while an options bar is dragged: an edge band docks the bar there, a short room docks
 /// it at the nearer half, and anywhere else it floats under the pointer. Without `bottom_dock` only the top band docks it.
 pub(super) struct PlaceTarget {
@@ -72,6 +102,8 @@ pub(super) struct PlaceTarget {
     pub(super) held: OptionsBarPlace,
     /// Whether the bottom band (and the lower half of a short room) docks the bar at the bottom.
     pub(super) bottom_dock: bool,
+    /// An opt-in floating bar may cross a body or window edge while its drag strip stays reachable.
+    pub(super) floating: Option<(FloatingOptionsBar, Rect)>,
 }
 
 impl DropTarget<OptionsBarDrag> for PlaceTarget {
@@ -81,37 +113,43 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
         if !at.x.is_finite() || !at.y.is_finite() {
             return None;
         }
-        let PlaceTarget { body, bar, held, bottom_dock } = self;
+        let PlaceTarget { body, bar, held, bottom_dock, floating } = self;
+        let in_dock_area = floating.is_none() || body.contains(at);
         let docked = |bottom: bool| {
             let y = if bottom { body.bottom() - bar } else { body.top() };
             Landing { place: OptionsBarPlace::new(bottom, false, held.at), rect: Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), *bar)) }
         };
         // Two bands and a bar between them do not fit a shorter room: the bar docks at the nearer half.
-        if *bottom_dock && body.height() < 3.0 * bar {
+        if in_dock_area && *bottom_dock && body.height() < 3.0 * bar {
             return Some(docked(at.y > body.center().y));
         }
         // Without the bottom dock the lower half of a room shorter than two bands floats the bar, so the top band stops at
         // the middle.
         let top_band = if *bottom_dock { *bar } else { bar.min(body.height() / 2.0) };
-        if at.y < body.top() + top_band {
+        if in_dock_area && at.y < body.top() + top_band {
             return Some(docked(false));
         }
-        if *bottom_dock && at.y > body.bottom() - bar {
+        if in_dock_area && *bottom_dock && at.y > body.bottom() - bar {
             return Some(docked(true));
         }
         let corner = at - drag.grab;
-        let min = pos2(
-            corner.x.clamp(body.left(), (body.right() - drag.size.x).max(body.left())),
-            corner.y.clamp(body.top(), (body.bottom() - drag.size.y).max(body.top())),
-        );
+        let rect = if let Some((geometry, window)) = floating {
+            geometry.rect(corner, *bar, *window)
+        } else {
+            let min = pos2(
+                corner.x.clamp(body.left(), (body.right() - drag.size.x).max(body.left())),
+                corner.y.clamp(body.top(), (body.bottom() - drag.size.y).max(body.top())),
+            );
+            Rect::from_min_size(min, drag.size)
+        };
         Some(Landing {
-            place: OptionsBarPlace::new(held.bottom && *bottom_dock, true, Some([min.x - body.left(), min.y - body.top()])),
-            rect: Rect::from_min_size(min, drag.size),
+            place: OptionsBarPlace::new(held.bottom && *bottom_dock, true, Some([rect.left() - body.left(), rect.top() - body.top()])),
+            rect,
         })
     }
 
     fn mark(&self, drop: &Landing) -> DropMark {
-        DropMark::region(drop.rect)
+        DropMark::region(self.floating.map_or(drop.rect, |(_, window)| drop.rect.intersect(window)))
     }
 }
 
@@ -162,7 +200,7 @@ impl Component for BarGrip {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.icon.side)
+        cx.env.get::<FloatingBarGrip>().0.map_or_else(|| Vec2::splat(cx.style.icon.side), |(bar, strip_width)| vec2(strip_width, bar.height()))
     }
 
     fn sense(&self) -> Sense {
@@ -183,7 +221,10 @@ impl Component for BarGrip {
             return;
         }
         let Some(start) = cx.press().phase.start() else { return };
-        // PLAN: a floating bar's rect is in no shell region and the grip cannot read its layer's rect, so its grab and size are the grip's own.
+        if let Some((bar, _)) = cx.env.get::<FloatingBarGrip>().0 {
+            cx.start_drag(OptionsBarDrag { grab: start.origin - bar.min, size: bar.size() }, DragPreview::None);
+            return;
+        }
         let bar = cx
             .env
             .get::<ShellEntry>()
@@ -194,6 +235,11 @@ impl Component for BarGrip {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if cx.env.get::<FloatingBarGrip>().0.is_some() {
+            let draw = ui.draw();
+            draw.fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), draw.role(|colors| colors.surface.sunken));
+            return;
+        }
         let mut spec = IconSpec::svg(IconId::new("grip"));
         spec.color = Some(cx.resolve(&cx.style.icon.color));
         ui.draw().icon(cx.content_rect, &spec);
@@ -225,9 +271,9 @@ pub(super) struct FloatingBar {
 
 impl FloatingBar {
     /// The layer `overlay` places, named `label` when the slot has a name.
-    pub(super) fn new(overlay: Overlay, label: Option<Label>) -> Self {
+    pub(super) fn new(overlay: Overlay, label: Option<Label>, layout: BodyLayout) -> Self {
         let props = ContainerProps::new().mount(Mount::Layer(overlay)).surface(SurfaceKind::Floating).pad(Pad::None).sizing(Sizing::Content);
-        let bar = FloatingBar { common: Common::new(), props, open: Bind::given(true) };
+        let bar = FloatingBar { common: Common::new(), props: props.layout(layout), open: Bind::given(true) };
         match label {
             Some(label) => bar.label(label),
             None => bar,
