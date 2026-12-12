@@ -38,16 +38,17 @@ pub(crate) const MOST_WHEEL_NOTCHES: f64 = 1000.0;
 /// Walk at most [`MOST_WHEEL_NOTCHES`] notches. Each call returns the raw proposal and its checked stored value;
 /// only the checked value feeds the next notch. Keep the last raw proposal so the edit pipeline checks it once,
 /// even when a later notch cannot move. Preserve blank and named corrections for the next notch.
+/// Allow the first callback to recover an initial NaN, but stop after a NaN proposal or checked landing.
 /// `last` lets the final notch leave checking to that pipeline.
 pub(crate) fn walk_notches<V: NumberValue>(from: V, count: f64, mut notch: impl FnMut(V, bool) -> Option<(V, V)>) -> Option<V> {
     let mut at = from;
     let mut proposal = None;
     let mut left = count.min(MOST_WHEEL_NOTCHES);
-    while left >= 1.0 && !at.number().is_some_and(f64::is_nan) {
+    while left >= 1.0 {
         match notch(at.clone(), left < 2.0) {
             Some((raw, checked)) if raw != at && !raw.number().is_some_and(f64::is_nan) => {
                 proposal = Some(raw);
-                if checked == at {
+                if checked == at || checked.number().is_some_and(f64::is_nan) {
                     break;
                 }
                 at = checked;

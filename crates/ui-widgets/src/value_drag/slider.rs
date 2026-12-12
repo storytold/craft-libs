@@ -644,7 +644,7 @@ impl Component for Slider<'_> {
                     };
                     let first = ladder_value(stepper, &scale, from, steps)?;
                     let at = checked(first, turn.count < 2.0);
-                    if from == Some(at) {
+                    if from == Some(at) || at.is_nan() {
                         return Some(first);
                     }
                     let rest = walk_notches(at, turn.count.min(MOST_WHEEL_NOTCHES) - 1.0, |at, last| {

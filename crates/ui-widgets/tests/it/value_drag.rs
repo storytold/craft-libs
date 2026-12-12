@@ -706,6 +706,68 @@ fn a_focused_number_field_with_a_stepper_steps_once_per_wheel_notch() {
         assert_eq!(stopped, 80.0, "bar {bar}: the notches stop at the stepper's first value that is not a number");
         let unmoved = shown_after(bar, None, nan_past_80, 85.0, &[vec![line(5.0, Modifiers::NONE)]]);
         assert_eq!(unmoved, 85.0, "bar {bar}: a stepper that gives no number on the first notch leaves the value");
+        let recover = |from: f64, direction: i32, scale: f64| if from.is_nan() { 1.0 } else { from + f64::from(direction) * scale };
+        for notches in [1.0, 2.0] {
+            let recovered = shown_after(bar, None, recover, f64::NAN, &[vec![line(notches, Modifiers::NONE)]]);
+            assert_eq!(recovered, f64::from(notches), "bar {bar}: an initial NaN can recover and continue stepping");
+        }
+    }
+}
+
+/// A checked NaN landing ends the current wheel walk even when the callback could recover it.
+#[trial]
+fn a_number_stepper_stops_after_a_checked_nan_landing() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    for slider in [false, true] {
+        let mut callbacks = Vec::new();
+        for notches in [1.0, 3.0] {
+            let value = Rc::new(RefCell::new(Some(0.0)));
+            let shown = Rc::clone(&value);
+            let owner = Rc::new(Cell::new(None));
+            let field_owner = Rc::clone(&owner);
+            let calls = Rc::new(Cell::new(0));
+            let callback_calls = Rc::clone(&calls);
+            let mut fixture = Fixture::new(move |ui| {
+                let mut held = shown.borrow_mut();
+                let calls = Rc::clone(&callback_calls);
+                let stepper = move |_, _, _| {
+                    calls.set(calls.get() + 1);
+                    1.0
+                };
+                let id = if slider {
+                    let mut number = held.expect("the slider value");
+                    let out = Slider::new(Bind::bound(&mut number).check_with((), |_, _| Validity::Fix(f64::NAN)), -100.0..=100.0)
+                        .label("Checked landing")
+                        .stepper(stepper)
+                        .show_at(ui, FIELD);
+                    *held = Some(number);
+                    out.response.id
+                } else {
+                    NumberField::new("Checked landing", Bind::bound(&mut *held).check_with((), |_, _| Validity::Fix(Some(f64::NAN))))
+                        .stepper(stepper)
+                        .show(ui)
+                        .response
+                        .id
+                };
+                field_owner.set(Some(id));
+            });
+            fixture.motion(MotionMode::Off).settle();
+            request(fixture.ctx(), FocusTarget::Id(owner.get().expect("the control showed")));
+            fixture.settle();
+            let field = fixture.by_label("Checked landing").expect("the checked control");
+            fixture.frame(vec![pointer::moved(field.rect.center())]);
+            calls.set(0);
+            fixture.frame(vec![pointer::wheel_lines(notches)]);
+            callbacks.push(calls.get());
+            assert!(value.borrow().expect("the checked value").is_nan(), "slider {slider}: the final proposal retains its correction");
+        }
+        // Identical frames also make the slider's precision and available-step queries count equally.
+        assert!(callbacks[0] > 0, "the wheel invoked the stepper");
+        assert_eq!(callbacks[1], callbacks[0], "slider {slider}: a checked NaN stops further wheel callbacks");
     }
 }
 
