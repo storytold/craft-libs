@@ -1259,3 +1259,29 @@ fn a_grid_group_the_source_may_not_rename_opens_no_field() {
     let fields = fixture.by_role(craft_ui::contract::Role::TEXT_INPUT).len();
     assert_eq!(fields, 0, "no rename field opens");
 }
+
+/// #8262: `min_rows` stands even when the library is empty: with a floor the empty message centres over the
+/// reserved rows, without one it stands at the top of its own notice.
+#[trial]
+fn an_empty_browser_keeps_its_min_rows_height() {
+    fn notice_centre_y(min_rows: u16, view: PresetView) -> f32 {
+        let rows = PresetSource::new((), PresetFns::new(|_, _| Vec::new()));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let _ = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                    .view_lock(view)
+                    .min_rows(min_rows)
+                    .empty("Nothing here".to_owned())
+                    .show(ui);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).record_paint().settle();
+        painted(&fixture, "Nothing here").center().y
+    }
+    for view in [PresetView::List, PresetView::Grid] {
+        let bare = notice_centre_y(0, view);
+        let floored = notice_centre_y(4, view);
+        assert!(floored > bare, "{view:?}: min_rows stands with no rows (message centre {bare} -> {floored})");
+    }
+}

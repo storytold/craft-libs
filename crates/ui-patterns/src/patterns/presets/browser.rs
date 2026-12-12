@@ -1361,13 +1361,17 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
     };
 
-    let (response, map, pass) = if shown.is_empty() && actions.is_empty() && (query.is_empty() || !props.group_search) {
-        let message = if query.is_empty() {
+    // With no `min_rows` floor an empty library is just the centred message. With one, the collection below
+    // stands that tall with no rows and the message is centred over it afterwards, so the floor survives (#8262).
+    let empty_message = (shown.is_empty() && actions.is_empty() && (query.is_empty() || !props.group_search)).then(|| {
+        if query.is_empty() {
             props.empty.clone().unwrap_or_else(|| words.empty.clone())
         } else {
             props.no_match.clone().unwrap_or_else(|| words.no_match.clone())
-        };
-        let response = Notice::new(Tone::Neutral, message).layout(NoticeLayout::Centred).show(ui).response;
+        }
+    });
+    let (response, map, pass) = if empty_message.is_some() && min_rows == 0 {
+        let response = Notice::new(Tone::Neutral, empty_message.clone().expect("the empty message")).layout(NoticeLayout::Centred).show(ui).response;
         (response, Rc::new(RowMap { rows, displayed: Vec::new() }), Pass { seen: Vec::new(), grid: Vec::new() })
     } else if view == PresetView::Grid {
         let plan = grid_plan(rows, &shown, |at| open_flags[at], counted, select_groups);
@@ -1586,6 +1590,12 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         });
         (out.response.clone(), map, Pass { seen: seen(out.events), grid: Vec::new() })
     };
+
+    if min_rows > 0
+        && let Some(message) = empty_message
+    {
+        ui.put(response.rect, |ui: &mut egui::Ui| Notice::new(Tone::Neutral, message).layout(NoticeLayout::Centred).show(ui).response);
+    }
 
     let row_of = |key: &K| rows.iter().position(|row| row.key == *key);
     if let Some(zone) = drop_zone {
