@@ -118,6 +118,32 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     // its window shows.
     let yields = yields_to_root_layers(ctx, viewport);
     let hidden = !standing.shown || yields;
+    let yields_to_popup = standing.shown && yields && !shared(ctx, |shared| shared.palettes_yield.all);
+    let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+    let appeared = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let shown = record.level == Some(WindowLevel::Palette) && record.opener.is_none() && standing.shown;
+        record.palette_shown_since = shown.then(|| record.palette_shown_since.unwrap_or(frame));
+        record.palette_shown_since
+    });
+    if appeared.is_some_and(|since| frame <= since + 1) {
+        // A settled popup runs again when a palette appears. The main input lists the palette only in the next
+        // frame, so the main window and every open document window run again in that frame too.
+        let documents = viewports::reported(ctx).into_iter().map(|(id, _)| id).filter(|id| super::is_document(ctx, *id));
+        for owner in std::iter::once(ViewportId::ROOT).chain(documents) {
+            crate::runtime::inputs::bump_in(ctx, owner, crate::runtime::inputs::Input::Overlays);
+            ctx.request_repaint_of(owner);
+        }
+    }
+    let since = PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.yields_to_popup = yields_to_popup.then(|| record.yields_to_popup.unwrap_or(frame));
+        record.yields_to_popup
+    });
+    if since.is_some_and(|since| frame <= since + 1) {
+        // A settled view runs its popup again so it can open a window above the palette. The main window's input lists a
+        // palette that just opened only in the next frame, so the view runs again in that one too.
+        crate::runtime::inputs::bump_in(ctx, ViewportId::ROOT, crate::runtime::inputs::Input::Overlays);
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
     let app = app_id(ctx);
     let opens = viewports::Spec {
         title: open.title,
@@ -311,9 +337,11 @@ pub(crate) fn recreated_window_state(recreated: bool, facts: Option<viewports::F
 
 /// Whether `viewport` is a palette window that the root window's layers hide ([`super::PalettesYield::hides`]), by its
 /// outer rect in the desktop space the app's windows share, as its last pass saw it. A popup window opened from a palette hides with the palette.
+/// A window that shows one of those layers above the palettes ([`super::lift_layer`]) yields to none.
 fn yields_to_root_layers(ctx: &Context, viewport: ViewportId) -> bool {
-    let (palette, opener, facts) =
-        PerViewport::<Record>::with(ctx, viewport, |record| (record.level == Some(WindowLevel::Palette), record.opener, record.facts));
+    let (palette, opener, facts) = PerViewport::<Record>::with(ctx, viewport, |record| {
+        (record.level == Some(WindowLevel::Palette) && !record.lifted, record.opener, record.facts)
+    });
     if !palette {
         return false;
     }

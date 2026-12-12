@@ -249,7 +249,7 @@ pub(super) fn route_hit_test(ctx: &Context, viewport: ViewportId) {
         return;
     }
     let Some(native) = native_of(ctx, viewport) else { return };
-    let sink = HitSink::linked(ctx, viewport);
+    let sink = HitSink::linked(ctx, viewport, PerViewport::<Record>::with(ctx, viewport, |record| record.lifted));
     if native.route_hits(Arc::new(sink.clone())) {
         PerViewport::<Record>::with(ctx, viewport, |record| record.sink = Some(sink));
     }

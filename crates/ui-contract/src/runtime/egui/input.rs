@@ -171,6 +171,24 @@ pub(crate) fn withdraw(ctx: &Context, places: &[usize], texts: &[usize]) -> Vec<
     })
 }
 
+/// `event`, reported by a window that shows a layer of another one, as that one's: at the same place, `by` away in its
+/// points after dividing positions by `ratio`. The keys go only with `keys`, while the reporting window has the focus;
+/// what is about the reporting window itself gives `None`.
+pub(crate) fn for_owner(event: Event, by: egui::Vec2, ratio: f32, keys: bool) -> Option<Event> {
+    Some(match event {
+        Event::PointerMoved(pos) => Event::PointerMoved(pos / ratio + by),
+        Event::MiddleClickPaste { pos, text } => Event::MiddleClickPaste { pos: pos / ratio + by, text },
+        Event::PointerButton { pos, button, pressed, modifiers } => Event::PointerButton { pos: pos / ratio + by, button, pressed, modifiers },
+        Event::Touch { device_id, id, phase, pos, force } => Event::Touch { device_id, id, phase, pos: pos / ratio + by, force },
+        Event::MouseWheel { unit: MouseWheelUnit::Point, delta, modifiers, phase, source } => {
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: delta / ratio, modifiers, phase, source }
+        }
+        Event::PointerGone | Event::MouseMoved(_) | Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_) => event,
+        Event::Key { .. } | Event::Text(_) | Event::Ime(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::ModifiersChanged(_) if keys => event,
+        _ => return None,
+    })
+}
+
 /// Asks for an immediate repaint of `viewport`, from the input hook where the viewport is not yet current.
 pub(crate) fn request_repaint_of(ctx: &Context, viewport: ViewportId) {
     ctx.request_repaint_of(viewport);

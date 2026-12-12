@@ -13,7 +13,7 @@ use crate::runtime::layout_memory;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::{self, Driver};
 use crate::runtime::overlay::{self, Backdrop, CloseReason, OpenEntry, Rank};
-use crate::runtime::windows::{self, PopupOpen, PopupRoom, WindowSpec};
+use crate::runtime::windows::{self, LiftOpen, PopupOpen, PopupRoom, WindowSpec};
 use craft_behavior::{MotionKind, Playback};
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
 
@@ -130,7 +130,8 @@ fn area_id(id: Id) -> Id {
 }
 
 /// The overlay host: shows `body` on an egui layer for `layer` and decides its dismissal. A layer opened in a palette
-/// window shows in a popup window of its own ([`host_in_popup`]); a full-window layer covers its own window.
+/// window shows in a popup window of its own ([`host_in_popup`]); a full-window layer covers its own window. A popup a
+/// palette window would cover is also painted above the palettes ([`windows::lift_layer`]).
 pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut Ui)) -> LayerOut {
     if !layer.overlay.is_full_window()
         && let Some(popup) = windows::popup_room(ctx)
@@ -227,6 +228,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     if overlay.rank.is_modal() && appears {
         overlay::close_popups_under_modal(ctx, layer.id);
     }
+    let liftable = matches!(overlay.rank, Rank::Popup | Rank::Tooltip);
+    if liftable {
+        windows::begin_liftable(ctx, layer.id);
+    }
     overlay::begin_layer(ctx, layer.id, tier, layer.exiting, placed.side);
     if overlay.passive_input {
         crate::runtime::pointer::passive_layer(ctx, areas::layer_of(tier, area));
@@ -284,6 +289,18 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     overlay::end_layer(ctx);
     if sized {
         layout_memory::record(ctx, size_id, shown.rect.size());
+    }
+    if liftable {
+        windows::lift_layer(
+            ctx,
+            LiftOpen {
+                id: layer.id,
+                layer: shown.layer,
+                rect: shown.rect,
+                opacity: layer.fade * overlay.opacity,
+                tooltip: overlay.rank == Rank::Tooltip,
+            },
+        );
     }
     let mut entry = OpenEntry::new(layer.id, overlay.rank, overlay.keys, shown.rect, shown.layer);
     entry.parent = parent;

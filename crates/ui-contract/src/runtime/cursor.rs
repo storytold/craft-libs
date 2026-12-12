@@ -226,6 +226,20 @@ pub fn current(ctx: &Context) -> Option<Cursor> {
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.record.clone())
 }
 
+/// The system cursor for a window that shows part of the running viewport and has no pointer of its own to paint at:
+/// the one that wins among the pass's requests so far, the text cursor for a painted I-beam. `None` is the arrow.
+pub(crate) fn system_so_far(ctx: &Context) -> Option<CursorIcon> {
+    let won = PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
+        pick_index(&state.requests).and_then(|at| state.requests.get(at)).map(|(cursor, _)| cursor.clone())
+    });
+    match won? {
+        Cursor::System(icon) => Some(icon),
+        Cursor::Painted(PaintedCursor::IBeam) => Some(CursorIcon::Text),
+        Cursor::Painted(PaintedCursor::Badged { base, .. }) => Some(base),
+        _ => None,
+    }
+}
+
 /// The region of the cursor the last pass settled on, when its requester gave one ([`request_within`]).
 pub(crate) fn current_region(ctx: &Context) -> Option<CursorRegion> {
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.region)

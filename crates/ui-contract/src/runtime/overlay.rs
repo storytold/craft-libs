@@ -536,13 +536,13 @@ pub fn open_popups(ctx: &Context) -> Vec<(Id, Rect, Rect)> {
     })
 }
 
-/// The popups and modals of the running viewport shown last frame: whether a modal is among them, and the screen rect of
-/// each popup.
-pub(crate) fn popups_and_modal(ctx: &Context) -> (bool, Vec<Rect>) {
+/// The popups and modals of the running viewport shown last frame: whether a modal is among them, and the id and screen
+/// rect of each popup.
+pub(crate) fn popups_and_modal(ctx: &Context) -> (bool, Vec<(Id, Rect)>) {
     with_pass(ctx, |pass| {
         let live = || pass.last.iter().filter(|entry| !entry.exiting);
         let modal = live().any(|entry| entry.rank.is_modal());
-        (modal, live().filter(|entry| entry.rank == Rank::Popup).map(|entry| entry.rect).collect())
+        (modal, live().filter(|entry| entry.rank == Rank::Popup).map(|entry| (entry.id, entry.rect)).collect())
     })
 }
 
@@ -647,6 +647,11 @@ pub(crate) fn parent_space(ctx: &Context, id: Id) -> TSTransform {
 #[doc(hidden)]
 pub fn drawing_parent(ctx: &Context) -> Option<Id> {
     with_pass(ctx, |pass| pass.drawing.last().map(|(id, _)| *id))
+}
+
+/// The layers whose bodies are running, the outermost first.
+pub(crate) fn drawing_layers(ctx: &Context) -> SmallVec<[Id; 4]> {
+    with_pass(ctx, |pass| pass.drawing.iter().map(|(id, _)| *id).collect())
 }
 
 /// The tier a layer of `rank` opened now shows in: the higher of its rank's and that of the layer whose body is

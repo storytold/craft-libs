@@ -26,6 +26,7 @@ pub use crate::runtime::egui::screenshot::{ScreenshotError, ScreenshotFacts, Scr
 mod band;
 mod hit;
 mod host;
+mod lift;
 mod native;
 mod placement;
 mod shell;
@@ -39,6 +40,9 @@ pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
 pub use host::{KeyEquivalent, WindowFacts, WindowHost};
 pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
+#[cfg(feature = "testing")]
+pub(crate) use lift::has_lift_state;
+pub(crate) use lift::{LiftOpen, begin_liftable, keep_lifted_ghost, lift_layer, lifted_input};
 #[cfg(windows)]
 #[doc(hidden)]
 pub use native::route_root;
@@ -136,6 +140,8 @@ pub(crate) struct Shared {
     /// The app-modal and popup layers the root window showed in the last root pass, which the palette windows yield to
     /// ([`PalettesYield::hides`]).
     palettes_yield: PalettesYield,
+    /// The layers shown in windows above the palettes ([`lift_layer`]).
+    lifts: lift::Lifts,
     /// The app's windows from the one focused longest ago to the one focused last: the stacking order of
     /// overlapping windows.
     stacking: Vec<ViewportId>,
@@ -181,6 +187,11 @@ pub(crate) struct Record {
     /// Whether the window is hidden because the app's state hides it (a palette while the main window is minimized or
     /// the root window shows an app-modal layer or a popup over it).
     hidden: bool,
+    /// The root frame in which a palette without an opener became shown by the app's state.
+    palette_shown_since: Option<u64>,
+    /// The root frame since which only a popup of the root window over the window hides it: it shows again once the
+    /// popup shows above the palettes ([`lift_layer`]).
+    yields_to_popup: Option<u64>,
     /// After the app's state showed the hidden window again: the window that had the OS focus then, and the pass time
     /// until which the focus goes back to it if the shown window takes it ([`FOCUS_HANDOFF_WAIT`]). Showing a window
     /// that was open before activates it on Windows and macOS.
@@ -238,8 +249,13 @@ pub(crate) struct Record {
     seen: Option<Rect>,
     /// The smallest inner size its caller asks for, as the window's builder carries it.
     min_size: Option<Vec2>,
-    /// For a popup window ([`show_popup`]): the window its layer was opened from, while the layer shows.
+    /// For a popup window ([`show_popup`]) or a lifted layer's ([`lift_layer`]): the window its layer was opened from,
+    /// while the layer shows.
     opener: Option<ViewportId>,
+    /// The window shows a layer of its opener above the palettes ([`lift_layer`]).
+    lifted: bool,
+    /// A lifted layer's window had the focus in the last frame, and its opener was asked to take it back.
+    lift_focused: bool,
     /// The window an Escape nothing in this one takes goes to: the one it was opened from, where its spec says so
     /// (`WindowSpec::hands_on_cancel`).
     cancel_to: Option<ViewportId>,
@@ -932,6 +948,7 @@ pub(crate) fn end(ctx: &Context) {
         return;
     }
     shared(ctx, |shared| shared.close_requests.clear());
+    lift::drop_closed_owners(ctx);
     follow_documents(ctx);
     follow_activity(ctx);
     follow_overlays(ctx);
@@ -1334,7 +1351,7 @@ fn focus_modal(ctx: &Context, modal: ViewportId, windows: &[ViewportId]) {
 pub(crate) struct PalettesYield {
     /// An app-modal layer shows, or a popup whose place on the desktop is unknown: every palette hides.
     all: bool,
-    /// The desktop rects of the popup layers, in the space the app's windows share ([`host::desktop_scale_of`]): a palette whose window overlaps one hides.
+    /// The desktop rects of the popup layers that are not shown above the palettes ([`lift_layer`]), in the space the app's windows share ([`host::desktop_scale_of`]): a palette whose window overlaps one hides.
     popups: Vec<Rect>,
 }
 
@@ -1345,8 +1362,9 @@ impl PalettesYield {
     }
 }
 
-/// Records the root window's app-modal and popup layers: every palette window hides while a modal shows, and a palette
-/// whose window overlaps a popup hides while the popup shows, so a click on a palette cannot bring it over the layer.
+/// Records the root window's app-modal and popup layers: every palette window hides while a modal shows. A popup over a
+/// palette's window is shown above it ([`lift_layer`]), and the palette stays; where the popup could not be, a palette
+/// whose window overlaps it hides while the popup shows, so a click on a palette cannot bring it over the layer.
 /// A palette away from every popup stays shown while the user opens a menu or a flyout. The palettes' mounts hide and
 /// show them as they do for the app's state ([`show_viewport`]), asked for by a repaint when it changes. Runs at the end
 /// of the root pass, where the layers of the running viewport are the root's. Focus moving between the app's windows
@@ -1361,7 +1379,7 @@ fn follow_overlays(ctx: &Context) {
         let desktop = rect.translate(origin.filter(|_| rect.is_positive() && rect.is_finite())?);
         Some(Rect::from_min_max(desktop.min * scale, desktop.max * scale))
     };
-    let rects: Option<Vec<Rect>> = popups.into_iter().map(placed).collect();
+    let rects: Option<Vec<Rect>> = popups.into_iter().filter(|(id, _)| !lift::is_lifted(ctx, *id)).map(|(_, rect)| placed(rect)).collect();
     let shows = match rects {
         Some(popups) if !modal => PalettesYield { all: false, popups },
         _ => PalettesYield { all: true, popups: Vec::new() },

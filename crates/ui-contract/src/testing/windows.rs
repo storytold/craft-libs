@@ -27,6 +27,11 @@ pub fn applied_actions(ctx: &egui::Context) -> Vec<(egui::ViewportId, crate::run
     crate::runtime::windows::take_sent(ctx)
 }
 
+/// Whether any lifted-layer state belongs to `owner`.
+pub fn has_lift_state(ctx: &egui::Context, owner: egui::ViewportId) -> bool {
+    crate::runtime::windows::has_lift_state(ctx, owner)
+}
+
 /// Whether the app runs the move of `viewport`'s window from its move band (`Overlay::moved_by_app`), as the window
 /// host knows it in the running pass.
 pub fn moved_by_app(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
