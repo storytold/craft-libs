@@ -840,6 +840,7 @@ prepress-flatten = ["prepress", "craft-prepress/flatten"]
 press-print = ["dep:craft-press-print"]
 
 print = ["dep:craft-print"]
+print-color = ["print", "craft-print/color"]
 
 proof = ["dep:craft-proof"]
 
