@@ -48,8 +48,9 @@ use std::path::PathBuf;
 
 /// The least and greatest scale, in percent.
 const SCALE_RANGE: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
-/// The opening and minimum sizes of the resizable preview dialog.
+/// The opening size of the resizable preview dialog.
 const OPEN_SIZE: egui::Vec2 = egui::vec2(840.0, 620.0);
+/// The smallest dialog size that leaves room for the preview and the independently scrolling settings.
 const LEAST_SIZE: egui::Vec2 = egui::vec2(520.0, 380.0);
 
 /// The key of the save request the dialog files at Export.
