@@ -69,8 +69,21 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let start = cx.value().and_then(NumberValue::number).unwrap_or_else(|| self.settle_stored((range.start() + range.end()) / 2.0));
         let mut shown = start;
         let name = cx.label();
-        let step = self.step.filter(|_| self.snap_popup_slider).map(|step| self.to_stored(step));
+        let step = self.step.filter(|_| self.snap_popup_slider);
         let (rule, scale) = (self.rule(), self.scale);
+        let (range, step) = if self.whole_only {
+            let start = self.to_shown(*range.start());
+            let end = self.to_shown(*range.end());
+            let first = start.min(end).max(rule.low).ceil();
+            let last = start.max(end).min(rule.high).floor();
+            if first > last {
+                return;
+            }
+            let whole_step = step.filter(|step| step.is_finite() && *step >= 1.0 && step.fract() == 0.0).unwrap_or(1.0);
+            (self.to_stored(first)..=self.to_stored(last), Some(self.to_stored(whole_step)))
+        } else {
+            (range.clone(), step.map(|step| self.to_stored(step)))
+        };
         let places = self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only);
         let restores = self.popup_slider_escape == PopupSliderEscape::Restore;
         // With `PopupSliderEscape::Restore`, Enter closes the slider as a press outside does, keeping the value.
@@ -82,8 +95,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 None => slider.show(ui),
             }
         });
+        let whole = self.whole_only;
         if !restores {
-            let to_field = |value: f64| V::of_number(rule.settle(value * scale) / scale);
+            let to_field = |value: f64| {
+                let shown = value * scale;
+                V::of_number(rule.settle(if whole { shown.round() } else { shown }) / scale)
+            };
             if let Some(edit) = edit {
                 cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = to_field(*value));
             }
@@ -92,6 +109,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         // A restoring slider rounds to the commit decimals, as a typed value does, so the field stores what it shows.
         let to_field = |value: f64| {
             let shown = value * scale;
+            let shown = if whole { shown.round() } else { shown };
             V::of_number(rule.settle(places.map_or(shown, |places| round_to(shown, places))) / scale)
         };
         // While the slider is open its changes are proposals of one gesture: Escape cancels it, putting back the value

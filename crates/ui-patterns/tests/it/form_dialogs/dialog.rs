@@ -1598,7 +1598,7 @@ fn opacity() -> Param {
 
 /// Runs a one-row dialog over `row`, labelled Opacity; the values of its answer and the number of range alerts it
 /// raised are filed in the returned cells.
-fn opacity_row(row: Param) -> (Fixture, Answered, Rc<Cell<usize>>) {
+fn opacity_row(row: Param, format_tag: &str) -> (Fixture, Answered, Rc<Cell<usize>>) {
     let (answered, alerts) = (Rc::new(RefCell::new(None::<DialogFields>)), Rc::new(Cell::new(0)));
     let (out, seen) = (Rc::clone(&answered), Rc::clone(&alerts));
     let mut fixture = Fixture::new(move |ui| {
@@ -1610,7 +1610,7 @@ fn opacity_row(row: Param) -> (Fixture, Answered, Rc<Cell<usize>>) {
             *out.borrow_mut() = Some(result.fields);
         }
     });
-    // A decimal point, whatever the machine's region is. English is the source language, not a catalog.
+    // The format is explicit so these keyboard tests never depend on the machine's region.
     let (i18n, problems) = craft_i18n::I18n::from_owned(
         [(
             "de".to_owned(),
@@ -1622,7 +1622,7 @@ fn opacity_row(row: Param) -> (Fixture, Answered, Rc<Cell<usize>>) {
         &["de"],
     );
     assert!(problems.is_empty(), "{problems:?}");
-    i18n.set_format(craft_i18n::Format::from_tag("en"));
+    i18n.set_format(craft_i18n::Format::from_tag(format_tag));
     fixture.host(std::sync::Arc::new(
         craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(std::sync::Arc::new(i18n)).build(),
     ));
@@ -1645,10 +1645,18 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
     let percent = vec![NumberUnit::new("percent", UnitKind::Percent, "Percent", 1.0)];
     let rows = [
         ("a plain row", opacity().whole_only()),
+        (
+            "a popup slider row",
+            Param::new("opacity", "Opacity", ParamKind::range(1.0, 100.0, 100.0, Default::default()))
+                .decimals(0)
+                .step(1.0)
+                .popup_slider()
+                .whole_only(),
+        ),
         ("a row in a shared unit", Param::number_in_units("opacity", "Opacity", 100.0, 1.0, 0, "units", percent).whole_only()),
     ];
     for (kind, row) in rows {
-        let (mut fixture, answered, alerts) = opacity_row(row);
+        let (mut fixture, answered, alerts) = opacity_row(row, "en");
         fixture.settle();
         typed_enter(&mut fixture, "20.5");
         assert_eq!(alerts.get(), 1, "{kind}: the fraction raises the range alert");
@@ -1658,15 +1666,46 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
         assert_eq!(alerts.get(), 1, "{kind}: and raises no second alert");
     }
 
-    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only());
+    let popup =
+        Param::new("opacity", "Opacity", ParamKind::range(1.0, 100.0, 100.0, Default::default())).decimals(0).step(1.0).popup_slider().whole_only();
+    let (mut fixture, answered, alerts) = opacity_row(popup, "de");
+    fixture.settle();
+    typed_enter(&mut fixture, "33,6");
+    assert_eq!(alerts.get(), 1, "a localized fraction raises the alert");
+    assert!(answered.borrow().is_none(), "the invalid draft does not answer the dialog");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(opacity_of(&answered), Some(34.0), "the next Enter answers the rounded value");
+
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only(), "en");
     fixture.settle();
     typed_enter(&mut fixture, "50.0");
     assert_eq!((opacity_of(&answered), alerts.get()), (Some(50.0), 0), "a whole number answers at once");
 
-    let (mut fixture, answered, alerts) = opacity_row(opacity());
+    let (mut fixture, answered, alerts) = opacity_row(opacity(), "en");
     fixture.settle();
     typed_enter(&mut fixture, "20.5");
     assert_eq!((opacity_of(&answered), alerts.get()), (Some(20.5), 0), "a row that is not whole-only answers the fraction");
+}
+
+// A whole-only popup slider row with no step of its own (a short range would default to a hundredth) still moves by
+// whole units from the arrow keys; a popup row that is not whole-only keeps its fine default step.
+#[trial]
+fn arrow_keys_in_a_whole_only_popup_row_without_a_step_move_by_whole_units() {
+    let row = |whole: bool| {
+        let row = Param::new("opacity", "Opacity", ParamKind::range(0.0, 5.0, 2.0, Default::default())).popup_slider();
+        if whole { row.whole_only() } else { row }
+    };
+    let answer = |whole: bool| {
+        let (mut fixture, answered, _) = opacity_row(row(whole), "en");
+        fixture.settle();
+        let field = fixture.by_label("Opacity").expect("the opacity row has a field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        answered.take().and_then(|fields| fields.number("opacity"))
+    };
+    assert_eq!(answer(true), Some(3.0), "a whole-only row steps a whole unit");
+    assert!(answer(false).is_some_and(|value| value.fract() != 0.0), "an ordinary short popup keeps its fine step");
 }
 
 // A row with its own unit menu forwards the refusal to its number field: "2.5" typed is 25; without the option the
@@ -1680,7 +1719,7 @@ fn a_row_with_its_own_unit_menu_refuses_a_typed_decimal() {
         if refuse { row.refuse_typed_decimal() } else { row }
     };
     for (refuse, expected) in [(true, 25.0), (false, 2.5)] {
-        let (mut fixture, answered, _alerts) = opacity_row(row(refuse));
+        let (mut fixture, answered, _alerts) = opacity_row(row(refuse), "en");
         fixture.settle();
         let field = fixture.by_label("Opacity").expect("the opacity row has a field");
         fixture.click(&field).settle();
@@ -1702,14 +1741,14 @@ fn a_whole_only_row_that_refuses_a_typed_decimal_ignores_it_and_rounds_a_paste()
         entry(fixture);
         fixture.key(Key::Enter, Modifiers::NONE).settle();
     };
-    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal());
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal(), "en");
     fixture.settle();
     enter_with(&mut fixture, &|fixture| {
         fixture.type_text("2.5");
     });
     assert_eq!((opacity_of(&answered), alerts.get()), (Some(25.0), 0), "a typed point is ignored");
 
-    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal());
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal(), "en");
     fixture.settle();
     enter_with(&mut fixture, &|fixture| {
         fixture.frame(vec![egui::Event::Paste("20.5".into())]);

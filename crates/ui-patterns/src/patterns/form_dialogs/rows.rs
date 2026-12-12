@@ -1141,22 +1141,38 @@ impl<'p> Pass<'p> {
 
     fn popup_range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, value: f64, places: Option<u32>, set_step: Option<f64>) {
         // Match the ordinary range row's number field precision when the caller sets no step.
-        let default_step = if range.end() - range.start() <= 10.0 { 0.01 } else { 1.0 };
+        let option = line.param.option();
+        // A whole-only row never steps by a fraction: without a whole step of its own it steps by one.
+        let whole = option.whole_only();
+        let default_step = if range.end() - range.start() <= 10.0 && !whole { 0.01 } else { 1.0 };
+        let lengths = option.length();
+        // A length row's set step is in the stored unit, so it is judged below in the shown unit; any other row's is judged here.
+        let set_step = set_step.filter(|step| lengths.is_some() || !whole || is_whole_step(*step));
         let step = set_step.unwrap_or(default_step);
-        let lengths = line.param.option().length();
         let kind = lengths.map(|lengths| lengths.shown).or(line.param.unit);
         let symbol: Option<Label> = line.param.unit_label_text().cloned().or_else(|| kind.map(|kind| self.units.symbol(kind).into()));
         let default = line.param.default_value().and_then(number_of).map(Some);
         line.show(ui, |ui| {
             Row::new().show(ui, |ui, _| {
                 let bind = line.bind(Some(value), default);
+                // Whether the field snaps the popup slider to a set step: a length row's step counts only if it survived.
+                let mut snaps = set_step.is_some();
                 let mut field = match lengths {
                     // A length field keeps the shown unit's decimals and, without a set step, its step; a set step is
                     // in the stored unit, so the field steps by it in the shown unit and snaps typed values to it.
                     Some(lengths) => {
                         let field = NumberField::length(line.name.clone(), bind, lengths);
-                        match (set_step, self.units.length_scale(lengths)) {
-                            (Some(step), Some(scale)) => field.step(step * scale).snap_typed(true),
+                        // A whole-only row keeps a set step only when it is whole in the shown unit.
+                        let shown_step = set_step
+                            .zip(self.units.length_scale(lengths))
+                            .map(|(step, scale)| step * scale)
+                            .and_then(|step| if whole { whole_shown_step(step) } else { Some(step) });
+                        // The slider snaps only to a set step that survived conversion to the shown unit.
+                        snaps = shown_step.is_some();
+                        match shown_step {
+                            Some(step) => field.step(step).snap_typed(true),
+                            // A whole-only length row without a whole shown step of its own steps by one shown unit.
+                            None if whole => field.step(1.0),
                             _ => field,
                         }
                     }
@@ -1164,8 +1180,11 @@ impl<'p> Pass<'p> {
                 }
                 .range(range.clone())
                 .popup_slider(range.clone())
-                .snap_popup_slider(set_step.is_some())
+                .snap_popup_slider(snaps)
                 .scrub_by_label();
+                if whole {
+                    field = field.whole_only(true);
+                }
                 if let Some(key) = &line.automation_key {
                     field = field.automation_key(key.clone());
                 }
@@ -2258,4 +2277,18 @@ fn random_in(state: &mut u64, lo: i64, hi: i64) -> i64 {
     let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
     let span = (i128::from(hi) - i128::from(lo) + 1) as u128;
     (i128::from(lo) + (u128::from(z) % span) as i128) as i64
+}
+
+/// A converted step that is whole in the shown unit up to rounding error (25.4 cm is 9.999999999999998 in), rounded to
+/// that whole number; a step that really is a fraction, or is below one, is `None`. Converting costs a few ulps, so a
+/// relative margin of 1e-12 accepts that error while still rejecting real fractions.
+fn whole_shown_step(step: f64) -> Option<f64> {
+    let rounded = step.round();
+    let near = step.is_finite() && (step - rounded).abs() <= 1e-12 * step.abs().max(1.0);
+    (near && is_whole_step(rounded)).then_some(rounded)
+}
+
+/// A step a whole-only row may keep: a finite whole number of at least one.
+fn is_whole_step(step: f64) -> bool {
+    step.is_finite() && step >= 1.0 && step.fract() == 0.0
 }

@@ -1275,7 +1275,14 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// A drag on the body of a field not in edit, or on its side label with `scrub_by_label`, moves by the scrub step per point;
     /// a drag on the popup slider's chevron moves the value as far as the same drag on the slider.
     fn scrub(&self) -> Option<Scrub<V>> {
-        let rule = self.rule();
+        let mut rule = self.rule();
+        if self.whole_only {
+            rule.low = rule.low.ceil();
+            rule.high = rule.high.floor();
+            if rule.low > rule.high {
+                return None;
+            }
+        }
         let step = self.scrub_step.filter(|step| step.is_finite() && *step > 0.0).unwrap_or(rule.step);
         let drag = ValueDrag::relative(step, rule.bounds())
             .warp(true)
@@ -1313,9 +1320,14 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             scrub = scrub.by_label();
         }
         if let Some(range) = self.popup_slider.as_ref().filter(|_| self.track > 0.0) {
-            let shown = range.start() * scale..=range.end() * scale;
+            let mut shown = range.start() * scale..=range.end() * scale;
             let rate = (shown.end() - shown.start()) / f64::from(self.track);
-            scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
+            if self.whole_only {
+                shown = shown.start().min(*shown.end()).ceil()..=shown.start().max(*shown.end()).floor();
+            }
+            if !self.whole_only || !shown.is_empty() {
+                scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
+            }
         }
         Some(scrub)
     }
