@@ -1010,7 +1010,7 @@ pub(crate) fn member_show<C: Show>(
         item.access(&mut access, &cx);
         let member_node = report_member(cx.core, &access, node, C::ROLE);
         let paint = cx.core.paint.borrow();
-        steps::report_parts(cx.core, &decls, &access.nodes, &paint.faces, member_node);
+        steps::report_parts(cx.core, &decls, &mut access.nodes, &paint.faces, member_node);
     }
     crate::contract::cx::write_cursor(cx.core);
     let tip = member_tip(cx.core, &decls, node.part, tooltip, row);
