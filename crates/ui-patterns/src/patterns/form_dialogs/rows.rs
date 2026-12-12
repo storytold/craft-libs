@@ -1175,6 +1175,9 @@ impl<'p> Pass<'p> {
                 if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
                     field = field.step(step).snap_typed(set_step.is_some());
                 }
+                if line.param.option().step_from_typed {
+                    field = field.step_from_typed();
+                }
                 // The row's codec reads typed text, as a number row's does.
                 if let Some(codec) = line.param.option().codec() {
                     field = field.codec(codec.clone());

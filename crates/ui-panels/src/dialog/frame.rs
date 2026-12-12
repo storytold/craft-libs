@@ -194,15 +194,16 @@ pub(crate) fn adapt_header(props: &mut ContainerProps, env: &crate::runtime::env
 
 /// Paints the band of a dialog's title bar under [`DialogHeaderLook::Band`] behind the header region `ui` fills: the
 /// chrome surface from the dialog's inner edge at the top and the sides, `pad` out from the region, down across the
-/// room [`HEADER`]'s `HeaderRoom::Full` keeps under the row (one `pad`) to the header's rule.
-fn title_band(ui: &Ui, pad: Pad) {
+/// room the header keeps under the row to the header's rule: one `pad` under [`HEADER`]'s `HeaderRoom::Full`, less on
+/// a screen too short for it (`BodyCx::header_room`), with as much above the row.
+fn title_band(ui: &Ui, pad: Pad, room: Option<f32>) {
     let env = crate::runtime::env::Env::of(ui);
     if env.get::<DialogHeaderLook>() != DialogHeaderLook::Band || ui.is_sizing_pass() {
         return;
     }
     let tokens = &env.tokens;
     let colors = &tokens.color;
-    let pad_y = if pad == Pad::Message { tokens.tokens().space.pad.message_y } else { crate::contract::pad_of(tokens, pad) };
+    let pad_y = room.unwrap_or(if pad == Pad::Message { tokens.tokens().space.pad.message_y } else { crate::contract::pad_of(tokens, pad) });
     let pad = crate::contract::pad_of(tokens, pad);
     let region = ui.max_rect();
     // Inside the dialog's one-point edge, which stays drawn round the band.
@@ -249,7 +250,7 @@ pub(crate) fn header_in(
         DialogCloseLook::Framed => TitleActionLook::Framed,
     };
     if let Some(pad) = band {
-        title_band(ui, pad);
+        title_band(ui, pad, cx.header_room());
     }
     let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).align(align).action_look(look).bar(true);
     if let Some(icon) = icon {
@@ -395,7 +396,9 @@ pub(super) const REGION_GAP: Gap = Gap::Section;
 
 /// The header region of a dialog shell: the title row centered between the dialog's top edge and the rule under it, the
 /// whole padding above and under it (`HeaderRoom::Full`), so the close x stands as far from the top edge as from the end
-/// edge and off the rule by the dialog's padding (photocraft#22763), and the region gap before the body.
+/// edge and off the rule by the dialog's padding (photocraft#22763), and the region gap before the body. On a screen too
+/// short for the header with that room, the footer, the end region and a control row of the body (`size.control.md`),
+/// or the body's own height when shorter, as shown, the title row keeps half the padding above and under it.
 #[doc(hidden)]
 pub const HEADER: HeaderRegion = HeaderRegion::new().rule(true).room(HeaderRoom::Full).gap(REGION_GAP);
 
