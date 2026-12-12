@@ -596,7 +596,7 @@ fn unreliable_copy_provider(parameter: roxmltree::Node<'_, '_>) -> bool {
 /// collation and the job has more than one page to order.
 #[cfg(any(test, windows))]
 pub(crate) fn arranges_copies(xml: &str, job: &Job, pages: usize, offered: Offered) -> bool {
-    let copies = job.copies.clamp(1, 999);
+    let copies = job.copies.clamp(1, crate::MOST_COPIES);
     let kept = || {
         crate::xml::parse(xml)
             .is_ok_and(|document| integer(&document, document.root_element(), "ParameterInit", "JobCopiesAllDocuments") == Some(copies))
