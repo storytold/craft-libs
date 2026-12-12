@@ -5,6 +5,30 @@ use craft_menu::{Item, Menu, MenuBar, MenuBarUi, Node};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::{Fixture, trial};
 
+#[trial]
+fn compact_commands_and_submenus_share_the_same_row_height() {
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new(
+        "File",
+        vec![
+            Item::new("file.open", "Open").into(),
+            Node::submenu("Export", vec![Item::new("export.pdf", "PDF").into()]),
+            Node::submenu("Recent", vec![]),
+            Item::new(craft_menu::Builtin::Quit.command(), "Quit").into(),
+        ],
+    )]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).compact(true).icons(false).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let file = fixture.by_label("File").expect("File title");
+    fixture.click(&file).settle();
+    let ordinary = fixture.by_label("Open").expect("Open").rect.height();
+    for label in ["Export", "Recent", "Quit"] {
+        let height = fixture.by_label(label).expect("menu row").rect.height();
+        assert!((height - ordinary).abs() < 1.0, "{label} is {height} high, Open is {ordinary}");
+    }
+}
+
 /// A display-only submenu can remain reachable without making any of its children runnable.
 #[trial]
 fn a_submenu_can_show_disabled_children_without_running_them() {
