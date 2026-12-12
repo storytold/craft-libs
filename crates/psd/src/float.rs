@@ -29,7 +29,8 @@ use std::borrow::Cow;
 /// example 16 384 × 16 384, 4 GiB as float RGBA.
 pub const MAX_DECODE_PIXELS: u64 = 1 << 28;
 
-/// What one decode may hold in memory at once: 4 GiB, 1 GiB where pointers are 32 bits wide.
+/// Budget for buffers that depend on the image: 4 GiB, or 1 GiB with 32-bit pointers.
+/// Fixed decoder state, such as the ZIP history window, is outside this budget.
 pub const DECODE_BUDGET: u64 = if cfg!(target_pointer_width = "32") { 1 << 30 } else { 4 << 30 };
 
 /// The bake's rasterising budget, in bounding-box pixels visited over all mesh triangles, as a
@@ -281,7 +282,7 @@ impl PsdFile {
         self.composite_f32_within(DECODE_BUDGET)
     }
 
-    /// [`Self::composite_f32`] holding at most `limit` bytes at once: the result (16 bytes a
+    /// [`Self::composite_f32`] with an image-buffer budget of `limit` bytes: the result (16 bytes a
     /// pixel), the CMYK black plane and the plane being decoded, plus the PackBits row-count
     /// table and the compressed stream when it is read whole from the file's source
     /// ([`PsdFile::from_source`]). A ZIP image is inflated whole before the result is allocated:
@@ -440,7 +441,7 @@ impl PsdFile {
         self.layer_f32_within(index, canvas, DECODE_BUDGET)
     }
 
-    /// [`Self::layer_f32`] holding at most `limit` bytes at once: the result (16 bytes a pixel),
+    /// [`Self::layer_f32`] with an image-buffer budget of `limit` bytes: the result (16 bytes a pixel),
     /// then either the CMYK black plane with the bytes of the channel being decoded and what its
     /// decoder holds (the PackBits row-count table or the ZIP inflater's buffer, and the stored
     /// compressed bytes when they are read from the file's source), or the mask with what its
