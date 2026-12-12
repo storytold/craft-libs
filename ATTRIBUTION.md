@@ -1,5 +1,34 @@
 # Attribution
 
+## Original HAM8 command and color fixtures
+
+`crates/image-codecs/tests/fixtures/iff-ham8/` contains original synthetic ILBM
+command/color grids, raw expected RGB/RGBA pixels, and their Python generator,
+by the PhotoCraft HAM8 contribution (OpenAI Codex-assisted), licensed
+MIT OR Apache-2.0. `generate.py` records all inputs and hand-tabulated expected
+colors; `manifest.json` records output hashes. Published ILBM and Commodore AA
+specifications are cited in the fixture README. No external artwork or decoder
+implementation source was used.
+
+## Original HAM6 command and color fixtures
+
+`crates/image-codecs/tests/fixtures/iff-ham6/` contains original synthetic ILBM
+command/color grids, raw expected RGB/RGBA pixels, and their Python generator, by
+the PhotoCraft HAM6 contribution (OpenAI Codex-assisted), licensed MIT OR Apache-2.0.
+The files are generated from the explicit original inputs and hand-tabulated colors
+in `generate.py`, using the public EA ILBM specification (January 1986, October
+1988 updates). No external artwork or source code was copied. The directory README
+and manifest record the source, recipe, complete inputs, dimensions and SHA-256 hashes.
+
+## Original Extra Half-Brite swatches
+
+`crates/image-codecs/tests/fixtures/iff-ehb/` contains original ILBM color swatches,
+raw expected RGB/RGBA pixels, and their Python generator, by the PhotoCraft EHB
+contribution (OpenAI Codex-assisted), licensed MIT OR Apache-2.0. The generator uses
+only the palette and patterns recorded there, from the public EA ILBM specification;
+no third-party artwork or source code was copied. The directory README and manifest
+record the specification, generation recipe, hashes and independent decoder check.
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of
@@ -251,3 +280,18 @@ their provenance in their headers.
 The media catalog tests generate their OP-Atom files and Broadcast Wave recordings at runtime with Craft-Libs writers and synthetic samples, under MIT OR Apache-2.0. The catalog uses [rusqlite](https://github.com/rusqlite/rusqlite) and libsqlite3-sys (MIT), which bundles [SQLite](https://sqlite.org/copyright.html) (public domain). File digests use the existing [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) dependency. Versions are pinned in Cargo.lock and the SQLite dependency notices are in NOTICE.
 
 The OP-Atom rename regression in `crates/aaf/src/aaf/tests.rs` generates its AAF edits and both mono MXFs at runtime from literal identifiers and synthetic PCM samples. The fixture generator and inputs are original Craft-Libs test material under MIT OR Apache-2.0.
+
+## Indexed ILBM and CRNG recovery tests
+
+`crates/image-codecs/tests/it/iff_crng.rs` generates its own ILBM containers,
+planar pixels, palettes, masks, compression records and CRNG data from literal
+and procedural inputs. The generator and inputs are original contribution
+material, authored with Codex, under MIT OR Apache-2.0. No historical artwork,
+external decoder output or application assets are embedded. The format source
+is the public EA ILBM specification, January 17, 1986 with October 1988 CRNG
+update, BMHD/CMAP/BODY/CRNG/DEST sections and the CLUT/XBMI supplements:
+<https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap>.
+The unsupported DCOL marker is identified by the public Netpbm `ppmtoilbm`
+manual (January 15, 2022), Description and `-dcbits` sections:
+<https://netpbm.sourceforge.net/doc/ppmtoilbm.html>. No external implementation
+source or DCOL payload layout is used.
