@@ -1,4 +1,6 @@
-use super::canvas::{Rect, clip_text, fill, point_segments, rect_segs, runs, seg, stroke, text, text_angle, text_at, text_w, widest, wrap};
+use super::canvas::{
+    Rect, centered_text_width, clip_text, fill, point_segments, rect_segs, runs, seg, stroke, text, text_angle, text_at, text_w, widest, wrap,
+};
 use super::format::format_value;
 use super::model::{Crossing, DataLabel, Grouping, Kind, LabelPos, Series, Symbol, TickLabelPosition};
 use super::parse::category_text;
@@ -242,6 +244,13 @@ fn category_labels_on_right(position: TickLabelPosition, reverse_values: bool) -
     }
 }
 
+/// Room for the centered value labels at the two ends of a horizontal plot.
+fn value_tick_margins(ticks: &[(f64, String)], size: f32, reverse_values: bool) -> (f32, f32) {
+    let half_width = |tick: Option<&(f64, String)>| tick.map_or(0.0, |(_, s)| centered_text_width(s, size) / 2.0);
+    let (low, high) = (half_width(ticks.first()), half_width(ticks.last()));
+    if reverse_values { (high, low) } else { (low, high) }
+}
+
 /// The margins the axis labels need around the plot in `area`. Category labels under a column
 /// chart wrap to the band; labels that still don't fit show every k-th category. Hidden tick
 /// labels take no room; an axis title adds one line on its side.
@@ -261,8 +270,16 @@ fn axis_margins(c: &Chart, ax: &Axes, area: Rect, reverse_values: bool) -> Margi
     };
     let (label_left, label_right) =
         if c.horizontal && category_labels_on_right(c.cat.tick_label_position, reverse_values) { (0.0, side) } else { (side, 0.0) };
-    let (left, right) = if reverse_values { (label_left, label_right + title) } else { (label_left + title, label_right) };
-    let band_w = (area.w - (side + title)).max(1.0) / c.n as f32;
+    let (mut left, mut right) = if reverse_values { (label_left, label_right + title) } else { (label_left + title, label_right) };
+    if c.horizontal && val_labels {
+        let (tick_left, tick_right) = value_tick_margins(&ax.vticks, fs, reverse_values);
+        let (with_left, with_right) = (left.max(tick_left), right.max(tick_right));
+        // Keep the existing plot drawable when long labels cannot fit in the available width.
+        if area.w - with_left - with_right >= 1.0 {
+            (left, right) = (with_left, with_right);
+        }
+    }
+    let band_w = (area.w - (left + right)).max(1.0) / c.n as f32;
     let category_width = (side - GAP).max(0.0);
     let wrapped: Vec<Vec<String>> = if cat_labels && !scatter {
         let width = if c.horizontal { category_width } else { band_w };

@@ -50,9 +50,14 @@ pub(super) fn text_angle(out: &mut Vec<GraphicItem>, rect: Rect, s: &str, size: 
     out.push(GraphicItem::Text { rect: rect.arr(), text: s.to_string(), size, color: TEXT, bold, align, font: None, angle });
 }
 
+/// Width of the rectangle used by a centered chart label.
+pub(super) fn centered_text_width(s: &str, size: f32) -> f32 {
+    text_w(s, size) + 4.0
+}
+
 /// Text centred on `cx` with its top at `y`.
 pub(super) fn text_at(out: &mut Vec<GraphicItem>, cx: f32, y: f32, s: &str, size: f32) {
-    let w = text_w(s, size) + 4.0;
+    let w = centered_text_width(s, size);
     text(out, Rect { x: cx - w / 2.0, y, w, h: size * LINE }, s, size, TextAlign::Center, false);
 }
 

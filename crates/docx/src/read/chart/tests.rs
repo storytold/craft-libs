@@ -478,6 +478,34 @@ fn assert_horizontal_category_tick_label_geometry(items: &[GraphicItem], reverse
 }
 
 #[test]
+fn horizontal_value_endpoint_labels_fit_when_category_labels_use_the_other_side() {
+    let series = [ser(0, "Volume", Some("FF0000"), &["Cedar", "Willow"], &["-300000", "-700000"])];
+    for (orientation, reversed) in [(MIN_MAX, false), (MAX_MIN, true)] {
+        let plot = bar_value_axis_plot("bar", "clustered", orientation, (-1_000_000, 0), &series);
+        let (before_title, titled) = plot.split_once("<c:title>").unwrap();
+        let (_, after_title) = titled.split_once("</c:title>").unwrap();
+        let plot = format!("{before_title}{after_title}").replace("</c:catAx>", r#"<c:tickLblPos val="high"/></c:catAx>"#);
+        let items = bar_chart_items(&plot);
+        let [left, _, right, _] = plot_box(&items);
+        let (min, zero) = if reversed { (right, left) } else { (left, right) };
+        for (label, endpoint) in [("-1000000", min), ("0", zero)] {
+            let [x, _, w, _] = chart_label(&items, label);
+            assert!(x >= PAD - 0.001 && x + w <= 300.0 - PAD + 0.001, "{orientation}: {label} is inside the chart padding");
+            assert!((x + w / 2.0 - endpoint).abs() < 0.001, "{orientation}: {label} remains centered on its endpoint");
+        }
+        let [x, _, w, _] = chart_label(&items, "Cedar");
+        let gap = if reversed { zero - (x + w) } else { x - zero };
+        assert!((gap - GAP).abs() < 0.001, "the category label still uses the high edge");
+        let bars = painted(&items, RED);
+        assert_eq!(bars.len(), 2);
+        for (bar, fraction) in bars.iter().zip([0.3, 0.7]) {
+            let end = zero + fraction * (min - zero);
+            assert!((bar[0] - zero.min(end)).abs() < 0.001 && (bar[2] - zero.max(end)).abs() < 0.001, "the bar still starts at zero");
+        }
+    }
+}
+
+#[test]
 fn reversed_stacked_bars_keep_signed_segments_connected_to_the_same_zero() {
     let categories = ["North", "South"];
     let series = [ser(0, "First", Some("FF0000"), &categories, &["2", "-3"]), ser(1, "Second", Some("0000FF"), &categories, &["3", "-2"])];
