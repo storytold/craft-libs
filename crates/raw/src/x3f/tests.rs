@@ -132,6 +132,10 @@ fn header_edges_are_exclusive_and_relative_to_active_area() {
     }
     assert_eq!(crate::probe_info(&b).unwrap().crop, Rect::new(1, 0, 2, 2));
     put(&mut b, 88, 5);
+    let active = Rect::new(10, 20, 6, 2);
+    let default = Rect::new(0, 0, 4, 2);
+    assert_eq!(framing(&b, active, default).unwrap(), Rect::new(1, 0, 4, 2));
+    assert_eq!(framing(&planar(35), active, default).unwrap(), default);
     assert!(crate::probe_info(&b).is_err());
 }
 
@@ -305,4 +309,67 @@ fn wb_selector_ignores_storage_padding() {
     let mut cal = matrix("WhiteBalance", 5, &[0xffff_ff01]);
     cal.extend(matrix("AutoWBGain", 3, &[2f32, 1., 1.5].map(f32::to_bits)));
     assert_eq!(calibration::read(&encode_calibration(5, cal), "").unwrap().gains, Some([2., 1., 1.5]));
+}
+
+fn preview_section(tag: u16, name: &str, app0: bool) -> Vec<u8> {
+    use craft_tiff::{IfdBuilder, TiffWriter, Value};
+    let mut ifd = IfdBuilder::new();
+    ifd.set(tag, Value::Ascii(name.into()));
+    let tiff = TiffWriter::default().write(&[ifd]).unwrap();
+    let mut s = vec![0; 28];
+    s[..4].copy_from_slice(b"SECi");
+    put(&mut s, 8, 2);
+    put(&mut s, 12, 18);
+    s.extend([255, 216]);
+    if app0 {
+        s.extend([255, 224, 0, 4, 0, 0]);
+    }
+    s.extend([255, 225]);
+    s.extend(((tiff.len() + 8) as u16).to_be_bytes());
+    s.extend(b"Exif\0\0");
+    s.extend(tiff);
+    s.extend([255, 217]);
+    s
+}
+
+#[test]
+fn exif_can_follow_app0() {
+    let s = preview_section(272, "Example", true);
+    assert_eq!(camera(&s[28..]).unwrap().model.as_deref(), Some("Example"));
+    for n in 28..s.len() - 2 {
+        assert!(camera(&s[28..n]).is_none());
+    }
+}
+
+#[test]
+fn preview_fields_can_come_from_different_sections() {
+    let mut b = planar(35);
+    let mut dir = b.split_off(b.len() - 28);
+    dir.truncate(24);
+    put(&mut dir, 8, 3);
+    for section in [preview_section(271, "Maker", false), preview_section(272, "Example", false)] {
+        dir.extend((b.len() as u32).to_le_bytes());
+        dir.extend((section.len() as u32).to_le_bytes());
+        dir.extend(b"IMA2");
+        b.extend(section);
+    }
+    dir.extend((b.len() as u32).to_le_bytes());
+    b.extend(dir);
+    let camera = crate::probe_info(&b).unwrap().camera;
+    assert_eq!(camera.make.as_deref(), Some("Maker"));
+    assert_eq!(camera.model.as_deref(), Some("Example"));
+}
+
+#[test]
+fn blank_properties_do_not_mask_exif() {
+    let prop = |value: &str| {
+        let mut b = vec![0; 32];
+        b[..4].copy_from_slice(b"SECp");
+        put(&mut b, 8, 1);
+        put(&mut b, 28, 9);
+        b.extend(format!("CAMMODEL\0{value}\0").encode_utf16().flat_map(u16::to_le_bytes));
+        b
+    };
+    assert!(properties(&prop("  ")).is_none());
+    assert_eq!(properties(&prop("  Model ")).unwrap().model.as_deref(), Some("Model"));
 }

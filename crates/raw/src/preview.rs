@@ -7,6 +7,31 @@ use craft_tiff::image::chunk_bytes;
 use craft_tiff::tags as t;
 use craft_tiff::{Ifd, Tiff, makernote};
 
+/// IFD0 of the Exif block (APP1 `Exif\0\0`) of the embedded camera JPEG, for camera identity
+/// and orientation. Walks the marker segments up to the start of scan; `None` when there is no readable Exif block.
+#[cfg(any(feature = "raf", feature = "x3f"))]
+pub(crate) fn jpeg_exif_tiff(jpeg: &[u8]) -> Option<Tiff> {
+    let mut at = 2usize;
+    if !jpeg.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    // every segment moves `at` forward by at least 4 bytes, so the walk ends within the JPEG's length
+    while let (Some(&0xff), Some(&marker)) = (jpeg.get(at), jpeg.get(at + 1)) {
+        if marker == 0xda || marker == 0xd9 {
+            return None;
+        }
+        let len = usize::from(u16::from_be_bytes([*jpeg.get(at + 2)?, *jpeg.get(at + 3)?]));
+        let segment = jpeg.get(at + 4..(at + 2).checked_add(len)?)?;
+        if marker == 0xe1
+            && let Some(tiff) = segment.strip_prefix(b"Exif\0\0")
+        {
+            return Tiff::parse(tiff).ok();
+        }
+        at = at.checked_add(2 + len.max(2))?;
+    }
+    None
+}
+
 /// Colour space of an embedded JPEG when the enclosing raw supplies it instead of the JPEG.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewColorSpace {

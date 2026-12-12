@@ -20,6 +20,7 @@ fn short(b: &[u8], p: usize) -> Result<u16> {
 
 /// One stored plane, including its masked borders and any extra columns.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Plane {
     /// Number of samples per stored row.
     pub width: usize,
@@ -31,6 +32,7 @@ pub struct Plane {
 
 /// Native stacked samples and file calibration before any layer replication.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Native {
     /// Red, green and blue sensitive layers in storage order.
     pub planes: [Plane; 3],
@@ -70,17 +72,13 @@ struct Sections<'a> {
 }
 
 fn camera(jpeg: &[u8]) -> Option<Camera> {
-    if !jpeg.starts_with(b"\xff\xd8\xff\xe1") || jpeg.get(6..12)? != b"Exif\0\0" {
-        return None;
-    }
-    let end = 4 + usize::from(u16::from_be_bytes([jpeg[4], jpeg[5]]));
-    let t = craft_tiff::Tiff::parse(jpeg.get(12..end)?).ok()?;
+    let t = crate::preview::jpeg_exif_tiff(jpeg)?;
     Some(Camera::from_ifd0(t.ifds.first()?))
 }
 
 // Quattro headers carry an inline field directory. The four SHORTs
 // are half-open edges relative to ActiveImageArea, unlike CAMF rectangles.
-fn framing(b: &[u8], w: usize, h: usize) -> Result<Rect> {
+fn framing(b: &[u8], active: Rect, default: Rect) -> Result<Rect> {
     let n = word(b, 52)?;
     if n > 1024 {
         return Err(bad());
@@ -99,8 +97,8 @@ fn framing(b: &[u8], w: usize, h: usize) -> Result<Rect> {
         }
     }
     match edges {
-        [None, None, None, None] => Ok(Rect::new(0, 0, w, h)),
-        [Some(x), Some(y), Some(r), Some(b)] if x < r && r <= w && y < b && b <= h => Ok(Rect::new(x, y, r - x, b - y)),
+        [None, None, None, None] => Ok(default),
+        [Some(x), Some(y), Some(r), Some(b)] if x < r && r <= active.width && y < b && b <= active.height => Ok(Rect::new(x, y, r - x, b - y)),
         _ => Err(bad()),
     }
 }
@@ -126,15 +124,14 @@ fn properties(s: &[u8]) -> Option<Camera> {
     let mut model = Camera::default();
     for pair in s[24..24 + n * 8].as_chunks::<8>().0 {
         let name = string(word(pair, 0).ok()?)?;
-        let value = || string(word(pair, 4).ok()?);
+        let value = || string(word(pair, 4).ok()?).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         match name.as_str() {
             "CAMMANUF" => model.make = value(),
             "CAMMODEL" => model.model = value(),
             _ => {}
         }
     }
-    model.model.as_ref()?;
-    Some(model)
+    (model.model.is_some() || model.make.is_some()).then_some(model)
 }
 
 fn sections(bytes: &[u8]) -> Result<Sections<'_>> {
@@ -153,7 +150,8 @@ fn sections(bytes: &[u8]) -> Result<Sections<'_>> {
         _ => 72,
     };
     let mut ranges = Vec::new();
-    let (mut raw, mut cam, mut model) = (None, None, None);
+    let (mut raw, mut cam) = (None, None);
+    let mut identity = Camera::default();
     for e in dir[12..].as_chunks::<12>().0 {
         let start = word(e, 0)?;
         let stop = start.checked_add(word(e, 4)?).ok_or_else(bad)?;
@@ -173,17 +171,29 @@ fn sections(bytes: &[u8]) -> Result<Sections<'_>> {
                             return Err(bad());
                         }
                     }
-                    2 if word(s, 12)? == 18 && model.is_none() => model = camera(&s[28..]),
+                    2 if word(s, 12)? == 18 && (identity.model.is_none() || identity.make.is_none()) => {
+                        if let Some(exif) = camera(&s[28..]) {
+                            identity.make = identity.make.or(exif.make);
+                            identity.model = identity.model.or(exif.model);
+                            identity.unique_model = identity.unique_model.or(exif.unique_model);
+                        }
+                    }
                     _ => {}
                 }
             }
-            b"PROP" => model = properties(s).or(model),
+            b"PROP" => {
+                // Nonblank properties take precedence regardless of section order.
+                if let Some(prop) = properties(s) {
+                    identity.make = prop.make.or(identity.make);
+                    identity.model = prop.model.or(identity.model);
+                }
+            }
             b"CAMF" if !s.starts_with(b"SECc") || short(s, 6)? != 2 || cam.is_some() => return Err(bad()),
             b"CAMF" => cam = Some(s),
             _ => {}
         }
     }
-    Ok(Sections { raw: raw.ok_or_else(bad)?, cam, camera: model.unwrap_or_default() })
+    Ok(Sections { raw: raw.ok_or_else(bad)?, cam, camera: identity })
 }
 
 fn rectangle([x, y, right, bottom]: [usize; 4], w: usize, h: usize) -> Result<Rect> {
@@ -274,7 +284,11 @@ fn read(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<(RawImage, [Plane; 
     if cw > active.width || ch > active.height {
         return Err(bad());
     }
-    let crop = if header == 40 { framing(bytes, cw, ch)? } else { Rect::new((active.width - cw) / 2, (active.height - ch) / 2, cw, ch) };
+    let crop = if header == 40 {
+        framing(bytes, active, Rect::new(0, 0, cw, ch))?
+    } else {
+        Rect::new((active.width - cw) / 2, (active.height - ch) / 2, cw, ch)
+    };
     let bits = if kind == 6 { 16 } else { u32::from(cal.depth.unwrap_or(if split { 14 } else { 12 })) };
     if !(1..=16).contains(&bits) {
         return Err(bad());
