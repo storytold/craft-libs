@@ -11,6 +11,7 @@ use crate::contract::{
     ShowContainer as _, Sizing,
 };
 use crate::layout_components::Row;
+use crate::primitives::IconSpec;
 use crate::runtime::drag::OsFile;
 use crate::runtime::env::Label;
 use craft_behavior::{EditEvent, SelectionChange, keyed};
@@ -26,6 +27,7 @@ pub struct DocumentTab<D> {
     pub id: D,
     /// The tab's text.
     pub label: Label,
+    leading_icon: Option<(IconSpec<'static>, String)>,
     /// Unsaved changes: the tab shows the modified mark.
     pub modified: bool,
     /// The modified mark after the whole label is set off from it by a space (`Title *`, not `Title*`); the mark after
@@ -72,6 +74,7 @@ impl<D> DocumentTab<D> {
         DocumentTab {
             id,
             label: label.into(),
+            leading_icon: None,
             modified: false,
             spaced_mark: false,
             name_len: None,
@@ -84,6 +87,13 @@ impl<D> DocumentTab<D> {
             key: None,
             list_key: None,
         }
+    }
+
+    /// Add a status icon before the title, with an accessible description on the tab.
+    #[must_use]
+    pub fn leading_icon(mut self, icon: IconSpec<'static>, description: impl Into<String>) -> Self {
+        self.leading_icon = Some((icon, description.into()));
+        self
     }
 
     /// Unsaved changes.
@@ -437,6 +447,9 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                     return Tab::new(Label::default()).closable(false);
                 };
                 let mut tab = Tab::new(document.label.clone());
+                if let Some((icon, description)) = &document.leading_icon {
+                    tab = tab.icon(icon.clone()).description(description.clone());
+                }
                 tab = match closes {
                     TabCloses::Platform => tab.closable(document.closable),
                     // The tab's button shows on the shown tab only; the strip's `can_close` keeps the others closable.

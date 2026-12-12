@@ -732,6 +732,9 @@ impl Component for Tab<'_> {
         let words = cx.words::<TabWords>();
         let label = cx.resolved.label;
         access.name(Name::Text(self.name(label, &words)));
+        if let Some(description) = cx.resolved.description {
+            access.description(description);
+        }
         if let Some(position) = self.position {
             access.position(position);
         }
