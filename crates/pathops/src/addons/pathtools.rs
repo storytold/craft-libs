@@ -313,7 +313,8 @@ pub fn handle_polar(p: Point, h: Point) -> Option<(f64, f64)> {
 
 /// Direction of `v` in degrees counter-clockwise on the page (y points down), in (-180, 180].
 pub fn angle_of(v: Vec2) -> f64 {
-    (-v.y).atan2(v.x).to_degrees() + 0.0
+    let angle = (-v.y).atan2(v.x).to_degrees() + 0.0;
+    if angle == -180.0 { 180.0 } else { angle }
 }
 
 /// Where a handle `len` long at `deg` degrees (counter-clockwise on the page) from `p` ends.

@@ -308,6 +308,25 @@ fn insert_at_keeps_the_shape_and_names_the_new_anchors() {
 }
 
 #[test]
+fn angles_follow_the_page_direction_and_wrap_at_the_left_axis() {
+    for y in [0.0, -0.0] {
+        assert_eq!(angle_of(Vec2::new(-1.0, y)), 180.0);
+        assert_eq!(angle_of(Vec2::new(1.0, y)).to_bits(), 0.0_f64.to_bits());
+    }
+
+    let directions = [(0.0, -1.0, 90.0), (0.0, 1.0, -90.0), (1.0, -1.0, 45.0), (-1.0, -1.0, 135.0), (-1.0, 1.0, -135.0), (1.0, 1.0, -45.0)];
+    for (x, y, expected) in directions {
+        let angle = angle_of(Vec2::new(x, y));
+        assert!(near(angle, expected, 1e-9), "({x}, {y}): {angle}");
+    }
+
+    let clockwise = angle_of(Vec2::new(-1.0, 1e-8));
+    let counterclockwise = angle_of(Vec2::new(-1.0, -1e-8));
+    assert!(clockwise > -180.0 && clockwise < -179.999_999, "{clockwise}");
+    assert!(counterclockwise > 179.999_999 && counterclockwise < 180.0, "{counterclockwise}");
+}
+
+#[test]
 fn inspect_reads_lengths_area_angles_and_curvature() {
     let rect = PathData::single(line(&[(0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (0.0, 50.0)], true));
     let i = inspect(&rect, pt(50.0, 1.0), 3.0).unwrap();
