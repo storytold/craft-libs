@@ -70,6 +70,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `try_boolean_checked` returns an error when winding checks cannot verify the result or precision cleanup removes a contour.
 
+### craft-fig: default vector segment styles no longer warn
+
+- A vector segment whose style row in `styleOverrideTable` only holds values the layer already draws (default corner radius and smoothing, `NONE` caps, `MITER` joins, no mirroring) no longer counts toward the "style settings of some vector segments aren't supported" warning; a row that sets anything else still does.
+
 ### Opening Windows menus releases held keys
 
 - Opening a Windows menu sends release events for held keys ([winit#67](https://github.com/storytold/winit/pull/67)).
