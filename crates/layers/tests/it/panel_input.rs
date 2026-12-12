@@ -385,6 +385,28 @@ fn a_drop_on_a_closed_group_with_effects_lands_first_inside_it() {
     }
 }
 
+/// A sublayer with no children takes a drop into itself, also over its lower edge when its effects show under its row:
+/// the mark is on the row, not a line above the effects, and the release lands inside it.
+/// (storytold/photocraft#21376)
+#[trial]
+fn a_drop_on_an_empty_sublayer_with_effects_lands_inside_it_over_the_lower_edge() {
+    let mut tree = FakeLayers::default();
+    let group = tree.add(None, LayerInfo::new("Group", LayerKind::Group), true);
+    let sub = tree.add(Some(group), LayerInfo::new("Sub", LayerKind::Layer), false);
+    tree.layer_mut(sub).info.has_effects = true;
+    tree.layer_mut(sub).effects_open = true;
+    tree.layer_mut(sub).effects = Some(effects(&["Drop Shadow", "Stroke"]));
+    let source = tree.add(None, LayerInfo::new("Dragged", LayerKind::Pixel), false);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged").center();
+    for share in [0.5, 0.9] {
+        let to = at(&row(&fixture, "Sub"), share);
+        let (mark, landed) = marked_drop(&mut fixture, &app, from, to);
+        assert!(matches!(mark, Some(DropMark::Into(_))), "the sublayer row is marked as the target at {share}: {mark:?}");
+        assert_eq!(landed, Some((vec![source], sub, LayerPosition::Into, false)), "Sub at {share}");
+    }
+}
+
 /// No drop line shows above or among a layer's effects rows, open group or closed, and a release there moves nothing.
 /// (storytold/photocraft#21376)
 #[trial]
