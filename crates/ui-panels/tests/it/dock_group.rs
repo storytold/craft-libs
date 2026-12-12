@@ -747,3 +747,29 @@ fn an_access_click_on_a_settled_tabs_close_button_closes_it() {
     fixture.access(AccessActionKind::Click, &close).settle();
     assert_eq!(closed.get(), Some(key), "the access click closes the tab");
 }
+
+// A panel that hides its lone tab shows the host's header items and its body without it; with another panel in the group
+// its tab shows, as the two are told apart by it.
+#[trial]
+fn a_lone_panel_can_show_no_tab() {
+    let shown = |hide: bool, others: &'static [&'static str]| {
+        let mut panels = vec![PanelTitle::new(PanelKey::new(1), "Timeline").hide_lone_tab(hide)];
+        panels.extend(others.iter().enumerate().map(|(i, name)| PanelTitle::new(PanelKey::of(&(i + 2)), *name)));
+        let mut fixture = Fixture::new(move |ui| {
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).extra(|ui, _| {
+                Button::new("Sequence 01").show(ui);
+            });
+            group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 200.0)), |ui, _| {
+                Button::new("Body button").show(ui);
+            });
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Sequence 01").is_some() && fixture.by_label("Body button").is_some(), "the rest of the group shows");
+        let tree = fixture.tree();
+        let tab = fixture.by_role(craft_ui::contract::Role::TAB).into_iter().find(|tab| tree.name_of(tab.node) == Some("Timeline"));
+        (tab.is_some(), tab.is_some_and(|tab| fixture.tree().selected_of(tab.node) == Some(true)))
+    };
+    assert!(shown(false, &[]).1, "a lone panel shows its tab");
+    assert!(!shown(true, &[]).0, "the hidden Timeline tab is absent, not merely unselected");
+    assert!(shown(true, &["Project"]).1, "beside another panel it shows its tab");
+}
