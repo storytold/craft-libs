@@ -201,6 +201,10 @@ pub enum ColorTableEdit {
     Sort(TableOrder),
     /// Restores the generated table.
     Restore,
+    /// Save Color Table…: the host asks for a path and writes the shown table to a color table file.
+    Save,
+    /// Load Color Table…: the host asks for a color table file and makes its colors the table.
+    Load,
 }
 
 /// The order a colour table sorts in.

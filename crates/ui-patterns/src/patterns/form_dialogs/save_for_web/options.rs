@@ -102,6 +102,8 @@ pub(super) struct Kit<'k> {
     pub(super) document: &'k WebDocument,
     /// "Optimize to File Size…" shows.
     pub(super) optimize: bool,
+    /// The table menu has Save Color Table… and Load Color Table….
+    pub(super) table_files: bool,
     /// The document has slices: the Slices choice shows.
     pub(super) has_slices: bool,
 }
@@ -495,6 +497,13 @@ fn color_table_section(ui: &mut Ui, kit: &Kit<'_>, live: &mut Live, asked: &mut 
                 }
                 if MenuItem::new(words.delete_color.clone()).enabled(!selected.is_empty()).show(ui).ran {
                     asked.table.push(ColorTableEvent { edit: ColorTableEdit::Delete, colors: selected.clone() });
+                }
+                if kit.table_files {
+                    for (label, edit) in [(&words.save_table, ColorTableEdit::Save), (&words.load_table, ColorTableEdit::Load)] {
+                        if MenuItem::new(label.clone()).show(ui).ran {
+                            asked.table.push(ColorTableEvent { edit, colors: Vec::new() });
+                        }
+                    }
                 }
             });
         });
