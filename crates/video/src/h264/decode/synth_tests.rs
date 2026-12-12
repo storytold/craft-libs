@@ -866,6 +866,35 @@ fn a_frame_num_gap_takes_its_place_in_the_lists_of_a_b_picture() {
     }
 }
 
+/// A frame holds at most 16 reference indices a list, but num_ref_idx_l1_default_active_minus1 of
+/// its PPS may go up to 31 (7.4.2.2, for field pictures), and only a B slice must override it
+/// (7.4.3): a P frame without an override decodes.
+#[test]
+fn a_p_frame_ignores_the_list_1_default_of_its_pps() {
+    let mut w = BitWriter::new();
+    w.write_ue(0);
+    w.write_ue(0);
+    w.write_bit(false); // entropy_coding_mode
+    w.write_bit(false);
+    w.write_ue(0); // slice groups
+    w.write_ue(0); // num_ref_idx_l0_default_active_minus1
+    w.write_ue(31); // num_ref_idx_l1_default_active_minus1
+    w.write_bit(false); // weighted_pred
+    w.write_bits(0, 2); // weighted_bipred_idc
+    w.write_se(0); // pic_init_qp - 26
+    w.write_se(0);
+    w.write_se(0); // chroma_qp_index_offset
+    w.write_bit(true); // deblocking_filter_control_present
+    w.write_bit(false);
+    w.write_bit(false);
+    w.rbsp_trailing();
+    let (head, ps) = skip_stream(1);
+    let pictures = decode_all(&[head.clone(), ps[0].clone()].concat(), 1);
+    let stream = [head, nal(3, 8, &w.finish()), ps[0].clone()].concat();
+    cross_check_ffmpeg(&stream, &pictures, "synth_l1_default_32");
+    assert!(decode_all(&stream, 1) == pictures);
+}
+
 /// When a damaged picture comes out, its error is there for [`Decoder::take_error`], also with
 /// worker threads: a caller that flushes and then asks misses none.
 #[test]
@@ -1180,6 +1209,29 @@ fn a_frame_after_a_lone_field_predicts_from_its_repeated_lines() {
             let f = render_pcm(&field, MB_W, FRAME_MB_H / 2);
             let frame = weave(&f, &f);
             check_interlaced(cabac, &pics, &[frame.clone(), frame], &[if bottom { BottomField } else { TopField }, Frame], None);
+        }
+    }
+}
+
+/// The same for a P field, here the second field after a first field that no one may reference. It
+/// is predicted from that field, of the other parity, so chroma moves as Table 8-10 says for it.
+#[test]
+fn a_p_field_without_a_reference_predicts_from_the_field_of_the_other_parity() {
+    for cabac in [false, true] {
+        for bottom_first in [false, true] {
+            let mut seed = 19;
+            let first = pcm_field(&mut seed);
+            let field = |bottom, poc_lsb, mbs: &Vec<Option<Vec<u8>>>| Pic {
+                field: Some(bottom),
+                poc_lsb: Some(poc_lsb),
+                mbs: mbs.clone(),
+                ..Default::default()
+            };
+            let pics = [field(bottom_first, 0, &first), field(!bottom_first, 1, &vec![None; FIELD_NMB])];
+            let p0 = render_pcm(&first, MB_W, FRAME_MB_H / 2);
+            let p1 = chroma_moved(&p0, if bottom_first { -2 } else { 2 });
+            let frame = if bottom_first { weave(&p1, &p0) } else { weave(&p0, &p1) };
+            check_interlaced(cabac, &pics, &[frame], &[PictureStructure::FieldPair], None);
         }
     }
 }
