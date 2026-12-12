@@ -1,6 +1,6 @@
 [package]
 name = "craft-appkit"
-description = "The macOS menu-tracking observers, Save panel calls, Core Graphics display calls and pen tablet event monitor that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
+description = "The macOS menu-tracking observers, Save panel calls, file-open delegate, Core Graphics display calls and pen tablet event monitor that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,9 +14,9 @@ repository.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
 objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSPanel", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSPanel", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSView", "NSWindow"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDataProvider", "CGDirectDisplay", "CGError", "CGImage"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSNotification", "NSObject", "NSOperation", "NSString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL"] }
 
 # A test image made from known bytes, and real tablet `NSEvent`s built from Quartz events.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
