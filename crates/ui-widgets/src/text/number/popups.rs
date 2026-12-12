@@ -150,11 +150,13 @@ struct Presets<'a> {
     labels: &'a [Label],
 }
 
-/// Whether every stop of a slider stepping by `step` over `range` lies on multiples of `grid`: the step is a usable
-/// one, both ends lie on the grid, and the step's error on it, summed over the stops of the range, stays far below a
-/// grid's width.
+/// Whether every value a slider stepping by `step` over `range` lands on lies on multiples of `grid`: the step is a
+/// usable one, both ends lie on the grid, the step's error on it, summed over the stops of the range, stays far below a
+/// grid's width, and a value the step snapping keeps because it lies near a stop passes for that stop.
 fn stops_on_grid(step: f64, range: &RangeInclusive<f64>, grid: f64) -> bool {
     const TOLERANCE: f64 = 1e-9;
+    // How near a stop, in steps, `craft_behavior::snap_to_step` keeps a value as it is.
+    const NEAR_STOP: f64 = 1e-9;
     let off = |value: f64| {
         let ticks = value / grid;
         (ticks - ticks.round()).abs()
@@ -167,6 +169,7 @@ fn stops_on_grid(step: f64, range: &RangeInclusive<f64>, grid: f64) -> bool {
         && off(*range.start()) < TOLERANCE
         && off(*range.end()) < TOLERANCE
         && off(step) * stops < TOLERANCE
+        && craft_behavior::same_in_f32(0.0, NEAR_STOP * step)
 }
 
 impl DisplayOrder<usize> for Presets<'_> {
