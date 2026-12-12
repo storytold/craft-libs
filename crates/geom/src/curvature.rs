@@ -40,6 +40,9 @@ const HANDLE_TOL: f64 = 1e-3;
 const STRAIGHT_SIN: f64 = 1e-10;
 /// Below this share of the control polygon's length, the curve's direction is not defined.
 const CUSP_SHARE: f64 = 1e-9;
+/// At or below this share of the control polygon's length, the least speed of a segment between
+/// two teeth of its comb makes it stop there: a cusp, or a point rounded off a cusp.
+const STOP_SHARE: f64 = 1e-3;
 /// The largest turn (radians) at an anchor not marked smooth that still counts as smooth: half a
 /// degree, which takes in handles rounded to a few decimals in imported files.
 const SMOOTH_TURN: f64 = 0.5 * std::f64::consts::PI / 180.0;
@@ -225,9 +228,9 @@ pub fn circular_arc(c: CubicBez) -> Option<(Point, f64)> {
 pub struct CombTooth {
     pub at: Point,
     pub tip: Point,
-    /// The first tooth of the comb, the first after a point or segment that has no tooth, or the
-    /// first after the curve turns back on itself (a cusp between two teeth): a line through the
-    /// tips starts again here.
+    /// The first tooth of the comb, the first after a point or segment that has no tooth, the
+    /// first after a point between two teeth where the segment stops (a cusp), or the first after
+    /// an anchor where the path turns back on itself: a line through the tips starts again here.
     pub start: bool,
     /// The index of the segment the tooth sits on.
     pub segment: usize,
@@ -246,6 +249,20 @@ fn turns_back(previous: Vec2, next: Vec2) -> bool {
     unit(previous).dot(unit(next)) < -1e-9
 }
 
+/// Does segment `c` stop from `t0` to `t1`, ends included: is its speed, where it is least there,
+/// at most [`STOP_SHARE`] of `size`, the length of its control polygon? A smooth turn keeps its
+/// speed however far it turns, so only a cusp stops. A tooth that falls on a stop has no line to
+/// either side.
+fn stops_between(c: CubicBez, t0: f64, t1: f64, size: f64) -> bool {
+    let d = c.deriv();
+    // The derivative in powers of t: a·t² + b·t + q0.
+    let (q0, q1, q2) = (d.p0.to_vec2(), d.p1.to_vec2(), d.p2.to_vec2());
+    let (a, b) = (q0 - q1 * 2.0 + q2, (q1 - q0) * 2.0);
+    // The speed is least where the derivative is square to its own derivative, 2a·t + b.
+    let roots = kurbo::common::solve_cubic(b.dot(q0), b.hypot2() + 2.0 * a.dot(q0), 3.0 * a.dot(b), 2.0 * a.hypot2());
+    roots.into_iter().filter(|t| *t >= t0 - 1e-9 && *t <= t1 + 1e-9).any(|t| d.eval(t).to_vec2().hypot() <= STOP_SHARE * size)
+}
+
 /// The curvature comb of `sp`: `samples` teeth on each segment (at least 2), evenly spaced in `t`
 /// from 0 to 1, each `scale` times the signed curvature long ([`CombTooth`]). A straight segment
 /// gives teeth of no length, its ends included. A point of a curved segment where it has no
@@ -253,8 +270,9 @@ fn turns_back(previous: Vec2, next: Vec2) -> bool {
 /// with no length, a segment whose points are not finite, or a `scale` that is not finite. When
 /// `samples` teeth on every segment would pass `max_teeth`, every segment gets 2 teeth, and when
 /// that would still pass it, only every k-th segment gets teeth, spread along the whole subpath.
-/// The line through the tips starts again wherever the path turns back on itself, at a straight
-/// segment as at a curve.
+/// The line through the tips starts again wherever a segment stops between two of its teeth (a
+/// cusp), and at an anchor where the path turns back on itself, at a straight segment as at a
+/// curve. A smooth turn between two teeth keeps the line, however far it turns.
 pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize) -> Vec<CombTooth> {
     let n = sp.segment_count();
     if n == 0 || !scale.is_finite() || max_teeth < 2 {
@@ -283,6 +301,9 @@ pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize
         let size = (c.p1 - c.p0).hypot() + (c.p2 - c.p1).hypot() + (c.p3 - c.p2).hypot();
         let chord = c.p3 - c.p0;
         let line = sp.segment_is_line(seg) && chord.hypot() > 0.0;
+        // The `t` of the segment's last curved tooth: a cusp between it and the next one starts a
+        // new line through the tips.
+        let mut previous_t: Option<f64> = None;
         for i in 0..per {
             if teeth.len() >= max_teeth {
                 return teeth;
@@ -308,18 +329,24 @@ pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize
             if speed <= CUSP_SHARE * size || !speed.is_finite() {
                 start = true;
                 previous_direction = None;
+                previous_t = None;
                 continue;
             }
             let k = v.cross(a) / (speed * speed * speed);
             let direction = v / speed;
-            start |= previous_direction.is_some_and(|previous| turns_back(previous, direction));
+            start |= match previous_t {
+                Some(t0) => stops_between(c, t0, t, size),
+                None => previous_direction.is_some_and(|previous| turns_back(previous, direction)),
+            };
             previous_direction = Some(direction);
+            previous_t = Some(t);
             let normal = Vec2::new(-direction.y, direction.x);
             let at = c.eval(t);
             let tip = at - normal * (k * scale);
             if !at.is_finite() || !tip.is_finite() {
                 start = true;
                 previous_direction = None;
+                previous_t = None;
                 continue;
             }
             teeth.push(CombTooth { at, tip, start, segment: seg });
@@ -552,6 +579,27 @@ mod tests {
         assert_eq!(teeth.len(), 6, "the cusp falls between teeth");
         assert_eq!(teeth.iter().map(|t| t.start).collect::<Vec<_>>(), [true, false, false, true, false, false]);
         assert!(teeth.iter().all(|t| t.at.is_finite() && t.tip.is_finite()), "{teeth:?}");
+    }
+
+    /// With 2 teeth on a segment, as a large selection leaves it, a smooth arch whose ends head
+    /// opposite ways keeps one line through its tips, and a cusp whose ends head 90° apart breaks it.
+    #[test]
+    fn the_comb_breaks_where_the_curve_stops_not_where_it_turns() {
+        let comb = |svg: &str| {
+            let bp = kurbo::BezPath::from_svg(svg).unwrap();
+            curvature_comb(&crate::PathData::from_bezpath(&bp).subpaths[0], 2, 1000.0, MAX_COMB_TEETH)
+        };
+        let arch = comb("M0 0 C0 100 100 100 100 0");
+        assert_eq!(arch.iter().map(|t| t.start).collect::<Vec<_>>(), [true, false], "a smooth arch: {arch:?}");
+        let cusp = comb("M0 0 C100 100 0 100 100 0");
+        assert_eq!(cusp.iter().map(|t| t.start).collect::<Vec<_>>(), [true, true], "a cusp: {cusp:?}");
+        // Rounded off a cusp: the curve slows to a thousandth of its pace and still counts as stopping.
+        let rounded = comb("M0 0 C100 100 0.05 100 100 0");
+        assert_eq!(rounded.iter().map(|t| t.start).collect::<Vec<_>>(), [true, true], "a rounded cusp: {rounded:?}");
+        // The middle of 3 teeth falls where a rounded cusp is slowest: no line reaches that tooth.
+        let bp = kurbo::BezPath::from_svg("M0 0 C100 100 0.1 100 100.1 0").unwrap();
+        let on = curvature_comb(&crate::PathData::from_bezpath(&bp).subpaths[0], 3, 1000.0, MAX_COMB_TEETH);
+        assert_eq!(on.iter().map(|t| t.start).collect::<Vec<_>>(), [true, true, true], "a tooth on the rounded cusp: {on:?}");
     }
 
     /// A tooth whose tip overflows is skipped, and the next finite tooth starts a new envelope.
