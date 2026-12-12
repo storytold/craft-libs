@@ -1,0 +1,104 @@
+#[path = "../../fixtures/example.rs"]
+mod fixture;
+
+use std::io;
+use std::io::{Cursor, Read as _};
+
+use craft_drawingml::color::{ColorTransform, Rgba, SchemeSlot};
+use craft_drawingml::style::ColorBase;
+use craft_style_guide::{Error, ThemeFont, load};
+use serde_json::json;
+
+#[test]
+fn the_same_house_style_loads_for_pages_and_slides() {
+    let guide = load(fixture::MANIFEST, |name| {
+        assert_eq!(name, "house.thmx");
+        Ok(Cursor::new(fixture::house_theme().unwrap()))
+    })
+    .unwrap();
+    let title = &guide.styles["title"];
+    assert!(title.slide.as_ref().unwrap().size_pt > title.page.as_ref().unwrap().size_pt);
+    assert!(guide.styles["projectLabel"].page.is_none());
+    assert!(guide.styles["projectLabel"].slide.is_some());
+    assert_eq!(title.font.as_ref().unwrap().theme_role, ThemeFont::Major);
+    assert_eq!(guide.styles["body"].font.as_ref().unwrap().theme_role, ThemeFont::Minor);
+    assert_eq!(guide.theme.fonts.major.latin, "Source Serif 4");
+    assert_eq!(guide.theme.fonts.minor.latin, "Source Sans 3");
+    assert_eq!(guide.font_sources[&ThemeFont::Major].fallback.as_deref(), Some("sans-serif"));
+
+    let color = title.color.as_ref().unwrap();
+    assert_eq!(color.base, ColorBase::Scheme { slot: SchemeSlot::Accent1 });
+    assert_eq!(color.mods, vec![ColorTransform::LumMod(75000), ColorTransform::LumOff(25000)]);
+    let mut alternate = guide.theme.colors.clone();
+    alternate.set(SchemeSlot::Accent1, Rgba::BLACK);
+    assert_ne!(color.resolve(&guide.theme.colors, None), color.resolve(&alternate, None));
+}
+
+#[test]
+fn an_unsupported_version_is_reported_before_v1_fields_are_required() {
+    let result = load(&br#"{"schemaVersion":2,"futureFormat":true}"#[..], |_| -> io::Result<io::Empty> {
+        panic!("an unsupported manifest must not open a companion")
+    });
+    assert!(matches!(result, Err(Error::Version(2))));
+}
+
+#[test]
+fn invalid_fields_are_rejected_before_opening_a_companion() {
+    for (value, pointer, field) in [
+        (json!(0), "/styles/title/page/sizePt", "styles.title.page.sizePt"),
+        (json!(600), "/styles/title/font/weight", "styles.title.font.faceName"),
+        (json!("phClr"), "/styles/title/color/slot", "styles.title.color.slot"),
+        (json!(100001), "/styles/title/color/lumMod", "styles.title.color.lumMod"),
+        (json!("../house.thmx"), "/theme", "theme"),
+        (json!("..\\house.thmx"), "/theme", "theme"),
+        (json!("C:house.thmx"), "/theme", "theme"),
+        (json!("house.pptx"), "/theme", "theme"),
+    ] {
+        let mut manifest: serde_json::Value = serde_json::from_slice(fixture::MANIFEST).unwrap();
+        *manifest.pointer_mut(pointer).unwrap() = value;
+        let bytes = manifest.to_string().into_bytes();
+        let result = load(bytes.as_slice(), |_| -> io::Result<io::Empty> { panic!("an invalid manifest must not open a companion") });
+        assert!(matches!(result, Err(Error::Field { field: found, .. }) if found == field), "{pointer}");
+    }
+}
+
+#[test]
+fn a_missing_theme_reports_the_companion_filename() {
+    let result = load(fixture::MANIFEST, |_| -> io::Result<io::Empty> { Err(io::ErrorKind::NotFound.into()) });
+    assert!(matches!(result, Err(Error::Read { file, source }) if file == "house.thmx" && source.kind() == io::ErrorKind::NotFound));
+}
+
+#[test]
+fn malformed_themes_and_presentations_cannot_supply_a_guide_theme() {
+    for xml in [
+        br#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements></a:theme>"#.as_slice(),
+        br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>"#.as_slice(),
+        br#"<theme><themeElements><clrScheme/><fontScheme/></themeElements></theme>"#.as_slice(),
+        br#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements/></a:theme>"#.as_slice(),
+    ] {
+        let result = load(fixture::MANIFEST, |_| Ok(Cursor::new(fixture::theme_package(xml).unwrap())));
+        assert!(matches!(result, Err(Error::Theme { file, .. }) if file == "house.thmx"));
+    }
+}
+
+#[test]
+fn an_oversized_manifest_is_refused_before_the_companion_is_opened() {
+    let input = io::repeat(b' ').take(2 << 20);
+    let result = load(input, |_| -> io::Result<io::Empty> { panic!("an oversized manifest must not open a companion") });
+    assert!(matches!(result, Err(Error::TooLarge { file, .. }) if file == "style-guide.json"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_companion_link_cannot_leave_the_authorized_directory() {
+    use cap_std::{ambient_authority, fs::Dir};
+
+    let outside = tempfile::tempdir().unwrap();
+    let outside_theme = outside.path().join("elsewhere.thmx");
+    std::fs::write(&outside_theme, fixture::house_theme().unwrap()).unwrap();
+    let guide_folder = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside_theme, guide_folder.path().join("house.thmx")).unwrap();
+    let folder = Dir::open_ambient_dir(guide_folder.path(), ambient_authority()).unwrap();
+    let result = load(fixture::MANIFEST, |name| folder.open(name));
+    assert!(matches!(result, Err(Error::Read { file, .. }) if file == "house.thmx"));
+}

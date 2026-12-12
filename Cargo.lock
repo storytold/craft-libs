@@ -4450,6 +4450,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-style-guide"
+version = "0.1.0"
+dependencies = [
+ "cap-std",
+ "craft-drawingml",
+ "craft-opc",
+ "craft-xml",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-suite-account"
 version = "0.1.0"
 dependencies = [
