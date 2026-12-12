@@ -79,10 +79,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         // gives back is the one the drag proposed and the drag runs on; off that grid the slider would take the rounded
         // value for the host changing it under the drag and end the drag after its first step. Step stops that lie on
         // that grid already land there, so the slider keeps them: the slider's stops are multiples of a positive step
-        // from the lower bound, and the upper bound, whichever way round the range is written.
+        // from the lower bound, and the upper bound, whichever way round the range is written. A step's distance from the
+        // grid adds up over its stops, so the step has to lie on the grid closely enough that its farthest stop does too.
         let on_grid = |value: f64, grid: f64| ((value / grid).round() * grid - value).abs() <= grid * 1e-9;
         let stops_on = |grid: f64| {
-            step.is_some_and(|step| step.is_finite() && step > 0.0 && [step, *range.start(), *range.end()].iter().all(|value| on_grid(*value, grid)))
+            step.is_some_and(|step| {
+                let stops = ((range.end() - range.start()).abs() / step).ceil().max(1.0);
+                let drift = ((step / grid).round() * grid - step).abs() * stops;
+                step.is_finite() && step > 0.0 && drift <= grid * 1e-9 && on_grid(*range.start(), grid) && on_grid(*range.end(), grid)
+            })
         };
         let grid = places
             .filter(|_| restores)
