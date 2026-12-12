@@ -429,6 +429,55 @@ fn reversed_horizontal_category_axis_honors_the_value_axis_crossing() {
 }
 
 #[test]
+fn horizontal_category_tick_labels_follow_the_crossing_or_requested_edge() {
+    let series = [ser(0, "Volume", Some("FF0000"), &["Cedar", "Willow"], &["3", "7"])];
+    for (orientation, reversed) in [(MIN_MAX, false), (MAX_MIN, true)] {
+        let plot =
+            bar_value_axis_plot("bar", "clustered", orientation, (0, 10), &series).replace("</c:valAx>", r#"<c:crossesAt val="4.25"/></c:valAx>"#);
+        let render = |position: &str| bar_chart_items(&plot.replace("</c:catAx>", &format!(r#"<c:tickLblPos val="{position}"/></c:catAx>"#)));
+        let next_to = render("nextTo");
+        assert_eq!(bar_chart_items(&plot), next_to, "omitted and explicit nextTo");
+
+        for position in ["nextTo", "high", "low", "none"] {
+            assert_horizontal_category_tick_label_geometry(&render(position), reversed, position);
+        }
+    }
+}
+
+fn assert_horizontal_category_tick_label_geometry(items: &[GraphicItem], reversed: bool, position: &str) {
+    let [left, _, right, _] = plot_box(items);
+    let project = |value: f32| {
+        if reversed { right - value / 10.0 * (right - left) } else { left + value / 10.0 * (right - left) }
+    };
+    let crossing = if reversed { project(4.25) } else { left };
+    assert!(has_vertical_chart_line(items, AXIS, crossing), "{position} keeps the category stroke at {crossing}");
+    let bars = painted(items, RED);
+    assert_eq!(bars.len(), 2);
+    for (bar, (name, value)) in bars.iter().zip([("Cedar", 3.0), ("Willow", 7.0)]) {
+        let (zero, end) = (project(0.0), project(value));
+        assert!((bar[0] - zero.min(end)).abs() < 0.001 && (bar[2] - zero.max(end)).abs() < 0.001, "{position} keeps {name} zero-based");
+        if position == "none" {
+            assert!(!texts(items).contains(&name));
+            continue;
+        }
+
+        let (anchor, on_right) = match position {
+            "high" => (project(10.0), !reversed),
+            "low" => (project(0.0), reversed),
+            _ => (crossing, reversed),
+        };
+        let [x, y, w, h] = chart_label(items, name);
+        let gap = if on_right { x - anchor } else { anchor - (x + w) };
+        assert!((gap - GAP).abs() < 0.001, "{position} label {name} must sit beside {anchor}: {x} + {w}");
+        assert!(x >= 0.0 && x + w <= 300.0, "label stays in the chart");
+        assert!((bar[1]..bar[3]).contains(&(y + h / 2.0)), "label stays in its category band");
+        if reversed && position == "nextTo" {
+            assert!((left..right).contains(&x), "the label follows the interior crossing");
+        }
+    }
+}
+
+#[test]
 fn reversed_stacked_bars_keep_signed_segments_connected_to_the_same_zero() {
     let categories = ["North", "South"];
     let series = [ser(0, "First", Some("FF0000"), &categories, &["2", "-3"]), ser(1, "Second", Some("0000FF"), &categories, &["3", "-2"])];

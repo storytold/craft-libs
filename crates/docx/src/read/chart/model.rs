@@ -108,6 +108,15 @@ pub(super) enum Crossing {
     At(f64),
 }
 
+/// Placement of visible tick labels along the perpendicular axis.
+#[derive(Clone, Copy, Default)]
+pub(super) enum TickLabelPosition {
+    #[default]
+    NextTo,
+    High,
+    Low,
+}
+
 /// One value axis (or category axis) as the file states it.
 #[derive(Default)]
 pub(crate) struct Axis {
@@ -131,6 +140,7 @@ pub(crate) struct Axis {
     /// Tick labels, as `c:tickLblPos` says (`none` hides them; a file that says nothing shows
     /// them, as Word does).
     pub(crate) labels: bool,
+    pub(super) tick_label_position: TickLabelPosition,
 }
 
 /// The shape of a series' point markers (`ST_MarkerStyle`, ECMA-376 §21.2.3.28).

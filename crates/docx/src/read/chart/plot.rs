@@ -1,6 +1,6 @@
 use super::canvas::{Rect, clip_text, fill, point_segments, rect_segs, runs, seg, stroke, text, text_angle, text_at, text_w, widest, wrap};
 use super::format::format_value;
-use super::model::{Crossing, DataLabel, Grouping, Kind, LabelPos, Series, Symbol};
+use super::model::{Crossing, DataLabel, Grouping, Kind, LabelPos, Series, Symbol, TickLabelPosition};
 use super::parse::category_text;
 use super::polar::{draw_data_labels, label_of};
 use super::{
@@ -106,6 +106,21 @@ impl Frame {
         }
     }
 
+    /// The vertical category axis in a horizontal chart.
+    fn category_axis_x(&self, crossing: Crossing) -> f32 {
+        if !self.reverse_values {
+            return self.plot.x;
+        }
+        // The value axis stores where the category axis crosses it. Bar endpoints use
+        // their own zero baseline or signed stack positions.
+        self.val(match crossing {
+            Crossing::Automatic => 0.0,
+            Crossing::Min => self.vs.lo,
+            Crossing::Max => self.vs.hi,
+            Crossing::At(value) => value,
+        })
+    }
+
     /// x of category `i` for line and area points.
     fn cat_x(&self, i: usize) -> f32 {
         if !self.mid {
@@ -208,14 +223,23 @@ fn fit_scale((dlo, dhi): (f64, f64), zero: bool, (min, max): (Option<f64>, Optio
 struct Margins {
     left: f32,
     right: f32,
-    /// Part of `left` taken by the rotated category-axis title (bars): the labels start after it.
     title: f32,
+    /// Width available to a horizontal chart's category label, excluding the gap.
+    category_width: f32,
     top: f32,
     bottom: f32,
     /// Category labels in lines (none for scatter charts or a deleted category axis).
     wrapped: Vec<Vec<String>>,
     /// Every `skip`-th category label is shown under a column chart.
     skip: usize,
+}
+
+/// Which side of a horizontal category axis or plot edge holds the tick labels.
+fn category_labels_on_right(position: TickLabelPosition, reverse_values: bool) -> bool {
+    match position {
+        TickLabelPosition::High => !reverse_values,
+        TickLabelPosition::Low | TickLabelPosition::NextTo => reverse_values,
+    }
 }
 
 /// The margins the axis labels need around the plot in `area`. Category labels under a column
@@ -234,11 +258,14 @@ fn axis_margins(c: &Chart, ax: &Axes, area: Rect, reverse_values: bool) -> Margi
         ax.vticks.iter().map(|(_, s)| text_w(s, fs)).fold(0.0, f32::max) + GAP
     } else {
         0.0
-    } + title;
-    let (left, right) = if reverse_values { (0.0, side) } else { (side, 0.0) };
-    let band_w = (area.w - side).max(1.0) / c.n as f32;
+    };
+    let (label_left, label_right) =
+        if c.horizontal && category_labels_on_right(c.cat.tick_label_position, reverse_values) { (0.0, side) } else { (side, 0.0) };
+    let (left, right) = if reverse_values { (label_left, label_right + title) } else { (label_left + title, label_right) };
+    let band_w = (area.w - (side + title)).max(1.0) / c.n as f32;
+    let category_width = (side - GAP).max(0.0);
     let wrapped: Vec<Vec<String>> = if cat_labels && !scatter {
-        let width = if c.horizontal { side - title - GAP } else { band_w };
+        let width = if c.horizontal { category_width } else { band_w };
         c.cats.iter().map(|s| wrap(s, width, fs)).collect()
     } else {
         Vec::new()
@@ -254,7 +281,7 @@ fn axis_margins(c: &Chart, ax: &Axes, area: Rect, reverse_values: bool) -> Margi
         0.0
     }) + title_bottom(c, cat_on, val_on, lh);
     let top = if !c.horizontal && val_labels { lh / 2.0 } else { 0.0 };
-    Margins { left, right, title, top, bottom, wrapped, skip }
+    Margins { left, right, title, category_width, top, bottom, wrapped, skip }
 }
 
 /// Room for the vertical axis title beside the plot: one line when the axis that sits there
@@ -339,7 +366,7 @@ pub(super) fn cartesian(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect) {
         draw_value_labels(out, c, &g, &ax.vticks, Rect { x: area.x + m.title, w: m.left - m.title, ..area });
     }
     if !c.cat.deleted && c.cat.labels {
-        draw_category_labels(out, c, &g, &ax.xticks, &m, area);
+        draw_category_labels(out, c, &g, &ax.xticks, &m);
     }
     draw_axis_titles(out, c, &g, area);
 }
@@ -417,18 +444,7 @@ fn draw_cat_grid(out: &mut Vec<GraphicItem>, g: &Frame, xticks: &[(f64, String)]
 fn draw_axes(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame) {
     let plot = g.plot;
     if !c.cat.deleted && c.cat.line {
-        let x = if g.reverse_values {
-            // The value axis stores where the category line crosses it (ECMA-376 §21.2.2.33–34).
-            // The bars still start at zero or continue their signed stacks.
-            g.val(match c.val.crossing {
-                Crossing::Automatic => 0.0,
-                Crossing::Min => g.vs.lo,
-                Crossing::Max => g.vs.hi,
-                Crossing::At(value) => value,
-            })
-        } else {
-            plot.x
-        };
+        let x = g.category_axis_x(c.val.crossing);
         let segs = if g.horiz { seg(x, plot.y, x, plot.bottom()) } else { seg(plot.x, plot.bottom(), plot.right(), plot.bottom()) };
         stroke(out, segs, AXIS, 0.75);
     }
@@ -457,7 +473,7 @@ fn draw_value_labels(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, ticks: &[
 
 /// Category labels: scatter x ticks under the plot, bar labels beside the plot, column
 /// labels under their bands (every `m.skip`-th).
-fn draw_category_labels(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, xticks: &[(f64, String)], m: &Margins, area: Rect) {
+fn draw_category_labels(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, xticks: &[(f64, String)], m: &Margins) {
     let (fs, lh) = (c.text_size, c.text_size * LINE);
     let plot = g.plot;
     if c.kind.xy() {
@@ -465,11 +481,15 @@ fn draw_category_labels(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, xticks
             text_at(out, g.scat_x(*t), plot.bottom() + GAP / 2.0, s, fs);
         }
     } else if g.horiz {
-        let (x, w, align) = if g.reverse_values {
-            (plot.right() + GAP, m.right - m.title - GAP, TextAlign::Left)
-        } else {
-            (area.x + m.title, m.left - m.title - GAP, TextAlign::Right)
+        let position = c.cat.tick_label_position;
+        let right = category_labels_on_right(position, g.reverse_values);
+        let anchor = match position {
+            TickLabelPosition::NextTo => g.category_axis_x(c.val.crossing),
+            _ if right => plot.right(),
+            _ => plot.x,
         };
+        let w = m.category_width;
+        let (x, align) = if right { (anchor + GAP, TextAlign::Left) } else { (anchor - GAP - w, TextAlign::Right) };
         for (i, lines) in m.wrapped.iter().enumerate() {
             let top = g.band_start(i) + g.band() / 2.0 - lines.len() as f32 * lh / 2.0;
             for (k, s) in lines.iter().enumerate() {
