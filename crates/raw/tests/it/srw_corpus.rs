@@ -42,6 +42,23 @@ fn samsung_sensor_buffers() {
         assert_eq!((raw.format, raw.width, raw.height, raw.cpp, raw.bits), (RawFormat::Srw, w, h, 1, bits), "{id}");
         assert_eq!(header.cfa, raw.cfa, "{id}");
         assert_eq!(header.active_area, raw.active_area, "{id}");
+        match id {
+            // The V1 SensorAreas rectangle is in a wider coordinate system.
+            881 | 1832 | 5365 | 6880 => {
+                assert_eq!((raw.crop.width, raw.crop.height), (5472, 3648), "{id}");
+                // Centre registration against the camera JPEG, in raw pixels.
+                let (x, y) = match id {
+                    881 => (54, 31),
+                    1832 => (52, 29),
+                    5365 => (40, 25),
+                    _ => (42, 25),
+                };
+                assert!(raw.active_area.x.abs_diff(x) <= 8 && raw.active_area.y.abs_diff(y) <= 4, "{id}");
+            }
+            1190 | 6854 => assert_eq!(raw.cfa.as_ref().unwrap().name(), "GRBG"),
+            3765 => assert_eq!(raw.cfa.as_ref().unwrap().name(), "RGGB"),
+            _ => {}
+        }
         assert!(raw.black.mean() >= 0.0 && raw.black.mean() < raw.white[0] / 10.0, "{id}");
         assert!(raw.white[0] > (1u32 << (bits - 1)) as f32 && raw.white[0] < (1u32 << bits) as f32, "{id}");
         let RawData::U16(p) = raw.data else { panic!("integer SRW {id}") };

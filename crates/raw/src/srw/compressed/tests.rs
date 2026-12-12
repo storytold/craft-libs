@@ -53,8 +53,10 @@ fn huffman_is_continuous_across_rows_and_predicts_by_colour() {
     assert_eq!(out, [2, 3, 1, 4, 3, 2, 3, 2, 3, 2, 3, 2]);
     assert!(huffman(&src[..8], 4, &mut out, true).is_err());
     assert!(huffman(&[0xd7, 0xff, 0xff], 2, &mut [0; 2], true).is_err());
-    assert!(green_first(&[50, 20, 10, 51], 2));
-    assert!(!green_first(&[20, 50, 51, 10], 2));
+    let mut first = [0; 2];
+    huffman(&src, 4, &mut first, false).unwrap();
+    assert_eq!(first, [2, 3]);
+    assert!(huffman(&src[..1], 4, &mut first, false).is_err());
 }
 
 #[test]

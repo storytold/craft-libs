@@ -12,13 +12,26 @@ fn bad() -> RawError {
 
 // In the raw IFD (separate from the maker note) these tags locate an
 // array of little-endian byte offsets relative to the start of the strip.
-pub(super) fn row_table<'a>(file: &'a [u8], raw: &Ifd, h: usize) -> Option<&'a [u8]> {
+pub(super) fn row_table<'a>(file: &'a [u8], raw: &Ifd, w: usize, h: usize, strip_len: usize) -> Option<&'a [u8]> {
     let start = raw.u32(0xa010)? as usize;
     let size = raw.u32(0xa011)? as usize;
     if size != h.checked_mul(4)? {
         return None;
     }
-    file.get(start..start.checked_add(size)?)
+    let table = file.get(start..start.checked_add(size)?)?;
+    // Validate every row before allocating the mosaic. Even a block of
+    // zero-width residuals carries a prediction bit and eight command bits.
+    let minimum = (9 * w.div_ceil(16)).div_ceil(64) * 8;
+    let mut end = strip_len;
+    for p in table.as_chunks::<4>().0.iter().rev() {
+        let offset = u32::from_le_bytes(*p) as usize;
+        let len = end.checked_sub(offset)?;
+        if len < minimum || !len.is_multiple_of(8) {
+            return None;
+        }
+        end = offset;
+    }
+    (end == 16).then_some(table)
 }
 
 /// The two word codecs use the same bit order, independent of TIFF byte order.
@@ -159,26 +172,6 @@ fn table() -> Result<Huffman> {
         (0xd70, 9),
         (0xd78, 10),
     ])
-}
-
-/// The TIFF pattern in all three 32772 samples is GBRG. Their actual
-/// green diagonal differs. Use the closer pair of sites across the same
-/// bounded prefix on probe and full decode. Red is on the first row in
-/// both measured layouts (checked against the embedded JPEG).
-pub(super) fn green_first(samples: &[u16], w: usize) -> bool {
-    let mut main = 0u64;
-    let mut other = 0u64;
-    for rows in samples.chunks_exact(2 * w) {
-        for x in (0..w).step_by(2) {
-            main += u64::from(rows[x].abs_diff(rows[w + x + 1]));
-            other += u64::from(rows[x + 1].abs_diff(rows[w + x]));
-        }
-    }
-    main <= other
-}
-
-pub(super) fn prefix_len(w: usize, n: usize) -> usize {
-    n.min(w.saturating_mul(128)).min(1 << 20)
 }
 
 /// The first two samples predict from the same column two rows up.

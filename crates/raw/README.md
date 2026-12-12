@@ -74,6 +74,11 @@ RAF, ORF, RW2, X3F, other TIFF-based raws);
 their decoders are still in the apps and move here one maker family at a time.
 `RawFormat::is_supported` says what this build decodes.
 
+For Samsung SRW the raw IFD row directory distinguishes V1 from packed 12-bit data even when their byte counts match.
+The V1 readout with a wider maker-note sensor rectangle uses a 5472×3648 frame registered to the camera JPEG.
+For Huffman strips, two measured readouts declare GBRG. The stored patterns are GRBG at 5600×3714 and RGGB at
+5664×3710. Other Huffman layouts retain their declared pattern.
+
 ## Limits
 
 `Limits` (`#[non_exhaustive]`; start from `Limits::default()`) caps what a file may make the
