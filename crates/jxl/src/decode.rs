@@ -147,10 +147,15 @@ fn decode_inner(bytes: &[u8], limits: DecodeLimits, output_color: OutputColor) -
         output_color == OutputColor::LinearRec2020 && alpha_associated && !xyb_encoded && (has_source_icc || enum_source_has_supported_curve);
 
     let mut pixels_linear_rec2020 = false;
+    let mut unpremultiplied_in_decoder = preserve_source_encoding;
     if output_color == OutputColor::LinearRec2020 {
         if preserve_source_encoding {
             unpremultiply_in_place(&mut out, colors, keep);
         } else if !has_source_icc {
+            if alpha_associated && !xyb_encoded && encoding_is_pq(&output_profile) {
+                unpremultiply_in_place(&mut out, colors, keep);
+                unpremultiplied_in_decoder = true;
+            }
             pixels_linear_rec2020 = convert_to_linear_rec2020(&mut out, keep, &output_profile, basic_info.tone_mapping.intensity_target);
         }
     }
@@ -198,8 +203,18 @@ fn decode_inner(bytes: &[u8], limits: DecodeLimits, output_color: OutputColor) -
         rendered_icc,
         xyb_encoded,
         pixels_linear_rec2020,
-        pixels_premultiplied: alpha_associated && !preserve_source_encoding,
+        pixels_premultiplied: alpha_associated && !unpremultiplied_in_decoder,
     })
+}
+
+fn encoding_is_pq(profile: &JxlColorProfile) -> bool {
+    matches!(
+        profile,
+        JxlColorProfile::Simple(
+            JxlColorEncoding::RgbColorSpace { transfer_function: JxlTransferFunction::PQ, .. }
+                | JxlColorEncoding::GrayscaleColorSpace { transfer_function: JxlTransferFunction::PQ, .. }
+        )
+    )
 }
 
 fn unpremultiply_in_place(pixels: &mut [f32], colors: usize, channels: usize) {
