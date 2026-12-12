@@ -498,13 +498,23 @@ mod tests {
         assert!(matches!(result, Some(Err(LinkError::TooLarge))), "{result:?}");
     }
 
-    /// One byte per read, a short pause each, and never a newline: a slow-loris peer whose reads
-    /// never time out.
-    struct Trickle;
+    const TRICKLE_PAUSE: Duration = Duration::from_millis(10);
+
+    /// One byte per read, a pause of at least [`TRICKLE_PAUSE`] each, and never a newline: a
+    /// slow-loris peer whose reads never time out. After `budget` bytes the stream ends, so a
+    /// reader that ignores its patience gets the bytes as a final line instead of waiting for ever.
+    struct Trickle {
+        reads: usize,
+        budget: usize,
+    }
 
     impl Read for Trickle {
         fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-            std::thread::sleep(Duration::from_millis(10));
+            if self.reads == self.budget {
+                return Ok(0);
+            }
+            std::thread::sleep(TRICKLE_PAUSE);
+            self.reads += 1;
             out[0] = b'a';
             Ok(1)
         }
@@ -512,12 +522,17 @@ mod tests {
 
     #[test]
     fn a_trickling_line_is_cut_by_patience() {
-        let mut reader = std::io::BufReader::with_capacity(1, Trickle);
-        let mut lines = LineReader::new(MAX_LINE).with_patience(Duration::from_millis(100));
-        let start = Instant::now();
-        assert!(matches!(lines.read(&mut reader), Err(LinkError::Timeout)));
-        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
-        assert!(lines.partial_age().is_some_and(|age| age >= Duration::from_millis(100)));
+        let patience = Duration::from_millis(100);
+        let mut reader = std::io::BufReader::with_capacity(1, Trickle { reads: 0, budget: 200 });
+        let mut lines = LineReader::new(MAX_LINE).with_patience(patience);
+        let got = lines.read(&mut reader);
+        assert!(matches!(got, Err(LinkError::Timeout)), "{got:?}");
+        // The line starts at the first byte, and each later byte arrives at least one pause after
+        // the one before it, so the line is at least `patience` old once this many bytes are in.
+        let most = 1 + usize::try_from(patience.as_millis() / TRICKLE_PAUSE.as_millis()).unwrap();
+        let reads = reader.get_ref().reads;
+        assert!(reads <= most, "patience let {reads} bytes in, at most {most} expected");
+        assert!(lines.partial_age().is_some_and(|age| age >= patience));
     }
 
     #[test]
