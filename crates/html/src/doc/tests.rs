@@ -763,6 +763,47 @@ fn cells_give_their_columns_widths() {
 }
 
 #[test]
+fn page_import_preserves_explicit_cell_padding_and_widths() {
+    use craft_wordmodel::Block;
+
+    // Original HTML covering physical padding and the existing declaration cascade.
+    let doc = import_page(
+        "<style>td.two { padding:1PT 4px; padding-left:5pt!important }</style>
+         <table><tr>
+         <td style='width:110pt; padding:16pt'>Inset</td>
+         <td style='width:110pt; padding:0'>Flush</td>
+         <td style='width:110pt'>Default</td>
+         <th style='width:110pt; padding:1pt 2pt 3pt 4pt; padding-left:0; padding-right:8px; padding:1pt -2pt'>Edges</th>
+         </tr><tr>
+         <td class='two' style='padding-left:1pt'>Two values</td>
+         <td style='padding:1pt 2pt 3pt'>Three values</td>
+         <td style='padding-right:8px'>One edge</td>
+         <td style='padding:medium; padding:10%; padding:1em; padding-top:1 pt; padding-left:3; padding-right:-1pt;
+                    padding:1px 2px 3px 4px 5px'>Invalid</td>
+         </tr></table>",
+        &|_| None,
+    );
+    let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
+    assert_eq!(table.grid, [110.0; 4]);
+    let widths = table.rows.iter().flat_map(|row| &row.cells).map(|cell| cell.props.width).collect::<Vec<_>>();
+    assert_eq!(widths, [Some(110.0); 8]);
+    let margins = table.rows.iter().flat_map(|row| &row.cells).map(|cell| cell.props.margins).collect::<Vec<_>>();
+    assert_eq!(
+        margins,
+        [
+            Some([16.0; 4]),
+            Some([0.0; 4]),
+            None,
+            Some([1.0, 0.0, 3.0, 6.0]),
+            Some([1.0, 5.0, 1.0, 3.0]),
+            Some([1.0, 2.0, 3.0, 2.0]),
+            Some([0.0, 0.0, 0.0, 6.0]),
+            None,
+        ],
+    );
+}
+
+#[test]
 fn col_elements_give_table_column_widths() {
     let f = parse("<table><colgroup><col width=100><col style='width: 150pt'></colgroup><tr><td>A</td><td>B</td></tr></table>");
     let FBlock::Table(t) = &f.blocks[0] else { panic!() };
