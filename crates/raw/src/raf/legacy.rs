@@ -206,10 +206,19 @@ impl Grid {
         let w = self.width;
         let h = self.height;
         let reversed = usize::from(matches!(self.layout, Layout::Columns { .. }));
+        // Keep real margin samples as context. All-ones padding lies
+        // outside both sensor domains and must not participate in either pass.
+        let site = |x: usize, y: usize| {
+            if x >= w || y >= h {
+                return None;
+            }
+            let v = src[self.index(x, y)];
+            (v != u16::MAX).then_some(v)
+        };
         let mut out = vec![0u16; w * h * 3];
         out.par_chunks_exact_mut(w * 3).enumerate().for_each(|(y, row)| {
             for x in ((y ^ reversed) & 1..w).step_by(2) {
-                let value = src[self.index(x, y)];
+                let Some(value) = site(x, y) else { continue };
                 let mean = |neighbors: &[(isize, isize)]| {
                     // The sample twice as far away along each ray has the
                     // centre's colour. Use that gradient to avoid mixing across
@@ -223,15 +232,15 @@ impl Grid {
                     let floor = 1.0 + f32::from(value) / 64.0;
                     for &(dx, dy) in neighbors {
                         let (u, v) = (x.wrapping_add_signed(dx), y.wrapping_add_signed(dy));
-                        if u < w && v < h {
+                        if let Some(near) = site(u, v) {
                             let weight = if interior {
-                                let far = src[self.index(u.wrapping_add_signed(dx), v.wrapping_add_signed(dy))];
+                                let far = site(u.wrapping_add_signed(dx), v.wrapping_add_signed(dy)).unwrap_or(value);
                                 let gradient = f32::from(value.abs_diff(far));
                                 1.0 / (floor + gradient)
                             } else {
                                 1.0
                             };
-                            sum += weight * f32::from(src[self.index(u, v)]);
+                            sum += weight * f32::from(near);
                             weights += weight;
                         }
                     }
@@ -241,7 +250,12 @@ impl Grid {
                     if weights == 0. {
                         let u = if x == 0 { 3 } else { w - 4 };
                         let v = if y == 0 { 1 } else { h - 2 };
-                        return src[self.index(u, v)];
+                        // Only a corner has this geometric fallback. Elsewhere
+                        // padding may have removed all samples of this colour.
+                        if (x == 0 || x == w - 1) && (y == 0 || y == h - 1) {
+                            return site(u, v).unwrap_or(value);
+                        }
+                        return value;
                     }
                     (sum / weights).round() as u16
                 };
@@ -257,7 +271,7 @@ impl Grid {
         for y in 0..h {
             for x in ((y ^ reversed ^ 1) & 1..w).step_by(2) {
                 let at = 3 * (y * w + x);
-                if x > 0 && y > 0 && x + 1 < w && y + 1 < h {
+                if NEAREST.iter().all(|&(dx, dy)| site(x.wrapping_add_signed(dx), y.wrapping_add_signed(dy)).is_some()) {
                     // On an empty site prefer the pair running along the
                     // edge. Share the direction across all three channels.
                     let pair = |stride: usize| {
@@ -284,7 +298,7 @@ impl Grid {
                 let mut count = 0;
                 for (dx, dy) in NEAREST {
                     let (u, v) = (x.wrapping_add_signed(dx), y.wrapping_add_signed(dy));
-                    if u < w && v < h {
+                    if site(u, v).is_some() {
                         let at = 3 * (v * w + u);
                         for c in 0..3 {
                             sum[c] += u32::from(out[at + c]);
@@ -292,7 +306,10 @@ impl Grid {
                         count += 1;
                     }
                 }
-                out[at..at + 3].copy_from_slice(&sum.map(|s| ((s + count / 2) / count) as u16));
+                // A hole surrounded only by padding stays zero.
+                if count != 0 {
+                    out[at..at + 3].copy_from_slice(&sum.map(|s| ((s + count / 2) / count) as u16));
+                }
             }
         }
         out
@@ -480,6 +497,29 @@ mod tests {
                         hi = hi.max(v);
                     }
                     assert!(hi - lo < (9000 - 1000) / 16, "vertical={vertical}, position {across}, channel {c}: {lo}..{hi}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn superccd_padding_does_not_enter_the_picture() {
+        for layout in [Layout::Rows, Layout::Lines, Layout::Columns { band_width: 4 }] {
+            let grid = Grid { layout, width: 16, height: 12, active: Rect::new(2, 2, 12, 8) };
+            let mut src = vec![u16::MAX; 96];
+            let phase = usize::from(matches!(layout, Layout::Columns { .. }));
+            for y in 2..10 {
+                for x in 2..14 {
+                    if (x + y) % 2 == phase {
+                        src[grid.index(x, y)] = 1000;
+                    }
+                }
+            }
+            let rgb = grid.interpolate(&src);
+            for y in 2..10 {
+                for x in 2..14 {
+                    let at = 3 * (16 * y + x);
+                    assert_eq!(rgb[at..at + 3], [1000; 3], "site {x},{y}");
                 }
             }
         }
