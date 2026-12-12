@@ -232,3 +232,20 @@ fn unreadable_variant_cannot_fall_back_to_size() {
         assert!(decode(&bytes, mode, &Limits::default()).is_err());
     }
 }
+
+#[test]
+fn variant_scan_stops_at_the_tiff_directory_limit() {
+    let mut bytes = file(8, 6, stream([1; 112]));
+    let t = Tiff::parse(&bytes).unwrap();
+    let raw = raw_ifd(&t).unwrap();
+    let dir = craft_tiff::directory_entries(&bytes, raw.offset, t.order, false, 100).unwrap();
+    let pos = dir.positions().find(|&p| t.order.read_u16(&bytes, p) == Some(STRIP_VARIANT)).unwrap();
+    bytes[pos..pos + 2].fill(0);
+    let off = raw.offset as usize;
+    let count = craft_tiff::ParseOptions::default().max_entries + 1;
+    bytes[off..off + 2].copy_from_slice(&(count as u16).to_le_bytes());
+    bytes.resize(off + 2 + 12 * count + 4, 0);
+    let t = Tiff::parse(&bytes).unwrap();
+    let raw = raw_ifd(&t).unwrap();
+    assert!(strip_variant(&bytes, &t, raw).is_err());
+}

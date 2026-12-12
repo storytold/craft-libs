@@ -688,7 +688,7 @@ fn strip_variant(bytes: &[u8], tiff: &Tiff, raw: &Ifd) -> Result<Option<u16>> {
         // The general TIFF reader skips malformed values. A missing parsed
         // value is not enough evidence to infer packing from byte count.
         if raw.u16(t::COMPRESSION) == Some(32767) {
-            let dir = craft_tiff::directory_entries(bytes, raw.offset, tiff.order, tiff.bigtiff, usize::MAX)?;
+            let dir = craft_tiff::directory_entries(bytes, raw.offset, tiff.order, tiff.bigtiff, craft_tiff::ParseOptions::default().max_entries)?;
             if dir.declared() != dir.read() as u64 || dir.positions().any(|at| tiff.order.read_u16(bytes, at) == Some(STRIP_VARIANT)) {
                 return Err(RawError::Corrupt("unreadable Sony strip variant".into()));
             }
