@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 const PIXEL: &str = "Filter for pixel layers";
 const LINKED: &str = "Filter for smart objects linked locally";
+const LIBRARY: &str = "Filter for smart objects linked to a library";
 
 fn rig(mode: Mode, by: FilterBy) -> (Fixture, Rc<RefCell<LayerFilter>>) {
     let mut initial = LayerFilter::default();
@@ -92,7 +93,7 @@ fn filter_slots_touch_and_release_outside_cancels_for_kind_and_smart_objects() {
             FilterBy::Kind,
             vec![PIXEL, "Filter for adjustment layers", "Filter for type layers", "Filter for shape layers", "Filter for smart objects"],
         ),
-        (FilterBy::SmartObject, vec![LINKED, "Filter for linked smart objects that are missing", "Filter for embedded smart objects"]),
+        (FilterBy::SmartObject, vec![LIBRARY, LINKED, "Filter for linked smart objects that are missing", "Filter for embedded smart objects"]),
     ] {
         let (mut fixture, filter) = rig(Mode::Dark, by);
         let slots: Vec<_> = names.iter().map(|name| fixture.by_label(name).expect("filter slot").rect).collect();
@@ -113,7 +114,7 @@ fn filter_slots_touch_and_release_outside_cancels_for_kind_and_smart_objects() {
         fixture.frame(vec![moved(first.center())]).frame(vec![press(first.center())]).frame(vec![release(first.center())]).settle();
         match by {
             FilterBy::Kind => assert_eq!(filter.borrow().kinds, [FilterKind::Pixel]),
-            FilterBy::SmartObject => assert_eq!(filter.borrow().smart, [SmartKind::Linked]),
+            FilterBy::SmartObject => assert_eq!(filter.borrow().smart, [SmartKind::Library]),
             _ => unreachable!("only the two filter button rows"),
         }
     }

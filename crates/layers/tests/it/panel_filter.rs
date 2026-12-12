@@ -113,6 +113,29 @@ fn the_app_decides_what_only_it_knows() {
     assert_eq!(rig.rows(), ["Linked Logo"]);
 }
 
+/// The Smart Object filter's library button lists nothing among local links, embedded smart objects and other layers,
+/// alone or beside other buttons, while the filter stays on (#18181 in storytold/photocraft).
+#[trial]
+fn the_library_button_lists_no_local_or_embedded_smart_object() {
+    let mut layers = matching_layers();
+    let mut embedded = LayerInfo::new("Embedded Logo", LayerKind::SmartObject);
+    embedded.smart = Some(SmartSource::Embedded);
+    layers.push(embedded);
+    let smart = |kinds: Vec<SmartKind>| {
+        let mut filter = LayerFilter::default();
+        (filter.by, filter.smart) = (FilterBy::SmartObject, kinds);
+        filter
+    };
+    let library = smart(vec![SmartKind::Library]);
+    assert!(library.active(), "the library button turns the filter on");
+    assert!(listed(&library, &layers).is_empty(), "no layer here is linked to a library");
+    for other in [SmartKind::Linked, SmartKind::Embedded] {
+        let alone = listed(&smart(vec![other]), &layers);
+        assert!(!alone.is_empty(), "{other:?} alone lists its smart object");
+        assert_eq!(listed(&smart(vec![SmartKind::Library, other]), &layers), alone, "the library button adds nothing to {other:?}");
+    }
+}
+
 /// The layers of the matching table, top first: a type layer, a group, two pixel layers (the lower one hidden and with
 /// a stroke, Multiply), a Normal group, then a path with effects, a locked shape, a hidden image, a linked smart object
 /// and a hidden guide (their blend key matches no Mode case).
