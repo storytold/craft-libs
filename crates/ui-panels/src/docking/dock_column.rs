@@ -5,7 +5,7 @@
 //! caller's group view. The column registers its edge bands and seams as drop spots of the dock and reports what the
 //! user did; the dock decides what a drop changes.
 
-use super::divider::{self, Divider, Drag};
+use super::divider::{self, Divider, Drag, EdgeReach};
 use super::group::strip_surface;
 use super::{CardInset, DividerKind, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, PanelKey, PanelSpec, Splitter};
 use crate::contract::{
@@ -13,9 +13,9 @@ use crate::contract::{
     ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::menu::GroupItem;
-use crate::runtime::env::Label;
+use crate::runtime::env::{AppValues, Label};
 use crate::runtime::focus::KeyUse;
-use crate::style::{ComponentStyle, Corners, StyleCx, SurfaceEdge, SurfaceKind, SurfaceStyle, UiTokens};
+use crate::style::{ComponentStyle, Corners, FocusLook, StyleCx, SurfaceEdge, SurfaceKind, SurfaceStyle, UiTokens};
 use crate::tabs::PanelTabLook;
 use craft_behavior::divider::{self as push, Segment};
 use craft_behavior::dock::{Column, DockEdge, Group};
@@ -26,6 +26,8 @@ use std::hash::Hash;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod trials;
 
 mod bar;
 mod sizing;
@@ -36,12 +38,15 @@ pub(super) use bar::{BarRecord, CHEVRON, ColumnGrip, bar_band, bar_name, bar_slo
 use sizing::group_sizes;
 pub use sizing::{GroupSize, column_cells, fit_widths, group_heights, scale_widths, stacked, width_bounds};
 
+/// The host's script name for a source's access node.
+type SourceKeyFn<'a, P> = &'a dyn Fn(&super::sources::SourceKind<P>) -> Option<std::sync::Arc<str>>;
+
 const DIVIDER: PartKey = PartKey::new("divider");
 const EDGE: PartKey = PartKey::new("edge");
 
 /// Where a column's bar is. A dock column and a floating window are both one column; the window's title row is the
 /// bar of the column it holds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ColumnBar {
     /// The column shows its own bar (the double arrow and the band that moves the column and opens its menu), the
@@ -160,9 +165,15 @@ impl<P> Outcome for DockColumnOutput<P> {
 pub struct DockColumnStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The ring around the chevron or the divider that has keyboard focus.
+    #[style(focus)]
+    focus: FocusLook,
     sizes: DockSizes,
+    rail_end_pad: f32,
     /// The card of a column shown as one ([`card`](DockColumn::card)).
     card: SurfaceStyle,
+    /// The bar across a card's top beside block tabs ([`card_bar_style`]).
+    card_bar: SurfaceStyle,
 }
 
 /// One column of a side dock: the column bar over the stacked groups of `column`. Show it with
@@ -207,6 +218,9 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// sit inside the card, inset by that on its outer side and by [`DockSizes::card`] on its top and bottom.
     #[prop]
     card: Option<CardInset>,
+    /// The script name the host gives each source's access node; none from the host, no key.
+    #[prop]
+    source_key: Option<SourceKeyFn<'a, P>>,
     /// The look of the dock's panel tabs ([`DockConfig::tab_look`](super::DockConfig::tab_look)): the column's bar
     /// lies on the surface the groups' tab strips do.
     #[prop]
@@ -235,6 +249,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             arrow: ColumnArrow::Collapse,
             within: Rect::NOTHING,
             card: None,
+            source_key: None,
             tab_look: PanelTabLook::Plain,
             laid: None,
             resized: Vec::new(),
@@ -306,6 +321,13 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
         Divider::column_edge(rect, self.edge, (least, most.min((self.within.width() - sizes.least_pane).max(rect.width()))), sizes.reach)
     }
 
+    /// Returns the divider's reach into the end padding of a start-docked rail, limited to half that padding.
+    fn edge_reach(&self, style: &DockColumnStyle) -> Option<f32> {
+        let sizes = &style.sizes;
+        (self.bar == ColumnBar::Own && self.edge == DockEdge::Start && sizes.stepped(self.column, self.spec).is_some())
+            .then_some(sizes.reach.min(style.rail_end_pad) / 2.0)
+    }
+
     /// Takes the width the coordinate `coord` of the inner edge asks for, kept within the divider's travel.
     fn move_edge(&mut self, rect: Rect, divider: &Divider, coord: f32) {
         let width = Divider::column_width(rect, self.edge, coord.clamp(divider.lo, divider.hi));
@@ -339,11 +361,27 @@ pub(crate) fn card_style(cx: &StyleCx<'_>) -> SurfaceStyle {
     SurfaceStyle { radius: UiTokens::corner(cx.tokens.shape.radius.surface), edge: SurfaceEdge::None, shadow: None, ..cx.surface(SurfaceKind::Panel) }
 }
 
+/// The look of a card's bar beside block tabs ([`PanelTabLook::Block`]): the strips' surface with the card's top
+/// corners ([`card_style`]) and square lower corners.
+pub(crate) fn card_bar_style(cx: &StyleCx<'_>) -> SurfaceStyle {
+    let card = UiTokens::corner(cx.tokens.shape.radius.surface);
+    SurfaceStyle { radius: egui::CornerRadius { sw: 0, se: 0, ..card }, ..cx.surface(strip_surface(PanelTabLook::Block)) }
+}
+
 /// Paints a column in `rect` whose content sits in `card`, with its own `bar` if it has one, beside tabs in `look`: the
 /// card over the dock's background where the column is one, else the column's panel surface; the bar on the surface
 /// of the dock's strips. A card's bar is part of the card, unless the strips have a surface of their own
-/// ([`PanelTabLook::Block`]): then it is a square strip across the card's top, and only the card's foot is rounded.
-pub(crate) fn paint_card(ui: &mut PaintUi<'_>, rect: Rect, card: Rect, style: &SurfaceStyle, bar: Option<Rect>, look: PanelTabLook) {
+/// ([`PanelTabLook::Block`]): then the bar is painted in `bar_style` across the card's top, with the card's top
+/// corners, and the card's foot below it takes the card's lower corners.
+pub(crate) fn paint_card(
+    ui: &mut PaintUi<'_>,
+    rect: Rect,
+    card: Rect,
+    style: &SurfaceStyle,
+    bar_style: &SurfaceStyle,
+    bar: Option<Rect>,
+    look: PanelTabLook,
+) {
     let strip = strip_surface(look);
     if card == rect {
         ui.draw().surface(rect, SurfaceKind::Panel, Corners::All);
@@ -353,12 +391,15 @@ pub(crate) fn paint_card(ui: &mut PaintUi<'_>, rect: Rect, card: Rect, style: &S
         return;
     }
     ui.draw().surface(rect, SurfaceKind::Background, Corners::None);
-    match bar.filter(|_| look == PanelTabLook::Block) {
+    match bar.filter(|bar| look == PanelTabLook::Block && bar.height() > 0.0) {
         Some(bar) => {
-            let mut foot = *style;
-            (foot.radius.nw, foot.radius.ne) = (0, 0);
-            ui.draw().surface_styled(card, &foot);
-            ui.draw().surface(bar, strip, Corners::None);
+            // The foot starts at the bar's lower edge.
+            if bar.bottom() < card.bottom() {
+                let mut foot = *style;
+                (foot.radius.nw, foot.radius.ne) = (0, 0);
+                ui.draw().surface_styled(card.with_min_y(bar.bottom()), &foot);
+            }
+            ui.draw().surface_styled(bar, bar_style);
         }
         None => ui.draw().surface_styled(card, style),
     }
@@ -401,7 +442,7 @@ fn body_plan<P>(
     let open = (0..group_sizes.len()).filter(|at| !group_sizes[*at].minimized).collect();
     let mut plan = Plan { bar, body, groups, heights, mins: group_sizes.iter().map(|size| size.min).collect(), open };
     for (key, index, divider) in plan.dividers(body, sizes.reach) {
-        if let Some(Drag::To(coord)) = drags(key, &divider) {
+        if let Some(coord) = drags(key, &divider).and_then(Drag::coord) {
             plan.move_divider(index, coord - divider.at);
         }
     }
@@ -469,7 +510,14 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
     }
 
     fn style(cx: &StyleCx<'_>, _: DockColumnStyleKey<P>) -> DockColumnStyle {
-        DockColumnStyle { metrics: Metrics::new(), sizes: DockSizes::style(cx), card: card_style(cx) }
+        DockColumnStyle {
+            metrics: Metrics::new(),
+            focus: cx.focus_look(),
+            sizes: DockSizes::style(cx),
+            rail_end_pad: cx.tokens.space.pad.control,
+            card: card_style(cx),
+            card_bar: card_bar_style(cx),
+        }
     }
 
     fn sense(&self) -> Sense {
@@ -491,9 +539,22 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             divider::declare(cx, rect, DIVIDER, key, &divider);
         }
         if self.bar == ColumnBar::Own {
-            divider::declare(cx, rect, EDGE, 0, &self.edge_divider(rect, &sizes));
+            let mut edge = self.edge_divider(rect, &sizes);
+            if let Some(reach) = self.edge_reach(cx.style) {
+                // The rail's bar takes the pointer up to the divider, so the divider's hit area grows to the target size
+                // on the far side of the edge only.
+                edge.bar.max.x += (sizes.reach - edge.bar.width()).max(0.0) / 2.0;
+                edge.bar.min.x = edge.bar.min.x.max(edge.at - reach);
+                let _ = divider::declare(cx, rect, EDGE, 0, &edge).exact_hit();
+            } else {
+                divider::declare(cx, rect, EDGE, 0, &edge);
+            }
         }
         self.laid = Some(plan);
+    }
+
+    fn content_env(&self, cx: &Cx<'_, Self>, values: &mut AppValues) {
+        values.set(EdgeReach(self.edge_reach(cx.style).unwrap_or(0.0)));
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -521,7 +582,7 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         }
         if own {
             let edge = self.edge_divider(rect, &sizes);
-            if let Some(Drag::To(coord)) = divider::pointer(cx, EDGE, 0, &edge) {
+            if let Some(coord) = divider::pointer(cx, EDGE, 0, &edge).and_then(Drag::coord) {
                 self.move_edge(rect, &edge, coord);
             }
             if let Some((_, coord)) = divider::keys(cx, EDGE, &[(0, edge)], sizes.step, sizes.jump) {
@@ -537,7 +598,7 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         // Painted here, not as the container's surface, which lies over what `paint` draws.
         let card = self.inner(cx.rect, cx.flow.is_rtl(), &cx.style.sizes);
         let bar = (self.bar == ColumnBar::Own).then_some(plan.bar);
-        paint_card(ui, cx.rect, card, &cx.style.card, bar, self.tab_look);
+        paint_card(ui, cx.rect, card, &cx.style.card, &cx.style.card_bar, bar, self.tab_look);
         if self.bar == ColumnBar::Own && self.arrow.shown() {
             paint_chevron(ui, self.edge, self.arrow, true, cx.flow.is_rtl(), &cx.words::<DockWords>());
         }
@@ -569,12 +630,21 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         let words = cx.words::<DockWords>();
         let sizes = cx.style.sizes;
         let Some(plan) = self.laid.as_ref() else { return };
+        // The nodes the column's divider sources name (`DockColumnOutput::dividers`) carry the host's whole keys.
+        let host_key = |kind: DividerKind<P>| self.source_key.and_then(|source_key| source_key(&super::sources::SourceKind::Divider(kind)));
         for (key, _, divider) in plan.dividers(plan.divider_room(cx.rect, cx.flow.is_rtl()), sizes.reach) {
-            divider::describe(access, DIVIDER, key, &divider, words.resize.as_str(), sizes.step);
+            let node = divider::describe(access, DIVIDER, key, &divider, words.resize.as_str(), sizes.step);
+            let index = usize::try_from(key).unwrap_or(usize::MAX);
+            if let Some(name) = self.anchor(index).and_then(|anchor| host_key(DividerKind::Groups(anchor.clone()))) {
+                node.full_key(name);
+            }
         }
         if self.bar == ColumnBar::Own {
             let edge = self.edge_divider(cx.rect, &sizes);
-            divider::describe(access, EDGE, 0, &edge, words.resize.as_str(), sizes.step);
+            let node = divider::describe(access, EDGE, 0, &edge, words.resize.as_str(), sizes.step);
+            if let Some(name) = self.anchor(0).and_then(|first| host_key(DividerKind::ColumnEdge(first.clone()))) {
+                node.full_key(name);
+            }
             if self.arrow.shown() {
                 describe_chevron(access, &self.arrow.name(&words, true));
             }

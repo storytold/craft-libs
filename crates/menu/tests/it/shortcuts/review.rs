@@ -44,6 +44,32 @@ fn review_rig() -> Rig {
     rig
 }
 
+/// In a short window the review's buttons stand above the bars: the browsing header, which a review disables, gives
+/// its room to the review.
+#[trial]
+fn a_review_in_a_short_window_keeps_its_buttons_above_the_bars() {
+    let mut rig = review_rig();
+    rig.fixture.window(egui::vec2(1000.0, 180.0));
+    rig.fixture.settle();
+    let bars = rig.find("Undo").rect.top();
+    for label in ["Import", "Cancel Import"] {
+        let button = rig.find(label).rect;
+        assert!(button.top() >= 0.0 && button.bottom() <= bars, "{label} at {button:?} is not above the bars at {bars}");
+    }
+    assert!(!rig.has("Search by key"), "the browsing header is not shown during a review");
+
+    rig.click("Cancel Import");
+    assert!(rig.has("Search by key"), "Cancel Import, pressed in the short window, goes back to browsing");
+
+    let mut rig = review_rig();
+    rig.fixture.window(egui::vec2(1000.0, 180.0));
+    rig.fixture.settle();
+    let before = rig.bindings("file.save");
+    rig.click("Import");
+    let after = rig.bindings("file.save");
+    assert!(after != before && after.iter().any(|b| b.ends_with("Cmd+S")), "Import, pressed in the short window, gives Save {after:?}");
+}
+
 /// Only the lines in view are drawn: a review of several hundred entries holds a few include boxes, not one per entry.
 #[trial]
 fn a_large_review_draws_only_the_rows_in_view() {

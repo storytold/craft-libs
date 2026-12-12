@@ -844,10 +844,11 @@ mod tests {
         });
         let mut client = Client::connect(&server.record).unwrap();
         let started = Instant::now();
-        let got = client.next_event(Some(Duration::from_millis(300))).unwrap();
+        // The peer closes after 800 ms. A `next_event` that ignores its 300 ms timeout reads until
+        // that close and fails with `Closed` instead of returning `None`.
+        let got = client.next_event(Some(Duration::from_millis(300)));
         let elapsed = started.elapsed();
-        assert!(got.is_none());
+        assert!(matches!(got, Ok(None)), "{got:?}");
         assert!(elapsed >= Duration::from_millis(200), "returned too fast: {elapsed:?}");
-        assert!(elapsed < Duration::from_secs(5), "waited too long: {elapsed:?}");
     }
 }

@@ -5,10 +5,12 @@ use craft_theme::Srgba;
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    Animation, ColorTableEdit, ColorTableEvent, HostedSaveForWeb, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions, WebFormat,
-    WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
+    Animation, ColorTableEdit, ColorTableEvent, HostedSaveForWeb, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions, TableMarks,
+    WebFormat, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
 };
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::access::NodeKey;
+use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::load::SizedTexture;
 use egui::{Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use std::cell::RefCell;
@@ -172,20 +174,162 @@ fn gif(colors: u16) -> SaveForWebOptions {
 /// The colours of the palette the shown encode reports.
 const PALETTE: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
 
-/// Answers the encode the dialog asked for with `PALETTE` and selects the Optimized pane, which shows the Color Table.
-fn show_palette(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture) {
+/// Answers the encode with the given colours and selects the Optimized pane, which shows the Color Table.
+fn show_palette_with(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture, palette: &[[u8; 3]]) {
     let wanted = host.borrow_mut().get_mut::<HostedSaveForWeb>().map(HostedSaveForWeb::wanted_variants).expect("open");
     let revision = wanted.first().map_or(1, |want| want.request.revision);
-    let variant = WebVariant::new(0, revision, texture(), 1000).colors(4).palette(PALETTE.to_vec());
+    let variant = WebVariant::new(0, revision, texture(), 1000).colors(palette.len() as u16).palette(palette.to_vec());
     host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_variant(variant);
     fixture.settle();
     select_optimized_pane(fixture);
+}
+
+/// Answers the encode the dialog asked for with `PALETTE` and selects the Optimized pane, which shows the Color Table.
+fn show_palette(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture) {
+    show_palette_with(host, fixture, &PALETTE);
 }
 
 /// The colour table events the dialog filed since the last call.
 fn table_events(host: &Rc<RefCell<DialogHost>>) -> Vec<(ColorTableEdit, Vec<[u8; 3]>)> {
     let events = host.borrow_mut().get_mut::<HostedSaveForWeb>().map(HostedSaveForWeb::take_table_events).expect("the dialog is open");
     events.into_iter().map(|event: ColorTableEvent| (event.edit, event.colors)).collect()
+}
+
+/// Reports `colors` as the host's web-shifted colours.
+fn report_web_shifted(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture, colors: Vec<[u8; 3]>) {
+    let mut marks = TableMarks::default();
+    marks.web_shifted = Some(colors);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_marks(marks);
+    fixture.settle();
+}
+
+/// Sets the Color Table's selection to the colours named by `hexes`.
+fn select_table_colors(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture, hexes: serde_json::Value) {
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "colorSelection", hexes).unwrap();
+    fixture.settle();
+}
+
+#[trial]
+fn the_web_shift_button_follows_the_selected_colors_reported_by_the_host() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8));
+    let (host, mut fixture) = open(web);
+    let set_web_shifted = |colors| {
+        let mut marks = TableMarks::default();
+        marks.web_shifted = Some(colors);
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_marks(marks);
+    };
+    set_web_shifted(Vec::new());
+    let mut palette = PALETTE;
+    let source = [220, 210, 196];
+    palette[1] = source;
+    show_palette_with(&host, &mut fixture, &palette);
+    let cell = fixture.by_label("1 #dcd2c4").expect("the unshifted entry");
+    fixture.click(&cell).settle();
+
+    assert!(fixture.by_label("Unshift Colors").is_none(), "an unshifted selection offers Shift");
+    let shift = fixture.by_label("Shift to Web Palette").expect("the Shift button");
+    fixture.click(&shift).settle();
+    assert_eq!(table_events(&host), [(ColorTableEdit::WebShift, vec![source])]);
+
+    let shifted = [204, 204, 204];
+    palette[1] = shifted;
+    set_web_shifted(vec![shifted]);
+    show_palette_with(&host, &mut fixture, &palette);
+    let cell = fixture.by_label("1 #cccccc").expect("the shifted entry");
+    fixture.click(&cell).settle();
+    assert!(fixture.by_label("Shift to Web Palette").is_none(), "a shifted selection offers Unshift");
+    let unshift = fixture.by_label("Unshift Colors").expect("the Unshift button");
+    fixture.click(&unshift).settle();
+    assert_eq!(table_events(&host), [(ColorTableEdit::Unshift, vec![shifted])]);
+
+    // With a hand-shifted swatch in the selection, both web actions are still available.
+    let hand_shifted = palette[2];
+    let mut marks = TableMarks::default();
+    marks.web_shifted = Some(vec![shifted]);
+    marks.shifted = vec![([0x99, 0x88, 0x77], hand_shifted)];
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_marks(marks);
+    fixture.settle();
+    let set_selection = |fixture: &Fixture, colors| {
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "colorSelection", colors).unwrap();
+    };
+    let unshift = fixture.by_label("Unshift Colors").expect("the shifted selection offers Unshift");
+    fixture.access(AccessActionKind::Focus, &unshift).idle(1);
+    set_selection(&fixture, serde_json::json!(["#cccccc", "#0000ff"]));
+    fixture.settle();
+    assert!(fixture.by_label("Shift to Web Palette").is_some(), "a mixed selection still offers Shift");
+    let unshift = fixture.by_label("Unshift Colors").expect("a mixed selection also offers Unshift");
+    assert_eq!(fixture.focused().map(NodeKey::of), Some(unshift.node), "Unshift keeps focus as Shift appears");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(table_events(&host), [(ColorTableEdit::Unshift, vec![shifted])]);
+    assert_eq!(fixture.focused().map(NodeKey::of), Some(unshift.node), "Unshift keeps focus while the host still shows it");
+
+    set_web_shifted(Vec::new());
+    fixture.settle();
+    assert!(fixture.by_label("Unshift Colors").is_none());
+    let shift = fixture.by_label("Shift to Web Palette").expect("Shift stays in the toolbar");
+    assert_eq!(fixture.focused().map(NodeKey::of), Some(shift.node), "keyboard focus stays in the palette toolbar");
+
+    set_web_shifted(vec![shifted]);
+    fixture.settle();
+    let unshift = fixture.by_label("Unshift Colors").expect("mixed selection restored");
+    fixture.access(AccessActionKind::Focus, &unshift).idle(1);
+    set_selection(&fixture, serde_json::json!([]));
+    fixture.settle();
+    let menu = fixture.by_label("Color Table Menu").expect("the menu remains available");
+    assert_eq!(fixture.focused().map(NodeKey::of), Some(menu.node), "clearing the selection keeps focus in the toolbar");
+
+    set_web_shifted(Vec::new());
+    set_selection(&fixture, serde_json::json!(["#cccccc"]));
+    fixture.settle();
+    let shift = fixture.by_label("Shift to Web Palette").expect("the unshifted selection offers Shift");
+    fixture.access(AccessActionKind::Focus, &shift).idle(1);
+    set_selection(&fixture, serde_json::json!([]));
+    fixture.settle();
+    let menu = fixture.by_label("Color Table Menu").expect("the menu remains available");
+    assert_eq!(fixture.focused().map(NodeKey::of), Some(menu.node), "disabling a focused Shift keeps focus in the toolbar");
+}
+
+#[trial]
+fn a_host_that_reports_no_web_shift_state_keeps_both_web_actions() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8));
+    let (host, mut fixture) = open(web);
+    show_palette(&host, &mut fixture);
+    select_table_colors(&host, &mut fixture, serde_json::json!(["#ff0000"]));
+    assert!(fixture.by_label("Shift to Web Palette").is_some(), "Shift shows without the host's web-shift state");
+    let unshift = fixture.by_label("Unshift Colors").expect("Unshift shows without the host's web-shift state");
+    fixture.click(&unshift).settle();
+    assert_eq!(table_events(&host), [(ColorTableEdit::Unshift, vec![[255, 0, 0]])], "Unshift sends the whole selection");
+}
+
+#[trial]
+fn unshift_on_a_mixed_selection_leaves_the_colors_that_are_not_web_shifted() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8));
+    let (host, mut fixture) = open(web);
+    show_palette(&host, &mut fixture);
+    report_web_shifted(&host, &mut fixture, vec![[0, 255, 0]]);
+    select_table_colors(&host, &mut fixture, serde_json::json!(["#ff0000", "#00ff00"]));
+    let shift = fixture.by_label("Shift to Web Palette").expect("a mixed selection offers Shift");
+    fixture.click(&shift).settle();
+    assert_eq!(table_events(&host), [(ColorTableEdit::WebShift, vec![[255, 0, 0], [0, 255, 0]])], "Shift sends the whole selection");
+    let unshift = fixture.by_label("Unshift Colors").expect("a mixed selection offers Unshift");
+    fixture.click(&unshift).settle();
+    assert_eq!(table_events(&host), [(ColorTableEdit::Unshift, vec![[0, 255, 0]])], "Unshift sends only the web-shifted colour");
+}
+
+#[trial]
+fn a_focused_unshift_that_goes_away_hands_focus_to_shift() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8));
+    let (host, mut fixture) = open(web);
+    show_palette(&host, &mut fixture);
+    report_web_shifted(&host, &mut fixture, vec![[255, 0, 0]]);
+    select_table_colors(&host, &mut fixture, serde_json::json!(["#ff0000"]));
+    assert!(fixture.by_label("Shift to Web Palette").is_none(), "a web-shifted selection offers Unshift alone");
+    let unshift = fixture.by_label("Unshift Colors").expect("the Unshift button");
+    fixture.access(AccessActionKind::Focus, &unshift).idle(1);
+    report_web_shifted(&host, &mut fixture, Vec::new());
+    assert!(fixture.by_label("Unshift Colors").is_none(), "an unshifted selection offers Shift alone");
+    let shift = fixture.by_label("Shift to Web Palette").expect("the Shift button");
+    assert_eq!(fixture.focused().map(NodeKey::of), Some(shift.node), "focus moves to Shift");
 }
 
 #[trial]
@@ -320,6 +464,40 @@ fn enter_in_the_optimize_rows_files_the_search_and_never_saves() {
     assert!(host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::pick_path).is_some(), "with the rows closed Enter saves");
 }
 
+// While the Desired File Size holds text the field refuses (not a number, or empty), the Optimize rows' OK and Enter in
+// the field file no search with the size the rows held before; once the text parses, OK files the typed size.
+#[trial]
+fn the_optimize_rows_file_nothing_while_the_size_text_is_refused() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).optimize());
+    let opener = fixture.by_label("Optimize to File Size…").expect("the Optimize button");
+    fixture.click(&opener).idle(4);
+    assert!(host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").take_optimize_open(), "opening the rows asks for the opening size");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_optimize_start(Some(48 * 1024));
+    fixture.idle(4);
+    let request = |host: &Rc<RefCell<DialogHost>>| host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::take_optimize_request);
+
+    for (text, what) in [("abc", "text that is not a number"), ("", "an empty field")] {
+        let field = fixture.by_label("Desired File Size (K)").expect("the Desired File Size field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).type_text(text);
+        fixture.idle(2);
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert!(request(&host).is_none(), "Enter in the field files nothing while it holds {what}");
+        let ok = fixture.by_label("OK").expect("the rows' OK");
+        fixture.click(&ok).idle(4);
+        assert!(request(&host).is_none(), "OK files nothing while the field holds {what}");
+    }
+
+    let field = fixture.by_label("Desired File Size (K)").expect("the Desired File Size field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("20");
+    fixture.idle(2);
+    let ok = fixture.by_label("OK").expect("the rows' OK");
+    fixture.click(&ok).idle(4);
+    let filed = request(&host).expect("OK files the search once the text parses");
+    assert_eq!(filed.desired_k, 20.0, "the search asks for the typed size");
+}
+
 /// The frame the animation shows after the host's passes.
 fn frame_of(host: &Rc<RefCell<DialogHost>>) -> u32 {
     host.borrow_mut().get_mut::<HostedSaveForWeb>().map(|web| web.frame()).expect("the dialog is open")
@@ -438,4 +616,136 @@ fn a_palette_answer_in_a_measured_frame_shifts_the_entry_once() {
     fixture.idle(4);
     let shift = (ColorTableEdit::Shift([255, 0, 255]), vec![[0, 255, 0]]);
     assert_eq!(table_events(&host), vec![shift], "the answer shifts the opened entry's colour once");
+}
+
+/// The rects of the preview panes the view shows, found by their accessible names (`{pane}: {first}, {second}`).
+fn pane_rects(fixture: &Fixture) -> Vec<Rect> {
+    let tree = fixture.tree();
+    let is_pane = |name: &str| (name.starts_with("Original") || name.starts_with("Optimized")) && name.contains(": ");
+    tree.keys().into_iter().filter(|key| tree.name_of(*key).is_some_and(is_pane)).filter_map(|key| fixture.target(key)).map(|t| t.rect).collect()
+}
+
+/// In a window that holds the settings, the panes take the height of the dialog below the zoom row, so they reach down
+/// beside the Image Size rows, and 4-Up splits that height between its two rows of panes.
+#[trial]
+fn the_preview_panes_take_the_height_beside_the_settings() {
+    let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    for (view, count) in [("2-Up", 2), ("4-Up", 4)] {
+        let tab = fixture.by_label(view).expect("the view tab");
+        fixture.click(&tab).idle(4);
+        let percent = fixture.by_label("Percent").expect("the Image Size rows").rect;
+        let panes = pane_rects(&fixture);
+        assert_eq!(panes.len(), count, "{view} shows {count} panes");
+        let bottom = panes.iter().map(|pane| pane.bottom()).fold(f32::MIN, f32::max);
+        assert!(bottom > percent.top(), "{view}: the panes end at {bottom}, above the Percent row at {}", percent.top());
+        let top = panes.iter().map(|pane| pane.top()).fold(f32::MAX, f32::min);
+        let (upper, lower): (Vec<&Rect>, Vec<&Rect>) = panes.iter().partition(|pane| pane.top() <= top + 0.5);
+        assert_eq!(upper.len(), 2, "{view}: two panes to a row");
+        assert!(lower.iter().all(|pane| upper.iter().all(|up| pane.top() >= up.bottom())), "{view}: the second row is below the first");
+    }
+}
+
+/// The last caption line of the Original pane for `IMAGE`.
+const ORIGINAL_CAPTION: &str = "poster.psd  ·  200 × 100 px";
+
+/// Turns the wheel by `dy` in several frames with the pointer at `pos`.
+fn wheel_at(fixture: &mut Fixture, pos: Pos2, dy: f32) {
+    fixture.frame(vec![pointer::moved(pos)]);
+    for _ in 0..4 {
+        fixture.frame(vec![pointer::wheel(dy)]);
+    }
+    fixture.settle();
+}
+
+/// In a window shorter than the settings, the settings scroll alone: the view tabs, the panes and their captions stay
+/// whole in view.
+#[trial]
+fn the_previews_stay_in_view_while_the_settings_scroll() {
+    let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    fixture.window(vec2(1000.0, 520.0)).idle(4);
+    // The zoom field, the dialog's first field, takes the wheel while it has the focus.
+    fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    for (view, count) in [("Original", 1), ("2-Up", 2)] {
+        let tab = fixture.by_label(view).expect("the view tab");
+        fixture.click(&tab).idle(4);
+        let caption_in_view = |fixture: &Fixture| {
+            let seen = fixture.texts().iter().any(|run| run.text == ORIGINAL_CAPTION && run.clip.expand(0.5).contains_rect(run.rect));
+            assert!(seen, "{view}: the caption is in view");
+        };
+        caption_in_view(&fixture);
+        let footer = fixture.by_label("Save…").expect("the Save button").rect;
+        let panes = pane_rects(&fixture);
+        assert_eq!(panes.len(), count, "{view} shows {count} panes");
+        assert!(panes.iter().all(|pane| pane.bottom() < footer.top()), "{view}: the panes {panes:?} end above the buttons at {footer:?}");
+
+        let format = fixture.by_label("Format").expect("the Format row").rect;
+        // Over the column's empty side: a wheel over a row steps its control.
+        let left = fixture.texts().iter().find(|run| run.text == "Image Size").expect("the Image Size heading").rect.left();
+        let side = pos2(left + 4.0, format.center().y);
+        wheel_at(&mut fixture, side, -120.0);
+        let scrolled = fixture.by_label("Format").expect("the Format row").rect;
+        assert!(scrolled.top() < format.top(), "{view}: the settings scroll");
+        let after = pane_rects(&fixture);
+        assert_eq!(after, panes, "{view}: the panes stay where they are");
+        assert_eq!(fixture.by_label(view).expect("the view tab").rect, tab.rect, "{view}: the tabs stay where they are");
+        caption_in_view(&fixture);
+        wheel_at(&mut fixture, side, 120.0);
+    }
+
+    // Four panes too tall for the window scroll apart from the settings.
+    let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&tab).idle(4);
+    fixture.window(vec2(1000.0, 420.0)).idle(4);
+    let tab = fixture.by_label("4-Up").expect("the 4-Up tab").rect;
+    let format = fixture.by_label("Format").expect("the Format row").rect;
+    let first = pane_rects(&fixture).into_iter().min_by(|a, b| a.top().total_cmp(&b.top())).expect("the first pane");
+    wheel_at(&mut fixture, first.center(), -120.0);
+    let footer = fixture.by_label("Save…").expect("the Save button").rect;
+    let last = pane_rects(&fixture).iter().map(|pane| pane.bottom()).fold(f32::MIN, f32::max);
+    assert!(last < footer.top(), "the last pane at {last} scrolls above the buttons at {footer:?}");
+    assert_eq!(fixture.by_label("4-Up").expect("the 4-Up tab").rect, tab, "the tabs stay where they are");
+    assert_eq!(fixture.by_label("Format").expect("the Format row").rect, format, "the settings stay where they are");
+}
+
+/// A fitted view's zoom field reads the scale the panes show their picture at, also when a run of the pass only
+/// measures the dialog.
+#[trial]
+fn the_zoom_field_reads_the_fitted_scale() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut measured = super::hosted::measured_fixture(&host);
+    host.borrow_mut().open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    measured.idle(10);
+    let (_, shown_once) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    for (kind, mut fixture) in [("measured", measured), ("shown once", shown_once)] {
+        let tab = fixture.by_label("2-Up").expect("the 2-Up tab");
+        fixture.click(&tab).idle(4);
+        let well = pane_rects(&fixture)[0].size();
+        let fitted = (well.x / IMAGE.width as f32).min(well.y / IMAGE.height as f32) * 100.0;
+        let field = fixture.by_label("Zoom").expect("the zoom field").rect;
+        let text = fixture.texts().iter().find(|run| field.contains(run.rect.center())).expect("the zoom shows").text.clone();
+        let read: f32 = text.trim_end_matches('%').trim().parse().expect("a percentage");
+        assert!((read - fitted).abs() < 1.0, "{kind}: the field reads {text} over a fit of {fitted}%");
+    }
+}
+
+/// The dialog's rect: the largest layer shown.
+fn dialog_rect(fixture: &Fixture) -> Rect {
+    craft_ui::testing::snapshot::layer_rects(fixture.ctx()).into_iter().max_by(|a, b| a.area().total_cmp(&b.area())).expect("the dialog is shown")
+}
+
+/// A view with fewer panes keeps the dialog's size, and the user can make it bigger by its edge (photocraft#21264).
+#[trial]
+fn the_dialog_keeps_its_size_across_views_and_resizes_by_its_edge() {
+    let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let tab = fixture.by_label("2-Up").expect("the 2-Up tab");
+    fixture.click(&tab).idle(4);
+    let two_up = dialog_rect(&fixture);
+    let tab = fixture.by_label("Original").expect("the Original tab");
+    fixture.click(&tab).idle(4);
+    let one_pane = dialog_rect(&fixture);
+    assert!((one_pane.width() - two_up.width()).abs() < 0.5, "one pane keeps the width: {one_pane:?} after {two_up:?}");
+
+    fixture.drag_at(pos2(one_pane.right() - 1.0, one_pane.center().y), vec2(120.0, 0.0)).idle(4);
+    let dragged = dialog_rect(&fixture);
+    assert!(dragged.width() > one_pane.width() + 60.0, "the right edge widens the dialog: {dragged:?} from {one_pane:?}");
 }

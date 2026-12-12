@@ -74,3 +74,13 @@ fn check_failed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     dialog.set_status(Status::Failed("Could not reach api.github.com: connection timed out.".into()));
     dialog.present(ui).0.into()
 }
+
+/// An app with PdfCraft's red accent, as an updater passes it.
+static BRANDED: crate::app::App = crate::app::App { accent: Some([0xb7, 0x02, 0x28]), ..crate::suite::PDFCRAFT };
+
+#[story(UpdatePromptDialog, covers = [], drive = Drive::Never)]
+fn prompt_branded(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let mut dialog = UpdatePromptDialog::new(release(), "1.0.0", true);
+    dialog.set_app(&BRANDED);
+    dialog.present(ui).0.into()
+}

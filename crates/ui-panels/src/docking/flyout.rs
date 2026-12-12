@@ -5,6 +5,7 @@ use crate::contract::{
     BodyCx, Common, Component, Container, ContainerProps, Cx, Mount, NoValue, Outcome, Overlay, OverlayUi, Pad, PaintUi, PopupHandle, Role,
     SizeLimits, Sizing,
 };
+use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::style::{ComponentStyle, Corners, StyleCx, SurfaceKind};
 use craft_behavior::overlay::Side;
 use craft_behavior::{Metrics, Sense};
@@ -51,12 +52,19 @@ impl Outcome for FlyoutOutput {
 
 /// A popup beside an iconic column, on the side of the canvas, whose top left the caller places. Escape closes it; with
 /// Auto-Collapse Iconic Panels a press outside it and the focus leaving it close it too. Its body is measured at the
-/// flyout's width first: the flyout is as tall as the body measures within the room below its top, and at least its
-/// `size`'s height, and the body then shows in the rect that takes.
+/// flyout's width first: the flyout is as tall as the body measures, at most the height of `within`, and at least its
+/// `size`'s height, and the body then shows in the rect that takes. A flyout that fits below its top stays there; one
+/// taller than the room below its top moves up by what it overflows and no further, its bottom on `within`'s (the
+/// layer's keep rule moves it the least distance into its bounds), and only one taller than `within` starts at
+/// `within`'s top and scrolls.
 ///
 /// The user resizes it by its top and bottom edges, the edge away from the column and the two corners there; the
 /// column side stays. The flyout keeps no rect of its own: each step comes back in [`FlyoutShown::placed`] and the
 /// caller places the next pass from it.
+///
+/// It stands among the floating windows, in their order: a flyout opened after a window is drawn over it and takes
+/// the presses there, and pressing the window brings it back in front. The menus opened from a flyout stand above
+/// every window.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container, unregistered)]
 pub struct Flyout {
@@ -82,7 +90,9 @@ impl Flyout {
     /// A flyout at least `size` that opens on the side `opens` of its column, in reading order (`Side::Start` or
     /// `Side::End`), closing on a press outside it and when the focus leaves it if `auto_collapse`.
     pub fn new(opens: Side, size: Vec2, auto_collapse: bool) -> Self {
-        let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(Pad::None).sizing(Sizing::Content);
+        // The group inside marks the body, so the flyout's first focus goes to the panel's body, not to a button in the
+        // group's header.
+        let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(Pad::None).sizing(Sizing::Content).passes_body(true);
         Flyout { common: Common::new(), props, opens, size, auto_collapse, within: Rect::EVERYTHING, least: Vec2::ZERO, docked: false, placed: None }
     }
 
@@ -105,8 +115,10 @@ impl Flyout {
         let bounded = self.within.is_finite();
         let least = if bounded { self.least.min(self.within.size().max(Vec2::ZERO)) } else { self.least };
         // A float place as well as the caller's position: the placement pins no edge, so the edge set alone decides
-        // the grips. The host's binding opens and closes the flyout, so a command leaves it open.
+        // the grips. The host's binding opens and closes the flyout, so a command leaves it open. The flyout opens with
+        // the focus on its panel's first control, not in a text field, so the app's shortcuts keep working.
         let overlay = Overlay::popover()
+            .focus(FocusPolicy::POPUP.initial(Initial::Control))
             .place(Place::Float(FloatPlace::at(top_left)))
             .placed_at(top_left)
             .size_limits(SizeLimits::at_least(least))
@@ -117,8 +129,10 @@ impl Flyout {
                     .focus_left(self.auto_collapse)
                     .commands(false),
             )
-            .body_scroll(false);
-        if bounded { overlay.bounds(self.within) } else { overlay }
+            .body_scroll(false)
+            .among_windows(true);
+        // Nothing the flyout paints, its shadow included, shows past its bounds: a bar below a dock keeps its pixels.
+        if bounded { overlay.bounds(self.within).clip_to_bounds(true) } else { overlay }
     }
 
     /// Shows the flyout as the layer of `popup` while it is open, its top left at `anchor` (a point, or a rect's top
@@ -140,8 +154,9 @@ impl Flyout {
             }
         };
         let size = self.size;
-        // A body measures no taller than the room below the top, inside the bounds.
-        let room = (self.within.bottom() - top_left.y).max(size.y);
+        // A body measures no taller than the bounds: a flyout that does not fit below its top moves up by its overflow
+        // alone, so only a body taller than the bounds is limited to them.
+        let room = self.within.height().max(size.y);
         let overlay = self.overlay(top_left, ui.is_rtl());
         self.props = self.props.mount(Mount::Layer(overlay));
         let shown = ui.show_container(popup, self, |ui, cx| {
