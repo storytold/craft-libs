@@ -524,16 +524,18 @@ impl<F: Clone> Dpb<F> {
                         .iter()
                         .enumerate()
                         .find_map(|(i, e)| views.iter().find(|&&p| marked(e, p, RefMark::Short) && pic_num(e, p) == pn).map(|&p| (i, p)));
+                    // The picture is missing (a loss, or a start in the middle of the stream): the
+                    // operation does nothing, as an MMCO 1 or 2 without its picture, and the index
+                    // stays with the picture that has it.
+                    let Some((t, p)) = target else { continue };
                     for (i, e) in self.entries.iter_mut().enumerate() {
                         // a field of the same frame as the target keeps its long-term index
-                        let own_frame = field.is_some() && target.is_some_and(|(t, _)| t == i);
+                        let own_frame = field.is_some() && t == i;
                         if e.any_field(RefMark::Long) && e.long_term_frame_idx == m.long_term_frame_idx && !own_frame {
                             e.unmark(RefMark::Long);
                         }
                     }
-                    if let Some((i, p)) = target
-                        && let Some(e) = self.entries.get_mut(i)
-                    {
+                    if let Some(e) = self.entries.get_mut(t) {
                         match p {
                             None => e.set_mark(RefMark::Long),
                             Some(p) => {
@@ -1080,6 +1082,33 @@ mod tests {
         sh.mmcos = vec![mmco(1, 1), mmco(3, 1)];
         assert!(store_field(&mut dpb, &sh, 10, 11, 4, &mut out).is_err());
         assert_eq!(marks(&dpb)[..2], before[..]);
+    }
+
+    /// An MMCO 3 whose short-term picture is missing changes nothing: the long-term index it names
+    /// stays with the picture that has it, and the current picture is stored, for a frame and for a
+    /// field.
+    #[test]
+    fn an_mmco_3_without_its_picture_takes_no_long_term_index() {
+        // difference_of_pic_nums_minus1 for a frame (picNumX 1) and for a top field (picNumX 4: the
+        // bottom field of frame_num 2, which is not a reference)
+        for (field_pic, marks, difference_of_pic_nums_minus1) in [(false, [L, L], 2), (true, [L, U], 4)] {
+            let mut dpb: Dpb<u32> = Dpb::new();
+            dpb.max_long_term_frame_idx = Some(0);
+            dpb.entries.push(entry(1, 2, marks, [2, 2]));
+            let mut sh = if field_pic { field_slice(4, false, true, SliceType::P) } else { reference_slice() };
+            sh.frame_num = 4;
+            sh.adaptive_ref_pic_marking = true;
+            sh.mmcos =
+                vec![Mmco { op: 3, difference_of_pic_nums_minus1, long_term_pic_num: 0, long_term_frame_idx: 0, max_long_term_frame_idx_plus1: 0 }];
+            let mut out = Vec::new();
+            if field_pic {
+                store_field(&mut dpb, &sh, 2, 8, 4, &mut out).unwrap();
+            } else {
+                dpb.store_picture(&sh, 2, 8, (16, 4), meta(), &mut out).unwrap();
+            }
+            let stored = if field_pic { [S, U] } else { [S, S] };
+            assert_eq!(dpb.entries.iter().map(|e| (e.frame, e.field_mark)).collect::<Vec<_>>(), [(1, marks), (2, stored)]);
+        }
     }
 
     #[test]
