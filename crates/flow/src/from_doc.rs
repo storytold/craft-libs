@@ -296,14 +296,16 @@ pub fn tabs_from_indent(doc: &Document) -> bool {
 
 /// [`Para::extra`] of a paragraph for `opts`: all of [`para_extra`] with [`FlowOpts::paras`].
 /// Without it, only what every writer needs: widow control off for a tracked flow (RTF's
-/// writer), and an exclusion from line numbering for any format that numbers lines (RTF
-/// `\noline`).
+/// writer), and an exclusion from line numbering, the paragraph's own or its style's, for any
+/// format that numbers lines (RTF `\noline`); those writers don't carry the paragraph's
+/// style. A paragraph turning its style's exclusion off is numbered.
 fn flow_para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps, opts: FlowOpts) -> Option<Box<craft_wordmodel::props::ParaProps>> {
     if opts.paras {
         return para_extra(doc, p);
     }
-    let widow_off = opts.tracked && !doc.styles.resolve_para(p).widow_control;
-    let noline = p.suppress_line_numbers == Some(true);
+    let resolved = doc.styles.resolve_para(p);
+    let widow_off = opts.tracked && !resolved.widow_control;
+    let noline = resolved.suppress_line_numbers;
     (widow_off || noline).then(|| {
         Box::new(craft_wordmodel::props::ParaProps {
             widow_control: widow_off.then_some(false),
@@ -918,7 +920,8 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                 (li.list, li.label) = (0, None);
             }
             // Direction resolved like the current paragraph's: the old properties' own `w:bidi`, else
-            // the style's. Widow control is carried the same way, so a rejected change restores it.
+            // the style's. Widow control and the exclusion from line numbering are carried the same way, so
+            // a rejected change restores them.
             let rtl = doc.styles.resolve_para(&c.old).bidi;
             let old = Para {
                 kind,
