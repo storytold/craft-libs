@@ -420,7 +420,7 @@ fn the_dialogs_rgb_fields_show_the_hosts_working_values() {
 /// double click, which typing into the field does not report.
 #[trial]
 fn a_channel_rows_show_returns_its_edit_and_show_with_units_adds_the_units_cell() {
-    let rule = ChannelRule { range: 0.0..=100.0, step: 1.0, decimals: 0, round_trip_f32: false, track_range: None };
+    let rule = ChannelRule::ALPHA;
     /// Each edit: the row, the value and whether the units cell was double-clicked.
     type Seen = Rc<RefCell<Vec<(&'static str, f64, bool)>>>;
     let got: Seen = Rc::default();
@@ -459,7 +459,7 @@ fn a_channel_rows_show_returns_its_edit_and_show_with_units_adds_the_units_cell(
 /// with at least the field's decimals for plain numbers, and more where an end needs them.
 #[trial]
 fn a_units_cell_reads_the_units_of_its_row() {
-    let rule = |end: f64, decimals: u8| ChannelRule { range: 0.0..=end, step: 1.0, decimals, round_trip_f32: false, track_range: None };
+    let rule = |end: f64, decimals: u8| ChannelRule { range: 0.0..=end, decimals, ..ChannelRule::ALPHA };
     let mut fixture = Fixture::new(move |ui| {
         let _ = ChannelRow::new("Hue", Bind::given(40.0), rule(360.0, 0)).unit(ChannelUnit::Degrees).show_with_units(ui);
         let _ = ChannelRow::new("Black", Bind::given(40.0), rule(100.0, 0)).unit(ChannelUnit::Text("ink")).show_with_units(ui);

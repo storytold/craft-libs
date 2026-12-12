@@ -150,6 +150,35 @@ fn a_fractional_size_fits_inside_the_narrow_edit_panel() {
     assert!((wider.width() - field.width()).abs() < 1.0, "a wider panel should give its extra room to the family name");
 }
 
+/// Both numeric fields must fit the sidebar, including the trailing button that opens the scale presets.
+#[trial]
+fn horizontal_scale_presets_fit_the_edit_sidebar() {
+    let mut fixture = Fixture::new(|ui| {
+        let character = CharacterValues { horizontal_scale: Some(100.0), char_spacing: Some(0.0), ..Default::default() };
+        FormatText::new("Format text", &character, &ParagraphValues::default(), &[])
+            .scale_presets(&[75.0, 100.0])
+            .char_spacing_presets(&[0.0, 6.0])
+            .show(ui);
+    });
+    for width in [203.0, 236.0, 340.0] {
+        fixture.room(egui::vec2(width, 600.0)).density(craft_theme::Size::Comfortable).idle(5);
+        let scale = fixture.by_label("Horizontal scale").expect("scale is shown").rect;
+        let spacing = fixture.by_label("Character spacing").expect("spacing is shown").rect;
+        assert!(!scale.intersects(spacing) && scale.right() <= width && spacing.right() <= width, "{width}: {scale:?}, {spacing:?}");
+        if width == 203.0 {
+            assert!(spacing.top() >= scale.bottom(), "a narrow sidebar gives each field its own row");
+        }
+        if width == 340.0 {
+            assert!(scale.y_range().contains(spacing.center().y), "wide sidebars keep the two fields together");
+        }
+        fixture.click_at(egui::pos2(scale.right() - scale.height() / 2.0, scale.center().y)).idle(3);
+        assert!(fixture.texts().iter().any(|run| run.text.starts_with("75")), "scale presets should open by pointer at {width}");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+        assert!(texts_after_opening(&mut fixture, "Horizontal scale").iter().any(|text| text == "75"), "Alt+Down should open the same menu");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    }
+}
+
 /// The mixed size reads "Mixed" in the same width.
 #[trial]
 fn the_size_field_reads_mixed_in_a_272_point_pane() {
