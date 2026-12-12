@@ -41,7 +41,11 @@ pub(crate) mod type3;
 pub(crate) const UNITS_PER_EM: f32 = 1000.0;
 
 pub(crate) fn stretch_glyph(path: BezPath, expected_width: f32, actual_width: f32) -> BezPath {
-    if actual_width != 0.0 && actual_width != expected_width {
+    // Craft patch (zero width): a declared width of 0 (or less) is no width to fit a stand-in's
+    // glyph to; stretched to it, the glyph vanished. The shape is kept and only the advance is 0,
+    // as PDFium and pdf.js draw it. Covers simple fonts' `/Widths` and CID fonts' `/W`
+    // (pdfcraft #8524).
+    if expected_width > 0.0 && actual_width != 0.0 && actual_width != expected_width {
         let stretch_factor = expected_width / actual_width;
         Affine::scale_non_uniform(stretch_factor as f64, 1.0) * path
     } else {
