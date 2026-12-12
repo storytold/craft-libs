@@ -26,3 +26,4 @@ pub(crate) mod tabs;
 pub(crate) mod type_bar;
 
 pub(crate) mod character;
+pub(crate) mod type_bar_size_range;
