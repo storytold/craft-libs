@@ -145,15 +145,61 @@ fn metadata_resources_are_left_out_when_embed_metadata_is_off() {
     assert_eq!(decode(&bytes).unwrap().meta.photoshop_resources, None);
 }
 
+/// The ids Photoshop's image resource table assigns: 1038 is the old-format Color Samplers
+/// resource (superseded by 1073), 1041 the one-byte "ICC Untagged Profile" flag and 1054 the
+/// URL List. With `embed_metadata` off both sampler formats are kept and the URL List and the
+/// profile flag are left out; with it on, all four are written.
+#[test]
+fn both_sampler_formats_are_kept_and_url_list_dropped_when_embed_metadata_is_off() {
+    let mut img = synth(9, 7, ChannelLayout::Rgb, SampleType::U8, 5, 0.3);
+    let old_samplers = resource(1038, &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0x10, 0, 0, 0, 0x20, 0, 0, 0, 0]);
+    let untagged = resource(1041, &[1]);
+    let url_list = resource(1054, &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 1, 0, b'u']);
+    let new_samplers = samplers(&[(3, 4)]);
+    let all = [old_samplers.clone(), untagged, url_list, new_samplers.clone()].concat();
+    img.meta.photoshop_resources = Some(all.clone());
+
+    let bytes = encode(&img, Format::Jpeg, &EncodeOptions { embed_metadata: false, ..Default::default() }).unwrap();
+    let kept = [old_samplers, new_samplers].concat();
+    assert_eq!(decode(&bytes).unwrap().meta.photoshop_resources.as_deref(), Some(kept.as_slice()));
+
+    let bytes = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+    assert_eq!(decode(&bytes).unwrap().meta.photoshop_resources.as_deref(), Some(all.as_slice()));
+}
+
 /// A ResolutionInfo (1005) resource at `ppi` both ways, in pixels per inch.
 fn resolution_info(ppi: f32) -> Vec<u8> {
+    resolution_info_with_units(ppi, 1)
+}
+
+/// A ResolutionInfo (1005) resource: hRes/vRes are 16.16 pixels per inch whatever `unit`
+/// (1 = show as pixels per inch, 2 = show as pixels per cm) says; the unit is display only.
+fn resolution_info_with_units(ppi: f32, unit: u8) -> Vec<u8> {
     let fixed = ((ppi * 65536.0) as u32).to_be_bytes();
     let mut data = Vec::new();
     for _ in 0..2 {
         data.extend_from_slice(&fixed);
-        data.extend_from_slice(&[0, 1, 0, 1]); // display unit: inches; width/height unit: inches
+        data.extend_from_slice(&[0, unit, 0, 1]); // display unit; width/height unit: inches
     }
     resource(1005, &data)
+}
+
+/// A ResolutionInfo whose display unit is pixels per cm still stores pixels per inch: the
+/// rewrite puts `meta.dpi` in as ppi, keeps the unit bytes, and the file reads back at
+/// `meta.dpi` (not 2.54 times it), with or without other resources around it.
+#[test]
+fn resolution_info_with_cm_display_units_is_rewritten_in_pixels_per_inch() {
+    for others in [Vec::new(), samplers(&[(1, 2)])] {
+        let mut img = synth(9, 7, ChannelLayout::Rgb, SampleType::U8, 5, 0.3);
+        // A file saved at 300 ppi, shown in Photoshop as 118.11 pixels/cm.
+        img.meta.photoshop_resources = Some([others.clone(), resolution_info_with_units(300.0, 2)].concat());
+        img.meta.dpi = Some((150.0, 150.0));
+        let bytes = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+        let back = decode(&bytes).unwrap();
+        assert_eq!(back.meta.dpi, Some((150.0, 150.0)));
+        let want = [others, resolution_info_with_units(150.0, 2)].concat();
+        assert_eq!(back.meta.photoshop_resources.as_deref(), Some(want.as_slice()));
+    }
 }
 
 /// A stale ResolutionInfo (1005) must not override the image's own DPI on the way back in:
