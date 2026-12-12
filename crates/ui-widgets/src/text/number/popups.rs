@@ -77,8 +77,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let overlay = if restores { Overlay::popover().dismiss(Dismiss::new().focus_left(true).enter(true)) } else { Overlay::popover() };
         // A restoring slider's pointer lands on the commit decimals the field rounds its value to, so the value the field
         // gives back is the one the drag proposed and the drag runs on; off that grid the slider would take the rounded
-        // value for the host changing it under the drag and end the drag after its first step.
-        let grid = places.filter(|_| restores).map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))));
+        // value for the host changing it under the drag and end the drag after its first step. A step whose stops all
+        // lie on that grid keeps snapping the pointer to the step instead.
+        let grid = places
+            .filter(|_| restores)
+            .map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))))
+            .filter(|grid| step.is_none_or(|step| !stops_on_grid(step, range, *grid)));
         let edit = ui.show(popup, overlay, |ui, _| {
             let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
             let slider = match grid {
@@ -144,6 +148,30 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 struct Presets<'a> {
     rows: &'a [Entry<NumberPick>],
     labels: &'a [Label],
+}
+
+/// Whether every value a slider stepping by `step` over `range` lands on lies on multiples of `grid`: the step is a
+/// usable one at least a grid wide, both ends lie on the grid, the step's error on it, summed over the stops of the
+/// range, stays far below a grid's width, and a value the step snapping keeps because it lies near a stop passes for
+/// that stop.
+fn stops_on_grid(step: f64, range: &RangeInclusive<f64>, grid: f64) -> bool {
+    const TOLERANCE: f64 = 1e-9;
+    // How near a stop, in steps, `craft_behavior::snap_to_step` keeps a value as it is.
+    const NEAR_STOP: f64 = 1e-9;
+    let off = |value: f64| {
+        let ticks = value / grid;
+        (ticks - ticks.round()).abs()
+    };
+    let stops = ((range.end() - range.start()).abs() / step).max(1.0);
+    step.is_finite()
+        && step > 0.0
+        && grid.is_finite()
+        && grid > 0.0
+        && (step / grid).round() >= 1.0
+        && off(*range.start()) < TOLERANCE
+        && off(*range.end()) < TOLERANCE
+        && off(step) * stops < TOLERANCE
+        && craft_behavior::same_in_f32(0.0, NEAR_STOP * step)
 }
 
 impl DisplayOrder<usize> for Presets<'_> {
