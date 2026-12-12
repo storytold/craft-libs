@@ -369,6 +369,18 @@ fn noto_fixture() -> Fixture {
 }
 
 #[test]
+fn a_family_under_cc0_or_the_bitstream_vera_license_is_kept_and_any_other_is_left_out() {
+    for (license, kept) in [("CC0", true), ("BITSTREAM-VERA", true), ("Proprietary", false)] {
+        let mut v = noto_fixture().index;
+        v["source_info"]["file_urls"] = json!(["https://fonts.example.org/files/{path}"]);
+        v["families"][1]["license"] = json!(license);
+        let index = Index::from_user_bytes(v.to_string().as_bytes(), "https://fonts.example.org/index.json").unwrap();
+        assert_eq!(index.family("Noto Serif Test").is_some(), kept, "{license}");
+        assert_eq!(index.sources()[0].warnings.len(), usize::from(!kept), "{license}");
+    }
+}
+
+#[test]
 fn a_user_index_is_never_curated_and_cant_shadow_a_built_in_source() {
     let mut v = noto_fixture().index;
     v["source_info"]["file_urls"] = json!(["https://fonts.example.org/files/{path}"]);
