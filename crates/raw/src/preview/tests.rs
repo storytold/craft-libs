@@ -1067,3 +1067,13 @@ fn rawc_tagged_covering_selection() {
     assert_eq!(embedded_jpeg_preview_covering(&b, 100).as_deref().map(<[u8]>::len), Some(small.len()));
     assert_eq!(embedded_jpeg_preview_covering(&b, 200), Some(big));
 }
+
+#[test]
+fn rawc_large_undefined_preview() {
+    let gray = sized_jpeg(640, 480, 1, 2 << 20);
+    let mut b = b"II*\0\x10\0\0\0IIIICwaR".to_vec();
+    b.extend([1u16, 46, 7].into_iter().flat_map(u16::to_le_bytes));
+    b.extend([gray.len() as u32, 34, 0].into_iter().flat_map(u32::to_le_bytes));
+    b.extend(&gray);
+    assert_eq!(embedded_jpeg_preview(&b).as_deref().map(<[u8]>::len), Some(gray.len()));
+}

@@ -5,10 +5,6 @@
 use super::{Directory, word};
 use rayon::prelude::*;
 
-fn corrected(value: u16, black: u16, gain: f32) -> u16 {
-    (f32::from(black) + (f32::from(value) - f32::from(black)) * gain).round() as u16
-}
-
 // Piecewise linear response with a constant gain beyond the last knot.
 fn response(knots: &[(f32, f32)], signal: f32) -> f32 {
     let mut prev = (0., 0.);
@@ -132,35 +128,60 @@ impl<'a> Grid<'a> {
     }
 }
 
-pub(super) fn apply(dir: &Directory, width: usize, data: &mut [u16], black: u16, origin: (usize, usize)) {
-    if data.is_empty() {
-        return;
+// Grid numbers fit in u16 (at most 4096 directory entries). Group
+// them into 64-bit masks so even a dense index needs at most 32 MiB
+// at the 65536-row limit. Set bits iterate in directory order.
+fn grid_rows(grids: &[Grid<'_>], height: usize) -> Vec<Vec<u64>> {
+    let mut groups = Vec::new();
+    for chunk in grids.chunks(64) {
+        let mut masks = vec![0; height];
+        for (bit, grid) in chunk.iter().enumerate() {
+            for row in &mut masks[grid.y..grid.y + grid.h] {
+                *row |= 1u64 << bit;
+            }
+        }
+        groups.push(masks);
     }
+    groups
+}
+
+// None means no valid correction was present and data is untouched.
+pub(super) fn apply(
+    dir: &Directory,
+    width: usize,
+    data: &mut [u16],
+    black: u16,
+    origin: (usize, usize),
+    trimmed: impl Fn(usize, usize, u16) -> i32 + Sync,
+) -> Option<()> {
     let height = data.len() / width;
-    let Ok(mx) = dir.scalar(0x222) else { return };
-    let Ok(b) = dir.block(0x110) else { return };
+    let mx = dir.scalar(0x222).ok()?;
+    let b = dir.block(0x110).ok()?;
     if !b.starts_with(b"IIII") || mx == 0 || mx >= width {
-        return;
+        return None;
     }
-    let Ok(cal) = Directory::new(b, 12) else { return };
+    let cal = Directory::new(b, 12).ok()?;
     if let Some(v) = cal.floats::<9>(0x419) {
         // Two taps: the right side carries a fractional correction
         // for each alternating row and a small quadratic term.
-        if v[3..5].iter().all(|g| g.abs() < 0.2) && v[5..7].iter().all(|g| g.abs() < 1e-6) {
-            data.par_chunks_exact_mut(width).enumerate().for_each(|(y, row)| {
-                for p in &mut row[mx..] {
-                    let signal = f32::from(*p) - f32::from(black);
-                    *p = corrected(*p, black, 1. + v[3 + y % 2] + v[5 + y % 2] * signal);
-                }
-            });
+        if !v[3..5].iter().all(|g| g.abs() < 0.2) || !v[5..7].iter().all(|g| g.abs() < 1e-6) {
+            return None;
         }
-        return;
+        let black = f32::from(black);
+        data.par_chunks_exact_mut(width).enumerate().for_each(|(y, row)| {
+            for (x, p) in row.iter_mut().enumerate() {
+                let signal = trimmed(x, y, *p) as f32 - black;
+                let gain = if x < mx { 1. } else { 1. + v[3 + y % 2] + v[5 + y % 2] * signal };
+                *p = (black + signal * gain).round() as u16;
+            }
+        });
+        return Some(());
     }
-    let Ok(my) = dir.scalar(0x224) else { return };
+    let my = dir.scalar(0x224).ok()?;
     if my == 0 || my >= height {
-        return;
+        return None;
     }
-    let Some(curves) = curves(&cal) else { return };
+    let curves = curves(&cal)?;
     // Validate all grids and cap cumulative work before applying
     // anything. Repeated entries may alias the same bytes.
     let mut grids = Vec::new();
@@ -171,35 +192,51 @@ pub(super) fn apply(dir: &Directory, width: usize, data: &mut [u16], black: u16,
             Ok(0x40b) => 2,
             _ => continue,
         };
-        let Some(grid) = cal.value(&e[4..]).ok().and_then(|v| Grid::parse(v, channels, width, height)) else { return };
-        let Some(left) = budget.checked_sub(grid.w * grid.h) else { return };
-        budget = left;
+        let grid = Grid::parse(cal.value(&e[4..]).ok()?, channels, width, height)?;
+        budget = budget.checked_sub(grid.w * grid.h)?;
         grids.push(grid);
     }
+    let by_row = grid_rows(&grids, height);
     // Keep the signal above black in floating point through every gain.
     // A grid can bring a highlight back in range after the quadrant curve.
     let black = f32::from(black);
-    let tables = curves.map(|curve| (0..=u16::MAX).map(|v| response(&curve, f32::from(v) - black)).collect::<Vec<_>>());
+    let tables = curves.each_ref().map(|curve| (0..=u16::MAX).map(|v| response(curve, f32::from(v) - black)).collect::<Vec<_>>());
     data.par_chunks_exact_mut(width).enumerate().for_each_init(
         || vec![0f32; width],
         |signal, (y, row)| {
             let side = 2 * usize::from(y >= my);
             for (x, (s, &v)) in signal.iter_mut().zip(row.iter()).enumerate() {
-                *s = tables[side + usize::from(x >= mx)][usize::from(v)];
+                let q = side + usize::from(x >= mx);
+                let code = trimmed(x, y, v);
+                *s = tables[q].get(code as usize).copied().unwrap_or_else(|| response(&curves[q], code as f32 - black));
             }
-            for grid in &grids {
-                grid.apply_row(signal, y, origin);
+            for (group, rows) in by_row.iter().enumerate() {
+                let mut bits = rows[y];
+                while bits != 0 {
+                    grids[group * 64 + bits.trailing_zeros() as usize].apply_row(signal, y, origin);
+                    bits &= bits - 1;
+                }
             }
             for (v, &s) in row.iter_mut().zip(signal.iter()) {
                 *v = (black + s).round() as u16;
             }
         },
     );
+    Some(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_covering_grids_are_indexed_across_word_boundaries() {
+        let grids: Vec<_> =
+            (0..65).map(|i| Grid { x: 0, y: usize::from(i != 0), w: 2, h: 2, dx: 1, dy: 1, cols: 2, rows: 2, channels: 1, values: &[] }).collect();
+        let rows = grid_rows(&grids, 4);
+        assert_eq!(rows[0], [1, u64::MAX, u64::MAX - 1, 0]);
+        assert_eq!(rows[1], [0, 1, 1, 0]);
+    }
+
     #[test]
     fn flat_field_recovers_highlights_before_quantization() {
         let mut b = b"IIII".to_vec();
@@ -213,7 +250,7 @@ mod tests {
         let entries = [0x222u32, 4, 4, 1, 0x224, 4, 4, 1, 0x110, 7, b.len() as u32, 0].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
         let dir = Directory { base: &b, entries: &entries, stride: 16 };
         let mut data = [60000u16; 4];
-        apply(&dir, 2, &mut data, 1024, (0, 0));
+        apply(&dir, 2, &mut data, 1024, (0, 0), |_, _, v| i32::from(v)).unwrap();
         assert_eq!(data, [54102; 4]);
     }
 
@@ -231,7 +268,7 @@ mod tests {
         let entries = [0x222u32, 4, 4, 2, 0x224, 4, 4, 1, 0x110, 7, b.len() as u32, 0].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
         let dir = Directory { base: &b, entries: &entries, stride: 16 };
         let mut data = [1420, 100, 1300, 100, 1200, 100, 1100, 100];
-        apply(&dir, 4, &mut data, 100, (0, 0));
+        apply(&dir, 4, &mut data, 100, (0, 0), |_, _, v| i32::from(v)).unwrap();
         assert_eq!(data, [1420, 100, 1420, 100, 1420, 100, 1420, 100]);
         // Equal knots would divide by zero.
         b[36..40].copy_from_slice(&1000u32.to_le_bytes());

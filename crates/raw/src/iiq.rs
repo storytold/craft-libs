@@ -298,7 +298,7 @@ fn pixels(dir: &Directory<'_>, width: usize, height: usize, format: usize, mode:
 // Each row has left/right black offsets and each column has top/bottom
 // offsets. BlackLevel's separable deltas cannot express a split, so remove
 // only these signed offsets, leaving the common pedestal in the samples.
-fn correct_black(dir: &Directory<'_>, width: usize, height: usize, data: &mut [u16]) -> Result<()> {
+fn correct(dir: &Directory<'_>, width: usize, height: usize, data: &mut [u16], black: u16, origin: (usize, usize)) -> Result<()> {
     let table = |tag, len, split, limit| -> Result<(&[[u8; 4]], usize)> {
         if dir.entry(tag).is_none() {
             return Ok((&[], 0));
@@ -312,19 +312,22 @@ fn correct_black(dir: &Directory<'_>, width: usize, height: usize, data: &mut [u
     };
     let (rows, mx) = table(0x223, height, 0x222, width)?;
     let (cols, my) = table(0x225, width, 0x224, height)?;
-    if rows.is_empty() && cols.is_empty() {
+    if data.is_empty() {
         return Ok(());
     }
     let delta = |p: Option<&[u8; 4]>, second: bool| -> i32 {
         let [a, b, c, d] = p.copied().unwrap_or_default();
         i16::from_le_bytes(if second { [c, d] } else { [a, b] }) as i32
     };
-    data.par_chunks_exact_mut(width).enumerate().for_each(|(y, line)| {
-        for (x, v) in line.iter_mut().enumerate() {
-            let offset = delta(rows.get(y), x >= mx) + delta(cols.get(x), y >= my);
-            *v = (*v as i32 - offset).clamp(0, 65535) as u16;
-        }
-    });
+    let trimmed = |x: usize, y: usize, v: u16| i32::from(v) - delta(rows.get(y), x >= mx) - delta(cols.get(x), y >= my);
+    // A negative trim may put a highlight above u16 until the response gain.
+    if calibration::apply(dir, width, data, black, origin, trimmed).is_none() && !(rows.is_empty() && cols.is_empty()) {
+        data.par_chunks_exact_mut(width).enumerate().for_each(|(y, line)| {
+            for (x, v) in line.iter_mut().enumerate() {
+                *v = trimmed(x, y, *v).clamp(0, 65535) as u16;
+            }
+        });
+    }
     Ok(())
 }
 
@@ -450,8 +453,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     }
     let orientation = Orientation::from_exif(exif_orientation(dir.scalar(0x100)?));
     let mut samples = pixels(&dir, width, height, format, mode)?;
-    correct_black(&dir, width, height, &mut samples)?;
-    calibration::apply(&dir, width, &mut samples, black as u16, (x, y));
+    correct(&dir, width, height, &mut samples, black as u16, (x, y))?;
     let wb_multipliers = dir.floats::<3>(0x107).filter(|v| v.iter().all(|x| (0.01..100.).contains(x))).map(|v| v.map(|x| x / v[1]));
     // RGGB starts at the active origin, including on sensors with odd margins.
     let phase = ((y % 2) * 2 + x % 2) as u32;
@@ -706,6 +708,10 @@ mod tests {
         b[8 + 20 + 17 * 16 + 8..8 + 20 + 17 * 16 + 12].copy_from_slice(&68u32.to_le_bytes());
         let raw = crate::decode(&b).unwrap();
         assert_eq!(raw.data, RawData::U16(vec![1974; 8]));
+        b[520 + 4..520 + 6].copy_from_slice(&65000u16.to_le_bytes());
+        b[8 + 328 + 2..8 + 328 + 4].copy_from_slice(&(-1003i16).to_le_bytes());
+        let raw = crate::decode(&b).unwrap();
+        assert_eq!(raw.data.get(2), 62751.);
     }
 
     #[test]
@@ -731,6 +737,18 @@ mod tests {
         b[28 + 7 * 16 + 12..28 + 8 * 16].copy_from_slice(&9u32.to_le_bytes());
         assert_eq!(crate::embedded_preview(&b), Some(result));
         assert_eq!(crate::orientation(&b), Some(6));
+        let mut mixed = b.clone();
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 120, 0, 160, 1, 1, 17, 0];
+        jpeg.extend([0x55; 1200]);
+        jpeg.extend([0xff, 0xd9]);
+        let off = mixed.len() as u32;
+        mixed[at + 2 + 7 * 12..at + 6 + 7 * 12].copy_from_slice(&off.to_le_bytes());
+        mixed.extend(1u16.to_le_bytes());
+        mixed.extend([46u16, 7].into_iter().flat_map(u16::to_le_bytes));
+        mixed.extend([jpeg.len() as u32, off + 18, 0].into_iter().flat_map(u32::to_le_bytes));
+        mixed.extend(&jpeg);
+        assert_eq!(crate::embedded_preview_covering(&mixed, 100).as_deref().map(<[u8]>::len), Some(jpeg.len()));
+        assert_eq!(crate::embedded_preview_covering(&mixed, 200), crate::embedded_preview(&mixed));
         b.pop();
         assert!(crate::embedded_preview(&b).is_none());
     }

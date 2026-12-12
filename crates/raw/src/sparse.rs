@@ -218,8 +218,10 @@ fn plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     }
     let format = crate::probe(bytes);
     #[cfg(feature = "iiq")]
-    if format == Some(RawFormat::Iiq) && !preview {
-        return iiq_plan(bytes, loaded);
+    if format == Some(RawFormat::Iiq) {
+        // A secondary TIFF strip may cover the RawC orientation directory
+        // even without a MakerNote. Only the header planner guards that range.
+        return if preview { HeaderPlan::Whole("IIQ preview needs RawC orientation") } else { iiq_plan(bytes, loaded) };
     }
     if format == Some(RawFormat::Cr3) {
         #[cfg(feature = "cr3")]
@@ -855,6 +857,10 @@ pub(crate) mod tests {
         b.resize(300000, 0);
         let mut loaded = Ranges::new();
         loaded.insert(0, b.len() as u64);
+        assert!(matches!(preview_plan(&b, &loaded), HeaderPlan::Whole(_)));
+        // The directory is still needed when it isn't wrapped in a MakerNote.
+        b[16..18].copy_from_slice(&2u16.to_le_bytes());
+        b[42..46].fill(0);
         assert!(matches!(preview_plan(&b, &loaded), HeaderPlan::Whole(_)));
     }
 }

@@ -454,6 +454,7 @@ fn preview_covering(bytes: &[u8], min_edge: Option<u32>, jpeg_only: bool) -> Opt
     let is_iiq = format == Some(crate::RawFormat::Iiq);
     #[cfg(feature = "iiq")]
     if is_iiq
+        && min_edge.is_none()
         && !jpeg_only
         && let Some(preview) = crate::iiq::preview(bytes)
     {
@@ -462,7 +463,13 @@ fn preview_covering(bytes: &[u8], min_edge: Option<u32>, jpeg_only: bool) -> Opt
     // Retain the tagged candidates without copying a sensor-sized MakerNote.
     let tiff = if is_iiq {
         let options = craft_tiff::ParseOptions { value_budget: Some(1 << 20), ..Default::default() };
-        let Ok(tiff) = Tiff::parse_with(bytes, &options) else { return scan_for_jpeg(bytes) };
+        let Ok(tiff) = Tiff::parse_with(bytes, &options) else {
+            #[cfg(feature = "iiq")]
+            if !jpeg_only && let Some(rgb) = crate::iiq::preview(bytes) {
+                return Some(rgb);
+            }
+            return scan_for_jpeg(bytes);
+        };
         tiff
     } else {
         Tiff::parse(bytes).ok()?
@@ -472,6 +479,24 @@ fn preview_covering(bytes: &[u8], min_edge: Option<u32>, jpeg_only: bool) -> Opt
     let mut budget = scan_budget(bytes.len());
     for ifd in tiff.all_ifds() {
         candidates(bytes, ifd, 0, &mut found, &mut budget);
+        // IIQ bounds TIFF value copies because the MakerNote can wrap the
+        // entire sensor. Inspect undefined JPEG spans even if omitted by that
+        // budget. bound_candidates deduplicates before walking JPEG headers.
+        if is_iiq
+            && let Ok(dir) =
+                craft_tiff::directory_entries(bytes, ifd.offset, tiff.order, tiff.bigtiff, craft_tiff::ParseOptions::default().max_entries)
+        {
+            for pos in dir.positions() {
+                if let Some(e) = craft_tiff::entry_span(bytes, pos, tiff.order, tiff.bigtiff, 0)
+                    && e.field_type == craft_tiff::FieldType::Undefined
+                    && e.len > 1024
+                    && let Some(span) = file_span(bytes, e.start, e.len, &mut budget)
+                    && span.starts_with(&[0xff, 0xd8])
+                {
+                    found.push(span);
+                }
+            }
+        }
     }
     // maker-note preview IFDs (e.g. Nikon PreviewIFD 0x0011 holds JPEGInterchangeFormat relative to the note base)
     if !is_iiq
@@ -495,11 +520,17 @@ fn preview_covering(bytes: &[u8], min_edge: Option<u32>, jpeg_only: bool) -> Opt
     }
     bound_candidates(&mut found, bytes.len());
     let largest = found.iter().copied().filter(|s| is_dct_jpeg(s) || (!jpeg_only && is_jxl(s))).max_by_key(|s| s.len());
-    let best = min_edge
-        .zip(largest)
-        .and_then(|(min, big)| smallest_covering(&found, big, min))
-        .or(largest)
-        .map(|s| if is_jxl(s) { s.to_vec() } else { trim_eoi(s).to_vec() });
+    let covering = min_edge.zip(largest).and_then(|(min, big)| smallest_covering(&found, big, min));
+    #[cfg(feature = "iiq")]
+    if is_iiq
+        && !jpeg_only
+        && min_edge.is_some()
+        && covering.is_none()
+        && let Some(rgb) = crate::iiq::preview(bytes)
+    {
+        return Some(rgb);
+    }
+    let best = covering.or(largest).map(|s| if is_jxl(s) { s.to_vec() } else { trim_eoi(s).to_vec() });
     // a TIFF raw whose preview no tag points to: one we can't decode (Leaf MOS), or Epson ERF (in its maker note)
     // Container capability must not remove the scan fallback for unsupported modes and damaged preview pointers.
     let best = best.or_else(|| {
