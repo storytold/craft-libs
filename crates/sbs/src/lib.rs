@@ -5,6 +5,8 @@
 //! Applications interpret material graph semantics locally on top of the parsed XML tree.
 
 pub mod embedded;
+pub mod lookups;
+pub mod stream;
 pub mod uri;
 pub mod value;
 pub mod xml;
