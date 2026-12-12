@@ -90,17 +90,18 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let snaps = |step: f64| step.is_finite() && step > 0.0 && places.is_none_or(|places| round_to(step * scale, places).abs() > 0.0);
         // A step's distance from the decimals adds up over its stops, and the slider computes each stop from the range's
         // start, which costs a few units in the last place of the range's largest end: the farthest stop has to stay on
-        // the decimals too. What the slider accepts for the field's rounded value is the tolerance of `same_in_f32`,
-        // relative to the value's size, and never more than half a decimal grid step (which the field would round to
-        // another number); the drift and the rounding are measured in the shown unit, as that tolerance is.
+        // the decimals too. The slider takes the field's rounded value for its own while the two agree as `same_in_f32`
+        // says, in the stored unit the slider runs in; a stop may lie near zero, where that tolerance is smallest, so
+        // every stop has to keep within it, and within half a decimal grid step (which the field would round to another
+        // number).
         let drift_kept = |step: f64| {
             places.is_none_or(|places| {
-                let grid = 10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX));
+                let grid = 10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX)) / scale.abs();
                 let stops = ((range.end() - range.start()).abs() / step).ceil().max(1.0);
-                let largest = range.start().abs().max(range.end().abs()) * scale.abs();
-                let rounding = 4.0 * f64::EPSILON * largest;
-                let tolerance = (4.0 * f64::from(f32::EPSILON) * largest.max(1.0)).min(grid / 2.0);
-                (round_to(step * scale, places) - step * scale).abs() * stops + rounding <= tolerance
+                let rounding = 4.0 * f64::EPSILON * range.start().abs().max(range.end().abs());
+                let drift = (round_to(step * scale, places) - step * scale).abs() / scale.abs();
+                let tolerance = (4.0 * f64::from(f32::EPSILON)).min(grid / 2.0);
+                drift * stops + rounding <= tolerance
             })
         };
         let stops_kept =
