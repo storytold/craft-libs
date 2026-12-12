@@ -11,6 +11,8 @@ use std::rc::Rc;
 
 const ROOM: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1456.0, 800.0));
 const DOCUMENT: Size = Size::new(12000.0, 10000.0);
+/// The Shift step in points: 10 document pixels at 100 % on a 1x screen ([`PageKey::small_step`]).
+const SMALL: f32 = 10.0;
 
 #[trial]
 fn page_keys_keep_sixteen_screen_pixels_at_every_zoom() {
@@ -20,7 +22,7 @@ fn page_keys_keep_sixteen_screen_pixels_at_every_zoom() {
                 let mut view = CanvasView::new(ROOM, Point::new(1500.0, 1000.0), zoom);
                 let before = view.center;
                 let mods = MoveMods::new(false, sideways, Granularity::Unit);
-                let key = PageKey::of(step, mods, ROOM.size()).expect("a page key scrolls");
+                let key = PageKey::of(step, mods, ROOM.size(), SMALL).expect("a page key scrolls");
                 assert!(key.apply(&mut view, DOCUMENT));
                 let delta = view.center - before;
                 let expected = sign * if sideways { 1440.0 } else { 784.0 } / zoom;
@@ -99,18 +101,18 @@ fn shift_page_keys_and_corner_keys_keep_their_existing_actions() {
             let mods = MoveMods::new(true, sideways, Granularity::Unit);
             let sign = if step == NavMove::PageUp { -1.0 } else { 1.0 };
             assert_eq!(
-                PageKey::of(step, mods, ROOM.size()),
+                PageKey::of(step, mods, ROOM.size(), SMALL),
                 Some(PageKey::Scroll(if sideways { Vec2::new(sign * 10.0, 0.0) } else { Vec2::new(0.0, sign * 10.0) }))
             );
         }
     }
-    assert_eq!(PageKey::of(NavMove::Start, MoveMods::PLAIN, ROOM.size()), Some(PageKey::Start));
-    assert_eq!(PageKey::of(NavMove::End, MoveMods::PLAIN, ROOM.size()), Some(PageKey::End));
+    assert_eq!(PageKey::of(NavMove::Start, MoveMods::PLAIN, ROOM.size(), SMALL), Some(PageKey::Start));
+    assert_eq!(PageKey::of(NavMove::End, MoveMods::PLAIN, ROOM.size(), SMALL), Some(PageKey::End));
 }
 
 #[trial]
 fn a_view_shorter_than_the_page_overlap_never_scrolls_backwards() {
     for step in [NavMove::PageUp, NavMove::PageDown] {
-        assert_eq!(PageKey::of(step, MoveMods::PLAIN, Vec2::splat(8.0)), Some(PageKey::Scroll(Vec2::ZERO)));
+        assert_eq!(PageKey::of(step, MoveMods::PLAIN, Vec2::splat(8.0), SMALL), Some(PageKey::Scroll(Vec2::ZERO)));
     }
 }

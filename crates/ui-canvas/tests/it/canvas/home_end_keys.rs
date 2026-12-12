@@ -25,7 +25,7 @@ fn ctrl_home_and_end_keep_one_hundred_screen_points_of_the_corner_at_every_zoom(
             [(NavMove::Start, Point::new(-628.0 / zoom, -300.0 / zoom)), (NavMove::End, Point::new(3000.0 + 628.0 / zoom, 2000.0 + 300.0 / zoom))]
         {
             let mut view = CanvasView::new(rect, Point::new(1500.0, 1000.0), zoom);
-            let key = PageKey::of(step, mods, rect.size()).expect("Ctrl/Cmd corner keys navigate");
+            let key = PageKey::of(step, mods, rect.size(), PageKey::SMALL_STEP).expect("Ctrl/Cmd corner keys navigate");
             assert!(key.apply(&mut view, DOCUMENT));
             assert!((view.center.x - expected.x).abs() < 1e-4 && (view.center.y - expected.y).abs() < 1e-4, "{step:?} at {zoom}: {view:?}");
             assert_eq!(view.zoom, zoom);
@@ -57,8 +57,8 @@ fn shifted_and_alt_home_end_keys_keep_their_existing_behavior() {
         for lead in [false, true] {
             let shifted = MoveMods::new(true, lead, Granularity::Document);
             let alt = MoveMods::new(false, lead, Granularity::Document).fine(true);
-            assert!(PageKey::of(step, shifted, vec2(1456.0, 800.0)).is_none());
-            assert!(PageKey::of(step, alt, vec2(1456.0, 800.0)).is_none());
+            assert!(PageKey::of(step, shifted, vec2(1456.0, 800.0), PageKey::SMALL_STEP).is_none());
+            assert!(PageKey::of(step, alt, vec2(1456.0, 800.0), PageKey::SMALL_STEP).is_none());
         }
     }
 }
