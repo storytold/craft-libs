@@ -124,6 +124,24 @@ pub enum Action {
     Leave,
 }
 
+/// One pointer action with the producer evidence of that same move; other actions have none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ReadingAction {
+    pub action: Action,
+    pub rotation_available: Option<bool>,
+}
+
+impl From<Action> for ReadingAction {
+    fn from(action: Action) -> Self {
+        Self { action, rotation_available: None }
+    }
+}
+
+fn trim_readings(queued: &mut Vec<ReadingAction>, most: usize) {
+    trim_by(queued, most, |reading| (0, matches!(reading.action, Action::Move { .. })));
+}
+
 /// Cuts `queued` to `most` actions. The oldest moves that another move follows go first, so every
 /// press, release and leave stays, each with the move that places it; only a queue with too few
 /// such moves loses its oldest actions of any kind.
@@ -167,6 +185,7 @@ pub struct Tool {
     pressure: f32,
     tilt: (f32, f32),
     rotation: f32,
+    rotation_available: Option<bool>,
     /// The slider as 0..=1, once an event has carried it.
     wheel: Option<f32>,
     /// Buttons held, by [`Button::index`].
@@ -181,12 +200,17 @@ pub struct Tool {
     contact_pressure: Option<f32>,
     /// The end of a visit to this window that left it for an untracked surface within this frame
     /// (its last move, releases and leave), sent ahead of the frame's own actions.
-    departed: Vec<Action>,
+    departed: Vec<ReadingAction>,
 }
 
 impl Tool {
     /// Takes one event; a `Frame` returns the actions of the frame it ends, in order.
     pub fn handle(&mut self, event: ToolEvent) -> Vec<Action> {
+        self.handle_readings(event).into_iter().map(|reading| reading.action).collect()
+    }
+
+    /// [`Tool::handle`] with each move's matching evidence, including queued departed visits.
+    pub fn handle_readings(&mut self, event: ToolEvent) -> Vec<ReadingAction> {
         match event {
             ToolEvent::Eraser(eraser) => self.eraser = eraser,
             ToolEvent::HasPressure => self.has_pressure = true,
@@ -198,7 +222,7 @@ impl Tool {
                     let mut departed = std::mem::take(&mut self.departed);
                     departed.extend(self.frame());
                     // Bounded against a compositor that floods one frame with visits.
-                    trim(&mut departed, 2 * MOST_CHANGES);
+                    trim_readings(&mut departed, 2 * MOST_CHANGES);
                     self.departed = departed;
                 }
                 self.on_window = on_window;
@@ -209,6 +233,7 @@ impl Tool {
                 self.pressure = 0.0;
                 self.tilt = (0.0, 0.0);
                 self.rotation = 0.0;
+                self.rotation_available = Some(false);
                 self.wheel = None;
             }
             ToolEvent::ProximityOut | ToolEvent::Removed => self.left = true,
@@ -233,6 +258,7 @@ impl Tool {
             }
             ToolEvent::Rotation(degrees) => {
                 self.rotation = degrees as f32;
+                self.rotation_available = Some(degrees.is_finite() && self.rotation.is_finite());
                 self.moved = true;
             }
             ToolEvent::Slider(position) => {
@@ -315,7 +341,7 @@ impl Tool {
         self.changes.push((button, pressed));
     }
 
-    fn frame(&mut self) -> Vec<Action> {
+    fn frame(&mut self) -> Vec<ReadingAction> {
         let mut actions = std::mem::take(&mut self.departed);
         let moved = std::mem::take(&mut self.moved);
         if !self.on_window {
@@ -350,7 +376,7 @@ impl Tool {
             let tip_changed = changes.iter().any(|&(button, _)| button == Button::Primary);
             let touched = self.held[Button::Primary.index()] || changes.iter().any(|&(button, pressed)| button == Button::Primary && pressed);
             let sample = if tip_changed { self.reading(touched, contact_pressure.unwrap_or(self.pressure)) } else { self.sample() };
-            actions.push(Action::Move { x, y, sample });
+            actions.push(ReadingAction { action: Action::Move { x, y, sample }, rotation_available: self.rotation_available });
         }
         if self.pos.is_some() {
             // Only a change of state reaches the app, so it never gets a second press or a release of nothing.
@@ -358,17 +384,17 @@ impl Tool {
                 let held = &mut self.held[button.index()];
                 if *held != pressed {
                     *held = pressed;
-                    actions.push(Action::Button { button, pressed });
+                    actions.push(Action::Button { button, pressed }.into());
                 }
             }
         }
         if self.left {
             for button in Button::ALL {
                 if std::mem::take(&mut self.held[button.index()]) {
-                    actions.push(Action::Button { button, pressed: false });
+                    actions.push(Action::Button { button, pressed: false }.into());
                 }
             }
-            actions.push(Action::Leave);
+            actions.push(Action::Leave.into());
             self.on_window = false;
             self.left = false;
             self.pos = None;
@@ -811,5 +837,73 @@ mod tests {
         let mut queued = vec![(7, at(1.0)), (8, at(2.0)), (7, press), (8, at(3.0))];
         trim_by(&mut queued, 3, |&(tool, action)| (tool, matches!(action, Action::Move { .. })));
         assert_eq!(queued, vec![(7, at(1.0)), (7, press), (8, at(3.0))]);
+    }
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::*;
+
+    fn move_reading(tool: &mut Tool) -> ReadingAction {
+        tool.handle_readings(ToolEvent::Motion { x: 1.0, y: 2.0 });
+        tool.handle_readings(ToolEvent::Frame).into_iter().find(|r| matches!(r.action, Action::Move { .. })).unwrap()
+    }
+
+    #[test]
+    fn rotation_evidence_belongs_to_the_tool_and_its_proximity_visit() {
+        let mut first = Tool::default();
+        let mut second = Tool::default();
+        for tool in [&mut first, &mut second] {
+            tool.handle_readings(ToolEvent::ProximityIn { on_window: true });
+        }
+        first.handle_readings(ToolEvent::Rotation(0.0));
+        assert_eq!(move_reading(&mut first).rotation_available, Some(true));
+        assert_eq!(move_reading(&mut second).rotation_available, Some(false));
+        first.handle_readings(ToolEvent::Rotation(f64::NAN));
+        assert_eq!(move_reading(&mut first).rotation_available, Some(false));
+        first.handle_readings(ToolEvent::Rotation(90.0));
+        assert_eq!(move_reading(&mut first).rotation_available, Some(true));
+        first.handle_readings(ToolEvent::ProximityOut);
+        first.handle_readings(ToolEvent::Frame);
+        first.handle_readings(ToolEvent::ProximityIn { on_window: true });
+        assert_eq!(move_reading(&mut first).rotation_available, Some(false));
+    }
+
+    #[test]
+    fn a_queued_departed_visit_retains_its_rotation_evidence() {
+        let mut tool = Tool::default();
+        for event in [
+            ToolEvent::ProximityIn { on_window: true },
+            ToolEvent::Rotation(0.0),
+            ToolEvent::Motion { x: 1.0, y: 2.0 },
+            ToolEvent::Down,
+            ToolEvent::ProximityOut,
+            ToolEvent::ProximityIn { on_window: false },
+        ] {
+            tool.handle_readings(event);
+        }
+        let departed = tool.handle_readings(ToolEvent::Frame);
+        assert!(departed.iter().any(|r| matches!(r.action, Action::Move { .. }) && r.rotation_available == Some(true)));
+        assert!(departed.iter().any(|r| r.action == Action::Leave));
+        tool.handle_readings(ToolEvent::ProximityIn { on_window: true });
+        assert_eq!(move_reading(&mut tool).rotation_available, Some(false));
+    }
+
+    #[test]
+    fn reading_actions_preserve_the_legacy_numeric_and_button_sequence() {
+        let mut legacy = Tool::default();
+        let mut current = Tool::default();
+        for event in [
+            ToolEvent::ProximityIn { on_window: true },
+            ToolEvent::Rotation(0.0),
+            ToolEvent::Motion { x: 1.0, y: 2.0 },
+            ToolEvent::Down,
+            ToolEvent::Frame,
+            ToolEvent::Up,
+            ToolEvent::ProximityOut,
+            ToolEvent::Frame,
+        ] {
+            assert_eq!(legacy.handle(event), current.handle_readings(event).into_iter().map(|r| r.action).collect::<Vec<_>>());
+        }
     }
 }
