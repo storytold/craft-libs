@@ -386,7 +386,7 @@ fn staggered(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavMov
         NavMove::Down => (|r| (r.top(), r.bottom()), |r| (r.left(), r.right())),
         _ => return linear(outline, state, lead, mv),
     };
-    let Some(from) = outline.rect(lead) else { return NavStep::Stay };
+    let Some(from) = outline.rect(lead) else { return linear(outline, state, lead, mv) };
     let (near_edge, far_edge) = axis(from);
     let (start, end) = cross(from);
     let nearest = (0..outline.len())
