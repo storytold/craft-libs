@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use craft_behavior::{CancelReason, PixelSize};
 use craft_imaging::ui::liquify::{
@@ -351,6 +352,101 @@ fn liquify_backdrop_opacity_endpoints_skip_invisible_inputs() {
         assert_eq!(visible.reads.get(), read_before + 1);
         assert_eq!(hidden.reads.get(), hidden_before, "{mode:?} at {opacity}");
     }
+}
+
+#[trial]
+fn liquify_opacity_changes_use_the_same_source_pixels_until_the_host_replaces_them() {
+    struct Counted {
+        solid: Solid,
+        reads: AtomicUsize,
+    }
+
+    impl RasterSource for Counted {
+        fn size(&self) -> PixelSize {
+            self.solid.size()
+        }
+
+        fn revision(&self) -> Revision {
+            self.solid.revision()
+        }
+
+        fn damage(&self, since: Revision) -> Option<PixelRect> {
+            self.solid.damage(since)
+        }
+
+        fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            self.solid.read(region, factor, out);
+        }
+    }
+
+    struct Sources {
+        picture: Counted,
+        backdrop: Counted,
+    }
+
+    impl LiquifySource for Sources {
+        fn picture(&self) -> &dyn RasterSource {
+            &self.picture
+        }
+
+        fn freeze_mask(&self) -> Option<(&dyn RasterSource, u32)> {
+            None
+        }
+
+        fn mesh(&self, _: MeshSize) -> Option<LiquifyMesh> {
+            None
+        }
+
+        fn backdrop(&self) -> Option<&dyn RasterSource> {
+            Some(&self.backdrop)
+        }
+
+        fn layers(&self) -> Vec<(u64, String)> {
+            Vec::new()
+        }
+    }
+
+    let sources = |picture, backdrop| {
+        let counted = |colour| Counted { solid: Solid { size: PixelSize::new(DOCUMENT[0], DOCUMENT[1]), colour }, reads: AtomicUsize::new(0) };
+        Arc::new(Sources { picture: counted(picture), backdrop: counted(backdrop) })
+    };
+    let counts = |source: &Sources| [source.picture.reads.load(Ordering::Relaxed), source.backdrop.reads.load(Ordering::Relaxed)];
+    let settings = LiquifySettings { show_backdrop: true, backdrop_mode: BackdropMode::Blend, backdrop_opacity: 25.0, ..LiquifySettings::default() };
+    let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo").settings(settings));
+    let first = sources(premultiplied(200, 120, 40, 170), premultiplied(30, 90, 210, 200));
+    let (mut fixture, app) = host_workspace(HostedWorkspace::new(workspace, first.clone()));
+    fixture.record_paint();
+
+    let update_opacity = |fixture: &mut Fixture, source: &Sources, opacity| {
+        app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().unwrap().workspace_mut().settings_mut().backdrop_opacity = opacity;
+        fixture.settle();
+        let mut painted = fixture.take_paint().expect("the canvas repainted");
+        let expected =
+            layering_read(source.picture.solid.colour, source.backdrop.solid.colour, BackdropLayering::of(true, BackdropMode::Blend, opacity));
+        let size = DOCUMENT.map(|side| side as usize);
+        let picture = painted.textures_delta.set.values().flatten().find_map(|delta| match &delta.image {
+            egui::ImageData::Color(image) if image.size == size => Some(Arc::clone(image)),
+            _ => None,
+        });
+        painted.textures_delta.clear();
+        let picture = picture.expect("the opacity change updated the picture texture");
+        assert!(picture.pixels.iter().all(|pixel| *pixel == expected), "the canvas showed the new opacity");
+    };
+
+    let initially = counts(&first);
+    assert!(initially.into_iter().all(|reads| reads > 0), "opening the workspace reads both inputs");
+    update_opacity(&mut fixture, &first, 50.0);
+    update_opacity(&mut fixture, &first, 75.0);
+    assert_eq!(counts(&first), initially, "opacity changes reuse the same raster inputs");
+
+    let replacement = sources(premultiplied(180, 50, 150, 180), premultiplied(100, 130, 200, 250));
+    app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().unwrap().set_source(replacement.clone());
+    update_opacity(&mut fixture, &replacement, 50.0);
+    let fresh = counts(&replacement);
+    assert!(fresh.into_iter().all(|reads| reads > 0), "new source pixels are read even when the raster revisions match");
+    update_opacity(&mut fixture, &replacement, 75.0);
+    assert_eq!(counts(&replacement), fresh, "the new inputs are reused");
 }
 
 /// Fading is a scale of the premultiplied texel, so the picture fades towards the backdrop rather

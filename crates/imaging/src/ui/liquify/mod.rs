@@ -269,6 +269,8 @@ pub struct LiquifyWorkspace {
     edit: Edit,
     /// The view, the strip's memory and the tool in progress.
     view: LiquifyView,
+    /// The source pixels for recompositing the opacity slider's picture and backdrop.
+    backdrop_reads: canvas::BackdropReads,
     subject: String,
     navigation: NavigationOptions,
     checkerboard: Checker,
@@ -319,6 +321,7 @@ impl LiquifyWorkspace {
                 events: Vec::new(),
             },
             view: LiquifyView::default(),
+            backdrop_reads: canvas::BackdropReads::default(),
             subject: open.subject,
             navigation: open.navigation,
             checkerboard: open.checkerboard,
@@ -452,7 +455,7 @@ impl LiquifyWorkspace {
     /// own input did, since the first pass took the frame's steps and commands. OK is the host's held OK when the app
     /// asks for one (`hold_ok`): the pass reports the result as `held` and the app answers it.
     fn pass(&mut self, ui: &mut Ui, cx: WorkspaceCx<'_, dyn LiquifySource>) -> WorkspacePass<LiquifyEvent, LiquifyDone> {
-        let WorkspaceCx { source, open, hold_ok, ok_waits, .. } = cx;
+        let WorkspaceCx { source, revision, open, hold_ok, ok_waits, .. } = cx;
         // pc: crates/ui-egui/src/dialogs/liquify_ui.rs:950 `show` (title, strip, panel, footer,
         // preview, brush circle); :730 `history_keys`; :740 `keys`.
         if !std::mem::replace(&mut self.recalled, true)
@@ -572,10 +575,18 @@ impl LiquifyWorkspace {
 
                     let backdrop = source.backdrop().filter(|_| work.edit.settings.show_backdrop);
                     let layering = BackdropLayering::of(backdrop.is_some(), work.edit.settings.backdrop_mode, work.edit.settings.backdrop_opacity);
-                    let layered = backdrop.filter(|_| !layering.is_plain()).map(|backdrop| LayeredImage::new(source.picture(), backdrop, layering));
+                    let picture = source.picture();
+                    let selection = backdrop_id(work.edit.settings.backdrop);
+                    let sources = if let Some(backdrop) = backdrop.filter(|_| !layering.is_plain()) {
+                        Some(work.backdrop_reads.sources(picture, backdrop, layering, (revision, selection), ctx.cumulative_frame_nr()))
+                    } else {
+                        work.backdrop_reads = canvas::BackdropReads::default();
+                        None
+                    };
+                    let layered = sources.as_ref().map(|[picture, backdrop]| LayeredImage::new(picture, backdrop, layering));
                     let image: &dyn RasterSource = match &layered {
                         Some(layered) => layered,
-                        None => source.picture(),
+                        None => picture,
                     };
                     let mask = source.freeze_mask().filter(|_| work.edit.settings.show_mask).map(|(mask, texel)| MaskAtTexel {
                         mask,
