@@ -52,11 +52,16 @@ impl PenTool {
         if self.mode == PenMode::Curvature && self.kept == 0 && self.shape == PenShape::Open { 2 } else { self.close_count() }
     }
 
-    /// Whether a press at the screen point `pointer` would close `draft`: the draft open, within `reach` of the first
-    /// anchor, with enough anchors for the shape and mode.
+    /// Whether a press at `pointer` would close an open draft with enough anchors for the shape and mode.
+    /// Curvature takes the closest anchor when their hit areas overlap.
     pub(super) fn closes_at(&self, draft: &EditSubpath, pointer: Pos2, view: &CanvasView, reach: f32) -> bool {
-        let needed = self.pointer_close_count();
-        draft.knots.len() >= needed && !draft.closed && view.to_screen(draft.knots[0].anchor).distance(pointer) <= reach
+        if draft.closed || draft.knots.len() < self.pointer_close_count() {
+            return false;
+        }
+        match self.mode {
+            PenMode::Curvature => Self::curvature_anchor_at(draft, pointer, view, reach) == Some(0),
+            PenMode::Pen | PenMode::Corners => view.to_screen(draft.knots[0].anchor).distance(pointer) <= reach,
+        }
     }
 
     /// The mark of what a press would do, over the draft.

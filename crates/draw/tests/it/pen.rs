@@ -1233,7 +1233,13 @@ fn a_fresh_curvature_path_offers_to_close_and_closes_with_two_anchors() {
     assert!(pen.filed().is_none());
     assert_eq!(pen.draft().knots.len(), 1);
 
-    pen.click_doc(250.0, 150.0);
+    let slop = craft_ui::testing::input::slop(pen.fixture.fixture().ctx());
+    let second_x = 100.0 + f64::from(1.5 * slop);
+    pen.click_doc(second_x, 270.0);
+    let near_second = first + vec2(0.9 * slop, 0.0);
+    assert!(!has_close_badge(&mut pen, near_second), "the closer second anchor takes the pointer in the overlap");
+    pen.click(near_second, Modifiers::NONE);
+    assert!(pen.filed().is_none(), "the press on the closer second anchor keeps the draft open");
     assert!(has_close_badge(&mut pen, first));
     pen.click(first, Modifiers::NONE);
     let closed = pen.filed().expect("the commit that closed the two-anchor path");
@@ -1241,7 +1247,7 @@ fn a_fresh_curvature_path_offers_to_close_and_closes_with_two_anchors() {
     let anchors = anchors_of(&closed);
     assert_eq!(anchors.len(), 2);
     assert!(near(anchors[0], doc(100.0, 270.0), 1e-6));
-    assert!(near(anchors[1], doc(250.0, 150.0), 1e-6));
+    assert!(near(anchors[1], doc(second_x, 270.0), 1e-5));
     assert_eq!(pen.log.last(), Some(&PenEvent::Finished(PenEnd::Closed)));
 }
 
