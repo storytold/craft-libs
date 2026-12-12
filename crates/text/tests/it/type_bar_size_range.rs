@@ -197,3 +197,27 @@ fn a_clamped_size_is_reported_in_the_unit_the_field_shows() {
     assert_eq!(report.decimals, 3..=3, "the unit's own decimals, which are more than the two the points range needs");
     assert!(!report.whole, "the ends are fractions, so a message built on this data does not say whole numbers");
 }
+
+/// The two decimals the bar's range needs are the most the size field writes, not a fixed count: a whole size paints
+/// as the env's formatter writes it without decimals ("12"), never with trailing zeros ("12.00").
+#[trial]
+fn a_whole_size_paints_without_trailing_zeros() {
+    let (whole, padded) = (Rc::new(RefCell::new(String::new())), Rc::new(RefCell::new(String::new())));
+    let (families, styles) = (families(), families());
+    let (shown_whole, shown_padded) = (whole.clone(), padded.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let character = CharacterValues { size: Some(12.0), ..Default::default() };
+        let paragraph = ParagraphValues::default();
+        let _ = TypeBar::new(&character, &paragraph, &families, &styles).show(ui);
+        let units = Env::of(ui).units();
+        *shown_whole.borrow_mut() = units.number_ungrouped(12.0, 0..=2);
+        *shown_padded.borrow_mut() = units.number_ungrouped(12.0, 2..=2);
+    });
+    fixture.room(vec2(1200.0, 200.0));
+    fixture.idle(10);
+    let (whole, padded) = (whole.borrow().clone(), padded.borrow().clone());
+    assert_ne!(whole, padded, "the two writings differ");
+    let painted: Vec<String> = fixture.texts().iter().map(|text| text.text.clone()).collect();
+    assert!(painted.iter().any(|text| text.contains(&*whole)), "the field paints the size {whole}: {painted:?}");
+    assert!(!painted.iter().any(|text| text.contains(&*padded)), "no trailing zeros ({padded}): {painted:?}");
+}
