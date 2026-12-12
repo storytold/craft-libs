@@ -921,6 +921,32 @@ fn a_drag_along_a_restoring_whole_number_popup_slider_follows_the_pointer() {
     assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after the drag");
 }
 
+/// A restoring popup slider with a step whose stops lie on the commit decimals keeps snapping a drag to the step.
+#[trial]
+fn a_drag_along_a_restoring_popup_slider_with_a_step_lands_on_the_step() {
+    use craft_ui::contract::Role;
+    fn tens(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Opacity", data.bind("value", Some(10.0)))
+            .range(0.0..=100.0)
+            .commit_decimals(0)
+            .step(10.0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_step_drag", tens));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let from = egui::pos2(track.left() + track.width() * 0.23, track.center().y);
+    fixture.drag_hold_at(from, Vec2::new(track.width() * 0.5, 0.0));
+    fixture.settle();
+    let held: f64 = fixture.data().value("value", Some(10.0)).expect("a value");
+    assert!(held > 50.0 && (held / 10.0).fract() == 0.0, "the drag moved the value along the step's stops: {held}");
+}
+
 /// A glyph label inside the field is a scrub handle at the field's start: it lies before the text without
 /// overlapping it, and a drag on it scrubs the value, in edit too.
 #[trial]
