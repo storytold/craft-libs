@@ -1,6 +1,12 @@
-//! Browser downloads. Caller owns MIME/name decisions and pacing; this module owns resource cleanup.
+//! Browser downloads. Caller owns MIME/name decisions; this module owns pacing and resource cleanup.
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{Blob, BlobPropertyBag, HtmlAnchorElement, Url, Window};
+
+pub use crate::pacer::Pacer;
+
+thread_local! {
+    static PACER: std::cell::RefCell<Pacer> = const { std::cell::RefCell::new(Pacer::new()) };
+}
 
 /// Object-URL lifetime for a requested download; the default is 60 seconds.
 #[derive(Clone, Copy, Debug)]
@@ -15,7 +21,7 @@ impl Default for DownloadOptions {
 }
 
 /// Prepared DOM link and object URL. Dropping without clicking cleans both up.
-/// Preparation can occur before an app's download pacer yields.
+/// Preparation can occur before the page's download pacer yields.
 pub struct PreparedDownload {
     window: Window,
     anchor: HtmlAnchorElement,
@@ -48,12 +54,35 @@ impl PreparedDownload {
         }
         Ok(download)
     }
-    /// Register cleanup before clicking: a timer failure returns an error without triggering
-    /// a partial download. Success only means a click was issued; browser acceptance is unobservable.
-    pub fn click(mut self, options: DownloadOptions) -> Result<(), JsValue> {
+    /// Schedule a paced click, registering cleanup at the click. Immediate setup or scheduling
+    /// failures are returned; a delayed click failure is logged. A failed timer registration
+    /// leaves its reserved slot, so a later download may wait one extra gap.
+    /// Browser acceptance is unobservable.
+    pub fn click(self, options: DownloadOptions) -> Result<(), JsValue> {
         if options.revoke_after_ms <= 0 {
             return Err(JsValue::from_str("download lifetime must be positive"));
         }
+        if self.url.is_none() {
+            return Err(JsValue::from_str("download has no object URL"));
+        }
+        self.window.document().and_then(|d| d.body()).ok_or_else(|| JsValue::from_str("the page has no body"))?;
+        let now = self.window.performance().ok_or_else(|| JsValue::from_str("no performance clock"))?.now();
+        let delay = PACER.with(|pacer| pacer.borrow_mut().reserve(now));
+        if delay <= 0.0 {
+            return self.click_now(options);
+        }
+        let window = self.window.clone();
+        let callback = Closure::once(move || {
+            if let Err(error) = self.click_now(options) {
+                log::warn!("download click failed: {error:?}");
+            }
+        });
+        window.set_timeout_with_callback_and_timeout_and_arguments_0(callback.as_ref().unchecked_ref(), delay.ceil().min(i32::MAX as f64) as i32)?;
+        callback.forget();
+        Ok(())
+    }
+
+    fn click_now(mut self, options: DownloadOptions) -> Result<(), JsValue> {
         let Some(url) = self.url.as_ref().cloned() else {
             return Err(JsValue::from_str("download has no object URL"));
         };
@@ -78,7 +107,7 @@ impl Drop for PreparedDownload {
     }
 }
 /// Prepare bytes and request a download with the specified URL lifetime.
-/// Success means the click was issued, not that the browser accepted or saved the file.
+/// Success means the click was issued or scheduled, not that the browser saved the file.
 pub fn download_bytes(name: &str, mime: &str, bytes: &[u8], options: DownloadOptions) -> Result<(), JsValue> {
     PreparedDownload::bytes(name, mime, bytes)?.click(options)
 }

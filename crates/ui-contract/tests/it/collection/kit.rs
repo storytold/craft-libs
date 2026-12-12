@@ -1,13 +1,13 @@
 //! Collections for the trials, written with the derives and nothing else of the library.
 
-use craft_behavior::{DisplayOrder, ItemSource, Selection, SpanLayout};
+use craft_behavior::{DisplayOrder, ItemSource, ScrollPos, Selection, SpanLayout};
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, ItemOutput, ListDrag, Outcome,
     Role, SelectMode,
 };
 use craft_ui::style::StyleCx;
 use craft_ui_test_kit::contract::PlainStyle;
-use egui::{Rect, Response, Ui, Vec2};
+use egui::{Id, Rect, Response, Ui, Vec2};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 
@@ -127,11 +127,17 @@ pub struct Row {
     #[common]
     common: Common,
     seen: Option<&'static Cell<Rect>>,
+    scroll_owner: Option<&'static Cell<Option<Id>>>,
 }
 
 impl Row {
     pub fn new() -> Self {
-        Row { common: Common::new(), seen: None }
+        Row { common: Common::new(), seen: None, scroll_owner: None }
+    }
+
+    pub fn record_scroll_owner(mut self, owner: &'static Cell<Option<Id>>) -> Self {
+        self.scroll_owner = Some(owner);
+        self
     }
 }
 
@@ -147,6 +153,9 @@ impl Component for Row {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if let Some(seen) = self.seen {
             seen.set(cx.rect);
+        }
+        if let Some(owner) = self.scroll_owner {
+            owner.set(craft_ui::testing::layout::scroll_owner(&cx.env));
         }
     }
 
@@ -165,6 +174,7 @@ pub struct List<'a> {
     props: ContainerProps,
     items: CollectionProps,
     selection: Option<Bind<'a, Selection<usize>>>,
+    scroll: Option<Bind<'a, ScrollPos>>,
     tree: bool,
     sized: bool,
     on_empty: Option<&'a Cell<Rect>>,
@@ -178,6 +188,7 @@ impl<'a> List<'a> {
             props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill),
             items: CollectionProps::new().select(select),
             selection: None,
+            scroll: None,
             tree: false,
             sized: false,
             on_empty: None,
@@ -224,6 +235,13 @@ impl<'a> List<'a> {
         self
     }
 
+    /// The end the offset follows, the end of the view short rows sit against, and whether a row's empty room lies
+    /// before the first row inside the scroll range.
+    pub fn placed(mut self, anchor: craft_ui::contract::ScrollAnchor, align: craft_ui::contract::ContentAlign, lead_room: bool) -> Self {
+        self.items = self.items.scroll_anchor(anchor).content_align(align).lead_room(lead_room);
+        self
+    }
+
     /// The arrows move the lead only.
     pub fn arrows_move_only(mut self) -> Self {
         self.items = self.items.arrows_select(false);
@@ -259,6 +277,18 @@ impl<'a> List<'a> {
         self
     }
 
+    /// The trial holds the scroll.
+    pub fn scrolled(mut self, scroll: Bind<'a, ScrollPos>) -> Self {
+        self.scroll = Some(scroll);
+        self
+    }
+
+    /// Deletable and renamable, taking `keys` under the pointer too.
+    pub fn hover_keys(mut self, keys: craft_ui::contract::HoverKeys) -> Self {
+        self.items = self.items.deletable(true).rename(true).hover_keys(keys);
+        self
+    }
+
     /// The host's current item.
     pub fn current(mut self, key: usize) -> Self {
         self.items = self.items.current(Some(key));
@@ -284,6 +314,10 @@ impl Component for List<'_> {
 
     fn style(_: &StyleCx<'_>, _: ListStyleKey) -> PlainStyle {
         PlainStyle::default()
+    }
+
+    fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>> {
+        self.scroll.as_mut().map(Bind::reborrow)
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {

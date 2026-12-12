@@ -4,7 +4,7 @@ use super::DockSizes;
 use crate::contract::SizeLimits;
 use crate::primitives::IconSpec;
 use crate::rails::RailDensity;
-use crate::runtime::commands::CommandRef;
+use crate::runtime::commands::{CommandRef, CommandScope};
 use crate::runtime::env::Label;
 use craft_host::target::WindowKind;
 use craft_theme::Srgba;
@@ -50,6 +50,19 @@ impl DockHeights {
     pub fn valid(self) -> bool {
         [self.default, self.compact, self.fill].iter().all(|height| height.is_finite() && (0.0..=SizeLimits::BOUND).contains(height))
     }
+}
+
+/// How tall the flyout of a panel in a column collapsed to icons opens while the user has not resized its group. Either
+/// way the flyout is at least as tall as its body measures, within the room below its top.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FlyoutHeight {
+    /// At least the panel's [`DockHeights::default`], the height its group takes docked in a column.
+    #[default]
+    Docked,
+    /// As tall as the body measures, at least the dock's least group height: the panel's [`DockHeights`] size its
+    /// group docked in a column only.
+    Content,
 }
 
 /// How a panel that lays its content in a grid of equal columns (a toolbar) sizes its dock column. The column is a
@@ -146,6 +159,17 @@ impl DockGrid {
         let most = self.most.max(1);
         (1..=most).find(|steps| height(self.width(*steps)) <= room + WIDTH_SLACK).unwrap_or(most)
     }
+
+    /// The fewest columns more than `steps` at which `height`, the content's height at a width
+    /// ([`width`](Self::width)), fits `room`; the most columns when none fits. The height need not fall as the width
+    /// grows, so counts at or below `steps` are not tried.
+    pub fn steps_above_for_height(self, steps: u16, room: f32, mut height: impl FnMut(f32) -> f32) -> u16 {
+        let most = self.most.max(1);
+        if steps >= most {
+            return most;
+        }
+        (steps + 1..=most).find(|steps| height(self.width(*steps)) <= room + WIDTH_SLACK).unwrap_or(most)
+    }
 }
 
 /// How far a width or height may pass the room and still fit it: the rounding of laid-out sizes.
@@ -211,9 +235,22 @@ pub struct PanelSpec {
     pub icon: Option<IconSpec<'static>>,
     /// Body size limits.
     pub limits: SizeLimits,
-    /// How the panel's group sizes itself in a dock column until the user resizes it. `None` shares the column's
-    /// free height with the column's last open group, which fills it, and with the other groups that have none.
+    /// The panel's group is at least as wide as it measures at its least (`Proposal::Min`) with the panel shown, its
+    /// padding included, on top of [`limits`](Self::limits): a dock area keeps a split, a dock column and a floating
+    /// window holding the panel at least that wide, so the floor follows the body's content and the tokens it lays out
+    /// with. The area measures the group once more in each pass that runs it as a dock group with the panel in front (a
+    /// pass that replays a kept view keeps the width measured before), and applies the width from the next pass. It
+    /// does not measure a minimized group, a group the host's `group_view` shows, or a `host_body` panel, whose
+    /// measuring run takes the size it last took. A stepped column (one with steps and a valid panel
+    /// [`grid`](Self::grid)) takes the widths of its steps and not the limits, so the measured width does not change it
+    /// either.
+    pub least_width_from_content: bool,
+    /// How the panel's group sizes itself in a dock column until the user resizes it, and under
+    /// [`FlyoutHeight::Docked`] the least height of its flyout. `None` shares the column's free height with the
+    /// column's last open group, which fills it, and with the other groups that have none.
     pub heights: Option<DockHeights>,
+    /// How tall the panel's flyout opens: at least its docked default height, or as tall as its body measures.
+    pub flyout_height: FlyoutHeight,
     /// The size the panel floats at: its width and the most height it takes. `None`: the size of the group it floats
     /// out of, else `FloatSpace`'s default size.
     pub float_size: Option<Vec2>,
@@ -249,6 +286,10 @@ pub struct PanelSpec {
     pub swatch: Option<Option<Srgba>>,
     /// The documents the panel shows, as tabs of its group after the panel tabs ([`PanelDocument`]).
     pub documents: Vec<PanelDocument>,
+    /// The panel shows no tab while it is alone in its group: the host's items in the group's header already name what
+    /// it shows (a timeline's sequence tabs). The group is still dragged by its header's empty room, and among other
+    /// panels the tab shows, as it is how the panel is reached.
+    pub hide_lone_tab: bool,
     /// The panel's body is the app's own egui code: the dock hands `DockPanels::body`, `footer`, `group_header`,
     /// `rail_footer` and the group's `group_view` (while the panel is the one its group shows) a `Ui` with the style
     /// of the `Ui` the dock was shown in, so the code lays out as it does outside the dock, and runs them once per pass,
@@ -256,6 +297,9 @@ pub struct PanelSpec {
     /// the group's spacing, which framework components expect. An app moves onto the framework panel by panel by
     /// clearing it on each panel it ports.
     pub host_body: bool,
+    /// The command scope the panel's body is an instance of: the scope's bindings match while focus is inside the
+    /// body, as they do inside any container of the scope. `None` leaves the body in its group's scope.
+    pub command_scope: Option<CommandScope>,
 }
 
 impl PanelSpec {
@@ -265,7 +309,9 @@ impl PanelSpec {
             label: label.into(),
             icon: None,
             limits: SizeLimits::default(),
+            least_width_from_content: false,
             heights: None,
+            flyout_height: FlyoutHeight::Docked,
             float_size: None,
             allow_native: true,
             allow_float_resize: true,
@@ -278,8 +324,17 @@ impl PanelSpec {
             caption: None,
             swatch: None,
             documents: Vec::new(),
+            hide_lone_tab: false,
             host_body: false,
+            command_scope: None,
         }
+    }
+
+    /// The command scope the panel's body is an instance of.
+    #[must_use]
+    pub fn command_scope(mut self, scope: Option<CommandScope>) -> Self {
+        self.command_scope = scope;
+        self
     }
 
     /// Shows `n` after the panel's name on its tab.
@@ -307,6 +362,13 @@ impl PanelSpec {
     #[must_use]
     pub fn documents(mut self, documents: Vec<PanelDocument>) -> Self {
         self.documents = documents;
+        self
+    }
+
+    /// Whether the panel shows no tab while it is alone in its group.
+    #[must_use]
+    pub fn hide_lone_tab(mut self, hide: bool) -> Self {
+        self.hide_lone_tab = hide;
         self
     }
 
@@ -345,10 +407,24 @@ impl PanelSpec {
         self
     }
 
+    /// Sets the field `least_width_from_content`: the panel's group is at least as wide as it measures at its least.
+    #[must_use]
+    pub fn least_width_from_content(mut self) -> Self {
+        self.least_width_from_content = true;
+        self
+    }
+
     /// The heights the panel asks for in a dock column.
     #[must_use]
     pub fn heights(mut self, heights: DockHeights) -> Self {
         self.heights = Some(heights);
+        self
+    }
+
+    /// How tall the panel's flyout opens.
+    #[must_use]
+    pub fn flyout_height(mut self, height: FlyoutHeight) -> Self {
+        self.flyout_height = height;
         self
     }
 

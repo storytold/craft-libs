@@ -351,7 +351,9 @@ pub fn detect(bytes: &[u8], ext: Option<&str>) -> Option<Format> {
     if ext.as_deref() != Some("srt") && !has_arrow_timing && first_lines.iter().any(|l| subviewer::parse_timing(l).is_some()) {
         return Some(Format::SubViewer);
     }
-    if !first_lines.is_empty() && first_lines.iter().all(|l| vplayer::split_line(l).is_some()) {
+    if !first_lines.is_empty()
+        && head.lines().map(str::trim_start).filter(|line| !line.trim().is_empty()).take(3).all(|line| vplayer::split_line(line).is_some())
+    {
         return Some(Format::VPlayer);
     }
     if first_lines.first().is_some_and(|l| pjs::split_cue(l).is_some()) {
@@ -433,6 +435,8 @@ pub struct WriteOptions {
     /// no caption data where there is none, as SDI and frame-wrapped MXF carry one per frame.
     /// The frames are MCC's 29.97 fps ones, so this is one packet per video frame only for
     /// 29.97 fps video. None (the default) writes only the frames that carry caption data.
+    /// With it, a first caption that starts too soon after frame 0 to be loaded before it is
+    /// painted on in CEA-608 from its start frame (see the [`scc`] module).
     pub every_frame_until: Option<Tick>,
 }
 

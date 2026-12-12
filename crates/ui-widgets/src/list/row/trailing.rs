@@ -67,6 +67,16 @@ pub(in crate::list) const fn cell_key(at: usize) -> (&'static str, usize) {
     ("cell", at)
 }
 
+/// The key of a hosted line in the leading column.
+pub(in crate::list) const fn lead_key(at: usize) -> (&'static str, usize) {
+    ("lead", at)
+}
+
+/// The key of the hosted label field.
+pub(in crate::list) const fn label_key() -> (&'static str, usize) {
+    ("label", 0)
+}
+
 /// A hosted component's size where the row has room, and the least width it narrows to where it has not.
 #[derive(Clone, Copy)]
 pub(in crate::list) struct HostedSize {
@@ -88,8 +98,8 @@ pub(in crate::list) enum TrailingItem<'a> {
     /// An icon of the row's icon size, named for the screen reader and the tooltip.
     Icon { icon: IconSpec<'static>, name: Label },
     /// A pressable face of the row's icon size; a `revealed` one shows only on a hovered or selected row, while it has
-    /// focus or while the menu it opens is open.
-    Part { part: TrailingPart, face: TrailingFace, name: Label, enabled: bool, revealed: bool },
+    /// focus or while the menu it opens is open; an `on` one shows a state that holds, in the row's full ink.
+    Part { part: TrailingPart, face: TrailingFace, name: Label, enabled: bool, revealed: bool, on: bool },
     /// A component of its own, in a slot as wide as it measures; its stop joins the row's group and it takes its own
     /// keys.
     Hosted(Hosted<'a>),
@@ -105,4 +115,10 @@ pub(in crate::list) struct Trailing<'a> {
 pub(super) fn trailing_run(text: &Label, strong: bool) -> TextRun<'_> {
     let span = Span::new(text.as_str()).muted();
     TextRun::spans(vec![if strong { span.strong() } else { span }]).role(TypeRole::Caption)
+}
+
+/// The run of a disabled strong trailing part: `trailing_run`'s face without the muted shade, so the caller's disabled
+/// ink shows.
+pub(super) fn disabled_run(text: &Label) -> TextRun<'_> {
+    TextRun::spans(vec![Span::new(text.as_str()).strong()]).role(TypeRole::Caption)
 }

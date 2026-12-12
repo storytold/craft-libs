@@ -25,6 +25,10 @@ use crate::tagged::TaggedBlock;
 
 use super::ImageSourceData;
 
+mod white_matte;
+
+pub use white_matte::recover_single_layer_alpha;
+
 /// The TIFF tag holding [`ImageSourceData`] (`ImageSourceData`, type UNDEFINED).
 pub const TAG_IMAGE_SOURCE_DATA: u16 = 37724;
 /// The TIFF tag holding the image resources (type UNDEFINED or BYTE).

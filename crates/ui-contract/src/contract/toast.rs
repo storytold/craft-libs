@@ -34,7 +34,8 @@ impl CardOutcome {
 }
 
 /// The layer that shows the toast queue of a window. The window root calls `show` once per pass with its window and
-/// its body's rect, so each window, an embedded one included, shows its own toasts in its own body.
+/// its body's rect, so each window, an embedded one included, shows its own toasts in its own body. A card keys its
+/// node with the toast's `automation_key` and its named actions and close as parts under it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ToastHost;
 

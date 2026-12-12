@@ -53,3 +53,15 @@ fn badge_count(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         })
         .into()
 }
+
+/// Tags (`BadgeShape::Tag`): a neutral and an accent mark with the small parts' corners, as FilmCraft's proxy mark.
+#[story(Badge, covers = [], drive = Drive::Never, group = "Shapes", title = "Tag")]
+fn badge_tag(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Row::new()
+        .show(ui, |ui, _| {
+            for tone in [Tone::Neutral, Tone::Accent] {
+                Badge::new("P").shape(super::BadgeShape::Tag).variant(Variant::look(Emphasis::Solid, tone)).show(ui);
+            }
+        })
+        .into()
+}

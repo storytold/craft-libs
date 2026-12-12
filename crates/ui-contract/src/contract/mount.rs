@@ -52,7 +52,7 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
         },
         Mount::FullWindow => full_window(props.focus),
         Mount::Viewport { fallback, spec } => {
-            let viewports = windows::mount_window(ctx, at.id);
+            let viewports = windows::mount_window(ctx, at.id, spec.as_ref());
             // A full-window container without OS windows covers the main window, as `Mount::FullWindow` does.
             if !viewports && fallback.is_full_window() {
                 full_window(fallback.focus)
@@ -70,6 +70,7 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
                     save: props.save.as_ref().map(|key| key.as_str().to_owned()),
                     spec: spec.clone(),
                     dismissed: None,
+                    unopened: None,
                 };
                 Mounted { host: Box::new(viewport), exiting: false }
             } else {
@@ -182,7 +183,11 @@ impl Host for PaneHost {
         let extent = pane_extent_id(id);
         let grip = MemoryStage::peek::<PaneGrip>(&ctx, pane_grip_id(id)).extent;
         let last = grip.or(self.0.extent).or_else(|| layout_memory::read(&ctx, extent).map(|size| if along_x { size.x } else { size.y }));
-        let outer = panels::show_pane(parent, edge, sub(id, ("pane", self.0.name)), last, |ui| {
+        // A measuring run lays the pane out in a room that can differ from the real run's: its egui panel takes an id
+        // of its own, so egui sees the real panel once per pass and keeps the state the real run gave it.
+        let panel = sub(id, ("pane", self.0.name));
+        let panel = if parent.is_sizing_pass() { sub(panel, "measuring") } else { panel };
+        let outer = panels::show_pane(parent, edge, panel, last, |ui| {
             // The pane is a layout room of its own: the grid or content column its parent body flows in ends here.
             // It fills its panel's rect, so no rule of the parent's flow (a content column holding a filling child at
             // its measured width) sizes it, and the panel keeps the extent it offered.
@@ -243,7 +248,7 @@ impl Host for LayerHost {
             overlay = mapped;
         }
         let screen = overlay::screen_for(&ctx, env, &overlay);
-        let placement = shown_placement(&ctx, id, self.save.as_ref(), &overlay, self.moving, screen, env.tokens.space.inset.screen);
+        let placement = shown_placement(&ctx, id, self.save.as_ref(), &overlay, self.moving, screen, &env.tokens);
         // An anchored resizable layer has no position to seed: its default size is held as its minimum until the
         // user resizes it.
         if overlay.fit == overlay::OverlayFit::Resizable
@@ -254,6 +259,10 @@ impl Host for LayerHost {
         }
         if let Some(pos) = placement.pos {
             overlay.place = Place::Float(FloatPlace::at(Pos2::from(pos)));
+        }
+        // The opening height holds a layer sized from its content; one the user or the caller sized keeps that size.
+        if placement.size.is_some() {
+            overlay.opening_height = None;
         }
         let sized = placement.size.map(Vec2::from);
         let at = placement.pos.zip(sized).map(|(pos, size)| ShowAt::Rect(Rect::from_min_size(Pos2::from(pos), size)));
@@ -344,6 +353,8 @@ struct ViewportHost {
     /// How the window opens; none opens by the fallback's rank.
     spec: Option<WindowSpec>,
     dismissed: Option<CloseReason>,
+    /// Set when the window could not be opened in this frame.
+    unopened: Option<CloseReason>,
 }
 
 impl Host for ViewportHost {
@@ -430,9 +441,17 @@ impl Host for ViewportHost {
             }
             Env::restore(&ctx, installed);
         });
+        // A window that could not be opened ran no body to take the close request `show_viewport` queued for it.
+        if windows::take_close_request(&ctx, id) {
+            self.unopened = Some(CloseReason::Requested);
+        }
     }
 
     fn dismissed(&self) -> Option<CloseReason> {
         self.dismissed
+    }
+
+    fn unopened(&self) -> Option<CloseReason> {
+        self.unopened
     }
 }

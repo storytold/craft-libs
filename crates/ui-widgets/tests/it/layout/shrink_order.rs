@@ -16,6 +16,23 @@ use egui::{Rect, Vec2};
 const ROOM: Vec2 = Vec2::new(800.0, 600.0);
 const SLACK: f32 = 0.5;
 
+#[trial]
+fn a_row_with_a_dropped_link_keeps_its_layout_between_frames() {
+    let mut fixture = Fixture::new(|ui| {
+        Row::new().show(ui, |ui, _| {
+            Button::new("Keep").show(ui);
+            Link::new("A long elidable link").wrap(Wrap::ElidePath).show(ui);
+        });
+    });
+    fixture.room(ROOM).settle();
+    let keep_width = fixture.by_label("Keep").expect("the button is shown").rect.width();
+    fixture.room(Vec2::new(keep_width + SLACK, ROOM.y)).settle();
+    assert!(fixture.by_label("A long elidable link").is_none());
+    assert!(fixture.by_label("Keep").is_some());
+    fixture.frame(Vec::new());
+    assert!(last_pass_measuring_runs(fixture.ctx()).is_empty());
+}
+
 /// The rect of the widget labelled `label` in a row of `children`, in a room `width` wide.
 fn rect_in_row(width: f32, label: &'static str, children: impl Fn(&mut egui::Ui) + 'static) -> Rect {
     let mut fixture = Fixture::new(move |ui| {

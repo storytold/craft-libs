@@ -1,14 +1,17 @@
 //! The browser's file service: picks and saves through the page.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use craft_host::{FileError, Files, PendingPick, PickId, PickKind, PickRequest, Picked, Wake, WriteIntent};
+use craft_host::{FileError, FileHandle, Files, PendingPick, PickId, PickKind, PickRequest, Picked, Wake, WriteIntent};
 use js_sys::{Array, Function, Object, Promise, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 use crate::browser::{DownloadOptions, download_bytes};
+use crate::pick_budget::{PickedFile, read_picked};
 
 /// How much a browser pick may hand over.
 #[derive(Clone, Copy, Debug)]
@@ -25,7 +28,29 @@ impl PickLimits {
 }
 
 /// How long a fallback download's object URL lives; the download keeps its own reference.
-const REVOKE_AFTER_MS: i32 = 10_000;
+const REVOKE_AFTER_MS: i32 = 60_000;
+
+thread_local! {
+    static FILES: RefCell<(u64, HashMap<u64, web_sys::File>)> = RefCell::new((0, HashMap::new()));
+}
+
+/// Registers a browser `File` in the page's table of by-reference files and gives its handle: the name, the size and a
+/// fresh key.
+pub fn keep_file(file: web_sys::File) -> craft_host::FileHandle {
+    FILES.with(|files| {
+        let mut files = files.borrow_mut();
+        files.0 = files.0.wrapping_add(1);
+        let key = files.0;
+        let handle = craft_host::FileHandle { name: file.name(), size: file.size() as u64, key };
+        files.1.insert(key, file);
+        handle
+    })
+}
+
+/// The browser `File` the page table holds under `handle`; each file is taken once. `None` when it is gone.
+pub fn take_file(handle: &craft_host::FileHandle) -> Option<web_sys::File> {
+    FILES.with(|files| files.borrow_mut().1.remove(&handle.key))
+}
 
 /// Browser picks and saves. [`Files::can_pick`] answers false and [`Files::browser_saves`] true. The save picker
 /// is reached through `js_sys::Reflect`, and a save it refuses falls back to one download.
@@ -54,6 +79,8 @@ struct State {
     forgotten: Vec<PickId>,
     /// Answers not yet taken.
     answered: Vec<(PickId, Picked)>,
+    /// The files of by-reference picks not yet taken ([`Files::take_handles`]).
+    handed: Vec<(PickId, Vec<FileHandle>)>,
 }
 
 impl State {
@@ -72,6 +99,16 @@ impl State {
         self.answered.push((id, picked));
     }
 
+    /// Records the files a by-reference pick of `id` chose, unless its owner forgot it.
+    fn hand(&mut self, id: PickId, files: Vec<FileHandle>) {
+        self.running.retain(|(r, _)| *r != id);
+        if let Some(at) = self.forgotten.iter().position(|f| *f == id) {
+            self.forgotten.swap_remove(at);
+            return;
+        }
+        self.handed.push((id, files));
+    }
+
     /// Bytes of picked files answered and not yet taken.
     fn held_bytes(&self) -> usize {
         self.answered
@@ -81,6 +118,20 @@ impl State {
                 _ => None,
             })
             .fold(0, usize::saturating_add)
+    }
+}
+
+impl PickedFile for rfd::FileHandle {
+    fn name(&self) -> String {
+        self.file_name()
+    }
+
+    fn size(&self) -> f64 {
+        self.inner().size()
+    }
+
+    fn read(&self) -> impl std::future::Future<Output = Vec<u8>> {
+        rfd::FileHandle::read(self)
     }
 }
 
@@ -100,9 +151,9 @@ impl BrowserFiles {
         Self { state: Arc::new(Mutex::new(State::default())), wake: Wake::new(wake), limits: PickLimits::DEFAULT, page_save: None }
     }
 
-    /// The service whose [`Files::write`] goes to the page embedding the app (a host that saves the document back
-    /// itself, as a file manager's viewer does) whenever `save` answers; otherwise, and with no `save`, a write
-    /// downloads the bytes.
+    /// The service whose [`Files::save`] and [`Files::write`] go first to the page embedding the app,
+    /// which keeps the document's file. When `save` answers `None`, the browser picker or download handles the save.
+    /// Installing this callback makes [`Files::saves_to_page`] true.
     pub fn page_saves(self, save: impl Fn(&str, &[u8], bool) -> Option<Result<(), String>> + Send + Sync + 'static) -> Self {
         Self { page_save: Some(Arc::new(save)), ..self }
     }
@@ -138,7 +189,9 @@ fn mime_for(name: &str) -> &'static str {
     match name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
         Some("pdf") => "application/pdf",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         Some("odt") => "application/vnd.oasis.opendocument.text",
         Some("ott") => "application/vnd.oasis.opendocument.text-template",
@@ -179,6 +232,18 @@ fn write_name(path: &Path) -> String {
     if base.is_empty() { "document".to_owned() } else { base.to_owned() }
 }
 
+/// The pick answer when the embedding page took a save, `None` when no page did.
+pub(crate) fn page_saved(page: Option<&PageSaveFn>, name: &str, bytes: &[u8], save_as: bool) -> Option<Picked> {
+    page_answer(page, name, bytes, save_as).map(|answer| match answer {
+        Ok(()) => Picked::Saved { path: name.into(), file_type: None },
+        Err(error) => Picked::Failed(error),
+    })
+}
+
+fn page_answer(page: Option<&PageSaveFn>, name: &str, bytes: &[u8], save_as: bool) -> Option<Result<(), String>> {
+    page.and_then(|save| save(name, bytes, save_as))
+}
+
 /// A write's route: the embedding page when `page` answers (`Ok(true)`), else `download` (`Ok(false)`).
 pub(crate) fn page_or_download(
     page: Option<&PageSaveFn>,
@@ -187,7 +252,7 @@ pub(crate) fn page_or_download(
     save_as: bool,
     download: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, FileError> {
-    match page.and_then(|save| save(name, bytes, save_as)) {
+    match page_answer(page, name, bytes, save_as) {
         Some(answer) => answer.map(|()| true).map_err(FileError::Other),
         None => download().map(|()| false).map_err(FileError::Other),
     }
@@ -289,25 +354,24 @@ impl Files for BrowserFiles {
         for filter in &request.filters {
             dialog = dialog.add_filter(filter.name.as_str(), &filter.extensions);
         }
+        let by_reference = request.by_reference;
         let id = self.start(request);
         let (state, wake, limits) = (Arc::clone(&self.state), self.wake.clone(), self.limits);
         spawn_local(async move {
             let handles = if many { dialog.pick_files().await.unwrap_or_default() } else { dialog.pick_file().await.into_iter().collect() };
-            let mut files = Vec::new();
-            let mut this_pick = 0usize;
-            for handle in handles.into_iter().take(limits.files) {
-                let mut bytes = handle.read().await;
-                // Several files waiting to be taken stay under a byte cap. A file over it answers empty, so
-                // the feature reports that file on its own.
-                if many {
-                    let held = lock(&state).held_bytes().saturating_add(this_pick);
-                    if held.saturating_add(bytes.len()) > limits.pending_bytes {
-                        bytes = Vec::new();
-                    }
+            if by_reference {
+                let files: Vec<_> = handles.into_iter().take(limits.files).map(|handle| keep_file(handle.inner().clone())).collect();
+                if files.is_empty() {
+                    finish(&state, &wake, id, Picked::Cancelled);
+                } else {
+                    lock(&state).hand(id, files);
+                    wake.wake();
                 }
-                this_pick = this_pick.saturating_add(bytes.len());
-                files.push((handle.file_name(), bytes));
+                return;
             }
+            // Several files waiting to be taken stay under a byte cap, checked on each file's size before it is read.
+            let handles: Vec<_> = handles.into_iter().take(limits.files).collect();
+            let files = read_picked(handles, many, limits.pending_bytes, || lock(&state).held_bytes()).await;
             let picked = if files.is_empty() { Picked::Cancelled } else { Picked::Contents(files) };
             finish(&state, &wake, id, picked);
         });
@@ -320,9 +384,16 @@ impl Files for BrowserFiles {
         Some(state.answered.remove(at).1)
     }
 
+    fn take_handles(&self, id: PickId) -> Option<Vec<FileHandle>> {
+        let mut state = lock(&self.state);
+        let at = state.handed.iter().position(|(a, _)| *a == id)?;
+        Some(state.handed.remove(at).1)
+    }
+
     fn forget(&self, id: PickId) {
         let mut state = lock(&self.state);
         state.answered.retain(|(a, _)| *a != id);
+        state.handed.retain(|(a, _)| *a != id);
         if state.running.iter().any(|(r, _)| *r == id) && !state.forgotten.contains(&id) {
             state.forgotten.push(id);
         }
@@ -349,6 +420,9 @@ impl Files for BrowserFiles {
 
     fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
         let name = save_name(&request);
+        if let Some(picked) = page_saved(self.page_save.as_deref(), &name, &bytes, request.save_as) {
+            return self.answer_now(picked);
+        }
         let mime = mime_for(&name);
         let ext = Path::new(&name)
             .extension()
@@ -384,5 +458,9 @@ impl Files for BrowserFiles {
 
     fn browser_saves(&self) -> bool {
         true
+    }
+
+    fn saves_to_page(&self) -> bool {
+        self.page_save.is_some()
     }
 }

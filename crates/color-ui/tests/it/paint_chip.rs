@@ -1,12 +1,19 @@
-//! `PaintChip`'s menu mark, the arrow after the well that is part of the chip, its swatch size and its ring.
+//! `PaintChip`'s menu mark, the arrow after the well that is part of the chip, its swatch size, its ring and the
+//! mark of a mixed paint.
 
+use craft_behavior::{EditEvent, Mixed};
 use craft_color_ui::ui::{GradientPreview, Paint, PaintChip, PaintChipSize};
 use craft_theme::Srgba;
 use craft_ui::buttons::PopupMark;
-use craft_ui::contract::{Bind, Role, Show as _};
+use craft_ui::contract::{Bind, Gap, Role, Show as _, ShowContainer as _, Tracked};
+use craft_ui::docking::{DockGrid, DockSizes};
+use craft_ui::layout_components::Row;
+use craft_ui::primitives::MixedMark;
+use craft_ui::rails::{LastUsed, RailDensity, RailTool, ToolRail, ToolSlot};
+use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, Shape};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Every shape of the frame, groups opened.
@@ -58,6 +65,334 @@ fn a_click_on_the_menu_mark_opens_the_popover() {
     assert!(!fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the popover's kind switch shows");
 }
 
+/// A host that stores only the chip's sRGB paint can echo each preview without interrupting the drag.
+#[trial]
+fn a_solid_paint_drag_survives_srgb_host_echoes() {
+    let color = Rc::new(Cell::new(Srgba::BLACK));
+    let updates = Rc::new(Cell::new(0));
+    let (host, seen) = (Rc::clone(&color), Rc::clone(&updates));
+    let (committed, canceled) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+    let (commit_seen, cancel_seen) = (Rc::clone(&committed), Rc::clone(&canceled));
+    let mut fixture = Fixture::new(move |ui| {
+        let out = PaintChip::new("Fill", Bind::given(Paint::Solid(host.get())), Srgba::BLACK).show(ui);
+        for event in &out.edit.events {
+            match event {
+                EditEvent::Commit { .. } => commit_seen.set(true),
+                EditEvent::Cancel { reason, .. } => cancel_seen.set(Some(*reason)),
+                _ => {}
+            }
+            if let Some(Paint::Solid(next)) = event.landed()
+                && *next != host.get()
+            {
+                host.set(*next);
+                if matches!(event, EditEvent::Update { .. }) {
+                    seen.set(seen.get() + 1);
+                }
+            }
+        }
+    });
+    fixture.room(egui::vec2(600.0, 700.0));
+    fixture.settle();
+    let chip = fixture.by_label("Fill").expect("the paint chip");
+    fixture.click(&chip).idle(4);
+    let area = fixture.by_label("Saturation and brightness").expect("the colour field").rect;
+    let start = area.min + area.size() * 0.2;
+    fixture.drag_at_pausing(start, area.size() * 0.6, |_| {
+        assert!(updates.get() > 1, "the host received multiple colour changes before release");
+    });
+    assert_eq!(canceled.get(), None, "the drag is not canceled");
+    assert!(committed.get(), "the drag reaches its commit");
+}
+
+/// A tool rail's three swatch chips, shown a tight gap apart in a wrapping row in the footer of a `ToolRail` at
+/// `density` that is `columns` columns wide, at UI scale `pixels_per_point`.
+struct RailSwatches {
+    /// The chips' rects.
+    chips: Vec<Rect>,
+    /// The span the footer's row offers: the rail less the control padding on both sides.
+    row: egui::Rangef,
+    /// A rail button's side at the rail's density.
+    button: f32,
+}
+
+fn rail_swatches(columns: u16, density: RailDensity, pixels_per_point: f32) -> RailSwatches {
+    let sizes = DockSizes::of(Fixture::new(|_| {}).ctx());
+    let width = DockGrid::rail(usize::from(columns)).density(density).resolved(&sizes).width(columns);
+    let read = Rc::new(Cell::new((egui::Rangef::point(0.0), 0.0_f32)));
+    let seen = Rc::clone(&read);
+    let tools = [RailTool::new(0_u8, "tool.move"), RailTool::new(1_u8, "tool.select")];
+    let slots: Vec<_> = (0_u32..).zip(tools).take(usize::from(columns)).map(|(id, tool)| ToolSlot::new(id, vec![tool])).collect();
+    let slots = Tracked::new(slots);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let env = Env::of(ui);
+        let tokens = env.tokens.tokens();
+        let pad = tokens.space.pad.control;
+        seen.set((egui::Rangef::new(pad, width - pad), density.button(&env.tokens)));
+        ToolRail::new("Tools", &slots, &0, &last).density(density).footer_scrolls().show_rail(ui, |ui, _| {
+            Row::new().gap(Gap::Tight).wrap(true).show(ui, |ui, _| {
+                for label in ["Color", "Gradient", "None"] {
+                    let mut paint = Paint::None;
+                    let _ = PaintChip::new(label, Bind::bound(&mut paint), Srgba::BLACK).chip_size(PaintChipSize::Swatch).show(ui);
+                }
+            });
+        });
+    });
+    fixture.pixels_per_point(pixels_per_point).room(egui::vec2(width, 800.0)).settle();
+    let (row, button) = read.get();
+    RailSwatches { chips: fixture.by_role(Role::COLOR_WELL).iter().map(|n| n.rect).collect(), row, button }
+}
+
+/// Three swatch chips on one line, in order and apart, each inside the span `row`.
+fn assert_one_line_within(chips: &[Rect], row: egui::Rangef) {
+    assert_eq!(chips.len(), 3, "three chips: {chips:?}");
+    assert!(chips.iter().all(|chip| (chip.top() - chips[0].top()).abs() < 0.01), "one line: {chips:?}");
+    assert!(chips.windows(2).all(|w| w[0].right() <= w[1].left()), "in order and apart: {chips:?}");
+    assert!(chips.iter().all(|chip| chip.left() >= row.min - 0.01 && chip.right() <= row.max + 0.01), "inside the row {row:?}: {chips:?}");
+}
+
+/// Three swatch chips all the same size and square.
+fn assert_square_and_one_size(chips: &[Rect], at: &str) {
+    assert!(chips.iter().all(|chip| (chip.width() - chip.height()).abs() < 0.01), "{at}: square: {chips:?}");
+    assert!(chips.iter().all(|chip| (chip.width() - chips[0].width()).abs() < 0.01), "{at}: one size: {chips:?}");
+}
+
+/// The rects of three swatch chips a tight gap apart in a row, wrapping or not, outside a rail, in a room `width` wide.
+fn row_swatches(wrap: bool, width: f32) -> Vec<Rect> {
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().gap(Gap::Tight).wrap(wrap).show(ui, |ui, _| {
+            for label in ["Color", "Gradient", "None"] {
+                let mut paint = Paint::None;
+                let _ = PaintChip::new(label, Bind::bound(&mut paint), Srgba::BLACK).chip_size(PaintChipSize::Swatch).show(ui);
+            }
+        });
+    });
+    fixture.room(egui::vec2(width, 400.0)).settle();
+    fixture.by_role(Role::COLOR_WELL).iter().map(|n| n.rect).collect()
+}
+
+/// Three swatch chips a tight gap apart share one line under a one-column tool rail's tools and fit across its row, at
+/// either density and at UI scales 1 and 2.
+#[trial]
+fn three_swatch_chips_a_tight_gap_apart_fit_a_rail_cell() {
+    for density in [RailDensity::Regular, RailDensity::Dense] {
+        for scale in [1.0, 2.0] {
+            let rail = rail_swatches(1, density, scale);
+            assert_one_line_within(&rail.chips, rail.row);
+        }
+    }
+}
+
+/// A two-column rail draws larger swatch chips than a one-column rail, all the same size and square, still three to a
+/// line, and the three take the row's width but for less than a point each. At either density and at UI scales 1 and 2.
+#[trial]
+fn swatch_chips_grow_with_a_two_column_rail() {
+    for density in [RailDensity::Regular, RailDensity::Dense] {
+        for scale in [1.0, 2.0] {
+            let (narrow, wide) = (rail_swatches(1, density, scale), rail_swatches(2, density, scale));
+            let at = format!("{density:?} at scale {scale}");
+            assert_one_line_within(&wide.chips, wide.row);
+            assert!(wide.chips[0].width() > narrow.chips[0].width() + 1.0, "{at}: {:?} in two columns, {:?} in one", wide.chips, narrow.chips);
+            assert_square_and_one_size(&wide.chips, &at);
+            let span = wide.chips[2].right() - wide.chips[0].left();
+            assert!(span > wide.row.span() - CHIPS_IN_A_ROW, "{at}: the chips {span} take the row {:?}: {:?}", wide.row, wide.chips);
+            assert!(wide.chips[0].width() <= wide.button + 0.01, "{at}: at most a rail button {}: {:?}", wide.button, wide.chips);
+        }
+    }
+}
+
+/// In a wrapping row far wider than a rail, swatch chips stop at a rail button's size and stay three to a line.
+#[trial]
+fn swatch_chips_in_a_wide_row_stop_at_a_rail_button() {
+    let button = rail_swatches(2, RailDensity::Regular, 1.0).button;
+    let chips = row_swatches(true, 800.0);
+    assert_one_line_within(&chips, egui::Rangef::new(0.0, 800.0));
+    assert_square_and_one_size(&chips, "a wide row");
+    assert!((chips[0].width() - button).abs() < 0.01, "a rail button {button}: {chips:?}");
+}
+
+/// In a start-aligned row that does not wrap, swatch chips keep the least side, the one a one-column rail's cell gives, square and
+/// three to a line.
+#[trial]
+fn swatch_chips_in_a_row_that_does_not_wrap_keep_the_least_side() {
+    let least = rail_swatches(1, RailDensity::Regular, 1.0).chips[0].width();
+    let chips = row_swatches(false, 800.0);
+    assert_one_line_within(&chips, egui::Rangef::new(0.0, 800.0));
+    assert_square_and_one_size(&chips, "a row that does not wrap");
+    assert!((chips[0].width() - least).abs() < 0.01, "the least side {least}: {chips:?}");
+}
+
+/// A wrapping row narrower than three chips at their least side does not shrink them below it: each keeps the least
+/// side and the row wraps.
+#[trial]
+fn swatch_chips_in_a_narrow_row_keep_the_least_side() {
+    let least = rail_swatches(1, RailDensity::Regular, 1.0).chips[0].width();
+    let chips = row_swatches(true, least * 2.0);
+    assert_eq!(chips.len(), 3, "three chips: {chips:?}");
+    assert_square_and_one_size(&chips, "a narrow row");
+    assert!((chips[0].width() - least).abs() < 0.01, "the least side {least}: {chips:?}");
+    assert!(chips[2].top() > chips[0].top(), "the row wraps: {chips:?}");
+}
+
+/// The None diagonal of a swatch chip that grew with its row keeps the same inset, in proportion to the chip, as one at
+/// the least side.
+#[trial]
+fn a_grown_swatch_chips_none_diagonal_keeps_its_inset() {
+    let least = rail_swatches(1, RailDensity::Regular, 1.0).chips[0].width();
+    // The inset of the None diagonal from the chip's start edge, over the chip's side, for chips in a row `width` wide.
+    let inset = |width: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            Row::new().gap(Gap::Tight).wrap(true).show(ui, |ui, _| {
+                for label in ["Color", "Gradient", "None"] {
+                    let mut paint = Paint::None;
+                    let _ = PaintChip::new(label, Bind::bound(&mut paint), Srgba::BLACK).chip_size(PaintChipSize::Swatch).show(ui);
+                }
+            });
+        });
+        fixture.room(egui::vec2(width, 400.0)).settle();
+        let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well").rect;
+        let points: Vec<egui::Pos2> = flat(fixture.frame_shapes())
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::LineSegment { points, .. } => Some(points.to_vec()),
+                Shape::Path(path) if path.points.len() == 2 => Some(path.points),
+                _ => None,
+            })
+            .find(|points| points.iter().all(|point| chip.contains(*point)))
+            .expect("the None diagonal inside the first chip");
+        let left = points.iter().map(|point| point.x).fold(f32::INFINITY, f32::min);
+        (chip.width(), (left - chip.left()) / chip.width())
+    };
+    let ((small, small_inset), (grown, grown_inset)) = (inset(least * 2.0), inset(800.0));
+    assert!(grown > small + 1.0, "the chip grew: {small} to {grown}");
+    assert!(small_inset > 0.01 && grown_inset > 0.01, "the diagonal stands inside the well: {small_inset}, {grown_inset}");
+    assert!((grown_inset - small_inset).abs() < 0.03, "the inset is {small_inset} of {small} and {grown_inset} of {grown}");
+}
+
+/// The swatch chips in a row; a row they fill loses less than a point to each.
+const CHIPS_IN_A_ROW: f32 = 3.0;
+
+/// A display-only chip offers no click or focus, opens nothing on a click and reports no click, and keeps its name and
+/// value.
+#[trial]
+fn a_display_only_chip_offers_no_click_or_focus_and_keeps_its_value() {
+    use craft_ui::testing::access::Declared;
+    let clicked = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&clicked);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut paint = Paint::Solid(Srgba::WHITE);
+        let out = PaintChip::new("Background", Bind::bound(&mut paint), Srgba::BLACK).popover(false).display_only().show(ui);
+        seen.set(seen.get() || out.clicked.is_some());
+    });
+    fixture.settle();
+    let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a colour well");
+    let tree = fixture.tree();
+    assert!(!tree.declares_key(chip.node, Declared::Click), "no click is offered");
+    assert!(!tree.declares_key(chip.node, Declared::Focus), "no focus is offered");
+    assert!(!tree.is_disabled_key(chip.node), "the chip is not disabled");
+    assert_eq!(tree.name_of(chip.node), Some("Background"));
+    assert_eq!(tree.value_of(chip.node), Some(Srgba::WHITE.to_hex().as_str()));
+    fixture.click(&chip).idle(4);
+    assert!(!clicked.get(), "no click is reported");
+    assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "no popover opens");
+}
+
+/// A display-only chip with the popover left on advertises no popup and opens none on a click.
+#[trial]
+fn a_display_only_chip_with_the_default_popover_advertises_no_popup() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = PaintChip::new("Background", Bind::given(Paint::Solid(Srgba::WHITE)), Srgba::BLACK).display_only().show(ui);
+    });
+    fixture.settle();
+    let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well");
+    assert_eq!(fixture.tree().has_popup_of(chip.node), None);
+    fixture.click(&chip).idle(4);
+    assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "no popover opens");
+}
+
+/// A chip that becomes display-only during a picker drag reports the drag canceled and closes the picker, which does
+/// not come back when the chip opens one again.
+#[trial]
+fn switching_to_display_only_cancels_a_picker_drag() {
+    let original = Paint::Solid(Srgba::rgb(0.2, 0.4, 0.8));
+    let paint = Rc::new(RefCell::new(original.clone()));
+    let bound = Rc::clone(&paint);
+    let display_only = Rc::new(Cell::new(false));
+    let mode = Rc::clone(&display_only);
+    let canceled = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&canceled);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut paint = bound.borrow_mut();
+        let chip = PaintChip::new("Fill", Bind::bound(&mut *paint), Srgba::BLACK);
+        let out = if mode.get() { chip.display_only() } else { chip }.show(ui);
+        seen.set(seen.get() || out.edit.events.iter().any(|event| matches!(event, craft_behavior::EditEvent::Cancel { .. })));
+    });
+    fixture.room(egui::vec2(700.0, 700.0)).settle();
+    let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well");
+    fixture.click(&chip).idle(4);
+    let area = fixture.by_label("Saturation and brightness").expect("the picker area").rect;
+    fixture.drag_hold_at(area.center(), egui::vec2(area.width() * 0.2, 0.0));
+    assert_ne!(*paint.borrow(), original, "the drag writes a preview to the binding");
+    display_only.set(true);
+    fixture.idle(1);
+    assert!(canceled.get(), "the drag reports a cancellation");
+    fixture.release_at(area.center()).idle(4);
+    assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the picker closes");
+    display_only.set(false);
+    fixture.idle(4);
+    assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the picker stays closed once the chip opens one again");
+}
+
+/// A display-only chip draws the same shapes as an enabled chip of the same paint, not the faded disabled look.
+#[trial]
+fn a_display_only_chip_draws_as_an_enabled_chip() {
+    let draw = |display_only: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut paint = Paint::Solid(Srgba::WHITE);
+            let chip = PaintChip::new("Background", Bind::bound(&mut paint), Srgba::BLACK).popover(false);
+            let _ = if display_only { chip.display_only() } else { chip }.show(ui);
+        });
+        fixture.settle();
+        format!("{:?}", flat(fixture.frame_shapes()))
+    };
+    assert_eq!(draw(true), draw(false), "the display-only chip draws as the enabled one");
+}
+
+/// A display-only chip with a menu mark draws no mark and keeps no room for it: it is as wide as a chip without one.
+#[trial]
+fn a_display_only_chip_draws_no_menu_mark() {
+    let width = |mark: PopupMark, display_only: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut paint = Paint::Solid(Srgba::WHITE);
+            let chip = PaintChip::new("Background", Bind::bound(&mut paint), Srgba::BLACK).popup_mark(mark);
+            let _ = if display_only { chip.display_only() } else { chip }.show(ui);
+        });
+        fixture.settle();
+        fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a colour well").rect.width()
+    };
+    assert!(width(PopupMark::Menu, false) > width(PopupMark::None, false), "an interactive chip keeps room for its mark");
+    assert_eq!(width(PopupMark::Menu, true), width(PopupMark::None, true), "a display-only chip keeps none");
+}
+
+/// A swatch chip with a menu mark draws no mark and keeps no room for it, as it opens nothing: it draws as one without,
+/// and stays square.
+#[trial]
+fn a_swatch_chip_draws_no_menu_mark() {
+    let draw = |mark: PopupMark| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut paint = Paint::None;
+            let _ = PaintChip::new("None", Bind::bound(&mut paint), Srgba::BLACK).chip_size(PaintChipSize::Swatch).popup_mark(mark).show(ui);
+        });
+        fixture.settle();
+        let rect = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well").rect;
+        (rect, format!("{:?}", flat(fixture.frame_shapes())))
+    };
+    let ((marked, marked_shapes), (plain, plain_shapes)) = (draw(PopupMark::Menu), draw(PopupMark::None));
+    assert_eq!(marked.width(), plain.width(), "a swatch chip keeps no room for a mark");
+    assert_eq!(marked.width(), marked.height(), "and stays square: {marked:?}");
+    assert_eq!(marked_shapes, plain_shapes, "and draws no mark");
+}
+
 /// A swatch chip opens no popover: a click reports its modifiers for the host's command.
 #[trial]
 fn a_click_on_a_swatch_chip_opens_nothing_and_reports_the_click() {
@@ -73,4 +408,25 @@ fn a_click_on_a_swatch_chip_opens_nothing_and_reports_the_click() {
     fixture.click(&chip).idle(4);
     assert!(clicked.get(), "the click is reported");
     assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "no popover opens");
+}
+
+/// A chip of a mixed paint shows the dash unless `mixed_mark` asks for the question mark, which it draws inside its
+/// well.
+#[trial]
+fn a_mixed_chip_shows_the_mark_it_is_given() {
+    for (mark, expected) in [(MixedMark::Dash, 0), (MixedMark::Question, 1)] {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PaintChip::new("Fill", Bind::given(Mixed::<Paint>::Mixed), Srgba::BLACK).popover(false).mixed_mark(mark).show(ui);
+        });
+        fixture.settle();
+        let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a colour well").rect;
+        let marks = flat(fixture.frame_shapes())
+            .into_iter()
+            .filter(|shape| {
+                matches!(shape, Shape::Text(text) if text.galley.text() == "?"
+                    && chip.contains(Rect::from_min_size(text.pos, text.galley.size()).center()))
+            })
+            .count();
+        assert_eq!(marks, expected, "{mark:?}: the question marks inside the chip");
+    }
 }

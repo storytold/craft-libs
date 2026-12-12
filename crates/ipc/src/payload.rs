@@ -335,7 +335,6 @@ mod tests {
         std::fs::write(&real, b"x").unwrap();
         let link = dir.join("link.mov");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        let start = std::time::Instant::now();
         let data = json!({"OTIO_SCHEMA": "Timeline.1", "refs": [
             {"OTIO_SCHEMA": "ExternalReference.1", "target_url": fifo.to_str().unwrap()},
             {"OTIO_SCHEMA": "ExternalReference.1", "target_url": dir.to_str().unwrap()},
@@ -343,8 +342,14 @@ mod tests {
             {"OTIO_SCHEMA": "ExternalReference.1", "target_url": real.to_str().unwrap()},
         ]})
         .to_string();
-        let missing = missing_media(&data).unwrap();
-        assert!(start.elapsed() < std::time::Duration::from_secs(2), "the probe waited on a FIFO");
+        // The FIFO has no writer, so a probe that opens it blocks for ever. The probe runs on its own
+        // thread and the test waits for its answer; the timeout only keeps that failure from hanging
+        // the test run.
+        let (answer, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = answer.send(missing_media(&data));
+        });
+        let missing = answered.recv_timeout(std::time::Duration::from_secs(60)).expect("the probe blocked on a FIFO").unwrap();
         assert_eq!(missing, vec![fifo.to_str().unwrap().to_string(), dir.to_str().unwrap().to_string()]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
