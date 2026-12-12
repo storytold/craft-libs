@@ -41,6 +41,16 @@ fn a_style_that_excludes_its_paragraphs_opens_so() {
 }
 
 #[test]
+fn an_exclusion_inherited_from_standard_opens_and_saves_so() {
+    let named = r#"<style:style style:name="Standard" style:family="paragraph" style:class="text"><style:paragraph-properties text:number-lines="false"/></style:style>"#;
+    let auto = r#"<style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:text-align="center"/></style:style><style:style style:name="P2" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties text:number-lines="true"/></style:style>"#;
+    let body = r#"<text:p>Plain</text:p><text:p text:style-name="P1">Centred</text:p><text:p text:style-name="P2">Numbered</text:p>"#;
+    let d = open(auto, named, body);
+    assert_eq!(excluded(&d), [true, true, false], "Standard's exclusion holds unless a paragraph's own style says otherwise");
+    assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [true, true, false], "and survives a save");
+}
+
+#[test]
 fn an_excluded_paragraph_saves_excluded() {
     let mut d = Document::new();
     let mut skipped = Paragraph::with_text("Skipped", Default::default());
