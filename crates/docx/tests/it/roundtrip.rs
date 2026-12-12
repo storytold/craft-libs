@@ -835,6 +835,99 @@ fn a_notes_number_stays_in_the_paragraph_that_holds_it() {
     assert_eq!(numbers(notes[2]), [("No number.".into(), 1)], "a note without a number of its own");
 }
 
+/// Replacing the number with tracking on leaves one mark in the original text and one in the
+/// final text. Saving just the deleted run would leave no number after accepting the changes.
+#[test]
+fn a_deleted_note_number_does_not_hide_its_replacement() {
+    let mut d = Document::new();
+    d.revisions.push(Revision::new(RevisionKind::Delete, "Editor", ""));
+    d.revisions.push(Revision::new(RevisionKind::Insert, "Editor", ""));
+    let id = d.add_part(PartKind::Endnote, Vec::new());
+    let mark = InlineObject::NoteRef { kind: NoteKind::Endnote, id, custom: String::new() };
+    let mut body = Paragraph::new();
+    body.push_object(mark.clone(), &CharProps::default());
+    d.body = vec![para_block(body)];
+    let numbered = |text, props: CharProps| {
+        let mut p = Paragraph::with_text(text, CharProps::default());
+        p.push_object(mark.clone(), &props);
+        para_block(p)
+    };
+    d.parts.get_mut(&id).unwrap().blocks = vec![
+        para_block(Paragraph::new()),
+        numbered("Old: ", CharProps { del: Some(0), ..Default::default() }),
+        numbered("New number: ", CharProps { ins: Some(1), ..Default::default() }),
+    ];
+
+    let marks = |doc: &Document| {
+        let (id, note) = doc.parts.iter().find(|(_, part)| part.kind == PartKind::Endnote).unwrap();
+        let mut out = Vec::new();
+        for (i, b) in note.blocks.iter().enumerate() {
+            let p = b.as_para().unwrap();
+            for (at, o) in p.objects_with_offsets() {
+                if matches!(o, InlineObject::NoteRef { id: n, .. } if n == id) {
+                    let props = p.props_of_char(at);
+                    out.push((i, at, props.del.is_some(), props.ins.is_some()));
+                }
+            }
+        }
+        out
+    };
+    assert_eq!(marks(&rt(&d)), marks(&d));
+}
+
+/// Rejecting insertions removes both the short-lived mark and the box containing a deleted
+/// mark. Neither can stand in for the original number in the note's own table cell.
+#[test]
+fn a_notes_original_number_survives_transient_marks_and_text_boxes() {
+    let mut d = Document::new();
+    d.revisions.push(Revision::new(RevisionKind::Insert, "Editor", ""));
+    d.revisions.push(Revision::new(RevisionKind::Delete, "Editor", ""));
+    let inserted = CharProps { ins: Some(0), ..Default::default() };
+    let deleted = CharProps { del: Some(1), ..Default::default() };
+    let id = d.add_part(PartKind::Footnote, Vec::new());
+    let mark = InlineObject::NoteRef { kind: NoteKind::Footnote, id, custom: String::new() };
+    let mut body = Paragraph::new();
+    body.push_object(mark.clone(), &CharProps::default());
+    d.body = vec![para_block(body)];
+    let mut old = Paragraph::with_text("Original: ", CharProps::default());
+    old.push_object(mark.clone(), &deleted);
+    let story = d.add_part(PartKind::TextBox, vec![para_block(old.clone())]);
+    let shape = InlineObject::Shape {
+        kind: ShapeKind::TextBox,
+        w: 72.0,
+        h: 36.0,
+        fill: None,
+        stroke: None,
+        stroke_width: 0.0,
+        float: Float::default(),
+        story: Some(story),
+        freeform: None,
+        effects: Default::default(),
+        extra: Default::default(),
+    };
+    let mut p = Paragraph::with_text("Replacement: ", CharProps::default());
+    p.push_object(mark.clone(), &inserted);
+    p.push_object(mark, &CharProps { del: deleted.del, ..inserted.clone() });
+    p.push_object(shape, &inserted);
+    let mut table = Table::new(1, 1, 180.0);
+    table.rows[0].cells[0].blocks = vec![para_block(old)];
+    d.parts.get_mut(&id).unwrap().blocks = vec![para_block(Paragraph::new()), para_block(p), Arc::new(Block::Table(table))];
+
+    let saved = rt(&d);
+    let (id, note) = saved.parts.iter().find(|(_, part)| part.kind == PartKind::Footnote).unwrap();
+    let mut original = Vec::new();
+    for b in &note.blocks {
+        craft_wordmodel::walk::each_para(b, 0, &mut |p| {
+            for (at, o) in p.objects_with_offsets() {
+                if matches!(o, InlineObject::NoteRef { id: n, .. } if n == id) && p.props_of_char(at).ins.is_none() {
+                    original.push(p.plain_text());
+                }
+            }
+        });
+    }
+    assert_eq!(original, ["Original: "]);
+}
+
 /// A note read from a Word file starts with its own number (a reference to itself, from the
 /// `w:footnoteRef` mark). Saving writes that mark back exactly once, with its character style, and
 /// never as a `w:footnoteReference`; reading the saved file gives the same note again.

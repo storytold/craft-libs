@@ -75,9 +75,8 @@ impl Writer<'_> {
             InlineObject::NoteRef { kind, id, custom } => {
                 let foot = *kind == NoteKind::Footnote;
                 if self.current_note == Some((foot, *id)) {
-                    // The note's own number is the w:footnoteRef / w:endnoteRef mark, written once
-                    // per note: here for its first reference to itself, never as a reference.
-                    if let Some(mark) = self.own_mark.take() {
+                    // Text boxes are separate stories, not part of the scan in `note_blocks`.
+                    if !self.boxes.inside() && std::mem::take(self.note_marks.slot(props)) {
                         let mut p = props.clone();
                         if p.style.is_none() && p.vert_align.is_none() {
                             p.vert_align = Some(craft_wordmodel::props::VertAlign::Superscript);
@@ -87,7 +86,7 @@ impl Writer<'_> {
                         self.rpr(w, &p);
                         // A custom mark is plain text; the placeholder would turn it into a number.
                         if custom.is_empty() {
-                            w.empty(mark, &[]);
+                            w.empty(Self::note_mark(foot), &[]);
                         } else {
                             w.leaf("w:t", &[("xml:space", "preserve")], custom);
                         }

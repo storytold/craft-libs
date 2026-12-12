@@ -105,6 +105,27 @@ pub(crate) fn stacking(doc: &Document) -> (u32, BTreeMap<u32, u32>) {
     (zmap.values().last().copied().unwrap_or(FIRST_Z), zmap)
 }
 
+/// Which runs can still supply the note's number. Use the same classification when looking
+/// ahead and when writing: an insertion that was itself deleted belongs to neither view.
+#[derive(Default)]
+struct NoteMarks {
+    unchanged: bool,
+    inserted: bool,
+    deleted: bool,
+    transient: bool,
+}
+
+impl NoteMarks {
+    fn slot(&mut self, props: &craft_wordmodel::props::CharProps) -> &mut bool {
+        match (props.ins, props.del) {
+            (None, None) => &mut self.unchanged,
+            (Some(_), None) => &mut self.inserted,
+            (None, Some(_)) => &mut self.deleted,
+            (Some(_), Some(_)) => &mut self.transient,
+        }
+    }
+}
+
 pub(crate) struct Writer<'d> {
     doc: &'d Document,
     /// Numbered display equations written so far (automatic numbers are written as text).
@@ -142,11 +163,9 @@ pub(crate) struct Writer<'d> {
     para_ids: HashMap<usize, String>,
     /// A note reference mark to put at the start of the next paragraph.
     pending_mark: Option<&'static str>,
-    /// The mark for the note being written, when its text holds a reference to the note itself
-    /// (then none is pending): its first such reference is written as the mark.
-    own_mark: Option<&'static str>,
-    /// The note being written (is footnote, part id): its reference to itself is the mark above.
+    /// The note being written (is footnote, part id) and its remaining reference marks.
     current_note: Option<(bool, u32)>,
+    note_marks: NoteMarks,
     /// Writing a TOC heading: its TOC field is held back so the entries become the field's result.
     toc_hold_end: bool,
     /// The held TOC field (instruction, locked, props), opened in the first entry as Word does.
@@ -274,35 +293,50 @@ impl Writer<'_> {
         self.para_ids.get(&(p as *const _ as usize)).cloned()
     }
 
-    /// Whether `p` holds a reference to the note being written.
-    fn holds_own_ref(&self, p: &craft_wordmodel::Paragraph) -> bool {
-        let Some((foot, id)) = self.current_note else { return false };
-        p.objects.iter().any(|o| match o {
-            craft_wordmodel::InlineObject::NoteRef { kind, id: nid, .. } => {
-                *nid == id && (*kind == craft_wordmodel::para::NoteKind::Footnote) == foot
-            }
-            _ => false,
-        })
+    fn note_mark(foot: bool) -> &'static str {
+        if foot { "w:footnoteRef" } else { "w:endnoteRef" }
     }
 
-    /// Note stories. A note's number is its reference mark, written once: where the note's text
-    /// holds a reference to the note itself (notes read from a file, or made by
-    /// references.footnote), in whichever paragraph that is, else at the start of its first
-    /// paragraph.
-    fn note_blocks(&mut self, w: &mut W, blocks: &Blocks, rels: &mut PartRels, foot: bool, part: u32) {
-        let mark = Some(if foot { "w:footnoteRef" } else { "w:endnoteRef" });
-        self.current_note = Some((foot, part));
-        let mut own = false;
-        for b in blocks {
-            craft_wordmodel::walk::each_para(b, 0, &mut |p| own |= self.holds_own_ref(p));
+    /// Match the note's own references to their runs in one pass, including in table cells.
+    fn find_note_marks(&mut self, p: &craft_wordmodel::Paragraph) {
+        if self.note_marks.unchanged || p.objects.is_empty() {
+            return;
         }
-        if own {
-            self.own_mark = mark;
-        } else {
-            self.pending_mark = mark;
+        let mut runs = p.run_ranges().peekable();
+        for (at, o) in p.objects_with_offsets() {
+            let craft_wordmodel::InlineObject::NoteRef { kind, id, .. } = o else { continue };
+            if self.current_note != Some((*kind == craft_wordmodel::para::NoteKind::Footnote, *id)) {
+                continue;
+            }
+            while runs.peek().is_some_and(|(r, _)| r.end <= at) {
+                runs.next();
+            }
+            let Some((_, props)) = runs.peek() else { break };
+            *self.note_marks.slot(props) = true;
+            if self.note_marks.unchanged {
+                break;
+            }
+        }
+    }
+
+    /// An unchanged mark serves both the original and final text. Otherwise keep the first
+    /// deletion and insertion separately, so rejecting or accepting changes keeps the number
+    /// in its paragraph. Keep a transient mark only if it is the only kind present.
+    fn note_blocks(&mut self, w: &mut W, blocks: &Blocks, rels: &mut PartRels, foot: bool, part: u32) {
+        self.current_note = Some((foot, part));
+        for b in blocks {
+            craft_wordmodel::walk::each_para(b, 0, &mut |p| self.find_note_marks(p));
+        }
+        let marks = &mut self.note_marks;
+        if marks.unchanged {
+            *marks = NoteMarks { unchanged: true, ..Default::default() };
+        } else if marks.inserted || marks.deleted {
+            marks.transient = false;
+        } else if !marks.transient {
+            self.pending_mark = Some(Self::note_mark(foot));
         }
         self.blocks(w, blocks, rels, false, 0);
-        self.own_mark = None;
+        self.note_marks = NoteMarks::default();
         self.current_note = None;
         self.pending_mark = None;
     }
