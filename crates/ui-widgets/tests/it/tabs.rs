@@ -58,6 +58,47 @@ fn overflowing_document_tabs_remain_readable_and_list_every_document() {
     }
 }
 
+#[trial]
+fn a_document_status_icon_precedes_the_title_and_describes_the_tab_while_present() {
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+
+    let marked = Rc::new(Cell::new(true));
+    let show = Rc::clone(&marked);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut doc = DocumentTab::new(0, "Photo").closable(false);
+        let mut with_tip = DocumentTab::new(1, "Other Photo").closable(false).tooltip("Photo from Downloads");
+        if show.get() {
+            doc = doc.leading_icon(IconSpec::disc(), "Verified source");
+            with_tip = with_tip.leading_icon(IconSpec::disc(), "Verified source");
+        }
+        let _ = DocumentTabs::new("Documents", &[doc, with_tip]).selected(0).show(ui);
+    });
+    fixture.settle();
+    let leading_disc = |fixture: &mut Fixture| {
+        let shapes = fixture.frame_shapes();
+        let doc = fixture.by_label("Photo").expect("the tab keeps its title");
+        let title = fixture.texts().iter().find(|run| run.text == "Photo").expect("the title is painted").rect;
+        shapes.iter().any(|shape| {
+            matches!(shape, egui::Shape::Circle(circle)
+                if doc.rect.contains(circle.center) && circle.center.x + circle.radius <= title.left())
+        })
+    };
+    assert!(leading_disc(&mut fixture), "the icon is painted inside the tab before the title");
+    let doc = fixture.by_label("Photo").expect("the marked tab");
+    assert_eq!(fixture.tree().description_of(doc.node), Some("Verified source"));
+    let doc = fixture.by_label("Other Photo").expect("the marked tab with a tooltip");
+    assert_eq!(fixture.tree().description_of(doc.node), Some("Photo from Downloads\nVerified source"));
+
+    marked.set(false);
+    fixture.settle();
+    assert!(!leading_disc(&mut fixture), "the icon is gone when the status is removed");
+    let doc = fixture.by_label("Photo").expect("the unmarked tab");
+    assert_eq!(fixture.tree().description_of(doc.node), None);
+    let doc = fixture.by_label("Other Photo").expect("the unmarked tab with a tooltip");
+    assert_eq!(fixture.tree().description_of(doc.node), Some("Photo from Downloads"));
+}
+
 /// The strip's layout of the last pass stays in the context's memory, so it holds no handle to the context: a context
 /// that showed document tabs is freed when the app drops it.
 #[trial]
