@@ -14,6 +14,17 @@ fn curved(anchors: &[[f64; 6]]) -> PathData {
 }
 
 #[test]
+fn intersection_keeps_a_loop_drawn_with_one_cubic() {
+    let curve = BezPath::from_svg("M0 0 C1 0 0 1 0 0 Z").unwrap();
+    let input = PathData::from_bezpath(&curve);
+    let outer = poly(&[(-1.0, -1.0), (2.0, -1.0), (2.0, 2.0), (-1.0, 2.0)]);
+    let kept = try_boolean(&input, NZ, &outer, NZ, BoolOp::Intersect, DEFAULT_PRECISION).unwrap();
+    assert_eq!(kept.subpaths.len(), 1);
+    assert!(kept.subpaths[0].closed);
+    assert!(close(area(&kept, NZ), curve.area().abs(), 1e-9));
+}
+
+#[test]
 fn checked_boolean_rejects_winding_beyond_the_validation_limit() {
     let square = poly(&[(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)]);
     let inner = poly(&[(0.5, 0.5), (1.5, 0.5), (1.5, 1.5), (0.5, 1.5)]);
