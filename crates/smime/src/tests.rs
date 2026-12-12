@@ -928,21 +928,48 @@ fn name_constraints_cover_addresses_beyond_the_display_limit() {
 }
 
 #[test]
-fn pss_restricted_public_keys_are_not_treated_as_unrestricted_rsa() {
-    use crate::algorithms::{Fault, Hash};
+fn rsa_pss_key_restrictions_are_enforced() {
+    use crate::algorithms::{Hash, verify};
     let certificate = crate::cert::Cert::from_der(ALICE).unwrap();
-    for message in [NO_ATTRIBUTES, PSS] {
+    let pss_key = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.10");
+    for (message, is_pss) in [(NO_ATTRIBUTES, false), (PSS, true)] {
         let (content, cms) = halves(message);
         let info = SignerInfo::from_der(&first_signer(&cms)).unwrap();
         let signed = info.signed_attrs.as_ref().map(|a| a.to_der().unwrap()).unwrap_or(content);
         let hash = Hash::of(&info.digest_alg).unwrap();
+        let check = |key: &spki::SubjectPublicKeyInfoOwned| verify(key, &info.signature_algorithm, Some(hash), &signed, info.signature.as_bytes());
         let mut key = certificate.public_key().clone();
-        assert_eq!(crate::algorithms::verify(&key, &info.signature_algorithm, Some(hash), &signed, info.signature.as_bytes()), Ok(()));
-        key.algorithm.oid = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.10");
-        // An empty PSS parameter sequence restricts the key to SHA-1 defaults, not
-        // the SHA-256 signature above. PKCS#1 v1.5 is never allowed for a PSS key.
+        assert_eq!(check(&key), Ok(()));
+        key.algorithm.oid = pss_key;
+        // No parameters: any PSS signature, never PKCS #1 v1.5.
+        key.algorithm.parameters = None;
+        assert_eq!(check(&key).is_ok(), is_pss);
+        // An empty parameter sequence restricts the key to the SHA-1 defaults.
         key.algorithm.parameters = Some(Any::from_der(&[0x30, 0]).unwrap());
-        assert_eq!(crate::algorithms::verify(&key, &info.signature_algorithm, Some(hash), &signed, info.signature.as_bytes()), Err(Fault::Unknown));
+        assert!(check(&key).is_err());
+        // Parameters that can't be read.
+        key.algorithm.parameters = Some(Any::from_der(&[0x05, 0]).unwrap());
+        assert!(check(&key).is_err());
+        if is_pss {
+            let own = info.signature_algorithm.parameters.clone().unwrap();
+            key.algorithm.parameters = Some(own.clone());
+            assert_eq!(check(&key), Ok(()), "the very parameters signed with");
+            // The key's salt length is the least a signature may use.
+            let der = own.to_der().unwrap();
+            let mut least = pkcs1::RsaPssParams::<Any>::from_der(&der).unwrap();
+            least.salt_len += 1;
+            key.algorithm.parameters = Some(Any::encode_from(&least).unwrap());
+            assert!(check(&key).is_err(), "a salt shorter than the key allows");
+            least.salt_len = 0;
+            key.algorithm.parameters = Some(Any::encode_from(&least).unwrap());
+            assert_eq!(check(&key), Ok(()));
+            // Another hash than the key's.
+            let other = ObjectIdentifier::new_unwrap(if hash == Hash::Sha384 { "2.16.840.1.101.3.4.2.1" } else { "2.16.840.1.101.3.4.2.2" });
+            least.hash.oid = other;
+            least.mask_gen.parameters.as_mut().unwrap().oid = other;
+            key.algorithm.parameters = Some(Any::encode_from(&least).unwrap());
+            assert!(check(&key).is_err(), "another hash than the key's");
+        }
     }
 }
 
@@ -961,6 +988,23 @@ fn malformed_critical_san_is_not_an_absent_identity() {
     assert!(Certificate::from_der(&signer.der).is_ok(), "outer certificate is valid DER");
     assert!(crate::cert::Cert::from_der(&signer.der).is_none());
     assert_ne!(path_verdict(&signer, &[], &root, "ada@example.org").0, Verdict::Verified);
+}
+
+#[test]
+fn a_subject_address_that_cant_be_compared_is_refused_under_a_mail_constraint() {
+    let root = root("Example Root");
+    let corp = authority("Corp CA", &root, |p| {
+        p.name_constraints = Some(rcgen::NameConstraints {
+            permitted_subtrees: vec![],
+            excluded_subtrees: vec![rcgen::GeneralSubtree::Rfc822Name("bank.example".into())],
+        });
+    });
+    let mut params = signer_params("Ada", "ada@corp.example");
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CustomDnType(vec![1, 2, 840, 113549, 1, 9, 1]), rcgen::DnValue::Utf8String("ceo@bank.example".into()));
+    let signer = issued(params, key(&rcgen::PKCS_ECDSA_P256_SHA256), &corp);
+    assert_eq!(path_verdict(&signer, &[&corp], &root, "ada@corp.example"), (Verdict::NotVerified, Some(Why::Constrained)));
 }
 
 #[test]
@@ -1045,27 +1089,34 @@ fn opaque_binary_content_is_verified_as_exact_octets_with_or_without_attributes(
 }
 
 #[test]
-fn unsupported_name_constraints_fail_closed_for_dns_ip_and_uri() {
-    // Critical excludedSubtrees for each unsupported form, alongside valid email identity.
-    for (tag, excluded, presented) in [
+fn constraints_on_other_name_forms_refuse_the_names_they_cant_judge() {
+    // DNS, IP, URI and registered identifier, permitted (0xa0) and excluded (0xa1).
+    for (tag, base, presented) in [
         (0x82, b"blocked.example".as_slice(), b"blocked.example".as_slice()),
         (0x87, &[192, 0, 2, 0, 255, 255, 255, 0][..], &[192, 0, 2, 1][..]),
         (0x86, b"blocked.example".as_slice(), b"https://blocked.example/path".as_slice()),
+        (0x88, &[0x2a, 0x03][..], &[0x2a, 0x03][..]),
     ] {
-        let root = root("Root");
-        let ca = authority("Constrained CA", &root, |params| {
-            let subtree = tlv(0x30, &tlv(tag, excluded));
-            let mut extension = rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 30], tlv(0x30, &tlv(0xa1, &subtree)));
-            extension.set_criticality(true);
-            params.custom_extensions.push(extension);
-        });
-        let mut params = signer_params("Ada", "ada@example.org");
-        params.subject_alt_names.clear();
-        let mut names = tlv(0x81, b"ada@example.org");
-        names.extend(tlv(tag, presented));
-        params.custom_extensions.push(rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 17], tlv(0x30, &names)));
-        let signer = issued(params, key(&rcgen::PKCS_ECDSA_P256_SHA256), &ca);
-        assert_eq!(path_verdict(&signer, &[&ca], &root, "ada@example.org"), (Verdict::NotVerified, Some(Why::Constrained)));
+        for subtrees in [0xa0, 0xa1] {
+            let root = root("Root");
+            let ca = authority("Constrained CA", &root, |params| {
+                let subtree = tlv(0x30, &tlv(tag, base));
+                let mut extension = rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 30], tlv(0x30, &tlv(subtrees, &subtree)));
+                extension.set_criticality(true);
+                params.custom_extensions.push(extension);
+            });
+            let mut params = signer_params("Ada", "ada@example.org");
+            params.subject_alt_names.clear();
+            let mut names = tlv(0x81, b"ada@example.org");
+            names.extend(tlv(tag, presented));
+            params.custom_extensions.push(rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 17], tlv(0x30, &names)));
+            let signer = issued(params, key(&rcgen::PKCS_ECDSA_P256_SHA256), &ca);
+            assert_eq!(path_verdict(&signer, &[&ca], &root, "ada@example.org"), (Verdict::NotVerified, Some(Why::Constrained)), "{tag:x}");
+            // A certificate with no name of that form has nothing the constraint speaks of
+            // (RFC 5280 §4.2.1.10).
+            let plain = signer_by("Ada", "ada@example.org", &ca);
+            assert_eq!(path_verdict(&plain, &[&ca], &root, "ada@example.org"), (Verdict::Verified, None), "{tag:x}");
+        }
     }
 }
 
