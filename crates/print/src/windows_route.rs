@@ -113,7 +113,7 @@ pub(crate) enum CopyRefusal {
 /// count is the cause, and one copy at a time where only that helps.
 pub(crate) fn copy_order_refusal(cause: CopyRefusal, keep_one_job: bool) -> Failure {
     let driver = if keep_one_job {
-        "the printer's driver does not reliably order copies, so they must be arranged in one job"
+        "the printer's driver doesn't reliably order copies, so they must be arranged in one job"
     } else {
         "the printer's driver can't print these copies itself, so uncollated copies must be arranged in one job"
     };
@@ -124,7 +124,7 @@ pub(crate) fn copy_order_refusal(cause: CopyRefusal, keep_one_job: bool) -> Fail
             format!("{collate}print one copy at a time, or change those settings"),
         ),
         CopyRefusal::Repeat(NotRepeated::TooManyPages) => (
-            format!("these copies would take more than {MAX_PAGES} pages, the most one job takes"),
+            format!("these copies would take more than {} pages, the most one job takes", grouped(MAX_PAGES)),
             if keep_one_job { "print fewer copies".to_owned() } else { "tick Collate or print fewer copies".to_owned() },
         ),
         CopyRefusal::Repeat(NotRepeated::TooLarge) => (
@@ -132,19 +132,32 @@ pub(crate) fn copy_order_refusal(cause: CopyRefusal, keep_one_job: bool) -> Fail
             if keep_one_job { "print fewer copies".to_owned() } else { "tick Collate or print fewer copies".to_owned() },
         ),
         CopyRefusal::Repeat(NotRepeated::Encrypted) => (
-            "an encrypted PDF's pages can't be repeated, at any number of copies".to_owned(),
+            "an encrypted PDF's pages can't be copied into one job, whatever the number of copies".to_owned(),
             format!("{collate}print one copy at a time, or print an unencrypted copy of the document"),
         ),
         CopyRefusal::Repeat(NotRepeated::Annotated) => (
-            "a page has annotations, and they can't be repeated, at any number of copies".to_owned(),
+            "a page has annotations, which can't be copied into one job, whatever the number of copies".to_owned(),
             format!("{collate}print one copy at a time, or flatten the annotations into the pages"),
         ),
         CopyRefusal::Repeat(NotRepeated::NoCatalog) => (
-            "the document's structure can't hold the repeated pages, at any number of copies".to_owned(),
-            format!("{collate}print one copy at a time"),
+            "the PDF doesn't name its catalog, so its pages can't be copied into one job".to_owned(),
+            if keep_one_job { "print one copy at a time".to_owned() } else { "tick Collate or print one copy at a time".to_owned() },
         ),
     };
     Failure::not_submitted(format!("{driver}, but {why}; {what}. Nothing was sent"))
+}
+
+/// `n` with a comma between each group of three digits, as the messages write counts.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -239,21 +252,36 @@ pub(crate) mod tests {
         let cases: [(CopyRefusal, bool, &[&str], &[&str]); 12] = [
             (CopyRefusal::Layout, false, &["binding or stapling", "tick Collate", "one copy at a time"], &["fewer"]),
             (CopyRefusal::Layout, true, &["binding or stapling", "one copy at a time"], &["Collate", "fewer"]),
-            (CopyRefusal::Repeat(TooManyPages), false, &["more than 100000 pages", "tick Collate or print fewer copies"], &[]),
-            (CopyRefusal::Repeat(TooManyPages), true, &["more than 100000 pages", "; print fewer copies"], &["Collate"]),
+            (CopyRefusal::Repeat(TooManyPages), false, &["more than 100,000 pages", "tick Collate or print fewer copies"], &[]),
+            (CopyRefusal::Repeat(TooManyPages), true, &["more than 100,000 pages", "; print fewer copies"], &["Collate"]),
             (CopyRefusal::Repeat(TooLarge), false, &["more than 64 MB", "tick Collate or print fewer copies"], &[]),
             (CopyRefusal::Repeat(TooLarge), true, &["more than 64 MB", "; print fewer copies"], &["Collate"]),
-            (CopyRefusal::Repeat(Encrypted), false, &["encrypted", "tick Collate", "unencrypted copy"], &["fewer"]),
-            (CopyRefusal::Repeat(Encrypted), true, &["encrypted", "one copy at a time", "unencrypted copy"], &["Collate", "fewer"]),
-            (CopyRefusal::Repeat(Annotated), false, &["annotations", "tick Collate", "flatten"], &["fewer"]),
-            (CopyRefusal::Repeat(Annotated), true, &["annotations", "one copy at a time", "flatten"], &["Collate", "fewer"]),
-            (CopyRefusal::Repeat(NoCatalog), false, &["structure", "tick Collate"], &["fewer"]),
-            (CopyRefusal::Repeat(NoCatalog), true, &["structure", "one copy at a time"], &["Collate", "fewer"]),
+            (
+                CopyRefusal::Repeat(Encrypted),
+                false,
+                &["encrypted", "copied into one job, whatever", "tick Collate", "unencrypted copy"],
+                &["fewer", "repeated"],
+            ),
+            (
+                CopyRefusal::Repeat(Encrypted),
+                true,
+                &["encrypted", "copied into one job, whatever", "one copy at a time", "unencrypted copy"],
+                &["Collate", "fewer", "repeated"],
+            ),
+            (CopyRefusal::Repeat(Annotated), false, &["annotations, which can't be copied", "tick Collate", "flatten"], &["fewer", "repeated"]),
+            (
+                CopyRefusal::Repeat(Annotated),
+                true,
+                &["annotations, which can't be copied", "one copy at a time", "flatten"],
+                &["Collate", "fewer", "repeated"],
+            ),
+            (CopyRefusal::Repeat(NoCatalog), false, &["doesn't name its catalog", "; tick Collate or print one copy at a time. "], &["fewer"]),
+            (CopyRefusal::Repeat(NoCatalog), true, &["doesn't name its catalog", "; print one copy at a time. "], &["Collate", "fewer"]),
         ];
         for (cause, keep_one_job, has, lacks) in cases {
             let text = message(cause, keep_one_job);
             assert!(text.ends_with(". Nothing was sent"), "{text}");
-            let driver = if keep_one_job { "does not reliably order copies" } else { "can't print these copies itself" };
+            let driver = if keep_one_job { "doesn't reliably order copies" } else { "can't print these copies itself" };
             assert!(text.contains(driver), "{text}");
             for part in has {
                 assert!(text.contains(part), "{cause:?} {keep_one_job}: {part:?} in {text}");
@@ -265,7 +293,14 @@ pub(crate) mod tests {
         assert_eq!(
             message(CopyRefusal::Repeat(TooManyPages), false),
             "the printer's driver can't print these copies itself, so uncollated copies must be arranged in one job, but these copies \
-             would take more than 100000 pages, the most one job takes; tick Collate or print fewer copies. Nothing was sent"
+             would take more than 100,000 pages, the most one job takes; tick Collate or print fewer copies. Nothing was sent"
         );
+    }
+
+    #[trial]
+    fn counts_are_written_with_thousands_commas() {
+        for (n, text) in [(0, "0"), (999, "999"), (1000, "1,000"), (64_000, "64,000"), (100_000, "100,000"), (1_234_567, "1,234,567")] {
+            assert_eq!(grouped(n), text);
+        }
     }
 }
