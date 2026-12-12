@@ -1,8 +1,8 @@
 //! 3D mesh file formats behind one neutral model.
 //!
 //! Each format is a module behind a Cargo feature of the same name: [`stl`], [`obj`] (with MTL),
-//! [`ply`], [`gltf`] (glTF 2.0 and GLB), [`fbx`] and [`threemf`] (3MF). A reader turns bytes into a [`Scene`]; a
-//! writer turns
+//! [`ply`], [`gltf`] (glTF 2.0 and GLB), [`fbx`], [`threemf`] (3MF) and [`u3d`] (U3D CLOD meshes).
+//! A reader turns bytes into a [`Scene`]; a writer turns
 //! a [`Scene`] into bytes. Mapping a [`Scene`] onto an application's own mesh, body or document
 //! types is the caller's business, as are computing missing normals, tangents and UVs, welding,
 //! unit scaling and turning a file's up axis.
@@ -62,6 +62,8 @@ pub mod stl;
 #[cfg(feature = "threemf")]
 pub mod threemf;
 mod triangulate;
+#[cfg(feature = "u3d")]
+pub mod u3d;
 
 use std::collections::HashMap;
 use std::fmt;
