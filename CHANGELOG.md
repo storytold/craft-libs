@@ -10,6 +10,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   list and on the closed field, through `Select::picture`. `paint` gets the option's id. The pictures take the place
   of the row's option icons. The options keep their labels as their accessible names, and the row stores the same ids.
 
+### craft-ui-canvas, craft-ui-contract: slim ruler strips, and a left ruler that keeps its numbers
+
+- `RulerStrip` sets how thick the canvas rulers' strips are, app-wide. `RulerStrip::Slim` makes them as thin as the
+  numbers and the short ticks allow (14 points compact, 15 comfortable), for a drawing canvas that shows no text or
+  page ruler along them. The default, `RulerStrip::Tall`, keeps the thickness the strips have (18 and 20 points). An app
+  opts in with `root.values.set(RulerStrip::Slim)`.
+- The left ruler keeps its stacked numbers where a shorter tick would run into one, as at many zooms with numbers of two
+  digits or more. The tick is shortened, or left out when a short one would run into the number too; before, the number
+  was left out. A number too long for its step stacks its characters closer, down to 0.8 of their size, and is left out
+  only where it still does not fit. The top ruler shortens the tick that a long number reaches in the same way.
+- `TickRank::length` gives the length of a tick of a rank in a strip of a given depth.
+
 ### craft-ui-contract, craft-ui-panels: a dialog on a short screen keeps its buttons in reach
 
 - A ruled header with `HeaderRoom::Full`, as every dialog's title row has, keeps `HeaderRoom::Half`'s room when the
