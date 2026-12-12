@@ -33,6 +33,10 @@ const FREQUENCY_LINES: [f64; 8] = [50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 
 const MOST_LINES: f64 = 256.0;
 /// The most device pixel columns a curve is sampled at.
 const MOST_COLUMNS: usize = 8192;
+/// How opaque a spectrum's fill paints, so the grid and the curve read through it.
+const SPECTRUM_FILL: f32 = 0.3;
+/// How opaque a spectrum's peak line paints.
+const SPECTRUM_PEAKS: f32 = 0.7;
 
 craft_ui::words! {
     /// The words of the response plot.
@@ -56,6 +60,61 @@ impl<'a> PlotCurve<'a> {
     /// The curve and its revision, advanced whenever the sampled values change.
     pub fn new(curve: impl Fn(f64) -> Option<f64> + 'a, revision: u64) -> Self {
         Self { curve: Box::new(curve), revision }
+    }
+}
+
+/// A level spectrum behind a plot's curve: the levels as a translucent fill rising from the bottom of the area and,
+/// optionally, the levels held at their peaks as a line above it. Each is a list of `[x, level]` points in x order, on
+/// the plot's x axis; levels use the spectrum's own `range` (its bottom to its top fill the area's height), apart from
+/// the curve's y axis. A point whose x or level is not a number is left out.
+pub struct PlotSpectrum<'a> {
+    levels: &'a [[f64; 2]],
+    peaks: &'a [[f64; 2]],
+    range: RangeInclusive<f64>,
+    series: Option<u8>,
+}
+
+impl<'a> PlotSpectrum<'a> {
+    /// The `levels` on the scale `range`, from the area's bottom to its top.
+    pub fn new(levels: &'a [[f64; 2]], range: RangeInclusive<f64>) -> Self {
+        Self { levels, peaks: &[], range, series: None }
+    }
+
+    /// The held peak levels, drawn as a line over the fill.
+    pub fn peaks(mut self, peaks: &'a [[f64; 2]]) -> Self {
+        self.peaks = peaks;
+        self
+    }
+
+    /// The `data.series` entry (0 to 7) the spectrum paints with; the curve's own by default.
+    pub fn series(mut self, series: u8) -> Self {
+        self.series = Some(series.min(7));
+        self
+    }
+
+    /// The points of `values` on the area of `map`, levels clamped to the spectrum's range.
+    fn points(&self, map: &Mapper, values: &[[f64; 2]]) -> Vec<Pos2> {
+        let area = map.area;
+        values
+            .iter()
+            .filter(|[x, level]| x.is_finite() && level.is_finite())
+            .map(|[x, level]| {
+                let share = SliderScale::Linear.position(&self.range, *level).clamp(0.0, 1.0) as f32;
+                pos2(map.x_at(*x), area.bottom() - share * area.height())
+            })
+            .collect()
+    }
+
+    /// The fill under the levels as quads standing on the area's bottom, one per pair of neighbouring points.
+    fn pieces(&self, map: &Mapper) -> Vec<Vec<Pos2>> {
+        let bottom = map.area.bottom();
+        self.points(map, self.levels)
+            .windows(2)
+            .filter_map(|pair| match pair {
+                [a, b] if b.x > a.x => Some(vec![pos2(a.x, bottom), *a, *b, pos2(b.x, bottom)]),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -109,6 +168,9 @@ pub struct ResponsePlot<'a> {
     /// The curve, sampled per device column.
     #[prop]
     curve: Option<PlotCurve<'a>>,
+    /// A level spectrum painted behind the curve, such as the live signal through an equaliser.
+    #[prop]
+    spectrum: Option<PlotSpectrum<'a>>,
     /// The `data.series` entry (0 to 7) the curve paints with.
     #[prop]
     series: u8,
@@ -135,6 +197,7 @@ impl<'a> ResponsePlot<'a> {
             y_step: 6.0,
             y_labels: true,
             curve: None,
+            spectrum: None,
             series: 0,
             diagonal: false,
             corner_labels: None,
@@ -459,6 +522,17 @@ impl Component for ResponsePlot<'_> {
             let draw = ui.draw();
             draw.surface(cx.rect, SurfaceKind::Sunken, Corners::All);
             self.paint_grid(&draw, cx, &map);
+            if let Some(spectrum) = &self.spectrum {
+                let color = style.series[usize::from(spectrum.series.unwrap_or(self.series).min(7))];
+                draw.clipped(map.area, |draw| {
+                    let pieces = spectrum.pieces(&map);
+                    draw.faded(SPECTRUM_FILL, |draw| draw.data_fill_tiled(&pieces, color));
+                    let peaks = spectrum.points(&map, spectrum.peaks);
+                    if peaks.len() > 1 {
+                        draw.faded(SPECTRUM_PEAKS, |draw| draw.stroke(&PaintShape::Path(peaks), StrokeWidth::Hairline, color));
+                    }
+                });
+            }
             let color = style.series[usize::from(self.series.min(7))];
             if let Some(curve) = &self.curve {
                 let pixel = draw.width(StrokeWidth::Hairline);
