@@ -77,7 +77,11 @@ impl Scaled {
     fn mul(&mut self, gain: f32) {
         self.0 *= gain;
         let m = self.0.abs();
-        if m >= Self::STEP {
+        if m == 0. {
+            // Zero has no magnitude to carry. Dropping the exponent keeps
+            // the representation canonical for later gains and value().
+            *self = Self::default();
+        } else if m >= Self::STEP {
             self.0 /= Self::STEP;
             self.1 += 1;
         } else if m != 0. && m < 1. / Self::STEP {
@@ -87,8 +91,15 @@ impl Scaled {
     }
 
     // Beyond two steps the value is saturated or below one code anyway.
+    // 2^128 does not fit binary32, so scale in binary64: an f32 factor
+    // of infinity would turn a zero mantissa into NaN, which quantizes
+    // to code 0 instead of black. The narrowing cast saturates to
+    // infinity for a huge signal, which still clamps to the top code.
     fn value(self) -> f32 {
-        self.0 * Self::STEP.powi(self.1.clamp(-2, 2))
+        if self.0 == 0. {
+            return 0.;
+        }
+        (f64::from(self.0) * 2f64.powi(64 * self.1.clamp(-2, 2))) as f32
     }
 }
 
@@ -306,6 +317,48 @@ mod tests {
         apply(&dir, 20, &mut data, 0, (0, 0), |_, _, v| i32::from(v)).unwrap();
         let expected = (2022. * (65535f64 / 65536.).powi(128)).round() as u16;
         assert_eq!([data[0], data[1], data[20], data[21], data[2], data[40]], [expected, expected, expected, expected, 2022, 2022]);
+    }
+
+    #[test]
+    fn zero_gain_after_folded_growth_keeps_black() {
+        // 130 near-doubling grids fold the exponent twice, then a zero gain.
+        let at = 20 + 132 * 12;
+        let mut b = b"IIII".to_vec();
+        b.extend([1u32, 12, 132, 0, 0x431, 144, at].into_iter().flat_map(u32::to_le_bytes));
+        for (n, gain) in [(130, 0), (1, 24)] {
+            for _ in 0..n {
+                b.extend([0x410, 24, at + 144 + gain].into_iter().flat_map(u32::to_le_bytes));
+            }
+        }
+        for level in 1..=7u32 {
+            b.extend((level * 1000).to_le_bytes());
+        }
+        b.extend(10000u32.to_le_bytes().repeat(28));
+        b.extend(1u32.to_le_bytes());
+        for gain in [65535u16, 0] {
+            b.extend([0u16, 0, 2, 2, 1, 1, 0, 0, gain, gain, gain, gain].into_iter().flat_map(u16::to_le_bytes));
+        }
+        let entries = [0x222u32, 4, 4, 10, 0x224, 4, 4, 10, 0x110, 7, b.len() as u32, 0].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+        let dir = Directory { base: &b, entries: &entries, stride: 16 };
+        let mut data = [3046u16; 400];
+        apply(&dir, 20, &mut data, 1024, (0, 0), |_, _, v| i32::from(v)).unwrap();
+        assert_eq!([data[0], data[1], data[20], data[21], data[2]], [1024, 1024, 1024, 1024, 3046]);
+    }
+
+    #[test]
+    fn scaled_value_is_finite_at_every_exponent() {
+        for e in [-1000, -3, -2, -1, 0, 1, 2, 3, 1000] {
+            for m in [0., -0., 1e-45, -1., 1., 1.5e38] {
+                let v = Scaled(m, e).value();
+                assert!(!v.is_nan(), "{m} * 2^(64*{e}) gave NaN");
+                if m == 0. {
+                    assert_eq!(v, 0.);
+                }
+            }
+        }
+        let mut s = Scaled(3e19, 2);
+        s.mul(0.);
+        assert_eq!(s, Scaled(0., 0));
     }
 
     #[test]
