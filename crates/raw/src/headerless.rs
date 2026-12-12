@@ -2,24 +2,12 @@
 //! byte count, packing and independent evidence of a coherent Bayer image.
 //! See docs/headerless.md for the CC0 measurements and identification limits.
 
-use crate::unpack;
-
-#[derive(Clone, Copy)]
-enum Packing {
-    // Samples from the most significant end of little-endian 16-bit words.
-    Canon(u32),
-    // Continuous low-bit-first stream, including plain bytes.
-    Lsb(u32),
-    // Twelve significant bits in a little-endian word with this many low zeros.
-    Word(u32),
-}
-
 #[derive(Clone, Copy)]
 #[cfg_attr(not(feature = "headerless"), allow(dead_code))]
 pub(super) struct Layout {
     width: usize,
     height: usize,
-    packing: Packing,
+    bits: u32,
     cfa: &'static str,
     black: u16,
     white: u16,
@@ -27,14 +15,8 @@ pub(super) struct Layout {
     active: [usize; 4],
 }
 
-use Packing::{Canon, Lsb, Word};
-
 const fn chdk(width: usize, height: usize, bits: u32, cfa: &'static str, black: u16, active: [usize; 4]) -> Layout {
-    Layout { width, height, packing: Canon(bits), cfa, black, white: (1 << bits) - 1, active }
-}
-
-const fn frame(width: usize, height: usize, packing: Packing, cfa: &'static str, black: u16, white: u16) -> Layout {
-    Layout { width, height, packing, cfa, black, white, active: [0, 0, width, height] }
+    Layout { width, height, bits, cfa, black, white: (1 << bits) - 1, active }
 }
 
 // Shared geometries use the common active rectangle. Do not infer a camera
@@ -42,104 +24,84 @@ const fn frame(width: usize, height: usize, packing: Packing, cfa: &'static str,
 const LAYOUTS: &[Layout] = &[
     chdk(2888, 2136, 10, "RGGB", 31, [44, 8, 2884, 2136]),
     chdk(3152, 2340, 10, "RGGB", 31, [38, 14, 3146, 2338]),
-    chdk(3336, 2480, 10, "GBRG", 31, [10, 8, 3302, 2474]),
     chdk(3736, 2772, 10, "RGGB", 31, [14, 8, 3682, 2764]),
-    chdk(3720, 2772, 12, "RGGB", 127, [8, 12, 3690, 2772]),
-    chdk(4080, 3048, 12, "RGGB", 127, [24, 12, 4032, 3024]),
+    chdk(3720, 2772, 12, "RGGB", 127, [6, 12, 3690, 2772]),
     chdk(4104, 3048, 12, "GBRG", 127, [0, 10, 4072, 3040]),
-    chdk(4160, 3124, 12, "GBRG", 127, [104, 12, 4152, 3058]),
     chdk(4168, 3060, 12, "RGGB", 127, [92, 16, 4164, 3060]),
     chdk(4176, 3060, 12, "RGGB", 127, [96, 24, 4168, 3060]),
-    chdk(4464, 3276, 12, "GBRG", 127, [24, 10, 4392, 3264]),
     chdk(4704, 3504, 12, "GBRG", 127, [12, 10, 4666, 3490]),
     chdk(4784, 3516, 12, "RGGB", 127, [96, 18, 4776, 3516]),
     chdk(5248, 3920, 12, "RGGB", 127, [8, 16, 5182, 3904]),
     chdk(5344, 3950, 12, "RGGB", 127, [96, 18, 5344, 3950]),
     chdk(5632, 3710, 12, "RGGB", 511, [132, 40, 5604, 3688]),
-    frame(4608, 3456, Word(4), "RGGB", 200, 4094),
-    frame(4608, 2592, Word(4), "RGGB", 200, 4094),
-    frame(4608, 3456, Word(2), "RGGB", 200, 4094),
-    frame(3840, 2160, Word(2), "RGGB", 200, 4094),
-    frame(4000, 3000, Word(4), "RGGB", 0, 3947),
-    frame(4608, 3456, Lsb(12), "RGGB", 200, 4094),
-    frame(4624, 3488, Lsb(12), "RGGB", 0, 3839),
-    frame(4024, 3036, Lsb(12), "RGGB", 0, 3839),
-    frame(3760, 2832, Lsb(12), "RGGB", 0, 3839),
-    frame(4320, 3240, Lsb(10), "RGGB", 0, 1023),
-    frame(4608, 3328, Lsb(8), "GRBG", 0, 255),
-    // Two firmware versions, exactly 200 codes apart.
-    frame(4000, 3000, Lsb(12), "RGGB", 200, 4094),
-    frame(4000, 3000, Lsb(12), "RGGB", 0, 3894),
 ];
-
-impl Packing {
-    fn bytes(self, n: usize) -> usize {
-        match self {
-            Canon(b) | Lsb(b) => n * b as usize / 8,
-            Word(_) => n * 2,
-        }
-    }
-
-    // All callers start at multiples of eight sites, including row starts.
-    fn read(self, src: &[u8], dst: &mut [u16]) -> bool {
-        if src.len() != self.bytes(dst.len()) {
-            return false;
-        }
-        match self {
-            Canon(bits) => {
-                let mut acc = 0u32;
-                let mut left = 0;
-                let mut words = src.as_chunks::<2>().0.iter();
-                for v in dst {
-                    if left < bits {
-                        let Some(w) = words.next() else { return false };
-                        acc = (acc << 16) | u32::from(u16::from_le_bytes(*w));
-                        left += 16;
-                    }
-                    left -= bits;
-                    *v = ((acc >> left) & ((1 << bits) - 1)) as u16;
-                }
-            }
-            Lsb(bits) => unpack::unpack_lsb(src, bits, dst),
-            Word(shift) => {
-                for (v, w) in dst.iter_mut().zip(src.as_chunks::<2>().0) {
-                    let code = u16::from_le_bytes(*w);
-                    if code & !(4095 << shift) != 0 {
-                        return false;
-                    }
-                    *v = code >> shift;
-                }
-            }
-        }
-        true
-    }
-}
 
 const BANDS: usize = 12;
 const COLS: usize = 8;
 const PATCH: usize = 64;
 
 impl Layout {
+    fn bytes(self, n: usize) -> usize {
+        n * self.bits as usize / 8
+    }
+
+    // MSB first within little-endian 16-bit words. All rows and probe
+    // patches comprise whole packing groups.
+    fn read(self, src: &[u8], dst: &mut [u16]) -> bool {
+        if src.len() != self.bytes(dst.len()) || !src.len().is_multiple_of(2) {
+            return false;
+        }
+        let mut acc = 0u32;
+        let mut left = 0;
+        let mut words = src.as_chunks::<2>().0.iter();
+        for v in dst {
+            if left < self.bits {
+                let Some(w) = words.next() else { return false };
+                acc = (acc << 16) | u32::from(u16::from_le_bytes(*w));
+                left += 16;
+            }
+            left -= self.bits;
+            *v = ((acc >> left) & ((1 << self.bits) - 1)) as u16;
+        }
+        true
+    }
+
     fn len(self) -> usize {
-        self.packing.bytes(self.width * self.height)
+        self.bytes(self.width * self.height)
     }
     fn stride(self) -> usize {
-        self.packing.bytes(self.width)
+        self.bytes(self.width)
     }
     fn bands(self) -> impl Iterator<Item = usize> {
         (0..BANDS).map(move |j| ((2 * j + 1) * self.height / (2 * BANDS)) & !1)
     }
-    fn firmware_pair(self) -> bool {
-        matches!(self.packing, Lsb(12)) && (self.width, self.height) == (4000, 3000)
-    }
-    fn extra_rows(self) -> impl Iterator<Item = usize> {
-        // A masked row on Canon. For the two firmware variants, look for
-        // codes outside the other version's range on widely spaced rows.
-        let end = if self.firmware_pair() { self.height } else { 0 };
-        (32..end).step_by(64).chain(matches!(self.packing, Canon(_)).then_some(2))
+    // Keep sparse reads and the detector on the same set of rows.
+    fn extra_rows(self) -> [usize; 3] {
+        [0, 2, self.height - 1]
     }
 
     fn matches(self, bytes: &[u8]) -> bool {
+        let mut samples = [0; PATCH];
+        for y in self.extra_rows() {
+            let mut masked = 0;
+            let mut live = 0;
+            for (j, chunk) in bytes[y * self.stride()..(y + 1) * self.stride()].chunks(self.bytes(PATCH)).enumerate() {
+                let row = &mut samples[..chunk.len() * 8 / self.bits as usize];
+                if !self.read(chunk, row) {
+                    return false;
+                }
+                let near_black = row.iter().filter(|v| v.abs_diff(self.black) <= self.black / 4).count();
+                // A container prefix can leave almost the whole row intact.
+                if y == 0 && j == 0 && near_black * 4 < row.len() * 3 {
+                    return false;
+                }
+                masked += near_black;
+                live += row.iter().filter(|&&v| v != 0).count();
+            }
+            if (y < self.active[1] && masked * 4 < self.width * 3) || live * 4 < self.width * 3 {
+                return false;
+            }
+        }
         let mut stats = Evidence::default();
         let stride = self.stride();
         let mut patch = [[0u16; PATCH]; 4];
@@ -147,41 +109,20 @@ impl Layout {
             for col in 0..COLS {
                 let x = ((2 * col + 1) * self.width / (2 * COLS)) & !7;
                 for (dy, row) in patch.iter_mut().enumerate() {
-                    let pos = (y + dy) * stride + self.packing.bytes(x);
-                    if !self.packing.read(&bytes[pos..pos + self.packing.bytes(PATCH)], row) {
+                    let pos = (y + dy) * stride + self.bytes(x);
+                    if !self.read(&bytes[pos..pos + self.bytes(PATCH)], row) {
                         return false;
                     }
+                }
+                // Zero-filled holes can increase the global spread and
+                // make a partially written image score better than a full one.
+                if patch.iter().flatten().filter(|&&v| v != 0).count() < 3 * PATCH {
+                    return false;
                 }
                 stats.add(&patch, self.cfa.starts_with('G'));
             }
         }
-        if !stats.coherent() {
-            return false;
-        }
-        let mut low = 0;
-        let mut high = 0;
-        for y in self.extra_rows() {
-            let mut masked = 0;
-            for chunk in bytes[y * stride..(y + 1) * stride].chunks(self.packing.bytes(PATCH)) {
-                let count = chunk.len() * 8 / self.packing.bytes(8);
-                let row = &mut patch[0][..count];
-                if !self.packing.read(chunk, row) {
-                    return false;
-                }
-                for &v in row.iter() {
-                    masked += usize::from(v.abs_diff(self.black) <= self.black / 4);
-                    low += usize::from(v < 128);
-                    high += usize::from(v > 3894);
-                }
-            }
-            if matches!(self.packing, Canon(_)) && masked * 4 < self.width * 3 {
-                return false;
-            }
-        }
-        if self.firmware_pair() {
-            return if self.black == 0 { low >= 16 && high == 0 } else { high >= 16 && low == 0 };
-        }
-        true
+        stats.coherent()
     }
 }
 
@@ -302,9 +243,14 @@ pub(super) fn decode(l: Layout, bytes: &[u8], mode: crate::Mode, limits: &crate:
     }
     let mut data = Vec::new();
     if mode == Mode::Full {
+        // Sparse probing cannot see a missing line between sampled bands.
+        // Even masked rows have a positive pedestal on these layouts.
+        if bytes.chunks_exact(l.stride()).any(|row| row.iter().all(|&b| b == 0)) {
+            return Err(RawError::Corrupt("empty sensor row".into()));
+        }
         data.resize(n, 0);
-        if !l.packing.read(bytes, &mut data) {
-            return Err(RawError::Corrupt("sensor word padding".into()));
+        if !l.read(bytes, &mut data) {
+            return Err(RawError::Corrupt("invalid sensor strip length".into()));
         }
     }
     let [x, y, right, bottom] = l.active;
@@ -315,10 +261,7 @@ pub(super) fn decode(l: Layout, bytes: &[u8], mode: crate::Mode, limits: &crate:
         cpp: 1,
         data: RawData::U16(data),
         cfa: Some(Cfa::bayer_static(l.cfa)),
-        bits: match l.packing {
-            Canon(b) | Lsb(b) => b,
-            Word(_) => 12,
-        },
+        bits: l.bits,
         black: BlackLevel::uniform(f32::from(l.black)),
         white: vec![f32::from(l.white)],
         active_area: Rect::new(x, y, right - x, bottom - y),
@@ -346,20 +289,12 @@ mod tests {
     use crate::{RawFormat, probe};
 
     // Independent bit-at-a-time writer. For Canon swap only after filling bytes.
-    fn pack(packing: Packing, samples: &[u16]) -> Vec<u8> {
-        if let Word(shift) = packing {
-            return samples.iter().flat_map(|v| (v << shift).to_le_bytes()).collect();
-        }
-        let mut out = vec![0; packing.bytes(samples.len())];
-        let bits = packing.bytes(8);
-        for (j, &s) in samples.iter().enumerate() {
-            for bit in 0..bits {
-                let i = j * bits + bit;
-                if matches!(packing, Canon(_)) {
-                    out[(i / 8) ^ 1] |= (((s >> (bits - 1 - bit)) & 1) as u8) << (7 - i % 8);
-                } else {
-                    out[i / 8] |= (((s >> bit) & 1) as u8) << (i % 8);
-                }
+    fn pack(bits: u32, samples: &[u16]) -> Vec<u8> {
+        let mut out = vec![0; samples.len() * bits as usize / 8];
+        for (j, &sample) in samples.iter().enumerate() {
+            for bit in 0..bits as usize {
+                let i = j * bits as usize + bit;
+                out[(i / 8) ^ 1] |= (((sample >> (bits as usize - 1 - bit)) & 1) as u8) << (7 - i % 8);
             }
         }
         out
@@ -367,11 +302,10 @@ mod tests {
 
     #[test]
     fn crosses_byte_and_word_boundaries() {
-        for p in [Canon(10), Canon(12), Lsb(8), Lsb(10), Lsb(12), Word(2), Word(4)] {
-            let bits = if matches!(p, Word(_)) { 12 } else { p.bytes(8) };
-            let values = std::array::from_fn::<_, 32, _>(|i| ((i * 457 + 37) % (1 << bits)) as u16);
+        for l in LAYOUTS {
+            let values = std::array::from_fn::<_, 32, _>(|i| ((i * 457 + 37) % (1 << l.bits)) as u16);
             let mut out = [0; 32];
-            assert!(p.read(&pack(p, &values), &mut out));
+            assert!(l.read(&pack(l.bits, &values), &mut out));
             assert_eq!(out, values);
         }
     }
@@ -419,47 +353,89 @@ mod tests {
                     l.black + (((x % 1024).abs_diff(512) / 4 + (y / 2).abs_diff(4)) * gain) as u16
                 })
                 .collect();
-            let row = pack(l.packing, &values);
+            let row = pack(l.bits, &values);
             for r in src.chunks_exact_mut(stride).skip(y).step_by(16) {
                 r.copy_from_slice(&row);
             }
         }
-        if matches!(l.packing, Canon(_)) {
-            src[2 * stride..3 * stride].copy_from_slice(&pack(l.packing, &vec![l.black; l.width]));
+        for row in src.chunks_exact_mut(stride).take(3) {
+            row.copy_from_slice(&pack(l.bits, &vec![l.black; l.width]));
         }
         src
     }
 
     #[test]
     fn portable_graymap_with_bayer_pixels_is_still_a_graymap() {
-        let l = frame(4608, 3328, Lsb(8), "GRBG", 0, 255);
+        let l = LAYOUTS[0];
         let mut b = ramp(l);
         assert_eq!(probe(&b), Some(RawFormat::Headerless));
-        // A complete PGM whose header occupies exactly one row.
+        // A valid 8-bit PGM with a padded comment before the pixels.
         let head = b"P5\n#";
-        let tail = b"\n4608 3327\n255\n";
-        b[..l.width].fill(b' ');
+        let tail = format!("\n{} {}\n255\n", l.stride(), l.height - 1);
+        b[..l.stride()].fill(b' ');
         b[..head.len()].copy_from_slice(head);
-        b[l.width - tail.len()..l.width].copy_from_slice(tail);
+        b[l.stride() - tail.len()..l.stride()].copy_from_slice(tail.as_bytes());
         assert_eq!(probe(&b), None);
     }
 
     #[test]
     fn monochrome_gradient_and_aligned_noise_are_not_bayer() {
-        let mut image = vec![0u8; 4608 * 3328];
-        for (y, row) in image.as_chunks_mut::<4608>().0.iter_mut().enumerate() {
-            for (x, v) in row.iter_mut().enumerate() {
-                *v = ((x + y) / 32) as u8;
-            }
+        let l = LAYOUTS[0];
+        let mut image = ramp(l);
+        for (y, row) in image.chunks_exact_mut(l.stride()).enumerate().skip(3) {
+            let gradient: Vec<_> = (0..l.width).map(|x| ((x + y) / 8) as u16).collect();
+            row.copy_from_slice(&pack(l.bits, &gradient));
         }
         assert_eq!(probe(&image), None);
         let mut seed = 1u32;
-        let mut bytes = vec![0; 3840 * 2160 * 2];
-        for word in bytes.as_chunks_mut::<2>().0 {
+        for byte in &mut image[3 * l.stride()..] {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            word.copy_from_slice(&(((seed >> 20) as u16) << 2).to_le_bytes());
+            *byte = (seed >> 24) as u8;
         }
-        assert_eq!(probe(&bytes), None);
+        assert_eq!(probe(&image), None);
+    }
+
+    #[test]
+    fn same_dimensions_but_wrong_green_diagonal() {
+        let mut l = LAYOUTS[0];
+        l.cfa = "GBRG";
+        assert_eq!(probe(&ramp(l)), None);
+    }
+
+    #[test]
+    fn reject_foreign_header_and_zero_filled_regions() {
+        let l = LAYOUTS[0];
+        let mut b = ramp(l);
+        assert_eq!(probe(&b), Some(RawFormat::Headerless));
+        // Replacing the masked prefix with an unrecognised file header
+        // must invalidate the frame even when row 2 survives.
+        b[..512].fill(0);
+        b[..7].copy_from_slice(b"payload");
+        assert_eq!(probe(&b), None);
+    }
+
+    #[test]
+    fn reject_interrupted_capture_even_at_exact_length() {
+        let l = LAYOUTS[0];
+        let mut b = ramp(l);
+        let n = b.len();
+        b[n / 2..].fill(0);
+        assert_eq!(probe(&b), None);
+    }
+
+    #[test]
+    fn reject_interior_hole_between_good_edges() {
+        let l = LAYOUTS[0];
+        let mut b = ramp(l);
+        let n = b.len();
+        b[n / 4..n / 2].fill(0);
+        assert_eq!(probe(&b), None);
+    }
+
+    #[test]
+    fn reject_unverified_sensor_layout() {
+        let l = chdk(4464, 3276, 12, "GBRG", 127, [24, 10, 4392, 3264]);
+        assert_eq!(probe(&ramp(l)), None);
     }
 
     #[test]
@@ -476,7 +452,7 @@ mod tests {
                 && img.black.values == [31.0]
                 && img.white == [1023.0]
                 && img.cfa.is_some_and(|c| c.name() == "RGGB")
-                && matches!(img.data, crate::RawData::U16(d) if d.len() == 2888 * 2136 && d[0] == 427 && d[2 * 2888] == 31)));
+                && matches!(img.data, crate::RawData::U16(d) if d.len() == 2888 * 2136 && d[0] == 31 && d[2 * 2888] == 31)));
         }
         b.push(0);
         assert_eq!(probe(&b), None);
@@ -485,25 +461,11 @@ mod tests {
         assert_eq!(probe(&b), None);
     }
 
-    #[test]
-    fn same_geometry_requires_distinct_firmware_evidence() {
-        let l = frame(4000, 3000, Lsb(12), "RGGB", 200, 4094);
-        let mut b = ramp(l);
-        assert_eq!(probe(&b), None);
-        let pos = 32 * l.stride();
-        b[pos..pos + 48].copy_from_slice(&pack(l.packing, &[4094; 32]));
-        assert_eq!(identify(&b).map(|l| l.black), Some(200));
-        b[pos + 48..pos + 96].fill(0);
-        assert_eq!(probe(&b), None);
-        b[pos..pos + 48].fill(0);
-        assert_eq!(identify(&b).map(|l| l.black), Some(0));
-    }
-
     #[cfg(feature = "headerless")]
     #[test]
-    fn limits_sparse_reads_and_full_padding_check() -> crate::Result<()> {
+    fn limits_and_sparse_reads() -> crate::Result<()> {
         use crate::sparse::{HeaderPlan, Ranges, header_plan};
-        let l = frame(4608, 3456, Word(2), "RGGB", 200, 4094);
+        let l = *LAYOUTS.last().unwrap();
         let mut b = ramp(l);
         let info = crate::probe_info(&b)?;
         assert_eq!(info.format, RawFormat::Headerless);
@@ -523,7 +485,7 @@ mod tests {
         assert_eq!(header_plan(&sparse, &loaded), HeaderPlan::Ready);
         assert!(loaded.spans().iter().map(|(a, b)| b - a).sum::<u64>() < 500_000);
         assert_eq!(crate::probe_info(&sparse)?, info);
-        b[100] |= 1;
+        b[400 * l.stride()..401 * l.stride()].fill(0);
         assert!(matches!(crate::decode(&b), Err(crate::RawError::Corrupt(_))));
         b[0..3].copy_from_slice(b"\xff\xd8\xff");
         assert_eq!(probe(&b), None);
