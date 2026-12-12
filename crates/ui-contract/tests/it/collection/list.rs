@@ -416,6 +416,29 @@ fn enter_picks_the_lead_where_arrows_leave_the_selection() {
     assert!(activated, "Enter activates the lead");
 }
 
+/// Where the arrows select, Enter still selects a lead the given selection has not taken up (and activates it):
+/// the pick is not skipped just because the arrows already select.
+#[trial]
+fn enter_picks_the_lead_where_arrows_select_and_the_selection_is_given_empty() {
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        show_words(ui, List::new(SelectMode::Single).arrows_select(true).selection(Bind::given(Selection::<usize>::default())), &words, &seen);
+    };
+    frames.idle(2, &mut show);
+    focus_list(&mut frames, &seen, &mut show);
+    press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
+    frames.idle(2, &mut show);
+    let lead = *seen.leads().last().expect("the lead moved");
+    seen.events.borrow_mut().clear();
+    press(&mut frames, Key::Enter, Modifiers::NONE, &mut show);
+    let picked = seen.selections().iter().any(|change| matches!(change, SelectionChange::Set(keys) if keys == &vec![lead]));
+    assert!(picked, "Enter reports selecting the lead the given selection never took up");
+    let activated = seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(key) if *key == lead));
+    assert!(activated, "Enter activates the lead");
+}
+
 /// Where Space previews, Space reports the lead's preview and leaves the selection; Ctrl+Space toggles the lead's pick.
 #[trial]
 fn space_previews_and_ctrl_space_toggles_the_lead() {

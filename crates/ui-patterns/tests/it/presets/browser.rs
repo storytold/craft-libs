@@ -1259,3 +1259,39 @@ fn a_grid_group_the_source_may_not_rename_opens_no_field() {
     let fields = fixture.by_role(craft_ui::contract::Role::TEXT_INPUT).len();
     assert_eq!(fields, 0, "no rename field opens");
 }
+
+/// `arrows_select`: with it on, an arrow step selects the row it lands on (both views); off (the default), the
+/// arrows only move the focus and report no selection.
+#[trial]
+fn arrows_select_selects_on_each_step_only_when_on() {
+    /// The events a selection of `key` reports, as the host sees them.
+    fn selects(events: &[PresetEvent<u32>], key: u32) -> bool {
+        events.iter().any(|event| match event {
+            PresetEvent::Select { key: picked, .. } => *picked == key,
+            PresetEvent::Selection(SelectionChange::Set(keys)) => keys == &[key],
+            _ => false,
+        })
+    }
+    for (on, view) in [(false, PresetView::List), (true, PresetView::List), (true, PresetView::Grid)] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0), PresetRow::item(2, "Beta", 0)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let out = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows).view_lock(view).arrows_select(on).show(ui);
+                seen.borrow_mut().extend(out.events);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        let alpha = fixture.by_label("Alpha").expect("the Alpha row is shown");
+        fixture.click(&alpha).settle();
+        assert!(selects(&events.borrow(), ALPHA), "on={on} {view:?}: the click selects Alpha");
+        let baseline = events.borrow().len();
+        // The grid lays the two tiles side by side, so Right is the step to Beta there; Down in the list.
+        let step_key = if view == PresetView::Grid { Key::ArrowRight } else { Key::ArrowDown };
+        fixture.key(step_key, Modifiers::NONE).settle();
+        let stepped = &events.borrow()[baseline..];
+        assert_eq!(selects(stepped, 2), on, "on={on} {view:?} {step_key:?}: the step selects Beta only with arrows_select on: {stepped:?}");
+    }
+}
