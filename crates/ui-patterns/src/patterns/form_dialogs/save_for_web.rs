@@ -600,6 +600,9 @@ pub struct SaveForWebDialog<'a> {
     /// Shows "Optimize to File Size…" under the Preset row.
     #[prop(flag)]
     optimize: bool,
+    /// Shows Save Color Table… and Load Color Table… in the table menu; each files a [`ColorTableEvent`].
+    #[prop(flag)]
+    table_files: bool,
     /// Whether the zoom row has Preview in Browser.
     #[prop]
     browser_preview: BrowserPreview,
@@ -642,6 +645,7 @@ impl<'a> SaveForWebDialog<'a> {
             color_tables: &COLOR_TABLES,
             marks: None,
             optimize: false,
+            table_files: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
             optimize_answer: None,
@@ -673,6 +677,7 @@ impl<'a> SaveForWebDialog<'a> {
             color_tables,
             marks,
             optimize,
+            table_files,
             browser_preview,
             optimize_start,
             optimize_answer,
@@ -814,6 +819,7 @@ impl<'a> SaveForWebDialog<'a> {
                         color_tables,
                         document: &document,
                         optimize,
+                        table_files,
                         has_slices: !slices.is_empty(),
                     };
                     options::show(ui, &kit, options, &mut live, &mut asked)
