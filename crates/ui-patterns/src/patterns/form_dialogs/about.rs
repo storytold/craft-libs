@@ -132,6 +132,8 @@ pub enum AboutLayout {
     /// link and then the other links in their order, the built-with line as a faint caption, the links set apart from
     /// the lines above and below them by the item gap; Close closes.
     Listed,
+    /// The mark beside the app name and version, followed by the description, credits, suite mark and wrapping actions.
+    Branded,
     /// One column, as DeckCraft's About: the mark large, the app's name as a heading and the version muted under it;
     /// then each line of the blurb; then the community link and the other links, one to a line; then the built-with
     /// line as a faint caption, the four blocks set apart by the item gap; Close closes. [`AboutColumn`] says how the
@@ -343,7 +345,7 @@ impl<'a> AboutDialog<'a> {
         let view = RefCell::new(View::default());
         let button = match layout {
             AboutLayout::Centred => common.ok.clone(),
-            AboutLayout::Listed | AboutLayout::Column => words.close.clone(),
+            AboutLayout::Listed | AboutLayout::Column | AboutLayout::Branded => words.close.clone(),
         };
         let mut dialog = Dialog::new(title.clone()).collection_body().close_on_enter(true).buttons([FooterButton::new(button, DialogRole::Accept)]);
         if let Some(open) = open {
@@ -352,7 +354,7 @@ impl<'a> AboutDialog<'a> {
         // The listed layout is a wide dialog, as WordCraft's About, whose tabs hold the credit tables. The column
         // layout is narrow on its About tab and as wide on the tabs that hold a table or a license text, as
         // FilmCraft's production sized it: its body asks for that width in the pass that shows the tab.
-        if layout == AboutLayout::Listed {
+        if matches!(layout, AboutLayout::Listed | AboutLayout::Branded) {
             dialog = dialog.least_width(LeastWidth::WideDialog);
         }
         let shown_dialog = dialog.show(ui, |ui, cx| {
@@ -367,11 +369,11 @@ impl<'a> AboutDialog<'a> {
             // The column layout is as narrow as its About tab, as DeckCraft's; its credit tables open as wide as the
             // listed layout's, so their toolbars and columns show whole.
             let credits = layout == AboutLayout::Column && matches!(kept.tab, AboutTab::Contributors | AboutTab::Models | AboutTab::Licenses);
-            let shown = Shown { wide: layout == AboutLayout::Listed || credits, ..shown_at };
+            let shown = Shown { wide: matches!(layout, AboutLayout::Listed | AboutLayout::Branded) || credits, ..shown_at };
             *view.borrow_mut() = kept;
             // The section gap sets the tab strip apart from the shown tab's content.
             let body = Stack::new().gap(Gap::Section).header(|ui, _| shown.tabs(ui, &title, &app_titles, &view)).fill_width();
-            let body = if credits { body.least_width(LeastWidth::WideDialog) } else { body };
+            let body = if credits || layout == AboutLayout::Branded { body.least_width(LeastWidth::WideDialog) } else { body };
             body.show(ui, |ui, _| {
                 let tab = view.borrow().tab;
                 let app = match tab {
@@ -452,7 +454,7 @@ impl Shown<'_> {
         // layouts' are the app's dialog categories (`DialogTabLook`), as its other tabbed dialogs show them.
         let kind = match self.layout {
             AboutLayout::Listed => TabKind::Panel,
-            AboutLayout::Centred | AboutLayout::Column => Env::of(ui).get::<DialogTabLook>().kind(),
+            AboutLayout::Centred | AboutLayout::Column | AboutLayout::Branded => Env::of(ui).get::<DialogTabLook>().kind(),
         };
         let out = TabStrip::new(title.clone()).kind(kind).shown(shown).natural_height(true).show_items(ui, &source, &mut |key, _| {
             let tab = Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(Label::default, |tab| tab.1.clone()));
@@ -502,6 +504,10 @@ impl Shown<'_> {
             return;
         }
         let dark = Env::of(ui).view().mode() == Mode::Dark;
+        if self.layout == AboutLayout::Branded {
+            self.branded(ui, dark);
+            return;
+        }
         if self.layout == AboutLayout::Column {
             match self.column {
                 AboutColumn::Centred => self.column(ui, dark),
@@ -636,6 +642,45 @@ impl Shown<'_> {
                 });
             }
             Text::new(info.built_with.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+        });
+    }
+
+    fn branded(&self, ui: &mut Ui, dark: bool) {
+        let info = self.info;
+        Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                if let Some(mark) = &info.mark {
+                    Picture::svg(mark.label.clone(), mark.source(dark)).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui);
+                }
+                Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                    Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
+                    self.version(ui, Shade::Muted);
+                });
+            });
+            Stack::new().fill_width().show(ui, |ui, _| {
+                Text::new(info.blurb.clone()).show(ui);
+                Text::new(info.built_with.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            });
+            if let Some(logo) = &info.part_of {
+                Row::new().show(ui, |ui, _| {
+                    Text::new(self.words.part_of.clone()).shade(Shade::Muted).show(ui);
+                    Picture::svg(logo.label.clone(), logo.source(dark)).show(ui);
+                });
+            }
+            if info.community.is_some() || !info.links.is_empty() {
+                Row::new().fill_width().wrap(true).show(ui, |ui, _| {
+                    for (at, item) in info.community.iter().chain(info.links.iter()).enumerate() {
+                        let variant = if at == 0 && info.community.is_some() { Variant::PRIMARY } else { Variant::SECONDARY };
+                        let mut button = Button::new(item.label.clone()).id_salt(("about-action", at)).variant(variant);
+                        if let Some(icon) = &item.icon {
+                            button = button.icon(icon.clone());
+                        }
+                        if clicked(&button.show(ui)) {
+                            self.activate(ui, Some(&item.url));
+                        }
+                    }
+                });
+            }
         });
     }
 
