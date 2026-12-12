@@ -47,6 +47,7 @@ pub(crate) mod stroke_editor;
 
 // draw-brush-presets
 pub(crate) mod brush_presets;
+pub(crate) mod brush_sections;
 pub(crate) mod brush_size;
 pub(crate) mod brushes_size;
 pub(crate) mod brushes_size_entry;
