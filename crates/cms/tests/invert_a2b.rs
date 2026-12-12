@@ -81,6 +81,32 @@ fn an_xyz_a2b_only_profile_round_trips_as_a_destination() {
 }
 
 #[test]
+fn an_intent_specific_a2b_inverse_is_only_reported_for_its_own_intent() {
+    for (index, present, absent) in [
+        (1, Intent::RelativeColorimetric, Intent::Saturation),
+        (2, Intent::Saturation, Intent::RelativeColorimetric),
+    ] {
+        let mut p = with_input_curves(Curve::Identity);
+        p.a2b.swap(0, index);
+        assert!(p.supports_intent(present, false));
+        assert!(p.pcs_to_device(present).is_ok());
+        assert!(!p.supports_intent(absent, false));
+        assert!(matches!(p.pcs_to_device(absent), Err(CmsError::Unsupported(_))));
+    }
+}
+
+#[test]
+fn an_a2b0_output_fallback_is_distinct_from_a_dedicated_intent() {
+    let p = with_input_curves(Curve::Identity);
+    assert!(p.supports_intent(Intent::Perceptual, false));
+    assert!(!p.supports_intent(INTENT, false));
+    assert!(p.pcs_to_device(INTENT).is_ok());
+    let srgb = Builtin::Srgb.profile();
+    assert!(srgb.supports_intent(INTENT, false));
+    assert!(srgb.pcs_to_device(INTENT).is_ok());
+}
+
+#[test]
 fn colors_outside_the_a2b_gamut_come_out_as_valid_device_values() {
     let p = a2b_only(Pcs::Lab);
     let lab = Builtin::LabD50.profile();

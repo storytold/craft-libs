@@ -519,16 +519,23 @@ impl Profile {
         luts[i].as_ref().or(luts[0].as_ref())
     }
 
-    /// Whether the profile has a dedicated table for `intent` (matrix profiles support every
-    /// intent colorimetrically).
+    /// Whether the profile has a dedicated table for `intent`. A usable inverse of a dedicated
+    /// AToB table also counts on output. An AToB0 fallback does not count as a dedicated table
+    /// for another intent. Matrix profiles without tables support every intent colorimetrically.
     pub fn supports_intent(&self, intent: Intent, input: bool) -> bool {
-        let luts = if input { &self.a2b } else { &self.b2a };
         let i = match intent {
             Intent::Perceptual => 0,
             Intent::RelativeColorimetric | Intent::AbsoluteColorimetric => 1,
             Intent::Saturation => 2,
         };
-        luts[i].is_some() || luts.iter().all(Option::is_none)
+        if input {
+            return self.a2b[i].is_some() || self.a2b.iter().all(Option::is_none);
+        }
+        if self.b2a[i].is_some() || (self.a2b[i].is_some() && self.invertible_a2b(intent).is_some()) {
+            return true;
+        }
+        self.b2a.iter().all(Option::is_none)
+            && (self.color_space != ColorSpace::Rgb || (self.matrix.is_some() && self.trc.is_some()))
     }
 
     /// Stages mapping normalised device values to the float PCS.
