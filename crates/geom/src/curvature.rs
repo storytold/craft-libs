@@ -229,8 +229,8 @@ pub struct CombTooth {
     pub at: Point,
     pub tip: Point,
     /// The first tooth of the comb, the first after a point or segment that has no tooth, the
-    /// first after a point between two teeth where the segment stops or nearly stops, or the first after
-    /// an anchor where the path turns back on itself: a line through the tips starts again here.
+    /// first at or after a point where the segment stops or nearly stops, or the first after an
+    /// anchor where the path turns back on itself: a line through the tips starts again here.
     pub start: bool,
     /// The index of the segment the tooth sits on.
     pub segment: usize,
@@ -263,7 +263,7 @@ fn stops_between(c: CubicBez, t0: f64, t1: f64, size: f64) -> bool {
     let (a, b) = (q0 - q1 * 2.0 + q2, (q1 - q0) * 2.0);
     // Stationary speeds occur where the derivative is perpendicular to its derivative, 2a·t + b.
     let roots = kurbo::common::solve_cubic(b.dot(q0), b.hypot2() + 2.0 * a.dot(q0), 3.0 * a.dot(b), 2.0 * a.hypot2());
-    roots.into_iter().filter(|t| *t >= t0 - 1e-9 && *t <= t1 + 1e-9).any(|t| d.eval(t).to_vec2().hypot() <= STOP_SHARE)
+    [t0, t1].into_iter().chain(roots.into_iter().filter(|t| *t >= t0 - 1e-9 && *t <= t1 + 1e-9)).any(|t| d.eval(t).to_vec2().hypot() <= STOP_SHARE)
 }
 
 /// The curvature comb of `sp`: `samples` teeth on each segment (at least 2), evenly spaced in `t`
@@ -273,9 +273,10 @@ fn stops_between(c: CubicBez, t0: f64, t1: f64, size: f64) -> bool {
 /// with no length, a segment whose points are not finite, or a `scale` that is not finite. When
 /// `samples` teeth on every segment would pass `max_teeth`, every segment gets 2 teeth, and when
 /// that would still pass it, only every k-th segment gets teeth, spread along the whole subpath.
-/// The line through the tips starts again wherever a segment stops between two of its teeth (a
-/// cusp), and at an anchor where the path turns back on itself, at a straight segment as at a
-/// curve. A turn between two teeth keeps the line unless the segment slows to the stop threshold.
+/// The line through the tips starts again wherever a segment stops or nearly stops between two
+/// of its teeth, their ends included, and at an anchor where the path turns back on itself, at a
+/// straight segment as at a curve. A turn between two teeth keeps the line unless the segment
+/// slows to the stop threshold. A tooth on a near-stop has no line to either side.
 pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize) -> Vec<CombTooth> {
     let n = sp.segment_count();
     if n == 0 || !scale.is_finite() || max_teeth < 2 {
@@ -335,8 +336,12 @@ pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize
                 previous_t = None;
                 continue;
             }
-            let k = v.cross(a) / (speed * speed * speed);
+            let near_stop = speed / size <= STOP_SHARE;
+            start |= near_stop;
             let direction = v / speed;
+            // Scale both derivatives by speed before taking their cross product. This is
+            // cross(v, a) / speed³ without overflowing the cross product or cubing speed.
+            let k = direction.cross(a / speed) / speed;
             start |= match previous_t {
                 Some(t0) => stops_between(c, t0, t, size),
                 None => previous_direction.is_some_and(|previous| turns_back(previous, direction)),
@@ -353,7 +358,8 @@ pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize
                 continue;
             }
             teeth.push(CombTooth { at, tip, start, segment: seg });
-            start = false;
+            // Carry a near-stop at the last tooth across the next segment's anchor too.
+            start = near_stop;
         }
     }
     teeth
@@ -362,8 +368,8 @@ pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize
 /// Does the line through the tips of `teeth`, the comb of `sp` ([`curvature_comb`]), close where
 /// it starts: `sp` is closed, only segments with no length lie between its last tooth and its
 /// first across the seam, the two sit on the same point, and the curve does not turn back on itself at its
-/// first anchor. A comb that skips segments to keep to its budget does not close across the ones
-/// it skipped at the end.
+/// first anchor or stop at either curved endpoint there. A comb that skips segments to keep to
+/// its budget does not close across the ones it skipped at the end.
 pub fn comb_closes(sp: &SubPath, teeth: &[CombTooth]) -> bool {
     let (Some(first), Some(last)) = (teeth.first(), teeth.last()) else {
         return false;
@@ -384,7 +390,12 @@ pub fn comb_closes(sp: &SubPath, teeth: &[CombTooth]) -> bool {
             let chord = |i: usize, c: CubicBez| Some(c.p3 - c.p0).filter(|v| sp.segment_is_line(i) && v.hypot() > 0.0);
             let a = chord(into, a).unwrap_or_else(|| end_direction(a));
             let b = chord(out, b).unwrap_or_else(|| start_direction(b));
-            !turns_back(a, b)
+            // Lines have a direction at their zero-speed ends; curved endpoints can be stops.
+            let stopped = |i, c: CubicBez, t| {
+                let size = [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2].into_iter().map(|v| v.x.hypot(v.y)).sum();
+                chord(i, c).is_none() && stops_between(c, t, t, size)
+            };
+            !stopped(into, sp.segment(into), 1.0) && !stopped(out, sp.segment(out), 0.0) && !turns_back(a, b)
         }
         _ => false,
     }
@@ -641,6 +652,80 @@ mod tests {
         }
     }
 
+    /// A slow interval endpoint disconnects its tooth, in either traversal direction.
+    #[test]
+    fn the_comb_disconnects_near_stop_endpoints() {
+        for reverse in [false, true] {
+            let c = CubicBez::new((0.0, 0.0), (0.0003, 0.0), (50.0, 50.0), (100.0, 0.0));
+            let c = if reverse { CubicBez::new(c.p3, c.p2, c.p1, c.p0) } else { c };
+            let sp = SubPath::new(vec![Anchor::with_handles(c.p0, c.p0, c.p1), Anchor::with_handles(c.p3, c.p2, c.p3)], false);
+            let teeth = curvature_comb(&sp, 2, 1.0, MAX_COMB_TEETH);
+            assert_eq!(teeth.iter().map(|t| t.start).collect::<Vec<_>>(), [true, true], "reverse {reverse}: {teeth:?}");
+            let size = [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2].into_iter().map(|v| v.x.hypot(v.y)).sum();
+            assert!(!stops_between(c, 0.25, 0.75, size), "the fast interior stays connected");
+        }
+    }
+
+    /// Near-stop teeth stay disconnected across an otherwise smooth segment join too.
+    #[test]
+    fn the_comb_disconnects_near_stops_at_segment_joins() {
+        for (slow_in, slow_out) in [(true, false), (false, true), (false, false)] {
+            let sp = SubPath::new(
+                vec![
+                    Anchor::with_handles(Point::new(-100.0, 0.0), Point::new(-100.0, 0.0), Point::new(-50.0, 50.0)),
+                    Anchor::with_handles(
+                        Point::ORIGIN,
+                        Point::new(if slow_in { -0.0003 } else { -10.0 }, 0.0),
+                        Point::new(if slow_out { 0.0003 } else { 10.0 }, 0.0),
+                    ),
+                    Anchor::with_handles(Point::new(100.0, 0.0), Point::new(50.0, 50.0), Point::new(100.0, 0.0)),
+                ],
+                false,
+            );
+            let teeth = curvature_comb(&sp, 2, 1.0, MAX_COMB_TEETH);
+            assert_eq!(teeth.iter().map(|t| t.start).collect::<Vec<_>>(), [true, slow_in, slow_in || slow_out, slow_out], "{teeth:?}");
+            let closed = SubPath::new(
+                vec![
+                    Anchor::with_handles(
+                        Point::ORIGIN,
+                        Point::new(if slow_in { -0.0003 } else { -10.0 }, 0.0),
+                        Point::new(if slow_out { 0.0003 } else { 10.0 }, 0.0),
+                    ),
+                    Anchor::with_handles(Point::new(100.0, 0.0), Point::new(50.0, 50.0), Point::new(150.0, -50.0)),
+                ],
+                true,
+            );
+            let teeth = curvature_comb(&closed, 2, 1.0, MAX_COMB_TEETH);
+            assert_eq!(comb_closes(&closed, &teeth), !slow_in && !slow_out, "a near-stop at the seam stays disconnected: {teeth:?}");
+        }
+    }
+
+    /// Scaling large coordinates and comb scale together preserves the first tooth's displacement.
+    #[test]
+    fn the_comb_preserves_curvature_at_extreme_scales() {
+        let comb = |size: f64, scale: f64, bend: f64| {
+            let sp = SubPath::new(
+                vec![
+                    Anchor::with_handles(Point::ORIGIN, Point::ORIGIN, Point::new(size, 0.0)),
+                    Anchor::with_handles(Point::new(3.0 * size, 0.0), Point::new(2.0 * size, bend * size), Point::new(3.0 * size, 0.0)),
+                ],
+                false,
+            );
+            curvature_comb(&sp, 2, scale, MAX_COMB_TEETH)
+        };
+        for bend in [-1e-5, 0.0, 1e-5] {
+            for factor in [-1e5, 0.0, 1e5] {
+                let expected = comb(1.0, factor, bend)[0].tip;
+                for size in [1e150, 1e155] {
+                    let teeth = comb(size, size * factor, bend);
+                    assert_eq!(teeth.len(), 2, "size {size}, bend {bend}, factor {factor}");
+                    assert!(teeth.iter().all(|t| t.at.is_finite() && t.tip.is_finite()), "{teeth:?}");
+                    assert!(teeth[0].tip.distance(expected) < 1e-12, "size {size}: {teeth:?}, expected {expected:?}");
+                }
+            }
+        }
+    }
+
     /// A tooth whose tip overflows is skipped, and the next finite tooth starts a new envelope.
     #[test]
     fn the_comb_breaks_after_a_nonfinite_tip() {
@@ -658,9 +743,9 @@ mod tests {
         assert!(teeth[1].at.x < 0.0 && teeth[2].at.x > 0.0, "the gap is inside the segment");
     }
 
-    /// A speed whose cube underflows gives no tooth, and the first finite tooth starts the comb.
+    /// A speed whose cube underflows still gives a finite tooth with the expected curvature.
     #[test]
-    fn the_comb_skips_a_tip_when_speed_cubed_underflows() {
+    fn the_comb_preserves_a_tip_when_speed_cubed_underflows() {
         let sp = SubPath::new(
             vec![
                 Anchor::with_handles(Point::ORIGIN, Point::ORIGIN, Point::new(1e-109, 0.0)),
@@ -669,9 +754,11 @@ mod tests {
             false,
         );
         let teeth = curvature_comb(&sp, 5, 1.0, MAX_COMB_TEETH);
-        assert_eq!(teeth.len(), 4, "the first tooth has a nonfinite tip");
+        assert_eq!(teeth.len(), 5, "every tooth has a finite tip");
         assert!(teeth.iter().all(|t| t.at.is_finite() && t.tip.is_finite()), "{teeth:?}");
-        assert!(teeth[0].start && teeth[0].at.x > 0.0, "the comb starts after the skipped tooth");
+        assert!(teeth[0].start && teeth[0].at == Point::ORIGIN, "the first tooth starts the comb");
+        let expected = 6e-101 / 3e-109 / 3e-109;
+        assert!((teeth[0].tip.y / -expected - 1.0).abs() < 1e-12, "{teeth:?}");
     }
 
     /// A subpath with more segments than the budget allows keeps to it, with teeth spread to its
