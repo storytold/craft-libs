@@ -322,6 +322,203 @@ fn the_digits_select_reports_the_picked_tag() {
     assert_eq!(picked, vec![CharacterChange::Digits("devanagari".to_owned())]);
 }
 
+/// The Character panel's OpenType buttons drawn in the latest frame, in the order of their row: the
+/// framework's eight first, then any the host contributes.
+fn opentype_row(fixture: &Fixture, names: &[&str]) -> Vec<(String, egui::Rect)> {
+    let tree = fixture.tree();
+    let mut buttons: Vec<(String, egui::Rect)> = tree
+        .keys()
+        .into_iter()
+        .filter(|key| tree.role_of(*key) == Some(craft_ui::contract::Role::BUTTON))
+        .filter_map(|key| {
+            let name = tree.name_of(key)?;
+            if names.contains(&name) { Some((name.to_owned(), tree.bounds_of(key)?)) } else { None }
+        })
+        .collect();
+    buttons.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y).then(a.1.min.x.total_cmp(&b.1.min.x)));
+    buttons
+}
+
+/// The eight framework OpenType rows and their state are what a host that contributes no rows draws.
+#[trial]
+fn a_host_that_contributes_no_opentype_rows_draws_the_framework_eight() {
+    use craft_behavior::Mixed;
+    use craft_text::ui::character::OPENTYPE_FEATURES;
+
+    let names = [
+        "Standard Ligatures",
+        "Contextual Alternates",
+        "Discretionary Ligatures",
+        "Swash",
+        "Stylistic Alternates",
+        "Titling Alternates",
+        "Ordinals",
+        "Fractions",
+    ];
+    let values = CharacterValues { opentype: vec!["liga", "salt"], ..CharacterValues::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        CharacterControls::new("Character", &values, &[], &[]).show(ui);
+    });
+    fixture.room(vec2(800.0, 900.0)).settle();
+
+    let drawn = opentype_row(&fixture, &names);
+    assert_eq!(drawn.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), names.to_vec(), "the eight rows, in Photoshop's order");
+    let tree = fixture.tree();
+    for (name, tag) in names.iter().zip(OPENTYPE_FEATURES) {
+        let on = tag == "liga" || tag == "salt";
+        let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(name)).unwrap_or_else(|| panic!("{name} is drawn"));
+        assert_eq!(tree.toggled_of(key), Some(Mixed::Same(on)), "{name} shows the state of its tag {tag}");
+    }
+}
+
+/// A host contributes OpenType rows: they draw after the framework's eight, in the host's order, with
+/// the host's own state, and pressing one reports the change the HOST chose - not one the framework
+/// maps for it.
+#[trial]
+fn a_host_adds_opentype_rows_after_the_framework_eight() {
+    use craft_text::ui::character::{CharacterChange, OpenTypeRow};
+
+    let edits: std::rc::Rc<std::cell::RefCell<Vec<CharacterChange>>> = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { opentype: vec!["liga"], ..CharacterValues::default() };
+        let rows = vec![
+            OpenTypeRow::new("Kana", "text", Some(false), |on| {
+                CharacterChange::Digits(if on { "devanagari".to_owned() } else { "western".to_owned() })
+            }),
+            OpenTypeRow::new("Roman Italics", "text_italic", Some(true), |on| CharacterChange::OpenType { tag: "ital", on }),
+        ];
+        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(rows).show(ui);
+        sink.borrow_mut().extend(out.edits.into_iter().filter_map(|event| event.value().cloned()));
+    });
+    fixture.room(vec2(800.0, 900.0)).settle();
+
+    let framework = [
+        "Standard Ligatures",
+        "Contextual Alternates",
+        "Discretionary Ligatures",
+        "Swash",
+        "Stylistic Alternates",
+        "Titling Alternates",
+        "Ordinals",
+        "Fractions",
+    ];
+    let expected: Vec<&str> = framework.iter().copied().chain(["Kana", "Roman Italics"]).collect();
+    let drawn = opentype_row(&fixture, &expected);
+    assert_eq!(
+        drawn.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
+        expected,
+        "the host's rows come after the framework's, in the host's order"
+    );
+
+    let kana = fixture.by_label("Kana").expect("the host's Kana row is drawn");
+    fixture.click(&kana).settle();
+    assert_eq!(
+        *edits.borrow(),
+        vec![CharacterChange::Digits("devanagari".to_owned())],
+        "pressing the host's row reports the change the host's callback returned, not a framework OpenType change"
+    );
+}
+
+/// A host row whose state is mixed (None): what it draws, what AccessKit reports, and what its
+/// callback receives when pressed from the mixed state.
+#[trial]
+fn a_host_opentype_row_with_a_mixed_state_shows_mixed_and_presses_to_on() {
+    use craft_behavior::Mixed;
+    use craft_text::ui::character::{CharacterChange, OpenTypeRow};
+
+    let edits: std::rc::Rc<std::cell::RefCell<Vec<CharacterChange>>> = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues::default();
+        let rows = vec![OpenTypeRow::new("Kana", "text", None, |on| {
+            CharacterChange::Digits(if on { "devanagari".to_owned() } else { "western".to_owned() })
+        })];
+        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(rows).show(ui);
+        sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()));
+    });
+    fixture.room(vec2(800.0, 900.0)).settle();
+
+    let row = fixture.by_label("Kana").expect("the host's mixed row is drawn");
+    let tree = fixture.tree();
+    let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Kana")).expect("the host's row is in the tree");
+    assert!(!tree.is_disabled_key(key), "a mixed host row is enabled");
+    assert_eq!(tree.toggled_of(key), Some(Mixed::Mixed), "AccessKit reports the host row as mixed");
+    fixture.click(&row).settle();
+    assert_eq!(
+        *edits.borrow(),
+        vec![CharacterChange::Digits("devanagari".to_owned())],
+        "pressing the mixed host row reports one change: the callback gets on = true"
+    );
+}
+
+/// The keyboard arm of a host row: a greyed one reports nothing to Space, Enter or the AccessKit
+/// action, while an enabled one takes the same action.
+#[trial]
+fn a_disabled_host_opentype_row_takes_no_keyboard_or_access_action() {
+    use craft_text::ui::character::{CharacterChange, OpenTypeRow};
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::Key;
+
+    let edits: std::rc::Rc<std::cell::RefCell<Vec<CharacterChange>>> = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues::default();
+        let rows = vec![
+            OpenTypeRow::new("Kana", "text", Some(false), |on| CharacterChange::OpenType { tag: "hkna", on }),
+            OpenTypeRow::new("Proportional Metrics", "text", Some(true), |on| CharacterChange::OpenType { tag: "palt", on })
+                .disabled("Not available"),
+        ];
+        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(rows).show(ui);
+        sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()));
+    });
+    fixture.room(vec2(800.0, 900.0)).settle();
+
+    let disabled = fixture.by_label("Proportional Metrics").expect("the disabled host row is drawn");
+    let tree = fixture.tree();
+    let disabled_key =
+        tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Proportional Metrics")).expect("the disabled row is in the tree");
+    fixture.access(AccessActionKind::Focus, &disabled).settle();
+    assert_eq!(fixture.tree().focused_key(), disabled_key, "the platform can move focus to the greyed row");
+    fixture.key(Key::Space, egui::Modifiers::NONE).settle();
+    fixture.key(Key::Enter, egui::Modifiers::NONE).settle();
+    fixture.access(AccessActionKind::Click, &disabled).settle();
+    assert_eq!(*edits.borrow(), [], "the greyed host row reports nothing to Space, Enter or the access action");
+
+    let kana = fixture.by_label("Kana").expect("the enabled host row is drawn");
+    fixture.access(AccessActionKind::Click, &kana).settle();
+    assert_eq!(*edits.borrow(), vec![CharacterChange::OpenType { tag: "hkna", on: true }], "the enabled host row takes the same access action");
+}
+
+/// A host's row that is unavailable draws greyed with its own checked state and reports nothing when
+/// clicked.
+#[trial]
+fn a_disabled_host_opentype_row_shows_its_state_and_reports_nothing() {
+    use craft_behavior::Mixed;
+    use craft_text::ui::character::{CharacterChange, OpenTypeRow};
+
+    let edits: std::rc::Rc<std::cell::RefCell<Vec<CharacterChange>>> = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues::default();
+        let rows = vec![
+            OpenTypeRow::new("Proportional Metrics", "text", Some(true), |on| CharacterChange::OpenType { tag: "palt", on })
+                .disabled("Not available"),
+        ];
+        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(rows).show(ui);
+        sink.borrow_mut().extend(out.edits.into_iter().filter_map(|event| event.value().cloned()));
+    });
+    fixture.room(vec2(800.0, 900.0)).settle();
+
+    let row = fixture.by_label("Proportional Metrics").expect("the host's row is drawn");
+    let tree = fixture.tree();
+    let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Proportional Metrics")).expect("the host's row is in the tree");
+    assert!(tree.is_disabled_key(key), "the host's row is greyed");
+    assert_eq!(tree.toggled_of(key), Some(Mixed::Same(true)), "the host's row shows its checked state while greyed");
+    fixture.click(&row).settle();
+    assert_eq!(*edits.borrow(), [], "a greyed host row reports nothing");
+}
+
 #[trial]
 fn character_scale_menus_apply_the_selected_percentage() {
     use craft_text::ui::character::CharacterChange;

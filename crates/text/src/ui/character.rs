@@ -218,6 +218,42 @@ pub const TRACKING_PRESETS: [&[f32]; 3] = [&[-100.0, -75.0, -50.0, -25.0, -10.0,
 /// their names are the matching [`CharacterWords`] fields.
 pub const OPENTYPE_FEATURES: [&str; 8] = ["liga", "calt", "dlig", "swsh", "salt", "titl", "ordn", "frac"];
 
+/// One OpenType row a host adds after the framework's [`OPENTYPE_FEATURES`] buttons: its name, icon,
+/// state, why it is unavailable, and the change a press makes. The host decides which features it
+/// offers and what pressing one does; the framework decides nothing about them.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct OpenTypeRow {
+    /// The button's name: its label, tooltip and accessible name. The row is icon-only, like the
+    /// framework's own OpenType buttons, so this word is the only thing the button carries: an empty
+    /// name leaves an interactive node with no name. The host supplies it.
+    pub name: Label,
+    /// The button's icon, named as the framework names its own OpenType icons. A name the theme has
+    /// no glyph for paints nothing: the button keeps its place and works, and the missing glyph is
+    /// reported once; nothing panics.
+    pub icon: &'static str,
+    /// Whether the feature is on at the target; `None` while the selection mixes values, which shows
+    /// an unpressed, mixed button: pressing such a row calls `change` with `true`.
+    pub on: Option<bool>,
+    /// Why the button is disabled, which its tooltip shows; `None` while a press makes the change.
+    pub disabled: Option<Label>,
+    /// The change a press makes, taking the new state.
+    pub change: std::rc::Rc<dyn Fn(bool) -> CharacterChange>,
+}
+
+impl OpenTypeRow {
+    /// A row named `name` with the icon `icon`, shown for `on`, that makes `change` when pressed.
+    pub fn new(name: impl Into<Label>, icon: &'static str, on: Option<bool>, change: impl Fn(bool) -> CharacterChange + 'static) -> Self {
+        OpenTypeRow { name: name.into(), icon, on, disabled: None, change: std::rc::Rc::new(change) }
+    }
+
+    /// The row is unavailable for `reason`, which its tooltip shows; pressing it makes no change.
+    pub fn disabled(mut self, reason: impl Into<Label>) -> Self {
+        self.disabled = Some(reason.into());
+        self
+    }
+}
+
 /// The key of the colour request the swatch makes.
 pub const COLOR_KEY: &str = "character.color";
 
@@ -930,6 +966,10 @@ pub struct CharacterControls<'a> {
     /// The row groups shown.
     #[prop]
     rows: CharacterRows,
+    /// The OpenType rows the host contributes, drawn after the framework's [`OPENTYPE_FEATURES`]
+    /// buttons in this order. Empty draws exactly the framework's rows.
+    #[prop]
+    opentype_rows: Vec<OpenTypeRow>,
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
@@ -957,6 +997,7 @@ impl<'a> CharacterControls<'a> {
             #[cfg(feature = "font-picker")]
             axes_layout: AxesLayout::default(),
             rows: CharacterRows::default(),
+            opentype_rows: Vec::new(),
             anti_alias_methods: &TextAntiAlias::BAR,
             edit_target: None,
         }
@@ -979,6 +1020,7 @@ impl<'a> CharacterControls<'a> {
         let (families, styles, languages) = (self.families, self.styles, self.languages);
         let unit = self.unit;
         let (rows, anti_alias_methods) = (self.rows, self.anti_alias_methods);
+        let host_rows = self.opentype_rows;
         #[cfg(feature = "font-picker")]
         let axes_layout = self.axes_layout;
         #[cfg(feature = "font-picker")]
@@ -1293,7 +1335,7 @@ impl<'a> CharacterControls<'a> {
                     &words.ordinals,
                     &words.fractions,
                 ];
-                let features: Vec<Toggle<CharacterChange>> = OPENTYPE_FEATURES
+                let framework: Vec<Toggle<CharacterChange>> = OPENTYPE_FEATURES
                     .iter()
                     .zip(OPENTYPE_ICONS)
                     .zip(names)
@@ -1301,7 +1343,20 @@ impl<'a> CharacterControls<'a> {
                         Toggle::new(name, icon, Some(values.opentype.contains(&tag)), Box::new(move |on| CharacterChange::OpenType { tag, on }))
                     })
                     .collect();
-                edits.extend(toggle_row(ui, None, &features));
+                let host: Vec<Toggle<CharacterChange>> = host_rows
+                    .iter()
+                    .map(|row| {
+                        let change = row.change.clone();
+                        Toggle {
+                            name: row.name.clone(),
+                            icon: row.icon,
+                            on: row.on,
+                            change: Box::new(move |on| change(on)),
+                            disabled: row.disabled.clone(),
+                        }
+                    })
+                    .collect();
+                edits.extend(toggle_row(ui, None, &framework.into_iter().chain(host).collect::<Vec<_>>()));
             }
 
             if let Some(entries) = &digit_entries {
