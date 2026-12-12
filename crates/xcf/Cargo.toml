@@ -1,6 +1,6 @@
 [package]
 name = "craft-xcf"
-description = "GIMP XCF images (.xcf, .xcf.gz): the header, properties, parasites, layers with their item paths, channels, and tiled pixels (uncompressed, RLE, zlib) at every precision, read with bounded sizes."
+description = "Bounded reader for GIMP XCF images, including gzip, bzip2 and XZ wrappers, with header, property, layer, channel and tile decoding."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,10 @@ workspace = true
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 thiserror = { workspace = true }
+
+crabz2 = { version = "=0.7.0", default-features = false, features = ["std"] }
+lzma-rust2 = { version = "=0.23.0", default-features = false, features = ["std", "xz"] }
+blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
 
 [dev-dependencies]
 craft-testkit = { workspace = true }

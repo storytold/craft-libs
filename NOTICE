@@ -799,3 +799,16 @@ ef8864bb42bf244f0295d1c5a403b27e3d139695 (colors/gruvbox.vim), under the MIT Lic
 Pavel Pertsev. The upstream repository ships no LICENSE file; its README ("MIT/X11") and package.json
 ("license": "MIT") declare the licence, and licenses/gruvbox/LICENSE.txt holds the standard MIT text
 with that author's name and no year, since upstream gives none.
+
+XCF transport dependencies
+
+craft-xcf uses the unmodified crabz2 0.7.0 dependency under the MIT License.
+Copyright (c) 2026 John Murray.
+Source: https://github.com/jwmurray/crabz2 and crates.io/crates/crabz2/0.7.0.
+The MIT permission and warranty terms are retained in LICENSE-MIT.
+
+craft-xcf uses the unmodified lzma-rust2 0.23.0 dependency under Apache-2.0.
+Source: https://github.com/hasenbanck/lzma-rust2 and crates.io/crates/lzma-rust2/0.23.0.
+The Apache-2.0 terms are retained in LICENSE-APACHE. Neither published package
+contains a separate NOTICE file. This records the package licences and notices,
+not an audit of the dependencies' implementation provenance.
