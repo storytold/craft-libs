@@ -825,6 +825,7 @@ impl Pass<'_> {
                     if let Some(item) = presets.items().into_iter().find(|item| item.name == name) {
                         *options = item.value.clone().fitted(self.formats, self.methods, self.source);
                         held.error = None;
+                        held.inexact = false;
                     }
                 }
                 NamedPresetEvent::Create { name } => {
