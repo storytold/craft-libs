@@ -162,12 +162,12 @@ impl Reader<'_> {
                 if name.is_empty() || name.len() > 256 {
                     return None;
                 }
-                self.bookmarks.insert(id, name.clone());
+                self.bookmarks.insert(bookmark_key(id), name.clone());
                 Some(InlineObject::BookmarkStart { name })
             }
             "w:bookmarkEnd" => self
                 .bookmarks
-                .get(&id)
+                .get(&bookmark_key(id))
                 .cloned()
                 .or_else(|| e.attr("w:name").map(str::trim).filter(|n| !n.is_empty() && n.len() <= 256).map(str::to_string))
                 .map(|name| InlineObject::BookmarkEnd { name }),
@@ -456,6 +456,23 @@ impl Reader<'_> {
         }
         props
     }
+}
+
+/// Bookmark ends match starts by the value of `w:id` (ECMA-376 Part 1 §17.13.6,
+/// `ST_DecimalNumber`). Compare without a fixed-width parse; leave malformed ids alone.
+fn bookmark_key(mut id: String) -> String {
+    let digits = id.strip_prefix(['+', '-']).unwrap_or(&id);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return id;
+    }
+    let magnitude = digits.trim_start_matches('0');
+    if magnitude.is_empty() {
+        return "0".into();
+    }
+    // Drop the optional plus and leading zeros, keeping a minus on nonzero values.
+    let keep = usize::from(id.starts_with('-'));
+    id.drain(keep..id.len() - magnitude.len());
+    id
 }
 
 /// The narrowest column Word rebuilds for a table without `w:tblGrid`: 26 twips, for a cell of

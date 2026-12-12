@@ -5015,6 +5015,33 @@ fn vml_line_caps_import_and_round_trip() {
 }
 
 #[test]
+fn bookmark_ends_match_by_decimal_value_without_narrowing_the_id() {
+    // The point's id is 2^128 + 7: truncating it would make it collide with the span.
+    let point = "340282366920938463463374607431768211463";
+    let body = format!(
+        r#"<w:p><w:r><w:br/></w:r><w:bookmarkStart w:id="07" w:name="span"/></w:p>
+        <w:p><w:bookmarkStart w:id="{point}" w:name="point"/><w:bookmarkEnd w:id="+0{point}"/></w:p>
+        <w:p><w:bookmarkEnd w:id="7"/></w:p>"#
+    );
+    let doc = read_body(&body);
+    let saved = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+    for d in [&doc, &saved] {
+        let p = paras(d);
+        assert_eq!(p[0].objects, [InlineObject::BookmarkStart { name: "span".into() }]);
+        assert_eq!(p[1].objects, [InlineObject::BookmarkStart { name: "point".into() }, InlineObject::BookmarkEnd { name: "point".into() }]);
+        assert_eq!(p[2].objects, [InlineObject::BookmarkEnd { name: "span".into() }]);
+    }
+}
+
+#[test]
+fn a_missing_bookmark_id_does_not_close_a_zero_id() {
+    let doc = read_body(r#"<w:p><w:bookmarkStart w:id="0" w:name="zero"/><w:bookmarkEnd/></w:p><w:p><w:bookmarkEnd w:id="0"/></w:p>"#);
+    let p = paras(&doc);
+    assert_eq!(p[0].objects, [InlineObject::BookmarkStart { name: "zero".into() }]);
+    assert_eq!(p[1].objects, [InlineObject::BookmarkEnd { name: "zero".into() }]);
+}
+
+#[test]
 fn bookmark_end_name_and_id_trim() {
     let body = r#"<w:p>
         <w:bookmarkStart w:id=" 42 " w:name="section_intro"/>
