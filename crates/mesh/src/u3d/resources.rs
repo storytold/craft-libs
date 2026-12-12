@@ -12,6 +12,7 @@ use std::collections::HashMap;
 const DEFAULT_COLOUR: [f32; 4] = [0.8, 0.8, 0.8, 1.0];
 const MATERIAL_METADATA_BYTES: usize = 4096;
 const VERTEX_ALPHA_WARNING: &str = "U3D GEQUAL mask makes passing fragments opaque instead of blending with varying vertex alpha";
+const CONSTANT_VERTEX_ALPHA_WARNING: &str = "U3D GEQUAL mask makes passing fragments opaque instead of blending with constant vertex alpha";
 
 struct Layer {
     name: String,
@@ -57,19 +58,23 @@ pub(super) struct Resources {
 
 /// Alpha can vary across flat faces of one primitive. Only interpolate within a
 /// triangle: a rejected face and an opaque face need not have any values between them.
-fn loses_vertex_blending(part: &crate::Part, colours: &[[f32; 4]], opacity: f32, cutoff: f32) -> bool {
+fn vertex_blend_warning(part: &crate::Part, colours: &[[f32; 4]], opacity: f32, cutoff: f32) -> Option<&'static str> {
     let mut part_low = f32::INFINITY;
     let mut part_high = f32::NEG_INFINITY;
     let mut loses_blend = false;
-    part.triangles().any(|face| {
+    for face in part.triangles() {
         let [a, b, c] = face.map(|v| opacity * colours.get(v.position as usize).map_or(1.0, |rgba| rgba[3]));
         let low = a.min(b).min(c);
         let high = a.max(b).max(c);
         part_low = part_low.min(low);
         part_high = part_high.max(high);
         loses_blend |= low < 1.0 && high >= cutoff;
-        part_low < part_high && loses_blend
-    })
+        if part_low < part_high && loses_blend {
+            return Some(VERTEX_ALPHA_WARNING);
+        }
+    }
+    // Only after the last face do we know that the passing opacity was constant throughout this primitive.
+    loses_blend.then_some(CONSTANT_VERTEX_ALPHA_WARNING)
 }
 
 fn insert<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>, key: K, value: V, budget: &mut Budget) -> Result<()> {
@@ -477,11 +482,11 @@ impl Resources {
                 && let AlphaMode::Mask(cutoff) = material.alpha_mode
                 && cutoff < 1.0
                 && self.shaders.get(id).is_some_and(|s| s.flags & 4 != 0 && s.layers.is_empty() && s.blend == 0x606)
-                && !scene.warnings.iter().any(|w| w == VERTEX_ALPHA_WARNING)
-                && loses_vertex_blending(part, &mesh.colors, material.base_color[3], cutoff)
+                && let Some(message) = vertex_blend_warning(part, &mesh.colors, material.base_color[3], cutoff)
+                && !scene.warnings.iter().any(|w| w == message)
             {
-                budget.bytes(VERTEX_ALPHA_WARNING.len())?;
-                push(&mut scene.warnings, VERTEX_ALPHA_WARNING.to_owned(), budget)?;
+                budget.bytes(message.len())?;
+                push(&mut scene.warnings, message.to_owned(), budget)?;
             }
             if material.base_color_texture.is_none_or(|t| (t.uv_set as usize) < shading.layers) {
                 continue;

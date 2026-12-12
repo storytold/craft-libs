@@ -157,7 +157,7 @@ fn gequal_keeps_a_passing_constant_opacity_blended_in_glb() {
 
 #[test]
 fn varying_vertex_alpha_warns_once_when_the_mask_loses_blending() {
-    let read = |flags, opacity, alpha: [f32; 3]| {
+    let read_pair = |flags, opacity, alphas: [[f32; 3]; 2]| {
         let mut glass = Vec::new();
         string(&mut glass, "glass");
         u32s(&mut glass, &[0x20]); // opacity
@@ -165,7 +165,7 @@ fn varying_vertex_alpha_warns_once_when_the_mask_loses_blending() {
         floats(&mut glass, &[opacity]);
         let mut declarations = vec![block(0xffff_ff54, &glass)];
         let mut bases = Vec::new();
-        for name in ["first", "second"] {
+        for (name, alpha) in ["first", "second"].into_iter().zip(alphas) {
             let mut paint = Vec::new();
             string(&mut paint, name);
             u32s(&mut paint, &[flags]);
@@ -181,6 +181,7 @@ fn varying_vertex_alpha_warns_once_when_the_mask_loses_blending() {
         }
         crate::u3d::read(&file(&declarations, &bases), &Limits::default()).unwrap()
     };
+    let read = |flags, opacity, alpha| read_pair(flags, opacity, [alpha; 2]);
     let varying = [0.0, 0.5, 1.0];
     assert!(read(3, 0.75, varying).warnings.is_empty(), "vertex colours disabled");
     assert!(read(5, 0.75, varying).warnings.is_empty(), "alpha test disabled");
@@ -188,7 +189,14 @@ fn varying_vertex_alpha_warns_once_when_the_mask_loses_blending() {
     assert!(read(7, 0.25, varying).warnings.is_empty(), "nothing passes");
     let scene = read(7, 0.75, varying);
     assert_eq!(scene.warnings.len(), 1);
-    assert!(scene.warnings[0].contains("vertex alpha") && scene.warnings[0].contains("opaque"));
+    assert!(scene.warnings[0].contains("varying vertex alpha") && scene.warnings[0].contains("opaque"));
+    let flat = [0.75; 3];
+    for pair in [[flat, varying], [varying, flat]] {
+        let warnings = read_pair(7, 1.0, pair).warnings;
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings.iter().any(|w| w.contains("constant vertex alpha")));
+        assert!(warnings.iter().any(|w| w.contains("varying vertex alpha")));
+    }
 }
 
 #[test]
@@ -218,10 +226,18 @@ fn flat_vertex_alpha_can_vary_across_faces_of_one_primitive() {
         crate::u3d::read(&bytes, &Limits::default()).unwrap()
     };
     assert!(read([0.0, 1.0], false).warnings.is_empty(), "no interpolation across faces");
-    assert!(read([0.25, 0.75], true).warnings.is_empty(), "each primitive has constant alpha");
-    assert!(read([0.75, 0.75], false).warnings.is_empty(), "different indices need not mean different alpha");
-    assert_eq!(read([0.25, 0.75], false).warnings.len(), 1);
-    assert_eq!(read([0.5, 0.25], false).warnings.len(), 1, "the first face passes at equality");
+    assert!(read([0.25, 0.25], true).warnings.is_empty(), "neither primitive passes");
+    assert!(read([0.25, 1.0], true).warnings.is_empty(), "only opaque fragments pass");
+    // Splitting the faces or giving both indices the same alpha removes variation, not the loss of blending.
+    for scene in [read([0.25, 0.75], true), read([0.75, 0.75], false), read([0.5, 0.5], true)] {
+        assert_eq!(scene.warnings.len(), 1);
+        assert!(scene.warnings[0].contains("constant vertex alpha") && scene.warnings[0].contains("opaque"));
+        assert!(!scene.warnings[0].contains("varying"));
+    }
+    for scene in [read([0.25, 0.75], false), read([0.5, 0.25], false)] {
+        assert_eq!(scene.warnings.len(), 1, "a face passes even at equality");
+        assert!(scene.warnings[0].contains("varying vertex alpha"));
+    }
 }
 
 #[test]
