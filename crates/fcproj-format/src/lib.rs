@@ -1,7 +1,13 @@
-//! FilmCraft `.fcproj` JSON envelope, version detection and historical migrations.
+//! FilmCraft `.fcproj` JSON envelope, version detection, historical migrations, and project thumbnails.
 //! Project and editor-view types are supplied by the caller.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 pub mod records;
+pub mod thumbnail;
+
+pub use thumbnail::{
+    MAX_THUMBNAIL_BYTES, MAX_THUMBNAIL_SIDE, READ_LIMIT, THUMBNAIL_KEY, THUMBNAIL_SIDE, Thumbnail, ThumbnailError, ThumbnailFormat, ThumbnailImage,
+    find_thumbnail, read_thumbnail, scan_thumbnail,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -50,7 +56,22 @@ pub struct EnvelopeOut<'a, P, V> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<&'a V>,
 }
-/// Parsed envelope. View parsing remains optional to preserve forward compatibility.
+
+/// Serialized current-schema envelope with an optional thumbnail placed before `project`.
+#[derive(Serialize)]
+struct EnvelopeWithThumbnail<'a, P, V> {
+    format: &'static str,
+    schema_version: u32,
+    generator: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thumbnail: Option<thumbnail::ThumbnailJson>,
+    project: &'a P,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    view: Option<&'a V>,
+}
+
+/// Parsed envelope. View and thumbnail parsing remain optional to preserve forward compatibility;
+/// an unreadable or out-of-limits thumbnail is dropped (`None`) rather than failing a load.
 #[derive(Deserialize)]
 pub struct EnvelopeIn<P> {
     #[serde(default)]
@@ -58,10 +79,36 @@ pub struct EnvelopeIn<P> {
     pub project: P,
     #[serde(default)]
     pub view: Option<Value>,
+    #[serde(default, deserialize_with = "thumbnail::deserialize_optional")]
+    pub thumbnail: Option<Thumbnail>,
 }
 /// Serialize the current envelope, with optional editor view and caller-provided generator.
 pub fn encode<P: Serialize, V: Serialize>(project: &P, view: Option<&V>, generator: String, pretty: bool) -> Vec<u8> {
     let envelope = EnvelopeOut { format: FORMAT_ID, schema_version: SCHEMA_VERSION, generator, project, view };
+    let result = if pretty { serde_json::to_vec_pretty(&envelope) } else { serde_json::to_vec(&envelope) };
+    result.unwrap_or_default()
+}
+
+/// Serialize the current envelope with optional editor view and optional thumbnail.
+///
+/// When a thumbnail is present it is written under [`THUMBNAIL_KEY`] before `project`, so
+/// [`read_thumbnail`] and [`scan_thumbnail`] find it by reading only the start of the file.
+/// When `thumbnail` is `None`, the output matches [`encode`].
+pub fn encode_with_thumbnail<P: Serialize, V: Serialize>(
+    project: &P,
+    view: Option<&V>,
+    thumbnail: Option<&Thumbnail>,
+    generator: String,
+    pretty: bool,
+) -> Vec<u8> {
+    let envelope = EnvelopeWithThumbnail {
+        format: FORMAT_ID,
+        schema_version: SCHEMA_VERSION,
+        generator,
+        thumbnail: thumbnail.map(Thumbnail::to_json),
+        project,
+        view,
+    };
     let result = if pretty { serde_json::to_vec_pretty(&envelope) } else { serde_json::to_vec(&envelope) };
     result.unwrap_or_default()
 }
@@ -426,5 +473,60 @@ mod tests {
         assert!(matches!(detect_bytes(br#"{"schema_version":0}"#), Err(FormatError::TooOld { found: 0, oldest: 1 })));
         assert!(matches!(detect_bytes(b"{"), Err(FormatError::Corrupt(_))));
         assert!(matches!(migrate_with(MIGRATIONS, json!([]), 1), Err(FormatError::Migration { from: 1, .. })));
+    }
+
+    #[test]
+    fn thumbnail_round_trips_beside_project_and_bad_thumbnails_never_block_decode() {
+        let project = json!({"items": {}, "root": {}, "name": "Thumb"});
+        let view = json!({"active": 1});
+        let px: Vec<u8> = (0..640 * 360).flat_map(|i| [(i % 251) as u8, 40, 200, 255]).collect();
+        let thumb = Thumbnail::from_rgba8(640, 360, &px).unwrap();
+        for pretty in [false, true] {
+            let plain = encode(&project, Some(&view), "FilmCraft test".into(), pretty);
+            assert_eq!(encode_with_thumbnail(&project, Some(&view), None, "FilmCraft test".into(), pretty), plain);
+            let (plain_env, _): (EnvelopeIn<Value>, _) = decode(&plain).unwrap();
+            assert_eq!(plain_env.thumbnail, None);
+            assert_eq!(scan_thumbnail(&plain), None);
+
+            let bytes = encode_with_thumbnail(&project, Some(&view), Some(&thumb), "FilmCraft test".into(), pretty);
+            let (env, version): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            assert_eq!(env.project, project);
+            assert_eq!(env.view, Some(view.clone()));
+            assert_eq!(env.thumbnail.as_ref(), Some(&thumb));
+
+            // Written before `project` so streaming scan works from a prefix alone.
+            let text = String::from_utf8(bytes.clone()).unwrap();
+            let cut = text.find("\"project\"").unwrap();
+            assert_eq!(scan_thumbnail(&bytes[..cut + 12]).as_ref(), Some(&thumb));
+        }
+
+        let mut doc: Value =
+            serde_json::from_slice(&encode_with_thumbnail(&project, None::<&Value>, Some(&thumb), "FilmCraft test".into(), false)).unwrap();
+        let data = doc[THUMBNAIL_KEY]["data"].clone();
+        let huge = "A".repeat(4 * 1024 * 1024);
+        for junk in [
+            json!(7),
+            Value::Null,
+            json!([1, 2, 3]),
+            json!({"format": "jpeg", "width": 320, "height": 180, "data": "%%%"}),
+            json!({"format": "jpeg", "width": -1, "height": 180, "data": data}),
+            json!({"format": "jpeg", "width": 99999, "height": 99999, "data": data}),
+            json!({"format": "jpeg", "width": 320, "height": 180, "data": huge}),
+            json!({"format": "webp", "width": 320, "height": 180, "data": data}),
+        ] {
+            doc[THUMBNAIL_KEY] = junk.clone();
+            let bytes = serde_json::to_vec(&doc).unwrap();
+            let (env, _): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap_or_else(|e| panic!("{junk}: a bad thumbnail stopped decode: {e}"));
+            assert_eq!((env.thumbnail, &env.project), (None, &project), "{junk}");
+            assert_eq!(scan_thumbnail(&bytes), None);
+        }
+
+        // Older schema with a thumbnail beside it migrates and preserves the thumbnail.
+        doc[THUMBNAIL_KEY] = thumb.to_value();
+        doc["schema_version"] = Value::from(SCHEMA_VERSION - 1);
+        let (env, version): (EnvelopeIn<Value>, _) = decode(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert_eq!(version, SCHEMA_VERSION - 1);
+        assert_eq!(env.thumbnail, Some(thumb));
     }
 }

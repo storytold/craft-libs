@@ -1,5 +1,8 @@
 //! Original, generated project fragments exercise record ownership and preservation.
-use craft_fcproj_format::{FormatError, MIGRATIONS, SCHEMA_VERSION, migrate_with, records::ProjectRecords};
+use craft_fcproj_format::{
+    EnvelopeIn, FormatError, MIGRATIONS, SCHEMA_VERSION, THUMBNAIL_KEY, Thumbnail, decode, encode_with_thumbnail, migrate_with,
+    records::ProjectRecords, scan_thumbnail,
+};
 use serde_json::{Value, json};
 
 fn project() -> Value {
@@ -75,4 +78,22 @@ fn conversion_refuses_ambiguous_bins_and_dangling_membership() {
     assert!(ProjectRecords::split(&serde_json::to_vec(&doc).unwrap()).is_err());
     doc["project"]["root"]["children"] = json!([{"Item":100}]);
     assert!(ProjectRecords::split(&serde_json::to_vec(&doc).unwrap()).is_err());
+}
+
+#[test]
+fn project_records_preserve_envelope_thumbnail_across_split_and_reassembly() {
+    let px: Vec<u8> = (0..64 * 36).flat_map(|i| [(i % 251) as u8, 80, 160, 255]).collect();
+    let thumb = Thumbnail::from_rgba8(64, 36, &px).unwrap();
+    let doc = project();
+    let bytes = encode_with_thumbnail(&doc["project"], Some(&doc["view"]), Some(&thumb), "test".into(), false);
+    assert_eq!(scan_thumbnail(&bytes), Some(thumb.clone()));
+
+    let records = ProjectRecords::split(&bytes).unwrap();
+    assert_eq!(records.envelope[THUMBNAIL_KEY], thumb.to_value());
+    let reassembled = records.into_document().unwrap();
+    let (env, version): (EnvelopeIn<Value>, _) = decode(&serde_json::to_vec(&reassembled).unwrap()).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(env.thumbnail, Some(thumb));
+    assert_eq!(env.project, doc["project"]);
+    assert_eq!(env.view, Some(doc["view"].clone()));
 }
