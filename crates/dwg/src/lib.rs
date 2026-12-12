@@ -2221,6 +2221,16 @@ mod native {
         }
     }
 
+    /// The current linetype (`$CELTYPE`) by its name, the same way as [`current_layer`]: a DWG
+    /// stores the handle of the linetype, and the one read with the DXF needn't be the
+    /// linetype's in the document, so the drawing reopened with ByLayer current.
+    fn current_linetype(doc: &mut acadrust::CadDocument) {
+        let name = doc.header.current_linetype_name.clone();
+        if let Some(linetype) = doc.line_types.get(&name) {
+            doc.header.current_linetype_handle = linetype.handle;
+        }
+    }
+
     /// `kept`: the version the DXF's carried-over groups were read from ([`dxf_to_dwg_kept_as`]).
     fn convert(dxf: &[u8], version: Option<acadrust::DxfVersion>, kept: Option<acadrust::DxfVersion>) -> Result<(Vec<u8>, super::Unwritten), String> {
         // Reject a pathologically large DXF before handing it to the third-party decoder, which
@@ -2314,6 +2324,7 @@ mod native {
             current_text_style(&mut doc);
             table_style_text_styles(&mut doc);
             current_layer(&mut doc);
+            current_linetype(&mut doc);
             Ok::<_, String>(unwritten)
         }))
         .map_err(|()| "the DXF to DWG conversion failed on this file".to_string())??;
@@ -3716,6 +3727,21 @@ mod tests {
         assert!(is_dwg(b"AC1032\0\0\0\0"));
         assert!(!is_dwg(b"  0\r\nSECTION"));
         assert_eq!(version(b"AC1018xxxx").as_deref(), Some("AC1018"));
+    }
+
+    /// A DXF with HIDDEN as `$CELTYPE` gives a DWG whose current linetype is HIDDEN, not
+    /// ByLayer: the DXF names the linetype, and the handle read with it was ByLayer's
+    /// (the same class of bug as `$TEXTSTYLE` above).
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn current_linetype_reaches_the_dwg() {
+        let dxf = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  9\n$CELTYPE\n  6\nHIDDEN\n  0\nENDSEC\n  0\nSECTION\n  2\nTABLES\n  0\nTABLE\n  2\nLTYPE\n 70\n2\n  0\nLTYPE\n  5\n1F0\n100\nAcDbSymbolTableRecord\n100\nAcDbLinetypeTableRecord\n  2\nByLayer\n 70\n64\n  3\n\n 72\n65\n 73\n0\n 40\n0\n  0\nLTYPE\n  5\n1F1\n100\nAcDbSymbolTableRecord\n100\nAcDbLinetypeTableRecord\n  2\nHIDDEN\n 70\n0\n  3\n\n 72\n65\n 73\n2\n 40\n0.5\n 49\n0.25\n 74\n0\n 49\n-0.25\n  0\nENDTAB\n  0\nENDSEC\n  0\nEOF\n";
+        let dwg = dxf_to_dwg(dxf.as_bytes()).unwrap();
+        let doc = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().unwrap();
+        let hidden = doc.line_types.iter().find(|lt| lt.name == "HIDDEN").map(|lt| lt.handle);
+        assert!(hidden.is_some(), "HIDDEN is missing from the DWG");
+        assert_eq!(Some(doc.header.current_linetype_handle), hidden);
+        assert_eq!(doc.header.current_linetype_name, "HIDDEN");
     }
 
     /// A DXF with ROMANS as `$TEXTSTYLE` gives a DWG whose current text style is ROMANS, not
