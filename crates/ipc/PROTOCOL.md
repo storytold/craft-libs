@@ -134,6 +134,7 @@ did not survive the hand-off.
 |---|---|---|
 | `otio-json` | `data`: OTIO JSON string | Video: a nested sequence (above). |
 | `image-doc` | `asset`: moniker (section 9), `path`: absolute path of the producer document or image file | Stills, vectors and other single images. `result_path` is the last-known flattened image. `place`, `source` and `format` in the reply stay as above. `rate_num`, `rate_den` and `duration_ticks` are absent from `format` in the reply. |
+| `spreadsheet-doc` | `path`: absolute path of the workbook file, optional `asset`: moniker (section 9), optional `sheet` and `range`: non-empty selector strings | Spreadsheets and linked tables (such as `.xlsx`, `.xls`, `.ods`, `.csv`, or an extracted temporary workbook). `asset` is optional so standalone workbooks without a producer document UUID can open. `sheet` and `range` are opaque to `craft-ipc` and validated by the receiving app. |
 
 An unknown `format` gets `payload_invalid`. A new `format` value is additive and needs no protocol
 bump. The server checks the shape of `payload` with `craft_ipc::payload::OpenPayload` before it
@@ -187,7 +188,7 @@ or the asset has no result file yet), `bad_params` (not a moniker), `io_error`.
 
 ### `asset.describe` (producer or hub)
 `{"asset":"craft://..."}` -> `{"asset","name","kind","epoch","w","h","hash","thumb_path","modified_ms"}`.
-`kind` is `still`, `vector`, `sequence` or `comp`. `w`, `h`, `hash` and `thumb_path` are `null` when
+`kind` is `still`, `vector`, `sequence`, `comp`, `workbook`, `sheet` or `table`. `w`, `h`, `hash` and `thumb_path` are `null` when
 unknown. `thumb_path` is an absolute path of a PNG, at most 512 px on the long side, that the
 producer keeps in a per-document sidecar. A hub browses assets with this call and never opens the
 document. Errors as `link.resolve`.
@@ -254,7 +255,7 @@ craft://<app>/<doc>/<kind>/<id>
 |---|---|
 | `app` | Same pattern as the instance record `app`: `^[a-z][a-z0-9-]{1,31}$`. The app that owns the document. |
 | `doc` | The document id, a UUID in 8-4-4-4-12 hex form. Parsers accept either hex case and keep the text as written. |
-| `kind` | `^[a-z][a-z0-9-]{0,31}$`. Known values: `comp`, `image`, `vector`, `sequence`, `layer`. An unknown value is valid and is kept. |
+| `kind` | `^[a-z][a-z0-9-]{0,31}$`. Known values: `comp`, `image`, `vector`, `sequence`, `layer`, `workbook`, `sheet`, `table`. An unknown value is valid and is kept. |
 | `id` | Non-empty, at most 512 bytes after decoding, valid UTF-8. Characters other than `A-Z a-z 0-9 - . _ ~` are percent-encoded as `%XX` (uppercase hex) by the formatter. The parser accepts either hex case. A raw `/`, `?`, `#` or `%` not followed by two hex digits is invalid. |
 
 The `asset.moniker` pattern in `schemas/link-record.schema.json` states the same `id` rules, so a
