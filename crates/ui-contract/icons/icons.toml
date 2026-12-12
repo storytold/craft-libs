@@ -2619,3 +2619,26 @@ lucide = "keyboard"
 phosphor = "keyboard"
 carbon = "keyboard"
 tabler = "keyboard"
+
+[[icon]]
+name = "reply"
+directional = true
+lucide = "reply"
+phosphor = "arrow-bend-up-left"
+carbon = "reply"
+tabler = "corner-up-left"
+
+[[icon]]
+name = "forward"
+directional = true
+lucide = "forward"
+phosphor = "arrow-bend-up-right"
+tabler = "corner-up-right"
+
+[[icon]]
+name = "add_reaction"
+directional = false
+lucide = "smile-plus"
+phosphor = "smiley"
+carbon = "face--add"
+tabler = "mood-plus"
