@@ -1097,7 +1097,7 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
                 let mut seg = Vec::with_capacity(PHOTOSHOP_HEADER.len() + chunk.len());
                 seg.extend_from_slice(PHOTOSHOP_HEADER);
                 seg.extend_from_slice(chunk);
-                enc.add_app_segment(13, &seg).map_err(e)?;
+                enc.add_app_segment(13, seg).map_err(e)?;
             }
         }
     }
