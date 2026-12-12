@@ -1,18 +1,26 @@
 //! The presets list and the popup slider of a number field.
 
 use super::value::{NumberPick, NumberValue};
-use super::{NumberField, PopupSliderEscape, round_to};
-use crate::contract::overlay::Dismiss;
+use super::{NumberField, PopupSliderEscape, SLIDER, round_to};
+use crate::contract::overlay::{Anchor, Dismiss, Place};
 use crate::contract::{
-    Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Show as _, ShowCollection as _, WordSetCx as _,
+    Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Remember as _, Show as _, ShowCollection as _,
+    WordSetCx as _,
 };
 use crate::list::{List, ListRow};
+use crate::popover::Popover;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
-use crate::value_drag::Slider;
+use crate::value_drag::{Slider, SliderScale};
+use craft_behavior::overlay::{Align, MinWidth, Side};
 use craft_behavior::{CancelReason, DisplayOrder, EditEvent, GesturePhase, ItemSource, Selection};
+use egui::vec2;
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
+
+/// Keep the track still while a drag changes the number. Reopening anchors it to the new value.
+#[derive(Clone, Copy, Default)]
+struct SliderOpening(f64);
 
 impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     pub(super) fn show_presets(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>, rows: &[Entry<NumberPick>]) {
@@ -75,13 +83,31 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let restores = self.popup_slider_escape == PopupSliderEscape::Restore;
         // With `PopupSliderEscape::Restore`, Enter closes the slider as a press outside does, keeping the value.
         let overlay = if restores { Overlay::popover().dismiss(Dismiss::new().focus_left(true).enter(true)) } else { Overlay::popover() };
-        let edit = ui.show(popup, overlay, |ui, _| {
+        let slider = |ui: &mut egui::Ui, _: &mut crate::contract::BodyCx<'_>| {
             let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
             match step {
                 Some(step) => slider.step(step).show(ui),
                 None => slider.show(ui),
             }
-        });
+        };
+        let edit = if self.popup_slider_under_thumb
+            && let Anchor::Rect(arrow) = ui.anchor_part(SLIDER)
+        {
+            if popup.is_open(cx) && popup.changed(cx) {
+                cx.memory::<SliderOpening>().0 = start;
+            }
+            let position = SliderScale::Linear.position(range, cx.memory::<SliderOpening>().0) as f32;
+            let direction = if ui.is_rtl() { -1.0 } else { 1.0 };
+            let shift = (0.5 - position) * cx.style.popup_slider_travel * direction;
+            // Translate the anchor before placement so the framework clamps the final strip once.
+            let place = Place::anchored(Anchor::Rect(arrow.translate(vec2(shift, 0.0))), Side::Below, Align::Center);
+            let layer = Popover::new(name.clone(), Bind::given(true))
+                .content_surface()
+                .overlay(|_| overlay.place(place).min_width(MinWidth::None).body_scroll(false));
+            ui.show_container(popup, layer, slider).and_then(|shown| shown.inner)
+        } else {
+            ui.show(popup, overlay, slider)
+        };
         if !restores {
             let to_field = |value: f64| V::of_number(rule.settle(value * scale) / scale);
             if let Some(edit) = edit {

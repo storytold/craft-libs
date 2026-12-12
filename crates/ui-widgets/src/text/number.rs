@@ -194,6 +194,8 @@ pub struct NumberStyle {
     handle: Stateful<StyleColor>,
     /// The width of one number cell at the control's size (`size.length.number`), padding included.
     cell: f32,
+    /// The popup slider track length between the centres of the end thumbs.
+    popup_slider_travel: f32,
 }
 
 /// What Enter does in a focused number field. An app sets it once at its root (`RootEnv::values`); the default goes
@@ -279,6 +281,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// value at once, as far as the slider would, and the release closes the slider.
     #[prop]
     popup_slider: Option<RangeInclusive<f64>>,
+    /// Shows an unframed popup strip with its opening thumb under the chevron.
+    #[prop]
+    popup_slider_under_thumb: bool,
     /// Whether the popup slider snaps to the configured step; defaults to true.
     #[prop]
     snap_popup_slider: bool,
@@ -465,6 +470,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             presets: None,
             preset_click: PresetClick::Caret,
             popup_slider: None,
+            popup_slider_under_thumb: false,
             snap_popup_slider: true,
             popup_slider_escape: PopupSliderEscape::KeepLast,
             snap_typed: false,
@@ -1113,6 +1119,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             ),
             handle: Stateful::new(handle).off(States::new(handle, handle, handle, cx.color(cx.tokens.color.text.disabled))),
             cell: cx.control().number,
+            popup_slider_travel: (cx.tokens.size.length.track - crate::value_drag::track::knob_size(cx, craft_behavior::Axis::X).x).max(0.0),
             field,
         }
     }

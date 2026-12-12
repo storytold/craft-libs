@@ -1164,6 +1164,7 @@ impl<'p> Pass<'p> {
                 }
                 .range(range.clone())
                 .popup_slider(range.clone())
+                .popup_slider_under_thumb(line.param.option().popup_slider_under_thumb)
                 .snap_popup_slider(set_step.is_some())
                 .scrub_by_label();
                 if let Some(key) = &line.automation_key {
