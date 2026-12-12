@@ -302,6 +302,23 @@ fn the_column_abouts_credit_tabs_are_wider_than_its_about_tab() {
     }
 }
 
+/// The centred layout keeps its About tab narrow and opens its credit tables as wide as the listed layout's.
+#[trial]
+fn the_centred_abouts_credit_tabs_are_wider_than_its_about_tab() {
+    let width = |tab: AboutTab| {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = AboutDialog::new(&INFO, &CREDITS).layout(AboutLayout::Centred).tab(Bind::given(tab)).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect.width()
+    };
+    let about = width(AboutTab::About);
+    for tab in [AboutTab::Contributors, AboutTab::Models] {
+        let credits = width(tab);
+        assert!(credits > about + 200.0, "{tab:?} is a wide dialog: {credits} against About's {about}");
+    }
+}
+
 /// The column layout's Contributors tab lays its toolbar and its grab bag across the wide tab from the first frame:
 /// the toolbar stands on one line and the names run over most of the tab, not at a paragraph's line length, and the
 /// first frame's lines are the settled ones. A width learnt a pass late wraps them at the narrow About tab's width.
@@ -715,4 +732,41 @@ fn about_stays_inside_a_small_window_on_contributors_and_comes_back_to_the_middl
     fixture.settle();
     let back = dialog(&fixture);
     assert!((back.center().y - screen.center().y).abs() < 1.0, "back on About the dialog is centred again: {back:?} in {screen:?}");
+}
+
+/// Contributors' Name column and Models' Company column open wide enough for their content instead of collapsing
+/// into a narrow fill column, and the About dialog itself resizes by its edge.
+#[trial]
+fn credits_columns_open_readable_and_about_dialog_resizes() {
+    let credits = Credits::new(
+        vec![Contributor::new("very-long-contributor-name").counts(12, 345).lines(12345, 6789).active("2026-10-01", "2026-11-30")],
+        vec![ModelCredit::new("Anthropic", "Claude Opus", "5.5").work(4712, 682467, 200000)],
+        15000,
+    );
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &credits).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let contributors = fixture.by_label("Contributors").expect("the Contributors tab");
+    fixture.click(&contributors).idle(30);
+    let table = fixture.by_label("Table").expect("the View control offers Table");
+    fixture.click(&table).idle(30);
+    let name_col =
+        fixture.by_role(Role::COLUMN_HEADER).into_iter().find(|cell| fixture.tree().name_of(cell.node) == Some("Name")).expect("the Name column");
+    assert!(name_col.rect.width() > 120.0, "Name column opens wide enough for @very-long-contributor-name: {}", name_col.rect.width());
+
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+    let right_edge = egui::pos2(dialog.right() - 1.0, dialog.center().y);
+    fixture.drag_at(right_edge, Vec2::new(120.0, 0.0)).idle(10);
+    let resized = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+    assert!(resized.width() > dialog.width() + 60.0, "About dialog resizes by its right edge: {} -> {}", dialog.width(), resized.width());
+
+    let models = fixture.by_label("Models").expect("the Models tab");
+    fixture.click(&models).idle(30);
+    let company_col = fixture
+        .by_role(Role::COLUMN_HEADER)
+        .into_iter()
+        .find(|cell| fixture.tree().name_of(cell.node) == Some("Company"))
+        .expect("the Company column");
+    assert!(company_col.rect.width() > 70.0, "Company column opens wide enough for Anthropic: {}", company_col.rect.width());
 }

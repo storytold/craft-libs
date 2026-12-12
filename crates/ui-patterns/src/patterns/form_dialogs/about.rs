@@ -345,7 +345,11 @@ impl<'a> AboutDialog<'a> {
             AboutLayout::Centred => common.ok.clone(),
             AboutLayout::Listed | AboutLayout::Column => words.close.clone(),
         };
-        let mut dialog = Dialog::new(title.clone()).collection_body().close_on_enter(true).buttons([FooterButton::new(button, DialogRole::Accept)]);
+        let mut dialog = Dialog::new(title.clone())
+            .collection_body()
+            .close_on_enter(true)
+            .overlay(|overlay| overlay.resizable(true))
+            .buttons([FooterButton::new(button, DialogRole::Accept)]);
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
@@ -364,9 +368,10 @@ impl<'a> AboutDialog<'a> {
                 kept.tab = held;
             }
             let before = kept.tab;
-            // The column layout is as narrow as its About tab, as DeckCraft's; its credit tables open as wide as the
-            // listed layout's, so their toolbars and columns show whole.
-            let credits = layout == AboutLayout::Column && matches!(kept.tab, AboutTab::Contributors | AboutTab::Models | AboutTab::Licenses);
+            // The column and centred layouts are as narrow as their About tab; their credit and license tabs open as
+            // wide as the listed layout's, so their toolbars and columns show whole.
+            let credits = matches!(layout, AboutLayout::Column | AboutLayout::Centred)
+                && matches!(kept.tab, AboutTab::Contributors | AboutTab::Models | AboutTab::Licenses);
             let shown = Shown { wide: layout == AboutLayout::Listed || credits, ..shown_at };
             *view.borrow_mut() = kept;
             // The section gap sets the tab strip apart from the shown tab's content.
@@ -711,8 +716,7 @@ impl Shown<'_> {
             let columns: Vec<ColumnSpec> = ContributorSort::ALL
                 .iter()
                 .map(|key| {
-                    let width = if *key == ContributorSort::Name { ColumnWidth::fill(1.0) } else { ColumnWidth::Content };
-                    let mut column = ColumnSpec::new(key.column(), key.labels(words).1.clone(), width).sortable().resizable();
+                    let mut column = ColumnSpec::new(key.column(), key.labels(words).1.clone(), ColumnWidth::Content).sortable().resizable();
                     if key.numeric() {
                         column = column.numeric();
                     }
@@ -770,8 +774,7 @@ impl Shown<'_> {
         let columns: Vec<ColumnSpec> = ModelColumn::ALL
             .iter()
             .map(|column| {
-                let width = if *column == ModelColumn::Company { ColumnWidth::fill(1.0) } else { ColumnWidth::Content };
-                let spec = ColumnSpec::new(column.key(), column.head(words), width).resizable();
+                let spec = ColumnSpec::new(column.key(), column.head(words), ColumnWidth::Content).resizable();
                 if column.numeric() { spec.numeric() } else { spec }
             })
             .collect();
