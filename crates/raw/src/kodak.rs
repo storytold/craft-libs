@@ -98,10 +98,11 @@ fn byte_mosaic(root: &Ifd) -> Option<&Ifd> {
     })
 }
 
-/// The two previews can share samples with one another (the green
-/// thumbnail plane is IFD0), but neither is part of the sensor strip.
-fn overlaps_preview(root: &Ifd, raw: &Ifd, start: u64, end: u64) -> bool {
-    std::iter::once(root).chain(&root.sub_ifds).any(|i| {
+/// The previews can share samples with one another (the green thumbnail
+/// plane is IFD0), but none is part of the sensor strip. Check every parsed
+/// IFD, including later top-level ones, so no preview decodes as sensor data.
+fn overlaps_preview(tiff: &Tiff, raw: &Ifd, start: u64, end: u64) -> bool {
+    tiff.all_ifds().into_iter().any(|i| {
         let overlaps = |offsets, counts| {
             let (Some(offsets), Some(counts)) = (i.value(offsets), i.value(counts)) else {
                 return false;
@@ -115,7 +116,7 @@ fn overlaps_preview(root: &Ifd, raw: &Ifd, start: u64, end: u64) -> bool {
     })
 }
 
-fn byte_image(bytes: &[u8], root: &Ifd, raw: &Ifd, w: usize, h: usize, mode: Mode) -> Result<RawImage> {
+fn byte_image(bytes: &[u8], tiff: &Tiff, root: &Ifd, raw: &Ifd, w: usize, h: usize, mode: Mode) -> Result<RawImage> {
     let bad = || RawError::Corrupt("invalid Kodak byte mosaic".into());
     let Some(craft_tiff::Value::Short(curve)) = root.value(RESPONSE_CURVE) else { return Err(bad()) };
     if curve.len() != 256 || curve[0] != 0 || !curve.is_sorted() || curve[255] < 255 {
@@ -133,7 +134,7 @@ fn byte_image(bytes: &[u8], root: &Ifd, raw: &Ifd, w: usize, h: usize, mode: Mod
         return Err(bad());
     }
     let src = bytes.get(off..).and_then(|s| s.get(..n)).ok_or_else(bad)?;
-    if overlaps_preview(root, raw, off as u64, (off + n) as u64) {
+    if overlaps_preview(tiff, raw, off as u64, (off + n) as u64) {
         return Err(bad());
     }
     let data = if mode == Mode::Full { src.iter().map(|&v| curve[v as usize]).collect() } else { Vec::new() };
@@ -178,7 +179,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let (w, h) = (info.width as usize, info.height as usize);
     let n = w.checked_mul(h).filter(|n| *n > 0 && *n <= limits.samples()).ok_or(RawError::Limit("image too large"))?;
     if info.photometric == t::photometric::BLACK_IS_ZERO {
-        return byte_image(bytes, ifd0, raw, w, h, mode);
+        return byte_image(bytes, &tiff, ifd0, raw, w, h, mode);
     }
     let cfa = match (raw.u64s(t::CFA_REPEAT_PATTERN_DIM).as_deref(), raw.bytes(t::CFA_PATTERN_EP)) {
         (Some([2, 2]), Some(p)) if p.len() == 4 && p.iter().all(|&c| c <= 2) => {

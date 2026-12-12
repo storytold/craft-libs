@@ -108,6 +108,10 @@ fn kodak_with_tag(table: Vec<u16>, data: Vec<u8>, planar: bool, extra: Option<u1
 }
 
 fn kodak_with_preview(table: Vec<u16>, data: Vec<u8>, planar: bool, extra: Option<u16>, jpeg: Option<u32>, tiled: bool) -> Vec<u8> {
+    TiffWriter::new(ByteOrder::Little, false).write(&[kodak_root(table, data, planar, extra, jpeg, tiled)]).unwrap()
+}
+
+fn kodak_root(table: Vec<u16>, data: Vec<u8>, planar: bool, extra: Option<u16>, jpeg: Option<u32>, tiled: bool) -> IfdBuilder {
     let mut root = image(4, 2, 1, vec![vec![55; 8]]);
     if tiled {
         root.set_image(ImageData::Tiles { tile_width: 32, tile_height: 16, tiles: vec![vec![55; 512]] });
@@ -130,7 +134,7 @@ fn kodak_with_preview(table: Vec<u16>, data: Vec<u8>, planar: bool, extra: Optio
     }
     sensor.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![0]));
     root.add_sub_ifd(sensor);
-    TiffWriter::new(ByteOrder::Little, false).write(&[root]).unwrap()
+    root
 }
 
 #[test]
@@ -312,4 +316,23 @@ fn kodak_tiled_preview_must_be_disjoint() {
     bytes[at..at + 4].copy_from_slice(&root.u32(t::TILE_OFFSETS).unwrap().to_le_bytes());
     assert!(probe_info(&bytes).is_err());
     assert!(decode(&bytes).is_err());
+}
+
+#[test]
+fn kodak_sensor_cannot_alias_a_later_top_level_preview() {
+    let root = kodak_root((0..256).collect(), vec![7; 512], true, None, None, false);
+    let bytes = TiffWriter::new(ByteOrder::Little, false).write(&[root, image(32, 16, 1, vec![vec![9; 512]])]).unwrap();
+    assert!(decode(&bytes).is_ok());
+    let tiff = Tiff::parse(&bytes).unwrap();
+    let (root, later) = (&tiff.ifds[0], &tiff.ifds[1]);
+    let sensor = root.sub_ifds[1].get(t::STRIP_OFFSETS).unwrap().offset as usize;
+    let thumbnail = root.get(t::STRIP_OFFSETS).unwrap().offset as usize;
+    // Previews may share bytes with one another.
+    let mut shared = bytes.clone();
+    shared[thumbnail..thumbnail + 4].copy_from_slice(&later.u32(t::STRIP_OFFSETS).unwrap().to_le_bytes());
+    assert!(decode(&shared).is_ok());
+    let mut broken = bytes.clone();
+    broken[sensor..sensor + 4].copy_from_slice(&later.u32(t::STRIP_OFFSETS).unwrap().to_le_bytes());
+    assert!(probe_info(&broken).is_err());
+    assert!(decode(&broken).is_err());
 }
