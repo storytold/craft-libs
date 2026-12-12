@@ -17,8 +17,12 @@ pub const MAX_LICENSE_BYTES: u64 = 1 << 20;
 pub const MAJOR_VERSION: u32 = 1;
 /// The source ID of Google Fonts, and of every format 1.0 index.
 pub const GOOGLE_FONTS: &str = "google/fonts";
-/// The licences that allow redistribution. Families under any other are left out.
-pub const LICENSES: [&str; 3] = ["OFL", "APACHE2", "UFL"];
+/// The licences that allow redistribution. Families under any other are left out. `CC0` and
+/// `BITSTREAM-VERA` are format 1.3's; a family under either must list a `license_file`, or it is
+/// left out too.
+pub const LICENSES: [&str; 5] = ["OFL", "APACHE2", "UFL", "CC0", "BITSTREAM-VERA"];
+/// The licences of [`LICENSES`] whose families must list a `license_file` (format 1.3).
+pub(crate) const LICENSES_WITH_FILE: [&str; 2] = ["CC0", "BITSTREAM-VERA"];
 
 /// Why an index can't be used.
 #[derive(Debug, thiserror::Error)]
@@ -133,6 +137,11 @@ pub struct FontFile {
     /// PostScript names: the face's and, for a variable font, each named instance's.
     #[serde(default)]
     pub postscript: Vec<String>,
+    /// Format 1.3: the face's own style names, as its name table gives them (its typographic
+    /// subfamily, else its subfamily) and, for a variable font, each named instance's. Empty when
+    /// the font gives none, and in an older index.
+    #[serde(default)]
+    pub names: Vec<String>,
     /// Format 1.2: a variable font's named instances, in font order; empty for a static font.
     #[serde(default)]
     pub instances: Vec<Instance>,
@@ -163,6 +172,11 @@ fn normal_width() -> f32 {
 }
 
 impl FontFile {
+    /// Whether one of the file's own style `names` is `squashed` (see [`squash`]).
+    fn has_name(&self, squashed: &str) -> bool {
+        self.names.iter().any(|n| n.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).eq(squashed.chars()))
+    }
+
     /// The file's name, the last part of its path.
     pub fn file_name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
@@ -243,7 +257,7 @@ pub struct Family {
     /// ISO 15924 codes.
     #[serde(default)]
     pub scripts: Vec<String>,
-    /// `OFL`, `APACHE2` or `UFL`.
+    /// One of [`LICENSES`].
     #[serde(default)]
     pub license: String,
     /// Format 1.0: the licence file in google/fonts, beside the font files.
@@ -307,24 +321,39 @@ impl Family {
     }
 
     /// The file with exactly this style: a style name (`Bold Italic`, `SemiBold`, `Regular`), a
-    /// CSS weight (`700`), or the part of a PostScript name after its `-` (`BoldItalic`,
-    /// `CondensedBold`). A variable font has every weight its `wght` axis reaches. A static file
-    /// of normal width is preferred. No nearer style is offered: a style the family doesn't have
-    /// is [`Unavailable::NoStyle`].
+    /// CSS weight (`700`), a style name the font itself gives (a file's `names`: `Book`,
+    /// `Weight 450`), or the part of a PostScript name after its `-` (`BoldItalic`,
+    /// `CondensedBold`). Names are compared ignoring case, spaces and punctuation. A static file
+    /// of normal width whose own names include the style comes first, so a font that calls its
+    /// weight 300 `Book` is found by `Book` and `Book` is not read as `Regular`; of several, the
+    /// one at the weight and slant the style spells is preferred. Then a variable font has every
+    /// weight its `wght` axis reaches, and a static file of normal width is preferred for a weight.
+    /// Last come the names of any file (a named instance, a file of another width), then
+    /// PostScript names. No nearer style is offered: a style the family doesn't have is
+    /// [`Unavailable::NoStyle`].
     pub fn face(&self, style: &str) -> Result<&FontFile, Unavailable> {
         let no_style = || Unavailable::NoStyle { family: self.family.clone(), style: style.to_string() };
-        if let Some((weight, italic)) = parse_style(style) {
+        let wanted = squash(style);
+        let parsed = parse_style(style);
+        if !wanted.is_empty() {
+            let spelled = |f: &FontFile| parsed.is_some_and(|(w, i)| f.weight == w && f.is_italic() == i);
+            let own = self.files.iter().filter(|f| !f.is_variable() && f.has_normal_width() && f.has_name(&wanted)).min_by_key(|f| !spelled(f));
+            if let Some(f) = own {
+                return Ok(f);
+            }
+        }
+        if let Some((weight, italic)) = parsed {
             let found: Vec<&FontFile> = self.files.iter().filter(|f| f.has_weight(weight, italic) && f.has_normal_width()).collect();
             let exact = found.iter().find(|f| !f.is_variable() && f.weight == weight && f.is_italic() == italic && f.width == 100.0);
             if let Some(f) = exact.or(found.first()) {
                 return Ok(f);
             }
         }
-        let wanted = squash(style);
         if wanted.is_empty() {
             return Err(no_style());
         }
-        self.files.iter().find(|f| f.postscript.iter().any(|p| p.split_once('-').is_some_and(|(_, s)| squash(s) == wanted))).ok_or_else(no_style)
+        let postscript = |f: &&FontFile| f.postscript.iter().any(|p| p.split_once('-').is_some_and(|(_, s)| squash(s) == wanted));
+        self.files.iter().find(|f| f.has_name(&wanted)).or_else(|| self.files.iter().find(postscript)).ok_or_else(no_style)
     }
 
     /// The file with this PostScript name, matched exactly.
@@ -428,8 +457,8 @@ pub struct FontSource {
     pub user_url: Option<String>,
     /// A user-added source whose file differs from the one first fetched.
     pub changed: bool,
-    /// Families or files left out of the index and why: a licence that doesn't allow redistribution,
-    /// or, in a host's index, a font collection.
+    /// Families or files left out of the index and why: a licence that doesn't allow redistribution
+    /// or needs a `license_file` it lacks, or, in a host's index, a font collection.
     pub warnings: Vec<String>,
     /// How many families it has.
     pub families: usize,

@@ -2,7 +2,7 @@
 
 The suite's font store: the font indexes of every source, exact lookup of a missing font, verified installs into the one folder every app's font catalog reads ([`craft-font-catalog`](../font-catalog/README.md)'s `font_store_dir`), and, per family at the user's request, copies in the OS user font folder so that every other program can use it.
 
-The indexes are [storytold/craft-font-index](https://github.com/storytold/craft-font-index) (format 1.x), designed by @kntrttm for photocraft#1135 and #2453. Every font file and licence in an index has a size and a sha256, and only families under a licence that allows redistribution (OFL, Apache 2.0, Ubuntu Font Licence) are listed.
+The indexes are [storytold/craft-font-index](https://github.com/storytold/craft-font-index) (format 1.x), designed by @kntrttm for photocraft#1135 and #2453. Every font file and licence in an index has a size and a sha256, and only families under a licence that allows redistribution (OFL, Apache 2.0, Ubuntu Font Licence; an index may also list CC0 and Bitstream Vera families, which must give a licence file) are listed.
 
 ## Sources
 
@@ -28,7 +28,7 @@ A source the build's host gives is for a build that has no font store folder of 
 - its source ID is `host:<id>`, never the ID its file declares, so it can't stand in for a built-in or a `user:` source;
 - it is never curated, whatever its file says;
 - after the whole index has passed the rules below, a file whose path ends in `.ttc` or `.otc`, ignoring case, is left out with a warning naming the first three by file name and counting the rest, and a family with no other file with it, since `verify_face` refuses every collection (the check is of the name: a single-face font named `.ttc` or `.otc` is left out too, and a collection named `.ttf` is refused when it is fetched); a user's source keeps them;
-- an index with an `http` URL template, an unsafe path, a bad sha256 or any other entry the rules refuse is refused whole and adds nothing (a family under a licence that doesn't allow redistribution is not an error: it is left out with a warning, as in a user's source). A list of indexes is all or nothing as RFC-0034 §1.3 says: the build refuses the whole list when one is refused, so the caller reads each with `from_host_bytes` and stops at the first error.
+- an index with an `http` URL template, an unsafe path, a bad sha256 or any other entry the rules refuse is refused whole and adds nothing (a family under a licence that doesn't allow redistribution, or that needs a licence file it lacks, is not an error: it is left out with a warning, as in a user's source). A list of indexes is all or nothing as RFC-0034 §1.3 says: the build refuses the whole list when one is refused, so the caller reads each with `from_host_bytes` and stops at the first error.
 
 An index may list a single file, so a host that hands over one face at a time needs no catalogue. The build lists the families at once and fetches a face only when type in a document uses it, from the URLs `index.file_urls(family, file)` gives, then checks it with `verify_face` (see Verifying a fetched file). Each host index needs an `id` of its own, since the ID is the source's; two indexes given the same one are one source: `Index::merge` keeps the first and records a `SourceProblem` for the second. `Index::merge` keeps same-named families of different sources apart (a family of the same name in a built-in source and a host's index are two families): look one up by source with `family_from`, or take them all with `families_named` and `Family::face` (or `Index::find_face`, which takes the first source that has the style) on the family you mean, rather than assuming one family per name.
 
@@ -61,7 +61,7 @@ A file's URLs come from its source's URL templates, best first. Both built-in so
 | `Index::from_bytes(bytes)`, `Index::from_user_bytes(bytes, url)`, `Index::from_host_bytes(bytes, id)` | One index file, JSON or gzipped JSON. |
 | `Index::merge(indexes)` | One index of several. |
 
-Reading checks every entry: the version (a major version other than 1 is refused; unknown fields are ignored), https URL templates, safe relative paths (no empty, `.` or `..` segment, no `\`), safe and unique file names, `owner/name` repositories and refs, sha256s, sizes, weights and widths. A format 1.0 index is Google Fonts, with URLs from its `base_url` and `fallback_base_url`.
+Reading checks every entry: the version (a major version other than 1 is refused; unknown fields are ignored), https URL templates, safe relative paths (no empty, `.` or `..` segment, no `\`), safe and unique file names, `owner/name` repositories and refs, sha256s, sizes, weights and widths, and a file's style names (at most 256, each non-empty, at most 1,024 bytes, no control or bidirectional control characters). A family under `CC0` or `BITSTREAM-VERA` without a licence file is left out with a warning, like one under another licence. A format 1.0 index is Google Fonts, with URLs from its `base_url` and `fallback_base_url`.
 
 | Call | What it gives |
 |---|---|
@@ -69,6 +69,7 @@ Reading checks every entry: the version (a major version other than 1 is refused
 | `family.source`, `family.is_curated()` | The family's source ID, and whether that source is curated. |
 | `index.file_urls(family, file)`, `index.license_urls(family)` | The URLs to try, best first. |
 | `family.tags`, `family.copyright`, `family.reserved_names`, `family.notice_file`, `family.upstream` | Format 1.2: design traits, the copyright notice, the Reserved Font Names (a client that modifies a font renames it when there are any), an Apache family's `NOTICE` file and where the family is developed. Absent in a 1.1 index: empty or `None`. |
+| `file.names` | Format 1.3: the font's own style names, as its name table gives them, and for a variable font each named instance's (at most 256). Empty in an older index. |
 | `file.instances`, `file.list_instance` | Format 1.2: a variable font's named instances, and the position of the one a font list shows (`None`: the default instance). |
 | `index.samples()`, `index.sample(script)` | Format 1.2: the default preview text of each script. When sources have one for the same script, the first source's wins. |
 | `index.sample_text(family, file)` | The file's preview text: its own `sample_text`, else the sample of its `sample_script`, else of the family's `sample_script`. |
@@ -78,7 +79,7 @@ Reading checks every entry: the version (a major version other than 1 is refused
 | Call | Matches |
 |---|---|
 | `index.family(name)` | The whole family name, ignoring case, from the first source that has it. `families_named(name)` gives every source's; `family_from(source, name)` one source's. |
-| `index.find_face(family, style)` | A style name (`Bold Italic`, `SemiBold`), a CSS weight (`700`) or a PostScript style (`BoldItalic`, `CondensedBold`). A variable file has every weight its `wght` axis reaches. A file of normal width is preferred. |
+| `index.find_face(family, style)` | A style name (`Bold Italic`, `SemiBold`), a CSS weight (`700`), a style name a file's `names` gives (`Book`, `Weight 450`) or a PostScript style (`BoldItalic`, `CondensedBold`). Names are compared ignoring case, spaces and punctuation. A static file of normal width whose names include the style comes first (so a font's `Book` is not read as `Regular`), then a variable file has every weight its `wght` axis reaches; a file of normal width is preferred. |
 | `index.find_postscript(name)` | The PostScript name, case included. A name that families of different names share is `Unavailable::Ambiguous`; look it up in the document's family with `Family::face_by_postscript`. |
 
 A family without the style asked for is `Unavailable::NoStyle`: the store never offers a nearer weight or a similar family. Substitution stays a separate choice in each app.
@@ -111,7 +112,7 @@ When every file has passed, the store takes `.lock`, moves the files into the fa
 
 `verify_font(file, bytes)` checks a file against its entry: its size, its sha256, then that every face in it parses and has outlines. A file with the index's sha256 is the file the index lists, so it can only be the wrong font if the index itself is wrong.
 
-`verify_face(family, file, bytes)` is for a build that takes a host's index (RFC-0034 §3): it checks that the file is what the entry says. The host supplies the index and the sha256 together, so this catches an index that describes the wrong file by its family, axes or PostScript name, and, when the entry lists no PostScript names, by its weight, width or italic flag; with PostScript names listed, the PostScript name is the style's identity and those three are not compared. It is not a security boundary. It passes exactly when the bytes are the entry's size and sha256 and one font with a `name` table and outlines, and:
+`verify_face(family, file, bytes)` is for a build that takes a host's index (RFC-0034 §3): it checks that the file is what the entry says. The host supplies the index and the sha256 together, so this catches an index that describes the wrong file by its family, axes, PostScript name or style names, and, when the entry lists no PostScript names, by its weight, width or italic flag; with PostScript names listed, the PostScript name is the style's identity and those three are not compared. It is not a security boundary. It passes exactly when the bytes are the entry's size and sha256 and one font with a `name` table and outlines, and:
 
 | Attribute | The file passes when |
 |---|---|
@@ -119,15 +120,16 @@ When every file has passed, the store takes `.lock`, moves the files into the fa
 | Family | the entry's family, squashed (case, spaces and punctuation ignored), equals the squashed text of any non-empty name ID 16 or ID 1 record (a family with no letters or digits must match exactly) (`VerifyError::Family`). |
 | Axes | it is variable exactly when the entry lists axes, each range at least the entry's (`VerifyError::Axis`, `VerifyError::Style`). |
 | PostScript | when the entry lists any names, the font's ID 6 is one of them, exactly (`VerifyError::PostScript`); the PostScript name is then the style's identity (generators, `craft-font-index` among them, write the font's own ID 6 as the `postscript` name), and weight, width and italic are not compared. |
+| Style names | when the entry lists `names`, each is exactly a record of the font's name ID 17, of its ID 2 when ID 17 is absent or its English record (else its first) is empty, or of the subfamily name of one of its first 256 named instances (`VerifyError::Names`); the font may give more, and order is not compared. Checked with or without PostScript names. |
 | Weight (no PostScript names) | skipped with a `wght` axis; otherwise the entry's weight is the `OS/2` weight class clamped to 1 to 1000, or 100 when the class is 250, or 200 when it is 275; with no `OS/2` table, 700 when `head`'s macStyle is bold, else 400. |
 | Width (no PostScript names) | skipped with a `wdth` axis; otherwise within 0.5 of the percentage of the width class (50, 62.5, 75, 87.5, 100, 112.5, 125, 150, 200 for 1 to 9; a class outside 1 to 9 is clamped, and 100 is also accepted for it); with no `OS/2` table, 100. |
 | Italic (no PostScript names) | skipped with an `ital` axis; otherwise the entry equals either reading of the raw fields: `fsSelection` bit 0 or bit 9 (oblique), or `fsSelection` bit 0 or `head`'s macStyle italic bit; with no `OS/2` table, the macStyle italic bit. |
 
-These are our own readings of the raw `OS/2` and `head` fields, not `skrifa`'s `font.attributes()`, because generators read those fields differently. The work is bounded: one sha256 pass, one table directory and one face; for each of the name IDs 16, 1 and 6 at most 65,535 record headers are scanned, at most 64 non-empty records kept and at most 1,025 characters of each decoded. A record longer than 1,024 characters is not a match (it is skipped, never cut short and compared).
+These are our own readings of the raw `OS/2` and `head` fields, not `skrifa`'s `font.attributes()`, because generators read those fields differently. The work is bounded: one sha256 pass, one table directory and one face; for each of the name IDs 16, 1, 6, 17, 2 and each distinct subfamily name ID of the first 256 named instances, at most 65,535 record headers are scanned, at most 64 non-empty records kept and at most 1,025 characters of each decoded. A record longer than 1,024 characters is not a match (it is skipped, never cut short and compared).
 
 A file that names itself another family is refused even when its PostScript name is listed, because a build registers a face by the file's own names: accepting it would add the other family's face, never the entry's. A few google/fonts files do this.
 
-`Size`, `Family`, `Style` and `Axis` errors say what they expected and what they found. A file that fails a check is refused and nothing in it is used; the rest of its index is unaffected. The store's installs check with `verify_font` only: the store folder is native only and holds the fonts of built-in sources and those the user added, whom the user chose to trust. `FontStore::install_family` and `install_face` refuse a family of a host's index (`host:`) with `Error::HostFamily`, before anything is read or downloaded.
+`Size`, `Family`, `Style`, `Axis` and `Names` errors say what they expected and what they found. A file that fails a check is refused and nothing in it is used; the rest of its index is unaffected. The store's installs check with `verify_font` only: the store folder is native only and holds the fonts of built-in sources and those the user added, whom the user chose to trust. `FontStore::install_family` and `install_face` refuse a family of a host's index (`host:`) with `Error::HostFamily`, before anything is read or downloaded.
 
 ## The store folder
 
