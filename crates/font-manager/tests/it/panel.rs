@@ -815,6 +815,18 @@ fn default_filters_are_sans_serif_and_the_system_language() {
     assert_eq!(rig.panel.borrow().results(), ["Noto Sans JP", "Ubuntu"], "no French in the index: English");
 }
 
+/// A language picked in the Language dropdown narrows the families to those that support it.
+#[trial]
+fn the_language_dropdown_narrows_the_families() {
+    let mut rig = setup("language-filter");
+    assert_eq!(rig.panel.borrow().results().len(), 4);
+    let field = rig.named(Role::COMBO_BOX, "Language");
+    rig.fx.click(&field);
+    rig.fx.settle();
+    rig.click("Japanese · 日本語");
+    assert_eq!(rig.panel.borrow().results(), ["Noto Sans JP"]);
+}
+
 /// A host reads each source's families and sets the Source and Show filters, which the panel's controls show.
 #[trial]
 fn a_host_sets_the_source_and_show_filters() {

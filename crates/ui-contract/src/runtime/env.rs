@@ -619,7 +619,8 @@ impl Scoped {
     }
 
     /// Starts a layer from its opener's scope: the inherited group stays, the layer-local fields start fresh, and the
-    /// layer is no line of a bar it was opened from. A layer's content measures and runs in this.
+    /// layer is no line of a bar it was opened from and does not stand on the move band of a title bar it was opened
+    /// from (`OnMoveBand`). A layer's content measures and runs in this.
     ///
     /// A layer's controls stand at the opener's size, unless the app starts every layer at the root size
     /// ([`LayerSize::Root`]): then a menu or a pick list opened from a status bar's small controls has the rows of
@@ -661,6 +662,7 @@ impl Scoped {
         self.surface = SurfaceKind::Background;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
+        self.inherited_mut().values.set(windows::OnMoveBand(false));
     }
 
     /// Ends the layout room of the enclosing body: its flow grid and content column. The axes the body sizes from its

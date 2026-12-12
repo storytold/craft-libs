@@ -2,6 +2,7 @@
 //! for their in-memory element data.
 
 use crate::matroska::codec::map_codec;
+use crate::matroska::dolby_vision::parse_dolby_vision;
 use crate::matroska::ebml::{Children, float, int, string, uint};
 use crate::matroska::ids::{
     ALPHA_MODE, AUDIO, BIT_DEPTH, BITS_PER_CHANNEL, CB_SUBSAMPLING_HORZ, CB_SUBSAMPLING_VERT, CHANNELS, CHAP_COUNTRY, CHAP_LANGUAGE,
@@ -581,6 +582,7 @@ pub(crate) fn parse_tracks(d: &[u8], timestamp_scale: u64) -> Vec<Track> {
             video: None,
             audio: None,
             encodings: Vec::new(),
+            dolby_vision: None,
             timebase,
             samples: Vec::new(),
             sync: Vec::new(),
@@ -615,6 +617,10 @@ pub(crate) fn parse_tracks(d: &[u8], timestamp_scale: u64) -> Vec<Track> {
         }
         if t.kind == TrackKind::Audio && t.audio.is_none() {
             t.audio = Some(AudioInfo::default());
+        }
+        // After the whole entry: a mapping may come before `TrackType`.
+        if t.kind == TrackKind::Video {
+            t.dolby_vision = parse_dolby_vision(te);
         }
         // CodecPrivate may itself be header-stripped (scope bit 2 = private data)
         // Prepends in list order, built in one pass: a hostile entry can list millions.
