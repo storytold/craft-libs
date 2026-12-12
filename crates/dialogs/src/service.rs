@@ -449,13 +449,11 @@ impl FilePanels {
                 self.dialogs.ask_message(self.replace_message(&question.settled), Ticket::Pick(id));
             }
         }
-        self.cancel_forgotten();
         self.queue_alert(on_wayland(parent));
         // A replace question queued by `finish` shows in the same pass, so the loop runs until no
         // answer is left to settle.
         loop {
-            self.dialogs.show_pending(parent);
-            let answers = self.dialogs.take_answers();
+            let answers = self.show_pending(parent);
             if answers.is_empty() {
                 break;
             }
@@ -483,37 +481,39 @@ impl FilePanels {
     /// this pump are answered `Unavailable`, which the prompt answers by drawing itself.
     fn queue_alert(&mut self, on_wayland: bool) {
         let mut inner = lock(&self.inner);
-        inner.alerts.pump();
-        inner.alerts.parent_on_wayland = on_wayland;
-        if !inner.alerts.shows_box() {
-            let mut answered = false;
-            while let Some((id, _)) = inner.alerts.next_to_show() {
-                inner.alerts.answered(id, AlertAnswer::Unavailable);
-                answered = true;
-            }
-            drop(inner);
-            // A prompt drawn before this pump sees its answer on the next pass.
-            if answered {
-                self.dialogs.wake();
-            }
-            return;
-        }
-        if self.alert.is_some() || self.dialogs.is_open() || self.dialogs.queued() > 0 {
-            return;
-        }
-        let Some((id, alert)) = inner.alerts.next_to_show() else { return };
-        match crate::alerts::message_for(&alert) {
-            Some(message) => {
+        let mut answered = inner.alerts.pump(on_wayland);
+        let idle = self.alert.is_none() && !self.dialogs.is_open() && self.dialogs.queued() == 0;
+        if idle && let Some((id, alert)) = inner.alerts.next_to_show() {
+            if let Some(message) = crate::alerts::message_for(&alert) {
                 drop(inner);
                 self.dialogs.ask_message(message, Ticket::Alert(id, alert));
                 self.alert = Some(id);
+                return;
             }
-            None => {
-                inner.alerts.answered(id, AlertAnswer::Unavailable);
-                drop(inner);
-                self.dialogs.wake();
-            }
+            inner.alerts.answered(id, AlertAnswer::Unavailable);
+            answered = true;
         }
+        // Latch expiry on the pump that first sees it, before a late poll can refresh the ticket.
+        let closing = self.alert.filter(|id| inner.alerts.abandoned(*id));
+        if let Some(id) = closing {
+            inner.alerts.closing(id);
+        }
+        drop(inner);
+        self.cancel_forgotten(closing);
+        // A prompt drawn before this pump sees its answer on the next pass. Queuing a box already wakes the app.
+        if answered {
+            self.dialogs.wake();
+        }
+    }
+
+    /// Check the ticket at handoff, without holding the service lock across a callback. A withdrawal after
+    /// the last check is handled like one for an open box: ignore its reply and request close on the next pump.
+    fn show_pending<W: HasWindowHandle + HasDisplayHandle>(&mut self, parent: Option<&W>) -> Vec<(Ticket, Answer)> {
+        self.dialogs.show_pending_if(parent, |ticket| match ticket {
+            Ticket::Pick(_) => true,
+            Ticket::Alert(id, _) => !lock(&self.inner).alerts.abandoned(*id),
+        });
+        self.dialogs.take_answers()
     }
 
     /// Hands alert `id` the answer of its message box.
@@ -551,11 +551,9 @@ impl FilePanels {
                 self.ask_panel(id, &request);
             }
         }
-        self.cancel_forgotten();
         self.queue_alert(on_wayland(parent));
         loop {
-            self.dialogs.show_pending(parent);
-            let answers = self.dialogs.take_answers();
+            let answers = self.show_pending(parent);
             if answers.is_empty() {
                 break;
             }
@@ -729,18 +727,10 @@ impl FilePanels {
 
     /// Closes the open panel of a pick that was forgotten (a closed document's portal Save), and the open alert
     /// nobody waits for any more (its prompt was answered or closed from outside).
-    fn cancel_forgotten(&mut self) {
-        let inner = &self.inner;
+    fn cancel_forgotten(&mut self, closing: Option<AlertId>) {
         self.dialogs.cancel_open_if(|ticket| match ticket {
-            Ticket::Pick(id) => !lock(inner).wanted(id),
-            Ticket::Alert(id, _) => {
-                let mut inner = lock(inner);
-                let gone = inner.alerts.abandoned(*id);
-                if gone {
-                    inner.alerts.closing(*id);
-                }
-                gone
-            }
+            Ticket::Pick(id) => !lock(&self.inner).wanted(id),
+            Ticket::Alert(id, _) => closing == Some(*id),
         });
     }
 
@@ -1164,6 +1154,78 @@ pub(crate) mod service_tests {
         panels.pump(NONE);
         assert!(wakes.load(Ordering::Relaxed) > before, "the alert's answer asks for the pass that shows it");
         assert_eq!(service.take_alert(alert), Some(AlertAnswer::Button(0)));
+    }
+
+    /// While a file dialog holds the slot, two prompts stop polling. A late poll must not revive one, and the
+    /// other must not take the first box away from the prompt that kept polling.
+    #[trial]
+    fn an_alert_that_expires_behind_a_file_dialog_never_shows() {
+        let (service, mut panels, replies, _) = held_service();
+        let pick = service.pick(PickRequest::open("a"));
+        panels.pump(NONE);
+        let file = replies.borrow_mut().pop().expect("the file dialog is up");
+        let expired = service.alert(save_dont_save_cancel()).expect("a native alert");
+        let resumed = service.alert(save_dont_save_cancel()).expect("a native alert");
+        let live = service.alert(save_dont_save_cancel()).expect("a native alert");
+        for _ in 0..8 {
+            panels.pump(NONE);
+            assert_eq!(service.take_alert(live), None);
+        }
+        let late = service.take_alert(resumed);
+        assert!(replies.borrow().is_empty(), "no box beside the file dialog");
+        file.send(Answer::Cancelled);
+        panels.pump(NONE);
+        assert_eq!(service.take_answer(pick), Some(Picked::Cancelled));
+        panels.pump(NONE);
+        replies.borrow_mut().pop().expect("the first box").send(Answer::Message(MessageResult::Custom("Save".into())));
+        panels.pump(NONE);
+        assert_eq!(service.take_alert(live), Some(AlertAnswer::Button(0)), "the first box was the live prompt's");
+        assert_eq!(service.take_alert(expired), Some(AlertAnswer::Unavailable));
+        assert_eq!(service.take_alert(expired), None, "once");
+        assert_eq!(late, Some(AlertAnswer::Unavailable), "a late poll while the slot was still held");
+    }
+
+    #[trial]
+    fn a_poll_can_keep_an_open_box_only_through_its_last_wanted_pump() {
+        use crate::alerts::UNASKED_PUMPS;
+        for (age, expected) in [(UNASKED_PUMPS, AlertAnswer::Button(1)), (UNASKED_PUMPS + 1, AlertAnswer::Unavailable)] {
+            let (service, mut panels, replies, _) = held_service();
+            let id = service.alert(save_dont_save_cancel()).expect("a native alert");
+            for _ in 0..age {
+                panels.pump(NONE);
+            }
+            assert_eq!(service.take_alert(id), None, "the box has not replied");
+            replies.borrow_mut().pop().expect("the box").send(Answer::Message(MessageResult::Custom("Don't Save".into())));
+            panels.pump(NONE);
+            assert_eq!(service.take_alert(id), Some(expected), "poll at age {age}");
+        }
+    }
+
+    #[trial]
+    fn forgetting_an_alert_during_the_queue_wake_keeps_it_from_the_backend() {
+        let withdraw = Arc::new(Mutex::new(None::<(std::sync::Weak<FileService>, AlertId)>));
+        let pending = withdraw.clone();
+        let (service, mut panels) = FileService::new(Wake::new(move || {
+            if let Some((service, id)) = pending.lock().unwrap().take() {
+                service.upgrade().unwrap().forget_alert(id);
+            }
+        }));
+        let service = Arc::new(service);
+        lock(&panels.inner).alerts = crate::alerts::Alerts::new(true, true);
+        let log: Log = Rc::default();
+        let seen = log.clone();
+        panels.dialogs.set_override(Some(Box::new(move |request| {
+            seen.borrow_mut().push(request.clone());
+            Answer::Message(MessageResult::Custom("Save".into()))
+        })));
+        let first = service.alert(save_dont_save_cancel().title("Withdrawn")).expect("a native alert");
+        let next = service.alert(save_dont_save_cancel().title("Next")).expect("a native alert");
+        *withdraw.lock().unwrap() = Some((Arc::downgrade(&service), first));
+        panels.pump(NONE);
+        panels.pump(NONE);
+        assert!(matches!(log.borrow().as_slice(), [Request::Message(m)] if m.title == "Next"));
+        assert_eq!(service.take_alert(first), None);
+        assert_eq!(service.take_alert(next), Some(AlertAnswer::Button(0)));
     }
 
     /// An answer to an alert the service gave up on (its prompt stopped asking, so its box was closed) is

@@ -7,9 +7,9 @@ use crate::{Answer, Message, MessageButtons, MessageLevel, MessageResult};
 use craft_host::{AlertAnswer, AlertId, AlertRole, NativeAlert};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// How many pumps an open alert stays up after its asker last polled: a prompt polls every pass, so a few pumps
+/// How many pumps an alert stays wanted after its asker last polled: a prompt polls every pass, so a few pumps
 /// without a poll mean nobody waits for the answer.
-const UNASKED_PUMPS: u64 = 3;
+pub(super) const UNASKED_PUMPS: u64 = 3;
 
 /// The alerts asked for, shared by the service and the panels.
 #[derive(Default)]
@@ -20,7 +20,7 @@ pub(crate) struct Alerts {
     /// The session is an X11 one ([`x11_session`]), read once when the service is made.
     pub(crate) x11_session: bool,
     /// The app window the panels last pumped with is a Wayland one.
-    pub(crate) parent_on_wayland: bool,
+    parent_on_wayland: bool,
     /// Alerts the service closed: their answers no longer count.
     closed: HashSet<AlertId>,
     next: u64,
@@ -28,8 +28,6 @@ pub(crate) struct Alerts {
     answers: HashMap<AlertId, AlertAnswer>,
     /// The pump at which each pending alert's asker last polled.
     asked: HashMap<AlertId, u64>,
-    /// Alerts forgotten while open: the panels close them.
-    forgotten: HashSet<AlertId>,
     pumps: u64,
 }
 
@@ -39,10 +37,9 @@ impl Alerts {
         Alerts { native, x11_session, ..Alerts::default() }
     }
 
-    /// Whether the prompts show as the platform's box now: on Linux and the BSDs, where [`route`] says so.
-    pub(crate) fn shows_box(&self) -> bool {
-        !cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))
-            || route(self.x11_session, self.parent_on_wayland) == Route::X11Box
+    /// `native` says whether the service has a backend; the session and window decide whether it can show here.
+    fn shows_box(&self) -> bool {
+        route(self.x11_session, self.parent_on_wayland) == Route::X11Box
     }
 
     /// Queues `alert` and returns its ticket, or `None` where the service shows no native alerts, the app window can't
@@ -60,46 +57,48 @@ impl Alerts {
 
     /// The answer of `id`, once given; a poll before it keeps the alert wanted.
     pub(crate) fn take(&mut self, id: AlertId) -> Option<AlertAnswer> {
-        let answer = self.answers.remove(&id);
-        if answer.is_some() {
-            self.asked.remove(&id);
-        } else if let Some(at) = self.asked.get_mut(&id) {
+        if let Some(at) = self.asked.get_mut(&id) {
             *at = self.pumps;
         }
-        answer
+        self.answers.remove(&id)
     }
 
     /// Drops `id`: a queued alert never shows, and an open one closes.
     pub(crate) fn forget(&mut self, id: AlertId) {
         self.queued.retain(|(queued, _)| *queued != id);
         self.answers.remove(&id);
-        if self.asked.remove(&id).is_some() {
-            self.forgotten.insert(id);
-        }
+        self.asked.remove(&id);
     }
 
-    /// Counts a pump of the panels.
-    pub(crate) fn pump(&mut self) {
+    /// Settle queued alerts even while another dialog holds the slot. Otherwise a late poll could revive an
+    /// expired request before it reaches the front. Returns whether an asker has an answer to collect.
+    pub(crate) fn pump(&mut self, parent_on_wayland: bool) -> bool {
         self.pumps += 1;
+        self.parent_on_wayland = parent_on_wayland;
+        let mut queued = std::mem::take(&mut self.queued);
+        let before = queued.len();
+        queued.retain(|(id, _)| {
+            if self.shows_box() && !self.abandoned(*id) {
+                return true;
+            }
+            self.answered(*id, AlertAnswer::Unavailable);
+            false
+        });
+        self.queued = queued;
+        self.queued.len() < before
     }
 
     /// The next alert to show: the oldest one still wanted.
     pub(crate) fn next_to_show(&mut self) -> Option<(AlertId, NativeAlert)> {
-        while let Some((id, alert)) = self.queued.pop_front() {
-            if self.asked.contains_key(&id) {
-                return Some((id, alert));
-            }
-        }
-        None
+        self.queued.pop_front()
     }
 
     /// Keeps `answer` for the asker of `id`, unless nobody waits for it any more. The answer of an alert the service
     /// closed, or gave up on because its asker stopped polling, is `Unavailable`: a Don't Save that raced the close never
     /// reaches a prompt, even one that asks again.
     pub(crate) fn answered(&mut self, id: AlertId, answer: AlertAnswer) {
-        let given_up = self.closed.remove(&id) | self.abandoned(id);
-        self.forgotten.remove(&id);
-        if self.asked.contains_key(&id) {
+        let given_up = self.closed.remove(&id) || self.abandoned(id);
+        if self.asked.remove(&id).is_some() {
             self.answers.insert(id, if given_up { AlertAnswer::Unavailable } else { answer });
         }
     }
@@ -109,9 +108,9 @@ impl Alerts {
         self.closed.insert(id);
     }
 
-    /// Whether the open alert `id` should close: it was forgotten, or its asker stopped polling.
+    /// A forgotten alert has no poll record. An unpolled one expires whether queued or already open.
     pub(crate) fn abandoned(&self, id: AlertId) -> bool {
-        self.forgotten.contains(&id) || self.asked.get(&id).is_none_or(|at| self.pumps.saturating_sub(*at) > UNASKED_PUMPS)
+        self.asked.get(&id).is_none_or(|at| self.pumps.saturating_sub(*at) > UNASKED_PUMPS)
     }
 }
 
@@ -221,7 +220,7 @@ pub(crate) mod tests {
         let mut alerts = Alerts::new(true, true);
         let (polled, left) = (alerts.ask(alert()).expect("native"), alerts.ask(alert()).expect("native"));
         for _ in 0..=UNASKED_PUMPS + 1 {
-            alerts.pump();
+            alerts.pump(false);
             assert!(alerts.take(polled).is_none());
         }
         assert!(!alerts.abandoned(polled), "a polled alert stays");

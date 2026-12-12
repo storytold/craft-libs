@@ -349,9 +349,18 @@ impl<T> Dialogs<T> {
     /// of every frame, with the window as `parent`. On macOS, Save and message boxes need the
     /// parent (they show as its sheet) and answer [`Answer::Unavailable`] without one.
     pub fn show_pending<W: HasWindowHandle + HasDisplayHandle>(&mut self, parent: Option<&W>) {
+        self.show_pending_if(parent, |_| true);
+    }
+
+    /// The queue wake can withdraw a request. Settle it without showing it so its owner frees the slot.
+    fn show_pending_if<W: HasWindowHandle + HasDisplayHandle>(&mut self, parent: Option<&W>, wanted: impl Fn(&T) -> bool) {
         self.poll();
         while self.open.is_none() {
             let Some((request, then)) = self.queue.pop_front() else { return };
+            if !wanted(&then) {
+                self.answers.push((then, Answer::Cancelled));
+                continue;
+            }
             let (tx, answer) = mpsc::channel();
             let reply = Reply { tx: Some(tx), wake: self.wake.clone() };
             // A panic while showing (rfd's own checks) must not unwind into winit's handler.
@@ -367,7 +376,12 @@ impl<T> Dialogs<T> {
                         }
                     };
                     match &mut self.hook {
-                        Some(hook) => hook(&mut run),
+                        // The hook can run app code before handing off to the native backend.
+                        Some(hook) => hook(&mut || {
+                            if wanted(&then) {
+                                run();
+                            }
+                        }),
                         None => run(),
                     }
                     shown.unwrap_or_default()
