@@ -1297,3 +1297,48 @@ fn a_grid_group_the_source_may_not_rename_opens_no_field() {
     let fields = fixture.by_role(craft_ui::contract::Role::TEXT_INPUT).len();
     assert_eq!(fields, 0, "no rename field opens");
 }
+
+/// In the grid, without `label_double_click_rename`, the row menu of a group the source may rename offers Rename
+/// Group… enabled, as the list does, and it opens the header's rename field: Enter reports the typed name. A group the
+/// source may not rename keeps the item disabled.
+#[trial]
+fn the_grid_row_menu_renames_a_group_the_source_may_rename() {
+    use craft_ui::contract::Role;
+    for may in [true, false] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let rows = PresetSource::new(
+            may,
+            PresetFns::new(|_, _| vec![PresetRow::group(GROUP, "Group", 0), PresetRow::item(ALPHA, "Alpha", 1)])
+                .can_rename(|may: &bool, key| *may || *key != GROUP),
+        );
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let out = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows).view_lock(PresetView::Grid).show(ui);
+                seen.borrow_mut().extend(out.events);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).record_paint().settle();
+        let at = painted(&fixture, "Group").center();
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        fixture.frame(vec![Event::PointerMoved(at)]);
+        fixture.frame(vec![button(true)]);
+        fixture.frame(vec![button(false)]);
+        fixture.idle(2);
+        let tree = fixture.tree();
+        let item = fixture
+            .by_role(Role::MENU_ITEM)
+            .into_iter()
+            .find(|row| tree.name_of(row.node) == Some("Rename Group…"))
+            .expect("the group's row menu lists Rename Group…");
+        assert_eq!(!tree.is_disabled_key(item.node), may, "Rename Group… is enabled exactly when the source may rename the group");
+        if !may {
+            continue;
+        }
+        fixture.click(&item).settle();
+        fixture.type_text("Renamed").key(Key::Enter, Modifiers::NONE).settle();
+        let renames: Vec<_> = events.borrow().iter().filter(|event| matches!(event, PresetEvent::Rename { .. })).cloned().collect();
+        assert_eq!(renames, vec![PresetEvent::rename(GROUP, "Renamed")], "the menu's rename reports the typed name");
+    }
+}

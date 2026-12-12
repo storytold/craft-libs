@@ -326,6 +326,11 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Group headers rename in place; Enter or focus loss commits, Escape cancels.
     #[prop(flag)]
     can_rename_groups: bool,
+    /// Group headers rename in place only when asked: by `request_rename` (a row menu's Rename) or the rename key on
+    /// the lead header. A double click on a header picks the group as it does without renaming; `can_rename_groups`
+    /// also opens the rename on a double click.
+    #[prop(flag)]
+    can_rename_groups_on_request: bool,
     /// A drag starting on a header moves the group, with a drop line between groups.
     #[prop(flag)]
     can_move_groups: bool,
@@ -540,6 +545,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             justified: false,
             column_rule: Default::default(),
             can_rename_groups: Default::default(),
+            can_rename_groups_on_request: Default::default(),
             can_move_groups: Default::default(),
             aspect: 1.0,
             zoom: GridZoom::Fixed(1.0),
@@ -1082,7 +1088,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             if let Some(result) = cx.part_if_declared(part)
                 && let PressPhase::Release { start, click: true, .. } = result.press.phase
             {
-                if start.button == PointerButton::Primary && start.clicks == 2 && self.can_rename_section(&declared.key) {
+                if start.button == PointerButton::Primary && start.clicks == 2 && self.can_rename_groups && self.can_rename_section(&declared.key) {
                     crate::contract::request_rename(&cx.core.ctx, cx.core.id, &declared.key);
                     continue;
                 }
@@ -1450,7 +1456,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     }
 
     fn can_rename_section(&self, key: &K) -> bool {
-        self.can_rename_groups
+        (self.can_rename_groups || self.can_rename_groups_on_request)
             && self.group_heads == GroupHeads::Titled
             && self.can_rename(key)
             && self.groups.iter().any(|group| group.key == *key && !group.title.trim().is_empty())
