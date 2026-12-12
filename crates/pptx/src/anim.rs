@@ -289,6 +289,17 @@ pub fn paragraph_build_roles(text: &text::TextBody) -> Vec<BuildRole> {
         .collect()
 }
 
+/// An animation sequence the model has no trigger for, kept verbatim so a save writes it back: an
+/// interactive sequence that a media bookmark starts (`onMediaBookmark`). `xml` is the `p:seq`
+/// element and `builds` its `p:bldLst` entries, with every `spid` a model shape id.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct KeptSequence {
+    pub xml: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub builds: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Animation {

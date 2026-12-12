@@ -19,7 +19,7 @@ mod read;
 mod write;
 
 pub use package::{LIMITS, MAX_ENTRIES, MAX_INFLATE_WORK, MAX_PART, MAX_TOTAL, MAX_XML_PART};
-pub use read::MAX_TAG_BYTES;
+pub use read::{MAX_KEPT_BUILD_BYTES, MAX_TAG_BYTES};
 
 use std::sync::Arc;
 
@@ -34,7 +34,7 @@ pub use craft_drawingml::{MediaId, SlideId, Xfrm, chart, chart::Chart};
 pub use kurbo::{Rect, Size};
 use serde::{Deserialize, Serialize};
 
-pub use anim::{AnimClass, AnimStart, Animation, Transition};
+pub use anim::{AnimClass, AnimStart, Animation, KeptSequence, Transition};
 
 /// Extension URI of the PowerPoint 2010 section list in `presentation.xml`.
 pub(crate) const SECTION_EXT_URI: &str = "{521415D9-36F7-43E2-AB2F-B90AF26B5E84}";
@@ -707,6 +707,10 @@ pub struct Slide {
     pub show_master_shapes: bool,
     pub transition: Option<Transition>,
     pub animations: Vec<Animation>,
+    /// Animation sequences kept verbatim from the file (media bookmark triggers), written back on
+    /// save while every shape they name is still on the slide.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept_sequences: Vec<KeptSequence>,
     /// Speaker notes.
     pub notes: TextBody,
     /// Whether the slide has an associated notes slide even if its text is empty.
@@ -737,6 +741,7 @@ impl Default for Slide {
             show_master_shapes: true,
             transition: None,
             animations: vec![],
+            kept_sequences: vec![],
             notes: TextBody::default(),
             has_notes_slide: false,
             comments: vec![],
