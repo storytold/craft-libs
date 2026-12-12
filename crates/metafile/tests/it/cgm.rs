@@ -1220,6 +1220,23 @@ fn a_defined_line_type_repeats_in_the_width_mode_it_was_defined_in() {
 }
 
 #[test]
+fn a_defined_line_type_repeats_by_its_length_in_millimetre_and_fractional_modes() {
+    // Line type -1, defined while LINE WIDTH SPECIFICATION MODE is the given one, repeats every
+    // 5 mm or every hundredth of the picture's longer side whatever the (nominal) line width is.
+    let body = [el(5, 2, &be(&[-1])), el(4, 1, &be(&[0, 0, 500, 0]))];
+    let side = 576.0f32;
+    // The repeat length is a fixed-point real: 5.0, or 0.01 as 655/65536.
+    for (mode, real, want) in [(3i16, [5i16, 0], 5.0 * 72.0 / 25.4), (2, [0, 655], 0.01 * side)] {
+        let define = el(2, 17, &be(&[-1, real[0], real[1], 20, 30]));
+        let c = read(&cgm(&[], &[extent(), el(2, 3, &be(&[mode])), define], &body));
+        let [Item::Path { line, .. }] = &c.picture.items[..] else { panic!("one line: {:?}", c.picture.items) };
+        assert_eq!(line.dash.len(), 2, "mode {mode}: {line:?}");
+        let period: f32 = line.dash.iter().sum();
+        assert!((period - want).abs() < 0.05, "mode {mode}: period {period}, want {want}");
+    }
+}
+
+#[test]
 fn a_defined_line_type_that_repeats_too_finely_draws_solid() {
     // A repeat length of 1/65536 line widths cuts a line into millions of dashes.
     let body = [el(5, 2, &be(&[-1])), el(4, 1, &be(&[0, 0, 500, 0]))];
