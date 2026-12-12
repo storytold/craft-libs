@@ -78,6 +78,7 @@ pub(crate) fn blip(rec: &Rec, limit: usize, work: &mut Decode) -> Option<Blip> {
             };
         }
         Format::Png => ("png", false),
+        Format::Gif => ("gif", false),
         Format::Jpeg => ("jpeg", false),
         Format::Tiff => ("tiff", false),
         Format::Emf => ("emf", false),

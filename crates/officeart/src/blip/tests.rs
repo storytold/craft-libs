@@ -119,6 +119,20 @@ fn decodes_png_and_deflated_metafiles() {
     assert!(picture_of(&bad, usize::MAX).is_none());
 }
 
+/// A GIF stored unchanged inside a PNG BLIP (as Publisher stores one) is handed out as a GIF, not
+/// as a PNG it isn't; bytes with a PNG signature stay a PNG.
+#[test]
+fn a_gif_inside_a_png_blip_is_a_gif() {
+    for signature in [&b"GIF89a"[..], b"GIF87a"] {
+        let blip = atom(rt::BLIP_PNG, 0x6E0, &[&[0u8; 17][..], signature, b"\x01\x00\x01\x00"].concat());
+        let p = picture_of(&blip, usize::MAX).unwrap();
+        assert_eq!((p.ext, p.content_type), ("gif", "image/gif"));
+        assert!(p.data.starts_with(signature), "the bytes are kept as they are");
+    }
+    let png = atom(rt::BLIP_PNG, 0x6E0, &[&[0u8; 17][..], b"\x89PNG\r\n\x1a\n"].concat());
+    assert_eq!(picture_of(&png, usize::MAX).unwrap().ext, "png");
+}
+
 /// A DIB is decoded and made a PNG.
 #[test]
 fn a_dib_becomes_a_png() {

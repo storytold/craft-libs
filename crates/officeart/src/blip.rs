@@ -65,6 +65,9 @@ pub enum Format {
     Pict,
     Jpeg,
     Png,
+    /// A GIF file, which [MS-ODRAW] has no BLIP type for: Publisher stores one unchanged in a
+    /// PNG BLIP, so [`parse`] gives this for a PNG BLIP whose bytes are a GIF's.
+    Gif,
     /// A device-independent bitmap: a `BITMAPINFOHEADER` and its pixels, without a file header.
     Dib,
     Tiff,
@@ -79,6 +82,7 @@ impl Format {
             Format::Pict => ("pict", "image/pict"),
             Format::Jpeg => ("jpg", "image/jpeg"),
             Format::Png => ("png", "image/png"),
+            Format::Gif => ("gif", "image/gif"),
             Format::Dib => ("bmp", "image/bmp"),
             Format::Tiff => ("tif", "image/tiff"),
         }
@@ -133,7 +137,10 @@ pub fn parse<'a>(rec: &Rec<'a>) -> Option<Blip<'a>> {
         Blip { format, header: Some(header), data, compressed }
     } else {
         // A one-byte tag, then the file.
-        Blip { format, header: None, data: rec.data.get(uids + 1..)?, compressed: false }
+        let data = rec.data.get(uids + 1..)?;
+        // Publisher keeps a GIF as it is, in a PNG BLIP; the bytes say which it is.
+        let format = if format == Format::Png && (data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a")) { Format::Gif } else { format };
+        Blip { format, header: None, data, compressed: false }
     };
     Some(blip).filter(|b| !b.data.is_empty())
 }
