@@ -154,3 +154,35 @@ fn text_operations_apply_out_of_order_and_converge() {
     differential(&RgaEngine, &RgaEngine, 3, 60, 0x5eed).expect("oracle");
     differential(&RgaEngine, &RgaEngine, 5, 30, 0xdecaf).expect("oracle");
 }
+
+#[test]
+fn the_renderer_walks_a_deep_chain_without_recursion() {
+    let engine = RgaEngine;
+    let mut state = engine.empty();
+    let mut previous = None;
+    for counter in 0..100_000u64 {
+        let id = ElementId { replica: ReplicaId(1), counter };
+        state = engine.apply(&state, &TextOp::Insert { id, after: previous, text: 'x' });
+        previous = Some(id);
+    }
+    assert_eq!(engine.text(&state).len(), 100_000);
+}
+
+#[test]
+fn an_earlier_snapshot_keeps_its_own_text() {
+    let engine = RgaEngine;
+    let mut state = engine.empty();
+    let mut snapshots = Vec::new();
+    let mut previous = None;
+    for counter in 0..5_000u64 {
+        let id = ElementId { replica: ReplicaId(1), counter };
+        state = engine.apply(&state, &TextOp::Insert { id, after: previous, text: 'a' });
+        previous = Some(id);
+        if counter % 1_000 == 0 {
+            snapshots.push((state.clone(), (counter + 1) as usize));
+        }
+    }
+    for (snapshot, expected) in snapshots {
+        assert_eq!(engine.text(&snapshot).len(), expected);
+    }
+}

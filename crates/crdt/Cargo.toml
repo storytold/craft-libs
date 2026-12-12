@@ -11,4 +11,4 @@ description = "RGA text behind craft-live's Texts boundary: ordered concurrent i
 workspace = true
 
 [dependencies]
-craft-live = { path = "../live" }
+craft-live.workspace = true

@@ -63,7 +63,26 @@ impl CrdtText {
         }
         let mut out = String::new();
         let mut seen = HashSet::new();
-        walk(None, &children, &self.inserts, &self.deleted, &mut seen, &mut out);
+        // Pre-order walk over an explicit stack: a chain of inserts each
+        // following the previous one would otherwise add one call frame per
+        // character and exhaust the process stack.
+        let mut stack: Vec<ElementId> = match children.get(&None) {
+            Some(roots) => roots.iter().rev().copied().collect(),
+            None => Vec::new(),
+        };
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some((_, text)) = self.inserts.get(&id)
+                && !self.deleted.contains(&id)
+            {
+                out.push(*text);
+            }
+            if let Some(kids) = children.get(&Some(id)) {
+                stack.extend(kids.iter().rev().copied());
+            }
+        }
         out
     }
 
@@ -79,29 +98,5 @@ impl CrdtText {
 
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty()
-    }
-}
-
-fn walk(
-    parent: Option<ElementId>,
-    children: &BTreeMap<Option<ElementId>, Vec<ElementId>>,
-    inserts: &HashMap<ElementId, (Option<ElementId>, char)>,
-    deleted: &HashSet<ElementId>,
-    seen: &mut HashSet<ElementId>,
-    out: &mut String,
-) {
-    let Some(ids) = children.get(&parent) else {
-        return;
-    };
-    for id in ids {
-        if !seen.insert(*id) {
-            continue;
-        }
-        if let Some((_, text)) = inserts.get(id)
-            && !deleted.contains(id)
-        {
-            out.push(*text);
-        }
-        walk(Some(*id), children, inserts, deleted, seen, out);
     }
 }

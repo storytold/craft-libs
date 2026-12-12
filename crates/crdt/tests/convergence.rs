@@ -98,6 +98,18 @@ fn the_store_creates_applies_and_reads_text() {
 }
 
 #[test]
+fn the_engine_renders_a_deep_chain_without_recursion() {
+    let mut text = CrdtText::new();
+    let mut previous = None;
+    for counter in 0..100_000u64 {
+        let id = element(1, counter);
+        text.apply(&insert(id, previous, 'x')).expect("insert");
+        previous = Some(id);
+    }
+    assert_eq!(text.text().len(), 100_000);
+}
+
+#[test]
 fn a_long_trace_matches_the_reference_engine() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let token = RgaEngine;

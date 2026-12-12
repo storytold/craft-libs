@@ -193,6 +193,44 @@ fn a_lock_expires_against_the_logical_clock() {
 }
 
 #[test]
+fn a_restart_scopes_sessions_and_replicas_against_the_previous_process() {
+    let journal = Arc::new(MemoryJournal::new());
+    let (stale_session, old_replica) = {
+        let relay = Relay::with_journal(doc(), journal.clone()).expect("relay");
+        let anna = join(&relay, "Anna", Role::Edit);
+        submit(&relay, &anna.session, crdt(1)).expect("text");
+        (anna.session, anna.replica)
+    };
+
+    let restarted = Relay::with_journal(doc(), journal).expect("restart");
+    // A session from before the restart must not resume the first new peer.
+    assert_eq!(restarted.join(&doc(), &request("Anna", Role::Edit, Join::Session(stale_session))), Err(SessionError::UnknownSession));
+
+    let boris = join(&restarted, "Boris", Role::Edit);
+    assert_ne!(old_replica, boris.replica, "a recovered relay must not reuse a replica id from its history");
+}
+
+#[test]
+fn successive_restarts_allocate_distinct_replicas() {
+    let journal = Arc::new(MemoryJournal::new());
+    let first = {
+        let relay = Relay::with_journal(doc(), journal.clone()).expect("first");
+        join(&relay, "A", Role::Edit).replica
+    };
+    let second = {
+        let relay = Relay::with_journal(doc(), journal.clone()).expect("second");
+        join(&relay, "B", Role::Edit).replica
+    };
+    let third = {
+        let relay = Relay::with_journal(doc(), journal).expect("third");
+        join(&relay, "C", Role::Edit).replica
+    };
+    assert_ne!(first, second);
+    assert_ne!(second, third);
+    assert_ne!(first, third);
+}
+
+#[test]
 fn another_document_is_absent() {
     let relay = Relay::new(doc());
     let other = DocumentId::new("deck:file-2");

@@ -7,7 +7,9 @@
 //! never opens a socket and never looks inside a payload.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use craft_live::{
     Body, DocumentId, Entry, Join, JoinRequest, Joined, Lock, Peer, PeerId, PeerPresence, Presence, PresenceError, RelayId, ReplicaId, Role, Scope,
@@ -16,6 +18,19 @@ use craft_live::{
 
 use crate::journal::{Journal, MemoryJournal};
 use crate::wire::{Envelope, WireError};
+
+/// Ordinals keep two relays built in the same nanosecond apart.
+static RESTARTS: AtomicU64 = AtomicU64::new(0);
+
+/// A process-unique generation, folded into every session and replica id the
+/// relay grants. A journal keeps no session table, so after a restart the
+/// counters start from zero again; scoping the ids to the generation means a
+/// stale session names no new peer and a new peer never reuses a replica id
+/// that already appears in the retained history.
+fn generation() -> u64 {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_nanos() as u64).unwrap_or(0);
+    elapsed.wrapping_add(RESTARTS.fetch_add(1, Ordering::Relaxed))
+}
 
 /// Why a relay could not be built from its journal.
 #[derive(Debug, PartialEq, Eq)]
@@ -53,6 +68,7 @@ struct LockRecord {
 
 struct State {
     relay: RelayId,
+    generation: u64,
     now_ms: u64,
     next_session: u64,
     next_replica: u64,
@@ -106,9 +122,9 @@ impl State {
     }
 
     fn open(&mut self, request: &JoinRequest, tail: Vec<Entry>) -> Joined {
-        let session = SessionId::new(format!("session-{}", self.next_session));
+        let session = SessionId::new(format!("session-{}-{}", self.generation, self.next_session));
         self.next_session += 1;
-        let replica = ReplicaId(self.next_replica);
+        let replica = ReplicaId(self.generation.wrapping_add(self.next_replica));
         self.next_replica += 1;
         let peer = Peer { id: PeerId::new(session.as_str()), display: request.display.clone(), role: request.role, at: None };
         self.sessions.insert(session.clone(), peer.clone());
@@ -193,6 +209,7 @@ impl State {
     fn empty(document: DocumentId) -> Self {
         Self {
             relay: RelayId::new(format!("relay:{document}")),
+            generation: generation(),
             now_ms: 0,
             next_session: 0,
             next_replica: 0,
