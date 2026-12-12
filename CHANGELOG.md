@@ -4,6 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### X11 tool windows stay off the taskbar
+
+- Repinned egui at `131f0f905fe8836407e92f2d7a3628133e2bcb6e`, the head of egui's `next` branch and
+  `craft::egui_fork::REV`, and winit at `60d49bec0ab21a0f085dd0f89587771d42fdeda4`, the head of winit's
+  `craft/0.30.13` branch and `craft::egui_fork::WINIT_REV`. On X11, egui-winit now passes
+  `ViewportBuilder::with_taskbar(false)` to winit's new `WindowAttributesExtX11::with_skip_taskbar`, which sets
+  `_NET_WM_STATE_SKIP_TASKBAR` (storytold/egui#117, storytold/winit#72). A window from `WindowSpec::tool()`, or one
+  with `WindowSpec::taskbar(false)`, no longer shows on taskbars that read that state, such as the Xfce and MATE
+  panels. The winit pin also brings storytold/winit#73 (CI only).
+
+### craft-ui-widgets, craft-ui-patterns: refuse a typed decimal separator
+
+- `NumberField::refuse_typed_decimal` and `Param::refuse_typed_decimal` make a number field ignore a typed ".", "," or
+  Arabic decimal separator, whatever the locale writes. Pasted text keeps its separator, so with `whole_only` a pasted
+  "33,6" under a German locale still rounds to 34 with the range alert. It is opt-in and not implied by `whole_only`,
+  which still takes a typed fraction and rounds it on commit.
+- `UnitSelect::refuse_typed_decimal` passes the option to the number field beside the unit menu, and a
+  `Param::number_with_units` row, whose menu is its own, now takes `Param::refuse_typed_decimal`. Such a row still
+  ignores `whole_only`, so a pasted fraction there is not rounded.
+
 ### craft-tablet: the Wayland pen shows the UI's cursor image (breaking)
 
 - On native Wayland at display scale 1, the pen shows the cursor image the UI sets
@@ -34,6 +54,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### Opening Windows menus releases held keys
 
 - Opening a Windows menu sends release events for held keys ([winit#67](https://github.com/storytold/winit/pull/67)).
+
+### canvas: modifier-qualified tool regions
+
+- `ToolRegion::primary_modifiers` and `PartBuilder::primary_modifiers` opt a predeclared area into primary presses
+  with exactly the captured button-down modifiers. Hover follows the held modifiers, and an existing drag keeps
+  its original owner when modifiers change. Existing regions and parts keep their default routing.
+- The non-exhaustive `craft_behavior::Shape` carries the optional qualification in its recorded hit metadata;
+  its existing constructor defaults it to none. No input is rewritten or replayed to another owner.
 
 ### craft-scraft-format: recording identity on session sources (breaking)
 
@@ -363,7 +391,8 @@ Breaking (migrate as shown):
 - The egui pin also brings storytold/egui#104 (serde_json 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650), #105
   (a mesh whose GPU upload fails is skipped instead of panicking), #109 (opt-in native key tokens and a Windows
   clipboard publisher), and #110 (a failed Cut keeps the selected text). Apps that patch egui and winit set `rev`
-  to these full revisions and update their lockfiles to select `serde_json` `1.0.157` or later.
+  to the full revisions in `craft::egui_fork::REV` and `craft::egui_fork::WINIT_REV`, which later moved again (see
+  "X11 tool windows stay off the taskbar"), and update their lockfiles to select `serde_json` `1.0.157` or later.
 
 ### egui paste with copied files
 

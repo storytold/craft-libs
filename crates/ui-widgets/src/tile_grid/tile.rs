@@ -554,6 +554,15 @@ pub struct Tile<'a> {
     #[style_key]
     #[prop(flag)]
     flat_thumbnail: bool,
+    /// A tile that is not a card paints no `surface.sunken` plate behind its picture: for pictures that paint their own
+    /// ground (a painter picker whose `.thumb` art sits on the dialog surface). Rings, dimming and the picture itself
+    /// stay. It also has no loading ground while a `.picture` is still loading.
+    ///
+    /// It is an opt-out for the ordinary tile only. A card keeps its sunken well and a `paper` tile its paper. A tile
+    /// whose actions sit in a band (`TileActionPlace::Band`) already has no picture well, and its selection fills the
+    /// whole tile, picture included; `plateless` changes nothing there.
+    #[prop(flag)]
+    plateless: bool,
     /// How the picture's edge shows when the tile is not a card: the grid's, applied to its tiles.
     #[style_key]
     #[prop]
@@ -694,6 +703,7 @@ impl<'a> Tile<'a> {
             card_text: CardText::File,
             caption_type: CaptionType::Small,
             flat_thumbnail: false,
+            plateless: false,
             picture_edge: PictureEdge::Open,
             ruled_row: false,
             card_mark: CardMark::Picture,
@@ -1498,7 +1508,7 @@ impl Component for Tile<'_> {
                     ui.draw().data_fill(&PaintShape::Rect(picture, flat), paper);
                 } else if style.sizes.card {
                     ui.draw().surface(picture, SurfaceKind::Sunken, Corners::All);
-                } else {
+                } else if !self.plateless {
                     ui.draw().fill(&PaintShape::Rect(picture, flat), placeholder);
                 }
             }

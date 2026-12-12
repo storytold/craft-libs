@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 pub use crate::runtime::egui::injected::{InjectedPointer, Released};
 pub use crate::runtime::egui::screenshot::{ScreenshotError, ScreenshotFacts, ScreenshotSlot};
 
+mod band;
 mod hit;
 mod host;
 mod native;
@@ -31,6 +32,8 @@ mod shell;
 mod spec;
 mod viewport;
 
+pub use band::{OnMoveBand, band_keeps_arrow, band_stands, follow_band};
+pub(crate) use band::{answered_by_platform, band_stands_in};
 pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
 pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
@@ -801,10 +804,12 @@ pub(crate) struct PopupRoom {
 
 /// The room of the layers opened in the running viewport when it is a palette window (a dock window or a popup
 /// window, both at [`WindowLevel::Palette`]) that opens OS windows ([`opens_over`]) where the platform places them:
-/// every such layer shows in a popup window of its own. `None` in every other window, whose layers stay in it.
+/// every such layer shows in a popup window of its own. `None` in every other window, whose layers stay in it. A
+/// document window at the palette level (a floating document kept above the main window) is as large as a document
+/// view, so its layers stay in it, as at the normal level.
 pub(crate) fn popup_room(ctx: &Context) -> Option<PopupRoom> {
     let viewport = pass::current_viewport(ctx);
-    if !base_shell(ctx).window_positions() || !opens_over(ctx, viewport) {
+    if !base_shell(ctx).window_positions() || !opens_over(ctx, viewport) || is_document(ctx, viewport) {
         return None;
     }
     let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts.filter(|_| record.level == Some(WindowLevel::Palette)))??;
@@ -850,18 +855,22 @@ pub(crate) fn pressed_elsewhere(ctx: &Context, family: &[ViewportId], appeared: 
         })
 }
 
-/// Whether a press after the root layer `id` opens lands outside the root window and its popup windows.
+/// Whether a press after the layer `id` of `window` opens lands outside that window and its popup windows.
 /// `any_button` includes secondary and middle presses.
-pub(crate) fn pressed_outside_root(ctx: &Context, id: Id, any_button: bool) -> bool {
+pub(crate) fn pressed_outside_window(ctx: &Context, id: Id, window: ViewportId, any_button: bool) -> bool {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
     let Some(opened) = overlay::appeared_at(ctx, id) else { return false };
     let frame = pass::root_frame_nr(ctx);
     let presses = shared(ctx, |shared| shared.presses.clone());
+    // A press carries the root's pass, the layer the pass of its own window: in the root the two order within a
+    // frame, in another window only the root frames do. There a press counts from the frame after the layer
+    // appeared, so the press that opened it (or any earlier one) never closes it.
+    let after = |at: (u64, u64)| if window == ViewportId::ROOT { at > opened } else { at.0 > opened.0 };
     presses.into_iter().any(|(viewport, button, at)| {
-        at > opened
+        after(at)
             && (at.0 == frame || at.0 + 1 == frame)
             && (any_button || button == egui::PointerButton::Primary)
-            && !in_family(ctx, viewport, ViewportId::ROOT)
+            && !in_family(ctx, viewport, window)
     })
 }
 
