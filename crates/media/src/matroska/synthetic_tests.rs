@@ -7,6 +7,7 @@ use crate::matroska::ids::*;
 use crate::matroska::mux::{el, el_float, el_str, el_uint};
 use crate::matroska::track::ContentEncoding;
 use crate::matroska::{ByteSource, Demuxer, MkvFile, OpenOptions, Packet, open_with};
+use std::cell::{Cell, RefCell};
 
 mod dolby_vision_mapping;
 mod hostile;
@@ -20,17 +21,36 @@ fn block(track: u8, rel: i16, flags: u8, data: &[u8]) -> Vec<u8> {
 }
 
 fn synthetic() -> Vec<u8> {
+    synthetic_with(el_uint)
+}
+
+/// [`synthetic`] with each integer element written by `int_el`, so a test can change how the file
+/// states it. The file holds every integer element the demuxer reads. `DateUTC` and
+/// `DiscardPadding` are signed: their values keep the top bit of their shortest unsigned form
+/// clear, so they read back the same.
+fn synthetic_with(int_el: impl Fn(&mut Vec<u8>, u32, u64)) -> Vec<u8> {
     let mut f = Vec::new();
     let mut h = Vec::new();
     el_str(&mut h, DOC_TYPE, "matroska");
-    el_uint(&mut h, DOC_TYPE_VERSION, 4);
+    int_el(&mut h, DOC_TYPE_VERSION, 4);
+    int_el(&mut h, DOC_TYPE_READ_VERSION, 2);
+    int_el(&mut h, EBML_MAX_ID_LENGTH, 4);
+    int_el(&mut h, EBML_MAX_SIZE_LENGTH, 8);
     el(&mut f, EBML, &h);
     write_id(&mut f, SEGMENT);
     write_unknown_size(&mut f, 8);
+    // a SeekHead entry for a Cluster: listed, but the demuxer follows only metadata entries
+    let mut seek = Vec::new();
+    int_el(&mut seek, SEEK_ID, u64::from(CLUSTER));
+    int_el(&mut seek, SEEK_POSITION, 1);
+    let mut seek_head = Vec::new();
+    el(&mut seek_head, SEEK, &seek);
+    el(&mut f, SEEK_HEAD, &seek_head);
     // Info with a correct CRC-32 and a Void
     let mut info = Vec::new();
-    el_uint(&mut info, TIMESTAMP_SCALE, 1_000_000);
+    int_el(&mut info, TIMESTAMP_SCALE, 1_000_000);
     el_str(&mut info, TITLE, "Synthetic");
+    int_el(&mut info, DATE_UTC, 1_000_000_000);
     el(&mut info, VOID, &[0; 3]);
     let mut crc_info = Vec::new();
     el(&mut crc_info, CRC32, &ebml::crc32(&info).to_le_bytes());
@@ -38,12 +58,17 @@ fn synthetic() -> Vec<u8> {
     el(&mut f, INFO, &crc_info);
     // Tracks
     let mut v = Vec::new();
-    el_uint(&mut v, TRACK_NUMBER, 1);
-    el_uint(&mut v, TRACK_UID, 11);
-    el_uint(&mut v, TRACK_TYPE, 1);
+    int_el(&mut v, TRACK_NUMBER, 1);
+    int_el(&mut v, TRACK_UID, 11);
+    int_el(&mut v, TRACK_TYPE, 1);
+    int_el(&mut v, FLAG_ENABLED, 1);
+    int_el(&mut v, FLAG_DEFAULT, 1);
+    int_el(&mut v, FLAG_FORCED, 0);
+    int_el(&mut v, FLAG_HEARING_IMPAIRED, 0);
+    int_el(&mut v, FLAG_LACING, 0);
     el_str(&mut v, CODEC_ID, "V_MPEG4/ISO/AVC");
     el(&mut v, CODEC_PRIVATE, &[1, 0x64, 0, 0x1F]);
-    el_uint(&mut v, DEFAULT_DURATION, 40_000_000);
+    int_el(&mut v, DEFAULT_DURATION, 40_000_000);
     let mut mm = Vec::new();
     for (id, val) in
         [(PRIMARY_R_X, 0.708), (PRIMARY_R_Y, 0.292), (PRIMARY_G_X, 0.17), (PRIMARY_G_Y, 0.797), (PRIMARY_B_X, 0.131), (PRIMARY_B_Y, 0.046)]
@@ -55,28 +80,44 @@ fn synthetic() -> Vec<u8> {
     el_float(&mut mm, LUMINANCE_MAX, 1000.0);
     el_float(&mut mm, LUMINANCE_MIN, 0.0001);
     let mut col = Vec::new();
-    el_uint(&mut col, MATRIX_COEFFICIENTS, 9);
-    el_uint(&mut col, RANGE, 2);
-    el_uint(&mut col, TRANSFER_CHARACTERISTICS, 16);
-    el_uint(&mut col, PRIMARIES, 9);
-    el_uint(&mut col, MAX_CLL, 1000);
-    el_uint(&mut col, MAX_FALL, 400);
+    int_el(&mut col, MATRIX_COEFFICIENTS, 9);
+    int_el(&mut col, BITS_PER_CHANNEL, 10);
+    int_el(&mut col, CHROMA_SUBSAMPLING_HORZ, 1);
+    int_el(&mut col, CHROMA_SUBSAMPLING_VERT, 1);
+    int_el(&mut col, CB_SUBSAMPLING_HORZ, 0);
+    int_el(&mut col, CB_SUBSAMPLING_VERT, 0);
+    int_el(&mut col, CHROMA_SITING_HORZ, 1);
+    int_el(&mut col, CHROMA_SITING_VERT, 2);
+    int_el(&mut col, RANGE, 2);
+    int_el(&mut col, TRANSFER_CHARACTERISTICS, 16);
+    int_el(&mut col, PRIMARIES, 9);
+    int_el(&mut col, MAX_CLL, 1000);
+    int_el(&mut col, MAX_FALL, 400);
     el(&mut col, MASTERING_METADATA, &mm);
     let mut vid = Vec::new();
-    el_uint(&mut vid, PIXEL_WIDTH, 1440);
-    el_uint(&mut vid, PIXEL_HEIGHT, 1080);
-    el_uint(&mut vid, DISPLAY_WIDTH, 1920);
-    el_uint(&mut vid, DISPLAY_HEIGHT, 1080);
+    int_el(&mut vid, PIXEL_WIDTH, 1440);
+    int_el(&mut vid, PIXEL_HEIGHT, 1080);
+    int_el(&mut vid, DISPLAY_WIDTH, 1920);
+    int_el(&mut vid, DISPLAY_HEIGHT, 1080);
+    int_el(&mut vid, DISPLAY_UNIT, 0);
+    // no crop: the pixel aspect is that of the whole picture
+    for id in [PIXEL_CROP_TOP, PIXEL_CROP_BOTTOM, PIXEL_CROP_LEFT, PIXEL_CROP_RIGHT] {
+        int_el(&mut vid, id, 0);
+    }
+    int_el(&mut vid, FLAG_INTERLACED, 2);
+    int_el(&mut vid, FIELD_ORDER, 0);
+    int_el(&mut vid, STEREO_MODE, 0);
+    int_el(&mut vid, ALPHA_MODE, 0);
     el(&mut vid, COLOUR, &col);
     // rectangular, a quarter turn clockwise (portrait phone video)
     let mut proj = Vec::new();
-    el_uint(&mut proj, PROJECTION_TYPE, 0);
+    int_el(&mut proj, PROJECTION_TYPE, 0);
     el_float(&mut proj, PROJECTION_POSE_ROLL, -90.0);
     el(&mut vid, PROJECTION, &proj);
     el(&mut v, VIDEO, &vid);
     // header stripping: every frame starts with 00 00 00 01
     let mut comp = Vec::new();
-    el_uint(&mut comp, CONTENT_COMP_ALGO, 3);
+    int_el(&mut comp, CONTENT_COMP_ALGO, 3);
     el(&mut comp, CONTENT_COMP_SETTINGS, &[0, 0, 0, 1]);
     let mut enc = Vec::new();
     el(&mut enc, CONTENT_COMPRESSION, &comp);
@@ -84,15 +125,32 @@ fn synthetic() -> Vec<u8> {
     el(&mut encs, CONTENT_ENCODING, &enc);
     el(&mut v, CONTENT_ENCODINGS, &encs);
     let mut a = Vec::new();
-    el_uint(&mut a, TRACK_NUMBER, 2);
-    el_uint(&mut a, TRACK_TYPE, 2);
+    int_el(&mut a, TRACK_NUMBER, 2);
+    int_el(&mut a, TRACK_TYPE, 2);
     el_str(&mut a, CODEC_ID, "A_AAC/MPEG4/LC/SBR");
     el_str(&mut a, LANGUAGE, "ger");
+    // no delay: it would move the packet timestamps
+    int_el(&mut a, CODEC_DELAY, 0);
+    int_el(&mut a, SEEK_PRE_ROLL, 80_000_000);
     let mut au = Vec::new();
     el_float(&mut au, SAMPLING_FREQUENCY, 24000.0);
     el_float(&mut au, OUTPUT_SAMPLING_FREQUENCY, 48000.0);
-    el_uint(&mut au, CHANNELS, 2);
+    int_el(&mut au, CHANNELS, 2);
+    int_el(&mut au, BIT_DEPTH, 16);
     el(&mut a, AUDIO, &au);
+    // two encodings that strip no bytes, so only their order shows
+    let mut encs = Vec::new();
+    for (order, scope) in [(0, 1), (1, 2)] {
+        let mut comp = Vec::new();
+        int_el(&mut comp, CONTENT_COMP_ALGO, 3);
+        let mut enc = Vec::new();
+        int_el(&mut enc, CONTENT_ENCODING_ORDER, order);
+        int_el(&mut enc, CONTENT_ENCODING_SCOPE, scope);
+        int_el(&mut enc, CONTENT_ENCODING_TYPE, 0);
+        el(&mut enc, CONTENT_COMPRESSION, &comp);
+        el(&mut encs, CONTENT_ENCODING, &enc);
+    }
+    el(&mut a, CONTENT_ENCODINGS, &encs);
     let mut tr = Vec::new();
     el(&mut tr, TRACK_ENTRY, &v);
     el(&mut tr, TRACK_ENTRY, &a);
@@ -101,11 +159,17 @@ fn synthetic() -> Vec<u8> {
     let mut disp = Vec::new();
     el_str(&mut disp, CHAP_STRING, "Intro");
     let mut atom = Vec::new();
-    el_uint(&mut atom, CHAPTER_UID, 5);
-    el_uint(&mut atom, CHAPTER_TIME_START, 0);
-    el_uint(&mut atom, CHAPTER_TIME_END, 40_000_000);
+    int_el(&mut atom, CHAPTER_UID, 5);
+    int_el(&mut atom, CHAPTER_TIME_START, 0);
+    int_el(&mut atom, CHAPTER_TIME_END, 40_000_000);
+    int_el(&mut atom, CHAPTER_FLAG_HIDDEN, 0);
+    int_el(&mut atom, CHAPTER_FLAG_ENABLED, 1);
     el(&mut atom, CHAPTER_DISPLAY, &disp);
     let mut ed = Vec::new();
+    int_el(&mut ed, EDITION_UID, 3);
+    int_el(&mut ed, EDITION_FLAG_HIDDEN, 0);
+    int_el(&mut ed, EDITION_FLAG_DEFAULT, 1);
+    int_el(&mut ed, EDITION_FLAG_ORDERED, 0);
     el(&mut ed, CHAPTER_ATOM, &atom);
     let mut ch = Vec::new();
     el(&mut ch, EDITION_ENTRY, &ed);
@@ -114,34 +178,59 @@ fn synthetic() -> Vec<u8> {
     let mut af = Vec::new();
     el_str(&mut af, FILE_NAME, "font.ttf");
     el_str(&mut af, FILE_MEDIA_TYPE, "font/ttf");
-    el_uint(&mut af, FILE_UID, 77);
+    int_el(&mut af, FILE_UID, 77);
     el(&mut af, FILE_DATA, &[9; 100]);
     let mut att = Vec::new();
     el(&mut att, ATTACHED_FILE, &af);
     el(&mut f, ATTACHMENTS, &att);
+    // Cues for a track the file does not have, so seeking still finds no cue
+    let mut pos = Vec::new();
+    int_el(&mut pos, CUE_TRACK, 9);
+    int_el(&mut pos, CUE_CLUSTER_POSITION, 7);
+    int_el(&mut pos, CUE_RELATIVE_POSITION, 3);
+    int_el(&mut pos, CUE_BLOCK_NUMBER, 1);
+    int_el(&mut pos, CUE_DURATION, 40);
+    let mut point = Vec::new();
+    int_el(&mut point, CUE_TIME, 1000);
+    el(&mut point, CUE_TRACK_POSITIONS, &pos);
+    let mut cues = Vec::new();
+    el(&mut cues, CUE_POINT, &point);
+    el(&mut f, CUES, &cues);
     // Cluster 1 (unknown size): keyframe SimpleBlock, BlockGroup with ReferenceBlock + duration
     write_id(&mut f, CLUSTER);
     write_unknown_size(&mut f, 1);
-    el_uint(&mut f, TIMESTAMP, 1000);
+    int_el(&mut f, TIMESTAMP, 1000);
     el(&mut f, SIMPLE_BLOCK, &block(1, 0, 0x80, &[0x65, 1, 2]));
     el(&mut f, SIMPLE_BLOCK, &block(2, 5, 0x80, &[0xAA; 10]));
     let mut g = Vec::new();
     el(&mut g, BLOCK, &block(1, 40, 0, &[0x41, 3]));
     el(&mut g, REFERENCE_BLOCK, &[0xD8]);
-    el_uint(&mut g, BLOCK_DURATION, 80);
+    int_el(&mut g, BLOCK_DURATION, 80);
+    int_el(&mut g, DISCARD_PADDING, 1000);
+    let mut more = Vec::new();
+    int_el(&mut more, BLOCK_ADD_ID, 1);
+    el(&mut more, BLOCK_ADDITIONAL, &[7, 7]);
+    let mut additions = Vec::new();
+    el(&mut additions, BLOCK_MORE, &more);
+    el(&mut g, BLOCK_ADDITIONS, &additions);
     el(&mut f, BLOCK_GROUP, &g);
     el(&mut f, SIMPLE_BLOCK, &block(9, 0, 0x80, &[1])); // unknown track: ignored
     // Cluster 2 (unknown size), ended by Tags
     write_id(&mut f, CLUSTER);
     write_unknown_size(&mut f, 8);
-    el_uint(&mut f, TIMESTAMP, 1120);
+    int_el(&mut f, TIMESTAMP, 1120);
     el(&mut f, SIMPLE_BLOCK, &block(1, 0, 0x80, &[0x65, 4]));
     let mut st = Vec::new();
     el_str(&mut st, TAG_NAME, "ARTIST");
     el_str(&mut st, TAG_STRING, "Nobody");
+    int_el(&mut st, TAG_DEFAULT, 1);
     let mut tg = Vec::new();
     let mut tgt = Vec::new();
-    el_uint(&mut tgt, TAG_TRACK_UID, 11);
+    int_el(&mut tgt, TARGET_TYPE_VALUE, 30);
+    int_el(&mut tgt, TAG_TRACK_UID, 11);
+    int_el(&mut tgt, TAG_EDITION_UID, 3);
+    int_el(&mut tgt, TAG_CHAPTER_UID, 5);
+    int_el(&mut tgt, TAG_ATTACHMENT_UID, 77);
     el(&mut tg, TARGETS, &tgt);
     el(&mut tg, SIMPLE_TAG, &st);
     let mut tags = Vec::new();
@@ -225,6 +314,63 @@ fn synthetic_file() {
     assert_synthetic_packets(&file, &bytes);
     assert_crc_mismatch_is_reported(&bytes);
     assert_seek_builds_an_index(&bytes);
+}
+
+/// Integer element data a byte longer than an integer can be, whose first 8 bytes state `v`.
+fn over_long(v: u64) -> Vec<u8> {
+    let mut data = vec![0; ebml::MAX_INT_LEN + 1];
+    data[..8].copy_from_slice(&v.to_be_bytes());
+    data
+}
+
+/// What a reader makes of a file: all that `open` parses, and every packet the `Demuxer` reads.
+fn read_all(bytes: &[u8]) -> String {
+    let file = open_with(bytes, &OpenOptions { index: true, verify_crc: true, index_limit: None });
+    let packets = Demuxer::from_slice(bytes).map(|demuxer| demuxer.collect::<Vec<_>>());
+    format!("{file:?}\n{packets:?}")
+}
+
+/// [`synthetic`] with its `target`-th integer element written by `write`, after a valid copy of it
+/// when `after_valid`.
+fn synthetic_with_one(target: usize, after_valid: bool, write: impl Fn(&mut Vec<u8>, u32)) -> Vec<u8> {
+    let written = Cell::new(0);
+    synthetic_with(|out, id, v| {
+        let i = written.replace(written.get() + 1);
+        if i != target || after_valid {
+            el_uint(out, id, v);
+        }
+        if i == target {
+            write(out, id);
+        }
+    })
+}
+
+/// Each integer element of [`synthetic`] in turn, made over-long (alone, or after a valid copy):
+/// the file reads exactly as it does with a Void of the same size in its place.
+#[test]
+fn an_integer_element_over_eight_bytes_reads_as_if_it_were_not_there() {
+    let ids = RefCell::new(Vec::new());
+    synthetic_with(|out, id, v| {
+        ids.borrow_mut().push(id);
+        el_uint(out, id, v);
+    });
+    let mut wrong = Vec::new();
+    for (target, &id) in ids.borrow().iter().enumerate() {
+        for after_valid in [false, true] {
+            // a Void of the same size (its ID and size take a byte each) keeps every offset
+            let absent = read_all(&synthetic_with_one(target, after_valid, |out, id| {
+                let mut element = Vec::new();
+                el(&mut element, id, &over_long(0));
+                el(out, VOID, &vec![0; element.len() - 2]);
+            }));
+            for first in [0, 1, 256] {
+                if read_all(&synthetic_with_one(target, after_valid, |out, id| el(out, id, &over_long(first)))) != absent {
+                    wrong.push(format!("integer {target} (0x{id:X}), after a valid copy: {after_valid}, first 8 bytes stating {first}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "over-long integers read differently from a file without them:\n{}", wrong.join("\n"));
 }
 
 /// A file with a track for each of `entries`, the bodies of its `TrackEntry` elements, and one
