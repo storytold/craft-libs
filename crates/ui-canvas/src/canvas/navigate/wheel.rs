@@ -35,6 +35,7 @@ impl WheelAction {
             WheelAction::Zoom(factor) => WheelAction::Zoom(1.0 / factor),
             WheelAction::SnapZoom(steps) => WheelAction::SnapZoom(-steps),
             pan @ WheelAction::Pan(_) => pan,
+            WheelAction::Page(notches, line) => WheelAction::Page(notches, line),
         }
     }
 }
