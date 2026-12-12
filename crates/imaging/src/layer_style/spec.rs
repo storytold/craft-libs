@@ -125,7 +125,10 @@ impl EffectSpec {
     ///   knocksOut Layer Knocks Out Drop Shadow. Defaults: Multiply, #000000, 75, 120, true, 5, 0,
     ///   5, Linear, antiAlias false, 0, true.
     /// - Inner Shadow: as Drop Shadow with choke Choke 0..100 % in place of Spread and no
-    ///   knocksOut. Defaults: Multiply, #000000, 75, 120, true, 5, choke 0, 5, Linear, false, 0.
+    ///   knocksOut, under two group titles: structure Structure (Blend Mode to Size) and quality
+    ///   Quality (Contour and Noise), photocraft#15895. Defaults: Multiply, #000000, 75, 120, true,
+    ///   5, choke 0, 5, Linear, false, 0, and `localAngle` 90, the angle a new instance shows once
+    ///   Use Global Light is off.
     /// - Outer Glow (Technique before Spread and Range after Contour, Photoshop's order, #6698;
     ///   Noise right under Opacity and the three group headings, photocraft#14944): heading
     ///   structure Structure; blend; opacity 0..100 %; noise 0..100 %; color; heading elements
@@ -206,6 +209,7 @@ impl EffectSpec {
             EffectKind::InnerShadow => (
                 "Inner Shadow",
                 vec![
+                    field("structure", "Structure", FieldKind::Heading),
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("color", "Color", FieldKind::Color),
                     field("opacity", "Opacity", percent()),
@@ -214,6 +218,7 @@ impl EffectSpec {
                     field("distance", "Distance", slider(0.0, 300.0, Pixels)),
                     field("choke", "Choke", percent()),
                     field("size", "Size", slider(0.0, 250.0, Pixels)),
+                    field("quality", "Quality", FieldKind::Heading),
                     field("contour", "Contour", contour("antiAlias")),
                     field("noise", "Noise", percent()),
                 ],
@@ -222,6 +227,7 @@ impl EffectSpec {
                     ("color", hex("#000000")),
                     ("opacity", num(75.0)),
                     ("angle", num(120.0)),
+                    ("localAngle", num(90.0)),
                     ("useGlobalLight", StyleValue::Bool(true)),
                     ("distance", num(5.0)),
                     ("choke", num(0.0)),
