@@ -246,11 +246,30 @@ pub fn open(w: &mut W, c: &ContentControl) {
     }
     on(w, "w:temporary", c.temporary);
     on(w, "w:showingPlcHdr", c.showing_placeholder);
+    let mut wrote_binding = false;
+    if let Some(db) = &c.data_binding {
+        let mut attrs = Vec::new();
+        if !db.xpath.is_empty() {
+            attrs.push(("w:xpath", db.xpath.as_str()));
+        }
+        if !db.store_item_id.is_empty() {
+            attrs.push(("w:storeItemID", db.store_item_id.as_str()));
+        }
+        if !db.prefix_mappings.is_empty() {
+            attrs.push(("w:prefixMappings", db.prefix_mappings.as_str()));
+        }
+        if !attrs.is_empty() {
+            w.empty("w:dataBinding", &attrs);
+            wrote_binding = true;
+        }
+    }
+    let is_el = |x: &str, name: &str| x.strip_prefix(name).is_some_and(|rest| rest.starts_with([' ', '\t', '\r', '\n', '/', '>']));
     // Kept elements of the schema's sequence before the type, then the type, then the rest.
-    let early = |x: &&String| {
-        ["<w:dataBinding", "<w:label", "<w:tabIndex"].iter().any(|n| x.strip_prefix(n).is_some_and(|rest| rest.starts_with([' ', '/', '>'])))
-    };
+    let early = |x: &&String| ["<w:dataBinding", "<w:label", "<w:tabIndex"].iter().any(|n| is_el(x, n));
     for x in c.extra.iter().filter(early) {
+        if wrote_binding && is_el(x, "<w:dataBinding") {
+            continue;
+        }
         w.raw(x);
     }
     if c.radio_state().is_none() {
