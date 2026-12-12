@@ -2782,7 +2782,9 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
     let windows = Windows::new();
     let host = WindowHost::of(&windows.ctx);
     let field = named_id("child_field");
-    let focus_field = Cell::new(false);
+    let editor = named_id("child_editor");
+    let focus = Cell::new(None);
+    let editor_focused = Cell::new(false);
     let copied = Cell::new((false, false));
     let frame = || {
         copied.set((false, false));
@@ -2793,9 +2795,12 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
                 let ctx = cui.ctx().clone();
                 widget(cui, field);
                 register_stop(&ctx, Stop::new(field, KeyUse::of(Input::Text)));
-                if focus_field.take() {
-                    craft_ui::runtime::focus::request(&ctx, FocusTarget::Id(field));
+                widget(cui, editor);
+                register_stop(&ctx, Stop::new(editor, KeyUse::of(Input::Editor).with_chrome_key(true)));
+                if let Some(id) = focus.take() {
+                    craft_ui::runtime::focus::request(&ctx, FocusTarget::Id(id));
                 }
+                editor_focused.set(craft_ui::runtime::focus::has(&ctx, editor));
                 copied.set((root_copy, intents_of(&ctx, Some(field), false).take(copy.clone())));
             });
         });
@@ -2808,7 +2813,7 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
     }
     assert_eq!(host.key_window(), child(), "the focused child window has the keys");
     assert!(!host.typing(), "nothing is focused in it yet");
-    focus_field.set(true);
+    focus.set(Some(field));
     for _ in 0..3 {
         frame();
     }
@@ -2817,6 +2822,14 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
     host.key_equivalent(host.key_window(), KeyEquivalent::Copy);
     frame();
     assert_eq!(copied.get(), (false, true), "the key equivalent reaches the child's field only");
+
+    focus.set(Some(editor));
+    for _ in 0..3 {
+        frame();
+    }
+    assert_eq!(host.key_window(), child(), "the child's editor still has the keys");
+    assert!(editor_focused.get(), "the document editor owns focus");
+    assert!(!host.typing(), "the document editor does not take the text field's shortcut routing");
 
     windows.root_info(focused(true));
     windows.child_info(focused(false));

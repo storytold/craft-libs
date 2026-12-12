@@ -405,10 +405,9 @@ impl WindowHost {
         viewports::key_window(&self.ctx)
     }
 
-    /// Whether a text field has the keys in [`key_window`](Self::key_window), as its last pass ended: the focused
-    /// stop types text, or egui focus is on a text edit the app drew itself.
+    /// Whether a text field has the keys in [`key_window`](Self::key_window), as its last pass ended.
     pub fn typing(&self) -> bool {
-        crate::runtime::focus::typing(&self.ctx, self.key_window())
+        crate::runtime::focus::typing_in_field(&self.ctx, self.key_window())
     }
 
     /// The window a native menu's key equivalent goes to as a key press: the [`key_window`](Self::key_window), except
