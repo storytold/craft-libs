@@ -273,6 +273,15 @@ Breaking (migrate as shown):
 
 - Decode ProRes alpha coded only for the visible lines of a partial bottom row, preserving full-buffer terminal-difference compatibility.
 
+### craft-ui-contract: UTF-16 text insertion budgets
+
+- `TextOptions::max_utf16_units` adds an optional UTF-16 insertion budget; the default is unbounded and the existing
+  character limit keeps its meaning. Supplementary characters remain whole when an insertion is cut to the budget.
+- Source compatibility: `TextOptions` is a public exhaustive struct, so consumers constructing every field explicitly
+  must add `max_utf16_units: None` or use `..TextOptions::default()`. Default-based construction is unchanged.
+- Ordinary IME commits record their actual displayed-text splice before deferred accessibility selections replay,
+  including commits whose preedit suffix is removed by the budget.
+
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,

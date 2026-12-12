@@ -1777,6 +1777,48 @@ fn an_unchanged_ime_commit_preserves_a_selection_inside_the_preedit() {
     }
 }
 
+/// A truncated identical commit preserves selection of the prefix that is still displayed.
+#[trial]
+fn a_truncated_identical_ime_commit_preserves_a_selection_inside_its_retained_prefix() {
+    for (limit, marked, expected) in [(2, "abc", "Yb"), (3, "😀bc", "Yb")] {
+        for (anchor, focus) in [(0, 1), (1, 0)] {
+            let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(limit), ..TextOptions::default() }, false);
+            value.borrow_mut().clear();
+            fixture.settle();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: marked.into(), active_range_chars: None })]).settle();
+            let mut events = vec![Event::Ime(egui::ImeEvent::Commit(marked.into()))];
+            events.extend(select(&fixture, id, anchor, focus));
+            events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+            fixture.frame(events).settle();
+            assert_eq!(&*value.borrow(), expected, "preedit {marked:?}, selection {anchor}..{focus}");
+        }
+    }
+}
+
+/// A commit may equal the preedit before the budget is applied but remove all or part of it afterwards.
+#[trial]
+fn an_ime_commit_cut_by_the_utf16_budget_maps_the_reported_selection_past_the_preedit() {
+    for (limit, marked, expected) in [(4, "😀", "aYc"), (5, "😀Z", "a😀Yc")] {
+        for backwards in [false, true] {
+            let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(limit), ..TextOptions::default() }, false);
+            *value.borrow_mut() = "abc".into();
+            fixture.settle();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            let at = select(&fixture, id, 1, 1);
+            fixture.frame(at).settle();
+            fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: marked.into(), active_range_chars: None })]).settle();
+            let start = 1 + marked.chars().count();
+            let (anchor, focus) = if backwards { (start + 1, start) } else { (start, start + 1) };
+            let mut events = vec![Event::Ime(egui::ImeEvent::Commit(marked.into()))];
+            events.extend(select(&fixture, id, anchor, focus));
+            events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+            fixture.frame(events).settle();
+            assert_eq!(&*value.borrow(), expected, "the reported b stays selected, limit {limit}, backwards {backwards}");
+        }
+    }
+}
+
 #[trial]
 fn a_selection_keeps_out_text_inserted_at_its_end() {
     let (mut fixture, value, id) = field(TextOptions::default(), false);
@@ -2352,4 +2394,87 @@ fn editor_access_requests_keep_their_places_among_keys_and_text() {
         ],
         "each access request follows the keys and text that precede it"
     );
+}
+
+/// The 240-code-unit boundary accepts a whole-character prefix through the actual paste route.
+#[trial]
+fn a_240_unit_paste_preserves_complete_characters_and_the_caret() {
+    for (input, expected) in [
+        ("A".repeat(600), "A".repeat(240)),
+        ("ä".repeat(300), "ä".repeat(240)),
+        ("字".repeat(300), "字".repeat(240)),
+        (format!("{}{}", "😀".repeat(150), "Z".repeat(10)), "😀".repeat(120)),
+    ] {
+        let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(240), ..TextOptions::default() }, false);
+        value.borrow_mut().clear();
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(vec![Event::Paste(input)]).settle();
+        assert_eq!(&*value.borrow(), &expected);
+        fixture.frame(vec![Event::Text("Q".into())]).settle();
+        assert_eq!(&*value.borrow(), &expected, "later input cannot displace the accepted prefix");
+        fixture.frame(vec![key_press(egui::Key::Backspace, egui::Modifiers::NONE)]).settle();
+        let mut shorter = expected;
+        shorter.pop();
+        assert_eq!(&*value.borrow(), &shorter, "the caret follows the accepted whole characters");
+    }
+}
+
+#[trial]
+fn a_utf16_budget_preserves_existing_text_and_refuses_a_partial_pair_prefix() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(240), ..TextOptions::default() }, false);
+    *value.borrow_mut() = "A".repeat(200);
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 200, 200)).settle();
+    fixture.frame(vec![Event::Paste("B".repeat(200))]).settle();
+    let expected = format!("{}{}", "A".repeat(200), "B".repeat(40));
+    assert_eq!(&*value.borrow(), &expected);
+    fixture.frame(vec![Event::Text("C".repeat(200))]).settle();
+    assert_eq!(&*value.borrow(), &expected);
+
+    *value.borrow_mut() = "A".repeat(239);
+    fixture.settle();
+    fixture.frame(select(&fixture, id, 0, 0)).settle();
+    fixture.frame(vec![Event::Paste("😀Z".into())]).settle();
+    assert_eq!(&*value.borrow(), &"A".repeat(239), "an unfitting first character does not admit a later one");
+}
+
+#[trial]
+fn a_field_without_a_utf16_budget_keeps_the_existing_character_semantics() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    value.borrow_mut().clear();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let input = "😀".repeat(240);
+    fixture.frame(vec![Event::Paste(input.clone())]).settle();
+    assert_eq!(&*value.borrow(), &input);
+    assert_eq!(value.borrow().encode_utf16().count(), 480);
+}
+
+#[trial]
+fn a_deferred_selection_survives_a_truncated_ime_commit_across_a_same_field_press() {
+    for backwards in [false, true] {
+        let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(3), ..TextOptions::default() }, false);
+        *value.borrow_mut() = "bc".into();
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(select(&fixture, id, 0, 0)).settle();
+        fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "ab".into(), active_range_chars: None })]).settle();
+        let bounds = node(&fixture, id.accesskit_id()).expect("the field").bounds().expect("the field bounds");
+        let at = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        let (anchor, focus) = if backwards { (3, 2) } else { (2, 3) };
+        let mut events = vec![
+            // A press defers later events: commit first, leaving only the access requests to replay.
+            Event::Ime(egui::ImeEvent::Commit("ab".into())),
+            Event::PointerMoved(at),
+            Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        ];
+        events.extend(select(&fixture, id, anchor, focus));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+        fixture.frame(events);
+        assert_eq!(&*value.borrow(), "abc", "the commit runs before the deferred requests");
+        fixture.settle();
+        assert_eq!(&*value.borrow(), "aYc", "the original b remains selected, backwards {backwards}");
+    }
 }
