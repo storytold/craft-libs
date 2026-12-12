@@ -130,11 +130,21 @@ pub(super) struct Session<Id> {
     filter: LayerFilter,
     /// Whether the previous rows pass had no matches, even while its search was unfocused.
     no_matches: bool,
+    /// The layer of each row shown, at its visible rect, in the last pass of the panel's own mask thumbnail drag.
+    mask_rows: Vec<(Id, egui::Rect)>,
 }
 
 impl<Id> Default for Session<Id> {
     fn default() -> Self {
-        Session { anchor: None, produced: Vec::new(), menu: None, sweeps: None, filter: LayerFilter::default(), no_matches: false }
+        Session {
+            anchor: None,
+            produced: Vec::new(),
+            menu: None,
+            sweeps: None,
+            filter: LayerFilter::default(),
+            no_matches: false,
+            mask_rows: Vec::new(),
+        }
     }
 }
 

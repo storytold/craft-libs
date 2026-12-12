@@ -294,6 +294,9 @@ struct Session {
     /// The last pointer position the source viewport saw up to the release, where the release is placed (outside
     /// that window, its last position there).
     last_pointer: Option<Pos2>,
+    /// Where the source window lay on the desktop when it saw `last_pointer`, so another window places the release
+    /// even when the source window moves before the session ends.
+    last_origin: Option<Pos2>,
     /// What the topmost target under the release refused, which a release no target took reports.
     refused: Option<Arc<dyn Any + Send + Sync>>,
 }
@@ -315,8 +318,12 @@ struct Ended {
     values: Vec<Arc<dyn Any + Send + Sync>>,
     /// `None` when no target took the drop.
     op: Option<DropOperation>,
-    /// The release point, in screen space.
+    /// The release point, in screen space of `viewport`'s window.
     at: Pos2,
+    /// The session's window, whose space `at` lies in.
+    viewport: ViewportId,
+    /// Where `viewport`'s window lay on the desktop at the release, so another window places `at` even after it moved.
+    origin: Option<Pos2>,
     /// What the topmost target under a release no target took refused.
     refused: Option<Arc<dyn Any + Send + Sync>>,
     frame: u64,
@@ -446,6 +453,7 @@ pub fn start(
                 hovering_next: Vec::new(),
                 began,
                 last_pointer: None,
+                last_origin: None,
                 refused: None,
             });
             // The end of the last drag stays readable until the frame after it, which may be this drag's first.
@@ -501,13 +509,15 @@ pub fn started(ctx: &Context) -> u64 {
     board(ctx, |board| board.started)
 }
 
-type DragState = (u64, Option<(usize, Vec<usize>, Option<u64>, bool)>);
+type DragState = (u64, Option<(usize, Vec<usize>, Option<u64>, bool)>, Option<u64>);
 
 /// What a drag reader sees of the session, as the tracked input `Drag` compares it: the sessions started,
-/// the payloads of the running one, and the state of any deferred delivery.
+/// the payloads of the running one, the state of any deferred delivery, and the frame of the last end while
+/// [`ended_with`] still reads it, so a view that read the end runs again once it no longer does.
 pub(crate) fn state(ctx: &Context) -> DragState {
     let frame = pass::root_frame_nr(ctx);
     board(ctx, |board| {
+        let ended = board.ended.as_ref().filter(|ended| ended.frame + 1 == frame).map(|ended| ended.frame);
         let payloads = board.session.as_ref().map(|session| {
             (
                 Arc::as_ptr(&session.payload) as *const () as usize,
@@ -516,7 +526,7 @@ pub(crate) fn state(ctx: &Context) -> DragState {
                 session.dropped == Some(frame),
             )
         });
-        (board.started, payloads)
+        (board.started, payloads, ended)
     })
 }
 
@@ -733,6 +743,7 @@ fn os_session(files: Vec<OsFile>, viewport: ViewportId, frame: u64) -> Session {
         hovering_next: Vec::new(),
         began: frame,
         last_pointer: None,
+        last_origin: None,
         refused: None,
     }
 }
@@ -984,6 +995,8 @@ pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperatio
         return false;
     }
     let source = source_viewport(ctx);
+    let origin = source.and_then(|source| WindowHost::of(ctx).to_desktop(source, Pos2::ZERO));
+    let local = board(ctx, |board| board.session.as_ref().is_some_and(|session| session.local_release.is_some() && session.viewport == viewport));
     // A drop taken in another window lies in that window's space; the source reads it in its own.
     let pointer = session_pointer(ctx).map(|pos| match source {
         Some(source) if source != viewport => WindowHost::of(ctx).offset_between(viewport, source).map_or(pos, |by| pos + by),
@@ -997,7 +1010,10 @@ pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperatio
         session.taken = true;
         let values = std::iter::once(&session.payload).chain(&session.also).filter(|value| (***value).type_id() == payload).cloned().collect();
         let at = session.dropped_at.or(pointer).unwrap_or_default();
-        board.ended = Some(Ended { source: session.source, values, op: Some(op), at, refused: None, frame });
+        // A same-window release lies where the source window lay at the release; a drop from another window was placed
+        // in the source's space where it lies now.
+        let origin = if local { session.last_origin } else { origin };
+        board.ended = Some(Ended { source: session.source, values, op: Some(op), at, viewport: session.viewport, origin, refused: None, frame });
         true
     })
 }
@@ -1195,6 +1211,26 @@ pub(crate) fn ended<P: Clone + 'static>(ctx: &Context, source: Id) -> Option<Dra
     })
 }
 
+/// How the drag that carried a payload of type `P` ended at a release in the previous frame, whatever component started
+/// it: the drop's operation (`None` when no target took it), the release point in the space of `layer` and the payload.
+/// `None` after a cancel, and in another window when the release point cannot be placed in it. For code without the source's `Cx`, which tells its own drags apart by what the payload
+/// carries.
+pub fn ended_with<P: Clone + 'static>(ctx: &Context, layer: Layer) -> Option<(Option<DropOperation>, Pos2, P)> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
+    let frame = pass::root_frame_nr(ctx);
+    let (op, at, from, origin, payload) = board(ctx, |board| {
+        let ended = board.ended.as_ref().filter(|ended| ended.frame + 1 == frame)?;
+        let payload = ended.values.iter().find_map(|value| value.downcast_ref::<P>().cloned())?;
+        Some((ended.op, ended.at, ended.viewport, ended.origin, payload))
+    })?;
+    // A drag that ended in another window lies in that window's space, where it lay at the release; the reader reads it
+    // in its own, or not at all when either window has no place on the desktop.
+    let viewport = pass::current_viewport(ctx);
+    let at = if from == viewport { at } else { at + (origin? - WindowHost::of(ctx).to_desktop(viewport, Pos2::ZERO)?) };
+    let at = areas::layer_map(ctx, layer).map_or(at, |map| map.to_layer(at));
+    Some((op, at, payload))
+}
+
 /// The end hook: resolves this pass's registrations for the next pass, records the mark, requests the cursor,
 /// and ends the session once its button is up. The session ends in the source window; when a target in another
 /// window holds the drop, it waits there for one more frame so that window's pass takes it.
@@ -1243,6 +1279,7 @@ pub(crate) fn end_pass(ctx: &Context) {
         .is_none_or(|(os, button, dropped)| if os { dropped != Some(frame) } else { button_held(ctx, button) });
     let source = source_viewport(ctx);
     let is_source = source == Some(viewport);
+    let origin = source.and_then(|source| WindowHost::of(ctx).to_desktop(source, Pos2::ZERO));
     if is_source {
         windows::note_source_pointer(ctx, viewport, pointer::frame_raw(ctx).pos);
     }
@@ -1260,8 +1297,9 @@ pub(crate) fn end_pass(ctx: &Context) {
     let running = board(ctx, |board| {
         if let Some(session) = &mut board.session {
             // Kept from the release on: a session a target in another window holds reports where it was let go.
-            if is_source && session.released.is_none() {
-                session.last_pointer = release.or(session.last_pointer);
+            if is_source && session.released.is_none() && release.is_some() {
+                session.last_pointer = release;
+                session.last_origin = origin;
             }
             if let Some((_, refused)) = refused {
                 session.refused = refused;
@@ -1277,7 +1315,16 @@ pub(crate) fn end_pass(ctx: &Context) {
                 if !session.taken && !session.os {
                     let values = std::iter::once(&session.payload).chain(&session.also).cloned().collect();
                     let at = session.last_pointer.unwrap_or_default();
-                    board.ended = Some(Ended { source: session.source, values, op: None, at, refused: session.refused.clone(), frame });
+                    board.ended = Some(Ended {
+                        source: session.source,
+                        values,
+                        op: None,
+                        at,
+                        viewport: session.viewport,
+                        origin: session.last_origin,
+                        refused: session.refused.clone(),
+                        frame,
+                    });
                 }
                 let next = std::mem::take(&mut session.hovering_next);
                 board.session = (!next.is_empty()).then(|| os_session(next, viewport, frame));

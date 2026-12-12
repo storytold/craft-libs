@@ -139,6 +139,60 @@ fn a_mask_thumbnail_dropped_on_another_layer_moves_the_mask_there() {
     assert_eq!(mask_drops(&seen), [], "Levels 1 has a layer mask already");
 }
 
+/// The mask releases among the events reported since the last call: the layer, the mask and the row's layer, with
+/// whether a drop was reported too.
+fn mask_releases(seen: &Seen) -> (Vec<(u32, LayerPart, u32)>, bool) {
+    let events: Vec<_> = seen.borrow_mut().drain(..).collect();
+    let dropped = events.iter().any(|event| matches!(event, LayersEvent::Drop(_)));
+    let releases = events
+        .into_iter()
+        .filter_map(|event| match event {
+            LayersEvent::MaskReleased { layer, part, over, .. } => Some((layer, part, over)),
+            _ => None,
+        })
+        .collect();
+    (releases, dropped)
+}
+
+/// A mask thumbnail released over a row with no drop, onto its own row or onto a row that takes no mask, reports the
+/// mask and that row; a drop that is taken reports only the drop.
+#[trial]
+fn a_mask_thumbnail_released_over_a_row_without_a_drop_reports_its_mask() {
+    let (mut fixture, seen, _) = rig();
+    let from = mask_thumb(&fixture, MASKED);
+    seen.borrow_mut().clear();
+    drag_onto(&mut fixture, from, "Masked");
+    assert_eq!(mask_releases(&seen), (vec![(MASKED, LayerPart::LayerMask, MASKED)], false), "onto its own row");
+    drag_onto(&mut fixture, from, "Levels 1");
+    assert_eq!(mask_releases(&seen), (vec![(MASKED, LayerPart::LayerMask, 5)], false), "Levels 1 has a layer mask already");
+    drag_onto(&mut fixture, from, "Title");
+    assert_eq!(mask_releases(&seen), (vec![], true), "Title takes the mask");
+    // The release counts where the button went up, though the pointer moves on in the same frame.
+    let own = node(&fixture, "Masked").center();
+    let beside = Pos2::new(PANEL.x + 40.0, own.y);
+    fixture.drag_hold_at(from, own - from);
+    fixture.frame(vec![pointer::release(own), pointer::moved(beside)]).idle(2);
+    assert_eq!(mask_releases(&seen), (vec![(MASKED, LayerPart::LayerMask, MASKED)], false), "released on its own row, then moved away");
+    fixture.drag_hold_at(from, beside - from);
+    fixture.frame(vec![pointer::release(beside), pointer::moved(own)]).idle(2);
+    assert_eq!(mask_releases(&seen), (vec![], false), "released beside the panel, then moved onto its own row");
+}
+
+/// A mask thumbnail drag released away from the rows, or cancelled with Escape over a row, reports no release.
+#[trial]
+fn a_mask_thumbnail_drag_away_from_the_rows_or_escaped_reports_no_release() {
+    let (mut fixture, seen, _) = rig();
+    let from = mask_thumb(&fixture, MASKED);
+    let own = node(&fixture, "Masked").center();
+    seen.borrow_mut().clear();
+    drag_to(&mut fixture, from, Pos2::new(PANEL.x + 40.0, own.y));
+    assert_eq!(mask_releases(&seen), (vec![], false), "released beside the panel");
+    fixture.drag_hold_at(from, own - from);
+    fixture.key(egui::Key::Escape, Modifiers::NONE).idle(2);
+    fixture.release_at(own).idle(2);
+    assert_eq!(mask_releases(&seen), (vec![], false), "Escape over its own row");
+}
+
 /// A drag from another panel's row, whose `ListDrag` the target panel takes as the host's payload, is reported with the
 /// place `LayerMove` encodes: onto the group `Into` it, between two sibling rows `Before` the lower; onto a layer the
 /// host's `accepts` refuses it is not reported.
