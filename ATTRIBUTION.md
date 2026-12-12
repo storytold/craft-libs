@@ -278,3 +278,14 @@ their provenance in their headers.
 The media catalog tests generate their OP-Atom files and Broadcast Wave recordings at runtime with Craft-Libs writers and synthetic samples, under MIT OR Apache-2.0. The catalog uses [rusqlite](https://github.com/rusqlite/rusqlite) and libsqlite3-sys (MIT), which bundles [SQLite](https://sqlite.org/copyright.html) (public domain). File digests use the existing [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) dependency. Versions are pinned in Cargo.lock and the SQLite dependency notices are in NOTICE.
 
 The OP-Atom rename regression in `crates/aaf/src/aaf/tests.rs` generates its AAF edits and both mono MXFs at runtime from literal identifiers and synthetic PCM samples. The fixture generator and inputs are original Craft-Libs test material under MIT OR Apache-2.0.
+
+## Indexed ILBM and CRNG recovery tests
+
+`crates/image-codecs/tests/it/iff_crng.rs` generates its own ILBM containers,
+planar pixels, palettes, masks, compression records and CRNG data from literal
+and procedural inputs. The generator and inputs are original contribution
+material, authored with Codex, under MIT OR Apache-2.0. No historical artwork,
+external decoder output or application assets are embedded. The format source
+is the public EA ILBM specification, January 17, 1986 with October 1988 CRNG
+update, BMHD/CMAP/BODY/CRNG sections:
+<https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap>.
