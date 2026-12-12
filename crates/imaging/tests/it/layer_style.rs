@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_behavior::EditEvent;
+use craft_behavior::{EditEvent, Mixed};
 use craft_imaging::layer_style::{
     EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams,
     StyleValue,
@@ -112,6 +112,38 @@ fn the_selected_stroke_plus_inserts_an_independent_copy_above_its_source() {
     assert_eq!(host.draft.page, LayerStylePage::Effect(copy_id));
     host.draft.set_param(copy_id, "size", StyleValue::Number(7.0));
     assert_eq!(host.draft.style.effect(blue.id), Some(&blue));
+}
+
+#[trial]
+fn an_inline_check_shares_the_select_row_and_edits_independently() {
+    let overlay = instance(1, EffectKind::GradientOverlay, true);
+    let id = overlay.id;
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![overlay], ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(id);
+    let mut spec = EffectSpec::photoshop(EffectKind::GradientOverlay);
+    spec.fields.insert(1, EffectField { key: "dither".into(), label: "Dither".into(), kind: FieldKind::InlineCheck });
+    spec.defaults.set("dither", StyleValue::Bool(false));
+
+    let (mut fixture, host) = rig_of(host(draft, vec![spec]));
+    let blend = one(&fixture, Role::COMBO_BOX, "Blend Mode");
+    let dither = one(&fixture, Role::CHECK_BOX, "Dither");
+    assert!(blend.rect.right() <= dither.rect.left(), "Dither follows Blend Mode horizontally");
+    assert!(blend.rect.y_range().contains(dither.center().y), "Dither shares the Blend Mode row");
+    assert_eq!(fixture.tree().toggled_of(dither.node), Some(Mixed::Same(false)));
+    assert!(host.borrow().edits.is_empty(), "drawing the default emits no edit");
+
+    fixture.click(&dither);
+    {
+        let host = host.borrow();
+        let params = &host.draft.style.effect(id).unwrap().params;
+        assert_eq!(params.bool("dither"), Some(true));
+        assert_eq!(params.get("blend"), None);
+        assert!(matches!(host.edits.as_slice(), [EditEvent::Set { .. }]));
+    }
+
+    focus(&mut fixture, &dither);
+    fixture.key(Key::Space, Modifiers::NONE);
+    assert_eq!(host.borrow().draft.style.effect(id).unwrap().params.bool("dither"), Some(false));
 }
 
 fn size_spec(kind: EffectKind) -> EffectSpec {

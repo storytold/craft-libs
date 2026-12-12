@@ -1,4 +1,4 @@
-//! The effect page: one field per entry of the effect's [`EffectSpec`], drawn by kind.
+//! The effect page: fields from the effect's [`EffectSpec`], drawn by kind and grouped into rows.
 
 use craft_behavior::{EditEvent, EditEvents, Mixed, NumberCodec};
 use craft_color_ui::gradient::GradientStops;
@@ -144,14 +144,10 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
         let shown = input.instance.params.over(&input.spec.defaults);
         let is_heading = |field: &EffectField| matches!(field.kind, FieldKind::Heading);
         let mut runs = input.spec.fields.split(is_heading);
-        for field in runs.next().unwrap_or_default() {
-            field_row(ui, input, field, &shown, &mut out);
-        }
+        field_rows(ui, input, runs.next().unwrap_or_default(), &shown, &mut out);
         for (heading, rows) in input.spec.fields.iter().filter(|field| is_heading(field)).zip(runs) {
             Section::fixed(field_label(input, heading)).strength(HeaderStrength::Caption).id_salt(heading.key.as_ref()).show(ui, |ui, _| {
-                for field in rows {
-                    field_row(ui, input, field, &shown, &mut out);
-                }
+                field_rows(ui, input, rows, &shown, &mut out);
             });
         }
         Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
@@ -164,6 +160,22 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
         });
     });
     out
+}
+
+fn field_rows(ui: &mut Ui, input: &PageInput<'_>, fields: &[EffectField], shown: &StyleParams, out: &mut PageOutput) {
+    let mut fields = fields.iter().peekable();
+    while let Some(field) = fields.next() {
+        if matches!(field.kind, FieldKind::Blend | FieldKind::Choice(_))
+            && let Some(check) = fields.next_if(|next| matches!(next.kind, FieldKind::InlineCheck))
+        {
+            Row::new().id_salt(field.key.as_ref()).fill_width().wrap(true).show(ui, |ui, _| {
+                field_row(ui, input, field, shown, out);
+                field_row(ui, input, check, shown, out);
+            });
+        } else {
+            field_row(ui, input, field, shown, out);
+        }
+    }
 }
 
 /// The label of `field`: the installed word for a built-in key, else the spec's own.
@@ -392,7 +404,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 out.contour_action = field.action;
             }
         }
-        FieldKind::Check => {
+        FieldKind::Check | FieldKind::InlineCheck => {
             let check = Checkbox::new(Bind::given(shown.bool(key).unwrap_or(false))).label(label.clone()).id_salt(key).show(ui);
             push_edit(&mut out.edit, style_edit(&check, input.style, |v| param(StyleValue::Bool(*v))));
         }
@@ -408,7 +420,7 @@ fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s E
     let wrong = |key: &str, ok: fn(&StyleValue) -> bool| params.get(key).is_some_and(|v| !ok(v));
     spec.fields.iter().find(|field| match &field.kind {
         FieldKind::Slider { .. } | FieldKind::Angle => wrong(&field.key, |v| matches!(v, StyleValue::Number(_))),
-        FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
+        FieldKind::Check | FieldKind::InlineCheck => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
         FieldKind::Color => wrong(&field.key, |v| matches!(v, StyleValue::Color(_))),
         FieldKind::Gradient => wrong(&field.key, |v| matches!(v, StyleValue::Gradient(_))),
         FieldKind::Blend | FieldKind::Choice(_) | FieldKind::GradientMethod | FieldKind::Pattern => {
