@@ -7,7 +7,7 @@
 
 use craft_behavior::IconId;
 use craft_keymap::{CommandRef, Platform, mnemonic};
-use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::contract::{Props as _, Show as _, TooltipSpec};
 use craft_ui::display::Divider;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::env::Env;
@@ -230,7 +230,8 @@ impl<'a> Rows<'a> {
                     // The app's content in place of the children: it is drawn while open, so the row opens while enabled.
                     let draw = self.custom.unwrap_or(&|_, _| {});
                     let key = key.as_deref().unwrap_or(content.as_str());
-                    Menu::submenu_row_keyed(ui, label.label, key, *enabled, label.hidden, |ui, _| {
+                    let head = self.submenu_head(ui, &label, Some(key), *enabled);
+                    Menu::show_submenu_for(ui, label.label, head, |ui, _| {
                         // An idle open menu replays the bar, which would keep the content of the last run. Asking for the next
                         // pass runs the bar again, so the drawer runs every frame the submenu is open, as documented.
                         frame::request_repaint(ui.ctx());
@@ -239,16 +240,9 @@ impl<'a> Rows<'a> {
                 }
                 Node::Submenu { children, enabled, key, open_with_disabled_children, .. } => {
                     let live = *enabled && !children.is_empty() && (*open_with_disabled_children || !is_dead(children, self.custom.is_some()));
-                    if let Some(key) = key {
-                        Menu::submenu_row_keyed(ui, label.label, key.as_str(), live, label.hidden, |ui, _| self.show(ui, children, &text.children));
-                    } else if !live {
-                        let mut row = MenuItem::submenu(label.label).enabled(false);
-                        if let Some(letter) = label.hidden {
-                            row = row.mnemonic(letter);
-                        }
-                        row.show(ui);
-                    } else {
-                        Menu::submenu_row_lettered(ui, label.label, true, label.hidden, |ui, _| self.show(ui, children, &text.children));
+                    let head = self.submenu_head(ui, &label, key.as_deref(), live);
+                    if live || key.is_some() {
+                        Menu::show_submenu_for(ui, label.label, head, |ui, _| self.show(ui, children, &text.children));
                     }
                 }
                 Node::Heading(text) => {
@@ -259,12 +253,25 @@ impl<'a> Rows<'a> {
         }
     }
 
+    fn submenu_head(&self, ui: &mut Ui, label: &Shown, key: Option<&str>, enabled: bool) -> craft_ui::menu::MenuItemOutput {
+        let mut row = MenuItem::submenu(label.label.clone()).enabled(enabled).no_icon(!self.icons).compact(self.compact);
+        if let Some(key) = key {
+            row = row.automation_key(key.to_owned());
+        }
+        if let Some(letter) = label.hidden {
+            row = row.mnemonic(letter);
+        }
+        row.show(ui)
+    }
+
     fn item(&self, ui: &mut Ui, item: &Item, label: Shown, shortcut: Option<String>) {
         let builtin = Builtin::of(&item.command);
         let row = match builtin {
-            Some(Builtin::Quit | Builtin::Minimize) => local(item, label, shortcut),
-            _ => command_row(ui, item, label, shortcut).no_icon(!self.icons).compact(self.compact),
-        };
+            Some(Builtin::Quit | Builtin::Minimize) => local(ui, item, label, shortcut),
+            _ => command_row(ui, item, label, shortcut),
+        }
+        .no_icon(!self.icons)
+        .compact(self.compact);
         let row = if let Some(icon) = self.item_icon.and_then(|icon| icon(item)) { row.icon(icon) } else { row };
         if row.show(ui).ran {
             let action = match builtin {
@@ -283,8 +290,8 @@ impl<'a> Rows<'a> {
 }
 
 /// A local row for a built-in command: the bar runs it itself.
-fn local<'a>(item: &Item, label: Shown, shortcut: Option<String>) -> MenuItem<'a> {
-    let mut row = MenuItem::new(label.label).enabled(item.enabled);
+fn local<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>) -> MenuItem<'a> {
+    let mut row = tooltip(MenuItem::new(label.label).enabled(item.enabled), item, || item.enabled && Env::of(ui).enabled);
     if let Some(key) = &item.key {
         row = row.automation_key(key.as_str());
     }
@@ -300,6 +307,20 @@ fn local<'a>(item: &Item, label: Shown, shortcut: Option<String>) -> MenuItem<'a
     row
 }
 
+/// `row` with `item`'s tooltip. While the row is disabled (`enabled` is false: the item, the command the row runs and the
+/// scope around it all count) and the item says why, the reason is the tooltip's disabled text and the row's accessible
+/// description, as a popup row's is, and keeps the row a keyboard stop.
+fn tooltip<'a>(row: MenuItem<'a>, item: &Item, enabled: impl FnOnce() -> bool) -> MenuItem<'a> {
+    match (item.disabled_reason.as_ref().filter(|_| !enabled()), &item.tooltip) {
+        (Some(reason), tooltip) => {
+            let spec = TooltipSpec::new(tooltip.clone().unwrap_or_else(|| reason.clone())).disabled_text(reason.clone());
+            row.description(reason.clone()).tooltip(spec)
+        }
+        (None, Some(tooltip)) => row.tooltip(tooltip.clone()),
+        (None, None) => row,
+    }
+}
+
 /// The command row of `item`: the label and mnemonic come from the model, the state from the command.
 fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>) -> MenuItem<'a> {
     // The alternate swaps the command only; the label, kind, shortcut, tint and tooltip stay the
@@ -309,7 +330,7 @@ fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>)
         Some(alternate) if alternate.selected_by(held) => alternate.command.clone(),
         _ => item.command.clone(),
     };
-    let mut row = MenuItem::command(command).label(label.label).enabled(item.enabled).id_salt(item.command.key());
+    let mut row = MenuItem::command(command.clone()).label(label.label).enabled(item.enabled).id_salt(item.command.key());
     if let Some(letter) = label.hidden {
         row = row.mnemonic(letter);
     }
@@ -331,9 +352,9 @@ fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>)
     if let Some(swatch) = item.swatch {
         row = row.swatch(swatch);
     }
-    if let Some(tooltip) = &item.tooltip {
-        row = row.tooltip(tooltip.clone());
-    }
+    // The row is disabled by the item, by the command it runs now (the alternate's while its modifiers are held) and by
+    // the scope around it, as `MenuItem` decides.
+    row = tooltip(row, item, || item.enabled && Env::of(ui).enabled && command_enabled(ui, command));
     if let Some((aspect, face)) = &item.sample {
         row = row.sample(*aspect, face.clone());
     }
@@ -349,6 +370,13 @@ fn takes_no_letter(node: &Node) -> bool {
 /// The checked state the command itself reports.
 fn checked(ui: &Ui, command: &CommandRef) -> Option<bool> {
     commands::resolve(ui.ctx(), command.clone()).checked
+}
+
+/// Whether `command` is enabled for a row in `ui`, resolved against the command chain around the row as `MenuItem` resolves its
+/// bound command, so a row inside one panel instance reads that instance's state, not the focused one's. A scoped command
+/// with no instance in the chain is read as the window reads it, which is where a menu row reaches it.
+fn command_enabled(ui: &Ui, command: CommandRef) -> bool {
+    commands::resolver_in(ui)(command.clone()).unwrap_or_else(|| commands::resolve(ui.ctx(), command)).enabled
 }
 
 /// Whether no row of `nodes` can be chosen. `drawn` says the bar has a drawer, so an enabled submenu the app draws is a row

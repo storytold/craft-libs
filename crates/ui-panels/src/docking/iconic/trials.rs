@@ -3,14 +3,14 @@
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
 use super::{CELL, GRIP};
-use crate::buttons::Button;
+use crate::buttons::{Button, IconButton};
 use crate::contract::overlay::{self, OpenFilter};
-use crate::contract::{Bind, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
 use crate::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
-    DockColumn, DockGripMarks, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag, GroupGrip,
-    IconGroupSeparator, IconicColumn, PanelKey, PanelSpec,
+    DockColumn, DockGripMarks, DockGroup, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag,
+    GroupGrip, HeaderPlace, IconGroupSeparator, IconicColumn, PanelKey, PanelSpec, PanelTitle, Titles,
 };
 use crate::popover::Popover;
 use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
@@ -24,9 +24,10 @@ use crate::tabs::PanelTabLook;
 use crate::testing::memory::global;
 use crate::testing::relations::{equals_token, grows_with};
 use crate::testing::{Fixture, trial};
-use craft_behavior::DockSide;
+use crate::text::TextField;
 use craft_behavior::dock::{Action, Column, DockEdge, Group, Layout, Node};
 use craft_behavior::overlay::Side;
+use craft_behavior::{DockSide, IconId};
 use egui::{Id, Key, Modifiers, Pos2, Rect, UiBuilder, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -292,6 +293,62 @@ fn a_key_command_leaves_the_open_flyout_and_the_focus_in_it() {
         assert!(!faded.get(), "auto-collapse {auto_collapse}: and never plays its exit");
         assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(button), "auto-collapse {auto_collapse}: and its stop keeps the focus");
     }
+}
+
+/// A group at `rect` with a host button in its header at `header_place` (as an app's Cycle Display Sizes button shows
+/// there), and a search field and a button in its body; it reports the two buttons' ids.
+fn host_group(ui: &mut egui::Ui, rect: Rect, header_place: HeaderPlace, header: &Cell<Option<Id>>, body: &Cell<Option<Id>>) {
+    let titles = Titles::from_content(vec![PanelTitle::new(PanelKey::new(1), "Swatches")]);
+    let group = DockGroup::new(1usize, titles, PanelKey::new(1))
+        .header_place(header_place)
+        .extra(|ui, _| header.set(Some(IconButton::new(IconId::new("settings")).label("Cycle").show(ui).id)));
+    group.show_at(ui, rect, |ui, _| {
+        let mut search = String::new();
+        TextField::new("Search", Bind::bound(&mut search)).show(ui);
+        body.set(Some(Button::new("Snap").show(ui).id));
+    });
+}
+
+/// A click on an icon opens its flyout with the focus on the first control of the group's body: not on a host button
+/// before the tab strip in the group's header, and not in a field a key would type into.
+#[trial]
+fn an_opened_flyout_focuses_its_panels_body_not_the_groups_header() {
+    assert_opened_flyout_focuses_body(HeaderPlace::Start);
+}
+
+/// The same with the host button after the tabs, where the header shows it in rows of its own.
+#[trial]
+fn an_opened_flyout_focuses_its_panels_body_with_end_placed_header_items() {
+    assert_opened_flyout_focuses_body(HeaderPlace::end(0.5));
+}
+
+/// Opens the flyout of a [`host_group`] with its host button at `header_place` and checks where the focus goes.
+fn assert_opened_flyout_focuses_body(header_place: HeaderPlace) {
+    let (open, header, body) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
+    let (seen, in_header, in_body) = (Rc::clone(&open), Rc::clone(&header), Rc::clone(&body));
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+    let mut fixture =
+        Fixture::new(move |ui| {
+            let column = Column::new(vec![Group::new(vec![0, 1], 0)]);
+            let mut now = seen.get();
+            IconicColumn::new("Panels", global("iconic column", "first focus"), &column, Bind::bound(&mut now), &spec)
+                .within(screen())
+                .show_flyouts_at(ui, place, |_, at, ui, _| {
+                    if let GroupAt::Show(rect) = at {
+                        host_group(ui, rect, header_place, &in_header, &in_body);
+                    }
+                    None
+                });
+            seen.set(now);
+        });
+    fixture.room(SCREEN).settle();
+    let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
+    fixture.click_at(icon).settle();
+    assert_eq!(open.get(), Some(1), "the icon opens its flyout");
+    let (header, body) = (header.get().expect("the group's header shows its host button"), body.get().expect("the body shows its stop"));
+    let focused = fixture.focused_stop().map(|(id, _)| id);
+    assert_ne!(focused, Some(header), "the header's host button does not take the focus");
+    assert_eq!(focused, Some(body), "the body's first control after its search field takes the focus");
 }
 
 /// The button inside the popover the flyout's panel opens on the dialog host.
@@ -1071,6 +1128,53 @@ fn a_flush_docks_flyout_stands_square_with_no_shadow() {
     for rect in &docked {
         assert_eq!(rect.corner_radius, egui::CornerRadius::ZERO, "the docked flyout's surface is square: {rect:?}");
         assert!(rect.blur_width <= 0.0, "the docked flyout casts no shadow: {rect:?}");
+    }
+}
+
+/// The parts of what the open flyout of the last of the [`TALL`] groups paints that show below `within`, when its body
+/// measures `body` and the column is `framed`: the window goes on below the bounds, as a bar under a dock does.
+fn painted_below(within: Rect, body: f32, framed: bool) -> Vec<Rect> {
+    let mut column = Column::new((0..TALL.len() as u8).map(|panel| Group::new(vec![panel], 0)).collect());
+    column.iconic = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = Some(TALL.len() as u8 - 1);
+        IconicColumn::new("Panels", global("iconic column", "flyout below the bounds"), &column, Bind::bound(&mut open), &|panel: &u8| {
+            PanelSpec::new(TALL[usize::from(*panel) % TALL.len()])
+        })
+        .edge(DockEdge::Start)
+        .opens(Side::End)
+        .framed(framed)
+        .within(within)
+        .show_flyouts_at(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, within.height())), |_, at, ui, _| {
+            match at {
+                GroupAt::Measure(_) => return Some(body),
+                GroupAt::Show(rect) => {
+                    Panel::new("Flyout").show_at(ui, rect, |_, _| ());
+                }
+            }
+            None
+        });
+    });
+    fixture.room(SCREEN).settle();
+    let below = Rect::from_min_max(Pos2::new(RAIL, within.bottom() + EPS), SCREEN.to_pos2());
+    fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .map(|(clip, shape)| shape.visual_bounding_rect().intersect(clip).intersect(below))
+        .filter(|shown| shown.is_positive())
+        .collect()
+}
+
+/// A flyout that reaches the bottom of its bounds paints nothing below them, a raised flyout's shadow included, whether
+/// its body fits the bounds or measures taller than them: the bar a window shows under a dock keeps its pixels.
+#[trial]
+fn a_flyout_at_the_foot_of_its_bounds_paints_nothing_below_them() {
+    let within = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCREEN.x, SCREEN.y - 100.0));
+    for framed in [true, false] {
+        for body in [TALL_BODY, within.height() - 10.0, within.height(), within.height() + OVERFLOW] {
+            let below = painted_below(within, body, framed);
+            assert!(below.is_empty(), "framed {framed}, body {body}: the flyout paints below its bounds {within:?}: {below:?}");
+        }
     }
 }
 

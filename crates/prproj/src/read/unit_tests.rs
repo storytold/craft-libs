@@ -377,6 +377,7 @@ fn nesting_depth_is_checked_even_with_shortcuts_to_shared_sequences() {
         graphic: false,
         disabled: false,
         label: name.clone(),
+        color_label: None,
         start: Tick::ZERO,
         end: Tick(TPS),
         source_in: Tick::ZERO,
@@ -905,9 +906,38 @@ fn subclips_are_read_as_project_items() {
         assert!(report.mentions("Answer") && report.mentions("subclip"), "{bad}: {report:?}");
     }
 }
+/// Old projects store a value that means "no boundary" where later ones store none.
+#[test]
+fn the_no_boundary_value_is_not_a_subclips_boundary() {
+    const NONE: i64 = -101_606_400_000_000_000;
+    let bounds = |start: i64, end: i64| format!("<StartBoundary>{start}</StartBoundary><EndBoundary>{end}</EndBoundary>");
+    let (tree, report) =
+        read_test(subclip_fixture(&format!("{}<BoundariesAreHard>true</BoundariesAreHard>", bounds(NONE, NONE))).as_bytes()).unwrap();
+    assert!(tree.items.iter().any(|e| e.media_path.is_some() && e.subclip.is_none()), "{report:?}");
+    assert!(!report.mentions("subclip"), "{report:?}");
+    // Beside one real boundary it is the missing end of a range, not a whole clip.
+    for one in [bounds(NONE, TPS), bounds(TPS, NONE)] {
+        let (tree, report) = read_test(subclip_fixture(&one).as_bytes()).unwrap();
+        assert!(tree.items.is_empty(), "{one}: {:?}", tree.items);
+        assert!(report.mentions("one boundary"), "{one}: {report:?}");
+    }
+    // Another source of the master clip that stores a real range still makes it a subclip.
+    let xml = subclip_fixture(&bounds(TPS, 3 * TPS))
+        .replace(r#"<Clips><Clip Index="0""#, r#"<Clips><Clip Index="1" ObjectRef="unset-clip"/><Clip Index="0""#)
+        .replace(
+            "</PremiereData>",
+            &format!(
+                r#"<AudioClip ObjectID="unset-clip"><Clip><Source ObjectRef="unset-source"/></Clip></AudioClip>
+<AudioMediaSource ObjectID="unset-source"><MediaSource><Content>{}</Content><Media ObjectURef="interview"/></MediaSource></AudioMediaSource></PremiereData>"#,
+                bounds(NONE, NONE)
+            ),
+        );
+    let (tree, report) = read_test(xml.as_bytes()).unwrap();
+    assert!(tree.items.iter().any(|e| e.subclip.is_some()), "{report:?}");
+}
 // Hand-written project panel: nested bins, a timeline clip's media filed in a sub-bin, the
 // sequence at the root, bin-only black video, and a search bin.
-fn bins_fixture() -> String {
+pub(super) fn bins_fixture() -> String {
     let black = u32::from_be_bytes(*b"BLAK");
     let ten_seconds = 10 * TPS;
     fixture().replace(

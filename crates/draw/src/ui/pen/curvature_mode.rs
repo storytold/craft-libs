@@ -84,7 +84,7 @@ impl PenTool {
         draft.reflow_kept(self.kept);
         let in_ctrl = draft.knots[index].in_ctrl;
         self.change(draft);
-        self.drag = Some(Drag { origin: pointer.pos, kind: Kind::Move(index), last: pointer.pos, moved: false, in_ctrl });
+        self.drag = Some(Drag { origin: pointer.pos, kind: Kind::Move(index), last: pointer.pos, moved: false, in_ctrl, first: None });
         ToolAction::Claimed
     }
 

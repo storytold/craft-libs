@@ -74,7 +74,7 @@ pub(super) fn read<'a, 'i>(
                     .trim()
                     .parse()
                     .map_err(|_| error("invalid audio keyframe tick"))?;
-                if !(0..=Tick::MAX.0).contains(&time) {
+                if !(Tick::MIN.0..=Tick::MAX.0).contains(&time) {
                     return Err(error("audio keyframe outside tick bounds"));
                 }
                 let val = level(fields.next().ok_or_else(|| error("audio keyframe without value"))?)?;

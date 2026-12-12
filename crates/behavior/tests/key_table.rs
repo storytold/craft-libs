@@ -55,3 +55,34 @@ fn cmd_or_ctrl_page_keys_scroll_a_document_sideways_and_switch_pages_elsewhere()
     }
     assert_eq!(intent(Os::Windows, Key::PageDown, Mods::CMD, KeyRole::new()), Some(Intent::switch_page(true)), "a tab strip's Ctrl+Page Down");
 }
+
+/// Cmd+Home and Cmd+End (Ctrl off macOS) are Start and End moves with lead on a document canvas on every platform;
+/// with Alt they are not moves there. Elsewhere on macOS Cmd+Home and Cmd+End are not moves.
+#[test]
+fn cmd_or_ctrl_home_and_end_lead_on_a_document_canvas() {
+    use craft_behavior::{Granularity, MoveMods, NavMove};
+    let document = KeyRole::new().nudge(true).document(true);
+    let keys = [(Key::Home, NavMove::Start), (Key::End, NavMove::End)];
+    for os in [Os::Mac, Os::Windows, Os::Linux] {
+        for (key, step) in keys {
+            for (mods, extend) in [(Mods::CMD, false), (Mods { shift: true, ..Mods::CMD }, true)] {
+                let lead = Intent::Move(step, MoveMods::new(extend, true, Granularity::Document));
+                assert_eq!(intent(os, key, mods, document), Some(lead), "{os:?} {key:?} {mods:?}: a move with lead on a document");
+            }
+            for mods in [Mods::ALT, Mods { alt: true, ..Mods::CMD }] {
+                assert_eq!(intent(os, key, mods, document), None, "{os:?} {key:?} {mods:?}: Alt leaves the key to the app");
+            }
+        }
+    }
+    for (role, place) in [(KeyRole::new(), "off a canvas"), (KeyRole::new().text(true).document(true), "in a text field on a canvas")] {
+        for (key, step) in keys {
+            assert_eq!(intent(Os::Mac, key, Mods::CMD, role), None, "Cmd+{key:?} {place} on macOS");
+            let whole = Intent::Move(step, MoveMods::new(false, true, Granularity::Document));
+            assert_eq!(intent(Os::Windows, key, Mods::CMD, role), Some(whole), "Ctrl+{key:?} {place}");
+            let line = Intent::Move(step, MoveMods::new(false, false, Granularity::Line));
+            for mods in [Mods::NONE, Mods::ALT] {
+                assert_eq!(intent(Os::Mac, key, mods, role), Some(line.clone()), "{mods:?} {key:?} {place}");
+            }
+        }
+    }
+}

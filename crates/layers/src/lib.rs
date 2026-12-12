@@ -40,4 +40,10 @@ pub mod testing {
     pub fn disclosure_rect(ctx: &Context, row: NodeId) -> Option<Rect> {
         part_rect_of_node(ctx, row, ListRow::disclosure_part())
     }
+
+    /// The rect of the kind glyph of the layer row whose node is `row`, as the row recorded it last pass; `None` when
+    /// the row shows thumbnails instead.
+    pub fn icon_rect(ctx: &Context, row: NodeId) -> Option<Rect> {
+        part_rect_of_node(ctx, row, ListRow::icon_part())
+    }
 }

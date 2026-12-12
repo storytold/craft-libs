@@ -4,6 +4,7 @@
 use craft_behavior::{EditEvent, GesturePhase, IconId};
 use craft_ui::contract::{Bind, LabelScheme, Role};
 use craft_ui::dialog::DialogHost;
+use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormLook, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind, ParamRows, RadioLayout, open_fields,
@@ -21,8 +22,8 @@ use egui::{Color32, Key, Modifiers, Rect, Shape, Vec2};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 
 const SPEC: &str = r#"{"radius":0.1..1000=1,"method":"spin|zoom"="zoom","monochromatic":bool,"seed":u32=0,"cellSize":px=4,"tint":color=#ff8000,"kernel":int[25],"layer":layer id,"curve":json,"note":text} -> {"x":1}"#;
 const KERNEL_CELLS: usize = 25;
@@ -537,6 +538,71 @@ fn a_range_row_moves_and_snaps_by_its_step() {
     assert_eq!(Param::new("on", "On", ParamKind::bool(false)).step(0.5), Param::new("on", "On", ParamKind::bool(false)), "other kinds are unchanged");
 }
 
+/// A whole-percent popup-slider row that steps from typed text (`step_from_typed`, photocraft#19641): Up over a typed,
+/// uncommitted number steps from it rather than from the value committed before, over an empty field from blank, and
+/// over text that is no number from the committed value; after each step the whole text is selected, so the next
+/// typed number replaces it.
+#[trial]
+fn a_popup_slider_row_that_steps_from_typed_text_steps_the_typed_number() {
+    let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+        .decimals(0)
+        .unit(UnitKind::Percent)
+        .popup_slider()
+        .step_from_typed();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![opacity], &values);
+    let number = |values: &Rc<RefCell<DialogFields>>| values.borrow().number("opacity").expect("a number");
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("51").key(Key::Enter, Modifiers::NONE).settle();
+    let committed = number(&values);
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("33.6").settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let up = number(&values);
+    assert!(up > 33.6 && up < committed, "Up steps from the typed 33.6, not from the committed {committed}: {up}");
+    fixture.type_text("4").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(number(&values), 4.0, "the step selected the whole text, so the typed 4 replaced it");
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let from_blank = number(&values);
+    assert!(from_blank > 0.0 && from_blank < 4.0, "Up over an empty field steps from blank: {from_blank}");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("abc").settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let past_text = number(&values);
+    assert!(past_text > from_blank, "Up over text that is no number steps the committed value: {from_blank} to {past_text}");
+    fixture.type_text("7").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(number(&values), 7.0, "the stepped number replaced the text and is selected, so the typed 7 replaced it");
+}
+
+/// `step_from_typed` is for Up and Down alone: Page Up over a typed number on the same row still steps the committed
+/// value, as on a popup-slider row without it.
+#[trial]
+fn a_popup_slider_row_that_steps_from_typed_text_pages_from_the_committed_value() {
+    let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+        .decimals(0)
+        .unit(UnitKind::Percent)
+        .popup_slider()
+        .step_from_typed();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![opacity], &values);
+    let number = |values: &Rc<RefCell<DialogFields>>| values.borrow().number("opacity").expect("a number");
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("51").key(Key::Enter, Modifiers::NONE).settle();
+    let committed = number(&values);
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("33.6").settle();
+    fixture.key(Key::PageUp, Modifiers::NONE).settle();
+    let paged = number(&values);
+    assert!(paged > committed, "Page Up steps the committed {committed}, not the typed 33.6: {paged}");
+}
+
 const CHOICE_TINT: craft_theme::Srgba = craft_theme::Srgba::rgb(0.7, 0.2, 0.4);
 
 fn choice_icons_form(fields: &mut DialogFields) -> ParamDialog<'_> {
@@ -592,6 +658,46 @@ fn choice_icons_paint_their_options_and_keep_the_selected_choice() {
     result.remember(&ctx);
     let reopened = host.borrow_mut().open(HostedParamDialog::new(&ctx, "choice-icons", DialogFields::new(), choice_icons_form));
     assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(reopened).expect("reopened").fields().text("tone"), Some("tinted"));
+}
+
+/// A choice row's pictures are painted on the closed field for the chosen option and in each option's row, inside it
+/// and before its label, and a pick still stores the option's id.
+#[trial]
+fn choice_pictures_paint_on_the_field_and_in_the_list() {
+    let painted: Arc<Mutex<Vec<(String, Rect)>>> = Arc::default();
+    let seen = painted.clone();
+    let kind = ParamKind::choice([("dots", "Dots"), ("lines", "Lines")].map(|(id, label)| (id.into(), label.into())).into(), Some("dots".into()));
+    let row = Param::new("pattern", "Pattern", kind)
+        .option_icon("dots", IconSpec::swatch(CHOICE_TINT))
+        .option_pictures(ThumbAspect::new(3, 1), move |id, _, rect| seen.lock().expect("the log").push((id.to_owned(), rect)));
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![row], &values);
+    let choice = fixture.by_label("Pattern").expect("the choice");
+    let on_field = |painted: &[(String, Rect)], id: &str| painted.iter().any(|(at, rect)| at == id && choice.rect.contains_rect(*rect));
+    let closed = std::mem::take(&mut *painted.lock().expect("the log"));
+    assert!(on_field(&closed, "dots"), "the field shows the chosen option's picture: {closed:?}");
+    assert!(closed.iter().all(|(id, rect)| id == "dots" && rect.width() > rect.height()), "the closed row draws one wide picture: {closed:?}");
+
+    let swatched = |shapes: &[Shape]| shapes.iter().any(|shape| matches!(shape, Shape::Rect(chip) if chip.fill == Color32::from(CHOICE_TINT)));
+    assert!(!swatched(&fixture.frame_shapes()), "the picture takes the place of the option's icon on the field");
+
+    fixture.click(&choice).settle();
+    painted.lock().expect("the log").clear();
+    assert!(!swatched(&fixture.frame_shapes()), "the pictures take the place of the icons in the list");
+    fixture.settle();
+    let open = std::mem::take(&mut *painted.lock().expect("the log"));
+    for (id, label) in [("dots", "Dots"), ("lines", "Lines")] {
+        let option = fixture.by_label(label).expect("the option keeps its label as its name");
+        assert!(open.iter().any(|(at, rect)| at == id && option.rect.contains_rect(*rect)), "{label} has its own picture in its row: {open:?}");
+    }
+
+    let lines = fixture.by_label("Lines").expect("the option");
+    fixture.click(&lines).settle();
+    assert_eq!(values.borrow().text("pattern"), Some("lines"));
+    painted.lock().expect("the log").clear();
+    fixture.frame_shapes();
+    fixture.settle();
+    assert!(on_field(&painted.lock().expect("the log"), "lines"), "the field shows the new pick's picture");
 }
 
 fn swatch_mark(shapes: &[Shape], within: Rect, diagonal: bool) -> bool {
@@ -925,6 +1031,39 @@ fn a_blend_row_steps_and_picks_by_its_keys_inside_the_dialog() {
     }
     fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
     assert_eq!(held().as_deref(), Some("multiply"), "Down on the closed list skips the greyed mode");
+}
+
+/// A captionless preview and a text field still share a row when the dialog has room for both.
+#[trial]
+fn a_full_width_preview_fits_beside_its_name_field() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::display::{Picture, PictureSize};
+    use craft_ui::list::ThumbSize;
+
+    let choices = vec![
+        Param::custom("preview", Label::Empty, |ui, _, _| {
+            let render = || egui::ColorImage::filled([64, 64], Color32::BLACK);
+            Picture::new("Shape preview", 0, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
+        })
+        .full_width()
+        .beside_next(),
+        Param::new("name", "Name", ParamKind::text("Shape 1")),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParamDialog::new("shapeName", "Shape Name", choices.clone()).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 900.0)).settle();
+
+    let preview = fixture.by_label("Shape preview").expect("the named preview").rect;
+    let name = fixture
+        .by_role(Role::TEXT_INPUT)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Name"))
+        .expect("the Name field")
+        .rect;
+    assert!(preview.is_positive() && name.is_positive(), "both controls are visible: {preview:?}, {name:?}");
+    assert!(preview.right() <= name.left(), "the preview is to the left of Name: {preview:?}, {name:?}");
+    assert!(preview.top() < name.bottom() && name.top() < preview.bottom(), "the pair shares a line: {preview:?}, {name:?}");
 }
 
 #[trial]
@@ -1808,6 +1947,26 @@ fn a_length_row_reads_with_its_codec() {
     assert!(plain.zip(coded).is_some_and(|(plain, coded)| coded > plain), "the codec read the typed text: {plain:?} against {coded:?}");
 }
 
+// A popup-slider range row reads typed text with the row's codec when it has one (photocraft#19646).
+#[trial]
+fn a_popup_range_row_reads_with_its_codec() {
+    // A codec that reads a bare number as twice itself.
+    let doubled = craft_behavior::NumberCodec::new(craft_behavior::Reader::new().bare(2.0), 0);
+    let row = |key: &'static str, label: &'static str| Param::new(key, label, ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).popup_slider();
+    let params = vec![row("plain", "Plain"), row("coded", "Coded").codec(doubled)];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    for label in ["Plain", "Coded"] {
+        let field = fixture.by_label(label).expect("the popup range row");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, Modifiers::NONE).settle();
+    }
+    let (plain, coded) = (values.borrow().number("plain"), values.borrow().number("coded"));
+    // Equality, not ordering: a coded row that rejected the text keeps its default, which is above the plain row too.
+    assert_eq!(plain, Some(3.0), "the plain row read the typed number");
+    assert_eq!(coded, plain.map(|plain| plain * 2.0), "the codec read the typed text");
+}
+
 /// A range row with lengths shows its value in the shown unit and keeps the stored one, with a permanent slider and
 /// with a popup one; a bare typed number is in the shown unit.
 #[trial]
@@ -2009,6 +2168,29 @@ fn stacked_options_nest_each_rows_under_its_option() {
         "the row stands between its option and the next: {texts:?}"
     );
     assert!(size.bottom() <= at_most.top() + 1.0, "the second row stands under the second option: {texts:?}");
+}
+
+/// A full-width custom row beneath a stacked option keeps the room of the form behind its indent.
+#[trial]
+fn a_full_width_custom_row_under_a_stacked_option_keeps_form_width() {
+    let widths = Arc::new(std::sync::Mutex::new([0.0_f32; 2]));
+    let measure = |at: usize, key: &str| {
+        let widths = widths.clone();
+        Param::custom(key, "", move |ui, _, _| {
+            widths.lock().unwrap()[at] = ui.available_width();
+            ui.label("Detail")
+        })
+        .full_width()
+    };
+    let options = vec![("one".to_owned(), Label::from("First option")), ("two".to_owned(), Label::from("Second option"))];
+    let rows = vec![
+        measure(0, "standalone"),
+        Param::new("kind", "Kind", ParamKind::radio(options, Some("one".to_owned()))).stacked_options(),
+        measure(1, "nested").under_option("one"),
+    ];
+    inline_texts(rows);
+    let [standalone, nested] = *widths.lock().unwrap();
+    assert!(standalone > 0.0 && nested > standalone / 2.0, "the nested row takes the form width behind its indent: {nested}/{standalone}");
 }
 
 /// Production's Background: a row under an option of a row of options stands right after that option on its line,

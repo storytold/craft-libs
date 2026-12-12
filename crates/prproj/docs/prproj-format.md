@@ -35,7 +35,9 @@ group.
 
 ## Tracks
 
-`Track@ObjectURef` in a track group → `VideoClipTrack`, `AudioClipTrack` or `CaptionTrack`. The
+`Track@ObjectURef` in a track group → `VideoClipTrack`, `AudioClipTrack` or `CaptionTrack`. Old
+projects (`Project` format versions 23 to 26 of those seen; 30 and later do not) key video and
+audio tracks by `ObjectID` instead, and the pointer is `Track@ObjectRef`. The
 track's own fields are in `ClipTrack/Track`; elements nested deeper (an inlined clip track item's
 `IsMuted` or `Index`) are not the track's.
 
@@ -79,13 +81,15 @@ corruption elsewhere.
 `SequenceSource/Sequence` → `Sequence` (a nested sequence, by ObjectUID). Nesting deeper than 64
 sequences, or cyclic, is an error.
 
-- **Media path**: `ActualMediaFilePath` (an empty one counts as absent), else `FilePath`, resolved
-  against the project folder. A path saved on the other system family (POSIX against a Windows
-  drive or share, `\\server\share` or `//server/share`, or the reverse) is
-  replaced by `RelativePath` resolved against the folder; a `RelativePath` that names a drive
-  (`..\..\C:\...`) is never used. `Document::relative_media` keeps each path's relative fallback
-  (none when media saved the same path with different relative paths)
-  and `Document::saved_media` the path as saved, for an app's media search. Finding files on disk
+- **Media path**: `FilePath` (an empty one counts as absent), else `ActualMediaFilePath`, resolved
+  against the project folder. Premiere opens the `FilePath` copy when that file exists; when it is
+  missing, Premiere's choice follows its own media cache, not the stored order, so the reader keeps
+  a static `FilePath`-first order. A path saved on the other system family (POSIX against a Windows
+  drive or share, `\\server\share` or `//server/share`, or the reverse) is replaced by `RelativePath`
+  resolved against the folder; a `RelativePath` that names a drive (`..\..\C:\...`) is never used.
+  `Document::relative_media` keeps each path's relative fallback (none when media saved the same path
+  with different relative paths) and `Document::saved_media` the path as saved, for an app's media
+  search. Finding files on disk
   is the app's. Every path is untrusted text from the file: it may be absolute, climb out of the
   project folder with `..`, or name a `\\server` share, and an app must check it before opening it.
 - **Generated media**: a decimal "path" that is a four-character code (`BLAK` black video, `COLR`
@@ -110,8 +114,16 @@ sequences, or cyclic, is an error.
   item's. Its clips' sources give a nested sequence, media, generated media or an adjustment layer.
   A media source whose `Content` holds `StartBoundary`/`EndBoundary` (media ticks) and
   `BoundariesAreHard` makes it a subclip; unreadable or inverted boundaries, or only one of the
-  two, skip it with a warning.
+  two, skip it with a warning. Old projects (versions 23 to 30 of those seen) store
+  -101606400000000000 (-400,000 seconds) in both for media that is not a subclip, whatever
+  `BoundariesAreHard` says: that value is no boundary.
   Graphic canvases and caption sources are not panel items.
+  Its colour label is `ProjectItem/Node/Properties/Column.PropertyText.Label`, stored as
+  `BE.Prefs.LabelColors.<index>` and read as `ProjectEntry::color_label`, the index 0 to 15 of
+  Premiere's sixteen labels (0 Violet, 1 Iris, 2 Caribbean, 3 Lavender, 4 Cerulean, 5 Forest ...). Premiere stores the
+  label an item got by default too, so an item without the property has none. A clip placed on a
+  timeline keeps its own label, `Clip/Node/Properties/asl.clip.label.name` of its `VideoClip` or
+  `AudioClip` (same form), read as `Item::color_label`; relabelling the media later does not change it.
 
 A project with bins or panel items but no sequence is still a document; one with neither is
 `Error::Empty`.
@@ -142,10 +154,13 @@ identifying as `AE.Impact_Blur_FX`).
 
 - **Motion** (`AE.ADBE Motion`, `ADBE Motion`): `ParameterID` 1 Position (`x:y`, normalised to the
   sequence frame), 2 Scale, 5 Rotation. Static values from `CurrentValue`, else the
-  `StartKeyframe` record. With `IsTimeVarying`, `Keyframes` (`time,value;…`, source ticks) with
-  linear interpolation, or hold with `DiscontinuousInterpolate`; temporal and spatial easing is
-  not read, and the report says so. At most 10,000 keyframes; duplicate times and non-finite or
-  out-of-range values are errors.
+  `StartKeyframe` record; old projects (versions 24 to 26 of those seen, `VideoComponentParam`
+  version 8) store a `CurrentValue` that is not the value, so theirs is the `StartKeyframe`'s, and
+  a point's `CurrentValue` of `0,0` is never read. With `IsTimeVarying`, `Keyframes`
+  (`time,value;…`, source ticks) with linear interpolation, or hold with
+  `DiscontinuousInterpolate`; temporal and spatial easing is not read, and the report says so. A
+  keyframe can precede the source's first frame (a negative time), here and in the controls below.
+  At most 10,000 keyframes; duplicate times and non-finite or out-of-range values are errors.
 - **Intrinsic audio** (`Internal Volume …`, `Internal Channel Volume …`), matched by `Param@Index`
   because `Name` is localised (`Nivel`, `Izquierda`, `Derecha`): Volume is Mute 0, Level 1; Channel
   Volume is Bypass 0, Left 1, Right 2. Levels are normalised 0..1: 0.17782794 is 0 dB and zero is
@@ -195,6 +210,8 @@ used throughout: ticks, frame pixels from the top left, percent, degrees, dB.
 | `items`: media | `ItemKind::Media`, `MediaRef::File` | One item per resolved path, named as the panel names it (a second panel item with the same path is reported); kind from the extension, audio when the panel says the master clip has no video |
 | `items`: generated media | `MediaRef::Generator` | `BLAK` black video, `COLR` colour matte (colour not read, reported; imported black), `TRNV` transparent video, `LEAD` counting leader, `BARS` bars and tone; other codes through the catalog's `generator_by_name`, else black video with a warning |
 | `items`: subclip | `ItemKind::Subclip` | Range in media ticks; `hard` in `ext` |
+| `ProjectEntry.color_label` | `ProjectItem.label` | The `Label` at that index, on panel items (media, generated media, adjustment layers, subclips and sequences; from the first panel listing, so when two non-subclip entries resolve to one item only the first gives its label: file media match by resolved path, generated media by generated code and Media object UID, adjustment layers by master clip UID; a subclip keeps its own); absent or not one of the sixteen labels keeps the importer's default |
+| `Item.color_label` | `TrackItem.label` | The clip's own label; none keeps the importer's default for the clip's source, not its item's panel label |
 | `items`, clip: adjustment layer | `ItemKind::Uncarried { what: "Adjustment Layer" }` | One per master clip, long enough for every use |
 | clip: graphic or text | `ItemKind::Uncarried { what: "Graphic" }` | One per clip; reported as a placeholder; text in the clip's `ext` |
 | `sequences` | `ItemKind::Sequence` | Every sequence is an item, in the bin its panel item lists; `Imported::sequences` lists those no other sequence nests (all of them when each is nested) |

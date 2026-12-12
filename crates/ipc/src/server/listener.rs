@@ -12,8 +12,13 @@ use std::time::{Duration, Instant};
 use interprocess::TryClone;
 #[cfg(unix)]
 use interprocess::local_socket::GenericFilePath;
+#[cfg(unix)]
 use interprocess::local_socket::prelude::*;
+#[cfg(unix)]
 use interprocess::local_socket::{Listener, ListenerNonblockingMode, ListenerOptions, Stream};
+#[cfg(windows)]
+use interprocess::os::windows::named_pipe::{DuplexPipeStream, PipeListener, PipeListenerOptions, pipe_mode::Bytes};
+
 use serde_json::Value;
 
 use super::dispatch::{self, Outcome};
@@ -26,6 +31,11 @@ use crate::wire::{self, LineReader, MAX_LINE};
 
 const READ_POLL: Duration = Duration::from_millis(250);
 const REFUSE_WRITE: Duration = Duration::from_secs(2);
+
+#[cfg(windows)]
+pub(super) type Listener = PipeListener<Bytes, Bytes>;
+#[cfg(windows)]
+type Stream = DuplexPipeStream<Bytes>;
 
 pub(super) fn bind(runtime: &RuntimeDir, app: &str, pid: u32) -> Result<Listener, LinkError> {
     #[cfg(unix)]
@@ -62,21 +72,25 @@ fn bind_unix(runtime: &RuntimeDir, app: &str, pid: u32) -> Result<Listener, Link
 /// Owner and SYSTEM only. A peer pid is not an allow; Windows `PeerCreds` has no user id.
 #[cfg(windows)]
 fn bind_pipe(app: &str, pid: u32) -> Result<Listener, LinkError> {
-    use interprocess::local_socket::GenericNamespaced;
-    use interprocess::os::windows::local_socket::ListenerOptionsExt;
     use interprocess::os::windows::security_descriptor::SecurityDescriptor;
     use widestring::U16CString;
 
     let wide = U16CString::from_str("D:P(A;;GA;;;OW)(A;;GA;;;SY)").map_err(LinkError::io)?;
     let descriptor = SecurityDescriptor::deserialize(wide.as_ucstr())?;
-    let name = pipe_name(app, pid).to_ns_name::<GenericNamespaced>()?;
-    let listener = ListenerOptions::new()
-        .name(name)
-        .nonblocking(ListenerNonblockingMode::Accept)
-        .reclaim_name(false)
-        .security_descriptor(descriptor)
-        .create_sync()?;
-    Ok(listener)
+    // The local socket builder fixes the outbound buffer at 512 bytes. A
+    // full-HD reply then needs over sixteen thousand handoffs to the reader.
+    // Keep local-only byte mode and the same ACL, but buffer a bounded burst.
+    let path = U16CString::from_str(format!(r"\\.\pipe\{}", pipe_name(app, pid))).map_err(LinkError::io)?;
+    let mut options = PipeListenerOptions::new();
+    options.path = std::borrow::Cow::Owned(path);
+    options.nonblocking = true;
+    options.accept_remote = false;
+    // Clients still send 512-byte chunks for older servers. Buffer a burst so
+    // a large control request can finish within the partial-line deadline.
+    options.input_buffer_size_hint = 64 * 1024;
+    options.output_buffer_size_hint = 256 * 1024;
+    options.security_descriptor = Some(descriptor);
+    Ok(options.create_duplex::<Bytes>()?)
 }
 
 #[cfg(windows)]
@@ -214,20 +228,32 @@ impl Drop for Slot {
     }
 }
 
-fn accept_local(mut stream: Stream, hub: &Arc<Hub>) {
+fn accept_local(stream: Stream, hub: &Arc<Hub>) {
+    #[cfg(unix)]
+    let mut stream = stream;
+    #[cfg(unix)]
     let _ = stream.set_send_timeout(Some(REFUSE_WRITE));
     let slot = match Slot::admit(hub, true) {
         Ok(slot) => slot,
         Err(refusal) => {
+            // Raw pipe flush waits for the peer. Keep refusal writes bounded
+            // even when an unauthenticated peer never reads its reply.
+            #[cfg(windows)]
+            let Ok(mut stream) = crate::client::PipeTransport::new(stream) else { return };
+            #[cfg(windows)]
+            stream.set_timeouts(READ_POLL, REFUSE_WRITE);
             refuse(&mut stream, &refusal);
             return;
         }
     };
+    // Windows uses the owner/SYSTEM pipe ACL and the same token handshake.
+    #[cfg(unix)]
     if crate::ensure_peer_user(&stream).is_err() {
         let _ = wire::write_line(&mut stream, &wire::auth_failure());
         drop(slot);
         return;
     }
+    #[cfg(unix)]
     let _ = stream.set_recv_timeout(Some(READ_POLL));
     let Ok(writer_stream) = stream.try_clone() else {
         return;
