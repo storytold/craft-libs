@@ -675,7 +675,8 @@ impl Serialize for Anchors {
 
 impl<'de> Deserialize<'de> for Anchors {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Vec::<Anchor>::deserialize(d).map(Self::from)
+        // Through the anchor budget, so no path into an `Anchors` read skips it.
+        crate::path::anchors_within(d)
     }
 }
 
@@ -693,6 +694,22 @@ mod tests {
     fn own_chunks(a: &Anchors, b: &Anchors) -> Vec<usize> {
         let theirs: Vec<usize> = b.chunk_allocations().map(|(id, _)| id).collect();
         a.chunk_allocations().filter(|(id, _)| !theirs.contains(id)).map(|(_, cap)| cap).collect()
+    }
+
+    #[test]
+    fn reading_anchors_directly_counts_against_the_anchor_budget() {
+        let json = |n: usize| {
+            let anchors: Vec<String> = (0..n).map(|i| format!("{{\"p\":[{i},0]}}")).collect();
+            format!("[{}]", anchors.join(","))
+        };
+        let read = |n: usize| serde_json::from_str::<Anchors>(&json(n));
+        crate::path::with_anchor_budget(3, || {
+            assert!(read(2).is_ok());
+            // One anchor is left of the three, so two more are refused.
+            let refused = read(2).map(|a| a.len());
+            assert!(refused.is_err(), "a read past the budget returned {refused:?}");
+        });
+        assert!(read(5).is_ok(), "no scope is no limit");
     }
 
     #[test]

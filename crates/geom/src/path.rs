@@ -295,8 +295,8 @@ pub fn with_anchor_budget<T>(max: usize, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// A subpath's anchors read within [`with_anchor_budget`].
-fn anchors_within<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Anchors, D::Error> {
+/// A list of anchors read within [`with_anchor_budget`]; what `Anchors` deserializes through.
+pub(crate) fn anchors_within<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Anchors, D::Error> {
     struct V;
     impl<'de> serde::de::Visitor<'de> for V {
         type Value = Anchors;
@@ -333,7 +333,6 @@ pub fn measured_segments() -> u64 {
 /// An open or closed run of anchors.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SubPath {
-    #[serde(deserialize_with = "anchors_within")]
     pub anchors: Anchors,
     #[serde(default)]
     pub closed: bool,
