@@ -35,11 +35,18 @@ def lookup(word):
     body = json.dumps({"query": QUERY, "variables": {"w": word}}).encode()
     request = urllib.request.Request(API, body, {"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=30) as response:
-        body = json.load(response)
-    if body.get("errors") or not body.get("data"):
-        raise ApiError(f"the API answered with an error for {word!r}: {body.get('errors')}")
-    data = body["data"]["suggestions"]["exact"]
-    return {(a["wordClass"], a["gender"] or "") for e in data for a in e["articles"] if a["dictionary"].startswith("Bokm")}
+        try:
+            body = json.load(response)
+        except ValueError as error:
+            # HTML or truncated JSON behind a successful status is an API failure, not a mismatch.
+            raise ApiError(f"the API's answer for {word!r} is not JSON: {error}") from error
+    if not isinstance(body, dict) or body.get("errors") or not body.get("data"):
+        raise ApiError(f"the API answered with an error for {word!r}: {body.get('errors') if isinstance(body, dict) else body!r}")
+    try:
+        data = body["data"]["suggestions"]["exact"]
+        return {(a["wordClass"], a["gender"] or "") for e in data for a in e["articles"] if a["dictionary"].startswith("Bokm")}
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ApiError(f"the API's answer for {word!r} has an unexpected shape: {error!r}") from error
 
 
 def main():

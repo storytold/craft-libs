@@ -252,7 +252,7 @@ fn fixed_expressions(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
         }
         if let Some((_, fixed)) = WRITE_APART.iter().chain(own).find(|(wrong, _)| *wrong == lower) {
             // `https://idag.no`, `idag@example.no`: a word inside an address is part of it.
-            if *a < token.0 || *a >= token.1 {
+            if *a < token.0 || *b > token.1 {
                 token = crate::enclosing_token(text, *a, *b);
             }
             if token.2 {
@@ -271,7 +271,9 @@ fn fixed_expressions(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
         }
         let lower0 = w0.to_lowercase();
         if let Some((_, _, fixed)) = WRITE_TOGETHER.iter().find(|(x, y, _)| *x == lower0 && *y == w1) {
-            if *a0 < token.0 || *a0 >= token.1 {
+            // A pair spans a space, so the cached token must hold both ends (`idag/i mot@x.no`:
+            // `idag/i` is no address, but `i mot` reaches into one).
+            if *a0 < token.0 || *b1 > token.1 {
                 token = crate::enclosing_token(text, *a0, *b1);
             }
             if token.2 {
@@ -391,12 +393,13 @@ fn genitive_apostrophes(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
 /// Words before `men` that make it the noun (a lasting injury or defect: `et varig men`), not the
 /// conjunction (`but`): no comma wanted there. A closed list, since most words before `men` are
 /// the end of the first clause, not one of these.
-const BEFORE_NOUN_MEN: &[&str] = &["et", "eit", "noe", "noko", "det", "slikt", "sånt", "varig", "stort", "mitt", "sitt", "ditt", "hvilket", "kva"];
+const BEFORE_NOUN_MEN: &[&str] = &["et", "eit", "noe", "noko", "slikt", "sånt", "varig", "stort", "mitt", "sitt", "ditt", "hvilket", "kva"];
 
 /// Words that make `men` the noun only when it ends the phrase (`uten varige men.`, `ingen men av
 /// det`): before a clause they end the first one (`det var mange men få kom`). Prepositions count
-/// the same way ([`PREPOSITIONS`]: `han ble med men gikk`).
-const BEFORE_NOUN_MEN_AT_END: &[&str] = &["varige", "store", "alvorlige", "små", "ingen", "mange", "flere", "fleire", "eller", "og"];
+/// the same way ([`PREPOSITIONS`]: `han ble med men gikk`). `det` too: `det men av ulykken` is the
+/// noun, `Jeg vet det men sier ingenting` joins two clauses.
+const BEFORE_NOUN_MEN_AT_END: &[&str] = &["det", "varige", "store", "alvorlige", "små", "ingen", "mange", "flere", "fleire", "eller", "og"];
 
 /// `men` (`but`) always takes a comma before it, unless it starts the sentence.
 fn comma_before_men(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
@@ -1043,6 +1046,9 @@ const ALLOWED_REPEATS: &[&str] = &[
 /// rather than a typed repeat.
 const CLAUSE_OPENERS: &[&str] = &["når", "hvis", "dersom", "mens", "der", "fordi", "nå", "da", "etter", "før", "siden"];
 
+/// Subject pronouns that follow the verb of a main clause after a subordinate one (`kommer vi`).
+const INVERTED_SUBJECTS: &[&str] = &["jeg", "eg", "du", "han", "hun", "ho", "den", "det", "vi", "me", "dere", "de", "dei", "man", "ein"];
+
 fn repeated_words(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
     for pair in ws.windows(2) {
         let [(a0, b0), (a1, b1)] = pair else { continue };
@@ -1063,8 +1069,13 @@ fn repeated_words(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang
                 p1.as_deref() == Some("som")
                     || p2.as_deref().is_some_and(|p| matches!(p, "det" | "den" | "alt" | "alle" | "hva" | "slik" | "noe" | "noko" | "som"))
             })
-            // `Når han kommer kommer vi sammen`: a clause opener a few words back.
-            && !text.get(..*a0).is_some_and(|t| t.split_whitespace().rev().take(4).any(|p| CLAUSE_OPENERS.contains(&p.to_lowercase().as_str())))
+            // `Når han kommer kommer vi sammen`: a clause opener a few words back, and the main
+            // clause's subject right after the repeated verb. Without that subject the opener may be a
+            // preposition or an adverb (`etter middag middag`, `Nå leser jeg boka boka`).
+            && !(text.get(..*a0).is_some_and(|t| t.split_whitespace().rev().take(4).any(|p| CLAUSE_OPENERS.contains(&p.to_lowercase().as_str())))
+                && text.get(*b1..).and_then(|t| t.split_whitespace().next()).is_some_and(|n| {
+                    INVERTED_SUBJECTS.contains(&n.trim_end_matches(|c: char| !c.is_alphabetic()).to_lowercase().as_str())
+                }))
             // `Bora Bora`: a capitalized second word is a name.
             && !w1.chars().next().is_some_and(char::is_uppercase)
         {

@@ -325,6 +325,11 @@ const ADJECTIVES_IN_EN: &[&str] = &[
     "kristen",
 ];
 
+/// A gap of spaces or tabs only, one or more (`kastet  ballen` reads like `kastet ballen`).
+fn horizontal_space(gap: &str) -> bool {
+    !gap.is_empty() && gap.chars().all(|c| c == ' ' || c == '\t')
+}
+
 /// `et huset` → `et hus`: a definite noun can't follow an indefinite article.
 fn definiteness(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &AffixDict, out: &mut Vec<Issue>) {
     for (k, pair) in ws.windows(2).enumerate() {
@@ -350,9 +355,9 @@ fn definiteness(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, 
         let next = ws.get(k + 2).and_then(|(s, e)| Some((text.get(*b1..*s)?, text.get(*s..*e)?)));
         // An object pronoun after it (`Hvis en kastet den`) shows the verb too.
         let object_follows = next.is_some_and(|(g, n)| {
-            g == " " && matches!(n.to_lowercase().as_str(), "den" | "det" | "ham" | "henne" | "dem" | "meg" | "deg" | "oss" | "seg")
+            horizontal_space(g) && matches!(n.to_lowercase().as_str(), "den" | "det" | "ham" | "henne" | "dem" | "meg" | "deg" | "oss" | "seg")
         });
-        if past_tense && (object_follows || next.is_some_and(|(g, n)| g == " " && !FUNCTION_WORDS.contains(&n.to_lowercase().as_str()))) {
+        if past_tense && (object_follows || next.is_some_and(|(g, n)| horizontal_space(g) && !FUNCTION_WORDS.contains(&n.to_lowercase().as_str()))) {
             continue;
         }
         // Before a noun, or `og` and another adjective, `w1` is an adjective (`en liten gutt`,
@@ -463,6 +468,14 @@ fn adjective_gender(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
 /// Auxiliaries a participle follows (`har kastet`, `ble solgt`), both varieties.
 const AUXILIARIES: &[&str] = &["har", "hadde", "ha", "er", "var", "ble", "blir", "blitt", "vart", "vert", "blei", "fått", "får", "fikk", "fekk"];
 
+/// Common finite verbs that start the rest of a clause after its subject (`Bilen ditt står ute`):
+/// after one, a possessive ends its phrase. A closed list, since without a tagger a word after the
+/// possessive may as well be its noun (`kastet min ball`).
+const CLAUSE_VERBS: &[&str] = &[
+    "står", "sto", "stod", "ligg", "ligger", "lå", "sitter", "sit", "satt", "går", "gjekk", "gikk", "kommer", "kjem", "kom", "virker", "verkar",
+    "fungerer", "trenger", "treng", "koster", "kostar", "kosta", "kostet",
+];
+
 /// The possessive forms of one person: common singular, neuter singular, plural (`min`, `mitt`,
 /// `mine`). The feminine `mi` goes with `-a` nouns (`boka mi`), which aren't judged here.
 const POSSESSIVES: &[[&str; 3]] = &[["min", "mitt", "mine"], ["din", "ditt", "dine"], ["sin", "sitt", "sine"], ["vår", "vårt", "våre"]];
@@ -506,7 +519,10 @@ fn possessives(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d
         // The possessive ends the phrase: punctuation or the end after it, or a function word
         // (`bilen din er ny`). Before another word it may belong to that word (`kastet min ball`).
         let after = ws.get(k + 2).and_then(|(s, e)| Some((text.get(*b1..*s)?, text.get(*s..*e)?)));
-        if after.is_some_and(|(g, next)| g == " " && !FUNCTION_WORDS.contains(&next.to_lowercase().as_str())) {
+        if after.is_some_and(|(g, next)| {
+            let next = next.to_lowercase();
+            g == " " && !FUNCTION_WORDS.contains(&next.as_str()) && !CLAUSE_VERBS.contains(&next.as_str())
+        }) {
             continue;
         }
         // After an auxiliary `w0` is a participle (`har kastet min`), not a definite noun.

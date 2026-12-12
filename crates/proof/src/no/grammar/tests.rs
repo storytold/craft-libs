@@ -1056,3 +1056,79 @@ fn emphasis_repeats_and_a_clause_opener_keep_the_repeated_word() {
     }
     assert!(fixes("Han kom kom hjem.", nb(), "kom kom", "kom"));
 }
+
+/// Each issue as the text it covers and its first suggestion, against the test dictionary.
+fn marks_with_dict(text: &str, lang: ProofLang) -> Vec<(String, String)> {
+    let d = super::test_dict::dictionary();
+    check_in_with(text, lang, &d, false)
+        .into_iter()
+        .map(|i| (text.get(i.start..i.end).unwrap().to_string(), i.suggestions.first().cloned().unwrap_or_default()))
+        .collect()
+}
+
+#[test]
+fn det_before_men_ending_a_clause_takes_a_comma() {
+    assert!(fixes("Jeg vet det men sier ingenting.", nb(), "det", "det,"));
+    quiet("Han fikk det men av ulykken.", nb());
+}
+
+#[test]
+fn faar_after_a_word_of_quantity_is_the_noun_not_a_doubled_auxiliary() {
+    quiet("Vi vet hvor mange får de får.", nb());
+    assert!(fixes("Da får du får det.", nb(), " får", ""));
+}
+
+#[test]
+fn a_fronted_adverb_before_a_doubled_er_is_no_noun_subject() {
+    assert!(fixes("Endelig er du er hjemme.", nb(), " er", ""));
+    assert!(fixes("Heldigvis er du er hjemme.", nb(), " er", ""));
+    quiet("Problemet er det er for dyrt.", nb());
+}
+
+#[test]
+fn som_in_an_earlier_sentence_does_not_hide_a_doubled_auxiliary() {
+    assert!(fixes("Som før. I dag har jeg har vært der.", nb(), " har", ""));
+    quiet("De som allerede har den har fått beskjed.", nb());
+}
+
+#[test]
+fn a_past_tense_before_more_spaces_than_one_stays_a_verb() {
+    let found = marks_with_dict("Hvis en kastet  ballen, kunne de se det.", nb());
+    assert!(found.iter().all(|(c, _)| c != "en kastet"), "{found:?}");
+}
+
+#[test]
+fn a_possessive_before_a_clause_verb_ends_its_phrase() {
+    assert!(marks_with_dict("Bilen ditt står ute.", nb()).contains(&("ditt".to_string(), "din".to_string())));
+    assert!(marks_with_dict("Han kastet min ball.", nb()).is_empty());
+}
+
+#[test]
+fn an_infinitive_in_te_with_a_present_tense_after_a_past_takes_aa() {
+    assert_eq!(aa_og("Jeg prøvde og vente.", nb()), [("og".to_string(), "å".to_string())]);
+    assert!(aa_og("Hun prøvde og greide det.", nb()).is_empty());
+}
+
+#[test]
+fn an_adjective_like_infinitive_before_og_and_a_verb_takes_aa() {
+    assert_eq!(aa_og("Jeg liker åpne og lukke døren.", nb()), [("åpne".to_string(), "å åpne".to_string())]);
+    assert!(aa_og("Vi trenger åpne dører.", nb()).is_empty());
+}
+
+#[test]
+fn a_fixed_expression_reaching_into_an_address_is_left_alone() {
+    // The `i mot` that runs into `mot@example.no` is part of the address; one before it is not.
+    for text in ["idag/i mot@example.no", "i mot/i mot@example.no"] {
+        let in_address = text.rfind("i mot").unwrap();
+        let issues = check_in(text, nb(), false);
+        assert!(issues.iter().all(|i| i.end <= in_address), "{text}: {issues:?}");
+    }
+    assert!(fixes("i mot/i mot@example.no", nb(), "i mot", "imot"));
+}
+
+#[test]
+fn a_repeated_noun_after_a_preposition_or_adverb_is_still_told() {
+    assert!(fixes("Han kom etter middag middag.", nb(), "middag middag", "middag"));
+    assert!(fixes("Nå leser jeg boka boka.", nb(), "boka boka", "boka"));
+    quiet("Når han kommer kommer vi sammen.", nb());
+}

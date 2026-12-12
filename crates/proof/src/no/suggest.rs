@@ -13,13 +13,13 @@
 //! as the grammar rules: every real dictionary available is GPL-licensed).
 
 use crate::affix::AffixDict;
-use crate::affix_suggest::{Split, Tuning};
+use crate::affix_suggest::{COST_SPLIT, COST_SPLIT_LONG, Split, Tuning};
 
-/// Short words often run into the next one (`tilstede` for `til stede`, an article or
-/// preposition before the next word).
+/// Short words often run into the next one (`tilstede` for `til stede`, an article,
+/// preposition or subject pronoun before the next word: `vikan` for `vi kan`).
 const LEADING_WORDS: &[&str] = &[
     "i", "på", "til", "fra", "med", "av", "om", "for", "og", "som", "så", "er", "var", "har", "en", "ei", "et", "den", "det", "å", "ikke", "bare",
-    "helt", "mye", "veldig",
+    "helt", "mye", "veldig", "vi", "du", "de", "eg", "me", "ho", "at",
 ];
 /// Short words often run into the one before (`komdeg` for `kom deg`).
 const TRAILING_WORDS: &[&str] = &["deg", "meg", "seg", "oss", "dem", "det", "den", "igjen", "også", "enn", "selv", "opp", "ned", "ut", "inn"];
@@ -67,14 +67,23 @@ const REP: &[(&str, &str)] = &[
     ("t", "tt"),
 ];
 
+/// Where a missing space may go: the shared near-a-short-word rule, plus two short words that are
+/// both on the lists (`ien` → `i en`), while an unlisted short half stays out (`ik bok`).
+fn split(a: &str, b: &str) -> Option<u32> {
+    let long = |part: &str| part.chars().count() >= 3;
+    let listed = |part: &str| LEADING_WORDS.contains(&part) || TRAILING_WORDS.contains(&part);
+    if (LEADING_WORDS.contains(&a) && long(b)) || (long(a) && TRAILING_WORDS.contains(&b)) || (listed(a) && listed(b)) {
+        Some(COST_SPLIT)
+    } else if long(a) && long(b) {
+        Some(COST_SPLIT_LONG)
+    } else {
+        None
+    }
+}
+
 /// What Norwegian adds to its dictionary's tables.
-const TUNING: Tuning = Tuning {
-    split: Split::Near { leading: LEADING_WORDS, trailing: TRAILING_WORDS },
-    alphabet: "erntasiogdlmkvfpubhyjcwzxqæøå",
-    map: &["aå", "oø"],
-    rep: REP,
-    ..Tuning::DEFAULT
-};
+const TUNING: Tuning =
+    Tuning { split: Split::Custom(split), alphabet: "erntasiogdlmkvfpubhyjcwzxqæøå", map: &["aå", "oø"], rep: REP, ..Tuning::DEFAULT };
 
 /// Spelling suggestions for a Norwegian word, best first, at most `max`, in the word's letter
 /// case, against a given dictionary.
@@ -152,5 +161,13 @@ mod tests {
         // A split after a short word outside the lists is not offered (the default tuning would).
         let d = dict(&["ik", "bok"]);
         assert!(!suggest_in(&d, "ikbok", 4).contains(&"ik bok".to_string()));
+    }
+
+    #[test]
+    fn a_missing_space_after_a_pronoun_or_between_two_short_words_is_offered() {
+        let d = dict(&["vi", "kan"]);
+        assert!(suggest_in(&d, "vikan", 4).contains(&"vi kan".to_string()));
+        let d = dict(&["i", "en"]);
+        assert!(suggest_in(&d, "ien", 4).contains(&"i en".to_string()));
     }
 }

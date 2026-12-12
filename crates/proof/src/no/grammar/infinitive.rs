@@ -315,9 +315,12 @@ fn aa_before_infinitive(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
         // Nynorsk `-a` word, which is the past tense as much as the infinitive (`prøvde og dansa`):
         // `og` may join two past-tense verbs.
         let finite = infinitive_of(w2, v, d).is_some() && !d.check(&format!("{w2}r"));
-        // After a past tense a Bokmål `-te`/`-de` word is a past tense too (`husket og fortalte`).
+        // After a past tense a Bokmål `-te`/`-de` word is a past tense too (`husket og fortalte`),
+        // unless the dictionary knows its present tense, which makes it an infinitive (`vente`,
+        // `venter`: `prøvde og vente`).
         let past_trigger = PAST_TRIGGERS.contains(&lower0.as_str());
-        let past_after_past = past_trigger && (if v == Variety::Nynorsk { w2.ends_with('a') } else { w2.ends_with("te") || w2.ends_with("de") });
+        let past_after_past = past_trigger
+            && (if v == Variety::Nynorsk { w2.ends_with('a') } else { (w2.ends_with("te") || w2.ends_with("de")) && !d.check(&format!("{w2}r")) });
         if finite || past_after_past {
             continue;
         }
@@ -471,7 +474,10 @@ fn missing_aa(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d:
         // A few have none or an irregular one (`åpne`, `nære`) but are adjective plurals as often as
         // infinitives (`trenger åpne dører`), so a noun after them is the same case.
         let comparative = w1.strip_suffix('e').is_some_and(|b| d.check(&format!("{b}ere"))) || ADJECTIVE_PLURALS_LIKE_INFINITIVES.contains(&w1);
-        if comparative && super::agreement::adjective_position(text, ws, k + 1, d) {
+        // But before `og` or `eller` and a verb it is one of two infinitives (`liker åpne og lukke`).
+        let word = |j: usize| ws.get(j).and_then(|(s, e)| text.get(*s..*e));
+        let coordinated_verb = word(k + 2).is_some_and(|c| matches!(c, "og" | "eller")) && word(k + 3).is_some_and(|w| is_verb_infinitive(w, v, d));
+        if comparative && !coordinated_verb && super::agreement::adjective_position(text, ws, k + 1, d) {
             continue;
         }
         let fixed = format!("å {w1}");

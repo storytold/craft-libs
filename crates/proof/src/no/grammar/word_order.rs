@@ -19,8 +19,40 @@ const AUXILIARIES: &[&str] = &[
     "fikk", "fekk",
 ];
 
+/// Words of quantity that make a following `får` the noun, "sheep" (`hvor mange får de får`).
+const QUANTITY_WORDS: &[&str] =
+    &["mange", "få", "noen", "nokre", "flere", "fleire", "alle", "begge", "hvor", "kor", "to", "tre", "fire", "fem", "ti", "hundre"];
+
 /// Subject pronouns that can stand between the two auxiliaries.
 const SUBJECT_PRONOUNS: &[&str] = &["jeg", "eg", "du", "han", "hun", "ho", "den", "det", "vi", "me", "dere", "de", "dei", "man"];
+
+/// Adverbs that often open a sentence before its verb (`Endelig er du hjemme`), so a word there
+/// is not the noun subject of a clause with `at` left out: a closed list, and the adverb endings
+/// `-lig` and `-vis` (`heldigvis`, `vanligvis`), which nouns rarely have.
+fn is_fronted_adverb(lower: &str) -> bool {
+    const FRONTED: &[&str] = &[
+        "kanskje",
+        "dessverre",
+        "egentlig",
+        "fortsatt",
+        "allerede",
+        "nettopp",
+        "derfor",
+        "likevel",
+        "faktisk",
+        "ellers",
+        "deretter",
+        "etterpå",
+        "senere",
+        "seinare",
+        "igjen",
+        "akkurat",
+        "snart",
+        "endeleg",
+        "plutseleg",
+    ];
+    FRONTED.contains(&lower) || lower.ends_with("lig") || lower.ends_with("vis")
+}
 
 /// The same auxiliary twice around its subject pronoun (`har jeg har`, `skulle han skulle`).
 fn doubled_auxiliary(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
@@ -48,15 +80,18 @@ fn doubled_auxiliary(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
         if matches!(lower0.as_str(), "er" | "var") && before.is_some_and(|b| matches!(b.to_lowercase().as_str(), "det" | "den")) {
             continue;
         }
+        // `hvor mange får de får`: after a word of quantity the first `får` is the noun, "sheep".
+        if lower0 == "får" && before.is_some_and(|b| QUANTITY_WORDS.contains(&b.to_lowercase().as_str()) || b.chars().all(|c| c.is_ascii_digit())) {
+            continue;
+        }
         // `Problemet er det er for dyrt`: with `at` left out, a noun before `er`/`var` is the
         // subject of the whole clause, and the second verb is the clause's own.
         if matches!(lower0.as_str(), "er" | "var")
             && before.is_some_and(|b| {
+                let lower = b.to_lowercase();
                 b.chars().count() > 3
-                    && !matches!(
-                        b.to_lowercase().as_str(),
-                        "hvor" | "hvem" | "hvorfor" | "når" | "ikke" | "alltid" | "aldri" | "ofte" | "også" | "bare"
-                    )
+                    && !matches!(lower.as_str(), "hvor" | "hvem" | "hvorfor" | "når" | "ikke" | "alltid" | "aldri" | "ofte" | "også" | "bare")
+                    && !is_fronted_adverb(&lower)
             })
         {
             continue;
@@ -70,8 +105,12 @@ fn doubled_auxiliary(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
         }
         // `De som allerede har den har fått beskjed`: a relative clause a few words back has its own
         // verb here, and the comma that ends it is missing.
+        // Only a `som` in the same sentence counts (`Som før. I dag har jeg har vært der` is the slip).
         if (2..=4).any(|back| {
-            k.checked_sub(back).and_then(|p| ws.get(p)).and_then(|(s, e)| text.get(*s..*e)).is_some_and(|b| b.eq_ignore_ascii_case("som"))
+            k.checked_sub(back).and_then(|p| ws.get(p)).is_some_and(|(s, e)| {
+                text.get(*s..*e).is_some_and(|b| b.eq_ignore_ascii_case("som"))
+                    && text.get(*e..*a0).is_some_and(|between| !between.contains(['.', '!', '?']))
+            })
         }) {
             continue;
         }
