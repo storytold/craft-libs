@@ -623,6 +623,38 @@ fn a_centred_notice_fills_its_room_only_when_asked() {
     assert!(own.height() < filled.height() - 1.0, "unasked, the notice is as tall as its content: {own:?} against {filled:?}");
 }
 
+/// The height a stack holding a centred empty-state notice measures at `width`, and the height its notice then shows
+/// at when the stack is shown that wide.
+fn centred_notice_in_column(width: f32) -> (f32, f32) {
+    const MESSAGE: &str = "Select a text object to edit its character attributes, then change them here.";
+    let sizes = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
+    let out = Rc::clone(&sizes);
+    let mut fixture = Fixture::new(move |ui| {
+        let body = |ui: &mut egui::Ui, _: &mut craft_ui::contract::BodyCx<'_>| {
+            Notice::new(Tone::Neutral, MESSAGE).title("No text selected").layout(NoticeLayout::Centred).show(ui).response.rect
+        };
+        let measured = Stack::new().measure_in(ui, craft_behavior::Proposal::Width(width), body).y;
+        let room = Rect::from_min_size(ui.cursor().min, Vec2::new(width, 600.0));
+        let shown = Stack::new().show_at(ui, room, body).inner.map_or(0.0, |rect| rect.height());
+        if !ui.is_sizing_pass() {
+            out.set((measured, shown));
+        }
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    sizes.get()
+}
+
+/// A centred notice measured in a column narrower than its reading width wraps onto the lines it shows there, so a
+/// container that sizes itself from that measure (a flyout fitting its panel) is tall enough for the notice.
+#[trial]
+fn a_centred_notice_measures_the_lines_it_shows_in_a_narrow_column() {
+    let (wide_measured, wide_shown) = centred_notice_in_column(600.0);
+    let (measured, shown) = centred_notice_in_column(160.0);
+    assert!(shown > wide_shown + 1.0, "the narrow column wraps the message onto more lines: {shown} against {wide_shown}");
+    assert!(wide_measured >= wide_shown - 0.5, "the wide column measures the notice it shows: {wide_measured} against {wide_shown}");
+    assert!(measured >= shown - 0.5, "the narrow column measures the lines it shows: {measured} against {shown}");
+}
+
 /// What a decision card shows under `look`: the title's and the message's text rects, the two actions' rects, the
 /// title's type role, the actions' surface and the tokens' stack, inline and item gaps.
 #[allow(clippy::type_complexity)]
