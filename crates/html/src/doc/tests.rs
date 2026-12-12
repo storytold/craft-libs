@@ -2525,3 +2525,43 @@ fn table_sizes_take_lengths_only_and_points_before_percentages() {
     let grid: Vec<f32> = c.grid.iter().map(|w| w.round()).collect();
     assert_eq!(grid, [120.0, 280.0], "30 % and 70 % of 400 pt");
 }
+
+#[test]
+fn table_sizes_accept_positive_signs_and_auto_resets_the_cascade() {
+    let [signed, auto] = &doc_tables(
+        "<style>.auto {width:400pt}</style><table width=100 style='width:+400pt'>\
+         <tr height=50 style='height:+60pt'><td width=100 style='width:+30%'>a<td style='width:+70%'>b</table>\
+         <table class=auto width=100 style='width:auto'><tr height=80 style='height:50pt;height:auto'><td\
+         width=100 style='width:90pt;width:auto'>a<td style='width:30%'>b</table>",
+    )[..] else {
+        panic!("expected both tables");
+    };
+    assert_eq!(signed.props.width, Some(400.0));
+    assert_eq!(signed.rows[0].props.height, Some(60.0));
+    assert_eq!(signed.grid, [120.0, 280.0]);
+    assert_eq!((auto.props.width, auto.props.width_pct, auto.rows[0].props.height), (None, None, None));
+}
+
+#[test]
+fn colgroups_row_heights_and_padding_compose_in_page_and_clipboard_import() {
+    let html = r#"<style>td.has-padding { padding:8pt; font-family:"a;b" }</style>
+        <table border=1 width="800" style="width:400pt">
+          <colgroup span="1" style="width:120pt"></colgroup>
+          <colgroup style="width:280pt"><col></colgroup>
+          <tbody><tr style="height:22pt"></tr>
+                 <tr style="height:30pt"><td class="has-padding" style="width:70%;height:40pt">a</td>
+                                        <td style="width:30%">b</td></tr></tbody>
+        </table>"#;
+    let page = import_page(html, &|_| None);
+    let craft_wordmodel::Block::Table(page) = &*page.body[0] else { panic!("expected page table") };
+    let clipboard = doc_tables(html);
+    for table in [page, &clipboard[0]] {
+        assert_eq!(table.props.width, Some(400.0));
+        assert_eq!(table.props.style.as_deref(), Some("TableGrid"));
+        assert_eq!(table.grid, [120.0, 280.0], "explicit groups take precedence over cell shares");
+        assert_eq!(table.rows.len(), 1);
+        assert_eq!(table.rows[0].props.height, Some(40.0), "height follows the surviving row");
+        assert_eq!(table.rows[0].cells[0].props.margins, Some([8.0; 4]));
+        assert_eq!(table.rows[0].cells[1].props.margins, None);
+    }
+}

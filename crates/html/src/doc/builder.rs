@@ -136,16 +136,25 @@ enum Size {
 
 /// Element `prop` (`width`, `height`) as its CSS states it, else as its attribute of that name
 /// does (a number is pixels, `%` a percentage). Lengths stay within 22 inches, percentages
-/// within 100; anything else states none, a keyword (`medium`, `auto`) too: CSS lengths here
-/// are numbers with a unit.
+/// within 100. A CSS `auto` clears the stated size; other keywords are ignored.
 fn size(css: &[String], attrs: &[(String, String)], prop: &str) -> Option<Size> {
     let pct = |v: &str| {
         v.strip_suffix('%').and_then(|n| n.trim().parse::<f32>().ok()).filter(|p| p.is_finite() && *p > 0.0).map(|p| Size::Pct(p.min(100.0)))
     };
     let pt = |v: f32| (v.is_finite() && v > 0.0 && v <= 1584.0).then_some(Size::Pt(v));
-    let numeric = |v: &str| v.trim().starts_with(|c: char| c.is_ascii_digit() || c == '.');
-    let from_css = decls(css).filter(|(k, v)| k == prop && numeric(v)).filter_map(|(_, v)| pct(v).or_else(|| css_len_pt(v).and_then(pt))).last();
-    from_css.or_else(|| {
+    let from_css = decls(css)
+        .filter(|(k, _)| k == prop)
+        .filter_map(|(_, value)| {
+            if value.eq_ignore_ascii_case("auto") {
+                return Some(None);
+            }
+            if !value.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+')) {
+                return None;
+            }
+            pct(value).or_else(|| css_len_pt(value).and_then(pt)).map(Some)
+        })
+        .last();
+    from_css.unwrap_or_else(|| {
         let v = attr(attrs, prop)?.trim();
         pct(v).or_else(|| v.trim_end_matches("px").trim().parse::<f32>().ok().and_then(|px| pt(px * 0.75)))
     })
