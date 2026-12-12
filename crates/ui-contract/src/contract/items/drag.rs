@@ -297,6 +297,8 @@ pub(super) struct Drags<K> {
     pub(super) names: Vec<(K, Rect, Option<crate::runtime::egui::areas::LayerMap>)>,
     sweep: Option<Sweep<K>>,
     moving: Option<GestureId>,
+    /// Stable key of the row carrying an ordinary spatial move while its rectangle changes.
+    moving_row: Option<K>,
     file_hover: Option<FileHover>,
     /// The drop a release would make this pass.
     pub(super) pending: Option<PendingDrop<K>>,
@@ -361,6 +363,7 @@ impl<K> Default for Drags<K> {
             names: Vec::new(),
             sweep: None,
             moving: None,
+            moving_row: None,
             file_hover: None,
             pending: None,
             collapse: None,
@@ -617,10 +620,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// A free layout's move starting on item `at`. A move carries the selection, so the drag moves the item it started
-    /// on: a plain press outside the selection that the click would have picked picks now, and so does a press a part
-    /// of the item handed on to it (a Dot's body), which left the selection alone. A collection that keeps its
-    /// selection on a drag (`DragSelection::Preserve`) moves only the lead there, so the move carries that item alone.
+    /// A free-layout press owns its row across intervening layout and selection changes.
+    fn capture_moving_row(&mut self, comp: &C, cx: &Cx<'_, C>, props: &CollectionProps, at: usize) {
+        if self.drags.moving_row.is_none() {
+            self.take_moved_item(comp, cx, props, at);
+            self.drags.moving_row = Some(self.source.key(at));
+        }
+    }
+
+    /// A free layout's move carries the selection. A press outside the selection picks the dragged item, including
+    /// a press handed on by a part such as a Dot's body. With `DragSelection::Preserve`, only the lead moves.
     fn take_moved_item(&mut self, comp: &C, cx: &Cx<'_, C>, props: &CollectionProps, at: usize) {
         let mods = crate::runtime::pointer::frame_raw(&cx.core.ctx).mods;
         let pick = self.drags.pick.take().and_then(|key| self.index_of(&key));
@@ -911,21 +920,24 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 let origin = layer(start.origin);
                 // The header lies above the rows on screen; under a body transform an item's layer point can lie above
                 // the rows' rect.
-                let hit = (start.origin.y >= rect.min.y)
-                    .then(|| layout.hit(Self::logical(layout, rect, rtl, origin), offset))
-                    .flatten()
-                    .filter(|&at| self.source.enabled(at) && !self.source.section_stop(at) && comp.can_drag(&self.source.key(at)));
+                let hit = if let Some(key) = &self.drags.moving_row {
+                    self.index_of(key)
+                } else {
+                    (start.origin.y >= rect.min.y).then(|| layout.hit(Self::logical(layout, rect, rtl, origin), offset)).flatten()
+                };
+                let hit = hit.filter(|&at| self.source.enabled(at) && !self.source.section_stop(at) && comp.can_drag(&self.source.key(at)));
                 if self.drags.sweep.is_none()
                     && let Some(at) = hit
                 {
                     if free && self.drags.grabbed.is_none() {
-                        self.take_moved_item(comp, cx, props, at);
+                        self.capture_moving_row(comp, cx, props, at);
                         self.free_move(cx, origin, layer(pos));
                         if !props.drag_payloads.is_empty()
                             && !rect.contains(layer(pos))
                             && self.begin_row_drag(cx, props, at)
                             && let Some(gesture) = self.drags.moving.take()
                         {
+                            self.drags.moving_row = None;
                             self.events.push(CollectionEvent::Move(EditEvent::cancel(gesture, CancelReason::Blur, Some(Mixed::Same(Vec2::ZERO)))));
                         }
                     } else if (props.reorder.is_some() || !props.drag_payloads.is_empty())
@@ -940,6 +952,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
             }
             PressPhase::Release { start, pos, .. } => {
+                self.drags.moving_row = None;
                 if let Some(gesture) = self.drags.moving.take() {
                     self.events.push(CollectionEvent::Move(EditEvent::commit(
                         gesture,
@@ -952,6 +965,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
             }
             PressPhase::Cancel { reason, .. } => {
+                self.drags.moving_row = None;
                 if let Some(gesture) = self.drags.moving.take() {
                     self.events.push(CollectionEvent::Move(EditEvent::cancel(gesture, reason.into(), Some(Mixed::Same(Vec2::ZERO)))));
                 }
