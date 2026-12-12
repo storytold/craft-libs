@@ -74,8 +74,7 @@ fn whole(e: &Elem<'_>) -> bool {
 /// could make a Dolby Vision type, so only whole, decoded content shows anything.
 fn may_be_dolby_vision(mapping: &Elem<'_>) -> bool {
     let may_be_type = |e: Elem<'_>| {
-        e.id == BLOCK_ADD_ID_TYPE
-            && ((e.truncated && e.data.len() < 8) || (whole(&e) && uint(e.data).is_some_and(is_dolby_vision_type)))
+        e.id == BLOCK_ADD_ID_TYPE && ((e.truncated && e.data.len() < 8) || (whole(&e) && uint(e.data).is_some_and(is_dolby_vision_type)))
     };
     mapping.id == BLOCK_ADDITION_MAPPING && (!whole(mapping) || children(mapping.data).is_none_or(|mut c| c.any(may_be_type)))
 }
