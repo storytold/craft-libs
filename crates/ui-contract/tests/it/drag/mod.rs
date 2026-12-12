@@ -908,6 +908,54 @@ fn a_drag_end_read_in_another_window_lies_in_that_windows_space() {
     assert!(SLOT.contains(in_other), "the other window reads the end inside its slot: {in_other:?}");
 }
 
+/// A window that cannot place a drag's end from another window on the desktop does not read it: the point would lie
+/// in the other window's space.
+#[trial]
+fn a_drag_end_from_another_window_without_a_desktop_place_is_not_read() {
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+    windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+    let read_root = Cell::new(None);
+    let read_other = Cell::new(None);
+    let frame = |events: Vec<egui::Event>| {
+        windows.frame(events, vec![], |ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            if let Some((_, at, _)) = drag::ended_with::<Payload>(ui.ctx(), ui.layer_id()) {
+                read_root.set(Some(at));
+            }
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
+                if let Some((_, at, _)) = drag::ended_with::<Payload>(other_ui.ctx(), other_ui.layer_id()) {
+                    read_other.set(Some(at));
+                }
+            });
+        });
+    };
+    // Released in the source window, away from the other window, where no target takes it.
+    let away = Pos2::new(700.0, 550.0);
+    let from = CHIP.center();
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(100.0, 0.0), away] {
+        frame(vec![moved(to)]);
+    }
+    // The other window stops reporting where it lies.
+    windows.child_info(ViewportInfo::default());
+    frame(vec![]);
+    frame(vec![release(away)]);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    assert!(read_root.get().is_some_and(|at| (at - away).length() < 0.5), "the source window reads the end: {:?}", read_root.get());
+    assert_eq!(read_other.get(), None, "the other window cannot place the end, so it does not read it");
+}
+
 /// A release for another window's target with no place on the desktop gives that window no pointer: its target does
 /// not take the drop at the pointer it sees later.
 #[trial]

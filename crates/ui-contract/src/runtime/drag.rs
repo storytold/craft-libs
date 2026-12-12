@@ -1201,7 +1201,7 @@ pub(crate) fn ended<P: Clone + 'static>(ctx: &Context, source: Id) -> Option<Dra
 
 /// How the drag that carried a payload of type `P` ended at a release in the previous frame, whatever component started
 /// it: the drop's operation (`None` when no target took it), the release point in the space of `layer` and the payload.
-/// `None` after a cancel. For code without the source's `Cx`, which tells its own drags apart by what the payload
+/// `None` after a cancel, and in another window when the release point cannot be placed in it. For code without the source's `Cx`, which tells its own drags apart by what the payload
 /// carries.
 pub fn ended_with<P: Clone + 'static>(ctx: &Context, layer: egui::LayerId) -> Option<(Option<DropOperation>, Pos2, P)> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
@@ -1211,9 +1211,10 @@ pub fn ended_with<P: Clone + 'static>(ctx: &Context, layer: egui::LayerId) -> Op
         let payload = ended.values.iter().find_map(|value| value.downcast_ref::<P>().cloned())?;
         Some((ended.op, ended.at, ended.viewport, payload))
     })?;
-    // A drag that ended in another window lies in that window's space; the reader reads it in its own.
+    // A drag that ended in another window lies in that window's space; the reader reads it in its own, or not at all
+    // when either window has no place on the desktop.
     let viewport = pass::current_viewport(ctx);
-    let at = if from == viewport { at } else { WindowHost::of(ctx).offset_between(from, viewport).map_or(at, |by| at + by) };
+    let at = if from == viewport { at } else { at + WindowHost::of(ctx).offset_between(from, viewport)? };
     let at = areas::layer_map(ctx, layer).map_or(at, |map| map.to_layer(at));
     Some((op, at, payload))
 }
