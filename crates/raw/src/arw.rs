@@ -683,8 +683,18 @@ fn black_level<'a>(
 
 /// A fixed byte count is only a discriminator when the variant is absent.
 /// A type 3 stream can occupy exactly the same space as either fixed-rate format.
-fn strip_variant(raw: &Ifd) -> Result<Option<u16>> {
-    let Some(tag) = raw.value(STRIP_VARIANT) else { return Ok(None) };
+fn strip_variant(bytes: &[u8], tiff: &Tiff, raw: &Ifd) -> Result<Option<u16>> {
+    let Some(tag) = raw.value(STRIP_VARIANT) else {
+        // The general TIFF reader skips malformed values. A missing parsed
+        // value is not enough evidence to infer packing from byte count.
+        if raw.u16(t::COMPRESSION) == Some(32767) {
+            let dir = craft_tiff::directory_entries(bytes, raw.offset, tiff.order, tiff.bigtiff, usize::MAX)?;
+            if dir.declared() != dir.read() as u64 || dir.positions().any(|at| tiff.order.read_u16(bytes, at) == Some(STRIP_VARIANT)) {
+                return Err(RawError::Corrupt("unreadable Sony strip variant".into()));
+            }
+        }
+        return Ok(None);
+    };
     if raw.u16(t::COMPRESSION) != Some(32767) {
         if raw.u16(STRIP_VARIANT) == Some(3) {
             return Err(RawError::Corrupt("Sony type 3 requires compression 32767".into()));
@@ -705,7 +715,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let tiff = Tiff::parse(bytes)?;
     let ifd0 = tiff.ifds.first().ok_or_else(|| RawError::Corrupt("TIFF without IFDs".into()))?;
     let raw = raw_ifd(&tiff).ok_or_else(|| RawError::Unsupported("ARW without a CFA image IFD (old ARW or SR2)".into()))?;
-    let variant = strip_variant(raw)?;
+    let variant = strip_variant(bytes, &tiff, raw)?;
     let type3 = variant == Some(3);
     if type3 {
         type3::check_directory(raw)?;

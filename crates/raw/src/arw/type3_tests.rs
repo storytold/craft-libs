@@ -219,3 +219,16 @@ fn signed_differences_cannot_read_past_the_strip() {
         changed[i / 8] ^= 1 << (i % 8);
     }
 }
+
+#[test]
+fn unreadable_variant_cannot_fall_back_to_size() {
+    let mut bytes = tagged(8, 6, stream([1; 112]), STRIP_VARIANT, Value::Short(vec![3; 3]));
+    let t = Tiff::parse(&bytes).unwrap();
+    let raw = raw_ifd(&t).unwrap();
+    let dir = craft_tiff::directory_entries(&bytes, raw.offset, t.order, t.bigtiff, 100).unwrap();
+    let pos = dir.positions().find(|&p| t.order.read_u16(&bytes, p) == Some(STRIP_VARIANT)).unwrap();
+    bytes[pos + 8..pos + 12].fill(0xff);
+    for mode in [Mode::Full, Mode::Header] {
+        assert!(decode(&bytes, mode, &Limits::default()).is_err());
+    }
+}
