@@ -74,3 +74,55 @@ fn compound_cell_and_page_borders_are_written_back_as_read() {
         assert_eq!(xml.matches(&format!(r#"w:val="{val}""#)).count(), 1, "{val}: {xml}");
     }
 }
+
+#[test]
+fn built_in_page_border_art_and_point_sizes_survive_save_and_reopen() {
+    // Hand-written from ST_Border. Keep ordinary and unknown styles in a separate section.
+    let body = r#"
+      <w:p><w:pPr><w:sectPr><w:pgBorders w:offsetFrom="text">
+        <w:top w:val="stars" w:sz="31" w:space="3"/>
+        <w:left w:val="hearts" w:sz="1" w:space="4"/>
+        <w:bottom w:val="apples" w:sz="18" w:space="24"/>
+        <w:right w:val="zigZagStitch" w:sz="12" w:space="5"/>
+      </w:pgBorders></w:sectPr></w:pPr><w:r><w:t>Art</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Ordinary</w:t></w:r></w:p>
+      <w:sectPr><w:pgBorders w:offsetFrom="text">
+        <w:top w:val="double" w:sz="8" w:space="6" w:color="112233"/>
+        <w:bottom w:val="futureUnknownArt" w:sz="24" w:space="7"/>
+      </w:pgBorders></w:sectPr>
+    "#;
+    let mut doc = craft_docx::read(&docx(body)).unwrap();
+    let bytes = craft_docx::write(&doc).unwrap();
+    let xml = document_xml(&bytes);
+    for (edge, token, size, space) in
+        [("top", "stars", 31, 3), ("left", "hearts", 1, 4), ("bottom", "apples", 18, 24), ("right", "zigZagStitch", 12, 5)]
+    {
+        assert!(xml.contains(&format!(r#"<w:{edge} w:val="{token}" w:space="{space}" w:sz="{size}"/>"#)), "{edge}: {xml}");
+    }
+    assert!(xml.contains(r#"<w:top w:val="double" w:sz="8" w:space="6" w:color="112233"/>"#), "{xml}");
+    assert!(xml.contains(r#"<w:bottom w:val="single" w:sz="24" w:space="7" w:color="auto"/>"#), "{xml}");
+    assert!(!xml.contains("futureUnknownArt"), "{xml}");
+
+    let reopened = craft_docx::read(&bytes).unwrap();
+    let original_sections = doc.sections();
+    let reopened_sections = reopened.sections();
+    assert_eq!(original_sections.len(), 2);
+    assert_eq!(reopened_sections.len(), 2);
+    assert!(original_sections[0].1.page_border_art.is_some());
+    assert_eq!(reopened_sections[0].1.page_border_art, original_sections[0].1.page_border_art);
+    assert_eq!(reopened_sections[0].1.page_borders, original_sections[0].1.page_borders);
+    assert!(reopened_sections[1].1.page_border_art.is_none());
+
+    let first = doc.section_mut(0);
+    let lines = first.page_borders;
+    first.set_page_borders(lines);
+    assert!(first.page_border_art.is_none());
+    let replaced = document_xml(&craft_docx::write(&doc).unwrap());
+    assert!(replaced.contains(r#"<w:bottom w:val="single" w:sz="18" w:space="24" w:color="auto"/>"#), "{replaced}");
+    assert!(!replaced.contains(r#"w:val="apples""#), "{replaced}");
+
+    doc.section_mut(0).set_page_borders(None);
+    let cleared = document_xml(&craft_docx::write(&doc).unwrap());
+    assert_eq!(cleared.matches("<w:pgBorders").count(), 1, "{cleared}");
+    assert!(cleared.contains(r#"w:val="double" w:sz="8""#), "{cleared}");
+}

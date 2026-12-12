@@ -657,6 +657,25 @@ impl Default for Columns {
     }
 }
 
+/// A built-in DOCX art border retained for one page edge.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageBorderArtSide {
+    pub token: String,
+    /// The declared art size is in points, independently of the fallback line width.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u8>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PageBorderArt {
+    pub top: Option<PageBorderArtSide>,
+    pub left: Option<PageBorderArtSide>,
+    pub bottom: Option<PageBorderArtSide>,
+    pub right: Option<PageBorderArtSide>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LineNumbering {
@@ -804,6 +823,9 @@ pub struct SectionProps {
     pub page_borders: Option<Borders>,
     /// Text direction / bidi section.
     pub rtl: bool,
+    /// Built-in art from the DOCX page borders. Layout uses the fallback lines above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_border_art: Option<Box<PageBorderArt>>,
     /// Which way the section's text runs (`w:textDirection`, ECMA-376 §17.6.20): vertical
     /// sections turn the page's text area (headers and footers stay horizontal).
     #[serde(skip_serializing_if = "is_horizontal")]
@@ -866,6 +888,7 @@ impl Default for SectionProps {
             form_prot: None,
             page_borders: None,
             rtl: false,
+            page_border_art: None,
             text_direction: crate::props::TextDirection::Horizontal,
             text_direction_set: false,
             fmt_change: None,
@@ -890,6 +913,12 @@ fn is_horizontal(d: &crate::props::TextDirection) -> bool {
 }
 
 impl SectionProps {
+    /// Apply an ordinary page-border replacement or clear the section's borders.
+    pub fn set_page_borders(&mut self, borders: Option<Borders>) {
+        self.page_borders = borders;
+        self.page_border_art = None;
+    }
+
     /// Join the section before this one into it, as when the break between them is deleted:
     /// this section's setup stays, as in Word, and the headers and footers it leaves out (linked
     /// to the previous section) are taken from `before`, so its text keeps showing them.
