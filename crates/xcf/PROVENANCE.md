@@ -39,9 +39,36 @@ The PhotoCraft review records also contain an excerpt from GIMP 3.2.0
 `app/xcf/xcf-load.c` from a lookup about tile-offset comparisons. That is
 implementation source and falls outside the project's clean-room standard.
 The lookup records source exposure. It does not establish that code was
-copied or which parts of the shared tile logic were influenced. The
-affected tile-framing lineage requires maintainer review against the public
-XCF specification and independently sourced fixtures.
+copied or which parts of the shared tile logic were influenced.
+
+The records stage now takes the independent first-level range reader from
+[#7169](https://github.com/storytold/craft-libs/pull/7169) via #3247. Both
+pixel APIs use those ranges. [The framing and precision record](clean-room/framing-and-precision.md)
+identifies the baseline, public specification sections, owner and unused-level
+checks, synthetic tests and remaining limits. This change preserves the
+exposure history above. Maintainer review is still required.
+
+### Tile reader review history
+
+The repository dates establish the order of the changes. They do not date
+the earlier source lookup or establish who saw the returned excerpt.
+
+| Date | Evidence |
+| --- | --- |
+| 2026-11-24 | [Tile-table and zlib validation](https://github.com/storytold/craft-libs/commit/ec10899f3b063b24d4c2813eba042df3e684ed0f) and the [separate pre-table limit](https://github.com/storytold/craft-libs/commit/ab58852f39afa7a2054f9b893dfe368bcef634e2) were committed separately. |
+| 2026-12-06 | [The individual merge of #3196](https://github.com/storytold/craft-libs/commit/ae5f0476f929560e3296caaa65b631e9125f9e31) carried the validation change. It did not add the pre-table limit. |
+| 2026-12-07 | [The source history was recorded](https://github.com/storytold/craft-libs/commit/9ff47662029730ac5fa6528f188308030190bdfb). This date describes the disclosure only. |
+| 2026-12-09 | [The wrapper branch withdrew the pre-table limit](https://github.com/storytold/craft-libs/commit/b47e7d18265e3dcc38da7d2cc7b4ffeeca4fe6c5). [The replacement framing proposal](https://github.com/storytold/craft-libs/commit/4128a394ff575aa9c68f7fa5b9038a391fcdecaa) is a separate review. |
+
+For [reader acceptance](https://github.com/storytold/craft-libs/issues/7416),
+record any available dates and authorship evidence for the lookup and later
+work on the same logic. If that evidence is unavailable, assess the
+replacement independently of the old implementation. A successful test
+does not establish independent authorship. No maintainer ruling is recorded
+here.
+
+See the [independent zlib implementation and framing review](clean-room/tile-decoding.md)
+for the replacement decoder, its bounds and the scope of the review.
 
 The existing transport test module records its small framing fixtures as original
 work from public format descriptions and identifies its minimal XCF compressed
@@ -97,14 +124,13 @@ At the pinned revision, the big-endian precision word at byte 26 gives:
 
 The corpus describes these as float samples and records native-byte checks
 before save and after reopen. This supports 675 for perceptual F32 in XCF 12.
-The other five codes (175, 275, 375, 575 and 775) and the earliest supported
-version remain unverified. The synthetic tests encode the broader mapping
-without independently establishing those facts.
+The reader accepts the exact pair (12, 675). It rejects the unverified codes
+175, 275, 375, 575 and 775 as well as 675 in other precision-bearing versions.
+No earliest version is inferred.
 
-At the precision-only stage (#3247), `SourceDrawable.precision` reports the image
-header's storage and transfer metadata for every drawable. The records stage
-(#3248) adds role-based transfer labels, discussed below. Neither visitor applies
-a transfer curve to the stored samples.
+The records stage follows #3247 and reports image-header storage and transfer
+for every drawable. It marks transfer as assumed on masks, channels and
+floating selections. The visitor never applies a transfer curve.
 
 The wrapper suffixes in `Wrapper::from_name` are optional reader hints, not
 recognition evidence or a claim that they are specified by the XCF layout:
@@ -124,6 +150,9 @@ above. It therefore does not repeat that claim as verified. The original-file
 provenance and original-author reading declaration remain outstanding.
 
 ## Text records and sample-transfer evidence still required
+
+The [text evidence review](clean-room/text-evidence.md) describes the permitted
+references and why the reader preserves the payload without interpreting it.
 
 The text parser follows the PhotoCraft part 2 work. Compare the
 [pre-migration text reader](https://github.com/storytold/photocraft/blob/4b9913bb0d653882c8f37bf31f55b6f40afc890e/crates/io/src/xcf/text.rs)
@@ -179,11 +208,6 @@ permitted observation record or public reference.
 
 The text and sample-transfer evidence gaps listed above remain part of the
 historical record. The generic record, path and metadata APIs are independent
-of the deferred text grammar. The existing sample-transfer policy still
-requires independent evidence for any conformance claim.
-
-The source visitor delivers stored bytes without applying transfer curves. Its
-`transfer_is_assumed` flag discloses assumptions for some drawable roles; it is
-not conformance evidence for the roles labelled as confirmed. Consumers must
-not treat the synthetic tests or this documentation as independent proof of
-the file-producing application's sample-transfer behaviour.
+of the deferred text grammar. The reader no longer infers transfer from a
+drawable's role, a selection marker or a floating target. Consumers must
+distinguish the image transfer from the semantics of coverage samples.

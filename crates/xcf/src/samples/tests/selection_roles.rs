@@ -31,7 +31,7 @@ fn saved_channel(marker: Option<&[u8]>, width: u32, code: u32, data: &[u8]) -> V
 }
 
 #[test]
-fn only_empty_saved_selection_markers_establish_selection_transfer_and_canvas_extent() {
+fn only_empty_saved_selection_markers_identify_selections_without_inferring_transfer() {
     for code in [100, 150, 650] {
         let data = if code == 650 { [0.25f32.to_be_bytes(), 0.75f32.to_be_bytes()].concat() } else { vec![64, 192] };
         for marker in [None, Some(b"".as_slice()), Some(b"bad".as_slice())] {
@@ -43,9 +43,8 @@ fn only_empty_saved_selection_markers_establish_selection_transfer_and_canvas_ex
             let result = reader.visit_channel_tiles(0, SampleOptions::default(), &mut budget, GO, |tile| {
                 calls += 1;
                 assert_eq!(tile.data, data);
-                let selected = marker == Some(b"".as_slice());
-                assert_eq!(tile.drawable.precision.transfer, if selected || code != 150 { Transfer::Linear } else { Transfer::Nonlinear });
-                assert_eq!(tile.drawable.transfer_is_assumed, !selected || code == 150);
+                assert_eq!(tile.drawable.precision.transfer, if code == 100 { Transfer::Linear } else { Transfer::Nonlinear });
+                assert!(tile.drawable.transfer_is_assumed);
                 Ok(())
             });
             if marker == Some(b"bad".as_slice()) {
@@ -56,7 +55,8 @@ fn only_empty_saved_selection_markers_establish_selection_transfer_and_canvas_ex
             } else {
                 let (channel, info) = result.unwrap();
                 assert_eq!(channel.selection, marker.is_some());
-                assert_eq!(info.transfer_is_assumed, marker.is_none() || code == 150);
+                assert!(info.transfer_is_assumed);
+                assert_eq!(info.precision, reader.source_precision());
                 assert_eq!(calls, 1);
                 assert_eq!(budget, 0);
             }
@@ -111,8 +111,8 @@ fn stray_selection_markers_do_not_change_layer_mask_role_or_owner_dimensions() {
         let (channel, info) = reader
             .visit_layer_mask_tiles(0, SampleOptions::default(), &mut budget, GO, |tile| {
                 assert_eq!(tile.data, [64, 192]);
-                assert_eq!(tile.drawable.precision.transfer, Transfer::Linear);
-                assert!(!tile.drawable.transfer_is_assumed);
+                assert_eq!(tile.drawable.precision.transfer, Transfer::Nonlinear);
+                assert!(tile.drawable.transfer_is_assumed);
                 Ok(())
             })
             .unwrap()

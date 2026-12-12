@@ -110,22 +110,20 @@ pub struct SourceDrawable {
     pub indexed: bool,
     pub precision: SourcePrecision,
     pub sample_order: SampleOrder,
-    /// Ordinary saved channels, nonlinear-U8 selections and floating selections
-    /// with unconfirmed target encodings carry no exact per-drawable transfer
-    /// marker in XCF.
-    /// When true, `precision.transfer` is the reader's default assumption rather
-    /// than an encoding established by the file. Stored samples are unchanged.
+    /// The precision describes the image header. For a mask, channel or
+    /// floating selection the payload's transfer is unresolved. Do not use
+    /// the image transfer as a coverage transform.
     pub transfer_is_assumed: bool,
 }
 
-/// Borrowed interleaved source bytes, valid only during this tile's callback.
-/// Whether the samples were read from the source or synthesized.
+/// Whether this tile has stored bytes or comes from an empty level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TileOrigin {
     Stored,
     SynthesizedZero,
 }
 
+/// Borrowed interleaved source bytes, valid only during this tile's callback.
 #[derive(Clone, Copy, Debug)]
 pub struct SourceTile<'a> {
     /// Coordinates within the drawable, before its layer offset is applied.
@@ -134,7 +132,6 @@ pub struct SourceTile<'a> {
     pub width: u32,
     pub height: u32,
     pub drawable: SourceDrawable,
-    /// A level with a zero first tile pointer yields synthesized zero tiles.
     pub origin: TileOrigin,
     pub data: &'a [u8],
 }
@@ -148,10 +145,7 @@ impl SourceTile<'_> {
         if !precision.float || precision.bytes != 4 {
             return Ok(None);
         }
-        let samples = (self.width as usize)
-            .checked_mul(self.height as usize)
-            .and_then(|pixels| pixels.checked_mul(self.drawable.channels))
-            .ok_or_else(|| invalid("tile sample count overflow"))?;
+        let samples = self.component_count()?;
         let expected = samples.checked_mul(4).ok_or_else(|| invalid("tile byte count overflow"))?;
         if self.data.len() != expected {
             return Err(invalid("F32 source bytes do not match the tile dimensions and channels"));
@@ -164,8 +158,18 @@ impl SourceTile<'_> {
         Ok(Some(words.iter().map(move |word| if little { f32::from_le_bytes(*word) } else { f32::from_be_bytes(*word) })))
     }
 
+    fn component_count(&self) -> Result<usize> {
+        (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|pixels| pixels.checked_mul(self.drawable.channels))
+            .ok_or_else(|| invalid("tile sample count overflow"))
+    }
+
     /// Read one interleaved stored component without f32 narrowing or transfer conversion.
     pub fn sample(&self, index: usize) -> Result<SourceSample> {
+        if index >= self.component_count()? {
+            return Err(invalid("sample is outside its tile"));
+        }
         let precision = self.drawable.precision.storage;
         let start = index.checked_mul(precision.bytes).ok_or_else(|| invalid("sample offset overflow"))?;
         let end = start.checked_add(precision.bytes).ok_or_else(|| invalid("sample offset overflow"))?;
@@ -192,31 +196,39 @@ impl SourceTile<'_> {
     }
 }
 
-struct VisitTarget {
-    pointer: usize,
-    channels: usize,
-    indexed: bool,
-    dimensions: Option<(u32, u32)>,
-    coverage: bool,
-    transfer_is_assumed: bool,
-    excluded_source: Option<std::ops::Range<usize>>,
+pub(super) struct VisitTarget {
+    pub(super) pointer: usize,
+    pub(super) channels: usize,
+    pub(super) indexed: bool,
+    pub(super) dimensions: Option<(u32, u32)>,
+    pub(super) coverage: bool,
+    pub(super) transfer_is_assumed: bool,
+    pub(super) excluded_source: Option<std::ops::Range<usize>>,
 }
 
 pub(super) struct HierarchyHead {
-    pub width: u32,
-    pub height: u32,
-    pub bpp: usize,
+    pub(super) header: std::ops::Range<usize>,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) bpp: usize,
     pub(super) level: usize,
-    header: std::ops::Range<usize>,
-    dummy_headers: [Option<(usize, usize)>; 31],
+    unused: Vec<std::ops::Range<usize>>,
 }
 
-impl Xcf<'_> {
+pub(super) struct ChannelRecord<'a> {
+    name: &'a [u8],
+    selection: bool,
+    pointer: usize,
+    span: std::ops::Range<usize>,
+    dimensions: (u32, u32),
+}
+
+impl<'a> Xcf<'a> {
     pub fn source_precision(&self) -> SourcePrecision {
         let storage = self.image.precision;
         let transfer = if storage.linear {
             Transfer::Linear
-        } else if self.image.version >= 7 && self.precision_code % 100 == 75 {
+        } else if (self.image.version, self.precision_code) == (12, 675) {
             Transfer::Perceptual
         } else {
             Transfer::Nonlinear
@@ -264,15 +276,14 @@ impl Xcf<'_> {
             return Ok(None);
         }
         let (channels, indexed) = layer.source_layout(self.image.base_type)?;
-        let (coverage, transfer_is_assumed) = self.floating_gray_transfer(layer, keep_going)?;
         self.visit_hierarchy(
             VisitTarget {
                 pointer: layer.hierarchy,
                 channels,
                 indexed,
                 dimensions: Some((layer.width, layer.height)),
-                coverage,
-                transfer_is_assumed,
+                coverage: false,
+                transfer_is_assumed: layer.floating_selection,
                 excluded_source: Some(layer.source_record.clone()),
             },
             options,
@@ -281,79 +292,6 @@ impl Xcf<'_> {
             visit,
         )
         .map(Some)
-    }
-
-    // Layer and saved-channel identities take precedence over a conflicting
-    // mask pointer. Corroborate only a mask target with no conflicting role,
-    // without retaining metadata or following its effect or pixel offsets.
-    fn floating_gray_transfer(&self, layer: &crate::Layer, keep_going: &dyn Fn() -> bool) -> Result<(bool, bool)> {
-        if !layer.floating_selection || layer.layer_type != 3 {
-            return Ok((false, false));
-        }
-        let Some(target) = layer.floating_target.filter(|offset| *offset != 0) else { return Ok((false, true)) };
-        if let Some((_, owner)) = self.layer_sources.iter().zip(&self.image.layers).find(|(source, _)| u64::try_from(**source).ok() == Some(target)) {
-            return Ok((false, owner.floating_selection)); // Ordinary layer color retains the canvas transfer.
-        }
-        if self.channels.iter().any(|source| u64::try_from(*source).ok() == Some(target)) {
-            let nonlinear_u8 =
-                self.image.precision.bytes == 1 && !self.image.precision.float && self.source_precision().transfer == Transfer::Nonlinear;
-            return Ok((!nonlinear_u8, true)); // Same unconfirmed default as a saved channel.
-        }
-        if let Some(owner) = self.image.layers.iter().find(|owner| owner.mask != 0 && u64::try_from(owner.mask).ok() == Some(target)) {
-            match self.confirm_mask_record(owner, keep_going) {
-                Ok(()) => return Ok((true, false)),
-                Err(Error::Cancelled) => return Err(Error::Cancelled),
-                Err(_) => return Ok((false, true)),
-            }
-        }
-        Ok((false, true)) // Unknown targets cannot establish the stored transfer.
-    }
-
-    fn confirm_mask_record(&self, owner: &crate::Layer, keep_going: &dyn Fn() -> bool) -> Result<()> {
-        if !keep_going() {
-            return Err(Error::Cancelled);
-        }
-        let mut cursor = self.c.at(owner.mask);
-        if (cursor.u32()?, cursor.u32()?) != (owner.width, owner.height) {
-            return Err(invalid("mask dimensions do not match their owner"));
-        }
-        let name_length = cursor.u32()? as usize;
-        if name_length > crate::MAX_STRING {
-            return Err(invalid("mask name exceeds the source limit"));
-        }
-        let name = cursor.take(name_length)?;
-        if !name.is_empty() && name.last() != Some(&0) {
-            return Err(invalid("mask name is not NUL terminated"));
-        }
-        for count in 0..=4096 {
-            if !keep_going() {
-                return Err(Error::Cancelled);
-            }
-            let kind = cursor.u32()?;
-            let length = cursor.u32()? as usize;
-            if kind == 0 {
-                if length != 0 {
-                    return Err(invalid("mask property terminator has a payload"));
-                }
-                let hierarchy = cursor.ptr()?;
-                self.channel_effects_tail(&mut cursor, hierarchy, keep_going, None)?;
-                let fixed_size = 12 + if cursor.wide { 8 } else { 4 };
-                let end = hierarchy.checked_add(fixed_size).ok_or_else(|| invalid("mask hierarchy header overflow"))?;
-                if hierarchy == 0 || end > cursor.b.len() || (hierarchy < cursor.pos && end > owner.mask) {
-                    return Err(invalid("mask hierarchy header is outside the file or overlaps its record"));
-                }
-                let mut layout = self.c.at(hierarchy);
-                if (layout.u32()?, layout.u32()?, layout.u32()? as usize) != (owner.width, owner.height, self.image.precision.bytes) {
-                    return Err(invalid("mask hierarchy layout does not match its record"));
-                }
-                return Ok(());
-            }
-            if count == 4096 || length > crate::MAX_PAYLOAD {
-                return Err(invalid("mask properties exceed the source limits"));
-            }
-            cursor.take(length)?;
-        }
-        Err(invalid("unterminated mask properties"))
     }
 
     pub fn visit_layer_mask_tiles(
@@ -371,7 +309,7 @@ impl Xcf<'_> {
         if layer.mask == 0 {
             return Ok(None);
         }
-        self.visit_channel_at(layer.mask, Some((layer.width, layer.height)), options, budget, keep_going, visit).map(Some)
+        self.visit_channel_at(layer.mask, Some(layer), options, budget, keep_going, visit).map(Some)
     }
 
     pub fn visit_channel_tiles(
@@ -392,75 +330,100 @@ impl Xcf<'_> {
     fn visit_channel_at(
         &self,
         ptr: usize,
-        owner: Option<(u32, u32)>,
+        owner: Option<&crate::Layer>,
         options: SampleOptions,
         budget: &mut usize,
         keep_going: &dyn Fn() -> bool,
         visit: impl FnMut(SourceTile<'_>) -> Result<()>,
     ) -> Result<(Channel, SourceDrawable)> {
+        self.source_order(options)?;
+        let record = match owner {
+            Some(owner) => self.confirm_mask_record(owner, keep_going)?,
+            None => self.channel_record(ptr, None, keep_going)?,
+        };
+        let dimensions = record.dimensions;
+        self.with_channel(record, |pointer, span| {
+            self.visit_hierarchy(
+                VisitTarget {
+                    pointer,
+                    channels: 1,
+                    indexed: false,
+                    dimensions: Some(dimensions),
+                    coverage: true,
+                    transfer_is_assumed: true,
+                    excluded_source: Some(span),
+                },
+                options,
+                budget,
+                keep_going,
+                visit,
+            )
+        })
+    }
+
+    /// Read a channel and its bounded effect list without retaining its name.
+    pub(super) fn channel_record(&self, ptr: usize, owner: Option<&crate::Layer>, keep_going: &dyn Fn() -> bool) -> Result<ChannelRecord<'a>> {
         let mut cursor = self.c.at(ptr);
         let dimensions = (cursor.u32()?, cursor.u32()?);
-        if owner.is_some_and(|owner| owner != dimensions) {
-            return Err(invalid("mask dimensions do not match their owner"));
-        }
-        // An unanswered interpretation question publishes no samples and must
-        // not spend the metadata needed by the caller's explicit retry.
-        self.source_order(options)?;
-        let name = cursor.string()?;
-        self.meta_budget.set(self.meta_budget.get().checked_sub(name.len()).ok_or_else(|| invalid("channel metadata exceeds the budget"))?);
-        let name_bytes = name.len();
-        let result = (|| {
-            // Only the saved-channel list can establish the image selection.
-            // A stray marker on an owner's mask does not change its role/extent.
-            let selection = {
-                let properties = props(&mut cursor)?;
-                if owner.is_none() {
-                    if properties.iter().any(|property| property.kind == 4 && !property.data.is_empty()) {
-                        return Err(invalid("selection marker payload must be empty"));
-                    }
-                    properties.iter().any(|property| property.kind == 4)
-                } else {
-                    false
+        let name = cursor.string_bytes()?;
+        let properties = props(&mut cursor)?;
+        let mut selection = false;
+        if let Some(layer) = owner {
+            if dimensions != (layer.width, layer.height) {
+                return Err(invalid("mask dimensions do not match their owner"));
+            }
+        } else {
+            for prop in properties.iter().filter(|p| p.kind == 4) {
+                if !prop.data.is_empty() {
+                    return Err(invalid("selection marker payload must be empty"));
                 }
-            };
-            if owner.is_none() && dimensions != (self.image.width, self.image.height) {
+                selection = true;
+            }
+            if dimensions != (self.image.width, self.image.height) {
                 return Err(invalid(if selection {
                     "selection dimensions do not match the canvas"
                 } else {
                     "channel dimensions do not match the canvas"
                 }));
             }
-            let hierarchy = cursor.ptr()?;
-            self.channel_effects_tail(&mut cursor, hierarchy, keep_going, None)?;
-            // Fresh selections default to linear coverage. Nonlinear-U8 saved
-            // selections may instead retain an ordinary channel's buffer, with
-            // no wire marker distinguishing that provenance. Preserve samples
-            // and disclose the default as assumed in that case.
-            let nonlinear_u8 =
-                self.image.precision.bytes == 1 && !self.image.precision.float && self.source_precision().transfer == Transfer::Nonlinear;
-            let info = self.visit_hierarchy(
-                VisitTarget {
-                    pointer: hierarchy,
-                    channels: 1,
-                    indexed: false,
-                    dimensions: Some(dimensions),
-                    coverage: owner.is_some() || selection || !nonlinear_u8,
-                    transfer_is_assumed: owner.is_none() && (!selection || nonlinear_u8),
-                    excluded_source: Some(ptr..cursor.pos),
-                },
-                options,
-                budget,
-                keep_going,
-                visit,
-            )?;
-            Ok((Channel { name, selection }, info))
-        })();
-        if result.is_err() {
-            // Refund only this name: a callback may have retained other channels
-            // through the same XCF. Decoded pixel work is never refunded.
-            self.meta_budget.set(self.meta_budget.get().saturating_add(name_bytes));
         }
-        result
+        let pointer = cursor.ptr()?;
+        self.channel_effects_tail(&mut cursor, pointer, keep_going, None)?;
+        Ok(ChannelRecord { name, selection, pointer, span: ptr..cursor.pos, dimensions })
+    }
+
+    /// Reserve only the returned name. On failure, nested successful visits
+    /// retain their own reservations and admitted pixel work stays charged.
+    pub(super) fn with_channel<T>(
+        &self,
+        record: ChannelRecord<'_>,
+        read: impl FnOnce(usize, std::ops::Range<usize>) -> Result<T>,
+    ) -> Result<(Channel, T)> {
+        let name = String::from_utf8_lossy(record.name).into_owned();
+        self.meta_budget.set(self.meta_budget.get().checked_sub(name.len()).ok_or_else(|| invalid("channel metadata exceeds the budget"))?);
+        match read(record.pointer, record.span) {
+            Ok(value) => Ok((Channel { name, selection: record.selection }, value)),
+            Err(error) => {
+                self.meta_budget.set(self.meta_budget.get().saturating_add(name.len()));
+                Err(error)
+            }
+        }
+    }
+
+    fn confirm_mask_record(&self, owner: &crate::Layer, keep_going: &dyn Fn() -> bool) -> Result<ChannelRecord<'a>> {
+        if !keep_going() {
+            return Err(Error::Cancelled);
+        }
+        let record = self.channel_record(owner.mask, Some(owner), keep_going)?;
+        if !keep_going() {
+            return Err(Error::Cancelled);
+        }
+        let head = self.hierarchy_head(record.pointer, 1)?;
+        if (head.width, head.height) != record.dimensions || overlaps(&record.span, &head.header) {
+            return Err(invalid("mask hierarchy does not match the owner"));
+        }
+        self.validate_first_level(&head)?;
+        Ok(record)
     }
 
     // Since v26 channels append an effect-pointer list. Treat the entire
@@ -501,176 +464,144 @@ impl Xcf<'_> {
     }
 
     pub(super) fn hierarchy_head(&self, pointer: usize, channels: usize) -> Result<HierarchyHead> {
+        Ok(self.hierarchy_head_with_budget(pointer, channels, None)?)
+    }
+
+    /// Include all level pointers through the terminator. The 32-level limit
+    /// is reader policy. A dummy level has half the preceding dimensions and
+    /// a 32-bit zero, even when the hierarchy itself uses wide pointers.
+    pub(super) fn hierarchy_head_with_budget(
+        &self,
+        pointer: usize,
+        channels: usize,
+        mut budget: Option<&mut crate::records::Budget>,
+    ) -> std::result::Result<HierarchyHead, ChannelTailError> {
+        let mut charge = |bytes| -> std::result::Result<(), ChannelTailError> {
+            if let Some(budget) = budget.as_deref_mut() {
+                budget.work(bytes).map_err(ChannelTailError::Metadata)?;
+            }
+            Ok(())
+        };
+        if pointer < self.c.pos {
+            return Err(invalid("hierarchy starts inside the image header").into());
+        }
+        charge(12)?;
         let mut cursor = self.c.at(pointer);
         let (width, height, bpp) = (cursor.u32()?, cursor.u32()?, cursor.u32()? as usize);
         if width == 0 || height == 0 || width > crate::MAX_SIDE || height > crate::MAX_SIDE {
-            return Err(invalid(format!("drawable size {width}x{height} is out of range")));
+            return Err(invalid(format!("drawable size {width}x{height} is out of range")).into());
         }
         let expected = channels.checked_mul(self.image.precision.bytes).ok_or_else(|| invalid("bpp overflow"))?;
         if !(1..=4).contains(&channels) || bpp != expected {
-            return Err(invalid(format!("{bpp} bytes per pixel where {expected} were expected")));
+            return Err(invalid(format!("{bpp} bytes per pixel where {expected} were expected")).into());
         }
-        let level = cursor.ptr()?;
-        if level == pointer {
-            return Err(invalid("a hierarchy cannot be its own level"));
-        }
-        // The fixed fields are followed by unused mip-level pointers and a
-        // mandatory zero. Protect those words as framing too. A u32-sized
-        // dimension can halve at most 32 times, so never scan an input-sized list.
-        // Unused offsets need not fit the host or address the file. Only bounded,
-        // corroborated in-file dummy headers are inspected below.
         let pointer_bytes = if cursor.wide { 8 } else { 4 };
-        let mut dummy_offsets = [0u64; 31];
-        for index in 0..u32::BITS as usize {
-            let word = cursor.take(pointer_bytes)?;
-            if word.iter().all(|byte| *byte == 0) {
-                let header = pointer..cursor.pos;
-                let mut dummy_headers = [None; 31];
-                let (mut mip_width, mut mip_height) = (width, height);
-                for (slot, offset) in dummy_headers.iter_mut().zip(dummy_offsets.iter().take(index)) {
-                    mip_width /= 2;
-                    mip_height /= 2;
-                    let Ok(at) = usize::try_from(*offset) else { continue };
-                    // Dummy levels end in a fixed zero WORD, not a pointer.
-                    let Some(end) = at.checked_add(12) else { continue };
-                    if at < header.end && end > header.start {
-                        continue;
-                    }
-                    let Some(bytes) = self.c.b.get(at..end) else { continue };
-                    // Only corroborated empty mip headers define a boundary;
-                    // arbitrary/unusable unused offsets remain ignored.
-                    if bytes.get(..4) == Some(mip_width.to_be_bytes().as_slice())
-                        && bytes.get(4..8) == Some(mip_height.to_be_bytes().as_slice())
-                        && bytes.get(8..).is_some_and(|word| word.iter().all(|byte| *byte == 0))
-                    {
-                        *slot = Some((at, end));
-                    }
-                }
-                return Ok(HierarchyHead { width, height, bpp, level, header, dummy_headers });
+        charge(pointer_bytes)?;
+        let level = cursor.ptr()?;
+        if level == 0 || level == pointer {
+            return Err(invalid("missing or self-referential first hierarchy level").into());
+        }
+        let mut unused = Vec::new();
+        let (mut w, mut h) = (width, height);
+        for index in 0..32 {
+            charge(pointer_bytes)?;
+            let offset = cursor.ptr()?;
+            if offset == 0 {
+                return Ok(HierarchyHead { header: pointer..cursor.pos, width, height, bpp, level, unused });
             }
-            if let Some(slot) = dummy_offsets.get_mut(index) {
-                *slot = if cursor.wide {
-                    u64::from_be_bytes(word.try_into().map_err(|_| invalid("invalid hierarchy pointer width"))?)
-                } else {
-                    u64::from(u32::from_be_bytes(word.try_into().map_err(|_| invalid("invalid hierarchy pointer width"))?))
-                };
+            if index == 31 {
+                break;
+            }
+            w /= 2;
+            h /= 2;
+            if let Some(end) = offset.checked_add(12).filter(|&end| end <= cursor.b.len()) {
+                charge(12)?;
+                let mut dummy = cursor.at(offset);
+                if (dummy.u32()?, dummy.u32()?, dummy.u32()?) == (w, h, 0) {
+                    unused.push(offset..end);
+                }
             }
         }
-        Err(invalid("hierarchy level list exceeds 32 levels or has no zero terminator"))
+        Err(invalid("too many hierarchy levels").into())
     }
 
-    /// Validate only the fixed first-level header, including the physical first
-    /// tile-pointer field. Its value may be zero; no tile table or pixels are read.
-    pub(super) fn validate_first_level(&self, head: &HierarchyHead) -> Result<()> {
-        let pointer_bytes = if self.c.wide { 8 } else { 4 };
-        let end = head.level.checked_add(8 + pointer_bytes).ok_or_else(|| invalid("level header overflow"))?;
-        if head.level < head.header.end && end > head.header.start {
-            return Err(invalid("a level header overlaps its hierarchy header"));
-        }
+    pub(super) fn validate_first_level(&self, head: &HierarchyHead) -> Result<usize> {
         let mut level = self.c.at(head.level);
-        if (level.u32()?, level.u32()?) != (head.width, head.height) {
+        if head.level < self.c.pos || (level.u32()?, level.u32()?) != (head.width, head.height) {
             return Err(invalid("the level does not match its hierarchy"));
         }
-        level.take(pointer_bytes)?;
-        Ok(())
-    }
-
-    // Header starts are hard boundaries, even when tile records precede them.
-    // Both pixel APIs must use the same slice to avoid decoding framing as samples.
-    pub(super) fn tile_input(
-        &self,
-        head: &HierarchyHead,
-        start: usize,
-        next: Option<usize>,
-        raw_bytes: usize,
-        excluded: Option<&std::ops::Range<usize>>,
-    ) -> Result<&[u8]> {
-        if head.header.contains(&start) {
-            return Err(invalid("a tile pointer is inside its hierarchy header"));
+        let first = level.ptr()?;
+        if overlaps(&head.header, &(head.level..level.pos)) {
+            return Err(invalid("level overlaps its hierarchy"));
         }
-        let mut end = next.unwrap_or(self.c.b.len());
-        if start < head.header.start {
-            end = end.min(head.header.start);
-        }
-        if start < head.level {
-            end = end.min(head.level);
-        }
-        for &(begin, stop) in head.dummy_headers.iter().flatten() {
-            // Dummy levels are inert. Pixel bytes inside a complete nonfinal
-            // uncompressed tile can coincidentally resemble a dummy header;
-            // require the next primary pointer at the computed tile end. A
-            // gap is not evidence that the bytes before it are all samples.
-            if self.image.compression == crate::Compression::None
-                && next.is_some_and(|next| start.checked_add(raw_bytes).is_some_and(|end| end == next && start < begin && begin < end))
-            {
-                continue;
-            }
-            if (begin..stop).contains(&start) {
-                return Err(invalid("a tile pointer is inside a dummy-level header"));
-            }
-            if start < begin {
-                end = end.min(begin);
-            }
-        }
-        if let Some(range) = excluded {
-            if range.contains(&start) {
-                return Err(invalid("a tile pointer is inside its source record"));
-            }
-            if start < range.start {
-                end = end.min(range.start);
-            }
-        }
-        self.c.b.get(start..end).ok_or_else(|| invalid("a tile pointer is outside the file"))
+        Ok(first)
     }
 
     pub(super) fn hierarchy_tiles(
         &self,
-        head: &mut HierarchyHead,
+        head: &HierarchyHead,
         allow_empty: bool,
-        excluded: Option<&std::ops::Range<usize>>,
+        excluded: &[std::ops::Range<usize>],
         keep_going: &dyn Fn() -> bool,
-    ) -> Result<Vec<usize>> {
+    ) -> Result<Option<crate::tile_framing::TileFrames>> {
         if !keep_going() {
             return Err(Error::Cancelled);
         }
-        self.validate_first_level(head)?;
-        let overlaps = |start: usize, end: usize| excluded.is_some_and(|range| start < range.end && end > range.start);
-        if overlaps(head.header.start, head.header.end) {
-            return Err(invalid("a hierarchy overlaps its source record"));
-        }
-        let fixed_end = head.level.checked_add(if self.c.wide { 16 } else { 12 }).ok_or_else(|| invalid("level header overflow"))?;
-        if overlaps(head.level, fixed_end) {
-            return Err(invalid("a level header overlaps its source record"));
-        }
-        let mut level = self.c.at(head.level);
-        level.take(8)?;
-        // The enhanced source contract admits an entirely zero level; retain the
-        // legacy f32 entry point's existing rejection of a zero first pointer.
-        if allow_empty && level.at(level.pos).ptr()? == 0 {
-            return Ok(Vec::new());
-        }
-        let count =
-            (head.width.div_ceil(TILE) as usize).checked_mul(head.height.div_ceil(TILE) as usize).ok_or_else(|| invalid("tile count overflow"))?;
-        let offsets = crate::tile_offsets(&mut level, head.level, count, keep_going)?;
-        if head.level < head.header.end && level.pos > head.header.start {
-            return Err(invalid("a level table overlaps its hierarchy header"));
-        }
-        if overlaps(head.level, level.pos) {
-            return Err(invalid("a level table overlaps its source record"));
-        }
-        // An unused mip pointer cannot establish dummy framing inside the
-        // validated primary table, even when adjacent pixels match its fields.
-        for candidate in &mut head.dummy_headers {
-            if candidate.is_some_and(|(start, end)| start < level.pos && end > head.level) {
-                *candidate = None;
+        let first = self.validate_first_level(head)?;
+        let across = head.width.div_ceil(TILE) as usize;
+        let count = if first == 0 && allow_empty {
+            0
+        } else {
+            across.checked_mul(head.height.div_ceil(TILE) as usize).ok_or_else(|| invalid("tile count overflow"))?
+        };
+        let pointer_bytes = if self.c.wide { 8 } else { 4 };
+        let level_end = crate::tile_framing::level_end(head.level, pointer_bytes, count)?;
+        let level = head.level..level_end;
+        for span in excluded {
+            if overlaps(&level, span) || overlaps(&head.header, span) {
+                return Err(invalid("source record overlaps hierarchy or level"));
             }
         }
-        Ok(offsets)
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut frames = crate::tile_framing::read(self.c.b, head.header.clone(), head.level, pointer_bytes, count, keep_going)?;
+        frames.exclude_owner(&(0..self.c.pos))?;
+        for span in excluded {
+            frames.exclude_owner(span)?;
+        }
+        for dummy in &head.unused {
+            if overlaps(dummy, &level) || overlaps(dummy, &head.header) || excluded.iter().any(|span| overlaps(dummy, span)) {
+                continue;
+            }
+            frames.bound_dummy(dummy.clone(), |index| {
+                if self.image.compression != crate::Compression::None {
+                    return None;
+                }
+                let x = (index % across) as u32 * TILE;
+                let y = (index / across) as u32 * TILE;
+                Some((head.width - x).min(TILE) as usize * (head.height - y).min(TILE) as usize * head.bpp)
+            });
+        }
+        Ok(Some(frames))
     }
 
     fn visit_hierarchy(
         &self,
+        mut target: VisitTarget,
+        options: SampleOptions,
+        budget: &mut usize,
+        keep_going: &dyn Fn() -> bool,
+        visit: impl FnMut(SourceTile<'_>) -> Result<()>,
+    ) -> Result<SourceDrawable> {
+        let owner = target.excluded_source.take();
+        self.visit_hierarchy_excluding(target, owner.as_slice(), options, budget, keep_going, visit)
+    }
+
+    pub(super) fn visit_hierarchy_excluding(
+        &self,
         target: VisitTarget,
+        excluded: &[std::ops::Range<usize>],
         options: SampleOptions,
         budget: &mut usize,
         keep_going: &dyn Fn() -> bool,
@@ -679,9 +610,12 @@ impl Xcf<'_> {
         if !keep_going() {
             return Err(Error::Cancelled);
         }
-        let VisitTarget { pointer, channels, indexed, dimensions, coverage, transfer_is_assumed, excluded_source } = target;
         let order = self.source_order(options)?;
-        let mut head = self.hierarchy_head(pointer, channels)?;
+        let VisitTarget { pointer, channels, indexed, dimensions, coverage, transfer_is_assumed, excluded_source } = target;
+        if excluded_source.is_some() {
+            return Err(invalid("pass all source exclusions together"));
+        }
+        let head = self.hierarchy_head(pointer, channels)?;
         if dimensions.is_some_and(|size| size != (head.width, head.height)) {
             return Err(invalid("drawable dimensions do not match their hierarchy"));
         }
@@ -696,15 +630,17 @@ impl Xcf<'_> {
             return Err(invalid("drawable exceeds the source pixel limit"));
         }
         *budget = budget.checked_sub(bytes).ok_or_else(|| invalid("the layers exceed the source pixel limit"))?;
-        let offsets = self.hierarchy_tiles(&mut head, true, excluded_source.as_ref(), keep_going)?;
-        let mut precision = self.source_precision();
-        if coverage {
-            // Layer masks contain coverage, not color in the image's transfer.
-            precision.transfer = Transfer::Linear;
-            precision.storage.linear = true;
-        }
-        let drawable =
-            SourceDrawable { width: head.width, height: head.height, channels, indexed, precision, sample_order: order, transfer_is_assumed };
+        let frames = self.hierarchy_tiles(&head, true, excluded, keep_going)?;
+        let mut ranges = frames.as_ref().map(|tiles| tiles.ranges());
+        let drawable = SourceDrawable {
+            width: head.width,
+            height: head.height,
+            channels,
+            indexed,
+            precision: self.source_precision(),
+            sample_order: order,
+            transfer_is_assumed: coverage || transfer_is_assumed,
+        };
         let across = head.width.div_ceil(TILE) as usize;
         let count = across.checked_mul(head.height.div_ceil(TILE) as usize).ok_or_else(|| invalid("tile count overflow"))?;
         for index in 0..count {
@@ -715,15 +651,10 @@ impl Xcf<'_> {
             let y = (index / across) as u32 * TILE;
             let width = (head.width - x).min(TILE);
             let height = (head.height - y).min(TILE);
-            let (raw, origin) = if let Some(&start) = offsets.get(index) {
-                let input = self.tile_input(
-                    &head,
-                    start,
-                    offsets.get(index + 1).copied(),
-                    width as usize * height as usize * head.bpp,
-                    excluded_source.as_ref(),
-                )?;
-                (tiles::decode(input, self.image.compression, head.bpp, width as usize * height as usize)?, TileOrigin::Stored)
+            let raw = if let Some(ranges) = &mut ranges {
+                let range = ranges.next().ok_or_else(|| invalid("missing source tile range"))?;
+                let input = self.c.b.get(range).ok_or_else(|| invalid("a tile range is outside the file"))?;
+                tiles::decode(input, self.image.compression, head.bpp, width as usize * height as usize)?
             } else {
                 let length = (width as usize)
                     .checked_mul(height as usize)
@@ -732,8 +663,9 @@ impl Xcf<'_> {
                 let mut raw = Vec::new();
                 raw.try_reserve_exact(length).map_err(|_| invalid("not enough memory for a source tile"))?;
                 raw.resize(length, 0);
-                (raw, TileOrigin::SynthesizedZero)
+                raw
             };
+            let origin = if frames.is_some() { TileOrigin::Stored } else { TileOrigin::SynthesizedZero };
             visit(SourceTile { x, y, width, height, drawable, origin, data: &raw })?;
         }
         if !keep_going() {
@@ -741,4 +673,8 @@ impl Xcf<'_> {
         }
         Ok(drawable)
     }
+}
+
+fn overlaps(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
+    a.start < b.end && b.start < a.end
 }

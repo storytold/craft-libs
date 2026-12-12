@@ -19,8 +19,10 @@ pub mod records;
 pub mod samples;
 #[cfg(test)]
 mod tests;
+mod tile_framing;
 mod tiles;
 pub mod transport;
+mod zlib_tile;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -100,8 +102,7 @@ pub struct Precision {
     pub bytes: usize,
     /// Floating point (16, 32 or 64 bit) rather than unsigned integer.
     pub float: bool,
-    /// The values are linear light rather than nonlinear. For the exact source
-    /// transfer (including perceptual encoding), use [`Xcf::source_precision`].
+    /// The values are linear light; otherwise gamma-encoded (the profile's own curve).
     pub linear: bool,
 }
 
@@ -137,17 +138,19 @@ impl Precision {
             },
             _ => match code {
                 100 => p(1, false, true),
-                150 | 175 => p(1, false, false),
+                150 => p(1, false, false),
                 200 => p(2, false, true),
-                250 | 275 => p(2, false, false),
+                250 => p(2, false, false),
                 300 => p(4, false, true),
-                350 | 375 => p(4, false, false),
+                350 => p(4, false, false),
                 500 => p(2, true, true),
-                550 | 575 => p(2, true, false),
+                550 => p(2, true, false),
                 600 => p(4, true, true),
-                650 | 675 => p(4, true, false),
+                650 => p(4, true, false),
+                // Only this version/code pair has a recorded perceptual float fixture (PROVENANCE.md).
+                675 if version == 12 => p(4, true, false),
                 700 => p(8, true, true),
-                750 | 775 => p(8, true, false),
+                750 => p(8, true, false),
                 c => Err(invalid(format!("unknown precision {c}"))),
             },
         }
@@ -657,6 +660,7 @@ impl Image {
 /// A parsed XCF file: its [`Image`] and the pixels behind it.
 pub struct Xcf<'a> {
     precision_code: u32,
+    /// Positioned after the image header and pointer lists.
     c: Cursor<'a>,
     image: Image,
     channels: Vec<usize>,
@@ -779,7 +783,6 @@ impl<'a> Xcf<'a> {
             image.path_count += n;
         }
         image.channel_count = channels.len();
-        let c = c.at(0);
         let mut meta_budget = MAX_METADATA_BYTES;
         for &ptr in &layer_ptrs {
             if !keep_going() {
@@ -869,6 +872,9 @@ impl<'a> Xcf<'a> {
         if layer.hierarchy == 0 {
             return Ok(None);
         }
+        if !keep_going() {
+            return Err(Error::Cancelled);
+        }
         let (source_channels, indexed) = layer.source_layout(self.image.base_type)?;
         let px = self.hierarchy_excluding(layer.hierarchy, source_channels, indexed, Some(&layer.source_record), budget, keep_going)?;
         if (px.width, px.height) != (layer.width, layer.height) {
@@ -885,7 +891,7 @@ impl<'a> Xcf<'a> {
         if layer.mask == 0 {
             return Ok(None);
         }
-        self.channel_at(layer.mask, budget, keep_going).map(Some)
+        self.channel_at(layer.mask, Some(layer), budget, keep_going).map(Some)
     }
 
     /// Borrow ordered saved-channel properties without decoding its hierarchy.
@@ -909,34 +915,17 @@ impl<'a> Xcf<'a> {
     /// channel, the size of the canvas.
     pub fn channel(&self, index: usize, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<(Channel, Pixels)> {
         let ptr = *self.channels.get(index).ok_or_else(|| invalid("no such channel"))?;
-        self.channel_at(ptr, budget, keep_going)
+        self.channel_at(ptr, None, budget, keep_going)
     }
 
-    fn channel_at(&self, ptr: usize, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<(Channel, Pixels)> {
-        let mut c = self.c.at(ptr);
-        let (_w, _h) = (c.u32()?, c.u32()?);
-        let name = c.string()?;
-        // As for layers: repeated channel pointers must not retain unbounded copies of one name.
-        self.meta_budget.set(self.meta_budget.get().checked_sub(name.len()).ok_or_else(|| invalid("channel metadata exceeds the budget"))?);
-        let name_bytes = name.len();
-        let result = (|| {
-            let selection = props(&mut c)?.iter().any(|p| p.kind == 4);
-            let hptr = c.ptr()?;
-            self.channel_effects_tail(&mut c, hptr, keep_going, None)?;
-            // Channels are always one plain sample per pixel, even in indexed images.
-            let px = self.hierarchy_excluding(hptr, 1, false, Some(&(ptr..c.pos)), budget, keep_going)?;
-            Ok((Channel { name, selection }, px))
-        })();
-        if result.is_err() {
-            // Only this failed name is released; admitted pixel work and any
-            // successful nested channel reservations must remain charged.
-            self.meta_budget.set(self.meta_budget.get().saturating_add(name_bytes));
+    fn channel_at(&self, ptr: usize, owner: Option<&Layer>, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<(Channel, Pixels)> {
+        if !keep_going() {
+            return Err(Error::Cancelled);
         }
-        result
+        let record = self.channel_record(ptr, owner, keep_going)?;
+        self.with_channel(record, |hierarchy, span| self.hierarchy_excluding(hierarchy, 1, false, Some(&span), budget, keep_going))
     }
 
-    /// Reads a hierarchy: the first level's tiles into floats, `source_channels` as stored
-    /// (indexed pixels expand to RGB here).
     #[cfg(test)]
     fn hierarchy(&self, hptr: usize, source_channels: usize, indexed: bool, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<Pixels> {
         self.hierarchy_excluding(hptr, source_channels, indexed, None, budget, keep_going)
@@ -947,22 +936,20 @@ impl<'a> Xcf<'a> {
         hptr: usize,
         source_channels: usize,
         indexed: bool,
-        excluded: Option<&std::ops::Range<usize>>,
+        owner: Option<&std::ops::Range<usize>>,
         budget: &mut usize,
         keep_going: &dyn Fn() -> bool,
     ) -> Result<Pixels> {
-        if !keep_going() {
-            return Err(Error::Cancelled);
-        }
         let precision = self.image.precision;
-        let mut head = self.hierarchy_head(hptr, source_channels)?;
+        let head = self.hierarchy_head(hptr, source_channels)?;
         let (w, h, bpp) = (head.width, head.height, head.bpp);
         let channels = if indexed { source_channels + 2 } else { source_channels };
         let count = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(channels)).ok_or_else(|| invalid("drawable overflow"))?;
         let bytes = count.checked_mul(4).ok_or_else(|| invalid("drawable overflow"))?;
         *budget = budget.checked_sub(bytes).ok_or_else(|| invalid("the layers exceed the pixel limit"))?;
         let across = w.div_ceil(TILE) as usize;
-        let tiles = self.hierarchy_tiles(&mut head, false, excluded, keep_going)?;
+        let excluded = owner.map_or(&[][..], std::slice::from_ref);
+        let tiles = self.hierarchy_tiles(&head, false, excluded, keep_going)?.ok_or_else(|| invalid("missing first tile"))?;
         if !keep_going() {
             return Err(Error::Cancelled);
         }
@@ -971,13 +958,13 @@ impl<'a> Xcf<'a> {
         data.resize(count, 0.0f32);
         let stride = w as usize * channels;
         let side = TILE as usize;
-        for (i, &at) in tiles.iter().enumerate() {
+        for (i, range) in tiles.ranges().enumerate() {
             if i % 64 == 0 && !keep_going() {
                 return Err(Error::Cancelled);
             }
             let (tx, ty) = (i % across, i / across);
             let (tw, th) = ((w as usize - tx * side).min(side), (h as usize - ty * side).min(side));
-            let input = self.tile_input(&head, at, tiles.get(i + 1).copied(), tw * th * bpp, excluded)?;
+            let input = self.c.b.get(range).ok_or_else(|| invalid("a tile range is outside the file"))?;
             let raw = tiles::decode(input, self.image.compression, bpp, tw * th)?;
             for (py, row) in raw.chunks_exact(tw * bpp).enumerate() {
                 let start = (ty * side + py) * stride + tx * side * channels;
@@ -1000,36 +987,6 @@ impl<'a> Xcf<'a> {
         }
         Ok(Pixels { width: w, height: h, channels, data })
     }
-}
-
-/// The first level has one increasing offset per tile, then a zero terminator.
-/// Validate before allocating the output or deriving a compressed tile's byte extent.
-fn tile_offsets(level: &mut Cursor<'_>, level_start: usize, count: usize, keep_going: &dyn Fn() -> bool) -> Result<Vec<usize>> {
-    let mut tiles = Vec::new();
-    tiles.try_reserve_exact(count).map_err(|_| invalid("not enough memory for tile offsets"))?;
-    for index in 0..count {
-        if index % 64 == 0 && !keep_going() {
-            return Err(Error::Cancelled);
-        }
-        let offset = level.ptr()?;
-        if offset == 0 {
-            return Err(invalid("the tile list ends before every tile"));
-        }
-        if offset >= level.b.len() {
-            return Err(invalid("a tile pointer is outside the file"));
-        }
-        if tiles.last().is_some_and(|&previous| offset <= previous) {
-            return Err(invalid("tile offsets must increase"));
-        }
-        tiles.push(offset);
-    }
-    if level.ptr()? != 0 {
-        return Err(invalid("the tile list is missing its zero terminator"));
-    }
-    if tiles.iter().any(|offset| (level_start..level.pos).contains(offset)) {
-        return Err(invalid("a tile points into its own level table"));
-    }
-    Ok(tiles)
 }
 
 fn image_props(c: &mut Cursor<'_>, image: &mut Image) -> Result<()> {
