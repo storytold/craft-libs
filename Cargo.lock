@@ -1754,6 +1754,7 @@ dependencies = [
  "craft-dds",
  "craft-deckcraft-format",
  "craft-designcraft-format",
+ "craft-deskew",
  "craft-develop",
  "craft-develop-model",
  "craft-dex",
@@ -2423,6 +2424,13 @@ dependencies = [
  "craft-eps",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-deskew"
+version = "0.1.0"
+dependencies = [
  "thiserror 2.0.21",
 ]
 
