@@ -1,4 +1,4 @@
-use super::{Lexer, Limits, Options, Token};
+use super::{Lexer, Limits, Options, SvgContext, SvgScope, Token};
 
 /// As a mail reader sets it up.
 const MAIL: Options<'static> =
@@ -299,6 +299,53 @@ fn closing_same_named_html_and_svg_elements_uses_the_nearest_context() {
                 "{name}",
             );
         }
+    }
+}
+
+#[test]
+fn a_real_html_boundary_stops_named_svg_ancestor_matching() {
+    let mut scopes = SvgContext::default();
+    scopes.open_html("foreignobject");
+    scopes.push(SvgScope::Svg);
+    scopes.push(SvgScope::ForeignObject);
+    scopes.open_html("div");
+
+    scopes.close_element("foreignobject");
+    assert_eq!(scopes.stack.len(), 2);
+    assert_eq!(scopes.html_position("foreignobject"), Some((0, 0)));
+    assert_eq!(scopes.html_position("div"), Some((1, 2)));
+
+    scopes.close_element("div");
+    scopes.close_element("foreignobject");
+    assert!(scopes.in_svg());
+    assert_eq!(scopes.stack.len(), 1);
+    assert_eq!(scopes.html_position("foreignobject"), Some((0, 0)));
+}
+
+#[test]
+fn a_paragraph_end_after_svg_breakout_closes_only_an_in_scope_paragraph() {
+    for (outer, blocker, end, open_after) in
+        [(false, None, "p", false), (true, None, "p", true), (false, Some("button"), "p", true), (false, None, "br", true)]
+    {
+        let mut scopes = SvgContext::default();
+        if outer {
+            scopes.open_html("p");
+        }
+        scopes.push(SvgScope::Svg);
+        scopes.push(SvgScope::ForeignObject);
+        if !outer {
+            scopes.open_html("p");
+        }
+        if let Some(name) = blocker {
+            scopes.open_html(name);
+        }
+        scopes.push(SvgScope::Svg);
+
+        let mut lexer = Lexer { svg_scopes: Some(scopes), ..Lexer::new("") };
+        lexer.end_context(end);
+        let scopes = lexer.svg_scopes.as_ref().unwrap();
+        assert_eq!(scopes.stack.len(), 2, "{outer} {blocker:?} {end}");
+        assert_eq!(scopes.html_position("p").is_some(), open_after, "{outer} {blocker:?} {end}");
     }
 }
 

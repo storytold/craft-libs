@@ -215,6 +215,16 @@ impl SvgContext {
         self.html.push((name.to_owned(), self.stack.len()));
     }
 
+    fn html_position(&self, name: &str) -> Option<(usize, usize)> {
+        let &index = self.html_positions.get(name)?.last()?;
+        self.html.get(index).map(|(_, height)| (index, *height))
+    }
+
+    /// Whether a real HTML element stops the foreign search at this height.
+    fn html_between(&self, height: usize) -> bool {
+        self.html.last().is_some_and(|(_, open_height)| *open_height >= height)
+    }
+
     /// Close the HTML element and any SVG scopes that opened inside it.
     fn close_html(&mut self, index: usize, height: usize) {
         while self.html.len() > index {
@@ -250,8 +260,7 @@ impl SvgContext {
     fn close_foreign(&mut self, name: &str) -> bool {
         let Some(&index) = self.foreign_positions.get(name).and_then(|positions| positions.last()) else { return false };
         let Some(&(_, height)) = self.foreign.get(index) else { return false };
-        // A real HTML element opened inside that SVG element stops the foreign lookup.
-        if self.html.last().is_some_and(|(_, open_height)| *open_height >= height) {
+        if self.html_between(height) {
             return false;
         }
         self.unwind_scopes(height);
@@ -267,18 +276,31 @@ impl SvgContext {
         }
     }
 
+    fn close_paragraph_after_breakout(&mut self) {
+        let Some((index, height)) = self.html_position("p") else { return };
+        // The retained integration point and intervening HTML button-scope elements
+        // bound the paragraph search. An implied empty paragraph needs no tracking.
+        if height == self.stack.len()
+            && !["applet", "button", "caption", "html", "marquee", "object", "select", "table", "td", "template", "th"]
+                .iter()
+                .any(|name| self.html_position(name).is_some_and(|(open, _)| open > index))
+        {
+            self.close_html(index, height);
+        }
+    }
+
     fn close_element(&mut self, name: &str) {
-        let html = self.html_positions.get(name).and_then(|positions| {
-            let &index = positions.last()?;
-            self.html.get(index).map(|(_, height)| (index, *height))
-        });
+        let html = self.html_position(name);
         if let Some(scope) = SvgScope::named(name) {
             // An HTML child of a named SVG scope can have the same tag name.
             // Close whichever matching element opened later.
             if let Some(&height) = self.scope_heights[scope as usize].last()
                 && html.is_none_or(|(_, html_height)| html_height < height)
             {
-                self.unwind_scopes(height - 1);
+                if !self.html_between(height) {
+                    self.unwind_scopes(height - 1);
+                }
+                // An older same-name HTML element cannot close through this boundary either.
                 return;
             }
         } else if self.close_foreign(name) {
@@ -502,6 +524,9 @@ impl<'a, 'o> Lexer<'a, 'o> {
         let Some(scopes) = self.svg_scopes.as_mut() else { return };
         if scopes.in_svg() && matches!(name, "br" | "p") {
             scopes.leave_svg();
+            if name == "p" {
+                scopes.close_paragraph_after_breakout();
+            }
         } else {
             scopes.close_element(name);
         }
