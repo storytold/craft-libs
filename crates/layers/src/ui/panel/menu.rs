@@ -175,17 +175,17 @@ pub(super) fn shared_label<T: LayerTree>(tree: &T, rows: &[T::Id]) -> Option<Lab
 }
 
 /// The label colour rows of the eye column's menu and the row menu's Label Color submenu: No Color with an empty
-/// crossed box, a rule, then each colour with a square of it before its name, the current one checked. The rows keep
-/// the menu's own fill and text. Returns the colour a row picked.
+/// crossed circle, a rule, then each colour with a filled circle of it before its name, the current one checked. The
+/// rows keep the menu's own fill and text. Returns the colour a row picked.
 fn color_rows(ui: &mut Ui, words: &LayersPanelWords, list_words: &ListWords, current: Option<LabelColor>) -> Option<Option<LabelColor>> {
     let mut picked = None;
-    if MenuItem::new(words.no_color.clone()).icon(IconSpec::no_color_swatch()).check(current.is_none()).show(ui).ran {
+    if MenuItem::new(words.no_color.clone()).icon(IconSpec::no_color_disc()).check(current.is_none()).show(ui).ran {
         picked = Some(None);
     }
     Divider::horizontal().show(ui);
     for color in LabelColor::ALL {
-        let square = IconSpec::swatch(Srgba::from(color.swatch()));
-        if MenuItem::new(label_color_label(Some(color), list_words)).icon(square).check(current == Some(color)).show(ui).ran {
+        let disc = IconSpec::disc_swatch(Srgba::from(color.swatch()));
+        if MenuItem::new(label_color_label(Some(color), list_words)).icon(disc).check(current == Some(color)).show(ui).ran {
             picked = Some(Some(color));
         }
     }
