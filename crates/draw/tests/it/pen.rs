@@ -1211,6 +1211,59 @@ fn a_curvature_press_on_an_anchor_of_the_draft_moves_it_and_inserts_nothing() {
     assert!(near(doc(110.0, 80.0), anchors[1], 1e-6) && near(doc(270.0, 80.0), anchors[3], 1e-6), "its neighbours stayed: {anchors:?}");
 }
 
+#[trial]
+fn a_fresh_curvature_path_offers_to_close_and_closes_with_two_anchors() {
+    use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
+
+    fn has_close_badge(pen: &mut Pen, at: Pos2) -> bool {
+        pen.move_to(at, Modifiers::NONE);
+        pen.fixture.fixture().frame(Vec::new());
+        matches!(
+            craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()),
+            Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Close), .. }))
+        )
+    }
+
+    let mut pen = pen();
+    pen.fixture.tool_mut().mode(PenMode::Curvature);
+    let first = pen.at(100.0, 270.0);
+    pen.click(first, Modifiers::NONE);
+    assert!(!has_close_badge(&mut pen, first));
+    pen.click(first, Modifiers::NONE);
+    assert!(pen.filed().is_none());
+    assert_eq!(pen.draft().knots.len(), 1);
+
+    let slop = craft_ui::testing::input::slop(pen.fixture.fixture().ctx());
+    let second_x = 100.0 + f64::from(1.5 * slop);
+    pen.click_doc(second_x, 270.0);
+    let near_second = first + vec2(0.9 * slop, 0.0);
+    assert!(!has_close_badge(&mut pen, near_second), "the closer second anchor takes the pointer in the overlap");
+    pen.click(near_second, Modifiers::NONE);
+    assert!(pen.filed().is_none(), "the press on the closer second anchor keeps the draft open");
+    assert!(has_close_badge(&mut pen, first));
+    pen.click(first, Modifiers::NONE);
+    let closed = pen.filed().expect("the commit that closed the two-anchor path");
+    assert!(closed.closed);
+    let anchors = anchors_of(&closed);
+    assert_eq!(anchors.len(), 2);
+    assert!(near(anchors[0], doc(100.0, 270.0), 1e-6));
+    assert!(near(anchors[1], doc(second_x, 270.0), 1e-5));
+    assert_eq!(pen.log.last(), Some(&PenEvent::Finished(PenEnd::Closed)));
+}
+
+#[trial]
+fn a_two_anchor_curvature_path_continued_from_an_existing_path_stays_open() {
+    let mut pen = pen();
+    let carried = EditSubpath::new(vec![Knot::corner(doc(60.0, 220.0)), Knot::corner(doc(190.0, 220.0))], false);
+    pen.fixture.tool_mut().mode(PenMode::Curvature).draft(Some(PenDraft::Own(&carried))).kept(2);
+    pen.fixture.fixture().settle();
+
+    pen.click_doc(60.0, 220.0);
+    assert!(pen.filed().is_none());
+    assert!(!pen.draft().closed);
+    assert_eq!(&pen.draft().knots[..2], &carried.knots[..]);
+}
+
 // A press on the first anchor of the draft closes it at once, as it did before the segment hit test.
 #[trial]
 fn a_curvature_press_on_the_first_anchor_of_the_draft_still_closes_it() {

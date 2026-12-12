@@ -12,6 +12,18 @@ use craft_ui::primitives::{Dashes, Draw, StrokeWidth};
 use egui::Pos2;
 
 impl PenTool {
+    /// The closest Curvature draft anchor within the pointer's reach, shared by hover and press.
+    pub(super) fn curvature_anchor_at(draft: &EditSubpath, pointer: Pos2, view: &CanvasView, reach: f32) -> Option<usize> {
+        draft
+            .knots
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (i, view.to_screen(k.anchor).distance(pointer)))
+            .filter(|&(_, distance)| distance <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
     /// A press in Curvature mode against the draft now:
     ///
     /// - with no draft, on the end point of an open path ([`ends`](PenTool::ends)): [`PenEvent::Resumed`], as the Pen;
@@ -33,21 +45,14 @@ impl PenTool {
         self.carry_on_selected(pointer.pos, view, reach);
         let mut draft = self.shown.clone();
         let n = draft.knots.len();
-        let under = draft
-            .knots
-            .iter()
-            .enumerate()
-            .map(|(i, k)| (i, view.to_screen(k.anchor).distance(pointer.pos)))
-            .filter(|&(_, d)| d <= reach)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i);
+        let under = Self::curvature_anchor_at(&draft, pointer.pos, view, reach);
         if n == 0
             && let Some(&(path, knot, _)) = self.ends.iter().find(|(_, _, p)| view.to_screen(*p).distance(pointer.pos) <= reach)
         {
             self.events.push(PenEvent::Resumed(path, knot));
             return ToolAction::Done;
         }
-        if under == Some(0) && n >= self.close_count() && !draft.closed {
+        if under == Some(0) && n >= self.pointer_close_count() && !draft.closed {
             draft.closed = true;
             draft.reflow_kept(self.kept);
             self.change(draft);
