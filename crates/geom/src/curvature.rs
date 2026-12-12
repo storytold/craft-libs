@@ -229,7 +229,7 @@ pub struct CombTooth {
     pub at: Point,
     pub tip: Point,
     /// The first tooth of the comb, the first after a point or segment that has no tooth, the
-    /// first after a point between two teeth where the segment stops (a cusp), or the first after
+    /// first after a point between two teeth where the segment stops or nearly stops, or the first after
     /// an anchor where the path turns back on itself: a line through the tips starts again here.
     pub start: bool,
     /// The index of the segment the tooth sits on.
@@ -250,17 +250,20 @@ fn turns_back(previous: Vec2, next: Vec2) -> bool {
 }
 
 /// Does segment `c` stop from `t0` to `t1`, ends included: is its speed, where it is least there,
-/// at most [`STOP_SHARE`] of `size`, the length of its control polygon? A smooth turn keeps its
-/// speed however far it turns, so only a cusp stops. A tooth that falls on a stop has no line to
-/// either side.
+/// at most [`STOP_SHARE`] of `size`, the length of its control polygon? A turn alone does not
+/// count as a stop. A tooth that falls on a stop has no line to either side.
 fn stops_between(c: CubicBez, t0: f64, t1: f64, size: f64) -> bool {
     let d = c.deriv();
+    // The caller has a finite tooth with nonzero speed, so `size` is positive and finite.
+    // Divide before forming coefficients or dot products to avoid overflow and underflow.
+    // In these units the speed threshold is STOP_SHARE, independent of coordinate scale.
+    let d = kurbo::QuadBez::new((d.p0.to_vec2() / size).to_point(), (d.p1.to_vec2() / size).to_point(), (d.p2.to_vec2() / size).to_point());
     // The derivative in powers of t: a·t² + b·t + q0.
     let (q0, q1, q2) = (d.p0.to_vec2(), d.p1.to_vec2(), d.p2.to_vec2());
     let (a, b) = (q0 - q1 * 2.0 + q2, (q1 - q0) * 2.0);
-    // The speed is least where the derivative is square to its own derivative, 2a·t + b.
+    // Stationary speeds occur where the derivative is perpendicular to its derivative, 2a·t + b.
     let roots = kurbo::common::solve_cubic(b.dot(q0), b.hypot2() + 2.0 * a.dot(q0), 3.0 * a.dot(b), 2.0 * a.hypot2());
-    roots.into_iter().filter(|t| *t >= t0 - 1e-9 && *t <= t1 + 1e-9).any(|t| d.eval(t).to_vec2().hypot() <= STOP_SHARE * size)
+    roots.into_iter().filter(|t| *t >= t0 - 1e-9 && *t <= t1 + 1e-9).any(|t| d.eval(t).to_vec2().hypot() <= STOP_SHARE)
 }
 
 /// The curvature comb of `sp`: `samples` teeth on each segment (at least 2), evenly spaced in `t`
@@ -272,7 +275,7 @@ fn stops_between(c: CubicBez, t0: f64, t1: f64, size: f64) -> bool {
 /// that would still pass it, only every k-th segment gets teeth, spread along the whole subpath.
 /// The line through the tips starts again wherever a segment stops between two of its teeth (a
 /// cusp), and at an anchor where the path turns back on itself, at a straight segment as at a
-/// curve. A smooth turn between two teeth keeps the line, however far it turns.
+/// curve. A turn between two teeth keeps the line unless the segment slows to the stop threshold.
 pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize) -> Vec<CombTooth> {
     let n = sp.segment_count();
     if n == 0 || !scale.is_finite() || max_teeth < 2 {
@@ -298,7 +301,7 @@ pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize
         }
         let (d1, d2) = (c.deriv(), c.deriv().deriv());
         // The control polygon's length sets what counts as no speed.
-        let size = (c.p1 - c.p0).hypot() + (c.p2 - c.p1).hypot() + (c.p3 - c.p2).hypot();
+        let size: f64 = [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2].into_iter().map(|v| v.x.hypot(v.y)).sum();
         let chord = c.p3 - c.p0;
         let line = sp.segment_is_line(seg) && chord.hypot() > 0.0;
         // The `t` of the segment's last curved tooth: a cusp between it and the next one starts a
@@ -325,7 +328,7 @@ pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize
                 continue;
             }
             let (v, a) = (d1.eval(t).to_vec2(), d2.eval(t).to_vec2());
-            let speed = v.hypot();
+            let speed = v.x.hypot(v.y);
             if speed <= CUSP_SHARE * size || !speed.is_finite() {
                 start = true;
                 previous_direction = None;
@@ -600,6 +603,42 @@ mod tests {
         let bp = kurbo::BezPath::from_svg("M0 0 C100 100 0.1 100 100.1 0").unwrap();
         let on = curvature_comb(&crate::PathData::from_bezpath(&bp).subpaths[0], 3, 1000.0, MAX_COMB_TEETH);
         assert_eq!(on.iter().map(|t| t.start).collect::<Vec<_>>(), [true, true, true], "a tooth on the rounded cusp: {on:?}");
+    }
+
+    /// Finite teeth keep both breaks at exact stops even when derivative dot products overflow.
+    #[test]
+    fn the_comb_keeps_stop_breaks_at_different_scales() {
+        for size in [1.0, 1e155, 1e-100] {
+            for direction in [Vec2::new(size, 0.0), Vec2::new(0.0, size)] {
+                let sp = SubPath::new(
+                    vec![
+                        Anchor::with_handles(Point::ORIGIN, Point::ORIGIN, direction.to_point()),
+                        Anchor::with_handles(Point::ORIGIN, (-direction).to_point(), Point::ORIGIN),
+                    ],
+                    false,
+                );
+                let teeth = curvature_comb(&sp, 4, 1.0, MAX_COMB_TEETH);
+                assert_eq!(teeth.len(), 4, "size {size}");
+                assert!(teeth.iter().all(|t| t.at.is_finite() && t.tip.is_finite()), "{teeth:?}");
+                assert_eq!(teeth.iter().map(|t| t.start).collect::<Vec<_>>(), [true, true, false, true], "size {size}: {teeth:?}");
+            }
+        }
+    }
+
+    /// Stop classification and interval bounds survive overflow and underflow of unscaled dot products.
+    #[test]
+    fn stop_detection_is_independent_of_coordinate_scale() {
+        for size in [1.0, 1e155, 1e-200] {
+            let curve = |x| CubicBez::new((0.0, 0.0), (size, size), (x * size, size), (size, 0.0));
+            let polygon = |c: CubicBez| [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2].into_iter().map(|v| v.x.hypot(v.y)).sum();
+            for x in [0.0, 0.0005] {
+                let cusp = curve(x);
+                assert!(stops_between(cusp, 0.0, 1.0, polygon(cusp)), "cusp {x}, size {size}");
+                assert!(!stops_between(cusp, 0.0, 0.25, polygon(cusp)), "stop outside interval, size {size}");
+            }
+            let arch = curve(0.5);
+            assert!(!stops_between(arch, 0.0, 1.0, polygon(arch)), "rounded turn, size {size}");
+        }
     }
 
     /// A tooth whose tip overflows is skipped, and the next finite tooth starts a new envelope.
