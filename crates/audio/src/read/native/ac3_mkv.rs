@@ -75,6 +75,7 @@ pub(super) fn index(src: &Src<'_>, t: &matroska::Track, rate: u32, tag_ns: Optio
         decoded += total;
         let padding = t.block_padding_ns(first).unwrap_or(0);
         let discard = rescale_round(padding.unsigned_abs(), 1_000_000_000, rate64).min(total);
+        let base = frames;
         let mut offset = 0;
         for span in &mut spans[first..] {
             let n = span.start;
@@ -91,16 +92,19 @@ pub(super) fn index(src: &Src<'_>, t: &matroska::Track, rate: u32, tag_ns: Optio
             offset += n;
         }
         if spans.len() == t.samples.len() {
-            // Compare the entire final block with its nearest tick. A shorter duration
-            // trims this block locally, without rounding its start or CodecDelay.
+            // DiscardPadding is not part of any presented duration (RFC 9559), and
+            // `frames` already excludes it. A shorter duration therefore only caps
+            // the end, measured from where that duration starts, so padding is
+            // never taken off twice. Compare at the duration's own resolution.
             let (num, mut den) = t.timebase;
             let mut scale = rate64.checked_mul(num)?;
-            let mut measured = total;
-            if ticks == 0
+            // (samples the duration describes, where they start in `frames`, whether it
+            // is a track-level tag that can be stale)
+            let (measured, from, tagged) = if ticks == 0
                 && let Some(ns) = tag_ns
             {
-                // A track DURATION tag spans the stored timeline, including delay and
-                // padding. Compare it to the rounded full count before taking either off.
+                // A track DURATION tag is the presentation: from the first sample
+                // after CodecDelay, without padding.
                 let ns_per_tick = num.checked_mul(1_000_000_000)? / den;
                 let delay = rescale_round(t.codec_delay_ns, ns_per_tick, 1);
                 let origin = t.samples[0].pts.saturating_add(i64::try_from(delay).ok()?);
@@ -114,15 +118,24 @@ pub(super) fn index(src: &Src<'_>, t: &matroska::Track, rate: u32, tag_ns: Optio
                     scale = rate64;
                     den = 1_000_000_000;
                 }
-                measured = decoded;
-            }
+                let skip = rescale_round(t.codec_delay_ns, 1_000_000_000, rate64);
+                (frames.saturating_sub(skip), skip, true)
+            } else {
+                // BlockDuration spans this block's stored samples from its first one.
+                // Either reading of it, with or without the padding, ends no later
+                // than the padding-adjusted count.
+                let front = if padding < 0 { discard } else { 0 };
+                (total, base.saturating_sub(front), false)
+            };
             let expected = rescale_round(measured, scale, den);
             if ticks > 0 && ticks < expected {
-                let keep = rescale_round(ticks, den, scale);
-                let trim = measured.saturating_sub(keep);
-                // A tag outside the final block is stale.
-                if trim < total {
-                    frames -= trim.min(total - discard);
+                let end = from.saturating_add(rescale_round(ticks, den, scale));
+                // A tag ending before the final block is stale. A BlockDuration
+                // shorter than its front padding leaves nothing of the block.
+                if end > base {
+                    frames = frames.min(end);
+                } else if !tagged {
+                    frames = base;
                 }
             }
         }

@@ -172,3 +172,46 @@ fn signed_discard_crosses_a_lace_and_seeks_match_both_edges() -> TestResult {
     }
     Ok(())
 }
+
+/// DiscardPadding is left out of the presented duration (RFC 9559), so a track
+/// DURATION tag or a final BlockDuration caps the padding-adjusted count rather
+/// than trimming the padding a second time.
+#[test]
+fn final_padding_and_a_presented_duration_trim_once() -> TestResult {
+    let mut enc = Encoder::new(Config { codec: Codec::Ac3, sample_rate: 48_000, bitrate_kbps: 192, mode: CodingMode::Mono, lfe: false })?;
+    let packets = enc.push(&[&vec![0.1; 6000]])?;
+    let file = |delay_ns: u64, last: Option<u64>| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let mut spec = TrackSpec::new(TrackKind::Audio, "A_AC3");
+        spec.audio = Some((48000., 1, None));
+        spec.codec_delay_ns = delay_ns;
+        let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![spec], MuxOptions::default())?;
+        for i in 0..3 {
+            let pts = i * 32_000_000 - delay_ns as i64;
+            if i == 2 {
+                w.write_frame_with_discard_padding(0, pts, true, &packets[0].data, last, 2_000_000)?;
+            } else {
+                w.write_frame(0, pts, true, &packets[0].data, None)?;
+            }
+        }
+        Ok(w.finish()?.into_inner())
+    };
+    let frames = |bytes: &[u8], tag: Option<u64>| -> Result<Option<u64>, Box<dyn std::error::Error>> {
+        let indexed = craft_media::matroska::open(bytes)?;
+        Ok(super::ac3_mkv::index(&super::Src::Slice(bytes), &indexed.tracks[0], 48_000, tag).map(|t| t.frames))
+    };
+    let plain = file(0, None)?;
+    assert_eq!(frames(&plain, None)?, Some(4512));
+    // 94 ms is the presentation once the 2 ms of padding is gone.
+    assert_eq!(frames(&plain, Some(94_000_000))?, Some(4512));
+    // A shorter tag still trims, to its own end.
+    assert_eq!(frames(&plain, Some(93_000_000))?, Some(4464));
+    // A final BlockDuration with or without the padding ends at the same sample.
+    for ms in [30, 32] {
+        assert_eq!(frames(&file(0, Some(ms * 1_000_000))?, None)?, Some(4512), "{ms} ms");
+    }
+    // CodecDelay (208 samples) is stored but not presented: the tag counts from after it.
+    let delayed = file(4_333_333, None)?;
+    assert_eq!(frames(&delayed, Some(89_666_667))?, Some(4512));
+    assert_eq!(frames(&delayed, Some(88_666_667))?, Some(4464));
+    Ok(())
+}
