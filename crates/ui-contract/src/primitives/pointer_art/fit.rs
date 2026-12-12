@@ -2,7 +2,7 @@
 
 use super::ICON_UNITS;
 use craft_behavior::{PaintedCursor, PointerGlyph};
-use egui::{Rect, Vec2, vec2};
+use egui::{Pos2, Rect, Vec2, vec2};
 
 /// A compact pointer's size as a share of the art's: the tool icon box is 20 pixels instead of 24, and the arrow stands
 /// 17 pixels tall instead of 20, at one device pixel per point.
@@ -116,6 +116,12 @@ impl Fit {
     /// `rect` with its corners on whole pixels from the hotspot.
     pub(crate) fn rect(self, rect: Rect) -> Rect {
         Rect::from_min_max(self.snap(rect.min.to_vec2()).to_pos2(), self.snap(rect.max.to_vec2()).to_pos2())
+    }
+
+    /// `rect` with its sides on the edges between pixels, for a filled shape.
+    pub(crate) fn filled(self, rect: Rect) -> Rect {
+        let edge = |corner: Pos2| ((corner.to_vec2() * self.pixels + Vec2::splat(self.end())).round() - Vec2::splat(self.end())) / self.pixels;
+        Rect::from_min_max(edge(rect.min).to_pos2(), edge(rect.max).to_pos2())
     }
 
     /// The side an icon of `side` takes: the even number of pixels within it, in art points.

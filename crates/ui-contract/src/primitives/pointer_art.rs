@@ -259,10 +259,13 @@ const HEAD_REACH: f32 = 2.0;
 const HEAD_LENGTH: f32 = 3.5;
 const HEAD_BACK: f32 = 3.0;
 const HEAD_HALF_WIDTH: f32 = 3.5;
-/// The distort dart: length, half width, and how far back from the tip its notch lies as a fraction of the length.
+/// The distort dart: length, half width, how far back from the tip its notch lies as a fraction of the length, and the
+/// triangles that fill the tip, the left end, the notch and the right end, which meet along the tip and the notch: the dart
+/// is not convex.
 const DART_LENGTH: f32 = 16.0;
 const DART_HALF_WIDTH: f32 = 7.0;
 const DART_NOTCH: f32 = 0.65;
+const DART_TRIANGLES: [[usize; 3]; 2] = [[0, 1, 2], [0, 2, 3]];
 /// The skew arrows: distance of each from the pointer across the edge, half length, head length and head back.
 const SKEW_GAP: f32 = 4.0;
 const SKEW_HALF_LENGTH: f32 = 9.0;
@@ -416,6 +419,20 @@ impl Pen {
         self.disc(b, radius, color);
     }
 
+    /// An upright finger of `radius` from `base` up to the centre of its round end at `tip`, grown by `grow`. A compact
+    /// pointer's has its sides and top on the edges between pixels.
+    fn finger(&self, base: Vec2, tip: Vec2, radius: f32, grow: f32, color: Color32) {
+        let (base, tip, radius) = match self.fit {
+            Some(fit) => {
+                let sides = fit.filled(Rect::from_min_max((tip - Vec2::splat(radius)).to_pos2(), (base + Vec2::X * radius).to_pos2()));
+                let (x, radius) = (sides.center().x, sides.width() / 2.0);
+                (Vec2::new(x, base.y), Vec2::new(x, sides.min.y + radius), radius)
+            }
+            None => (base, tip, radius),
+        };
+        self.capsule(base, tip, radius + grow, color);
+    }
+
     /// A polygon filled with the mark colour and outlined in the halo.
     fn polygon(&self, points: Vec<Vec2>) {
         let points = match self.fit {
@@ -524,15 +541,16 @@ pub(crate) fn hand(pen: &Pen, closed: bool) {
     let shift = |p: [f32; 2]| v(p) + v(HAND_SHIFT);
     for (grow, color) in [(pen.thin, pen.halo), (0.0, pen.fill)] {
         let (center, half, round) = if closed { (FIST_CENTER, FIST_HALF, FIST_ROUND) } else { (PALM_CENTER, PALM_HALF, PALM_ROUND) };
-        let palm = Rect::from_center_size(shift(center).to_pos2(), v(half) * 2.0).expand(grow);
-        pen.push(Mark::Block(palm, round + grow, color));
+        let palm = Rect::from_center_size(shift(center).to_pos2(), v(half) * 2.0);
+        let palm = pen.fit.map_or(palm, |fit| fit.filled(palm));
+        pen.push(Mark::Block(palm.expand(grow), round + grow, color));
         if closed {
             for x in FINGER_X {
-                pen.capsule(shift([x, KNUCKLE_FROM]), shift([x, KNUCKLE_TO]), KNUCKLE_R + grow, color);
+                pen.finger(shift([x, KNUCKLE_FROM]), shift([x, KNUCKLE_TO]), KNUCKLE_R, grow, color);
             }
         } else {
             for (x, tip) in FINGER_X.into_iter().zip(FINGER_TIP) {
-                pen.capsule(shift([x, FINGER_BASE]), shift([x, tip]), FINGER_R + grow, color);
+                pen.finger(shift([x, FINGER_BASE]), shift([x, tip]), FINGER_R, grow, color);
             }
         }
         let (a, b, r) = if closed { FIST_THUMB } else { THUMB };
@@ -689,9 +707,7 @@ pub(crate) fn arrow(pen: &Pen, hollow: bool, toward: Option<Vec2>) {
             points.into_iter().map(|p| Vec2::new(cos * p.x - sin * p.y, sin * p.x + cos * p.y)).collect()
         }
     };
-    for triangle in ARROW_TRIANGLES {
-        pen.push(Mark::Polygon(triangle.iter().map(|&i| turned[i]).collect(), fill, Stroke::NONE));
-    }
+    pen.push(Mark::Fill(turned.clone(), &ARROW_TRIANGLES, fill));
     pen.push(Mark::Path(turned, true, Stroke::new(pen.thin, edge)));
 }
 
@@ -908,11 +924,9 @@ pub(crate) fn distort(pen: &Pen, dir: Vec2) {
     let perp = Vec2::new(-u.y, u.x);
     let base = -u * DART_LENGTH;
     let (left, right, notch) = (base + perp * DART_HALF_WIDTH, base - perp * DART_HALF_WIDTH, -u * (DART_LENGTH * DART_NOTCH));
-    // Two triangles meeting along the tip and the notch: the dart is not convex.
-    for triangle in [vec![Vec2::ZERO, left, notch], vec![Vec2::ZERO, notch, right]] {
-        pen.push(Mark::Polygon(triangle, pen.fill, Stroke::NONE));
-    }
-    pen.push(Mark::Path(vec![Vec2::ZERO, left, notch, right], true, Stroke::new(pen.thin * 2.0, pen.halo)));
+    let points = vec![Vec2::ZERO, left, notch, right];
+    pen.push(Mark::Fill(points.clone(), &DART_TRIANGLES, pen.fill));
+    pen.push(Mark::Path(points, true, Stroke::new(pen.thin * 2.0, pen.halo)));
 }
 
 /// The skew pointer: two opposed arrows beside each other along `dir` (along x for zero).

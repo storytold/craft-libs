@@ -112,6 +112,48 @@ fn a_compact_arrows_upright_edge_is_sharp() {
     assert!(first(&standard).is_some_and(|alpha| alpha < 200), "the standard edge covers part of a pixel at 200%");
 }
 
+/// The straight right side of the hand, open or closed, ends at a pixel's edge at every scale: on the palm's middle row the
+/// last inked pixel is opaque.
+#[trial]
+fn a_compact_hands_palm_has_a_sharp_side() {
+    let last = |image: &CustomCursorImage, points: f32| {
+        let side = usize::from(image.size[0]);
+        let row = usize::from(image.hotspot[1]) + points.round() as usize;
+        image.rgba[row * side * 4..(row + 1) * side * 4].chunks(4).map(|px| px[3]).rfind(|alpha| *alpha > 0)
+    };
+    // How far below the hotspot the middle of the palm lies, in points.
+    for (hand, middle) in [(PaintedCursor::Hand, 5.0), (PaintedCursor::Grabbing, 3.5)] {
+        for scale in SCALES {
+            let image = image_of(&linux(), scale, root(ToolCursorSize::Compact), &hand);
+            assert!(last(&image, middle * scale * 5.0 / 6.0).is_some_and(|alpha| alpha > 252), "{hand:?} at {scale}");
+        }
+        let standard = image_of(&linux(), 1.0, root(ToolCursorSize::Standard), &hand);
+        assert!(last(&standard, middle).is_some_and(|alpha| alpha < 252), "{hand:?}: the standard side covers part of a pixel");
+    }
+}
+
+/// The arrow and the distort dart are filled in one piece at either size: every pixel is opaque along the line from the
+/// tip to the inner corner of the shape, so no ground shows through there as a ray.
+#[trial]
+fn a_pointer_that_is_not_convex_is_filled_without_seams() {
+    // Each shape's inner corner, in points from the tip.
+    let cursors = [(PaintedCursor::arrow(true), Vec2::new(6.6, 11.6)), (PaintedCursor::distort(Vec2::new(-1.0, -0.5)), Vec2::new(9.3, 4.65))];
+    for (cursor, corner) in &cursors {
+        for (size, share) in [(ToolCursorSize::Standard, 1.0), (ToolCursorSize::Compact, 5.0 / 6.0)] {
+            for scale in SCALES {
+                let image = image_of(&linux(), scale, root(size), cursor);
+                let [hx, hy] = image.hotspot.map(f32::from);
+                // Between the outlines at the two ends.
+                for step in 3..=7 {
+                    let at = *corner * (share * scale * step as f32 / 10.0);
+                    let alpha = pixel(&image, (hx + 0.5 + at.x) as i32, (hy + 0.5 + at.y) as i32)[3];
+                    assert!(alpha > 252, "{cursor:?} {size:?} at {scale}, {step} tenths of the way: {alpha}");
+                }
+            }
+        }
+    }
+}
+
 /// The hotspot stays on the working point: the arrow's tip is inked on it with at most its outline farther left and up,
 /// and the cross stays centred on it.
 #[trial]
