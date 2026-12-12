@@ -157,6 +157,32 @@ fn textured_file_with(png: &[u8], transform: [f32; 16]) -> Vec<u8> {
 }
 
 #[test]
+fn an_empty_texture_reference_uses_one_budgeted_default_image() {
+    let read = |name: &str, max_materials| {
+        let (shape, geometry) = textured_shape(&[1]);
+        let (image, pixels) = texture("named", &png_pixel());
+        let bytes = file(&[shape, image, shader("paint", "", Some(name))], &[geometry, pixels]);
+        crate::u3d::read(&bytes, &Limits { max_materials, ..Limits::default() })
+    };
+    // A named texture alone fits the image limit. The implicit entry is a distinct image, not a fallback for every name.
+    assert_eq!(read("named", 1).unwrap().images.len(), 1);
+    let scene = read("", 2).unwrap();
+    let slot = scene.materials[scene.meshes[0].parts[0].material.unwrap()].base_color_texture.unwrap();
+    let image = &scene.images[slot.image];
+    assert!(image.name.is_empty());
+    assert_eq!(image.mime_type.as_deref(), Some("image/png"));
+    let png = image.data.as_ref().unwrap();
+    assert_eq!(&png[16..24], &[0, 0, 0, 8, 0, 0, 0, 8]); // §8.4.1: 8 by 8
+    assert!(matches!(read("", 1), Err(Error::TooLarge(_))));
+    assert!(matches!(read("absent", 2), Err(Error::Malformed(_))));
+
+    let shared = file(&[shader("a", "", Some("")), shader("b", "", Some(""))], &[]);
+    let scene = crate::u3d::read(&shared, &Limits::default()).unwrap();
+    assert_eq!(scene.images.len(), 1);
+    assert_eq!(scene.materials[0].base_color_texture.unwrap().image, scene.materials[1].base_color_texture.unwrap().image);
+}
+
+#[test]
 fn a_texture_continuation_keeps_its_encoded_image_and_named_binding() {
     let png = png_pixel();
     let b = textured_file(&png);

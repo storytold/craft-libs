@@ -231,6 +231,24 @@ fn a_base_mesh_retains_its_geometry_and_winding() {
 }
 
 #[test]
+fn the_default_model_places_its_child_without_drawing_a_mesh() {
+    let limits = Limits { max_meshes: 1, ..Limits::default() };
+    let read = |resource: &str| {
+        let parent = node("pivot", "", Some(resource), 5.0);
+        let child = node("part", "pivot", Some("shape"), 2.0);
+        crate::u3d::read(&file(&[declaration("shape", 1, 3, 3), parent, child], &[base("shape")]), &limits)
+    };
+    let scene = read("").unwrap();
+    let pivot = scene.nodes.iter().find(|n| n.name == "pivot").unwrap();
+    assert!(pivot.mesh.is_none());
+    assert_eq!(pivot.extras.as_ref().unwrap()["u3d"]["visibility"], 3);
+    let instances = scene.instances(&limits).unwrap();
+    assert_eq!(instances.len(), 1);
+    assert!((transform_point(&instances[0].1, [0.0; 3])[0] - 7.0).abs() < 1e-6);
+    assert!(matches!(read("absent"), Err(Error::Malformed(_))));
+}
+
+#[test]
 fn node_transforms_compose_through_a_forward_parent_reference() {
     let b = file(&[declaration("shape", 1, 3, 3), node("part", "group", Some("shape"), 2.0), node("group", "", None, 5.0)], &[base("shape")]);
     let s = crate::u3d::read(&b, &Limits::default()).unwrap();

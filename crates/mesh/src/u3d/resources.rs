@@ -188,6 +188,9 @@ impl Resources {
                 continue;
             }
             let texture = r.string()?;
+            if texture.is_empty() && !self.texture_ids.contains_key("") {
+                self.add_default_texture(limits, r.budget)?;
+            }
             let intensity = r.f32()?;
             let texture_blend = r.u8()?;
             let source = r.u8()?;
@@ -224,6 +227,27 @@ impl Resources {
         insert(&mut self.shader_ids, name.clone(), self.shaders.len(), r.budget)?;
         push(&mut self.shaders, Shader { name, material, flags, alpha_reference, alpha_function, blend, layers }, r.budget)
     }
+
+    fn count_image_bytes(&mut self, count: usize, limits: &Limits) -> Result<()> {
+        self.declared_image_bytes =
+            self.declared_image_bytes.checked_add(count).filter(|n| *n <= limits.max_data_bytes).ok_or_else(|| large("total encoded image bytes"))?;
+        Ok(())
+    }
+
+    // The empty name refers to a palette entry, not a missing declaration (§§5.2.9, 8.2).
+    fn add_default_texture(&mut self, limits: &Limits, budget: &mut Budget) -> Result<()> {
+        if self.textures.len() >= limits.max_materials {
+            return Err(large("image count"));
+        }
+        let data = default_texture_png(budget)?;
+        self.count_image_bytes(data.len(), limits)?;
+        let mime = "image/png";
+        budget.bytes(mime.len())?;
+        let image = Image { mime_type: Some(mime.to_owned()), data: Some(data), ..Image::default() };
+        insert(&mut self.texture_ids, String::new(), self.textures.len(), budget)?;
+        push(&mut self.textures, Texture { image, expected: None, channels: 0x0e, urls: Vec::new() }, budget)
+    }
+
     fn texture(&mut self, name: String, r: &mut Reader<'_, '_>, limits: &Limits) -> Result<()> {
         if self.textures.len() >= limits.max_materials {
             return Err(large("image count"));
@@ -262,11 +286,7 @@ impl Resources {
         let mut urls = Vec::new();
         let expected = if flags & 1 == 0 {
             let count = r.u32()? as usize;
-            self.declared_image_bytes = self
-                .declared_image_bytes
-                .checked_add(count)
-                .filter(|n| *n <= limits.max_data_bytes)
-                .ok_or_else(|| large("total encoded image bytes"))?;
+            self.count_image_bytes(count, limits)?;
             image.data = Some(Vec::new());
             Some(count)
         } else {
@@ -455,6 +475,52 @@ impl Resources {
         push(&mut scene.meshes, mesh, budget)
     }
 }
+
+/// ECMA-363 §8.4.1 specifies RGB samples, not encoded bytes. Store the two colours in a
+/// single uncompressed PNG block so the image is usable like an embedded texture.
+fn default_texture_png(budget: &mut Budget) -> Result<Vec<u8>> {
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        out.extend(kind);
+        out.extend(data);
+        let mut crc = !0u32;
+        for byte in kind.iter().chain(data) {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+            }
+        }
+        out.extend((!crc).to_be_bytes());
+    }
+
+    const ROW: usize = 1 + 8 * 3; // no filter, then eight RGB triplets
+    const SIZE: usize = 8 * ROW;
+    let mut z = [0u8; 7 + SIZE + 4];
+    let mut png = Vec::new();
+    reserve(&mut png, 8 + 3 * 12 + 13 + z.len(), budget)?;
+    // zlib header, final stored block, its length and the one's complement.
+    z[..3].copy_from_slice(&[0x78, 0x01, 0x01]);
+    z[3..5].copy_from_slice(&(SIZE as u16).to_le_bytes());
+    z[5..7].copy_from_slice(&(!(SIZE as u16)).to_le_bytes());
+    let rows = &mut z[7..7 + SIZE];
+    for (y, row) in rows.as_chunks_mut::<ROW>().0.iter_mut().enumerate() {
+        for (x, rgb) in row[1..].as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            rgb.copy_from_slice(if (x < 4) == (y < 4) { &[255; 3] } else { &[255, 102, 51] });
+        }
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in rows {
+        a = (a + u32::from(*byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    z[7 + SIZE..].copy_from_slice(&((b << 16) | a).to_be_bytes());
+    png.extend(b"\x89PNG\r\n\x1a\n");
+    chunk(&mut png, b"IHDR", &[0, 0, 0, 8, 0, 0, 0, 8, 8, 2, 0, 0, 0]);
+    chunk(&mut png, b"IDAT", &z);
+    chunk(&mut png, b"IEND", &[]);
+    Ok(png)
+}
+
 /// The U3D texture matrix (§9.8.3.10.7, column-major by §5.4) as a [`UvTransform`], whose
 /// rotation `r` maps (u, v) to (cos r·u + sin r·v, cos r·v − sin r·u): so m0 = cos r·sx,
 /// m1 = −sin r·sx, m4 = sin r·sy and m5 = cos r·sy. `None` when the matrix is not of that form.

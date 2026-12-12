@@ -80,6 +80,11 @@ Their geometry, colours and byte writers were created for these tests from ECMA-
 fourth edition, clauses 9–10, and the PNG format. No external model, texture or encoder
 output is bundled; the generators are their provenance record.
 
+The U3D default texture is generated in memory by `default_texture_png` in
+`crates/mesh/src/u3d/resources.rs` from the dimensions and RGB values in ECMA-363,
+fourth edition, §8.4.1. The generator is original contributor work under MIT OR
+Apache-2.0. No image file is bundled.
+
 The generated craft-print acceptance PDFs are original work by craft-libs contributors, under
 MIT OR Apache-2.0. [The generator](crates/print/examples/print_acceptance/fixture.rs) draws
 numbered sheets and a synthetic checkerboard without bundling an image or font.

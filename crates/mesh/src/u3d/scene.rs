@@ -34,7 +34,8 @@ impl State {
                 r.raw_rest()?;
                 return Ok(());
             }
-            0xffff_ff16 | 0x0000_0100..=0x0044_3354 | 0x0044_3356..=0x00ff_ffff => {
+            // The file header was consumed separately. Later uses of its type are New Objects (§9.4.6).
+            0xffff_ff16 | 0x0000_0100..=0x00ff_ffff => {
                 self.skipped_extensions = true;
                 // A New Object block names its object first. Clause 11 sends free-form surfaces
                 // this way, as a model resource's geometry generator (§11.3, §11.5); a model that
@@ -177,9 +178,11 @@ impl State {
         let mut indegrees = Vec::new();
         let mut graph = Vec::new();
         for raw in &self.nodes {
+            // The default generator (§§8.2, 8.3.1) draws nothing. Keep the model node, its visibility and its children.
             let mut mesh = raw
                 .mesh
                 .as_ref()
+                .filter(|name| !name.is_empty())
                 .map(|name| {
                     self.mesh_ids.get(name).copied().ok_or_else(|| {
                         if self.extension_names.contains(name) {
