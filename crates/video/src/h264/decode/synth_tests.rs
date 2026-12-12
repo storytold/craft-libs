@@ -866,6 +866,29 @@ fn a_frame_num_gap_takes_its_place_in_the_lists_of_a_b_picture() {
     }
 }
 
+/// A picture whose reference marking fails is still "the previous reference picture in decoding
+/// order" of 8.2.1.1 and 7.4.3, so the next picture keeps the order count and the frame_num its
+/// encoder meant: POC 12 after pic_order_cnt_lsb 6 (it would be -4 after the IDR picture's 0), no gap.
+#[test]
+fn a_picture_whose_marking_fails_still_precedes_the_next_one() {
+    let mut seed = 31u32;
+    let mut pcm = || (0..NMB).map(|_| Some(random_mb(&mut seed))).collect::<Vec<_>>();
+    let pics = [
+        Pic { idr: true, frame_num: 0, ref_idc: 3, poc_lsb: Some(0), mbs: pcm(), ..Default::default() },
+        // MMCO 6 without a MaxLongTermFrameIdx
+        Pic { frame_num: 1, ref_idc: 2, poc_lsb: Some(6), mmcos: vec![(6, 0, 0)], mbs: pcm(), ..Default::default() },
+        Pic { frame_num: 2, ref_idc: 2, poc_lsb: Some(12), mbs: pcm(), ..Default::default() },
+    ];
+    let mut dec = Decoder::with_threads(1);
+    dec.decode(&[sps(77, 2, false, PocType::T0), pps(false, false)].concat(), 0).unwrap();
+    let mut out = dec.decode(&slice_nal(&pics[0], false), 0).unwrap();
+    assert!(dec.decode(&slice_nal(&pics[1], false), 1).is_err(), "the marking fails");
+    out.extend(dec.decode(&slice_nal(&pics[2], false), 2).unwrap());
+    out.extend(dec.flush());
+    assert_eq!(out.iter().map(|p| (p.pts, p.poc)).collect::<Vec<_>>(), [(0, 0), (2, 12)]);
+    assert_eq!(dec.stats().frame_num_gaps, 0);
+}
+
 /// A frame holds at most 16 reference indices a list, but num_ref_idx_l1_default_active_minus1 of
 /// its PPS may go up to 31 (7.4.2.2, for field pictures), and only a B slice must override it
 /// (7.4.3): a P frame without an override decodes.
