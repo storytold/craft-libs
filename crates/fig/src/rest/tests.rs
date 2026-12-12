@@ -791,3 +791,49 @@ fn deep_nesting_stops_at_the_limit_within_a_small_stack() {
     };
     std::thread::Builder::new().stack_size(1 << 20).spawn(run).unwrap().join().unwrap();
 }
+
+/// A glass effect's light and lens come out under their REST names (the depth a length, at an
+/// instance's scale too), and the variables bound to them, its splay among them, as its
+/// `boundVariables`.
+#[test]
+fn a_glass_effects_light_and_lens_carry_over() {
+    let mode = arr(vec![o(vec![("id", g(90)), ("name", s("Mode")), ("sortPosition", s("!"))])]);
+    let twenty = o(vec![("value", o(vec![("floatValue", f(20.0))])), ("dataType", e("FLOAT"))]);
+    let values = o(vec![("entries", arr(vec![o(vec![("modeID", g(90)), ("variableData", twenty)])]))]);
+    let glass = o(vec![
+        ("type", e("GLASS")),
+        ("visible", Kv::Bool(true)),
+        ("radius", f(6.0)),
+        ("specularAngle", f(30.0)),
+        ("specularIntensity", f(0.25)),
+        ("refractionIntensity", f(0.7)),
+        ("refractionRadius", f(30.0)),
+        ("chromaticAberration", f(0.2)),
+        ("splayVar", alias_data(5)),
+    ]);
+    let nodes = vec![
+        node(0, None, "DOCUMENT", "Document", vec![]),
+        node(1, Some((0, "!")), "CANVAS", "Page", vec![]),
+        node(2, Some((0, "~")), "CANVAS", "Internal", vec![("internalOnly", Kv::Bool(true))]),
+        node(4, Some((2, "!")), "VARIABLE_SET", "Kit", vec![("variableSetModes", mode)]),
+        node(
+            5,
+            Some((2, "\"")),
+            "VARIABLE",
+            "Splay",
+            vec![("variableSetID", o(vec![("guid", g(4))])), ("variableResolvedType", e("FLOAT")), ("variableDataValues", values)],
+        ),
+        node(6, Some((1, "!")), "FRAME", "Glass", vec![("size", xy(80.0, 40.0)), ("transform", at(0.0, 0.0)), ("effects", arr(vec![glass]))]),
+    ];
+    let msg = o(vec![("nodeChanges", arr(nodes))]);
+    let out = mapped(&msg);
+    let fx = &named(&out.json, "Glass")["effects"][0];
+    assert_eq!(fx["type"], "GLASS");
+    let field = |k: &str| fx[k].as_f64().map(|x| (x * 100.0).round() / 100.0);
+    assert_eq!(
+        [field("lightAngle"), field("lightIntensity"), field("refraction"), field("depth"), field("dispersion"), field("radius")],
+        [Some(30.0), Some(0.25), Some(0.7), Some(30.0), Some(0.2), Some(6.0)],
+        "{fx}"
+    );
+    assert_eq!(fx["boundVariables"]["splay"]["id"], "1:5", "{fx}");
+}
