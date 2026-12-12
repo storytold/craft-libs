@@ -309,6 +309,29 @@ fn core_breaks_patterns(pats: &Patterns, core: &[char]) -> (Vec<usize>, Source) 
     (heuristic_points(core), Source::Heuristic)
 }
 
+/// Returns unrestricted breaks supplied by installed patterns for one alphabetic run.
+/// Indices count Unicode scalar values in the original run; callers apply their own
+/// margins and split punctuation. `None` lets the caller keep its existing fallback.
+/// `Some(vec![])` means the installed pack accepts the run but has no legal break points.
+pub fn installed_run_breaks(run: &str, lang: ProofLang) -> Option<Vec<usize>> {
+    use unicode_normalization::char::is_combining_mark;
+
+    let mut chars = run.chars();
+    if !chars.next()?.is_alphabetic() || !chars.all(|c| c.is_alphabetic() || is_combining_mark(c)) {
+        return None;
+    }
+    let patterns = crate::packs::hyphenation(lang)?;
+    let lowered = run.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect::<Vec<_>>();
+    let (core, starts) = composed_chars(&lowered);
+    let spelling = core.iter().collect::<String>();
+    let points = match patterns.exception(&spelling) {
+        Some(points) => points.to_vec(),
+        None if pack_patterns_fit(lang.built_in(), &patterns, &core) => patterns.points(&core)?,
+        None => return None,
+    };
+    Some(points.into_iter().filter(|&p| p > 0 && p < core.len()).filter_map(|p| starts.get(p).copied().flatten()).collect())
+}
+
 /// Unrestricted break points of an English `word` ([`word_breaks_in`] with [`ProofLang::En`]).
 pub fn word_breaks(word: &str) -> (Vec<usize>, Source) {
     word_breaks_in(word, ProofLang::En)
