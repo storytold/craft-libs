@@ -2557,6 +2557,7 @@ dependencies = [
  "craft-testkit",
  "craft-wordmodel",
  "craft-xml",
+ "getrandom 0.3.4",
  "image",
  "log",
  "proptest",
