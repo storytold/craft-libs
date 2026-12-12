@@ -1,4 +1,4 @@
-//! [`FormatText`]: the Format Text panel, a character and paragraph editor in five rows.
+//! [`FormatText`]: the Format Text panel, a character and paragraph editor.
 
 use std::ops::RangeInclusive;
 
@@ -133,7 +133,7 @@ impl Outcome for FormatTextOutput {
 const LINE_PRESETS: [LineSpacing; 5] =
     [LineSpacing::Auto, LineSpacing::Multiple(1.0), LineSpacing::Multiple(1.15), LineSpacing::Multiple(1.5), LineSpacing::Multiple(2.0)];
 
-/// The Format Text panel pattern: five rows (font; size, colour, list buttons, alignment; bold, italic, underline,
+/// The Format Text panel pattern: six rows (font; size and colour; list buttons and alignment; bold, italic, underline,
 /// superscript, subscript; line and paragraph spacing; scale and character spacing). A control in `unsupported` is
 /// disabled with its reason. It keeps no state between passes: each pass reports only the edits of its own input.
 ///
