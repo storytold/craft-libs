@@ -74,3 +74,11 @@ fn incomplete_scans_keep_earlier_references_and_scan_other_methods() {
     assert!(found[0].caller.contains(".run:("));
     assert!(found[1].caller.contains(".later:("));
 }
+
+#[test]
+fn invokeinterface_count_operand_is_preserved() {
+    for count in [1u8, 2, 255] {
+        let instruction = decode_one(&[0xb9, 0x12, 0x34, count, 0], 0).unwrap();
+        assert_eq!(instruction.int, Some(i32::from(count)));
+    }
+}
