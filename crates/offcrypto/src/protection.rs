@@ -6,11 +6,13 @@
 //! The values are the attribute values as files hold them (base64 text, decimal spin count);
 //! which attributes carry them (`w:hashValue`, `hashValue`, `w:hash`, ...) is the format's.
 
+use std::fmt::Write as _;
+
 use base64::Engine as _;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::Error;
-use crate::package::{Hash, MAX_SPIN_COUNT, SALT, check_password, random, same};
+use crate::package::{Hash, MAX_SPIN_COUNT, SALT, check_password, random, same, utf16le};
 
 /// A new protection password hash: SHA-512 of a random 16-byte salt and the password as
 /// UTF-16LE, hashed again `spin_count` times with the iteration number appended.
@@ -139,8 +141,8 @@ const LEGACY_MATRIX: [[u16; 7]; 15] = [
 pub fn legacy_key(password: &str) -> u32 {
     let mut units = password.encode_utf16().peekable();
     units.next_if_eq(&0xFEFF);
-    let bytes: Zeroizing<Vec<u8>> =
-        Zeroizing::new(units.take(LEGACY_INITIAL_CODE.len()).map(|u| if u & 0xFF != 0 { (u & 0xFF) as u8 } else { (u >> 8) as u8 }).collect());
+    let mut bytes = Zeroizing::new(Vec::with_capacity(LEGACY_INITIAL_CODE.len()));
+    bytes.extend(units.take(LEGACY_INITIAL_CODE.len()).map(|u| if u & 0xFF != 0 { (u & 0xFF) as u8 } else { (u >> 8) as u8 }));
     let Some(&initial) = bytes.len().checked_sub(1).and_then(|i| LEGACY_INITIAL_CODE.get(i)) else { return 0 };
     let mut high = initial;
     let first_row = LEGACY_MATRIX.len() - bytes.len();
@@ -166,16 +168,24 @@ pub fn legacy_key(password: &str) -> u32 {
 /// does ([MS-OE376] 2.1.410 a).
 fn legacy_key_hex(password: &str) -> Zeroizing<String> {
     let key = legacy_key(password);
-    Zeroizing::new(key.to_le_bytes().iter().map(|b| format!("{b:02X}")).collect())
+    // Written in place: a `format!` per byte would free each piece without clearing it.
+    let mut hex = Zeroizing::new(String::with_capacity(8));
+    for b in key.to_le_bytes() {
+        let _ = write!(hex, "{b:02X}");
+    }
+    hex
 }
 
 /// The ISO write-protection hash ([MS-OFFCRYPTO] §2.4.2.4): H0 = H(salt + password as UTF-16LE),
 /// Hn = H(Hn-1 + iterator) — the iterator after the hash, unlike encryption's [`iterate`].
 fn iterate_appended(hash: Hash, salt: &[u8], password: &str, spin_count: u32) -> Zeroizing<Vec<u8>> {
-    let pw: Zeroizing<Vec<u8>> = Zeroizing::new(password.encode_utf16().flat_map(u16::to_le_bytes).collect());
+    let pw = utf16le(password);
     let mut h = Zeroizing::new(hash.hash(&[salt, &pw]));
     for i in 0..spin_count.min(MAX_SPIN_COUNT) {
-        *h = hash.hash(&[&h, &i.to_le_bytes()]);
+        let next = hash.hash(&[&h, &i.to_le_bytes()]);
+        // Assigning through `Zeroizing` would free the previous hash without clearing it.
+        h.zeroize();
+        *h = next;
     }
     h
 }
