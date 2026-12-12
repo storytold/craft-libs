@@ -139,6 +139,7 @@ fn every_about_layout_lets_the_whole_version_line_be_selected_and_copied() {
     let layouts = [
         (AboutLayout::Centred, AboutColumn::Centred),
         (AboutLayout::Listed, AboutColumn::Centred),
+        (AboutLayout::Branded, AboutColumn::Centred),
         (AboutLayout::Column, AboutColumn::Centred),
         (AboutLayout::Column, AboutColumn::Start),
     ];
