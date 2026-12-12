@@ -247,6 +247,64 @@ fn a_minimized_window_keeps_its_last_shown_placement() {
     assert_eq!(saved(), Some(([1000.0, 720.0], [200.0, 100.0])), "shown again, the window records its placement");
 }
 
+/// A placement file that cannot be written (its folder is a file) kept the store dirty, and every idle pass
+/// asked for another pass to write it again, forever. Once a write has failed, an idle app asks for no pass until the
+/// placement changes again, which is written again.
+#[trial]
+fn an_unwritable_placement_file_does_not_wake_an_idle_app() {
+    let dir = std::env::temp_dir().join(format!("craft-ui-placement-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a scratch folder");
+    let blocker = dir.join("blocker");
+    let file = blocker.join("placement.json");
+    // Loaded before the blocking file exists, so the store is writable and only its writes fail.
+    let store = Arc::new(Mutex::new(Store::at(&file)));
+    std::fs::write(&blocker, b"a file, not a folder").expect("a blocking file");
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())).placement(store.clone()));
+    let idle_wake = || windows.frame(vec![], vec![], |_| {}).root_repaint;
+    windows.root_info(ViewportInfo {
+        inner_rect: Some(Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0))),
+        outer_rect: Some(Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0))),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    });
+    // The first write starts a second of frames in, and fails on its own thread; give it time, then let a pass learn it.
+    for _ in 0..90 {
+        idle_wake();
+    }
+    // The write runs on its own thread, so poll until a pass has learned of its failure.
+    until("an idle pass to ask for no further pass after the failed write", || idle_wake() == std::time::Duration::MAX);
+    assert!(store.lock().unwrap().is_dirty(), "the write failed, so the store is still dirty");
+    assert_eq!(idle_wake(), std::time::Duration::MAX, "after a failed write an idle app asks for no pass");
+
+    // The folder can be created now, but the unchanged placement is not tried again however long the app idles.
+    std::fs::remove_file(&blocker).expect("the blocking file goes");
+    let idle_for = |passes: usize| {
+        for _ in 0..passes {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            idle_wake();
+        }
+    };
+    idle_for(90);
+    assert!(!file.exists(), "an unchanged placement is not written again after a failed write");
+
+    store.lock().unwrap().set("another", &Placement::new([640.0, 480.0], 1.0));
+    until("the changed placement to be written", || {
+        idle_wake();
+        file.exists()
+    });
+    assert!(file.exists(), "a changed placement is tried again, and written");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Polls `done` every 20 ms until it holds, and fails once ten seconds pass first.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// The `main` entry of `store`.
 fn main_entry(store: &Mutex<Store>) -> Option<Placement> {
     store.lock().unwrap().get(craft_window::restore::MAIN)
