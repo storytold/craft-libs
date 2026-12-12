@@ -1,8 +1,9 @@
 # craft-xcf
 
-GIMP XCF images (`.xcf`, `.xcf.gz`), read. Written from the public specification
-(<https://developer.gimp.org/core/standards/xcf/>, versions 0 to 26) and from files GIMP 3.2
-writes; no GIMP code is used.
+Reads GIMP XCF images (`.xcf`, `.xcf.gz`). The
+[public specification](https://developer.gimp.org/core/standards/xcf/) describes
+the file layout. See [the independent framing review and zlib implementation
+record](clean-room/tile-decoding.md) for evidence, scope and outstanding review.
 
 - `is_xcf`, `is_gzipped_xcf`, `gunzip`: recognise a file and inflate a compressed one.
 - `Xcf::parse`: the header, the image properties and every layer structure, as an `Image`:
