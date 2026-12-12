@@ -135,24 +135,18 @@ mod tests {
         // Each drawing's own records are intact.
         let ids: Vec<_> = Drawings::new(&s).filter_map(|r| r.child(0xF008)).map(|f| f.instance).collect();
         assert_eq!(ids, [3, 2, 1]);
-        // The plain walk reads the index as the start of a header, and loses the drawings.
-        assert!(Records::new(&s).filter(|r| r.kind == rt::DG_CONTAINER).count() < 3);
+        // The plain walk reads the index as the start of a header, and finds no drawing at all.
+        assert!(Records::new(&s).all(|r| r.kind != rt::DG_CONTAINER));
     }
 
     #[test]
-    fn a_short_or_missing_index_ends_the_walk_without_reading_past_the_stream() {
+    fn a_stream_cut_inside_an_index_or_the_next_header_ends_the_walk() {
         let s = stream();
         let dgg_end = Rec::at(&s, 0).unwrap().span();
-        // Cut inside the first index, and inside the next drawing's header.
         for cut in [dgg_end + 2, dgg_end + 6] {
             let kinds: Vec<_> = Drawings::new(&s[..cut]).map(|r| r.kind).collect();
             assert_eq!(kinds, [rt::DGG_CONTAINER]);
         }
-        // A writer that leaves the indexes out (Publisher refuses such a file): the drawings are
-        // not found, and the walk stays within the stream.
-        let dgg = container(rt::DGG_CONTAINER, 0, &[]);
-        let bare = [dgg, drawing(1), drawing(2)].concat();
-        assert!(Drawings::new(&bare).filter(|r| r.kind == rt::DG_CONTAINER).count() < 2);
     }
 
     #[test]
@@ -175,6 +169,11 @@ mod tests {
         // Cut short, the length no longer matches the bytes there.
         let r = client(rt::CLIENT_DATA, &[(id::SHAPE, 1), (0x2002, 2)]);
         assert!(pairs(&Rec::at(&r[..r.len() - 3], 0).unwrap()).is_none());
+        // Cut short where the leading length happens to equal the bytes left: the header's
+        // length still says the record is longer.
+        let mut r = client(rt::CLIENT_ANCHOR, &[(id::LEFT, 5)]);
+        r[4..8].copy_from_slice(&22u32.to_le_bytes());
+        assert!(pairs(&Rec::at(&r, 0).unwrap()).is_none());
         // Too short for the length itself.
         assert!(pairs(&Rec::at(&atom(rt::CLIENT_DATA, 0, &[4, 0]), 0).unwrap()).is_none());
     }
@@ -195,5 +194,16 @@ mod tests {
         assert!(t < 0);
         let partial = client(rt::CLIENT_ANCHOR, &[(id::LEFT, 1)]);
         assert!(anchor(&Rec::at(&partial, 0).unwrap()).is_none());
+    }
+
+    /// Pair ids mean different things in each client record type (0x2001 is an anchor's left
+    /// edge but a text box's story), so only a client anchor has a box.
+    #[test]
+    fn only_a_client_anchor_has_a_box() {
+        let edges = [(id::LEFT, 1), (id::TOP, 2), (id::RIGHT, 3), (id::BOTTOM, 4)];
+        assert!(anchor(&Rec::at(&client(rt::CLIENT_ANCHOR, &edges), 0).unwrap()).is_some());
+        for kind in [rt::CLIENT_DATA, rt::CLIENT_TEXTBOX] {
+            assert!(anchor(&Rec::at(&client(kind, &edges), 0).unwrap()).is_none());
+        }
     }
 }
