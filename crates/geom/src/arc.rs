@@ -2,7 +2,7 @@
 //! distance along it of the point nearest another (type on a path lays its glyphs out and the
 //! selection tools drag its brackets by distance along the path).
 
-use kurbo::{Affine, ParamCurve, ParamCurveArclen, ParamCurveExtrema, ParamCurveNearest, PathSeg, Point, Vec2};
+use kurbo::{Affine, ParamCurve, ParamCurveArclen, ParamCurveDeriv, ParamCurveExtrema, ParamCurveNearest, PathSeg, Point, Vec2};
 
 use crate::PathData;
 
@@ -58,6 +58,16 @@ impl ArcPath {
         // (The solver's precision is relative to the segment's length: a long one needs a looser one.)
         let t = seg.inv_arclen((s - c).min(l), ACCURACY.max(l * 1e-9)).clamp(0.0, 1.0);
         let p = seg.eval(t);
+        let d = match seg {
+            PathSeg::Line(line) => line.p1 - line.p0,
+            PathSeg::Quad(quad) => quad.deriv().eval(t).to_vec2(),
+            PathSeg::Cubic(cubic) => cubic.deriv().eval(t).to_vec2(),
+        };
+        let len = d.hypot();
+        if len > 0.0 && len.is_finite() {
+            return (p, d / len);
+        }
+        // Keep the sampled direction as a fallback when the derivative cannot give a unit tangent.
         let (t0, t1) = ((t - 1e-4).max(0.0), (t + 1e-4).min(1.0));
         let d = seg.eval(t1) - seg.eval(t0);
         let len = d.hypot();
@@ -174,6 +184,18 @@ mod tests {
         assert!(sq.is_closed() && (sq.len() - 40.0).abs() < 1e-6);
         assert!(sq.at(45.0).0.distance(sq.at(5.0).0) < 1e-6);
         assert!(ArcPath::new(&PathData::default()).is_empty());
+    }
+
+    #[test]
+    fn cubic_start_tangent_follows_first_handle() {
+        let mut path = kurbo::BezPath::new();
+        path.move_to((0.0, 0.0));
+        path.curve_to((0.0, 0.01), (100.0, 0.0), (100.0, 100.0));
+        let arc = ArcPath::new(&PathData::from_bezpath(&path));
+
+        let (point, tangent) = arc.at(0.0);
+        assert!(point.distance(Point::ZERO) < 1e-6);
+        assert!((tangent - Vec2::new(0.0, 1.0)).hypot() < 1e-6, "expected a vertical tangent, got {tangent:?}");
     }
 
     fn polyline(points: &[Point], closed: bool) -> PathData {
