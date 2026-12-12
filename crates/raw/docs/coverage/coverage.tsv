@@ -113,13 +113,13 @@ Apple	iPhone SE (3rd generation) Front Camera	DNG	2021	unverified	DNG decoder (u
 Apple	iPhone SE (3rd generation) Rear Camera	DNG	2021	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
 Apple	iPad (10th Generation) Wide Camera	DNG	2022	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
 Apple	iPad mini (A17 Pro) Rear Camera	DNG	2024	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
-Canon	EOS-1D	TIF	2003	unsupported	TIF is not imported
+Canon	EOS-1D	TIF	2003	verified	corpus: crates/raw/tests/it/private_tiff.rs (pinned sensor hash, camera preview check, docs/private-tiff.md)
 Canon	EOS-1D C	CR2	2012	unverified	CR2 lossless JPEG decoder
 Canon	EOS-1D Mark II	CR2	2003	unverified	CR2 lossless JPEG decoder
 Canon	EOS-1D Mark II N	CR2	2005	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
 Canon	EOS-1D Mark III	CR2	2007	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
 Canon	EOS-1D Mark IV	CR2	2008	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
-Canon	EOS-1Ds	TIF	2003	unsupported	TIF is not imported
+Canon	EOS-1Ds	TIF	2003	verified	corpus: crates/raw/tests/it/private_tiff.rs (pinned sensor hash, camera preview check, docs/private-tiff.md)
 Canon	EOS-1Ds Mark II	CR2	2005	unverified	CR2 lossless JPEG decoder
 Canon	EOS-1Ds Mark III	CR2	2007	unverified	CR2 lossless JPEG decoder
 Canon	EOS-1D X	CR2	2012	unverified	CR2 lossless JPEG decoder

@@ -1,4 +1,5 @@
-//! Kodak DCS520C raw TIFF: the CFA sub-IFD holds one lossless JPEG (SOF3) stream of two components.
+//! Kodak raw TIFF. For the 8-bit DCS layout see docs/private-tiff.md.
+//! DCS520C: the CFA sub-IFD holds one lossless JPEG (SOF3) stream of two components.
 //!
 //! Sources: TIFF 6.0 (container; `GrayResponseCurve` `0x123`; the CFA tags `CFARepeatPatternDim` and `CFAPattern`),
 //! ITU T.81 (lossless JPEG, process SOF3), the lossless-JPEG decoder in [`crate::ljpeg`], the file's `KodakIFD`
@@ -38,26 +39,136 @@ const RESPONSE_CURVE: u16 = 0x123;
 /// Entries of the response curve: one per 12-bit code.
 const CURVE_LEN: usize = 4096;
 
-/// The raw sub-IFD of a Kodak DCS TIFF with this layout: the CFA image whose single lossless JPEG stream has two
-/// components, `ImageWidth / 2` columns and `ImageLength` rows, 12 bits.
+/// Prefer a labelled CFA over the earlier grayscale SubIFD layout.
 pub(crate) fn raw_ifd<'a>(tiff: &'a Tiff, bytes: &[u8]) -> Option<&'a Ifd> {
     let make = tiff.find(t::MAKE).and_then(|e| e.value.as_str())?;
     if !make.to_ascii_uppercase().starts_with("KODAK") {
         return None;
     }
-    tiff.all_ifds().into_iter().find(|i| {
-        if i.u16(t::PHOTOMETRIC) != Some(t::photometric::CFA) || i.u16(t::COMPRESSION) != Some(t::compression::JPEG) {
-            return false;
-        }
-        let Ok(info) = i.image() else { return false };
-        let chunks = info.chunks(bytes.len() as u64);
-        let [chunk] = chunks.as_slice() else { return false };
-        let Some(src) = chunk_bytes(bytes, chunk) else { return false };
-        matches!(
-            ljpeg::frame_info(src),
-            Ok((w, h, 2, 12)) if w.checked_mul(2) == Some(info.width as usize) && h == info.height as usize
-        ) && i.u64s(RESPONSE_CURVE).is_some_and(|c| c.len() == CURVE_LEN)
+    tiff.all_ifds()
+        .into_iter()
+        .find(|i| {
+            if i.u16(t::PHOTOMETRIC) != Some(t::photometric::CFA) || i.u16(t::COMPRESSION) != Some(t::compression::JPEG) {
+                return false;
+            }
+            let Ok(info) = i.image() else { return false };
+            let chunks = info.chunks(bytes.len() as u64);
+            let [chunk] = chunks.as_slice() else { return false };
+            let Some(src) = chunk_bytes(bytes, chunk) else { return false };
+            matches!(
+                ljpeg::frame_info(src),
+                Ok((w, h, 2, 12)) if w.checked_mul(2) == Some(info.width as usize) && h == info.height as usize
+            ) && i.u64s(RESPONSE_CURVE).is_some_and(|c| c.len() == CURVE_LEN)
+        })
+        .or_else(|| byte_mosaic(tiff.ifds.first()?))
+}
+
+/// The reduced gray IFD and planar thumbnail describe the same preview
+/// dimensions. The full gray sibling holds the mosaic, with a response
+/// curve in the parent. Require this combination to exclude TIFF pyramids.
+fn byte_mosaic(root: &Ifd) -> Option<&Ifd> {
+    let (w, h) = (root.u32(t::IMAGE_WIDTH)?, root.u32(t::IMAGE_LENGTH)?);
+    if w == 0
+        || h == 0
+        || root.u16(t::PHOTOMETRIC)? != t::photometric::BLACK_IS_ZERO
+        || root.u16(t::BITS_PER_SAMPLE)? != 8
+        || root.u32(t::NEW_SUBFILE_TYPE)? != 1
+        || !matches!(root.value(RESPONSE_CURVE), Some(craft_tiff::Value::Short(v)) if v.len() == 256)
+        || !root.sub_ifds.iter().any(|i| {
+            i.u16(t::PLANAR_CONFIGURATION) == Some(2)
+                && i.u16(t::SAMPLES_PER_PIXEL) == Some(3)
+                && i.u32(t::IMAGE_WIDTH) == Some(w)
+                && i.u32(t::IMAGE_LENGTH) == Some(h)
+        })
+    {
+        return None;
+    }
+    // Every thumbnail pixel samples one 8x8 sensor block.
+    let (width, height) = (w.checked_mul(8)?, h.checked_mul(8)?);
+    root.sub_ifds.iter().find(|i| {
+        i.u32(t::NEW_SUBFILE_TYPE) == Some(0)
+            && i.u32(t::IMAGE_WIDTH) == Some(width)
+            && i.u32(t::IMAGE_LENGTH) == Some(height)
+            && i.u16(t::PHOTOMETRIC) == Some(t::photometric::BLACK_IS_ZERO)
+            && i.u16(t::BITS_PER_SAMPLE) == Some(8)
+            && i.u16(t::COMPRESSION).unwrap_or(1) == 1
+            && i.u16(t::SAMPLES_PER_PIXEL).unwrap_or(1) == 1
+            && i.u32(t::ROWS_PER_STRIP).unwrap_or(height) >= height
+            && !i.contains(t::CFA_PATTERN_EP)
     })
+}
+
+/// The previews can share samples with one another (the green thumbnail
+/// plane is IFD0), but none is part of the sensor strip. Check every parsed
+/// IFD, including later top-level ones, so no preview decodes as sensor data.
+fn overlaps_preview(tiff: &Tiff, raw: &Ifd, start: u64, end: u64) -> bool {
+    tiff.all_ifds().into_iter().any(|i| {
+        let overlaps = |offsets, counts| {
+            let (Some(offsets), Some(counts)) = (i.value(offsets), i.value(counts)) else {
+                return false;
+            };
+            (0..offsets.count().min(counts.count()))
+                .any(|k| matches!((offsets.get_u64(k),counts.get_u64(k)),(Some(off),Some(n)) if n>0 && off < end && start < off.saturating_add(n)))
+        };
+        overlaps(t::JPEG_INTERCHANGE_FORMAT, t::JPEG_INTERCHANGE_FORMAT_LENGTH)
+            || overlaps(t::TILE_OFFSETS, t::TILE_BYTE_COUNTS)
+            || (i.offset != raw.offset && overlaps(t::STRIP_OFFSETS, t::STRIP_BYTE_COUNTS))
+    })
+}
+
+fn byte_image(bytes: &[u8], tiff: &Tiff, root: &Ifd, raw: &Ifd, w: usize, h: usize, mode: Mode) -> Result<RawImage> {
+    let bad = || RawError::Corrupt("invalid Kodak byte mosaic".into());
+    let Some(craft_tiff::Value::Short(curve)) = root.value(RESPONSE_CURVE) else { return Err(bad()) };
+    if curve.len() != 256 || curve[0] != 0 || !curve.is_sorted() || curve[255] < 255 {
+        return Err(bad());
+    }
+    let n = w * h;
+    let off = usize::try_from(raw.u64(t::STRIP_OFFSETS).ok_or_else(bad)?).map_err(|_| bad())?;
+    if off < 8
+        || [t::FILL_ORDER, t::SAMPLE_FORMAT, t::PREDICTOR].iter().any(|&tag| raw.contains(tag) && raw.u16(tag) != Some(1))
+        || raw.get(t::STRIP_OFFSETS).is_none_or(|e| e.count() != 1)
+        || raw.get(t::STRIP_BYTE_COUNTS).is_none_or(|e| e.count() != 1)
+        || raw.u64(t::STRIP_BYTE_COUNTS) != Some(n as u64)
+        || n > isize::MAX as usize / 2
+    {
+        return Err(bad());
+    }
+    let src = bytes.get(off..).and_then(|s| s.get(..n)).ok_or_else(bad)?;
+    if overlaps_preview(tiff, raw, off as u64, (off + n) as u64) {
+        return Err(bad());
+    }
+    let data = if mode == Mode::Full { src.iter().map(|&v| curve[v as usize]).collect() } else { Vec::new() };
+    // Two light-shielded columns at either edge. The response curve
+    // already maps the masked pedestal to zero.
+    let active_area = Rect::new(2, 0, w - 4, h);
+    let white = curve[255];
+    let img = RawImage {
+        format: RawFormat::KodakDcs,
+        width: w,
+        height: h,
+        cpp: 1,
+        data: RawData::U16(data),
+        cfa: Some(Cfa::bayer_static("GRBG")),
+        bits: 16 - white.leading_zeros(),
+        black: BlackLevel::uniform(0.),
+        white: vec![white as f32],
+        active_area,
+        crop: Rect::new(0, 0, active_area.width, h),
+        orientation: Orientation::from_exif(root.u16(t::ORIENTATION).unwrap_or(1)),
+        color: ColorData::default(),
+        wb_multipliers: None,
+        linearized: true,
+        linearization_table: Some(curve.clone()),
+        pixel_aspect: 1.,
+        opcodes: OpcodeLists::default(),
+        camera: Camera::from_ifd0(root),
+        cinema: Default::default(),
+        lens_metadata: Default::default(),
+        level_sources: crate::LevelSources { black: crate::LevelSource::Fallback, white: crate::LevelSource::Metadata },
+        notices: crate::RawNotices { assumed_cfa: true, ..Default::default() },
+    };
+    img.validate_for(mode)?;
+    Ok(img)
 }
 
 pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> {
@@ -67,6 +178,9 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let info = raw.image()?;
     let (w, h) = (info.width as usize, info.height as usize);
     let n = w.checked_mul(h).filter(|n| *n > 0 && *n <= limits.samples()).ok_or(RawError::Limit("image too large"))?;
+    if info.photometric == t::photometric::BLACK_IS_ZERO {
+        return byte_image(bytes, &tiff, ifd0, raw, w, h, mode);
+    }
     let cfa = match (raw.u64s(t::CFA_REPEAT_PATTERN_DIM).as_deref(), raw.bytes(t::CFA_PATTERN_EP)) {
         (Some([2, 2]), Some(p)) if p.len() == 4 && p.iter().all(|&c| c <= 2) => {
             Cfa { width: 2, height: 2, pattern: p.to_vec(), origin_x: 0, origin_y: 0 }

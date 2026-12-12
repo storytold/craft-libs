@@ -725,8 +725,43 @@ fn decode_run<const P: u8>(
 
 /// Decode a lossless JPEG stream. `max_samples` bounds the allocation (hostile headers).
 pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
+    decode_frame(d, max_samples, false)
+}
+
+fn check_complete_header(h: &Header, len: usize) -> Result<(), RawError> {
+    if h.predictor == 8 || h.restart != 0 {
+        return Err(err("expected a single uninterrupted JPEG scan"));
+    }
+    // Even a constant image takes at least one Huffman bit per sample.
+    // Neither the header nor EOI contributes any of those bits.
+    let samples = h.width as u64 * h.height as u64 * h.comps.len() as u64;
+    if (len.saturating_sub(h.scan_start + 2) as u64) * 8 < samples {
+        return Err(err("entropy data too short for frame"));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "cr2")]
+pub(crate) fn complete_frame_info(d: &[u8]) -> Result<(usize, usize, usize, u8), RawError> {
     let h = parse_header(d)?;
     check_full_resolution(&h)?;
+    check_complete_header(&h, d.len())?;
+    Ok((h.width, h.height, h.comps.len(), h.precision))
+}
+
+/// A self-contained scan, including EOI. In a Canon maker-note TIFF
+/// the stream can run up to EOF without a separate strip byte count.
+#[cfg(feature = "cr2")]
+pub(crate) fn decode_complete(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
+    decode_frame(d, max_samples, true)
+}
+
+fn decode_frame(d: &[u8], max_samples: usize, complete: bool) -> Result<Frame, RawError> {
+    let h = parse_header(d)?;
+    check_full_resolution(&h)?;
+    if complete {
+        check_complete_header(&h, d.len())?;
+    }
     if h.predictor == 8 {
         return hasselblad_frame(d, &h, max_samples);
     }
@@ -814,6 +849,16 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
         first_line = false;
         if br.overrun > 64 * 8 {
             return Err(err("entropy data exhausted"));
+        }
+    }
+    if complete {
+        br.fill();
+        // T.81 B.1.1.2 permits FF fill bytes immediately before a marker.
+        // The bit reader leaves pos on the first FF. Never search past
+        // another marker or entropy byte for a later EOI.
+        let eoi = br.marker.is_some() && entropy[br.pos..].iter().find(|&&b| b != 0xff) == Some(&0xd9);
+        if !eoi || br.overrun > br.bits || br.bits - br.overrun >= 8 {
+            return Err(err("incomplete lossless JPEG scan"));
         }
     }
     if h.pt > 0 {
