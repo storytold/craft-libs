@@ -171,7 +171,8 @@ impl<'a> SwatchesPanel<'a> {
         self
     }
 
-    /// Places the host's tools before the browser controls in the toolbar. Off by default.
+    /// Places the host's tools at the toolbar's start, the search field after them and the view buttons at its end.
+    /// Off by default.
     pub fn tools_at_start(mut self, at_start: bool) -> Self {
         self.tools_at_start = at_start;
         self
