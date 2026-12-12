@@ -610,6 +610,9 @@ pub struct RulerText {
     pub units: RulerUnits,
     /// What the unit counts, which gives its spelling and default decimals.
     pub kind: UnitKind,
+    /// The digits after the decimal mark [`format_value`](Self::format_value) writes, when the host sets them; `None`
+    /// keeps the unit's own (at least one).
+    pub value_decimals: Option<usize>,
 }
 
 impl PartialEq for RulerText {
@@ -619,14 +622,26 @@ impl PartialEq for RulerText {
             (Ticks::Custom(a), Ticks::Custom(b)) => std::ptr::fn_addr_eq(a, b),
             _ => false,
         };
-        self.kind == other.kind && self.units.per_doc == other.units.per_doc && same_ticks && self.units.labels == other.units.labels
+        self.kind == other.kind
+            && self.value_decimals == other.value_decimals
+            && self.units.per_doc == other.units.per_doc
+            && same_ticks
+            && self.units.labels == other.units.labels
     }
 }
 
 impl RulerText {
     /// Ruler `units` written as `kind`.
     pub const fn new(units: RulerUnits, kind: UnitKind) -> Self {
-        Self { units, kind }
+        Self { units, kind, value_decimals: None }
+    }
+
+    /// This text with `decimals` digits after the decimal mark in [`format_value`](Self::format_value), in place of the
+    /// most digits of the unit's kind: one for millimetres reads `35.3 mm` where the unit's own two read `35.28 mm`.
+    #[must_use]
+    pub const fn with_value_decimals(mut self, decimals: usize) -> Self {
+        self.value_decimals = Some(decimals);
+        self
     }
 
     /// The distance of `position` (document units) from `zero`, with the unit and between the least and most digits
@@ -636,9 +651,10 @@ impl RulerText {
     }
 
     /// [`format`](Self::format) for a readout or a value: at least one digit after the decimal mark, so pixels show
-    /// tenths (PhotoCraft's `X: 103.2 px`), other units at the digits of their kind.
+    /// tenths (PhotoCraft's `X: 103.2 px`), other units at the digits of their kind, or at
+    /// [`value_decimals`](Self::value_decimals) when the host sets them.
     pub fn format_value(&self, numbers: &Units, position: f64, zero: f64) -> String {
-        let digits = (*self.kind.decimals().end()).max(1);
+        let digits = self.value_decimals.unwrap_or_else(|| (*self.kind.decimals().end()).max(1));
         self.format(numbers, position, zero, digits..=digits)
     }
 
