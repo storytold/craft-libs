@@ -272,6 +272,14 @@ Breaking (migrate as shown):
 ### craft-video
 
 - Decode ProRes alpha coded only for the visible lines of a partial bottom row, preserving full-buffer terminal-difference compatibility.
+- Decode H.264 field pictures (PAFF), 4:2:0 and 4:2:2 at 8 to 10 bits, also mixed with frame pictures. A field pair
+  comes out as one woven frame and a single field with its lines repeated; `structure` on `h264::decode::Picture` and
+  `DecodedPicture` says which. MBAFF frames are still `Error::Unsupported`.
+- The order count of an H.264 frame missing from a `frame_num` gap follows 8.2.5.2 with `pic_order_cnt_type` 1 and 2, so
+  a B picture after the gap finds its references.
+- Breaking: `h264::decode::Picture`, `DecodedPicture` and `dpb::DpbEntry` have new public fields, and
+  `Sps::check_supported` no longer refuses `frame_mbs_only_flag` 0. A hardware decoder driven by these headers must
+  refuse field pictures and MBAFF frames itself if it cannot decode them.
 
 ### craft-win32: displays and their colour profiles
 

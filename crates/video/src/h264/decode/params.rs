@@ -527,6 +527,8 @@ impl Sps {
     }
 
     /// The stream decodes to the 8-bit 4:2:0 pictures of [`Decoder::decode`](super::Decoder::decode).
+    /// Interlaced streams (`frame_mbs_only` false) pass: a hardware decoder that uses these headers
+    /// and cannot decode field pictures or MBAFF frames has to refuse them itself.
     pub fn check_supported(&self) -> Result<()> {
         self.check_supported_with_limit(MAX_LUMA_SAMPLES, false)
     }

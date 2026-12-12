@@ -19,7 +19,7 @@ oracles and fixture generators.
   `transform_8x8_mode`, scaling lists, slice groups parsed), SEI / AUD / filler skipped.
 - Slice header: all fields incl. reference list modification, prediction weight table and
   decoded reference picture marking. POC types 0, 1, 2. `frame_num` gap handling ("non-existing"
-  frames).
+  frames, with the order count of 8.2.5.2 for POC types 1 and 2).
 - Entropy coding: CAVLC and CABAC (all syntax elements needed for frame and field pictures, 4:2:0
   and 4:2:2).
 - Sample formats: 4:2:0 and 4:2:2 at 8 to 10 bits, luma and chroma depths independent (Baseline,
@@ -172,7 +172,8 @@ with ffmpeg + libx264; tests print a message and skip when `/opt/homebrew/bin/ff
   against the matrix form of 8-325..8-330 (`transform.rs`).
 - Robustness: avcC input with pts round trip; randomly corrupted, truncated and garbage input never
   panics or deadlocks (single- and multi-threaded), also for 4:2:2 8- and 10-bit seeds (decoded
-  with `decode_pictures`).
+  with `decode_pictures`). libx264 codes no field pictures, so `hostile_field_pictures_never_panic`
+  (`synth_tests.rs`) damages a hand-built stream of them.
 - Conformance (`tests/it/conformance.rs`): every fixture is decoded single-threaded, with 3 threads
   and with every core, and compared byte-for-byte with `ffmpeg -f rawvideo -pix_fmt yuv420p` (the
   4:2:2 and High 10 fixtures through `decode_pictures`, against `yuv422p`, `yuv422p10le` or
