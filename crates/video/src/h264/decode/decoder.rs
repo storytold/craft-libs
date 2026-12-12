@@ -18,7 +18,7 @@ use crate::h264::decode::{ChromaFormat, ColorInfo, DecodedPicture, Picture};
 use craft_media::bitstream::{BitReader, annexb_nals, length_prefixed_nals, unescape_rbsp};
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Most pictures one `decode` call may start: a chunk is an access unit, or a few in a transport
@@ -89,6 +89,8 @@ struct Shared {
     pool_wide: Mutex<Vec<PicState<u16>>>,
     /// Set by [`Decoder::reset`]: jobs still running stop at the next macroblock row.
     cancel: Arc<AtomicBool>,
+    /// Jobs that panicked. Each also reports an internal error, which an earlier error can hide.
+    panics: AtomicU64,
 }
 
 /// H.264 decoder.
@@ -367,6 +369,12 @@ impl Decoder {
             f.wait_complete();
         }
         pics
+    }
+
+    /// Decoding jobs that panicked so far (counted when the job ends: call after [`Decoder::flush`]).
+    #[cfg(test)]
+    pub(crate) fn caught_panics(&self) -> u64 {
+        self.shared.panics.load(Ordering::Relaxed)
     }
 
     /// Statistics accumulated so far (macroblock counts include finished pictures only).
@@ -785,6 +793,7 @@ fn run_job_t<T: Pixel>(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, 
     let (pic, err) = match result {
         Ok((pic, err)) => (Some(pic), err),
         Err(_) => {
+            shared.panics.fetch_add(1, Ordering::Relaxed);
             // Make sure readers never block on this frame.
             let fallback = Planes::<T>::gray(frame.width, frame.height, frame.fmt);
             let blank = vec![MbState::default(); frame.mb_w * frame.mb_h()];
