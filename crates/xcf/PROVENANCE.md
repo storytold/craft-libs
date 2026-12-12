@@ -50,6 +50,25 @@ Separately review that lineage under the repository clean-room standard using th
 independently sourced fixtures. See the
 [format migration tracking issue](https://github.com/storytold/craft-libs/issues/778).
 
+### Tile reader review history
+
+The repository dates establish the order of the changes. They do not date
+the earlier source lookup or establish who saw the returned excerpt.
+
+| Date | Evidence |
+| --- | --- |
+| 2026-11-24 | [Tile-table and zlib validation](https://github.com/storytold/craft-libs/commit/ec10899f3b063b24d4c2813eba042df3e684ed0f) and the [separate pre-table limit](https://github.com/storytold/craft-libs/commit/ab58852f39afa7a2054f9b893dfe368bcef634e2) were committed separately. |
+| 2026-12-06 | [The individual merge of #3196](https://github.com/storytold/craft-libs/commit/ae5f0476f929560e3296caaa65b631e9125f9e31) carried the validation change. It did not add the pre-table limit. |
+| 2026-12-07 | [The source history was recorded](https://github.com/storytold/craft-libs/commit/9ff47662029730ac5fa6528f188308030190bdfb). This date describes the disclosure only. |
+| 2026-12-09 | [The wrapper branch withdrew the pre-table limit](https://github.com/storytold/craft-libs/commit/b47e7d18265e3dcc38da7d2cc7b4ffeeca4fe6c5). [The replacement framing proposal](https://github.com/storytold/craft-libs/commit/4128a394ff575aa9c68f7fa5b9038a391fcdecaa) is a separate review. |
+
+For [reader acceptance](https://github.com/storytold/craft-libs/issues/7416),
+record any available dates and authorship evidence for the lookup and later
+work on the same logic. If that evidence is unavailable, assess the
+replacement independently of the old implementation. A successful test
+does not establish independent authorship. No maintainer ruling is recorded
+here.
+
 The existing transport test module records its small framing fixtures as original
 work from public format descriptions and identifies its minimal XCF compressed
 with liblzma as generated test data. This follow-up preserves those declarations
