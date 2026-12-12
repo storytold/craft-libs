@@ -757,6 +757,7 @@ fn diagram_outline(imp: &Imp, part: &Part, rel_ids: &El, data: &El) -> Option<cr
         nodes,
         style,
         colors,
+        font_size: craft_drawingml::diagram::parts::text_size(data),
         imported: true,
         layout_id: id,
         layout_xml,
