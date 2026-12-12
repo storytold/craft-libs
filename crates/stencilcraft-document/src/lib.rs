@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 pub mod production;
 pub use metadata::{LibraryIndex, LibraryTrashEntry, MAX_RECENT_FILES, RecentFiles};
 pub use production::{
-    CombineOp, FillGradient, FillPattern, GroupKind, MAX_PATTERN_DATA, Operation, OperationKind, OperationSettings, PATTERN_TILE_MM, Process,
-    SendAssign, ShapeProduction, SourceGroup, Strategy, Tab,
+    CombineOp, DitherMethod, FillGradient, FillPattern, GroupKind, MAX_PATTERN_DATA, Operation, OperationKind, OperationSettings, PATTERN_TILE_MM,
+    Process, RasterMode, RasterSettings, SendAssign, ShapeProduction, SourceGroup, Strategy, SweepSettings, Tab,
 };
 
 /// Native format identity and supported version, defined by the shared wire-format crate.
@@ -283,6 +283,11 @@ pub const MAX_IMAGES: usize = 256;
 /// Most base64 PNG bytes one placed image may carry (about 96 MiB of PNG).
 pub const MAX_IMAGE_DATA: usize = 128 * 1024 * 1024;
 
+/// `rotation_deg` omitted from JSON when it is zero, so upright documents read as before.
+fn rotation_is_zero(deg: &f64) -> bool {
+    *deg == 0.0
+}
+
 /// A placed raster image (a trace source, never cut). Pixels are PNG, base64-encoded so
 /// the document stays JSON; `Arc` keeps undo snapshots from copying the bytes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -294,6 +299,11 @@ pub struct RasterImage {
     pub y_mm: f64,
     pub width_mm: f64,
     pub height_mm: f64,
+    /// Rotation about the image's centre, in degrees (0 upright). A positive angle turns the
+    /// +x axis toward +y: clockwise where y grows downward, as the app draws it. Kept in
+    /// (-180, 180] so a turned image stays stable across saves.
+    #[serde(default, skip_serializing_if = "rotation_is_zero")]
+    pub rotation_deg: f64,
     pub width_px: u32,
     pub height_px: u32,
     pub png_base64: std::sync::Arc<str>,
@@ -304,8 +314,61 @@ pub struct RasterImage {
 }
 
 impl RasterImage {
+    /// The image's centre, the point it turns about.
+    pub fn centre(&self) -> kurbo::Point {
+        kurbo::Point::new(self.x_mm + self.width_mm / 2.0, self.y_mm + self.height_mm / 2.0)
+    }
+
+    /// The four corners in millimetres, in the order top left, top right, bottom right, bottom
+    /// left before the turn, then turned by `rotation_deg`.
+    pub fn corners(&self) -> [kurbo::Point; 4] {
+        let turn = kurbo::Affine::rotate_about(self.rotation_deg.to_radians(), self.centre());
+        [
+            kurbo::Point::new(self.x_mm, self.y_mm),
+            kurbo::Point::new(self.x_mm + self.width_mm, self.y_mm),
+            kurbo::Point::new(self.x_mm + self.width_mm, self.y_mm + self.height_mm),
+            kurbo::Point::new(self.x_mm, self.y_mm + self.height_mm),
+        ]
+        .map(|corner| turn * corner)
+    }
+
+    /// The axis-aligned bounds of the turned image.
+    pub fn bounds(&self) -> kurbo::Rect {
+        let corners = self.corners();
+        let xs = corners.map(|p| p.x);
+        let ys = corners.map(|p| p.y);
+        let (x0, x1) = xs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+        let (y0, y1) = ys.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+        kurbo::Rect::new(x0, y0, x1, y1)
+    }
+
+    /// A document point in the image's own millimetres (0..width, 0..height), undoing the turn.
+    pub fn to_local(&self, point: kurbo::Point) -> kurbo::Point {
+        let turn = kurbo::Affine::rotate_about(-self.rotation_deg.to_radians(), self.centre());
+        let point = turn * point;
+        kurbo::Point::new(point.x - self.x_mm, point.y - self.y_mm)
+    }
+
+    /// The document point of a point in the image's own millimetres, applying the turn.
+    pub fn to_world(&self, local: kurbo::Point) -> kurbo::Point {
+        let turn = kurbo::Affine::rotate_about(self.rotation_deg.to_radians(), self.centre());
+        turn * kurbo::Point::new(self.x_mm + local.x, self.y_mm + local.y)
+    }
+
+    /// Whether a document point lies on the turned image.
+    pub fn contains(&self, point: kurbo::Point) -> bool {
+        let local = self.to_local(point);
+        local.x >= 0.0 && local.y >= 0.0 && local.x <= self.width_mm && local.y <= self.height_mm
+    }
+
     fn validate(&self) -> Result<(), DocError> {
-        for (value, what) in [(self.x_mm, "image x"), (self.y_mm, "image y"), (self.width_mm, "image width"), (self.height_mm, "image height")] {
+        for (value, what) in [
+            (self.x_mm, "image x"),
+            (self.y_mm, "image y"),
+            (self.width_mm, "image width"),
+            (self.height_mm, "image height"),
+            (self.rotation_deg, "image rotation"),
+        ] {
             check_finite_mm(value, what)?;
         }
         if self.width_mm <= 0.0 || self.height_mm <= 0.0 || self.width_px == 0 || self.height_px == 0 {
@@ -460,8 +523,12 @@ impl Document {
         next
     }
 
-    /// The operation whose members contain shape `id`, first in pass order.
+    /// The operation whose members contain shape `id`, first in pass order. Image ids are
+    /// never shapes, so they have no operation here.
     pub fn operation_of_shape(&self, id: u64) -> Option<&Operation> {
+        if self.images.iter().any(|image| image.id == id) {
+            return None;
+        }
         self.operations.iter().find(|o| o.members.contains(&id))
     }
 
@@ -491,18 +558,27 @@ impl Document {
         Ok(self.layers.remove(layer_index))
     }
 
-    /// Drops member ids that reference no shape and deduplicates repeats, keeping
-    /// first-seen order within each layer and operation.
+    /// Drops member ids that reference no shape (layers) or no shape or image (operations)
+    /// and deduplicates repeats, keeping first-seen order within each layer and operation.
     pub fn prune_members(&mut self) {
-        let live: std::collections::BTreeSet<u64> = self.shapes.iter().map(|s| s.id).collect();
+        let shape_ids: std::collections::BTreeSet<u64> = self.shapes.iter().map(|s| s.id).collect();
+        let live: std::collections::BTreeSet<u64> = shape_ids.iter().copied().chain(self.images.iter().map(|i| i.id)).collect();
         for layer in &mut self.layers {
             let mut seen = std::collections::BTreeSet::new();
-            layer.members.retain(|id| live.contains(id) && seen.insert(*id));
+            layer.members.retain(|id| shape_ids.contains(id) && seen.insert(*id));
         }
         for op in &mut self.operations {
             let mut seen = std::collections::BTreeSet::new();
             op.members.retain(|id| live.contains(id) && seen.insert(*id));
         }
+    }
+
+    /// Members that would fail validation if `op_id` had `settings`. Membership is
+    /// geometry, not a strategy decision: a shape and an image both belong to any
+    /// operation, and the strategy decides what it burns. Kept as an empty answer so the
+    /// "switch and drop members" flows stay quiet.
+    pub fn incompatible_members(&self, _op_id: u64, _settings: &OperationSettings) -> Vec<u64> {
+        Vec::new()
     }
 
     /// Allocates the next shape id, stores the shape once in `self.shapes`, and records
@@ -603,6 +679,8 @@ impl Document {
                 }
             }
         }
+        let object_ids: std::collections::BTreeSet<u64> =
+            self.shapes.iter().map(|shape| shape.id).chain(self.images.iter().map(|image| image.id)).collect();
         let mut op_ids = std::collections::BTreeSet::new();
         for (i, op) in self.operations.iter().enumerate() {
             if !op_ids.insert(op.id) {
@@ -610,8 +688,8 @@ impl Document {
             }
             let mut seen = std::collections::BTreeSet::new();
             for id in &op.members {
-                if !ids.contains(id) {
-                    return Err(DocError::Model(format!("operation {i} ({}): member {id} is not a shape", op.name)));
+                if !object_ids.contains(id) {
+                    return Err(DocError::Model(format!("operation {i} ({}): member {id} is not a shape or image", op.name)));
                 }
                 if !seen.insert(*id) {
                     return Err(DocError::Model(format!("operation {i} ({}): duplicate member {id}", op.name)));
@@ -893,6 +971,7 @@ mod tests {
             y_mm: 0.0,
             width_mm: 10.0,
             height_mm: 5.0,
+            rotation_deg: 0.0,
             width_px: 2,
             height_px: 1,
             png_base64: "AAAA".into(),
@@ -927,6 +1006,7 @@ mod tests {
                 y_mm: 0.0,
                 width_mm: 10.0,
                 height_mm: 5.0,
+                rotation_deg: 0.0,
                 width_px: 2,
                 height_px: 1,
                 png_base64: "AAAA".into(),
@@ -951,6 +1031,9 @@ mod tests {
         let mut member = doc.clone();
         member.layers[0].members.push(id);
         assert!(member.validate_model().is_err(), "an image cannot satisfy a shape membership");
+        member.prune_members();
+        assert!(member.validate_model().is_ok(), "pruning leaves a layer a model check accepts");
+        assert!(!member.layers[0].members.contains(&id), "a layer keeps shapes only");
     }
 
     #[test]
