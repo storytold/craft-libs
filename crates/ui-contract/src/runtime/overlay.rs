@@ -342,6 +342,15 @@ pub fn request_close(ctx: &Context, id: Id, why: CloseReason) {
     push_close(ctx, id, why, false);
 }
 
+/// Queues a close of the layer `id` that waits for its owner however long the owner does not run: for a layer whose
+/// owner may not run in the next frames, such as a popup of a panel that hides in the same pass.
+pub fn request_close_when_shown(ctx: &Context, id: Id, why: CloseReason) {
+    if !crate::runtime::measure::effect(ctx, "overlay::request_close_when_shown") {
+        return;
+    }
+    push_close(ctx, id, why, true);
+}
+
 /// Queues a close of every popup layer of the running viewport shown last frame: its menus, dropdowns and lists. The
 /// runtime's command dispatcher calls it when a key runs a command; an app whose own dispatcher runs a shortcut from the
 /// keys the runtime leaves in egui's input calls it when the shortcut runs. Either way the command closes the open

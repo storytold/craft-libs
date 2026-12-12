@@ -3,6 +3,8 @@
 pub(crate) mod arrange;
 pub(crate) mod body;
 pub(crate) mod column_group;
+pub(crate) mod section_group;
+pub use section_group::SectionGroup;
 mod label;
 mod slot;
 

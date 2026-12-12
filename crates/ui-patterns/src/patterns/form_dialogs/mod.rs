@@ -16,6 +16,8 @@ pub(crate) mod form;
 mod host_requests;
 pub(crate) mod path_row;
 pub(crate) mod preview;
+pub(crate) mod section_list;
+pub use section_list::SectionList;
 
 pub use dialog::{
     BelowRows, DialogLayout, HostedParamDialog, ParamDialog, ParamDialogOutput, ParamDialogWords, ParamLayout, ParamResult, ParamTab, ResetFooter,

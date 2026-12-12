@@ -47,3 +47,6 @@ pub use guards::{AsFileSource, Finding, predefined_quit, std_instant, wgsl_float
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use guards::{SourceLimits, rust_sources, rust_sources_with_limits};
+
+#[cfg(all(feature = "log", not(target_arch = "wasm32")))]
+pub mod log;

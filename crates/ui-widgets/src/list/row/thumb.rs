@@ -16,6 +16,12 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThumbAspect(f32);
 
+impl craft_ui_contract::contract::MemoProps for ThumbAspect {
+    fn key(&self, key: &mut craft_ui_contract::contract::MemoKey) {
+        self.0.to_bits().key(key);
+    }
+}
+
 impl ThumbAspect {
     /// As wide as high.
     pub const SQUARE: Self = Self(1.0);
