@@ -18,8 +18,10 @@
 //! [`crate::source::ReadSeekSource`]) does not use the store: it is scanned at every open. An edit
 //! that keeps the length, the first and last 64 KiB and the content version (on Windows, a write
 //! that sets the modification time back) is not seen: an open then gives the index saved before
-//! it. The content version is read again after a scan, and the index is saved only when it is the
-//! one the key was made from: the index of a file written during the scan is not saved.
+//! it. The content version is read before anything else of the file, and again before a saved index
+//! is used: that of a file written while it was loaded is not, and the file is read anew from its
+//! first bytes and scanned. It is also read again after a scan, and the index is saved only when it
+//! is the one the key was made from: the index of a file written during the scan is not saved.
 //!
 //! A saved index starts with the version of its form and the craft-media version that wrote it, and
 //! ends with a checksum of all of it: an index of another version, or one damaged in the store, is

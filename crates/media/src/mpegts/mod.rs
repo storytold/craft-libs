@@ -425,33 +425,64 @@ impl File {
 /// Scan a transport or program stream and index its access units.
 ///
 /// The index is taken from the [`IndexStore`] registered with [`set_index_store`] when the store
-/// holds this file's, and saved there after a scan (unless the file changed during it). Only a
-/// source with a [`ByteSource::content_version`] (a file on disk) uses the store; see the store for
-/// how a file is known and its saved index checked.
+/// holds this file's, and saved there after a scan. A file that changed while its index was loaded
+/// is scanned, and one that changed during the scan is not saved. Only a source with a
+/// [`ByteSource::content_version`] (a file on disk) uses the store; see the store for how a file
+/// is known and its saved index checked.
 pub fn open<S: ByteSource + ?Sized>(src: &S) -> Result<File> {
-    let mut head = vec![0u8; 64 * 1024];
-    let n = read_some(src, 0, &mut head)?;
-    head.truncate(n);
-    let format = sniff(&head).ok_or(Error::NotMpeg)?;
-    let Some(store) = index_store::index_store() else { return scan(src, format) };
-    let version = src.content_version();
-    let len = src.len();
-    let key = version.as_deref().and_then(|version| index_store::key_of(src, len, &head, version));
-    let saved = key.as_deref().and_then(|key| store.load(key)).and_then(|bytes| index_store::decode(&bytes, len));
+    let Some(store) = index_store::index_store() else { return scan(src, read_head(src)?.1) };
+    let mut known = Known::read(src)?;
+    let saved = known.key.as_deref().and_then(|key| store.load(key)).and_then(|bytes| index_store::decode(&bytes, known.len));
     // An index that does not fit the file: scanned as if there were none, and saved again.
-    if let Some(file) = saved.filter(|file| index_store::fits(file, format, src)) {
+    let saved = saved.filter(|file| index_store::fits(file, known.format, src));
+    if src.content_version() != known.version {
+        // Written since the key was made: the saved index may not be the one of the bytes the file
+        // holds now, nor the format its own. The scan's is then kept under a key of the file as it
+        // is now.
+        known = Known::read(src)?;
+    } else if let Some(file) = saved {
         return Ok(file);
     }
-    let file = scan(src, format)?;
+    let file = scan(src, known.format)?;
     // A file whose content version changed during the scan (written meanwhile) is not saved: its
     // index may not be the one of the bytes the key was made from.
-    if let Some(key) = key.as_deref()
-        && src.content_version() == version
-        && let Some(bytes) = index_store::encode(&file, len)
+    if let Some(key) = known.key.as_deref()
+        && src.content_version() == known.version
+        && let Some(bytes) = index_store::encode(&file, known.len)
     {
         store.save(key, &bytes);
     }
     Ok(file)
+}
+
+/// What [`open`] reads of a file before it asks the store for its index.
+struct Known {
+    /// The file's content version, read before the rest: while it stays the same, the rest is the
+    /// file's.
+    version: Option<Vec<u8>>,
+    format: Format,
+    len: u64,
+    /// The key of its index in a store. `None` without a content version.
+    key: Option<String>,
+}
+
+impl Known {
+    fn read<S: ByteSource + ?Sized>(src: &S) -> Result<Known> {
+        let version = src.content_version();
+        let (head, format) = read_head(src)?;
+        let len = src.len();
+        let key = version.as_deref().and_then(|version| index_store::key_of(src, len, &head, version));
+        Ok(Known { version, format, len, key })
+    }
+}
+
+/// The first bytes of a file (as many as it takes to tell its format) and the format they show.
+fn read_head<S: ByteSource + ?Sized>(src: &S) -> Result<(Vec<u8>, Format)> {
+    let mut head = vec![0u8; 64 * 1024];
+    let n = read_some(src, 0, &mut head)?;
+    head.truncate(n);
+    let format = sniff(&head).ok_or(Error::NotMpeg)?;
+    Ok((head, format))
 }
 
 /// Build the index of a file of `format` by reading all of it.

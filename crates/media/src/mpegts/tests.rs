@@ -1285,17 +1285,35 @@ fn an_index_store_keeps_the_scan() {
     }
 }
 
-/// A transport stream of 100 MPEG-2 frames of about 2 KiB; frame `edited`'s PTS is `shift` ticks
-/// later than the others' 3600-tick steps.
+/// 100 MPEG-2 frames of about 2 KiB, a PES packet each; frame `edited`'s PTS is `shift` ticks later
+/// than the others' 3600-tick steps.
+fn spread_packets(edited: u16, shift: i64, bounded: bool) -> impl Iterator<Item = Vec<u8>> {
+    (0..100u16).map(move |k| {
+        let f = mpeg2_frame(if k % 10 == 0 { 1 } else { 2 }, k % 10, false, 2000);
+        let pts = 90_000 + 3600 * i64::from(k) + if k == edited { shift } else { 0 };
+        pes(0xE0, Some(pts), None, &f, bounded)
+    })
+}
+
+/// A transport stream of [`spread_packets`].
 fn spread_frames(edited: u16, shift: i64) -> Vec<u8> {
     let mut mux = TsMux::new(false);
     mux.psi(&[(0x02, 0x1011)]);
-    for k in 0..100u16 {
-        let f = mpeg2_frame(if k % 10 == 0 { 1 } else { 2 }, k % 10, false, 2000);
-        let pts = 90_000 + 3600 * i64::from(k) + if k == edited { shift } else { 0 };
-        mux.pes(0x1011, &pes(0xE0, Some(pts), None, &f, false));
+    for packet in spread_packets(edited, shift, false) {
+        mux.pes(0x1011, &packet);
     }
     mux.out
+}
+
+/// A program stream of [`spread_packets`], a pack each.
+fn spread_program_frames(edited: u16, shift: i64) -> Vec<u8> {
+    let mut out = Vec::new();
+    for packet in spread_packets(edited, shift, true) {
+        out.extend(ps_pack());
+        out.extend(packet);
+    }
+    out.extend([0, 0, 1, 0xB9]);
+    out
 }
 
 /// A file on disk whose index was saved, then edited in the middle: one frame's PTS changed, its
@@ -1390,4 +1408,111 @@ fn a_file_edited_during_the_scan_is_not_saved() {
     assert_eq!(format!("{:?}", open(&Versioned(&before)).unwrap()), scan_before);
     assert_eq!(store.counts(), (3, 1));
     drop(registered);
+}
+
+/// A file that is `before` with content version 1 until `edited` is set, then `after` with content
+/// version `after_version`.
+struct EditedBetweenReads<'a> {
+    before: &'a [u8],
+    after: &'a [u8],
+    after_version: Option<Vec<u8>>,
+    edited: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl EditedBetweenReads<'_> {
+    fn is_edited(&self) -> bool {
+        self.edited.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn bytes(&self) -> &[u8] {
+        if self.is_edited() { self.after } else { self.before }
+    }
+}
+
+impl ByteSource for EditedBetweenReads<'_> {
+    fn len(&self) -> u64 {
+        self.bytes().len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.bytes().read_at(offset, buf)
+    }
+    fn content_version(&self) -> Option<Vec<u8>> {
+        if self.is_edited() { self.after_version.clone() } else { Some(vec![1]) }
+    }
+}
+
+/// A [`CountingStore`] during whose load the file is edited: once `edits` is set, the next index it
+/// finds is given back only after `edited` is set.
+struct EditingStore {
+    store: CountingStore,
+    edits: std::sync::atomic::AtomicBool,
+    edited: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl IndexStore for EditingStore {
+    fn load(&self, key: &str) -> Option<Vec<u8>> {
+        let found = self.store.load(key)?;
+        if self.edits.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.edited.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Some(found)
+    }
+    fn save(&self, key: &str, index: &[u8]) {
+        self.store.save(key, index);
+    }
+}
+
+/// The file `before` becomes `after`, its content version changing with it, while the store loads
+/// its index: the open gives what a scan of `after` gives. That is saved under the key of `after`,
+/// or not at all when the source can no longer tell its version; the index of `before` stays.
+fn edited_during_the_load(before: &[u8], after: &[u8]) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scan_before = format!("{:?}", open(before).unwrap());
+    let scan_after = format!("{:?}", open(after).unwrap());
+    assert_ne!(scan_before, scan_after);
+    for after_version in [Some(vec![2]), None] {
+        let versioned = after_version.is_some();
+        let edited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let source = EditedBetweenReads { before, after, after_version, edited: edited.clone() };
+        let store = std::sync::Arc::new(EditingStore { store: CountingStore::new(), edits: Default::default(), edited: edited.clone() });
+        let registered = Registered::new(store.clone());
+        // Scanned and saved, then taken from the store.
+        assert_eq!(format!("{:?}", open(&source).unwrap()), scan_before);
+        assert_eq!(format!("{:?}", open(&source).unwrap()), scan_before);
+        assert_eq!(store.store.counts(), (2, 1));
+        // Edited during the load.
+        store.edits.store(true, SeqCst);
+        assert_eq!(format!("{:?}", open(&source).unwrap()), scan_after);
+        assert!(edited.load(SeqCst));
+        assert_eq!(store.store.counts(), (3, if versioned { 2 } else { 1 }));
+        // The next open of either takes its own index from the store.
+        assert_eq!(format!("{:?}", open(&source).unwrap()), scan_after);
+        edited.store(false, SeqCst);
+        assert_eq!(format!("{:?}", open(&source).unwrap()), scan_before);
+        assert_eq!(store.store.counts(), if versioned { (5, 2) } else { (4, 1) });
+        drop(registered);
+    }
+}
+
+/// One frame's PTS edited in the middle of a transport stream while the store loads its index.
+#[test]
+fn a_transport_stream_edited_during_the_load_is_scanned() {
+    let (before, after) = (spread_frames(50, 0), spread_frames(50, 1800));
+    assert_eq!(before.len(), after.len());
+    edited_during_the_load(&before, &after);
+}
+
+/// One frame's PTS edited in the middle of a program stream while the store loads its index.
+#[test]
+fn a_program_stream_edited_during_the_load_is_scanned() {
+    let (before, after) = (spread_program_frames(50, 0), spread_program_frames(50, 1800));
+    assert_eq!(before.len(), after.len());
+    edited_during_the_load(&before, &after);
+}
+
+/// A transport stream replaced by a program stream while the store loads its index is scanned as a
+/// program stream: its format is read again, with the rest.
+#[test]
+fn a_file_replaced_during_the_load_is_scanned_in_its_new_format() {
+    edited_during_the_load(&spread_frames(50, 0), &spread_program_frames(50, 0));
 }
