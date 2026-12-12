@@ -41,7 +41,7 @@ pub(crate) mod submenus;
 pub(crate) mod tab_exits;
 
 use craft_behavior::IconId;
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::contract::{Role, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::IconSpec;
@@ -117,6 +117,8 @@ fn marks_and_icons_share_one_slot_unless_a_row_has_both() {
             });
         });
         fixture.settle();
+        let transform = fixture.by_label("Free Transform").expect("the named check row");
+        assert_eq!(fixture.tree().role_of(transform.node), Some(Role::MENU_ITEM_CHECK_BOX));
         fixture.texts().iter().find(|text| text.text == "Paste").map(|text| text.rect.left() - fixture.shown().left())
     };
     let checks_only = paste_left(false, false);
