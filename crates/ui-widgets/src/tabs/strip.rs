@@ -620,8 +620,9 @@ impl<K> TabEntryKeys<'_, K> {
 /// asks for the tab's context menu.
 ///
 /// The `kind` picks the rules: document and text tabs keep whole titles and send the rest to an overflow menu of
-/// every tab; panel tabs shrink before they overflow and the menu lists the hidden ones. The shown tab is always
-/// visible. A tab dragged out of the strip and released where no other strip, dock or drop target takes it is
+/// every tab; panel tabs shrink before they overflow and the menu lists the hidden ones. The shown tab is
+/// visible, except while the wheel browses an overflowing strip (`wheel_browse`), which can scroll it out of view until
+/// the shown tab changes. A tab dragged out of the strip and released where no other strip, dock or drop target takes it is
 /// reported as `torn_off`.
 ///
 /// On a window's active move band (`OnMoveBand` and [`windows::band_stands`]) the strip's empty room is part of the
@@ -666,7 +667,9 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// Ctrl or Cmd held.
     #[prop(flag)]
     wheel_selects: bool,
-    /// A stable viewport identifier for browsing overflowing document tabs without selecting them.
+    /// A stable viewport identifier for browsing overflowing document tabs without selecting them. Browsing moves the
+    /// first visible tab with no check against the shown tab, so it can scroll the shown tab out of view; the browsed
+    /// position is dropped when the shown tab changes, and the strip then follows the shown tab again.
     #[prop]
     wheel_browse: Option<egui::Id>,
     /// Which tabs may be dragged.
