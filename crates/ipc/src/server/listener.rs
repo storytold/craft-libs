@@ -85,6 +85,9 @@ fn bind_pipe(app: &str, pid: u32) -> Result<Listener, LinkError> {
     options.path = std::borrow::Cow::Owned(path);
     options.nonblocking = true;
     options.accept_remote = false;
+    // Clients still send 512-byte chunks for older servers. Buffer a burst so
+    // a large control request can finish within the partial-line deadline.
+    options.input_buffer_size_hint = 64 * 1024;
     options.output_buffer_size_hint = 256 * 1024;
     options.security_descriptor = Some(descriptor);
     Ok(options.create_duplex::<Bytes>()?)
