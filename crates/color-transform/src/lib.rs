@@ -1,5 +1,6 @@
 //! Color transforms for the Craft apps.
 //!
+//! - Camera log curves and their normalised signal domains ([`log`]).
 //! - [`Mat3`], CIE [`Xy`] chromaticities and RGB spaces defined by primaries and a white point
 //!   ([`RgbSpace`]), with Bradford chromatic adaptation ([`bradford`]).
 //! - White balance by correlated color temperature and tint ([`cct`]).
@@ -10,13 +11,14 @@
 //!   values; the OOTF of any display and its inverse ([`hlg`]).
 //!
 //! Frame color tags, Y'CbCr matrices and the transfer functions (sRGB, PQ, HLG) are in
-//! `craft-color`; this crate builds on them. Every function that runs per pixel works on `f32`
-//! without allocating, and builds for `wasm32-unknown-unknown`.
+//! `craft-color`; this crate builds on them. Per-pixel transforms do not allocate, and the
+//! crate builds for `wasm32-unknown-unknown`.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod cct;
 pub mod curve;
 pub mod hlg;
+pub mod log;
 pub mod oklab;
 mod space;
 pub mod tonemap;
