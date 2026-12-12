@@ -205,13 +205,22 @@ pub fn tabs_from_indent(doc: &Document) -> bool {
 }
 
 /// [`Para::extra`] for `p`: all of [`para_extra`] when `opts` keeps paragraph formatting, else only
-/// an exclusion from line numbering, which every writer whose format numbers lines needs (RTF
-/// `\noline`), not only those that keep all of a paragraph's formatting.
+/// an exclusion from line numbering ([`line_number_extra`]).
 fn flow_para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps, opts: FlowOpts) -> Option<Box<craft_wordmodel::props::ParaProps>> {
     if opts.paras {
         return para_extra(doc, p);
     }
-    (p.suppress_line_numbers == Some(true))
+    line_number_extra(doc, p)
+}
+
+/// An exclusion from line numbering, `p`'s own or its style's, as [`Para::extra`]: every writer
+/// whose format numbers lines needs it (RTF `\noline`), not only those that keep all of a
+/// paragraph's formatting, and those writers don't carry the paragraph's style. `None` when its
+/// lines are numbered (a paragraph turning its style's exclusion off included).
+fn line_number_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<Box<craft_wordmodel::props::ParaProps>> {
+    doc.styles
+        .resolve_para(p)
+        .suppress_line_numbers
         .then(|| Box::new(craft_wordmodel::props::ParaProps { suppress_line_numbers: Some(true), ..Default::default() }))
 }
 
@@ -755,6 +764,9 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                 page_break: c.old.page_break_before.unwrap_or(false),
                 spacing: direct_spacing(&c.old),
                 borders: c.old.borders,
+                // Its exclusion from line numbering, where the current one's goes without `paras`
+                // (see `flow_para_extra`): a change of it keeps what Reject restores.
+                extra: if opts.paras { None } else { line_number_extra(doc, &c.old) },
                 ..Default::default()
             };
             Box::new(FmtChange { mark: rev_mark(doc, c.rev), old })
