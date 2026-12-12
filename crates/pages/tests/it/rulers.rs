@@ -360,6 +360,9 @@ fn indent_markers_on_the_margin_edges_keep_the_press() {
         assert!(beside, "rtl {rtl}: the start margin's edge grabs beside the marker, in the margin: {edge:?}, {marker:?}");
         fixture.drag_at(edge.center(), vec2(STEP * outward, 0.0));
         assert!(*edges.borrow() != start, "rtl {rtl}: a drag beside the marker moves the margin: {:?}", *edges.borrow());
+        let margins = edges.borrow().margins;
+        let after = if rtl { margins.right } else { margins.left };
+        assert!((after - f64::from(MARGIN - STEP)).abs() < 0.01, "rtl {rtl}: the edge moves by the drag, not the gap to the press: {after}");
         assert!(*values.borrow() == RulerValues::default(), "rtl {rtl}: and leaves the indents: {:?}", *values.borrow());
     }
 }
@@ -399,7 +402,10 @@ fn a_row_grip_on_the_bottom_margin_edge_keeps_the_press() {
     let reports = seen.borrow().len();
     let edge = rect(&fixture, MarginHandlesWords::default().bottom.as_str());
     assert!(edge.min.y >= grip.max.y, "the bottom margin's edge grabs below the grip, in the margin: {edge:?}, {grip:?}");
-    fixture.drag_at(edge.center(), vec2(0.0, STEP));
+    fixture.drag_hold_at(edge.center(), vec2(0.0, STEP));
+    let moved = start.margins.bottom - edges.borrow().margins.bottom;
+    assert!((moved - f64::from(STEP)).abs() < 0.01, "the edge follows the pointer's travel from below the grip: {moved}");
+    fixture.release_at(edge.center() + vec2(0.0, STEP));
     assert!(*edges.borrow() != start, "a drag beside the grip moves the margin: {:?}", *edges.borrow());
     assert_eq!(seen.borrow().len(), reports, "and drags no row border");
 }

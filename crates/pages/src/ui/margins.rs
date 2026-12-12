@@ -14,11 +14,10 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _, Props,
     Role, WordSetCx as _,
 };
-use craft_ui::docking::divider::{self, Divider, Drag};
+use craft_ui::docking::divider::{self, Divider};
 use craft_ui::primitives::{PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{Label, UnitKind, Units};
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{Pos2, Rangef, Rect, Response, Vec2};
 
@@ -304,10 +303,6 @@ pub struct MarginHandlesStyle {
     active: StyleColor,
 }
 
-/// The press that began a drag: the edges, and the pointer's start.
-#[derive(Clone, Copy, Default)]
-struct Anchor(PageEdges);
-
 /// `bar`, the grab area of an edge at `at` along `axis`, kept off the `handles` on its strip: where they cover the
 /// edge's line it moves past them to the edge's outer side (towards lower coordinates when `outer_is_lower`), keeping
 /// its width, as the release's margin zone reached into the margin; either way it stops short of the next handle.
@@ -514,24 +509,20 @@ impl Component for MarginHandles<'_> {
             let divider = self.divider(&rules, visible, rect, (grab, strip));
             dividers.push((visible.index(), divider));
             let press = cx.part(EDGE.at(visible.index())).press;
-            let snap = if press.mods.alt { 0.0 } else { self.snap };
-            let origin = if visible.horizontal() { self.page.rect.min.x } else { self.page.rect.min.y };
-            let dragged = divider::pointer(cx, EDGE, visible.index(), &divider);
-            match dragged {
-                Some(Drag::Start) => {
-                    *cx.press_slot::<Anchor>() = Some(Anchor(edges));
-                    cx.begin();
-                }
-                Some(Drag::To(coord)) => {
-                    let anchor = cx.press_slot::<Anchor>().map_or(edges, |anchor| anchor.0);
-                    let change = dragged_margin(visible, f64::from(coord - origin) / scale, &self.rules(anchor, snap));
+            match press.phase {
+                PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => {
+                    // The grab can sit beside a marker, off the edge. Move the original edge by the travel since the press.
+                    let anchor = cx.gesture_before().and_then(|before| before.same().copied()).unwrap_or(edges);
+                    let drag_rules = self.rules(anchor, if press.mods.alt { 0.0 } else { self.snap });
+                    let from = drag_rules.position(visible, anchor.get(stored));
+                    let travel = pos - start.origin;
+                    let by = if visible.horizontal() { travel.x } else { travel.y };
+                    let change = dragged_margin(visible, from + f64::from(by) / scale, &drag_rules);
                     cx.propose(anchor.with(change));
-                    if let PressPhase::Drag { pos, .. } = press.phase {
-                        let name = visible.name(&words).clone();
-                        readout(cx, pos, &[(name, self.shown(&units, change.points))]);
-                    }
+                    let name = visible.name(&words).clone();
+                    readout(cx, pos, &[(name, self.shown(&units, change.points))]);
                 }
-                Some(Drag::Release) => cx.commit(),
+                PressPhase::Release { .. } => cx.commit(),
                 _ => {}
             }
             if let Some(value) = cx.intents().take_set_value_at(EDGE.at(visible.index())) {
