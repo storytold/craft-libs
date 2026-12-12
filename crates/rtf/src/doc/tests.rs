@@ -1,5 +1,6 @@
 #![allow(clippy::type_complexity)] // The tests came from an app whose lints allow this.
 use super::*;
+use craft_wordmodel::props::{TabAlign, TabLeader, TabStop};
 
 fn texts(f: &Flow) -> Vec<String> {
     f.blocks
@@ -2434,4 +2435,83 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
             .unwrap();
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
+}
+
+/// Tab stops come in with the paragraph: a `\tq*`/`\tl*` word before `\tx` gives the stop its
+/// alignment and leader (twips become points); a paragraph without `\tx` keeps none (#7117).
+#[test]
+fn tab_stops_with_alignment_and_leader_are_read() {
+    let d = import(br"{\rtf1\ansi\pard\tqr\tldot\tx3500 Right\par\pard\qc\tql\tx960\tqr\tx2400 Both\par\pard Plain\par}").unwrap();
+    let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 3, "{:?}", d.body.len());
+    let x = |p: &craft_wordmodel::Paragraph| p.props.tabs.clone().unwrap_or_default();
+    assert_eq!(
+        x(paras[0]),
+        vec![craft_wordmodel::props::TabStop {
+            pos: 175.0,
+            align: craft_wordmodel::props::TabAlign::Right,
+            leader: craft_wordmodel::props::TabLeader::Dot
+        }],
+        "one right stop at 175 pt with a dot leader"
+    );
+    assert_eq!(x(paras[1]).len(), 2, "both stops read");
+    assert_eq!(x(paras[1])[0].align, craft_wordmodel::props::TabAlign::Left, "the last tq word before a tx decides");
+    assert_eq!(x(paras[1])[1].align, craft_wordmodel::props::TabAlign::Right);
+    assert!(x(paras[2]).is_empty(), "a paragraph without tx keeps none");
+}
+
+/// `\tb n` reads a bar stop at its position, like `\tx` with the `\tbar` alignment, and keeps
+/// the pending leader.
+#[test]
+fn a_bar_tab_position_is_read() {
+    let d = import(br"{\rtf1\ansi\pard\tldot\tb1440 Bar\par\pard\tx960 Plain\par}").unwrap();
+    let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
+    let x = |p: &craft_wordmodel::Paragraph| p.props.tabs.clone().unwrap_or_default();
+    assert_eq!(
+        x(paras[0]),
+        vec![craft_wordmodel::props::TabStop {
+            pos: 72.0,
+            align: craft_wordmodel::props::TabAlign::Bar,
+            leader: craft_wordmodel::props::TabLeader::Dot
+        }],
+        "one bar stop at 72 pt with a dot leader"
+    );
+}
+
+fn tabs_of(d: &Document) -> Vec<Option<Vec<TabStop>>> {
+    d.body.iter().filter_map(|b| b.as_para()).map(|p| p.props.tabs.clone()).collect()
+}
+
+#[test]
+fn tab_stops_keep_position_alignment_and_leader_through_a_save() {
+    let d = import(br"{\rtf1\ansi\pard\tqr\tldot\tx7200\tqc\tx3600\tx1800\tb900 A\tab B\par\pard C\par}").unwrap();
+    let read = tabs_of(&d);
+    let stops = read[0].clone().expect("the first paragraph has tab stops");
+    assert_eq!(stops.len(), 4, "{stops:?}");
+    assert_eq!((stops[0].align, stops[0].leader), (TabAlign::Right, TabLeader::Dot));
+    assert_eq!((stops[1].align, stops[1].leader), (TabAlign::Center, TabLeader::None));
+    assert_eq!((stops[2].align, stops[3].align), (TabAlign::Left, TabAlign::Bar));
+    assert!(stops[0].pos > stops[1].pos && stops[1].pos > stops[2].pos, "{stops:?}");
+    // The next paragraph starts over: `\pard` resets the stops.
+    assert_eq!(read[1], None);
+    assert_eq!(tabs_of(&import(export(&d).as_bytes()).unwrap()), read);
+}
+
+/// The stop collection is bounded: stops past the cap are dropped, but a dropped stop still
+/// consumes the pending alignment and leader.
+#[test]
+fn the_tab_stop_collection_is_bounded() {
+    // 300 stops, a right alignment on each: the cap keeps the first 256, and no pending
+    // alignment leaks onto a kept stop from a dropped one.
+    let mut rtf = String::from(r"{\rtf1\ansi\pard");
+    for _ in 0..300 {
+        rtf.push_str(r"\tqr\tx100");
+    }
+    rtf.push_str(r"\tx200 Text\par}");
+    let f = parse(rtf.as_bytes()).unwrap();
+    let paras: Vec<_> = f.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p) } else { None }).collect();
+    let x: Vec<craft_wordmodel::props::TabStop> = paras[0].extra.as_ref().and_then(|e| e.tabs.clone()).unwrap_or_default();
+    assert_eq!(x.len(), 256, "stops past the cap are dropped");
+    assert_eq!(x.last().map(|t| t.pos), Some(5.0), "the kept stops end at the cap (200 twips was dropped)");
+    assert_eq!(x.last().map(|t| t.align), Some(craft_wordmodel::props::TabAlign::Right), "the kept stops carry their own alignment");
 }
