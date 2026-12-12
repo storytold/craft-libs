@@ -635,19 +635,65 @@ fn send_backward_on_a_layer_above_an_open_sublayer_with_effects_steps_into_it() 
     assert_eq!(layer_drop(&take(&app)), Some((vec![top], sublayer, LayerPosition::Into, false)));
 }
 
-/// Bring to Front on a row the tree keeps off the top level does not take it there; a layer it lets lie there moves.
+/// A stacking key that would take a row the tree keeps off the top level there takes it into the top-level layer at that
+/// place instead; a layer the tree lets lie there moves beside the others.
 #[trial]
-fn bring_to_front_moves_no_row_to_a_top_level_that_does_not_take_it() {
-    let (mut tree, [upper, _, lower, ..]) = empty_top_layers();
+fn stacking_keys_take_a_row_kept_off_the_top_level_into_the_layer_there() {
+    let (mut tree, [upper, _, lower, first, last]) = empty_top_layers();
     tree.layers_on_top = true;
+    let below = tree.add(None, LayerInfo::new("Bottom", LayerKind::Layer), true);
+    let resident = tree.add(Some(below), LayerInfo::new("Resident", LayerKind::Path), false);
     let (mut fixture, app) = rig(tree);
-    for (name, moved) in [("Last", None), ("Lower", Some((vec![lower], upper, LayerPosition::Before, false)))] {
+    let all_the_way = Modifiers::COMMAND | Modifiers::SHIFT;
+    for (name, key, mods, landed) in [
+        ("Last", Key::CloseBracket, all_the_way, Some((vec![last], upper, LayerPosition::Into, false))),
+        ("Last", Key::OpenBracket, Modifiers::COMMAND, Some((vec![last], below, LayerPosition::Into, false))),
+        ("First", Key::OpenBracket, all_the_way, Some((vec![first], resident, LayerPosition::After, false))),
+        ("First", Key::CloseBracket, Modifiers::COMMAND, None),
+        ("Lower", Key::CloseBracket, all_the_way, Some((vec![lower], upper, LayerPosition::Before, false))),
+    ] {
         let at = row(&fixture, name).center();
         fixture.click_at(at).settle();
         take(&app);
-        fixture.key(Key::CloseBracket, Modifiers::COMMAND | Modifiers::SHIFT).settle();
-        assert_eq!(layer_drop(&take(&app)), moved, "{name}");
+        fixture.key(key, mods).settle();
+        assert_eq!(layer_drop(&take(&app)), landed, "{name} with {key:?} and {mods:?}");
     }
+}
+
+/// Bring to Front takes a path into an empty top-level layer even when its effects rows are visible.
+#[trial]
+fn bring_to_front_takes_a_path_into_an_empty_top_level_layer_showing_effects() {
+    let mut tree = FakeLayers::default();
+    tree.layers_on_top = true;
+    let upper = tree.add(None, LayerInfo::new("Upper", LayerKind::Layer), false);
+    tree.layer_mut(upper).info.has_effects = true;
+    tree.layer_mut(upper).effects_open = true;
+    tree.layer_mut(upper).effects = Some(effects(&["Drop Shadow", "Stroke"]));
+    let lower = tree.add(None, LayerInfo::new("Lower", LayerKind::Layer), true);
+    let path = tree.add(Some(lower), LayerInfo::new("Path", LayerKind::Path), false);
+    let (mut fixture, app) = rig(tree);
+    assert!(fixture.by_label("Effects").is_some(), "the effects rows are visible");
+    let at = row(&fixture, "Path").center();
+    fixture.click_at(at).settle();
+    take(&app);
+    fixture.key(Key::CloseBracket, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+    assert_eq!(layer_drop(&take(&app)), Some((vec![path], upper, LayerPosition::Into, false)));
+}
+
+/// With a top-level layer and a row of another layer selected, a stacking key does not take the layer into itself.
+#[trial]
+fn bring_to_front_of_a_layer_and_a_row_does_not_put_the_layer_in_itself() {
+    let (mut tree, [upper, _, _, _, last]) = empty_top_layers();
+    tree.layers_on_top = true;
+    let (mut fixture, app) = rig(tree);
+    let (layer, art) = (row(&fixture, "Upper").center(), row(&fixture, "Last").center());
+    fixture.click_at(layer).settle();
+    fixture.hold(Modifiers::COMMAND).click_at(art).settle();
+    fixture.hold(Modifiers::NONE);
+    assert_eq!(app.borrow().tree.selection.layers, [upper, last]);
+    take(&app);
+    fixture.key(Key::CloseBracket, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+    assert_eq!(layer_drop(&take(&app)), None);
 }
 
 /// A stacking key that would step into a group the tree refuses moves nothing.

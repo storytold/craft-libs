@@ -1058,6 +1058,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
+    /// Redirects a stacking gap that cannot stay at the top level; only its first slot means a drop onto the root row.
+    fn key_drop_gap(&self, comp: &C, drag: &ListDrag<C::Key>, gap: reorder::KeyGap, groups: bool) -> Option<(reorder::KeyGap, Option<C::Key>)> {
+        if !groups || gap.parent.is_some() || comp.top_level_takes(drag) {
+            return Some((gap, None));
+        }
+        let gap = reorder::key_gap_below_top(&Outline::new(&*self.source), gap)?;
+        let over = gap.parent.filter(|&root| gap.insert == root + 1).map(|root| self.source.key(root));
+        Some((gap, over))
+    }
+
     /// A stacking key on the lead row `at`: the rows `acted_on` names move, as a row drag takes them
     /// (`reorder::key_move`).
     pub(super) fn key_reorder(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize, mv: reorder::ItemMove) {
@@ -1081,7 +1091,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             });
         }
         let toward_end = mv.toward_end(self.overflow);
-        let Some(gap) = reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way) else { return };
+        let (keys, key) = (self.keys_at(&places), self.source.key(at));
+        let drag = ListDrag::new(cx.core.id, keys.clone(), key.clone());
+        let gap = reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way);
+        let gap = gap.and_then(|gap| self.key_drop_gap(comp, &drag, gap, groups));
+        // The root row the gap moved into can be one of the moved rows.
+        let Some((gap, over)) = gap.filter(|(gap, _)| !groups || !self.inside_dragged(&drag, gap.parent)) else { return };
         let Some(&from) = places.first() else { return };
         let to = reorder::move_all_to(&places, gap.insert);
         let parent = gap.parent.map(|row| self.source.key(row));
@@ -1090,10 +1105,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if to == from && together && parent == held {
             return;
         }
-        let keys = self.keys_at(&places);
-        let key = self.source.key(at);
         // The collection's own reorder rules govern a stacking key as they govern a drag.
-        if !keys.iter().all(|moved| comp.can_drag(moved)) || !comp.accepts(&ListDrag::new(cx.core.id, keys.clone(), key.clone()), None, gap.insert) {
+        if !keys.iter().all(|moved| comp.can_drag(moved)) || !comp.accepts(&drag, over.as_ref(), gap.insert) {
             return;
         }
         let before = ReorderMove::new(key.clone(), keys.clone(), from, false).in_group(held);
