@@ -182,10 +182,12 @@ pub(super) struct Builder<'r> {
     para_cont: bool,
     /// Pending page break from preceding elements with page-break-after or unconsumed break.
     pending_page_break: bool,
-    /// Whether the current paragraph's first / last text was read with preserved white space
-    /// (CSS `white-space: pre…`): those edge spaces are kept when the paragraph ends.
-    pre_lead: Option<bool>,
-    pre_tail: bool,
+    /// Whether only trimmable unpreserved white space has been seen so far in the active
+    /// paragraph, and boundary `(inline_idx, byte_off)` in `p.inlines` for leading/trailing
+    /// preserved white space (`None` when none has been appended).
+    lead_open: bool,
+    pre_lead_at: Option<(usize, usize)>,
+    pre_tail_at: Option<(usize, usize)>,
     meta: Meta,
     title: Option<String>,
     /// Rules of the page's `style` elements.
@@ -580,6 +582,69 @@ fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
 }
 
+/// End position `(inline_idx, byte_off)` of `p`'s `Inline::Text` runs, in O(1).
+fn para_end(p: &Para) -> Option<(usize, usize)> {
+    let idx = p.inlines.len().checked_sub(1)?;
+    let len = match &p.inlines[idx] {
+        Inline::Text(t, _) => t.len(),
+        _ => 0,
+    };
+    Some((idx, len))
+}
+
+/// Trim leading characters in `trim` from `p`'s `Inline::Text` head before `stop`, stopping
+/// immediately if a non-`Text` inline or a character outside `trim` is reached.
+fn trim_lead_before(p: &mut Para, stop: (usize, usize), trim: &[char]) {
+    let mut drop = 0;
+    for idx in 0..p.inlines.len() {
+        let cap = if idx >= stop.0 { stop.1 } else { usize::MAX };
+        if cap == 0 {
+            break;
+        }
+        let Inline::Text(t, _) = &mut p.inlines[idx] else {
+            break;
+        };
+        let limit = cap.min(t.len());
+        let cut = t[..limit].char_indices().find(|(_, c)| !trim.contains(c)).map_or(limit, |(i, _)| i);
+        if cut > 0 {
+            t.drain(..cut);
+        }
+        if t.is_empty() && idx < stop.0 {
+            drop = idx + 1;
+        } else {
+            break;
+        }
+    }
+    if drop > 0 {
+        p.inlines.drain(..drop);
+    }
+}
+
+/// Trim trailing characters in `trim` from `p`'s `Inline::Text` tail after `floor`
+/// (`(inline_idx, byte_off)`), keeping characters at or before `floor` intact.
+fn trim_tail_after(p: &mut Para, floor: Option<(usize, usize)>, trim: &[char]) {
+    while !p.inlines.is_empty() {
+        let idx = p.inlines.len() - 1;
+        let min_len = match floor {
+            Some((fi, _)) if idx < fi => break,
+            Some((fi, off)) if idx == fi => off,
+            _ => 0,
+        };
+        let Inline::Text(t, _) = &mut p.inlines[idx] else {
+            break;
+        };
+        let min_len = min_len.min(t.len());
+        while t.chars().next_back().is_some_and(|c| t.len() - c.len_utf8() >= min_len && trim.contains(&c)) {
+            t.pop();
+        }
+        if t.is_empty() && min_len == 0 {
+            p.inlines.pop();
+        } else {
+            break;
+        }
+    }
+}
+
 impl<'r> Builder<'r> {
     pub(super) fn new(images: ImageLoader<'r>, page: bool) -> Builder<'r> {
         Builder {
@@ -591,8 +656,9 @@ impl<'r> Builder<'r> {
             para: None,
             para_cont: false,
             pending_page_break: false,
-            pre_lead: None,
-            pre_tail: false,
+            lead_open: true,
+            pre_lead_at: None,
+            pre_tail_at: None,
             meta: Meta::default(),
             title: None,
             sheet: Sheet::default(),
@@ -725,14 +791,25 @@ impl<'r> Builder<'r> {
 
     fn flush(&mut self) {
         let Some(mut p) = self.para.take() else { return };
-        let (pre_lead, pre_tail) = (self.pre_lead.take().unwrap_or(false), std::mem::take(&mut self.pre_tail));
+        self.lead_open = true;
+        let (pre_lead_at, pre_tail_at) = (self.pre_lead_at.take(), self.pre_tail_at.take());
         if p.kind != Kind::Code {
             // Preserved white space keeps its spaces and tabs at the edges; line breaks there
-            // (source formatting) still go.
+            // (source formatting) still go. Unpreserved white space before or after a preserved
+            // span is still trimmed without eating the preserved characters.
             const ALL: &[char] = &[' ', '\t', '\r', '\n'];
             const BREAKS: &[char] = &['\r', '\n'];
-            p.trim_with(if pre_lead { BREAKS } else { ALL }, if pre_tail { BREAKS } else { ALL });
-            if p.text().trim().is_empty() {
+            trim_tail_after(&mut p, pre_tail_at, ALL);
+            if pre_tail_at.is_some() {
+                p.trim_with(&[], BREAKS);
+            }
+            if let Some(stop) = pre_lead_at {
+                trim_lead_before(&mut p, stop, ALL);
+                p.trim_with(BREAKS, &[]);
+            } else {
+                p.trim_with(ALL, &[]);
+            }
+            if pre_lead_at.is_none() && pre_tail_at.is_none() && p.text().trim().is_empty() {
                 // Only white space (indentation between blocks): nothing to keep.
                 p.trim();
             }
@@ -796,6 +873,45 @@ impl<'r> Builder<'r> {
         c.push(FBlock::Para(p));
     }
 
+    fn inside_table_parts(&self) -> bool {
+        for e in self.stack.iter().rev() {
+            match e.kind {
+                ElKind::Inline => continue,
+                ElKind::Block if is_row_group(&e.name) => continue,
+                ElKind::Table | ElKind::Tr => return true,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Append text whose spaces and tabs came from character references (`&#32;`, `&#x20;`, `&#9;`)
+    /// rather than raw source indentation, keeping each character verbatim as Word does on paste.
+    pub(super) fn spaced_text(&mut self, t: &str) {
+        if self.title.is_some() {
+            return self.text(t);
+        }
+        if self.in_head() || t.is_empty() {
+            return;
+        }
+        let code = self.stack.iter().any(|e| e.kind == ElKind::Pre);
+        // White space between a table's parts is layout when no paragraph is open yet, as in
+        // `text`: a reference there adds no paragraph.
+        if !code && self.inside_table_parts() && self.para.is_none() {
+            return;
+        }
+        let f = self.fmt();
+        if code {
+            let line = t.trim_end_matches('\r');
+            if !line.is_empty() {
+                self.start_para().push_text(line, &Fmt { code: false, ..f });
+                self.mark_pre_used();
+            }
+            return;
+        }
+        self.push_text(t, &f, true);
+    }
+
     pub(super) fn text(&mut self, t: &str) {
         if let Some(title) = &mut self.title {
             title.push_str(t);
@@ -807,10 +923,7 @@ impl<'r> Builder<'r> {
         if t.is_empty() {
             return;
         }
-        let inside_table_only = matches!(
-            self.stack.iter().rev().find(|e| matches!(e.kind, ElKind::Table | ElKind::Tr | ElKind::Cell)).map(|e| e.kind),
-            Some(ElKind::Table | ElKind::Tr)
-        );
+        let inside_table_only = self.inside_table_parts();
         if inside_table_only && t.trim().is_empty() {
             return;
         }
@@ -837,8 +950,7 @@ impl<'r> Builder<'r> {
             return;
         }
         if self.preserve() {
-            self.note_edge(true);
-            self.start_para().push_text(t, &f);
+            self.push_text(t, &f, true);
             return;
         }
         // Collapse whitespace.
@@ -862,16 +974,27 @@ impl<'r> Builder<'r> {
         if s.is_empty() {
             return;
         }
-        self.note_edge(false);
-        self.start_para().push_text(&s, &f);
+        self.push_text(&s, &f, false);
     }
 
-    /// Record whether text about to be added keeps its white space (see `pre_lead`).
-    fn note_edge(&mut self, preserved: bool) {
-        if self.para.as_ref().is_none_or(|p| p.inlines.is_empty()) {
-            self.pre_lead = Some(preserved);
+    /// Append `t` to the active paragraph, recording whether its edge white space is preserved.
+    fn push_text(&mut self, t: &str, f: &Fmt, preserved: bool) {
+        let (before_len, before_end, after_len, after_end) = {
+            let p = self.start_para();
+            let before_len = p.inlines.len();
+            let before_end = para_end(p);
+            p.push_text(t, f);
+            (before_len, before_end, p.inlines.len(), para_end(p))
+        };
+        if preserved && !t.is_empty() {
+            if self.lead_open && self.pre_lead_at.is_none() {
+                self.pre_lead_at = Some(if after_len > before_len { (after_len - 1, 0) } else { before_end.unwrap_or((0, 0)) });
+            }
+            self.lead_open = false;
+            self.pre_tail_at = after_end;
+        } else if !t.trim().is_empty() {
+            self.lead_open = false;
         }
-        self.pre_tail = preserved;
     }
 
     /// Add a `<ruby>` element's base text and reading as one inline (#1681). Half-marked ruby (no
@@ -886,6 +1009,7 @@ impl<'r> Builder<'r> {
             self.start_para().push_text(if base.is_empty() { &ruby } else { &base }, &f);
             return;
         }
+        self.lead_open = false;
         self.start_para().inlines.push(Inline::Ruby { base, ruby, fmt: f });
     }
 
