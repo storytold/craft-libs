@@ -476,8 +476,14 @@ fn read_ycbcr_tiles(bytes: &[u8], info: &ImageInfo, raw: &Ifd, mode: Mode, limit
             })
             .collect::<Result<_>>()?;
         for (c, f) in decoded {
-            for y in 0..f.height.min(h.saturating_sub(c.y as usize)) {
-                for x in 0..f.width.min(w.saturating_sub(c.x as usize)) {
+            // Tile entropy decoding is parallel. Keep the independent colour
+            // conversion parallel too, writing each row directly into the output.
+            let top = c.y as usize;
+            let bottom = top + f.height.min(h - top);
+            let left = c.x as usize;
+            let width = f.width.min(w - left);
+            out[top * w * 3..bottom * w * 3].par_chunks_mut(w * 3).with_min_len(16).enumerate().for_each(|(y, row)| {
+                for (x, pixel) in row[left * 3..][..width * 3].as_chunks_mut::<3>().0.iter_mut().enumerate() {
                     let luma = f.planes[0][y * f.width + x] as f64;
                     let ci = (y / f.vertical_subsampling) * (f.width / 2) + x / 2;
                     let cb = f.planes[1][ci] as f64 - cbzero;
@@ -485,12 +491,9 @@ fn read_ycbcr_tiles(bytes: &[u8], info: &ImageInfo, raw: &Ifd, mode: Mode, limit
                     let r = luma + (2.0 - 2.0 * kr) * cr;
                     let b = luma + (2.0 - 2.0 * kb) * cb;
                     let g = (luma - kr * r - kb * b) / kg;
-                    let dst = (((c.y as usize + y) * w) + c.x as usize + x) * 3;
-                    for (s, value) in [r, g, b].into_iter().enumerate() {
-                        out[dst + s] = value.round().clamp(0.0, 65535.0) as u16;
-                    }
+                    *pixel = [r, g, b].map(|value| value.round().clamp(0.0, 65535.0) as u16);
                 }
-            }
+            });
         }
     }
     Ok(out)
@@ -881,14 +884,13 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
 mod tests {
     use super::*;
 
-    #[test]
-    fn downsized_lossless_is_linear_rgb_not_cfa() {
+    fn downsized_file(width: u32, height: u32) -> Vec<u8> {
         use craft_tiff::{IfdBuilder, ImageData, TiffWriter, Value};
         let mut raw = IfdBuilder::new();
         raw.set(t::MAKE, Value::Ascii("SONY".into()));
         raw.set(t::MODEL, Value::Ascii("ILCE-7M4".into()));
-        raw.set(t::IMAGE_WIDTH, Value::Long(vec![4]));
-        raw.set(t::IMAGE_LENGTH, Value::Long(vec![4]));
+        raw.set(t::IMAGE_WIDTH, Value::Long(vec![width]));
+        raw.set(t::IMAGE_LENGTH, Value::Long(vec![height]));
         raw.set(t::BITS_PER_SAMPLE, Value::Short(vec![15, 15, 15]));
         raw.set(t::SAMPLES_PER_PIXEL, Value::Short(vec![3]));
         raw.set(t::PHOTOMETRIC, Value::Short(vec![photometric::YCBCR]));
@@ -896,8 +898,35 @@ mod tests {
         raw.set(TONE_CURVE, Value::Short(vec![0; 4]));
         raw.set(BLACK_LEVEL, Value::Short(vec![512; 4]));
         raw.set(WB_RGGB, Value::Short(vec![2048, 1024, 1024, 2048]));
-        raw.set_image(ImageData::Tiles { tile_width: 4, tile_height: 4, tiles: vec![ljpeg::tests::fixture_420()] });
-        let file = TiffWriter::default().write(&[raw]).unwrap();
+        raw.set_image(ImageData::Tiles {
+            tile_width: 4,
+            tile_height: 4,
+            tiles: vec![ljpeg::tests::fixture_420(); (width.div_ceil(4) * height.div_ceil(4)) as usize],
+        });
+        TiffWriter::default().write(&[raw]).unwrap()
+    }
+
+    #[test]
+    fn downsized_tiles_clip_at_right_and_bottom_without_overwriting_neighbors() {
+        let pixels = |w, h| {
+            let frame = decode(&downsized_file(w, h), Mode::Full, &Limits::default()).unwrap();
+            let RawData::U16(data) = frame.data else { panic!("integer ARW") };
+            data
+        };
+        let one = pixels(4, 4);
+        let image = pixels(7, 6);
+        for y in 0..6 {
+            for x in 0..7 {
+                let dst = (y * 7 + x) * 3;
+                let src = ((y % 4) * 4 + x % 4) * 3;
+                assert_eq!(image[dst..dst + 3], one[src..src + 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn downsized_lossless_is_linear_rgb_not_cfa() {
+        let file = downsized_file(4, 4);
         let header = decode(&file, Mode::Header, &Limits::default()).unwrap();
         let full = decode(&file, Mode::Full, &Limits::default()).unwrap();
         assert_eq!(header.info(), full.info());
