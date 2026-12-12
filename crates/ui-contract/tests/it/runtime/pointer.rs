@@ -865,6 +865,98 @@ fn passed_drag_reaches_an_arena_roots_background_part() {
     assert!(log.borrow().member_phases(0, "parts", Some(LINK)).iter().any(|phase| matches!(phase, PressPhase::Release { click: true, .. })));
 }
 
+/// A canvas-like page: a background part under a part that clicks and drags, as a paragraph on a page does.
+fn page_with_part(part_rect: Rect) -> ProbeRoot {
+    let page = rect(100.0, 100.0, 400.0, 300.0);
+    ProbeRoot::new("page", page, Sense::empty())
+        .part(ProbePart::new(BACKGROUND, page, Sense::CLICK | Sense::DRAG).level(HitLevel::Background, 0))
+        .part(ProbePart::new(LINK, part_rect, Sense::CLICK | Sense::DRAG))
+}
+
+/// A press on a part, in one frame, and its release a few points outside the part in the next, with no move
+/// between: past the slop but within egui's click distance, the click is the part's, as a hand slipping between
+/// its press and its release clicks what it pressed. It started a drag instead, and the click was lost.
+#[trial]
+fn a_click_released_a_few_points_outside_its_part_acts_on_the_part() {
+    let part_rect = rect(150.0, 150.0, 120.0, 40.0);
+    let (mut show_frame, log) = scene(vec![page_with_part(part_rect)]);
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    let slop = craft_ui::testing::input::slop(&frames.ctx);
+    let click_dist = frames.ctx.options(|options| options.input_options.max_click_dist);
+    let travel = (slop + click_dist) / 2.0;
+    assert!(slop < travel && travel < click_dist, "the slip {travel} between the slop {slop} and the click distance {click_dist}");
+    let press = Pos2::new(part_rect.center().x, part_rect.max.y - 1.0);
+    let release = Pos2::new(press.x, press.y + travel);
+    move_to(&mut frames, press, &mut show_frame);
+    log.borrow_mut().clear();
+    frames.frame(vec![pointer::press(press)], &mut show_frame);
+    frames.frame(vec![pointer::release(release)], &mut show_frame);
+    frames.idle(2, &mut show_frame);
+    let phases = log.borrow().root_phases(0, Some(LINK));
+    assert!(
+        phases.iter().any(|phase| matches!(phase, PressPhase::Release { click: true, .. })),
+        "the part pressed takes the click though the release landed outside it: {phases:?}"
+    );
+    assert_eq!(drags(&phases), 0, "no drag starts: {phases:?}");
+}
+
+/// An app that narrows egui's click distance below the slop, for its own widgets, keeps the framework's jump
+/// releases within the slop clicks: egui's click options stay the app's, and the slop still judges a part's click.
+#[trial]
+fn a_click_distance_below_the_slop_leaves_a_jump_release_within_the_slop_a_click() {
+    let part_rect = rect(150.0, 150.0, 120.0, 40.0);
+    let (mut show_frame, log) = scene(vec![page_with_part(part_rect)]);
+    let mut frames = Frames::new();
+    frames.ctx.options_mut(|options| options.input_options.max_click_dist = 0.0);
+    frames.idle(2, &mut show_frame);
+    let slop = craft_ui::testing::input::slop(&frames.ctx);
+    let travel = slop / 2.0;
+    assert!(0.0 < travel && travel < slop, "the slip {travel} within the slop {slop}, past the click distance 0");
+    let press = part_rect.center();
+    let release = Pos2::new(press.x + travel, press.y);
+    move_to(&mut frames, press, &mut show_frame);
+    log.borrow_mut().clear();
+    frames.frame(vec![pointer::press(press)], &mut show_frame);
+    frames.frame(vec![pointer::release(release)], &mut show_frame);
+    frames.idle(2, &mut show_frame);
+    let phases = log.borrow().root_phases(0, Some(LINK));
+    assert!(
+        phases.iter().any(|phase| matches!(phase, PressPhase::Release { click: true, .. })),
+        "a release within the slop clicks the part though egui's click distance is 0: {phases:?}"
+    );
+    assert_eq!(drags(&phases), 0, "no drag starts: {phases:?}");
+}
+
+/// A press beside a part and its release inside the part, with no move between, clicks where the press was: the
+/// background under the press takes it, and the part the release landed in takes nothing. It started the
+/// background's drag instead, and the click was lost.
+#[trial]
+fn a_click_pressed_beside_a_part_released_inside_it_acts_where_it_was_pressed() {
+    let part_rect = rect(150.0, 150.0, 120.0, 40.0);
+    let (mut show_frame, log) = scene(vec![page_with_part(part_rect)]);
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    let slop = craft_ui::testing::input::slop(&frames.ctx);
+    let click_dist = frames.ctx.options(|options| options.input_options.max_click_dist);
+    let travel = (slop + click_dist) / 2.0;
+    assert!(slop < travel && travel < click_dist, "the slip {travel} between the slop {slop} and the click distance {click_dist}");
+    let press = Pos2::new(part_rect.min.x - 1.0, part_rect.center().y);
+    let release = Pos2::new(press.x + travel, press.y);
+    move_to(&mut frames, press, &mut show_frame);
+    log.borrow_mut().clear();
+    frames.frame(vec![pointer::press(press)], &mut show_frame);
+    frames.frame(vec![pointer::release(release)], &mut show_frame);
+    frames.idle(2, &mut show_frame);
+    let log = log.borrow();
+    let background = log.root_phases(0, Some(BACKGROUND));
+    assert!(
+        background.iter().any(|phase| matches!(phase, PressPhase::Release { click: true, .. })),
+        "the background pressed takes the click though the release landed in the part: {background:?}"
+    );
+    assert!(!log.root_phases(0, Some(LINK)).iter().any(|phase| phase.is_click()), "the part the release landed in takes no click");
+}
+
 /// A clickable overlay can send its drag to the canvas root past a draggable field.
 #[trial]
 fn passed_drag_can_target_the_arena_root_past_a_field() {

@@ -1120,6 +1120,12 @@ fn cut_text(text: &mut String) -> bool {
     }
 }
 
+/// egui's click distance (`InputOptions::max_click_dist`) as the app set it: how far a press may travel and still be a
+/// click for egui's own widgets.
+pub(crate) fn max_click_dist(ctx: &Context) -> f32 {
+    ctx.options(|options| options.input_options.max_click_dist)
+}
+
 /// How long after a pinch step a whole Ctrl+wheel notch still belongs to the pinch, in seconds: touchpad drivers
 /// that send a pinch as Ctrl+wheel round some of its steps to whole notches.
 const PINCH_CONTINUES: f64 = 0.25;

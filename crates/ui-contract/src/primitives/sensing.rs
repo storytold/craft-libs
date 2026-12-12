@@ -1220,10 +1220,10 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         return outcome;
     }
     let pass_pointer = &*read.pointer;
-    let (slop, delta, pos, buttons) = pass_pointer
-        .frame
-        .as_ref()
-        .map_or((0.0, egui::Vec2::ZERO, None, craft_behavior::Buttons::empty()), |frame| (frame.slop, frame.delta, frame.pos, frame.buttons));
+    let (slop, click_dist, delta, pos, buttons) =
+        pass_pointer.frame.as_ref().map_or((0.0, 0.0, egui::Vec2::ZERO, None, craft_behavior::Buttons::empty()), |frame| {
+            (frame.slop, frame.click_dist, frame.delta, frame.pos, frame.buttons)
+        });
     let (body_layer, host_cancel) = with_arena(ctx, arena, pass_nr, |state| (state.layer, std::mem::take(&mut state.host_cancel)));
     let cancel = if enabled { pointer::cancel_of_pass(ctx).or(host_cancel) } else { Some(craft_behavior::PressCancel::Disabled) };
     let xf = body_layer.and_then(|layer| areas::layer_map(ctx, layer));
@@ -1247,6 +1247,7 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
             pos,
             pass_pointer.primary_down || buttons.intersects(craft_behavior::Buttons::MIDDLE | craft_behavior::Buttons::SECONDARY),
         )
+        .click_dist(click_dist)
         .delta(delta)
         .cancel(cancel);
         let mut machine = std::mem::take(&mut state.machine);
