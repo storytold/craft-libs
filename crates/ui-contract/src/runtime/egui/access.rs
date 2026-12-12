@@ -82,7 +82,7 @@ struct Settled {
     /// recorded. A nested viewport's pass ends, hook included, inside its parent's, which keeps the order a stack.
     ending: Vec<ViewportId>,
     /// One update per viewport, replaced by each of its passes, with each node's bounds as the runtime laid it out.
-    trees: HashMap<ViewportId, accesskit::TreeUpdate>,
+    trees: HashMap<ViewportId, std::sync::Arc<AccessTree>>,
     /// The clip each node of a viewport's last pass shows under ([`note_clip`]), taken when the pass settles.
     clips: HashMap<ViewportId, HashMap<accesskit::NodeId, egui::Rect>>,
 }
@@ -115,7 +115,7 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
         let viewport = settled.ending.pop()?;
         match update {
             Some(update) => {
-                settled.trees.insert(viewport, update);
+                settled.trees.insert(viewport, std::sync::Arc::new(AccessTree::new(update)));
             }
             None => {
                 settled.trees.remove(&viewport);
@@ -175,7 +175,7 @@ fn prune_settled(ctx: &Context, live: &[ViewportId]) {
 }
 
 /// The settled update of `viewport`'s last pass; `None` while AccessKit is off or before the viewport has run.
-pub(crate) fn settled_tree(ctx: &Context, viewport: ViewportId) -> Option<accesskit::TreeUpdate> {
+pub(crate) fn settled_tree(ctx: &Context, viewport: ViewportId) -> Option<std::sync::Arc<AccessTree>> {
     memory::with::<Settled, _>(ctx, |settled| settled.trees.get(&viewport).cloned())
 }
 
@@ -485,7 +485,7 @@ pub(crate) fn keep_trees(ctx: &Context) {
 /// The settled update of `viewport`'s last pass as a tree to walk; `None` before its first pass or while AccessKit is
 /// off.
 pub(crate) fn kept_tree(ctx: &Context, viewport: ViewportId) -> Option<AccessTree> {
-    settled_tree(ctx, viewport).map(AccessTree::new)
+    settled_tree(ctx, viewport).map(|tree| tree.as_ref().clone())
 }
 
 /// The tree update of a finished frame.

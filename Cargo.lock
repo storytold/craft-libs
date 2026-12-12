@@ -3013,9 +3013,12 @@ dependencies = [
 name = "craft-gpu-wgpu"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "craft-gpu",
  "craft-gpu-device",
  "craft-gpu-providers",
+ "craft-texture",
+ "egui-wgpu",
  "pollster 0.4.0",
  "wgpu",
 ]
@@ -3923,8 +3926,10 @@ dependencies = [
  "craft-win32",
  "fmv-macos-events",
  "futures-lite",
+ "getrandom 0.3.4",
  "image",
  "js-sys",
+ "libc",
  "log",
  "notify",
  "objc2-app-kit 0.3.2",
@@ -4243,8 +4248,11 @@ dependencies = [
  "base64 0.23.1",
  "craft-mime",
  "craft-xml",
+ "craft-zip",
  "flate2",
+ "quick-xml 0.41.0",
  "roxmltree 0.21.2",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
 ]
 
@@ -4744,6 +4752,7 @@ dependencies = [
  "craft-host",
  "craft-i18n",
  "craft-keymap",
+ "craft-texture",
  "craft-theme",
  "craft-ui-canvas",
  "craft-ui-macros",
@@ -4793,6 +4802,7 @@ dependencies = [
  "scoped-tls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "siphasher",
  "skrifa 0.44.0",
  "smallvec",
@@ -4800,7 +4810,10 @@ dependencies = [
  "toml",
  "typeid",
  "unicode-bidi",
+ "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
  "web-time",
  "write-fonts 0.54.1",
 ]

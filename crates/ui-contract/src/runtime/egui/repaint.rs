@@ -196,10 +196,26 @@ pub(crate) fn request_of(ctx: &Context, viewport: egui::ViewportId) {
     ctx.request_repaint_of(viewport);
 }
 
-/// Asks for one pass of `viewport` after `seconds`; the earliest request of a frame wins.
+/// The wait `request_next_frame` asks for: the shortest wait egui takes as a timed request. eframe schedules it as
+/// it does an immediate request, for the next frame.
+pub const NEXT_FRAME: std::time::Duration = std::time::Duration::from_nanos(1);
+
+/// Asks for the next pass of `viewport` and no more: an animation that is still running asks again in that pass. An
+/// immediate request would also have egui run the pass after it, which a value that settles in the next pass leaves
+/// unchanged.
+pub(crate) fn request_next_frame(ctx: &Context, viewport: egui::ViewportId) {
+    // A transport or worker may wake this context while its UI thread owns the pass state.
+    if crate::runtime::frame::running(ctx).is_some() {
+        crate::runtime::replay::note_unsettled(ctx);
+    }
+    ctx.request_repaint_after_for(NEXT_FRAME, viewport);
+}
+
+/// Asks for one pass of `viewport` after `seconds`; the earliest request of a frame wins. A wait that is already over
+/// asks for the next frame only, as [`request_next_frame`] does.
 pub(crate) fn request_after(ctx: &Context, viewport: egui::ViewportId, seconds: f64) {
     crate::runtime::replay::note_wake_in(ctx, seconds);
-    ctx.request_repaint_after_for(std::time::Duration::from_secs_f64(seconds.max(0.0)), viewport);
+    ctx.request_repaint_after_for(std::time::Duration::from_secs_f64(seconds.max(0.0)).max(NEXT_FRAME), viewport);
 }
 
 /// The animation time that makes egui's own animations jump; zero turns motion off.
