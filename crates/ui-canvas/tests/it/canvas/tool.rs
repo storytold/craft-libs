@@ -577,12 +577,16 @@ fn a_pointer_autoscroll_release_replaces_the_move_snap_lines_in_the_same_pass() 
     let center = initial.rect.center();
     let outside = Pos2::new(initial.rect.right() + 24.0, center.y);
     fixture.frame(vec![pointer::moved(center), pointer::press(center)]);
+    // Report DragStart while the pointer is still inside. The next pass can then deliver
+    // both its move and release without deferring the release behind DragStart.
+    fixture.frame(vec![pointer::moved(center + Vec2::new(20.0, 0.0))]);
+    assert_eq!(view.get().unwrap().center, initial.center, "starting the drag inside does not scroll");
     let before = tool.borrow().sampled.len();
 
     fixture.frame(vec![pointer::moved(outside), pointer::release(outside + Vec2::X)]);
     let released = view.get().expect("the canvas reported its released view");
     let step = initial.unmap_vec(Vec2::new(24.5, 0.0));
-    assert!((released.center - initial.center - step).hypot() < 0.01);
+    assert!((released.center - initial.center - step).hypot() < 0.01, "move and release both scroll in this pass");
     assert_eq!(tool.borrow().sampled.len(), before + 2, "the move and release both sampled");
     assert_eq!(committed_lines.get(), Some(1), "only the final sample's snap line remains");
 }
