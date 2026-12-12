@@ -64,6 +64,43 @@ fn builtin_heading_level(name: &str) -> Option<u8> {
 }
 
 impl Reader<'_> {
+    /// An English default the file flags beside a localized one of its kind keeps its flag: the
+    /// writer would otherwise flag only the localized style, and Word takes the last one. Only
+    /// when it is that last one: the last flagged definition of its kind in the file, a style
+    /// defined twice counting by its later definition. The writer keeps the order of first
+    /// definitions, so a style of that kind flagged after it in that order (defined first after
+    /// the English one, then before its later definition) loses its flag: the English default
+    /// stays the last flagged one in the saved file.
+    fn keep_english_defaults(&self, root: &El, sheet: &mut StyleSheet) {
+        let mut order: Vec<(StyleKind, String)> = Vec::new();
+        for s in root.children("w:style").take(10_000) {
+            let Some(raw_id) = s.attr("w:styleId").filter(|i| !i.is_empty()) else { continue };
+            let id = self.pc.style_id(raw_id);
+            order.retain(|(_, o)| *o != id);
+            if style_is_default(s) {
+                order.push((style_kind(s), id));
+            }
+        }
+        let mut english: Vec<String> = Vec::new();
+        for (i, (kind, id)) in order.iter().enumerate() {
+            let last = !order[i + 1..].iter().any(|(k, _)| k == kind);
+            if last && english_default(*kind, id) {
+                english.push(id.clone());
+            }
+        }
+        let flagged: Vec<StyleKind> = sheet.styles.iter().filter(|s| s.default).map(|s| s.kind).collect();
+        let mut kept: Vec<(usize, StyleKind)> = Vec::new();
+        for (i, st) in sheet.styles.iter_mut().enumerate().filter(|(_, s)| flagged.contains(&s.kind) && english.contains(&s.id)) {
+            st.default = true;
+            kept.push((i, st.kind));
+        }
+        for (i, kind) in kept {
+            for st in sheet.styles[i + 1..].iter_mut().filter(|s| s.kind == kind) {
+                st.default = false;
+            }
+        }
+    }
+
     /// Whether a style's kept (last) definition is a default table style.
     fn has_default_table_style(&self, root: &El) -> bool {
         let mut defaults: Vec<String> = Vec::new();
@@ -162,12 +199,7 @@ impl Reader<'_> {
         for s in root.children("w:style").take(10_000) {
             let Some(raw_id) = s.attr("w:styleId").filter(|i| !i.is_empty()) else { continue };
             let id = self.pc.style_id(raw_id);
-            let kind = match s.attr("w:type").unwrap_or("paragraph") {
-                "character" => StyleKind::Character,
-                "table" => StyleKind::Table,
-                "numbering" => StyleKind::Numbering,
-                _ => StyleKind::Paragraph,
-            };
+            let kind = style_kind(s);
             if kind == StyleKind::Paragraph && id == "Normal" {
                 // Word treats the built-in Normal style as the paragraph default when the file
                 // doesn't nominate another style. Keep that fact for an explicitly declared
@@ -189,15 +221,9 @@ impl Reader<'_> {
                 hidden: flag(s, "w:semiHidden").unwrap_or(false) || flag(s, "w:hidden").unwrap_or(false),
                 builtin: !s.attr("w:customStyle").is_some_and(|v| matches!(v.trim(), "1" | "true" | "on")),
                 locked: flag(s, "w:locked").unwrap_or(false),
-                // Only where the writer couldn't tell from the id (it flags the English ids).
-                default: style_is_default(s)
-                    && !matches!(
-                        (kind, id.as_str()),
-                        (StyleKind::Paragraph, "Normal")
-                            | (StyleKind::Character, "DefaultParagraphFont")
-                            | (StyleKind::Table, "TableNormal")
-                            | (StyleKind::Numbering, "NoList")
-                    ),
+                // Only where the writer couldn't tell from the id (it flags the English ids), but
+                // see `keep_english_defaults`.
+                default: style_is_default(s) && !english_default(kind, &id),
                 ..Default::default()
             };
             let mut old_para = None;
@@ -252,6 +278,7 @@ impl Reader<'_> {
                 None => sheet.styles.push(st),
             }
         }
+        self.keep_english_defaults(&root, &mut sheet);
         self.no_default_table_style = !self.has_default_table_style(&root);
         // Styles that give only a list level take the list from the style they are based on
         // (Heading 3: level 3 of Heading 2's outline list).
@@ -490,4 +517,25 @@ impl Reader<'_> {
 /// leaves the label at the paragraph's left edge, as Word shows it), no text.
 fn default_level(_i: usize) -> Level {
     Level { indent: 0.0, hanging: 0.0, text: String::new(), ..Level::default() }
+}
+
+/// A style's kind from its `w:type` (a paragraph style when it has none).
+fn style_kind(s: &El) -> StyleKind {
+    match s.attr("w:type").unwrap_or("paragraph") {
+        "character" => StyleKind::Character,
+        "table" => StyleKind::Table,
+        "numbering" => StyleKind::Numbering,
+        _ => StyleKind::Paragraph,
+    }
+}
+
+/// The English id of the default style of its kind, which the writer flags on its own.
+fn english_default(kind: StyleKind, id: &str) -> bool {
+    matches!(
+        (kind, id),
+        (StyleKind::Paragraph, "Normal")
+            | (StyleKind::Character, "DefaultParagraphFont")
+            | (StyleKind::Table, "TableNormal")
+            | (StyleKind::Numbering, "NoList")
+    )
 }
