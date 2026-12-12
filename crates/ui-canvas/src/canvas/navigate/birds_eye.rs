@@ -37,8 +37,10 @@ impl BirdsEyeView {
         if !valid(original) || !valid(fitted) || !press.is_finite() {
             return None;
         }
-        let above_fit = original.zoom > fitted.zoom * (1.0 + 1e-9);
-        let below_fit = original.zoom < fitted.zoom * (1.0 - 1e-9);
+        // With below-Fit enabled, a Fit zoom read back through f32 still pans on either side of rounding.
+        let fit_epsilon = if below_fit_enabled { f64::from(f32::EPSILON) } else { 1e-9 };
+        let above_fit = original.zoom > fitted.zoom * (1.0 + fit_epsilon);
+        let below_fit = original.zoom < fitted.zoom * (1.0 - fit_epsilon);
         if !(above_fit || below_fit_enabled && below_fit) {
             return None;
         }
