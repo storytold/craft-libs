@@ -2295,17 +2295,26 @@ fn measuring_a_dialog_frame_preserves_the_shown_header_rule_and_gap() {
                 && bounds.top() >= title.bottom() - 0.5
                 && bounds.bottom() < body.top()
         });
-        (has_rule, body.top())
+        (has_rule, body.top(), body.top() - title.bottom())
     };
-    let flat = render_header(Flat, None);
-    let ruled = render_header(Ruled, None);
-    let band = render_header(Band, None);
-    assert!(!flat.0, "the flat frame hides its divider");
-    assert!(ruled.0, "a fresh ruled frame paints its divider");
-    assert!(band.1 < flat.1, "the band frame keeps its tighter gap");
-    assert_eq!(render_header(Ruled, Some(Flat)), ruled, "flat measurement preserves the ruled divider and gap");
-    assert_eq!(render_header(Flat, Some(Band)), flat, "band measurement preserves the flat gap");
-    assert_eq!(render_header(Ruled, Some(Band)), ruled, "band measurement preserves the ruled gap");
+    let (flat_rule, flat_top, _) = render_header(Flat, None);
+    let (ruled_rule, _, _) = render_header(Ruled, None);
+    let (_, band_top, _) = render_header(Band, None);
+    assert!(!flat_rule, "the flat frame hides its divider");
+    assert!(ruled_rule, "a fresh ruled frame paints its divider");
+    assert!(band_top < flat_top, "the band frame keeps its tighter gap");
+
+    // Compare the rendered gap after the same measure/show sequence in the controls.
+    let rule_and_gap = |shown, measured| {
+        let (has_rule, _, gap) = render_header(shown, Some(measured));
+        (has_rule, gap)
+    };
+    let flat = rule_and_gap(Flat, Flat);
+    let ruled = rule_and_gap(Ruled, Ruled);
+    assert!(!flat.0 && ruled.0, "the measured controls keep their shown divider choices");
+    assert_eq!(rule_and_gap(Ruled, Flat), ruled, "flat measurement preserves the ruled divider and gap");
+    assert_eq!(rule_and_gap(Flat, Band), flat, "band measurement preserves the flat divider and gap");
+    assert_eq!(rule_and_gap(Ruled, Band), ruled, "band measurement preserves the ruled divider and gap");
 }
 
 /// The rects of a Save / Don't Save / Cancel dialog's buttons on Linux and the dialog's, with the app's
