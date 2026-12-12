@@ -278,6 +278,7 @@ pub struct PreviewPane<'a> {
     common: Common,
     state: PreviewState,
     view: PreviewView,
+    fit_below_min_zoom: bool,
     /// Whether a click centres the view on the point clicked.
     #[prop]
     click_centres: bool,
@@ -319,6 +320,12 @@ pub struct PreviewPane<'a> {
 }
 
 impl PreviewPane<'_> {
+    /// Lets a fitted view shrink past the minimum interactive zoom to show the full picture.
+    pub(super) fn fit_below_min_zoom(mut self) -> Self {
+        self.fit_below_min_zoom = true;
+        self
+    }
+
     /// A pane exactly `width` over `aspect` tall at the width its container gives: the aspect alone decides its height,
     /// with no floor of the plot height (a dialog's fixed preview box, production FilmCraft's Link Media 192 by 108).
     #[must_use]
@@ -340,6 +347,7 @@ impl PreviewPane<'_> {
             common: Common::new(),
             state,
             view: view.clone(),
+            fit_below_min_zoom: false,
             click_centres: true,
             aspect: None,
             thumbnail: false,
@@ -406,6 +414,14 @@ impl PreviewPane<'_> {
         CanvasTransform::new(scale.clamp(*range.start(), *range.end()), Vec2::ZERO)
     }
 
+    fn fitted(&self, picture: Vec2, well: Vec2) -> CanvasTransform {
+        if self.fit_below_min_zoom {
+            Self::fit_view(picture, well, &(f32::MIN_POSITIVE..=*self.view.range.end()))
+        } else {
+            Self::fit_view(picture, well, &self.view.range)
+        }
+    }
+
     /// The zoom levels inside `range`, ascending: its ends and the base levels between them.
     fn levels(range: &RangeInclusive<f32>) -> Vec<f32> {
         let inside = ZOOM_STEPS.iter().copied().filter(|step| *step > *range.start() + ZOOM_EPSILON && *step < *range.end() - ZOOM_EPSILON);
@@ -460,7 +476,7 @@ impl PreviewPane<'_> {
     /// fitting, and the given one as it is where there is no picture.
     fn shown(&self, well: Vec2) -> CanvasTransform {
         let Some(texture) = self.picture() else { return self.view.transform };
-        let view = if self.view.fit { Self::fit_view(texture.size, well, &self.view.range) } else { self.view.transform };
+        let view = if self.view.fit { self.fitted(texture.size, well) } else { self.view.transform };
         Self::settled(view, texture.size, well)
     }
 }
@@ -599,11 +615,7 @@ impl Component for PreviewPane<'_> {
         }
         let drawn = PreviewView { transform: shown, ..self.view.clone() };
         let after = if refit {
-            PreviewView {
-                transform: Self::settled(Self::fit_view(texture.size, well_size, &self.view.range), texture.size, well_size),
-                fit: true,
-                ..drawn.clone()
-            }
+            PreviewView { transform: Self::settled(self.fitted(texture.size, well_size), texture.size, well_size), fit: true, ..drawn.clone() }
         } else {
             let next = Self::settled(next, texture.size, well_size);
             if next == shown { drawn.clone() } else { PreviewView { transform: next, fit: false, ..drawn.clone() } }

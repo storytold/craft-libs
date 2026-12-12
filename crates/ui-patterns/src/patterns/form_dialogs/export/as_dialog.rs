@@ -960,7 +960,8 @@ impl Pass<'_> {
         let words = self.words;
         let state = held.shown.as_ref().map_or(PreviewState::Pending(None), |shown| shown.state.clone());
         let ready = matches!(&state, PreviewState::Ready(_));
-        let pane = PreviewPane::state(words.preview.clone(), state, &held.view).click_centres(true).sizing(Sizing::Fill).show(ui);
+        let pane =
+            PreviewPane::state(words.preview.clone(), state, &held.view).fit_below_min_zoom().click_centres(true).sizing(Sizing::Fill).show(ui);
         held.view = pane.view.unwrap_or(pane.shown);
         if ready {
             let exact = held.shown.as_ref().is_some_and(|shown| {

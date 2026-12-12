@@ -51,7 +51,8 @@ fn export_as_edge_resize_grows_the_preview_well() {
     fixture.drag_at(egui::pos2(layer.right() - 1.0, layer.center().y), egui::vec2(140.0, 0.0)).idle(4);
     let after = fixture.by_label("Preview").expect("the resized preview well").rect;
     assert!(after.width() > before.width() + 60.0, "the preview grows from {before:?} to {after:?}");
-    assert!(fixture.by_label("Export…").is_some(), "the export action stays visible");
+    let export = fixture.by_label("Export…").expect("the export action");
+    assert!(fixture.visible(&export).is_some_and(|target| target.rect.area() > 0.0), "the export action stays visible");
 }
 
 #[trial]
@@ -59,15 +60,17 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-    fixture.room(Vec2::new(1440.0, 1000.0));
-    host.borrow_mut().open(HostedExportAs::new("Poster", document(), ExportOptions::default()));
+    fixture.room(Vec2::new(1440.0, 1000.0)).pixels_per_point(2.0);
+    let source = PixelSize::new(6000, 4000);
+    host.borrow_mut().open(HostedExportAs::new("Poster", source, ExportOptions::default()));
     fixture.settle();
     let take_preview_request = || host.borrow_mut().get_mut::<HostedExportAs>().unwrap().wanted_preview();
     let revision = take_preview_request().expect("the initial preview request").revision;
     fixture.settle();
     assert!(take_preview_request().is_none(), "an unchanged form has no new preview request");
     let set_preview = |state| host.borrow_mut().get_mut::<HostedExportAs>().unwrap().set_preview(state);
-    let texture = |size| PreviewState::Ready(egui::load::SizedTexture::new(egui::TextureId::Managed(1), size));
+    let texture_id = egui::TextureId::User(1);
+    let texture = |size| PreviewState::Ready(egui::load::SizedTexture::new(texture_id, size));
     set_preview(ExportPreview::new(revision, texture(egui::vec2(300.0, 200.0))));
     fixture.settle();
     assert!(fixture.by_label("Fit").is_some());
@@ -77,18 +80,42 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     fixture.settle();
     assert!(fixture.by_label("Actual Pixels").is_none(), "an inconsistent size stays a proxy");
 
-    set_preview(ExportPreview::new(revision, texture(egui::vec2(1200.0, 800.0))).output_pixels());
+    let output_size = egui::vec2(source.width as f32, source.height as f32);
+    set_preview(ExportPreview::new(revision, texture(output_size)).output_pixels());
     fixture.settle();
+    let painted = |fixture: &mut Fixture| {
+        let mesh = fixture
+            .frame_shapes()
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == texture_id => Some(mesh),
+                _ => None,
+            })
+            .expect("the preview texture was painted");
+        let uv = egui::Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.uv).collect::<Vec<_>>());
+        (mesh.calc_bounds(), uv)
+    };
+    let assert_whole_picture = |fixture: &mut Fixture| {
+        let (_, uv) = painted(fixture);
+        // The pane's border may trim a point of the fitted mesh.
+        assert!(uv.width() > 0.99 && uv.height() > 0.99, "the complete picture is fitted: {uv:?}");
+    };
+    assert_whole_picture(&mut fixture);
     let actual = fixture.by_label("Actual Pixels").expect("the real size control");
     fixture.click(&actual).settle();
+    let (onscreen, uv) = painted(&mut fixture);
+    let visible_texels = uv.width() * output_size.x;
+    let device_pixels = onscreen.width() * fixture.ctx().pixels_per_point();
+    assert!((device_pixels - visible_texels).abs() < 1.0, "Actual Pixels should give each texel one device pixel");
     let fit = fixture.by_label("Fit").expect("the return to fit");
     fixture.click(&fit).settle();
+    assert_whole_picture(&mut fixture);
 
     let width = fixture.by_label("Width").expect("export width");
     fixture.click(&width).settle().key(Key::A, Modifiers::COMMAND).type_text("600").key(Key::Tab, Modifiers::NONE).settle();
     let edited = take_preview_request().expect("the edit requests a fresh preview");
     assert!(edited.revision > revision);
-    assert_eq!(edited.options.output_size(document()).width, 600);
+    assert_eq!(edited.options.output_size(source).width, 600);
     assert!(fixture.by_label("Actual Pixels").is_none(), "the previous answer no longer describes the output");
 }
 
