@@ -139,14 +139,22 @@ const MAX_BLOCK_BYTES: usize = 256 << 20;
 /// request (one round trip to a network share, not one per chunk). The first piece is small so
 /// the first bands arrive early; each later one may be twice as large, up to [`PIECE_BYTES`], so
 /// a long read makes few requests. A piece holds at most [`PIECE_CHUNKS`] chunks, and a single
-/// chunk larger than the limit is read alone.
-const FIRST_PIECE_BYTES: u64 = 256 << 10;
+/// chunk larger than the limit is read alone. How many pieces are in flight at once: see
+/// [`read_bands`].
+pub(crate) const FIRST_PIECE_BYTES: u64 = 256 << 10;
 const PIECE_BYTES: u64 = 4 << 20;
 const PIECE_CHUNKS: usize = 256;
-/// The most decoded bytes a read keeps in flight: the decompressed blocks and the bands of the
-/// chunks read but not yet handed to the sink. Compressed bytes say little about this (a flat
+/// The most decompression threads a read starts, whatever [`Request::workers`] asks for and
+/// however many chunks the file has: a caller's count is not trusted to size a thread pool.
+/// More threads than cores gain nothing, and each worker keeps two chunks in flight (see
+/// [`in_flight_window`]).
+const MAX_WORKERS: usize = 512;
+/// The decoded bytes a read may always keep in flight: the decompressed blocks and the bands of
+/// the chunks read but not yet handed to the sink. Compressed bytes say little about this (a flat
 /// colour compresses a thousandfold), so the reader estimates each chunk's decoded size from its
-/// header and waits for the sink to catch up before reading more.
+/// header and waits for the sink to catch up before reading more. A read keeps more in flight
+/// when its workers need it (two chunks each, within the bytes the request delivers: see
+/// [`in_flight_window`]); a chunk whose decoded size alone is over this is decoded alone.
 const IN_FLIGHT_BYTES: u64 = 64 << 20;
 /// How often a wait for the workers polls `cancel`.
 const CANCEL_POLL: Duration = Duration::from_millis(50);
@@ -630,7 +638,8 @@ pub struct Request<'a> {
     /// above the 256 MiB default.
     pub max_bytes: usize,
     /// The most threads that decompress (`None`: as many as the machine runs at once; `Some(0)`:
-    /// none, everything is decoded on the calling thread). Never more than the chunks need.
+    /// none, everything is decoded on the calling thread). Never more than the chunks need, and
+    /// never more than 512.
     pub workers: Option<usize>,
     /// The most bytes one decompressed block may take (`None`: `max(256 MiB, max_bytes)`). A
     /// needed chunk whose block is larger is refused before anything is read.
@@ -712,8 +721,9 @@ pub struct Estimate {
     /// An upper estimate of the most memory the read holds at once besides what the sink keeps:
     /// the decoded bytes in flight (as [`Stats::in_flight`] counts them: each chunk's
     /// decompressed block and its bands, exactly as large as they are made, grouped or not), as
-    /// much again for the decompressors' scratch, two pieces of compressed bytes, and each
-    /// worker's copy of the chunk it decodes.
+    /// much again for the decompressors' scratch, the compressed bytes of the chunks in flight
+    /// and of the piece the next chunk to deliver came in, and each worker's copy of the chunk it
+    /// decodes.
     pub working_bytes: u64,
     /// The bytes of the planes [`read_planes`] would allocate for the request (whole display
     /// window planes, one per slot: it ignores [`Request::groups`]). Not part of `working_bytes`,
@@ -833,6 +843,41 @@ struct Plan {
     workers: usize,
     /// Per request slot: see [`Geometry::units`].
     units: Vec<(usize, usize, usize)>,
+    /// The bytes of the samples the read delivers (the rows read, at the level, of every slot).
+    delivers: u64,
+}
+
+/// How much a read keeps in flight: chunks read but not yet handed to the sink.
+#[derive(Debug, Clone, Copy)]
+struct InFlight {
+    /// A piece whose decoded bytes are over this is read alone, once everything before it has
+    /// been delivered, and nothing more is read while it is in flight.
+    alone: u64,
+    /// The most decoded bytes in flight, and the most compressed bytes of the chunks in flight (a
+    /// piece read when nothing is in flight may pass them).
+    bytes: u64,
+    /// The chunks in flight at which the next piece waits if a piece before the last one is
+    /// still in flight (a piece may take it past this).
+    chunks: usize,
+}
+
+/// What a read of `plan` with `workers` decoding threads keeps in flight. With a `budget` (the
+/// tests' small ones: the bytes over which a piece is read alone, and the most decoded bytes in
+/// flight), exactly that. Otherwise two chunks per worker (one it decodes, one waiting for it), so
+/// every worker stays busy while the chunks before are delivered in file order: the bytes of two
+/// of the largest chunks per worker (counted for no more than the request delivers), but never
+/// less than [`IN_FLIGHT_BYTES`].
+fn in_flight_window(plan: &Plan, workers: usize, budget: Option<(u64, u64)>) -> InFlight {
+    let chunks = workers.max(1).saturating_mul(2);
+    match budget {
+        Some((alone, bytes)) => InFlight { alone, bytes, chunks },
+        None => {
+            // (a chunk over `IN_FLIGHT_BYTES` is decoded alone, so it doesn't size the window)
+            let largest = plan.jobs.iter().map(|j| j.cost).filter(|c| *c <= IN_FLIGHT_BYTES).max().unwrap_or(0);
+            let workers_need = largest.saturating_mul(chunks as u64).min(plan.delivers);
+            InFlight { alone: IN_FLIGHT_BYTES, bytes: IN_FLIGHT_BYTES.max(workers_need), chunks }
+        }
+    }
 }
 
 impl Plan {
@@ -948,10 +993,9 @@ fn plan(index: &Index, request: &Request) -> Result<Plan> {
         }
     }
     jobs.sort_by_key(|j| j.offset);
-    // (no more threads than chunks can be in flight: two pieces)
-    let workers =
-        request.workers.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from)).min(jobs.len()).min(2 * PIECE_CHUNKS);
-    Ok(Plan { slots, size: (w, h), out, stride, in_data_window, rows, jobs, workers, units })
+    // (no more threads than chunks, and a bound of its own: the chunk count is the file's)
+    let workers = request.workers.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from)).min(jobs.len()).min(MAX_WORKERS);
+    Ok(Plan { slots, size: (w, h), out, stride, in_data_window, rows, jobs, workers, units, delivers: need as u64 })
 }
 
 impl Index {
@@ -960,19 +1004,35 @@ impl Index {
     /// [`read_planes`] allocates. Fails as the read would on the same request (limits, unknown or
     /// deep channels), so an app can reserve memory and size a progress bar first.
     pub fn estimate(&self, request: &Request) -> Result<Estimate> {
-        estimate_within(self, request, IN_FLIGHT_BYTES)
+        estimate_for(self, request, None)
     }
 }
 
 /// [`Index::estimate`] for a read keeping at most `budget` decoded bytes in flight.
+#[cfg(test)]
 pub(crate) fn estimate_within(index: &Index, request: &Request, budget: u64) -> Result<Estimate> {
+    estimate_for(index, request, Some((budget, budget)))
+}
+
+/// How many decompression threads a read of `request` starts.
+#[cfg(test)]
+pub(crate) fn planned_workers(index: &Index, request: &Request) -> Result<usize> {
+    Ok(plan(index, request)?.workers)
+}
+
+/// [`Index::estimate`] for a read with the in-flight window of `budget` (see [`in_flight_window`]).
+fn estimate_for(index: &Index, request: &Request, budget: Option<(u64, u64)>) -> Result<Estimate> {
     let plan = plan(index, request)?;
+    let window = in_flight_window(&plan, plan.workers, budget);
     let sum = |f: fn(&Planned) -> u64| plan.jobs.iter().map(f).fold(0u64, u64::saturating_add);
     let most = |f: fn(&Planned) -> u64| plan.jobs.iter().map(f).max().unwrap_or(0);
     let (compressed, longest) = (sum(|j| j.len), most(|j| j.len));
-    // As the read bounds them: decoded bytes within the budget or one chunk, two pieces.
-    let decoded = sum(|j| j.cost).min(budget.max(most(|j| j.cost)));
-    let pieces = compressed.min(PIECE_BYTES.max(longest).saturating_mul(2));
+    // As the read bounds them: decoded bytes within the window or one chunk; compressed bytes of
+    // the chunks in flight within the window or one piece, and the rest of the piece the next
+    // chunk to deliver came in.
+    let decoded = sum(|j| j.cost).min(window.bytes.max(most(|j| j.cost)));
+    let piece = PIECE_BYTES.max(longest);
+    let pieces = compressed.min(window.bytes.max(piece).saturating_add(piece));
     let copies = (plan.workers.max(1) as u64).saturating_mul(longest).min(compressed);
     let (w, h) = level_size(plan.size, request.level.min(16));
     Ok(Estimate {
@@ -991,19 +1051,37 @@ pub(crate) fn estimate_within(index: &Index, request: &Request, budget: u64) -> 
 /// The chunks are read on the calling thread, in pieces of chunks that follow each other in the
 /// file, and decompressed on worker threads ([`Request::workers`]) while the next piece is read.
 /// Each time a piece has been read, and while waiting, the calling thread hands every band that
-/// is next in file order to `sink`, so the first bands arrive after the first few hundred
-/// kilobytes have been read, not after the whole request, and `sink` needs to be neither `Send`
-/// nor `Sync`.
+/// is next in file order to `sink`, so `sink` needs to be neither `Send` nor `Sync`.
 ///
-/// Memory is bounded. At most one piece is read ahead of what has been delivered, so at most two
-/// pieces of compressed bytes (8 MiB, or one larger chunk) are held. Each chunk's decoded bytes
-/// are estimated from the headers as its decompressed block plus 4 bytes per pixel for each
-/// requested slot of its part (see [`Stats::in_flight`]); the chunks in flight stay within
-/// 64 MiB of that, and a chunk whose estimate alone is over 64 MiB is decoded alone, once
-/// everything before it has been delivered, so however many workers run, at most one such chunk
-/// is held at a time. A block may take no more than [`Request::max_block_bytes`] (by default
-/// 256 MiB, or [`Request::max_bytes`] if that is more); a needed chunk over it is refused
-/// ([`Error::LimitExceeded`]) before anything is read.
+/// Read-ahead and memory are bounded. A chunk is in flight from the moment it is read until the
+/// moment its bands are handed to `sink`. The read counts, for the chunks in flight, their
+/// compressed bytes and their decoded bytes, which it estimates from the headers as each chunk's
+/// decompressed block plus 4 bytes per pixel for each requested slot of its part (see
+/// [`Stats::in_flight`]). The next piece is read at once when nothing is in flight. Otherwise
+/// the read first delivers what has been decoded, until none of these holds:
+/// - the piece or a piece in flight is decoded alone (see below);
+/// - two chunks per worker are in flight (one decoding, one waiting for it, so every worker stays
+///   busy while the chunks before are delivered in file order) and a piece before the last one
+///   read is still in flight. (The last piece read is not waited for; while fewer chunks than
+///   that are in flight, a piece before it is not either);
+/// - at least two pieces and two chunks per worker have been read and the first piece has not
+///   been delivered completely, so the first bands arrive after the first few hundred kilobytes (or two
+///   larger chunks per worker) have been read, not after the whole request;
+/// - the decoded bytes in flight, or the compressed bytes in flight, would pass the window with
+///   the piece. The window is 64 MiB, or, if that is more, the bytes of two of the request's
+///   largest chunks (those not decoded alone) per worker, where those bytes count for no more
+///   than the bytes the request delivers. So a read on many threads holds more than one on
+///   few: for a 1920 × 1080 part of 32 channels read whole on 16 workers, up to about 265 MB of
+///   decoded bytes in flight (PIZ) where the read-ahead of one piece kept about 25 MB, and about
+///   twice that with the decompressors' scratch ([`Index::estimate`]).
+///
+/// A chunk whose estimate alone is over 64 MiB is decoded alone: it is read once everything
+/// before it has been delivered, and nothing is read while it is in flight, so however many
+/// workers run, at most one such chunk is held at a time.
+/// The number of workers is bounded as well: at most [`Request::workers`], the chunks the read
+/// needs, and 512, however many chunks the file has. A block may take no more than
+/// [`Request::max_block_bytes`] (by default 256 MiB, or [`Request::max_bytes`] if that is more);
+/// a needed chunk over it is refused ([`Error::LimitExceeded`]) before anything is read.
 /// For one big chunk the real peak is several times its block: its compressed bytes in the
 /// piece, the `exr` crate's copy of its payload (a chunk's declared size is checked against the
 /// bytes it holds first, so that copy is no larger than the chunk), the decompressed block, the
@@ -1026,7 +1104,9 @@ pub fn read_bands<R: Read + Seek + ?Sized>(
     cancel: &dyn Fn() -> bool,
     sink: &mut dyn FnMut(Band),
 ) -> Result<Stats> {
-    read_bands_within(source, index, request, cancel, sink, IN_FLIGHT_BYTES)
+    let mut stats = Stats::default();
+    read_infallible(source, index, request, cancel, sink, None, &mut stats)?;
+    Ok(stats)
 }
 
 /// [`read_bands`] that keeps what it did in `stats` as it goes, so the counts are there also when
@@ -1039,7 +1119,7 @@ pub fn read_bands_with_stats<R: Read + Seek + ?Sized>(
     sink: &mut dyn FnMut(Band),
     stats: &mut Stats,
 ) -> Result<()> {
-    read_infallible(source, index, request, cancel, sink, IN_FLIGHT_BYTES, stats)
+    read_infallible(source, index, request, cancel, sink, None, stats)
 }
 
 /// [`read_bands_with_stats`] with a sink that can stop the read with an error of its own (a tile
@@ -1059,10 +1139,11 @@ pub fn read_bands_try<R: Read + Seek + ?Sized, E>(
     sink: &mut dyn FnMut(Band) -> std::result::Result<(), E>,
     stats: &mut Stats,
 ) -> std::result::Result<(), Stop<E>> {
-    read_into(source, index, request, cancel, sink, IN_FLIGHT_BYTES, stats)
+    read_into(source, index, request, cancel, sink, None, stats)
 }
 
 /// [`read_bands`] keeping at most `budget` decoded bytes in flight (the tests use a small one).
+#[cfg(test)]
 pub(crate) fn read_bands_within<R: Read + Seek + ?Sized>(
     source: &mut R,
     index: &Index,
@@ -1071,8 +1152,23 @@ pub(crate) fn read_bands_within<R: Read + Seek + ?Sized>(
     sink: &mut dyn FnMut(Band),
     budget: u64,
 ) -> Result<Stats> {
+    read_bands_split(source, index, request, cancel, sink, budget, budget)
+}
+
+/// [`read_bands`] reading a piece over `alone` decoded bytes alone and keeping at most `bytes`
+/// decoded bytes in flight otherwise (the default window's two limits, small).
+#[cfg(test)]
+pub(crate) fn read_bands_split<R: Read + Seek + ?Sized>(
+    source: &mut R,
+    index: &Index,
+    request: &Request,
+    cancel: &dyn Fn() -> bool,
+    sink: &mut dyn FnMut(Band),
+    alone: u64,
+    bytes: u64,
+) -> Result<Stats> {
     let mut stats = Stats::default();
-    read_infallible(source, index, request, cancel, sink, budget, &mut stats)?;
+    read_infallible(source, index, request, cancel, sink, Some((alone, bytes)), &mut stats)?;
     Ok(stats)
 }
 
@@ -1083,7 +1179,7 @@ fn read_infallible<R: Read + Seek + ?Sized>(
     request: &Request,
     cancel: &dyn Fn() -> bool,
     sink: &mut dyn FnMut(Band),
-    budget: u64,
+    budget: Option<(u64, u64)>,
     stats: &mut Stats,
 ) -> Result<()> {
     let mut sink = |band: Band| -> std::result::Result<(), std::convert::Infallible> {
@@ -1096,14 +1192,14 @@ fn read_infallible<R: Read + Seek + ?Sized>(
     })
 }
 
-/// The read behind [`read_bands`], counting into `stats`.
+/// The read behind [`read_bands`], counting into `stats`; `budget`: see [`in_flight_window`].
 fn read_into<R: Read + Seek + ?Sized, E>(
     source: &mut R,
     index: &Index,
     request: &Request,
     cancel: &dyn Fn() -> bool,
     sink: &mut dyn FnMut(Band) -> std::result::Result<(), E>,
-    budget: u64,
+    budget: Option<(u64, u64)>,
     stats: &mut Stats,
 ) -> std::result::Result<(), Stop<E>> {
     *stats = Stats { chunks: vec![0; index.layout.len()], ..Default::default() };
@@ -1131,20 +1227,32 @@ fn read_into<R: Read + Seek + ?Sized, E>(
         // (only the workers hold senders now: if they all stop, waiting for a result fails
         // instead of blocking forever)
         drop(done);
+        let window = in_flight_window(&plan, started, budget);
         let mut order = InOrder::default();
         let mut pos: Option<u64> = None;
         let mut most = FIRST_PIECE_BYTES;
         let mut submitted = 0usize;
-        // The decoded bytes of the chunks submitted and not yet delivered.
-        let mut in_flight = 0u64;
+        // The decoded bytes and the compressed bytes of the chunks submitted and not yet
+        // delivered.
+        let (mut in_flight, mut held) = (0u64, 0u64);
+        // While a chunk before this one is in flight, it is a chunk decoded alone.
+        let mut alone_until = 0usize;
+        // The end of the first piece: once a second piece has been read and two chunks per
+        // worker have been read, no further piece is read before the first piece is delivered, so the first
+        // bands come early also on many threads. (Large chunks fill a piece each: there, two per
+        // worker are read first, so every worker has one from the start.)
+        let mut first_piece: Option<usize> = None;
+        let mut pieces = 0usize;
         // The sequence number of the first chunk of the piece read last.
         let mut last_piece = 0usize;
         // Hands over what is next in order and takes it off the bytes in flight.
-        let mut deliver = |order: &mut InOrder, in_flight: &mut u64, stats: &mut Stats| -> std::result::Result<(), Stop<E>> {
+        let mut deliver = |order: &mut InOrder, in_flight: &mut u64, held: &mut u64, stats: &mut Stats| -> std::result::Result<(), Stop<E>> {
             let before = order.next;
             let delivered = order.deliver(sink, stats, cancel);
-            let done: u64 = jobs.get(before..order.next).unwrap_or_default().iter().map(|j| j.cost).fold(0, u64::saturating_add);
-            *in_flight = in_flight.saturating_sub(done);
+            for j in jobs.get(before..order.next).unwrap_or_default() {
+                *in_flight = in_flight.saturating_sub(j.cost);
+                *held = held.saturating_sub(j.len);
+            }
             delivered
         };
         while submitted < jobs.len() {
@@ -1152,17 +1260,28 @@ fn read_into<R: Read + Seek + ?Sized, E>(
                 return Err(Error::Cancelled.into());
             }
             let rest = jobs.get(submitted..).unwrap_or_default();
-            let take = piece_len(rest, most, budget);
+            let take = piece_len(rest, most, window.alone);
             let piece = rest.get(..take).unwrap_or_default();
             let cost = piece.iter().map(|j| j.cost).fold(0, u64::saturating_add);
-            // Read ahead by one piece at most, and keep the decoded bytes in flight within the
-            // budget (a piece over it alone is read once everything before it is delivered).
+            let bytes = piece.iter().map(|j| j.len).fold(0, u64::saturating_add);
+            // Keep what is in flight within the window: two chunks per worker (or, when the chunks
+            // are small, one piece ahead of what has been delivered, as many as that is), their
+            // decoded and their compressed bytes within its bytes. A piece over `alone` is read once
+            // everything before it is delivered, and nothing after it before it is delivered.
             // (`order.next` is a chunk not received yet whenever this waits, so a result is on
             // its way: everything decoded on this thread is delivered at once.)
-            while order.next < last_piece || (order.next < submitted && in_flight.saturating_add(cost) > budget) {
+            let alone = cost > window.alone;
+            while order.next < submitted
+                && (alone
+                    || order.next < alone_until
+                    || first_piece.is_some_and(|end| pieces >= 2 && submitted >= window.chunks && order.next < end)
+                    || (submitted - order.next >= window.chunks && order.next < last_piece)
+                    || in_flight.saturating_add(cost) > window.bytes
+                    || held.saturating_add(bytes) > window.bytes)
+            {
                 let (seq, result) = next_result(&results, cancel)?;
                 order.accept(seq, result);
-                deliver(&mut order, &mut in_flight, stats)?;
+                deliver(&mut order, &mut in_flight, &mut held, stats)?;
                 if cancel() {
                     return Err(Error::Cancelled.into());
                 }
@@ -1170,8 +1289,14 @@ fn read_into<R: Read + Seek + ?Sized, E>(
             most = most.saturating_mul(2).min(PIECE_BYTES);
             let Piece { data, chunks } = read_piece(source, piece, &mut pos, stats)?;
             let data = Arc::new(data);
+            if alone {
+                alone_until = submitted + piece.len();
+            }
+            first_piece.get_or_insert(submitted + piece.len());
+            pieces += 1;
             last_piece = submitted;
             in_flight = in_flight.saturating_add(cost);
+            held = held.saturating_add(bytes);
             stats.in_flight = stats.in_flight.max(in_flight);
             for (planned, range) in piece.iter().zip(chunks) {
                 let job = Job { seq: submitted, part: planned.part, chunk: planned.chunk, data: Arc::clone(&data), range };
@@ -1187,7 +1312,7 @@ fn read_into<R: Read + Seek + ?Sized, E>(
             while let Ok((seq, result)) = results.try_recv() {
                 order.accept(seq, result);
             }
-            deliver(&mut order, &mut in_flight, stats)?;
+            deliver(&mut order, &mut in_flight, &mut held, stats)?;
         }
         // Everything is read: the rest as it is decoded.
         while order.next < submitted {
@@ -1196,7 +1321,7 @@ fn read_into<R: Read + Seek + ?Sized, E>(
             }
             let (seq, result) = next_result(&results, cancel)?;
             order.accept(seq, result);
-            deliver(&mut order, &mut in_flight, stats)?;
+            deliver(&mut order, &mut in_flight, &mut held, stats)?;
         }
         Ok(())
     })
@@ -1290,8 +1415,8 @@ fn decode_worker(index: &Index, g: &Geometry, queue: &Mutex<Receiver<Job>>, done
         let seq = job.seq;
         let mut report = Report { seq, done, sent: false };
         let decoded = decode_job(index, g, &job);
-        // (its share of the piece's bytes goes now, not after the result is taken: the two-pieces
-        // bound counts on it)
+        // (its share of the piece's bytes goes now, not after the result is taken: the bound on
+        // the compressed bytes held counts on it)
         drop(job);
         report.sent = true;
         if done.send((seq, decoded)).is_err() {
