@@ -114,6 +114,11 @@ pub enum TitleActionLook {
     Plain,
     /// Outlined squares: an icon button whose edge shows at rest.
     Framed,
+    /// A row across the top edge of the surface it heads (a dialog's flat title strip, `DialogHeaderLook::Flat`): the
+    /// title stands the dialog's padding in from the start edge, and the actions are unframed squares of the row's
+    /// height flush with the end edge. The close square takes the danger fill under the pointer, rounded at the
+    /// surface's corner.
+    Corner,
 }
 
 /// What a title row's action parts ask the container to do.
@@ -240,6 +245,29 @@ pub struct TitleRowStyle {
     /// The line the row's content keeps inside its padding: the header's height where the row keeps room round its
     /// title (a strong section header under `SectionHeaderLook::Row`), else none, as the least size holds the height.
     line: f32,
+    /// The look of the action squares under [`TitleActionLook::Corner`].
+    corner: CornerLook,
+}
+
+/// How a corner row ([`TitleActionLook::Corner`]) sets its title in and paints its action squares.
+#[derive(Clone, Debug, PartialEq)]
+struct CornerLook {
+    /// The title's distance from the start edge: the dialog's padding, so it lines up with the body.
+    indent: f32,
+    /// The side of an action's glyph.
+    glyph: f32,
+    /// The glyph at rest, on the row's surface.
+    ink: StyleColor,
+    /// The close square's danger fill under the pointer.
+    fill: StyleColor,
+    /// The danger fill while pressed.
+    pressed: StyleColor,
+    /// The glyph on the danger fill.
+    on_fill: StyleColor,
+    /// The surface's corner radius.
+    radius: f32,
+    /// The surface's edge, which the fill keeps clear of.
+    edge: f32,
 }
 
 /// An optional icon, a title with an optional note run on after it ("· note", muted body text) and an optional
@@ -463,6 +491,48 @@ impl<'a> TitleRow<'a> {
         }
         Placed { icon, handle, title: band.rect(), note: None, subtitle, drop: 0.0 }
     }
+
+    /// Paints the action square `at` of a corner row: its glyph on the row's surface and, for the close action under
+    /// the pointer or the press, the danger fill inside the surface's edge, rounded at the corner it stands in.
+    fn paint_corner(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, at: usize, action: HeaderAction, icon: &'static str) {
+        let look = &cx.style.corner;
+        let part = cx.part(ACTION.at(at as u64));
+        let lit = action == HeaderAction::Close && cx.resolved.enabled && (part.hovered || part.held);
+        if lit {
+            let rtl = cx.flow.is_rtl();
+            let edge = look.edge;
+            let mut rect = part.rect;
+            rect.min.y += edge;
+            let mut radius = egui::CornerRadius::ZERO;
+            // Only the square at the end edge meets the surface's corner.
+            let at_end = if rtl { rect.min.x <= cx.rect.min.x + edge } else { rect.max.x >= cx.rect.max.x - edge };
+            if at_end {
+                let round = crate::style::UiTokens::corner(look.radius - edge).ne;
+                if rtl {
+                    rect.min.x += edge;
+                    radius.nw = round;
+                } else {
+                    rect.max.x -= edge;
+                    radius.ne = round;
+                }
+            }
+            let fill = if part.held { look.pressed } else { look.fill };
+            ui.draw().fill(&PaintShape::Rect(rect, radius), fill);
+        }
+        let mut glyph = IconSpec::svg(IconId::new(icon));
+        glyph.color = Some(if lit { look.on_fill } else { look.ink });
+        let side = look.glyph.min(part.rect.height());
+        ui.draw().icon(Rect::from_center_size(part.rect.center(), Vec2::splat(side)), &glyph);
+    }
+}
+
+/// The glyph and the accessible name of a header action.
+fn action_face(action: HeaderAction, words: &SectionWords) -> (&'static str, Label) {
+    match action {
+        HeaderAction::Close => ("close", words.close.clone()),
+        HeaderAction::Menu => ("more", words.menu.clone()),
+        HeaderAction::Float => ("float", words.float.clone()),
+    }
 }
 
 impl Component for TitleRow<'_> {
@@ -508,6 +578,16 @@ impl Component for TitleRow<'_> {
             action: cx.control().height,
             hover: row_look.then(|| cx.color(cx.tokens.color.state.hover)),
             line: if room > 0.0 { height } else { 0.0 },
+            corner: CornerLook {
+                indent: cx.tokens.space.pad.dialog,
+                glyph: cx.tokens.size.icon.md,
+                ink: cx.color(text.normal),
+                fill: cx.color(cx.tokens.color.status.bad.solid_hover),
+                pressed: cx.color(cx.tokens.color.status.bad.solid_pressed),
+                on_fill: cx.color(text.on_status),
+                radius: cx.tokens.shape.radius.surface,
+                edge: cx.tokens.stroke.thin,
+            },
         }
     }
 
@@ -521,10 +601,12 @@ impl Component for TitleRow<'_> {
         let glyphs = usize::from(self.icon.is_some()) + usize::from(self.handle);
         let centre = cx.layout(&TextRun::new("H").role(role)).galley.mesh_bounds.center().y;
         let height = title.y.max(2.0 * centre).max(2.0 * (title.y - centre)).max(cx.style.line).max(cx.style.metrics.min_size.y);
-        let side = cx.style.action.min(height);
+        let corner = self.action_look == TitleActionLook::Corner;
+        let side = if corner { height } else { cx.style.action.min(height) };
         let text = title.x + note + subtitle;
         let lead = if self.has_lead() { self.lead_side(height, cx.style.icon.side) - side } else { 0.0 };
-        let natural = text + (side + cx.gap()) * parts as f32 + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead;
+        let indent = if corner { cx.style.corner.indent } else { 0.0 };
+        let natural = text + (side + cx.gap()) * parts as f32 + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead + indent;
         // A row takes the room it is offered, a filling row all of it, and never more: the title elides to what is left.
         let width = cx.room.map_or(natural, |room| if self.fill { room } else { natural.min(room) });
         Vec2::new(width, height)
@@ -538,6 +620,10 @@ impl Component for TitleRow<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let side = rect.height();
         let mut flow = Flow::new(rect, cx.flow.is_rtl());
+        let corner = self.action_look == TitleActionLook::Corner;
+        if corner {
+            flow = flow.take_start(cx.style.corner.indent).1;
+        }
         if self.has_lead() {
             let (lead, rest) = flow.take_start(self.lead_side(side, cx.style.icon.side));
             cx.part(LEAD, lead).sense(Sense::CLICK | Sense::FOCUS).focusable();
@@ -548,14 +634,12 @@ impl Component for TitleRow<'_> {
         let commands = self.commands.len();
         let mut rects = Vec::new();
         for _ in 0..commands + self.actions.len() {
-            let (part, rest) = flow.take_end(cx.style.action.min(side));
+            // A corner row's action squares take the row's whole height, flush with the end edge.
+            let action = rects.len() < self.actions.len();
+            let (part, rest) = flow.take_end(if corner && action { side } else { cx.style.action.min(side) });
             // An action part is a square centered on the row, so its hover fill and edge read as a square on a tall
             // header. The first parts taken from the end edge are the actions; command parts keep the row's height.
-            let part = if rects.len() < self.actions.len() {
-                Rect::from_center_size(part.center(), Vec2::splat(part.width().min(part.height())))
-            } else {
-                part
-            };
+            let part = if action { Rect::from_center_size(part.center(), Vec2::splat(part.width().min(part.height()))) } else { part };
             rects.push(part);
             flow = rest;
         }
@@ -570,7 +654,12 @@ impl Component for TitleRow<'_> {
                 }
                 ACTION.at(action as u64)
             };
-            cx.part(key, rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
+            // A corner row paints its action squares itself, with no face to report them: the part names its node.
+            let name = (corner && at >= commands).then(|| action_face(self.actions[at - commands], &cx.words::<SectionWords>()).1);
+            let part = cx.part(key, rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
+            if let Some(name) = name {
+                part.node(Role::BUTTON, name.as_str());
+            }
         }
         cx.roving(Roving::new(NavShape::Flat));
         let band = flow.rect();
@@ -641,17 +730,18 @@ impl Component for TitleRow<'_> {
             ui.face(COMMAND.at(at as u64), if let Some(size) = header.size { button.size(size) } else { button });
         }
         for (at, action) in self.actions.iter().enumerate() {
-            let (icon, label) = match action {
-                HeaderAction::Close => ("close", words.close.clone()),
-                HeaderAction::Menu => ("more", words.menu.clone()),
-                HeaderAction::Float => ("float", words.float.clone()),
-            };
+            let (icon, label) = action_face(*action, &words);
+            if self.action_look == TitleActionLook::Corner {
+                self.paint_corner(ui, cx, at, *action, icon);
+                continue;
+            }
             // A heading's actions take the standard glyph, about as tall as its capitals; every other row the small one.
             let size = if self.strength == HeaderStrength::Heading { ControlSize::Md } else { ControlSize::Sm };
             let button = IconButton::new(IconId::new(icon)).label(label).size(size);
             let button = match self.action_look {
                 TitleActionLook::Plain => button.shape(IconButtonShape::Round),
                 TitleActionLook::Framed => button.variant(Variant::SECONDARY),
+                TitleActionLook::Corner => button,
             };
             ui.face(ACTION.at(at as u64), button);
         }
