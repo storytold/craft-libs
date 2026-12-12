@@ -26,6 +26,7 @@ fn planar(kind: u32) -> Vec<u8> {
     let sizes = if split { 84 } else { 64 };
     let mut s = vec![0; sizes + 12 + 48];
     s[..4].copy_from_slice(b"SECi");
+    put(&mut s, 4, 2 << 16);
     put(&mut s, 8, 1);
     put(&mut s, 12, kind);
     put(&mut s, 16, 4);
@@ -82,6 +83,7 @@ fn predictor_uses_two_independent_row_and_column_phases() {
 fn signed_huffman_deltas_reset_at_word_aligned_row_boundaries() {
     let mut s = vec![0; 6172 + 16];
     s[..4].copy_from_slice(b"SECi");
+    put(&mut s, 4, 2 << 16);
     put(&mut s, 8, 3);
     put(&mut s, 12, 6);
     put(&mut s, 16, 2);
@@ -151,21 +153,12 @@ fn calibration_streams_reject_oversized_and_missing_data() {
 fn calibration_fixture(version: u32) -> Vec<u8> {
     let mut data = Vec::new();
     for (name, v) in [("AutoWBGain", [2f32, 1., 1.5]), ("DigitalISOGain", [4., 4., 2.])] {
-        let mut b = vec![0; 84];
-        b[..4].copy_from_slice(b"CMbM");
-        put(&mut b, 8, 84);
-        put(&mut b, 12, 20);
-        put(&mut b, 16, 44);
-        b[20..20 + name.len()].copy_from_slice(name.as_bytes());
-        put(&mut b, 44, 3);
-        put(&mut b, 48, 1);
-        put(&mut b, 52, 72);
-        put(&mut b, 56, 3);
-        for (j, value) in v.into_iter().enumerate() {
-            put(&mut b, 72 + 4 * j, value.to_bits())
-        }
-        data.extend(b);
+        data.extend(matrix(name, 3, &v.map(f32::to_bits)));
     }
+    encode_calibration(version, data)
+}
+
+fn encode_calibration(version: u32, data: Vec<u8>) -> Vec<u8> {
     let mut s = vec![0; 60];
     put(&mut s, 8, version);
     put(&mut s, 12, data.len() as u32);
@@ -215,4 +208,101 @@ fn packed_words_and_byte_delta_calibration_agree() {
         s.pop();
         assert!(calibration::read(&s, "Auto").is_err());
     }
+}
+
+fn matrix(name: &str, kind: u32, values: &[u32]) -> Vec<u8> {
+    let mut b = vec![0; 72 + 4 * values.len()];
+    b[..4].copy_from_slice(b"CMbM");
+    let len = b.len() as u32;
+    put(&mut b, 8, len);
+    put(&mut b, 12, 20);
+    put(&mut b, 16, 44);
+    b[20..20 + name.len()].copy_from_slice(name.as_bytes());
+    put(&mut b, 44, kind);
+    put(&mut b, 48, 1);
+    put(&mut b, 52, 72);
+    put(&mut b, 56, values.len() as u32);
+    for (i, &v) in values.iter().enumerate() {
+        put(&mut b, 72 + i * 4, v);
+    }
+    b
+}
+
+fn with_calibration(mut b: Vec<u8>, data: Vec<u8>) -> Vec<u8> {
+    let mut s = encode_calibration(5, data);
+    s[..4].copy_from_slice(b"SECc");
+    put(&mut s, 4, 2 << 16);
+    let start = b.len() - 28;
+    let mut dir = b.split_off(start);
+    put(&mut dir, 8, 2);
+    dir.truncate(24);
+    dir.extend((start as u32).to_le_bytes());
+    dir.extend((s.len() as u32).to_le_bytes());
+    dir.extend(b"CAMF");
+    b.extend(s);
+    dir.extend((b.len() as u32).to_le_bytes());
+    b.extend(dir);
+    b
+}
+
+#[test]
+fn calibration_rejects_invalid_matrix_extents_and_aliases() {
+    for (offset, v) in [(56, 0), (56, u32::MAX), (52, 44), (52, 64), (48, 0), (48, 5)] {
+        let mut b = matrix("ImageDepth", 6, &[12]);
+        put(&mut b, offset, v);
+        assert!(calibration::read(&encode_calibration(5, b), "").is_err(), "{offset} {v}");
+    }
+}
+
+#[test]
+fn calibration_counts_non_matrix_records_too() {
+    let mut record = vec![0; 20];
+    record[..4].copy_from_slice(b"CMbT");
+    put(&mut record, 8, 20);
+    assert!(calibration::read(&encode_calibration(5, record.repeat(8193)), "").is_err());
+}
+
+#[test]
+fn header_checks_shield_before_decoding_planes() {
+    let b = with_calibration(planar(30), matrix("DarkShieldTop", 1, &[0, 0, 4, 1]));
+    assert!(crate::decode(&b).is_err());
+    assert!(crate::probe_info(&b).is_err());
+}
+
+#[test]
+fn unknown_structural_versions_are_not_decoded_as_version_two() {
+    let b = with_calibration(planar(30), matrix("ImageDepth", 6, &[12]));
+    assert!(crate::decode(&b).is_ok());
+    let d = b.len() - 40;
+    for i in [d + 4, 104 + 4, word(&b, d + 24).unwrap() + 4] {
+        let mut v = b.clone();
+        put(&mut v, i, 99 << 16);
+        assert!(crate::probe_info(&v).is_err(), "{i}");
+        assert!(crate::decode(&v).is_err());
+    }
+}
+
+#[test]
+fn signed_metadata_uses_the_same_pedestal_as_the_samples() {
+    let mut s = vec![0; 6172 + 8];
+    s[..4].copy_from_slice(b"SECi");
+    for (offset, v) in [(4, 2 << 16), (8, 3), (12, 6), (16, 2), (20, 1), (2076, 1 << 27)] {
+        put(&mut s, offset, v);
+    }
+    let mut cal = matrix("RawOffset", 6, &[4]);
+    let mut sat = matrix("RawSaturationLevel", 0, &[3000 | (3100 << 16), 3200]);
+    put(&mut sat, 56, 3);
+    cal.extend(sat);
+    let b = with_calibration(container(&s), cal);
+    let image = crate::decode(&b).unwrap();
+    assert_eq!(image.black.values, [32772.]);
+    assert_eq!(image.white, [35768., 35868., 35968.]);
+    assert_eq!(image.data, RawData::U16(vec![32768; 6]));
+}
+
+#[test]
+fn wb_selector_ignores_storage_padding() {
+    let mut cal = matrix("WhiteBalance", 5, &[0xffff_ff01]);
+    cal.extend(matrix("AutoWBGain", 3, &[2f32, 1., 1.5].map(f32::to_bits)));
+    assert_eq!(calibration::read(&encode_calibration(5, cal), "").unwrap().gains, Some([2., 1., 1.5]));
 }

@@ -88,35 +88,56 @@ pub(super) fn read(s: &[u8], preset: &str) -> Result<Calibration> {
     let data = unpack(s)?;
     let mut rest = data.as_slice();
     let mut records = Vec::new();
+    let mut count = 0;
     while !rest.is_empty() {
         let size = word(rest, 8)?;
-        if size < 20 || !rest.starts_with(b"CMb") || records.len() >= 8192 {
+        if size < 20 || !rest.starts_with(b"CMb") || count >= 8192 {
             return Err(bad());
         }
+        count += 1;
         let block = rest.get(..size).ok_or_else(bad)?;
         rest = &rest[size..];
         if block[3] != b'M' {
             continue;
         }
-        let text = block.get(word(block, 12)?..).ok_or_else(bad)?;
+        // All pointers are block-relative. Confine the name, dimension
+        // descriptors and array to their own regions of this record.
+        let name_at = word(block, 12)?;
+        let desc_at = word(block, 16)?;
+        if name_at < 20 {
+            return Err(bad());
+        }
+        let text = block.get(name_at..desc_at).ok_or_else(bad)?;
         let end = text.iter().take(128).position(|&v| v == 0).ok_or_else(bad)?;
         let name = std::str::from_utf8(&text[..end]).map_err(|_| bad())?;
-        let desc = block.get(word(block, 16)?..).ok_or_else(bad)?;
+        let desc = &block[desc_at..];
+        let kind = word(desc, 0)?;
         let dims = word(desc, 4)?;
-        if !(1..=4).contains(&dims) {
-            continue;
+        let data_at = word(desc, 8)?;
+        if !(1..=4).contains(&dims) || data_at < desc_at + 12 + 12 * dims {
+            return Err(bad());
         }
         let mut size = 1usize;
         for j in 0..dims {
             size = size.checked_mul(word(desc, 12 + 12 * j)?).ok_or_else(bad)?
         }
-        let record = Record { name, kind: word(desc, 0)?, data: block.get(word(desc, 8)?..).ok_or_else(bad)?, size };
+        // Exclude alignment padding. In particular WhiteBalance is a
+        // single byte, even when its storage occupies a whole word.
+        let stride = match kind {
+            5 => 1,
+            0 | 6 => 2,
+            1..=3 => 4,
+            _ => continue,
+        };
+        let bytes = size.checked_mul(stride).filter(|&n| n != 0).ok_or_else(bad)?;
+        let data = block.get(data_at..).and_then(|s| s.get(..bytes)).ok_or_else(bad)?;
+        let record = Record { name, kind, data, size };
         match name {
             "ActiveImageArea" => cal.active = Some(record.rect()?),
             "DarkShieldTop" => cal.shield = Some(record.rect()?),
             "DigitalISOGain" => cal.digital = Some(record.floats::<3>()?),
-            "RawOffset" if record.kind == 6 => cal.black = Some(short(record.data, 0)?),
-            "ImageDepth" if record.kind == 6 => cal.depth = Some(short(record.data, 0)?),
+            "RawOffset" if record.kind == 6 && size == 1 => cal.black = Some(short(record.data, 0)?),
+            "ImageDepth" if record.kind == 6 && size == 1 => cal.depth = Some(short(record.data, 0)?),
             "RawSaturationLevel" if record.kind == 0 && size == 3 => {
                 cal.white = Some([short(record.data, 0)?, short(record.data, 2)?, short(record.data, 4)?])
             }
@@ -126,7 +147,7 @@ pub(super) fn read(s: &[u8], preset: &str) -> Result<Calibration> {
     }
     // The WB selector in CAMF 5 is numeric. Only the automatic setting
     // has been verified. Older files name the preset in the header.
-    let auto = records.iter().any(|r| r.name == "WhiteBalance" && r.kind == 5 && short(r.data, 0) == Ok(1));
+    let auto = records.iter().any(|r| r.name == "WhiteBalance" && r.kind == 5 && r.data == [1]);
     let key = match preset {
         "Daylight" => "Sunlight",
         "" if auto => "Auto",

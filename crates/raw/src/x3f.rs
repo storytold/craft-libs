@@ -145,7 +145,7 @@ fn sections(bytes: &[u8]) -> Result<Sections<'_>> {
     let offset = word(bytes, end)?;
     let dir = bytes.get(offset..end).ok_or_else(bad)?;
     let count = word(dir, 8)?;
-    if !dir.starts_with(b"SECd") || count > 64 || dir.len() != 12 + count * 12 {
+    if !dir.starts_with(b"SECd") || short(dir, 6)? != 2 || count > 64 || dir.len() != 12 + count * 12 {
         return Err(bad());
     }
     let header_end = match short(bytes, 6)? {
@@ -169,7 +169,7 @@ fn sections(bytes: &[u8]) -> Result<Sections<'_>> {
                 }
                 match word(s, 8)? {
                     1 | 3 => {
-                        if raw.replace(s).is_some() {
+                        if short(s, 6)? != 2 || raw.replace(s).is_some() {
                             return Err(bad());
                         }
                     }
@@ -178,7 +178,7 @@ fn sections(bytes: &[u8]) -> Result<Sections<'_>> {
                 }
             }
             b"PROP" => model = properties(s).or(model),
-            b"CAMF" if !s.starts_with(b"SECc") || cam.is_some() => return Err(bad()),
+            b"CAMF" if !s.starts_with(b"SECc") || short(s, 6)? != 2 || cam.is_some() => return Err(bad()),
             b"CAMF" => cam = Some(s),
             _ => {}
         }
@@ -281,22 +281,25 @@ fn read(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<(RawImage, [Plane; 
     }
     let mut sources = LevelSources { black: LevelSource::Fallback, white: LevelSource::Fallback };
     let pedestal = if kind == 6 { 32768. } else { 0. };
+    // Validate the shield on the header path too. Optical-black medians
+    // already include the storage pedestal. CAMF levels are sensor codes.
+    let shield = cal.shield.map(|area| rectangle(area, w, h)).transpose()?;
     let black = if let Some(v) = cal.black {
         sources.black = LevelSource::Metadata;
-        BlackLevel::uniform(f32::from(v))
-    } else if let Some(area) = cal.shield.filter(|_| full && !split) {
+        BlackLevel::uniform(pedestal + f32::from(v))
+    } else if let Some(area) = shield.filter(|_| full && !split) {
         sources.black = LevelSource::MaskedPixels;
-        BlackLevel { values: masked(&planes, rectangle(area, w, h)?), ..BlackLevel::uniform(0.) }
+        BlackLevel { values: masked(&planes, area), ..BlackLevel::uniform(0.) }
     } else {
         BlackLevel::uniform(pedestal)
     };
     let white = if let Some(v) = cal.white {
         sources.white = LevelSource::Metadata;
-        v.map(f32::from).to_vec()
+        v.map(|level| pedestal + f32::from(level)).to_vec()
     } else {
         vec![if kind == 6 { pedestal + 4095. } else { ((1u32 << bits) - 1) as f32 }; 3]
     };
-    if (0..3).any(|i| white[i] <= black.at(0, 0, i, 3)) {
+    if (0..3).any(|i| white[i] > f32::from(u16::MAX) || white[i] <= black.at(0, 0, i, 3)) {
         return Err(bad());
     }
     let image = RawImage {

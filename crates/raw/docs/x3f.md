@@ -100,3 +100,36 @@ gave correlations of 0.899 to 0.994 between the channel mean raised to
 0.45 and JPEG mean brightness. On midtones, normalized red minus blue
 correlated 0.646 to 0.985 after the recorded correction where available.
 These scene comparisons cannot establish absolute colour accuracy.
+
+## Bounds and representation checks
+
+All 14 files have version 2 directories, sensor image sections and
+calibration sections. Section versions are independent of the FOVb file
+version. Some type 2 previews have a different section version. The
+sensor reader checks the major version only for the structures it needs.
+
+In the 13 readable calibration streams the CMbM name precedes the
+descriptor and the array starts after all the 12-byte dimension entries.
+Element widths measured from the array lengths are one byte for type 5,
+two for 0 and 6 and four for 1, 2 and 3. Alignment can leave unused bytes
+after the array. For instance WhiteBalance on all four Quattro files is
+one type 5 element in four bytes of storage. The reader confines values
+to the declared array and counts every CMb block towards the 8192 limit,
+including skipped text and property blocks.
+
+On 4462 the first and last 12 columns over the active row range have a
+combined median of 32768 in every layer. Minima across the frame are
+32698, 32741 and 32712. Subtracting the pedestal after conversion to
+float preserves those negative differences. The common and native APIs
+use the same units for levels and samples. Applying the pedestal to
+explicit metadata levels is covered synthetically. The only available
+format 6 sample has opaque calibration.
+
+To check the Quattro footprint, reduce blue to 2 by 2 means and compare
+horizontal differences with green, sampling every fourth lower-plane
+site inside the active area with an eight-site margin. Try each blue
+origin shift from -3 through +3 on both axes. Zero shift maximizes Pearson
+correlation on 1111 (0.9925), 2494 (0.9928), 5540 (0.9556) and 6756
+(0.9930). The extra columns on 1111 and 5540 contain varying values.
+Keep them in the native plane and use the first 5888 columns for the
+common grid.
