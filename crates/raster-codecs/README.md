@@ -14,7 +14,7 @@ craft-raster-codecs = { git = "https://github.com/storytold/craft-libs", rev = "
 | `dds` | DirectDraw Surface: uncompressed masks, luminance, BC1/BC2/BC3 (DXT1/3/5), unsigned BC4/BC5 (ATI1/2, as gray and as RGB with blue 0), 16-bit `R16`, `R16G16` (as RGB with blue 0) and `R16G16B16A16` at 16 bits, legacy and DX10 headers; top mip level | yes | uncompressed and BC1-BC3, optional mip chain |
 | `dicom` | DICOM Part 10, uncompressed transfer syntaxes: MONOCHROME1/2, RGB, YBR_FULL, 8 and 16 bits | yes | no |
 | `fits` | FITS primary HDU or first `IMAGE` extension, every `BITPIX`, `BSCALE`/`BZERO`, header cards as text | yes | gray or RGB; 8-bit, 16-bit, float |
-| `iff` | IFF ILBM (1 to 8 planes with a palette, six-plane EHB, 24 planes, mask plane or transparent colour) and PBM, stored or ByteRun1; HAM is refused | yes | 24-plane ILBM with an optional mask plane |
+| `iff` | IFF ILBM (1 to 8 planes with a palette, six-plane EHB, static six-plane HAM, 24 planes, mask plane or transparent colour) and PBM, stored or ByteRun1; HAM + EHB, HAM/EHB on other plane counts or PBM, and HAM/EHB with dual-playfield or per-scanline palettes are refused | yes | 24-plane ILBM with an optional mask plane |
 | `pcx` | ZSoft PCX: RLE scanlines, 16 and 256-colour palettes, 8-bit three-plane RGB and four-plane RGBA; a `dimensions` probe | yes | no |
 | `pnm` | Netpbm: PBM, PGM, PPM (plain and raw, 8 and 16 bits), PAM, PFM | yes | PGM, PPM, PAM, PFM |
 | `xpm` | X PixMap: XPM3 and XPM2, X11 colour names | yes | no |
