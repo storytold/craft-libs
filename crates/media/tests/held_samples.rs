@@ -178,3 +178,20 @@ fn a_cut_inside_one_of_several_pcm_chunks_keeps_every_frame_listed_at_its_time()
         assert_eq!(t.held_samples(), held(t, len), "cut at {len} of {}", file.len());
     }
 }
+
+#[test]
+fn a_chunk_of_pcm_frames_of_no_bytes_stays_one_sample_wherever_the_file_ends() {
+    // 8-bit mono sound whose `pcmC` says 0 bits: no frame of it can lie past a cut.
+    let pcm = PcmConfig { bits: 8, float: false, signed: true, big_endian: false, channels: 1, sample_rate: 48_000.0 };
+    let mut w = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+    let a = w.add_track(TrackConfig::new(SampleEntry::pcm(pcm), 48_000)).unwrap();
+    w.write_sample(a, WriteSample { data: &[1; 60], duration: 60, composition_offset: 0, is_sync: true }).unwrap();
+    let mut file = w.finish_faststart().unwrap().into_inner();
+    let bits = file.windows(4).position(|w| w == b"pcmC").unwrap() + 9;
+    assert_eq!(std::mem::take(&mut file[bits]), 8);
+    let whole = open(file.as_slice()).unwrap();
+    assert_eq!(whole.tracks[a].samples.iter().map(|s| (s.size, s.duration)).collect::<Vec<_>>(), [(0, 60)]);
+    for len in cuts(&file) {
+        assert_eq!(open(&file[..len]).unwrap().tracks[a].samples, whole.tracks[a].samples, "cut at {len} of {}", file.len());
+    }
+}
