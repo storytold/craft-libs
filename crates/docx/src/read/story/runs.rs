@@ -1,4 +1,5 @@
 use craft_wordmodel::math::MathJc;
+use craft_wordmodel::props::BreakClear;
 
 use super::{
     CharProps, El, InlineObject, Item, MAX_FORM, MAX_INSTR, NoteKind, PB, PTabAlign, PTabBase, Phase, Reader, Rels, RevisionKind, RunCtx, StoryCtx,
@@ -236,7 +237,10 @@ impl Reader<'_> {
                     Some("column") => "\u{000E}",
                     _ => "\n",
                 };
-                self.emit_text(sc, pb, c, props);
+                match k.attr("w:clear").and_then(BreakClear::from_ooxml).filter(|_| c == "\n") {
+                    Some(clear) => self.emit_text(sc, pb, c, &CharProps { break_clear: Some(clear), ..props.clone() }),
+                    None => self.emit_text(sc, pb, c, props),
+                }
             }
             "w:cr" if !sc.fields.iter().any(|f| f.phase == Phase::Instr) => {
                 self.emit_text(sc, pb, "\n", props);
