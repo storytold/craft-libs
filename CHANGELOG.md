@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-color-ui: a swatch pair can fill its width
+
+- `SwatchPair::fill_width(true)` grows the two wells, in proportion, to take the width of a room wider than their full
+  size, such as under a two-column tool rail. The Default and Swap buttons and the widths of the outlines, the gap and
+  the frame stay. It is off by default.
+- Round wells drawn smaller or larger than their full size keep corners of half their drawn side.
+
 ### craft-ui-contract, craft-ui-panels: a dialog on a short screen keeps its buttons in reach
 
 - A ruled header with `HeaderRoom::Full`, as every dialog's title row has, keeps `HeaderRoom::Half`'s room when the

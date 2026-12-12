@@ -5,12 +5,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_behavior::Mixed;
+use craft_behavior::{Mixed, Proposal};
 use craft_color_ui::ui::{PairWell, SwatchPair, SwatchPairOutput, Well};
 use craft_theme::{Srgba, ThemeId};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::primitives::MixedMark;
+use craft_ui::runtime::env::Direction;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, Ui, Vec2, vec2};
@@ -208,19 +209,252 @@ fn the_host_activates_the_other_well_while_one_keeps_the_focus_and_an_arrow_acti
 /// The rects of the pair, its two wells and its Default and Swap buttons with the pair laid out in a column `width`
 /// wide at `pixels_per_point`.
 fn pair_in(width: f32, pixels_per_point: f32) -> (Rect, [Rect; 4], Vec<Rect>) {
-    let mut fixture = Fixture::new(move |ui| {
+    let mut fixture = column_pair(width, false, &Rc::default());
+    fixture.pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
+    let (pair, parts) = pair_rects(&fixture);
+    (pair, parts, fixture.shape_bounds().to_vec())
+}
+
+/// A pair with both buttons in a column `width` wide, with `fill_width` as given; `clicked` gets the well a click
+/// reached.
+fn column_pair(width: f32, fill_width: bool, clicked: &Rc<Cell<Option<Well>>>) -> Fixture {
+    let clicked = Rc::clone(clicked);
+    Fixture::new(move |ui| {
         let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(1.0, 1.0, 1.0))];
         ui.allocate_ui(vec2(width, 200.0), |ui| {
-            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary))
+            let shown = SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary))
                 .swap_button("Swap")
                 .default_button("Default")
                 .popover(false)
+                .fill_width(fill_width)
                 .show(ui);
+            if shown.clicked.is_some() {
+                clicked.set(shown.clicked);
+            }
+        });
+    })
+}
+
+/// The rects of a [`column_pair`]'s pair and of its Fill and Stroke wells and Default and Swap buttons.
+fn pair_rects(fixture: &Fixture) -> (Rect, [Rect; 4]) {
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
+    (rect("Fill and Stroke"), [rect("Fill"), rect("Stroke"), rect("Default"), rect("Swap")])
+}
+
+/// A pair that fills its width takes the whole of a room wider than its wells (a two-column tool rail): larger wells in
+/// the same proportion reach both sides and take the pointer where they are drawn, and the buttons keep their size at
+/// the two ends. Without `fill_width` the pair keeps its full size in the same room.
+#[trial]
+fn a_pair_that_fills_its_width_grows_its_wells_with_a_wider_room() {
+    let full = pair_in(200.0, 1.0).0.width();
+    let room = full * 1.5;
+    for pixels_per_point in [1.0, 2.0] {
+        let (kept, [kept_fill, kept_stroke, kept_button, _], _) = pair_in(room, pixels_per_point);
+        assert!((kept.width() - full).abs() < 0.01, "without fill_width the pair {kept:?} keeps its full width {full}");
+
+        let clicked = Rc::default();
+        let mut fixture = column_pair(room, true, &clicked);
+        fixture.pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
+        let (pair, [fill, stroke, default, swap]) = pair_rects(&fixture);
+        assert!((pair.width() - room).abs() < 0.01, "at {pixels_per_point}x the pair {pair:?} takes the room {room}");
+        let margin = kept_fill.left() - kept.left();
+        assert!((fill.left() - pair.left() - margin).abs() < 0.01, "the Fill well {fill:?} reaches the start of {pair:?}");
+        assert!((pair.right() - stroke.right() - margin).abs() < 0.01, "the Stroke well {stroke:?} reaches the end of {pair:?}");
+        assert!((pair.bottom() - stroke.bottom() - margin).abs() < 0.01, "the pair {pair:?} is as tall as its wells need: {stroke:?}");
+        for well in [fill, stroke] {
+            assert!(well.width() > kept_fill.width() && (well.width() - well.height()).abs() < 0.01, "a larger square: {well:?}");
+        }
+        let offset = |fill: Rect, stroke: Rect| (stroke.min - fill.min) / fill.width();
+        let (grown, kept) = (offset(fill, stroke), offset(kept_fill, kept_stroke));
+        assert!((grown - kept).length() < 0.01, "the offset keeps its proportion to the wells: {grown:?} against {kept:?}");
+        for button in [default, swap] {
+            assert!((button.size() - kept_button.size()).length() < 0.01, "the button {button:?} keeps its size {kept_button:?}");
+            assert!(button.bottom() <= fill.top(), "the button {button:?} is over the wells {fill:?}");
+        }
+        assert!((default.left() - pair.left()).abs() < 0.01 && (pair.right() - swap.right()).abs() < 0.01, "the buttons are at the two ends");
+
+        // A point of the Stroke well past the width the pair has without `fill_width`.
+        let beyond = stroke.max - Vec2::splat(1.5);
+        assert!(beyond.x > pair.left() + full, "{beyond:?} is outside the full-size pair");
+        fixture.click_at(beyond);
+        fixture.settle();
+        assert_eq!(clicked.get(), Some(Well::Secondary), "a click on the grown part of the Stroke well reaches it");
+    }
+}
+
+/// A pair that fills its width still fits a room narrower than its wells, drawn as it is without `fill_width`.
+#[trial]
+fn a_pair_that_fills_its_width_shrinks_in_a_narrow_room() {
+    let narrow = pair_in(200.0, 1.0).0.width() * 0.6;
+    let mut fixture = column_pair(narrow, true, &Rc::default());
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let (pair, parts, _) = pair_in(narrow, 1.0);
+    assert_eq!(pair_rects(&fixture), (pair, parts), "the same pair with and without fill_width");
+}
+
+/// In a column sized from its content, a pair that fills its width under a wider row of chips takes the width the column
+/// settles on, and the column is as tall as the grown pair and the chip under it need.
+#[trial]
+fn a_pair_that_fills_its_width_is_measured_at_the_width_a_content_column_settles_on() {
+    use craft_color_ui::ui::{Paint, PaintChip};
+    use craft_ui::layout_components::{Row, Stack};
+    let full = pair_in(200.0, 1.0).0.width();
+    let column = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&column);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = Stack::new().show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                for label in ["One", "Two", "Three", "Four"] {
+                    PaintChip::new(label, Bind::given(Paint::None), Srgba::BLACK).show(ui);
+                }
+            });
+            let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::new("Stroke", Srgba::WHITE)];
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).fill_width(true).show(ui);
+            PaintChip::new("Under", Bind::given(Paint::None), Srgba::BLACK).show(ui);
+        });
+        seen.set(shown.output.rect);
+    });
+    fixture.room(vec2(800.0, 800.0)).settle();
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
+    let (pair, stroke, under, column) = (rect("Fill and Stroke"), rect("Stroke"), rect("Under"), column.get());
+    assert!(pair.width() > full && (pair.right() - rect("Four").right()).abs() < 1.0, "the pair {pair:?} is as wide as the row over it");
+    assert!(pair.expand(0.01).contains_rect(stroke), "the wells are inside the pair: {stroke:?} in {pair:?}");
+    assert!(under.top() >= pair.bottom() && under.bottom() <= column.bottom(), "the chip {under:?} is under {pair:?}, inside {column:?}");
+}
+
+/// Two pairs that fill their width and share a row (`Sizing::FillWidth`) are as tall as the wells each draws in its
+/// share of the row.
+#[trial]
+fn pairs_that_share_a_row_are_as_tall_as_their_wells() {
+    use craft_ui::contract::{Props as _, Sizing};
+    use craft_ui::layout_components::Row;
+    let mut fixture = Fixture::new(|ui| {
+        Row::new().fill_width().show(ui, |ui, _| {
+            for label in ["First", "Second"] {
+                let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::new("Stroke", Srgba::WHITE)];
+                let pair = SwatchPair::<()>::new(label, wells, Bind::given(Well::Primary)).popover(false).fill_width(true);
+                pair.sizing(Sizing::FillWidth).show(ui);
+            }
         });
     });
-    fixture.pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
-    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
-    (rect("Fill and Stroke"), [rect("Fill"), rect("Stroke"), rect("Default"), rect("Swap")], fixture.shape_bounds().to_vec())
+    fixture.room(vec2(400.0, 400.0)).settle();
+    let wells = fixture.by_role(Role::RADIO_BUTTON);
+    for (label, stroke) in [("First", wells[1].rect), ("Second", wells[3].rect)] {
+        let pair = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
+        assert!(stroke.width() > 0.0 && pair.right() - stroke.right() < 2.0, "{label}: the wells {stroke:?} take the pair's share {pair:?}");
+        assert!((pair.width() - pair.height()).abs() < 1.0, "{label}: without buttons the pair {pair:?} is as tall as it is wide");
+    }
+}
+
+/// A pair shown in a wide, short rect grows only as far as its height allows, with the buttons at the wells' ends,
+/// and measures as it draws.
+#[trial]
+fn a_pair_that_fills_its_width_fits_the_height_of_an_explicit_rect() {
+    let (full, [full_fill, ..], _) = pair_in(200.0, 1.0);
+    let size = vec2(full.width() * 2.0, full.height() * 1.25);
+    let measured = Rc::new(Cell::new(Vec2::ZERO));
+    let seen = Rc::clone(&measured);
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::new("Stroke", Srgba::WHITE)];
+        let rect = Rect::from_min_size(ui.cursor().min, size);
+        let mut pair = SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary))
+            .swap_button("Swap")
+            .default_button("Default")
+            .popover(false)
+            .fill_width(true);
+        seen.set(pair.measure_in(ui, Proposal::Size(size)));
+        pair.show_at(ui, rect);
+    });
+    fixture.room(size * 2.0).settle();
+    let (pair, [fill, stroke, default, swap]) = pair_rects(&fixture);
+    for well in [fill, stroke] {
+        assert!(pair.contains_rect(well), "the well {well:?} stays inside {pair:?}");
+        assert!(well.is_positive() && well.width() > full_fill.width(), "the well {well:?} grows from {full_fill:?}");
+    }
+    assert!(default.left() == pair.left() && swap.right() < pair.right(), "the buttons follow the wells' width: {default:?} {swap:?}");
+    assert!((swap.right() - stroke.right() - (fill.left() - default.left())).abs() < 0.01, "the buttons stay at the wells' ends");
+    let margin = fill.left() - pair.left();
+    let drawn = vec2(swap.right() - pair.left(), stroke.bottom() - pair.top() + margin);
+    assert!((measured.get() - drawn).length() < 0.01, "measured {:?}, drawn {drawn:?}", measured.get());
+}
+
+/// A host that measures a pair that fills its width at a width, or in a size, gets the height the pair shows with there.
+#[trial]
+fn a_pair_that_fills_its_width_measures_as_it_shows() {
+    let full = pair_in(200.0, 1.0).0.width();
+    let room = full * 1.5;
+    let measured = Rc::new(Cell::new([Vec2::ZERO; 2]));
+    let seen = Rc::clone(&measured);
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = || [PairWell::new("Fill", Srgba::BLACK), PairWell::new("Stroke", Srgba::WHITE)];
+        let pair = || SwatchPair::<()>::new("Fill and Stroke", wells(), Bind::given(Well::Primary)).popover(false).fill_width(true);
+        seen.set([Proposal::Width(room), Proposal::Size(vec2(room, 190.0))].map(|proposal| pair().measure_in(ui, proposal)));
+        ui.allocate_ui(vec2(room, 190.0), |ui| pair().show(ui));
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let shown = fixture.by_label("Fill and Stroke").expect("the pair is drawn").rect.size();
+    assert!(shown.x > full, "the pair grows: {shown:?}");
+    for size in measured.get() {
+        assert!((size - shown).length() < 0.01, "measured {size:?}, shown {shown:?}");
+    }
+}
+
+/// In a room far wider than any rail the wells stop growing, and a round one is still a circle.
+#[trial]
+fn a_round_pair_in_a_very_wide_room_stops_growing_as_a_circle() {
+    let shown = |room: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::new("Stroke", Srgba::WHITE)];
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).fill_width(true).show(ui);
+        });
+        fixture.theme_id(ThemeId::parse("craft.adwaita").expect("a theme id")).room(vec2(room, room)).settle();
+        let fill = fixture.by_label("Fill").expect("the Fill well").rect;
+        let radius = flat(fixture.frame_shapes())
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if (rect.rect.center() - fill.center()).length() < 0.5 => Some(f32::from(rect.corner_radius.nw)),
+                _ => None,
+            })
+            .fold(0.0, f32::max);
+        (fill, radius)
+    };
+    let ((wide, _), (wider, radius)) = (shown(2000.0), shown(4000.0));
+    assert!((wide.width() - wider.width()).abs() < 0.01, "the wells stop growing: {wide:?} and {wider:?}");
+    assert!(radius >= wider.width() / 2.0 - 0.5, "the Fill well {wider:?} is a circle: corners of {radius}");
+}
+
+/// Right to left, a pair that fills its width mirrors in it: the Fill well and the Default button at the right end.
+#[trial]
+fn a_pair_that_fills_its_width_mirrors_right_to_left() {
+    let room = pair_in(200.0, 1.0).0.width() * 1.5;
+    let mut fixture = column_pair(room, true, &Rc::default());
+    fixture.direction(Direction::Rtl).room(vec2(200.0, 200.0)).settle();
+    let (pair, [fill, stroke, default, swap]) = pair_rects(&fixture);
+    assert!((pair.width() - room).abs() < 0.01, "the pair {pair:?} takes the room {room}");
+    let margins = [pair.right() - fill.right(), stroke.left() - pair.left()];
+    assert!((margins[0] - margins[1]).abs() < 0.01, "the wells reach both sides: {fill:?} {stroke:?} in {pair:?}");
+    assert!(fill.right() > stroke.right() && default.left() > swap.right(), "Fill and Default are at the right: {fill:?} {default:?}");
+}
+
+/// A round well that grows with its room stays round: its fill's corners are half its drawn side.
+#[trial]
+fn a_round_well_that_grows_stays_round() {
+    use craft_ui::style::UiTokens;
+    let mut fixture = column_pair(pair_in(200.0, 1.0).0.width() * 1.5, true, &Rc::default());
+    fixture.theme_id(ThemeId::parse("craft.adwaita").expect("a theme id")).room(vec2(200.0, 200.0)).settle();
+    let (_, [fill, ..]) = pair_rects(&fixture);
+    let on_the_well = |rect: Rect| rect.center().distance(fill.center()) < 0.5 && (rect.width() - fill.width()).abs() < 0.5;
+    let faces: Vec<egui::epaint::RectShape> = flat(fixture.frame_shapes())
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if on_the_well(rect.rect) => Some(rect),
+            _ => None,
+        })
+        .collect();
+    assert!(!faces.is_empty(), "the Fill well is drawn");
+    for face in &faces {
+        assert_eq!(face.corner_radius, UiTokens::corner(fill.width() / 2.0), "{:?} is round", face.rect);
+    }
 }
 
 /// A pair in a column narrower than its wells (a one-column tool rail) draws smaller wells, still offset, and keeps

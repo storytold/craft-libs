@@ -1,6 +1,6 @@
 //! [`SwatchPair`]: two overlapping colour wells, foreground over background or fill over stroke.
 
-use craft_behavior::{EditEvents, Flow, HitLevel, HitPriority, HitShape, Metrics, Mixed, NavShape, PartKey, PressPhase, Roving, Sense};
+use craft_behavior::{EditEvents, Flow, HitLevel, HitPriority, HitShape, Metrics, Mixed, NavShape, PartKey, PressPhase, Proposal, Roving, Sense};
 use craft_theme::{Srgba, WellShape};
 use craft_ui::buttons::IconButton;
 use craft_ui::choice::{ChoiceWords, Swatch, SwatchMetrics, SwatchStyle};
@@ -28,6 +28,11 @@ const WELL: PartKey = PartKey::new("well");
 const DEFAULT: PartKey = PartKey::new("default");
 /// The Swap Colours button.
 const SWAP: PartKey = PartKey::new("swap");
+
+/// The largest side of a well that grows with its room. Half of it, with the outline, the frame and the widest gap a
+/// theme may set (32 points) round the well, stays under the 255 points a [`CornerRadius`] holds, so a round well and
+/// the lines round it are circles at every size.
+const MOST_WELL: f32 = 400.0;
 
 /// One of a [`SwatchPair`]'s wells. The primary one is at the start, top, the secondary one is
 /// offset towards the end and down: foreground and background, or fill and stroke.
@@ -117,7 +122,8 @@ pub struct SwatchPairStyle {
     well: f32,
     /// The offset of the secondary well from the primary one on both axes: `size.icon.sm`.
     step: f32,
-    /// The corners of a well: the swatch's, or half the side where the theme's wells are round (`shape.wells`).
+    /// The corners of a well at its own side: the swatch's, or half the side where the theme's wells are round
+    /// (`shape.wells`). A drawn well takes [`SwatchPairStyle::corners`].
     radius: CornerRadius,
     /// Whether the wells are round (`shape.wells`): they take the pointer inside their circle only.
     round: bool,
@@ -139,6 +145,14 @@ pub struct SwatchPairStyle {
     none_fill: StyleColor,
     /// The No Color well's diagonal: the paint chip's.
     none_mark: StyleColor,
+}
+
+impl SwatchPairStyle {
+    /// The corners of a well drawn `side` wide: half of it where the wells are round, so a well that fits its room stays
+    /// a circle, else the swatch's.
+    fn corners(&self, side: f32) -> CornerRadius {
+        if self.round { UiTokens::corner(side / 2.0) } else { self.radius }
+    }
 }
 
 /// What a [`SwatchPair`]'s wells take of a dragged payload: `SwatchPair::accepts`.
@@ -232,6 +246,9 @@ impl<P> Outcome for SwatchPairOutput<P> {
 ///   arrow keys then move the focus between the wells without changing it.
 /// - The optional buttons ([`swap_button`](SwatchPair::swap_button), [`default_button`](SwatchPair::default_button))
 ///   are icons in a row over the wells, the default one at the start and the swap one at the end, as Photoshop's.
+/// - A pair in a room narrower than its wells draws smaller wells and buttons that fit it. With
+///   [`fill_width(true)`](SwatchPair::fill_width), as under a two-column tool rail, the wells also grow to take a wider
+///   room, and the buttons keep their size at its two ends.
 /// - The wells are one roving group: Tab arrives at the active well; Left and Up go to the primary one, Right and
 ///   Down to the secondary one (mirrored right to left).
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -257,6 +274,13 @@ pub struct SwatchPair<'a, P: Clone + Send + Sync + 'static = ()> {
     /// in front.
     #[prop]
     frame_active: bool,
+    /// Whether the wells grow, in proportion, to take the width of a room wider than their full size, which makes the
+    /// pair taller too; the buttons and the widths of the outlines, the gap and the frame stay. Off, the pair is never
+    /// wider than its full size. Where the layout offers no definite width the pair keeps its full size, and a well
+    /// stops growing at 400 points. When height limits growth, the wells stay at the start edge and the buttons at the
+    /// ends of their width.
+    #[prop]
+    fill_width: bool,
     /// The host's answer to the picker's screen eyedropper.
     #[prop]
     sampled: Option<Srgba>,
@@ -292,6 +316,7 @@ impl<'a> SwatchPair<'a, ()> {
             popover: true,
             click_activates: true,
             frame_active: false,
+            fill_width: false,
             sampled: None,
             picker: None,
             drags: None,
@@ -322,6 +347,7 @@ impl<'a> SwatchPair<'a, ()> {
             popover: self.popover,
             click_activates: self.click_activates,
             frame_active: self.frame_active,
+            fill_width: self.fill_width,
             sampled: self.sampled,
             picker: self.picker,
             drags: Some(payloads),
@@ -352,29 +378,52 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
 
     /// The buttons' rects in logical coordinates from the pair's start edge: default colours at the start, swap at the
     /// end.
-    fn button_rects(&self, style: &SwatchPairStyle, width: f32) -> [Rect; 2] {
-        let buttons = style.buttons * self.scale(style, width);
+    fn button_rects(&self, style: &SwatchPairStyle, size: Vec2) -> [Rect; 2] {
+        let buttons = self.button_side(style, size);
         let side = Vec2::splat(buttons);
-        [Rect::from_min_size(pos2(0.0, 0.0), side), Rect::from_min_size(pos2(self.width_in(style, width) - buttons, 0.0), side)]
+        [Rect::from_min_size(pos2(0.0, 0.0), side), Rect::from_min_size(pos2(self.width_at(style, size) - buttons, 0.0), side)]
     }
 
-    /// The pair's width in `room`: the wells' full width, or `room` where it is narrower.
+    /// The side of a button in `size`: it shrinks with the wells and does not grow with them.
+    fn button_side(&self, style: &SwatchPairStyle, size: Vec2) -> f32 {
+        style.buttons * self.scale(style, size).min(1.0)
+    }
+
+    /// The pair's width in `room`: the wells' full width, or `room` where it is narrower or the pair fills its width.
     fn width_in(&self, style: &SwatchPairStyle, room: f32) -> f32 {
+        if room.is_finite() { room.clamp(0.0, self.most_width(style)) } else { self.wells(style).x }
+    }
+
+    /// The pair's width in `size`: height limits growth after the buttons and the edges, but never shrinks the wells.
+    fn width_at(&self, style: &SwatchPairStyle, size: Vec2) -> f32 {
+        let width = self.width_in(style, size.x);
         let full = self.wells(style).x;
-        if room.is_finite() { room.clamp(0.0, full) } else { full }
+        let buttons = if self.has_buttons() { style.buttons } else { 0.0 };
+        // A measured height can lose a fraction of a point in layout rounding.
+        if width > full && size.y + 0.01 < width + buttons { width.min((size.y - buttons).max(full)) } else { width }
     }
 
-    /// How much the wells, their offset and the buttons shrink at the pair width `width`: 1 at the wells' full width,
-    /// less in a narrower room, so the pair fits it.
-    fn scale(&self, style: &SwatchPairStyle, width: f32) -> f32 {
+    /// The widest the pair gets: the wells' full width, or, where the pair fills its width, the width at which a well
+    /// is [`MOST_WELL`] on a side.
+    fn most_width(&self, style: &SwatchPairStyle) -> f32 {
+        let full = self.wells(style).x;
+        if !self.fill_width || style.well <= 0.0 {
+            return full;
+        }
+        full.max((style.well + style.step) * MOST_WELL / style.well + 2.0 * self.edge(style))
+    }
+
+    /// How much the wells and their offset are scaled in `size`: 1 at the wells' full size, less in a narrower room,
+    /// and more in a wider one only where the pair fills its width and the height allows it.
+    fn scale(&self, style: &SwatchPairStyle, size: Vec2) -> f32 {
         let natural = style.well + style.step;
-        let room = self.width_in(style, width) - 2.0 * self.edge(style);
-        if natural <= 0.0 || room >= natural { 1.0 } else { (room / natural).max(0.0) }
+        let room = self.width_at(style, size) - 2.0 * self.edge(style);
+        if natural <= 0.0 { 1.0 } else { (room / natural).max(0.0) }
     }
 
-    /// The side of a well and the secondary well's offset at the pair width `width` ([`scale`](Self::scale)).
-    fn fitted(&self, style: &SwatchPairStyle, width: f32) -> (f32, f32) {
-        let scale = self.scale(style, width);
+    /// The side of a well and the secondary well's offset in `size` ([`scale`](Self::scale)).
+    fn fitted(&self, style: &SwatchPairStyle, size: Vec2) -> (f32, f32) {
+        let scale = self.scale(style, size);
         (style.well * scale, style.step * scale)
     }
 
@@ -397,8 +446,8 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
     fn well_rects(&self, style: &SwatchPairStyle, size: Vec2) -> [Rect; 2] {
         // The buttons' squares hold their glyphs with room round them, so the wells follow without a gap.
         let edge = self.edge(style);
-        let top = if self.has_buttons() { style.buttons * self.scale(style, size.x) } else { 0.0 } + edge;
-        let (well, step) = self.fitted(style, size.x);
+        let top = if self.has_buttons() { self.button_side(style, size) } else { 0.0 } + edge;
+        let (well, step) = self.fitted(style, size);
         let square = Vec2::splat(well);
         let primary = Rect::from_min_size(pos2(edge, top), square);
         let end = edge + well + step;
@@ -447,13 +496,35 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         Sense::empty()
     }
 
+    /// A pair that fills its width is as tall as its wells are at that width.
+    fn height_follows_width(&self) -> bool {
+        self.fill_width
+    }
+
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        // A pair in a narrower room (a one-column tool rail) draws smaller wells that fit it.
+        // A pair in a narrower room (a one-column tool rail) draws smaller wells that fit it; one that fills its width
+        // draws larger wells in a wider room, and is as tall as they are at the width its body gives it
+        // (`height_follows_width`).
         let style = cx.style;
-        let width = self.width_in(style, cx.room.unwrap_or(f32::INFINITY));
-        let (well, step) = self.fitted(style, width);
+        let room = match cx.proposal {
+            Proposal::Width(width) | Proposal::Size(Vec2 { x: width, .. }) if self.fill_width => Some(width),
+            _ => cx.room,
+        };
+        let width = match room {
+            Some(room) => self.width_in(style, room),
+            // A column sized from its content offers no room in its measuring run: this asks it to measure the pair
+            // again at the width it settles on.
+            None if self.fill_width => cx.picture_size(self.wells(style).x, self.most_width(style), |width| width).x,
+            None => self.width_in(style, f32::INFINITY),
+        };
+        let size = match cx.proposal {
+            Proposal::Size(size) if self.fill_width => size,
+            _ => vec2(width, f32::INFINITY),
+        };
+        let width = self.width_at(style, size);
+        let (well, step) = self.fitted(style, size);
         let wells = Vec2::splat(well + step + 2.0 * self.edge(style));
-        if self.has_buttons() { vec2(width, wells.y + style.buttons * self.scale(style, width)) } else { vec2(width, wells.y) }
+        if self.has_buttons() { vec2(width, wells.y + self.button_side(style, size)) } else { vec2(width, wells.y) }
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, Well>> {
@@ -486,7 +557,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                 part.pointer_only("Enter opens the picker");
             }
         }
-        let buttons = self.button_rects(cx.style, rect.width());
+        let buttons = self.button_rects(cx.style, rect.size());
         for (key, button, name) in [(DEFAULT, buttons[0], &self.default_button), (SWAP, buttons[1], &self.swap_button)] {
             if let Some(name) = name {
                 let at = flow.to_physical(button.translate(rect.min.to_vec2()));
@@ -620,8 +691,9 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         // The gap is a patch of the surface the pair sits on (a panel, a tool rail's chrome), fill only. The back well's
         // frame is painted before the front well, which covers it where they overlap. A room too narrow for the wells'
         // edges leaves no wells, so their outlines, frame and gap are not drawn either.
-        if self.scale(style, cx.rect.width()) > 0.0 {
-            let halo = UiTokens::corner(f32::from(style.radius.nw) + style.gap);
+        if self.scale(style, cx.rect.size()) > 0.0 {
+            let corners = style.corners(rects[0].width());
+            let halo = UiTokens::corner(f32::from(corners.nw) + style.gap);
             let ground = ui.with_style(cx.resolved.variant, |scope| SurfaceStyle {
                 radius: halo,
                 edge: SurfaceEdge::None,
@@ -642,18 +714,18 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                             none_mark: style.none_mark,
                             edge: style.edge,
                             height: at.height(),
-                            radius: style.radius,
+                            radius: corners,
                             ring: shown.ring,
                             swatch: style.swatch.clone(),
                         };
                         paint_well(ui, cx, at, paint, &look);
                     }
-                    None => ui.draw().swatch_well(at, style.radius, shown.mixed_mark.fill()),
+                    None => ui.draw().swatch_well(at, corners, shown.mixed_mark.fill()),
                 }
                 // A ring well draws its own outlines.
                 if shown.paint.same().is_none() || !shown.ring {
                     let draw = ui.draw();
-                    draw.stroke(&PaintShape::Rect(at, style.radius), StrokeWidth::Thin, style.mark);
+                    draw.stroke(&PaintShape::Rect(at, corners), StrokeWidth::Thin, style.mark);
                     draw.stroke(&outline(at, style), StrokeWidth::Thin, style.edge);
                 }
                 if self.frame_active && well == active {
@@ -752,12 +824,12 @@ fn paint_value(words: &PaintWords, paint: &Paint) -> String {
 /// The frame round the active well `at`: a gap outside its outline, concentric with its corners.
 fn frame(at: Rect, style: &SwatchPairStyle) -> PaintShape {
     let out = style.outline + style.gap;
-    PaintShape::Rect(at.expand(out), UiTokens::corner(f32::from(style.radius.nw) + out))
+    PaintShape::Rect(at.expand(out), UiTokens::corner(f32::from(style.corners(at.width()).nw) + out))
 }
 
 /// The outline just outside the well `at`, concentric with its corners.
 fn outline(at: Rect, style: &SwatchPairStyle) -> PaintShape {
-    PaintShape::Rect(at.expand(style.outline), UiTokens::corner(f32::from(style.radius.nw) + style.outline))
+    PaintShape::Rect(at.expand(style.outline), UiTokens::corner(f32::from(style.corners(at.width()).nw) + style.outline))
 }
 
 /// The glyphs of the pair's buttons, drawn on a square grid of `GRID` units; they picture the pair, so they mirror
