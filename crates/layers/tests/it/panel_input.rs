@@ -466,6 +466,32 @@ fn send_backward_on_a_layer_above_an_open_sublayer_with_effects_steps_into_it() 
     assert_eq!(layer_drop(&take(&app)), Some((vec![top], sublayer, LayerPosition::Into, false)));
 }
 
+/// Bring Forward on a layer whose row above is another layer's last effects row lands before that layer: out above an
+/// open group whose effects show, above a pixel layer whose effects show. (storytold/photocraft#21376)
+#[trial]
+fn bring_forward_on_a_layer_below_another_layers_effects_rows_lands_before_that_layer() {
+    let mut tree = FakeLayers::default();
+    let group = tree.add(None, LayerInfo::new("Group", LayerKind::Group), true);
+    let inside = tree.add(Some(group), LayerInfo::new("Inside", LayerKind::Pixel), false);
+    tree.layer_mut(group).info.has_effects = true;
+    tree.layer_mut(group).effects_open = true;
+    tree.layer_mut(group).effects = Some(effects(&["Drop Shadow", "Stroke"]));
+    let styled = tree.add(None, LayerInfo::new("Styled", LayerKind::Pixel), false);
+    tree.layer_mut(styled).info.has_effects = true;
+    tree.layer_mut(styled).effects_open = true;
+    tree.layer_mut(styled).effects = Some(effects(&["Stroke"]));
+    let below = tree.add(None, LayerInfo::new("Below", LayerKind::Pixel), false);
+    let (mut fixture, app) = rig(tree);
+    for (name, moved, target) in [("Inside", inside, group), ("Below", below, styled)] {
+        take(&app);
+        let moved_row = row(&fixture, name).center();
+        fixture.click_at(moved_row).settle();
+        take(&app);
+        fixture.key(Key::CloseBracket, Modifiers::COMMAND).settle();
+        assert_eq!(layer_drop(&take(&app)), Some((vec![moved], target, LayerPosition::Before, false)), "{name}");
+    }
+}
+
 /// A host that takes no layer into `group` and every other drop.
 #[derive(PlainData)]
 struct RefusesGroup {

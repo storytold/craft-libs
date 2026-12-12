@@ -104,6 +104,11 @@ pub(super) fn host_place<K: Clone + PartialEq>(
     if let Some(group) = parent.clone().filter(first_slot) {
         return Some((group, LayerPosition::Into));
     }
+    // A gap among a layer's effects or Smart Filter rows that is in that layer (a stacking key moving up past them
+    // reports it; `accepts_drop` refuses it to a pointer) is the place before the layer.
+    if let Some(owner) = sub_row_owner(below).filter(|owner| parent.as_ref() == Some(*owner) && sub_row_owner(above) == Some(*owner)) {
+        return Some((owner.clone(), LayerPosition::Before));
+    }
     // No layer lands above or among a layer's effects or Smart Filter rows: they belong to it.
     if sub_row_owner(below).is_some() {
         return None;
@@ -214,7 +219,15 @@ pub(super) fn accepts_drop<T: LayerTree>(
     // Layers land above or among a layer's effects or Smart Filter rows only by a drop onto that layer's row, which
     // goes into it. A stacking key has no row under a pointer (`over` is `None`): it steps into an open row with children
     // (a group, a sublayer) past its row, so the gap right below such a row is a drop into it.
-    if let Some(owner) = sub_row_owner(order.get(insert), &drag.keys).filter(|_| drag.keys.iter().all(LayerRowKey::is_layer)) {
+    // A stacking key also lands among them when it moves up past the last of them: that gap, which no pointer holds,
+    // is a drop before the layer (see `host_place`).
+    let owner = sub_row_owner(order.get(insert), &drag.keys).filter(|_| drag.keys.iter().all(LayerRowKey::is_layer));
+    let among = |owner: &T::Id| over.is_none() && sub_row_owner(insert.checked_sub(1).and_then(|row| order.get(row)), &drag.keys) == Some(owner);
+    let mv = match owner.filter(|owner| among(owner)) {
+        Some(owner) => mv.in_group(Some(LayerRowKey::Layer(owner.clone()))),
+        None => mv,
+    };
+    if let Some(owner) = owner.filter(|owner| !among(owner)) {
         let onto = insert.checked_sub(1).is_some_and(|row| match over {
             Some(over) => over == &order[row] && over == &LayerRowKey::Layer(owner.clone()) && rows.allows_center_drop(row),
             None => order[row] == LayerRowKey::Layer(owner.clone()) && rows.has_children(row) && rows.open(row),
