@@ -517,7 +517,7 @@ impl<'a> TitleRow<'a> {
     fn paint_corner(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, at: usize, action: HeaderAction, icon: &'static str) {
         let look = &cx.style.corner;
         let part = cx.part(ACTION.at(at as u64));
-        let lit = action == HeaderAction::Close && cx.resolved.enabled && (part.hovered || part.held);
+        let lit = action == HeaderAction::Close && cx.resolved.enabled && (part.hovered || part.pressed());
         if lit {
             let rtl = cx.flow.is_rtl();
             let mut radius = egui::CornerRadius::ZERO;
@@ -531,7 +531,7 @@ impl<'a> TitleRow<'a> {
                     radius.ne = round;
                 }
             }
-            let fill = if part.held { look.pressed } else { look.fill };
+            let fill = if part.pressed() { look.pressed } else { look.fill };
             ui.draw().fill(&PaintShape::Rect(part.rect, radius), fill);
         }
         let ink = match (lit, cx.resolved.enabled) {

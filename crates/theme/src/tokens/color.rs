@@ -313,7 +313,8 @@ pub struct CaptionColors {
     pub dialog_close: Rgba,
     /// A dialog's close square while pressed; follows `dialog_close` at 90 % unless pinned.
     pub dialog_close_pressed: Rgba,
-    /// The close glyph on `dialog_close` and `dialog_close_pressed`; follows `close_text` unless pinned.
+    /// The close glyph on `dialog_close` and `dialog_close_pressed`: white unless pinned, at least 3:1 on
+    /// `dialog_close`.
     pub dialog_close_text: Rgba,
     /// Resting disc of a round caption button (Adwaita); follows `text.normal` at 10 % unless pinned.
     pub disc: Rgba,

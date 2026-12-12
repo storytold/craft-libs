@@ -397,7 +397,8 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         // A dialog's close square is a clear red in every theme, lighter than the window caption's.
         T::CaptionDialogClose => Fixed(Rgba::rgb(0xe7, 0x3b, 0x3b)),
         T::CaptionDialogClosePressed => Faded(T::CaptionDialogClose, CAPTION_CLOSE_PRESSED_ALPHA),
-        T::CaptionDialogCloseText => Same(T::CaptionCloseText),
+        // White on the close red in every theme; the contrast pass keeps it at 3:1 on a pinned red.
+        T::CaptionDialogCloseText => Fixed(Rgba::WHITE),
         T::CaptionDisc => Faded(T::TextNormal, CAPTION_DISC_ALPHA),
         T::CaptionInactive => Same(T::TextFaint),
         T::CaptionPressed => Same(T::TextMuted),
@@ -484,6 +485,8 @@ pub(super) const RULES: &[PairRule] = &[
     rule(&[T::TextFaint, T::TextMuted], &[Token(T::SurfaceChrome)], CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
     rule(&[T::TextOnSelected], SELECTED_BGS, TEXT_MIN.0, TEXT_MIN.1),
     rule(&[T::TextOnInverse], &[Token(T::SurfaceInverse)], TEXT_MIN.0, TEXT_MIN.1),
+    // The close x of a flat dialog title is a control's glyph on the close red.
+    rule(&[T::CaptionDialogCloseText], &[Token(T::CaptionDialogClose)], NON_TEXT_MIN.0, NON_TEXT_MIN.1),
     rule(&[T::AccentText], CONTROL_BGS, TEXT_MIN.0, TEXT_MIN.1),
     // After `accent.text`, which it starts from.
     rule(&[T::AccentOnSoft], &[Token(T::AccentSoft)], TEXT_MIN.0, TEXT_MIN.1),
