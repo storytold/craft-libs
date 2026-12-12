@@ -49,7 +49,7 @@ fn moved(action: WheelAction) -> (CanvasView, Point) {
     let before = view();
     let at = before.rect.center();
     let mut after = before;
-    WheelNavigation::apply(&mut after, action, at, DOCUMENT, 1.0, &ZoomScheme::PHOTOSHOP);
+    WheelNavigation::apply(&mut after, action, at, DOCUMENT, 1.0, &ZoomScheme::PHOTOSHOP, &NavigationOptions::default());
     (after, Point::new(after.center.x - before.center.x, after.center.y - before.center.y))
 }
 
@@ -261,9 +261,25 @@ fn a_page_moves_a_turned_or_mirrored_view_the_way_a_pan_of_the_same_screen_dista
             let before = view().rotation(turned).flip_x(mirrored);
             let at = before.rect.center();
             let mut panned = before;
-            WheelNavigation::apply(&mut panned, WheelAction::Pan(line(true)), at, DOCUMENT, 1.0, &ZoomScheme::PHOTOSHOP);
+            WheelNavigation::apply(
+                &mut panned,
+                WheelAction::Pan(line(true)),
+                at,
+                DOCUMENT,
+                1.0,
+                &ZoomScheme::PHOTOSHOP,
+                &NavigationOptions::default(),
+            );
             let mut paged = before;
-            WheelNavigation::apply(&mut paged, WheelAction::Page(-1.0, LINE), at, DOCUMENT, 1.0, &ZoomScheme::PHOTOSHOP);
+            WheelNavigation::apply(
+                &mut paged,
+                WheelAction::Page(-1.0, LINE),
+                at,
+                DOCUMENT,
+                1.0,
+                &ZoomScheme::PHOTOSHOP,
+                &NavigationOptions::default(),
+            );
             let by = |moved: &CanvasView| Point::new(moved.center.x - before.center.x, moved.center.y - before.center.y);
             let (panned_by, paged_by) = (by(&panned), by(&paged));
             assert!(
@@ -281,13 +297,21 @@ fn a_tiny_canvas_and_a_hostile_page_count_move_the_view_nowhere() {
     let mut narrow = CanvasView::new(egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 12.0)), Point::new(2000.0, 2000.0), 1.0);
     let at = narrow.rect.center();
     assert!(
-        !WheelNavigation::apply(&mut narrow, WheelAction::Page(1.0, LINE), at, DOCUMENT, 1.0, &ZoomScheme::PHOTOSHOP),
+        !WheelNavigation::apply(&mut narrow, WheelAction::Page(1.0, LINE), at, DOCUMENT, 1.0, &ZoomScheme::PHOTOSHOP, &NavigationOptions::default()),
         "a canvas under one line has no page to scroll"
     );
     let upright = view();
     let mut hostile = upright;
     assert!(
-        !WheelNavigation::apply(&mut hostile, WheelAction::Page(f32::NAN, LINE), at, DOCUMENT, 1.0, &ZoomScheme::PHOTOSHOP),
+        !WheelNavigation::apply(
+            &mut hostile,
+            WheelAction::Page(f32::NAN, LINE),
+            at,
+            DOCUMENT,
+            1.0,
+            &ZoomScheme::PHOTOSHOP,
+            &NavigationOptions::default()
+        ),
         "a page count that is not a number moves nothing"
     );
     assert_eq!(hostile, upright, "and leaves the view as it was");
