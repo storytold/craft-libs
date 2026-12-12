@@ -172,6 +172,12 @@ pub trait DockPanels<P> {
     fn show_dock_menu_command(&self, _panel: &P, _command: super::DockCommands) -> bool {
         true
     }
+
+    /// Whether the dock contributes only Close and Close Tab Group to this panel's menu.
+    /// The host's own rows and the configured visibility and availability of closing rows still apply.
+    fn dock_menu_close_only(&self, _panel: &P) -> bool {
+        false
+    }
 }
 
 /// Where the host's header items sit in a group's header.
