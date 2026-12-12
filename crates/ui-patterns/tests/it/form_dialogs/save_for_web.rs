@@ -5,8 +5,8 @@ use craft_theme::Srgba;
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    Animation, ColorTableEdit, ColorTableEvent, HostedSaveForWeb, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions, TableMarks,
-    WebFormat, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
+    Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions,
+    TableMarks, WebFormat, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
@@ -440,6 +440,43 @@ fn slices_and_palette_edits_follow_the_settings() {
     fixture.settle();
     let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the path finishes the dialog");
     assert_eq!(result.options.slices, WebSlices::Selected(vec![1, 2]), "Save answers the selected slices");
+}
+
+/// GIF and PNG-8 with Transparency show the Transparency Dither list, and its amount only for Diffusion; settings saved
+/// before the list existed read as no transparency dither at 100 %.
+#[trial]
+fn the_transparency_dither_rows_follow_the_format_and_the_method() {
+    let mut start = gif(8);
+    start.dither = Dither::None;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(start));
+    assert_eq!((current(&host).transparency_dither, current(&host).transparency_dither_amount), (Dither::None, 100), "no dither by default");
+    assert!(fixture.by_label("Transparency Dither").is_some(), "GIF with Transparency shows the list");
+    assert!(fixture.by_label("Transparency Amount").is_none(), "no amount without Diffusion");
+
+    let select = fixture.by_label("Transparency Dither").expect("the Transparency Dither list");
+    fixture.click(&select).settle();
+    let entry = fixture.by_label("Diffusion").expect("the Diffusion entry");
+    fixture.click(&entry).settle();
+    assert_eq!(current(&host).transparency_dither, Dither::Diffusion, "the pick is the setting");
+    assert!(fixture.by_label("Transparency Amount").is_some(), "Diffusion shows its amount");
+
+    let transparency = fixture.by_label("Transparency").expect("the Transparency check box");
+    fixture.click(&transparency).settle();
+    assert!(!current(&host).transparency, "Transparency is off");
+    assert!(fixture.by_label("Transparency Dither").is_none(), "without Transparency the list is hidden");
+    assert!(fixture.by_label("Transparency Amount").is_none(), "and so is the amount");
+
+    let mut png = SaveForWebOptions::default();
+    png.format = WebFormat::Png24;
+    png.transparency_dither = Dither::Diffusion;
+    let (_host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(png));
+    assert!(fixture.by_label("Transparency Dither").is_none(), "PNG-24 has no transparency dither");
+
+    let mut saved = serde_json::to_value(SaveForWebOptions::default()).expect("the options serialize");
+    let object = saved.as_object_mut().expect("an object");
+    assert_eq!((object.remove("transparencyDither"), object.remove("transparencyDitherAmount")), (Some("none".into()), Some(100.into())));
+    let read: SaveForWebOptions = serde_json::from_value(saved).expect("older settings read");
+    assert_eq!((read.transparency_dither, read.transparency_dither_amount), (Dither::None, 100), "older settings take the defaults");
 }
 
 #[trial]

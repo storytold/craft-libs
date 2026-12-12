@@ -298,6 +298,9 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             if let Some(on) = check(ui, &words.transparency, "transparency", options.transparency) {
                 options.transparency = on;
             }
+            if options.transparency {
+                transparency_dither_rows(ui, words, options);
+            }
             if let Some(on) = check(ui, &words.interlaced, "interlaced", options.interlaced) {
                 options.interlaced = on;
             }
@@ -562,6 +565,27 @@ fn dither_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpti
             options.dither = dither;
         }
     });
+}
+
+/// GIF and PNG-8 with Transparency: the Transparency Dither list and, for Diffusion, its amount.
+fn transparency_dither_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions) {
+    let entries = [
+        Entry::new(Dither::None, words.no_transparency_dither.clone()),
+        Entry::new(Dither::Diffusion, words.diffusion.clone()),
+        Entry::new(Dither::Pattern, words.pattern.clone()),
+        Entry::new(Dither::Noise, words.noise.clone()),
+    ];
+    row(ui, &words.transparency_dither, "transparency-dither", |ui| {
+        let select = Select::new(words.transparency_dither.clone(), Bind::given(options.transparency_dither), &entries);
+        if let Some(dither) = select.show(ui).value().cloned() {
+            options.transparency_dither = dither;
+        }
+    });
+    if options.transparency_dither == Dither::Diffusion
+        && let Some(amount) = slider(ui, &words.transparency_amount, "transparency-amount", options.transparency_dither_amount, PERCENT, true)
+    {
+        options.transparency_dither_amount = amount;
+    }
 }
 
 /// The Matte button, which asks the app's colour picker, and the matte as hexadecimal text.
