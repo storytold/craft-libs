@@ -924,6 +924,16 @@ impl Body<'_> {
         if std::mem::take(&mut self.break_next) && !new_page {
             pb = true;
         }
+        // The document's first paragraph restarting line numbering (`text:line-number`) is the
+        // first section's start number, where numbering doesn't restart on each page (it would
+        // then start there on every page, not only the first).
+        if self.note.is_none()
+            && self.para_seq == 1
+            && let Some(n) = look.line_number
+            && let Some(l) = self.sec.line_numbers.as_mut().filter(|l| l.restart != craft_wordmodel::section::LineNumberRestart::Page)
+        {
+            l.start = n;
+        }
         let mut p = Para { kind, align, page_break: pb, keep_next, spacing: look.spacing, ..Default::default() };
         // A paragraph starting a column (`fo:break-before="column"`): Word's column break first.
         if look.column_break && !pb {

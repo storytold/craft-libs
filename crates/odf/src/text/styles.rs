@@ -311,6 +311,8 @@ struct StyleInfo {
     declared_auto: bool,
     /// `style:contextual-spacing` of a paragraph style.
     contextual: Option<bool>,
+    /// `text:line-number` of a paragraph style: line numbering starts again at it there.
+    line_number: Option<u32>,
     /// `style:writing-mode` of a paragraph style: right to left or not.
     rtl: Option<bool>,
     /// A drop cap (§17.9 `style:drop-cap`): lines it spans and its distance from the text.
@@ -451,6 +453,8 @@ pub(super) struct ParaLook {
     pub(super) tabs: Option<Vec<TabStop>>,
     /// No spacing between paragraphs of one style (`style:contextual-spacing`).
     pub(super) contextual: Option<bool>,
+    /// The line number its first line takes (`text:line-number`), from its own style.
+    pub(super) line_number: Option<u32>,
     /// Right to left (`style:writing-mode`).
     pub(super) rtl: Option<bool>,
     /// A drop cap: lines it spans (2–10) and its distance from the text, points.
@@ -991,6 +995,13 @@ fn paragraph_properties(a: &Attrs, s: &mut StyleInfo) {
     }
     if let Some(c) = get(a, "style:contextual-spacing") {
         s.contextual = Some(c.trim() == "true");
+    }
+    // ODF 1.3 §20.315: a new start value for line numbering, for a paragraph whose lines are
+    // numbered (`text:number-lines` not false).
+    if get(a, "text:number-lines").is_none_or(|v| v.trim() != "false")
+        && let Some(n) = get(a, "text:line-number").and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| *n > 0)
+    {
+        s.line_number = Some(n.min(32_767));
     }
     // `page` (the page's direction) is left to the section.
     match get(a, "style:writing-mode").map(str::trim) {
@@ -1790,6 +1801,9 @@ impl Styles {
         let borders = own().find_map(|(_, s)| s.para_borders).filter(|b| b.takes_room());
         let shading = own().find_map(|(_, s)| s.para_shading).flatten();
         let contextual = own().find_map(|(_, s)| s.contextual);
+        // Not direct formatting: the restart is the section's start, from whichever style gives it
+        // (a common style's own included).
+        let line_number = chain.iter().find_map(|(_, s)| s.line_number);
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
         let keep_lines = own().find_map(|(_, s)| s.keep_lines);
@@ -1814,6 +1828,7 @@ impl Styles {
             shading,
             named,
             contextual,
+            line_number,
             rtl,
             tab_origin,
             drop_cap,

@@ -265,6 +265,10 @@ pub(super) struct Writer {
     pub(super) section_styles: Vec<String>,
     /// The page a section starts, for the next top-level block.
     pub(super) pending_start: Option<SecStart>,
+    /// The line number the document's first paragraph starts at (`text:line-number`), until it
+    /// is written; and the paragraph being written's.
+    pub(super) line_number_start: Option<u32>,
+    para_line_number: Option<u32>,
     /// The next top-level list continues the one that ended the previous section.
     pub(super) continue_list: bool,
     /// `xml:id` of the last top-level list written, for `text:continue-list`.
@@ -412,6 +416,12 @@ impl Writer {
 
         if p.keep_next {
             props.push_str(" fo:keep-with-next=\"always\"");
+        }
+        // The first numbered line's number (ODF 1.3 §20.315), on a paragraph whose lines count.
+        if let Some(n) = self.para_line_number
+            && p.extra.as_ref().and_then(|x| x.suppress_line_numbers) != Some(true)
+        {
+            props.push_str(&format!(" text:number-lines=\"true\" text:line-number=\"{n}\""));
         }
         props.push_str(&spacing_props(&p.spacing));
         // Child elements of the paragraph properties: tab stops (§17.8), a drop cap (§17.9).
@@ -768,6 +778,9 @@ impl Writer {
     }
 
     fn para_in(&mut self, p: &Para, chain: Option<&Vec<Para>>, out: &mut String) {
+        // The first paragraph takes the line numbering start, written from the model or as read
+        // (its markup then has it: the pages, line numbering with them, are as read).
+        let line_number = self.line_number_start.take();
         if chain.is_none() && (self.master.is_none() || self.kept_pages) && self.kept_para(p, out) {
             // Its own page start, if any, is in its markup.
             self.master = None;
@@ -777,7 +790,9 @@ impl Writer {
         let start = self.master.take();
         self.chain = chain.map(|c| c.iter().map(|q| self.para_style(q)).collect()).unwrap_or_default();
         self.part = 0;
+        self.para_line_number = line_number;
         let style = self.para_style_at(p, start.as_ref());
+        self.para_line_number = None;
         self.cur_style = style.clone();
         let tag = match p.kind {
             Kind::Heading(n) => {
@@ -876,6 +891,8 @@ impl Writer {
         out.push_str(&markup);
         self.close_wrap(last.as_ref(), 0, out);
         self.master = None;
+        // Its first paragraph's line numbering start, if any, is in its markup too.
+        self.line_number_start = None;
         // A list kept so: a list continuing it, written from the model, names it.
         if let Some(l) = list
             && let Some(id) = markup.find("<text:list").and_then(|i| markup.get(i..)).and_then(list_xml_id)
