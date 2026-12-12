@@ -385,3 +385,72 @@ fn formatting_revisions_round_trip_through_wordml2003() {
     assert_eq!(back.revisions[sc.rev as usize].date, "2026-10-03T00:00:00Z");
     assert!(!sc.old.landscape);
 }
+
+/// Line numbering in the 2003 spellings (storytold/wordcraft#7364): `w:lnNumType` takes
+/// `w:count-by`, and the paragraph exclusion is `w:supressLineNumbers`, with one p. Word 2003 XML
+/// with the ECMA-376 spellings opens without either.
+#[test]
+fn line_numbering_uses_the_2003_spellings() {
+    use craft_wordmodel::section::{LineNumberRestart, LineNumbering};
+
+    let mut doc = Document::new();
+    doc.body = vec![para_block(Paragraph::with_text("Numbered", CharProps::default()))];
+    let mut skipped = Paragraph::with_text("Skipped", CharProps::default());
+    skipped.props = ParaProps { suppress_line_numbers: Some(true), ..Default::default() };
+    doc.body.push(para_block(skipped));
+    let numbering = LineNumbering { count_by: 3, start: 1, distance: 0.0, restart: LineNumberRestart::Continuous };
+    doc.last_section.line_numbers = Some(numbering.clone());
+    let xml = write_wordml2003(&doc).unwrap();
+    let text = std::str::from_utf8(&xml).unwrap();
+    assert!(text.contains(r#"w:count-by="3""#), "the interval in the 2003 spelling");
+    assert!(!text.contains("w:countBy"), "no ECMA-376 interval attribute");
+    assert!(text.contains("<w:supressLineNumbers"), "the exclusion in the 2003 spelling");
+    assert!(!text.contains("<w:suppressLineNumbers"), "no ECMA-376 exclusion element");
+    assert!(text.contains(r#"w:restart="continuous""#));
+    let reopened = read_xml(&xml).unwrap();
+    assert_eq!(reopened.last_section.line_numbers, Some(numbering));
+    let excluded: Vec<_> = paras(&reopened).iter().map(|p| p.props.suppress_line_numbers).collect();
+    assert_eq!(excluded, [None, Some(true)]);
+}
+
+/// Word 2003 XML written by Word itself: the exclusion in the 2003 spelling reads in.
+#[test]
+fn word_authored_2003_exclusion_reads_in() {
+    let xml = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<?mso-application progid="Word.Document"?>
+<w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml">
+<w:body>
+<w:p><w:r><w:t>Numbered</w:t></w:r></w:p>
+<w:p><w:pPr><w:supressLineNumbers/></w:pPr><w:r><w:t>Skipped</w:t></w:r></w:p>
+<w:sectPr><w:lnNumType w:count-by="3" w:restart="continuous"/></w:sectPr>
+</w:body>
+</w:wordDocument>"#;
+    assert_eq!(sniff_xml(xml), XmlKind::WordMl2003);
+    let doc = read_xml(xml).unwrap();
+    assert_eq!(doc.last_section.line_numbers.as_ref().map(|l| l.count_by), Some(3));
+    let excluded: Vec<_> = paras(&doc).iter().map(|p| p.props.suppress_line_numbers).collect();
+    assert_eq!(excluded, [None, Some(true)]);
+}
+
+/// The 2003 restart values (`lineNumberRestartValue`) are hyphenated: `new-page`, `new-section`.
+#[test]
+fn line_number_restart_uses_the_2003_values() {
+    use craft_wordmodel::section::{LineNumberRestart, LineNumbering};
+
+    for (restart, spelling) in
+        [(LineNumberRestart::Page, "new-page"), (LineNumberRestart::Section, "new-section"), (LineNumberRestart::Continuous, "continuous")]
+    {
+        let mut doc = Document::new();
+        doc.body.push(para_block(Paragraph::with_text("Numbered", CharProps::default())));
+        let numbering = LineNumbering { count_by: 2, start: 1, distance: 0.0, restart };
+        doc.last_section.line_numbers = Some(numbering.clone());
+        let xml = write_wordml2003(&doc).unwrap();
+        let text = std::str::from_utf8(&xml).unwrap();
+        // Word omits the default (new-page); when written, it must be the 2003 spelling.
+        if restart != LineNumberRestart::Page || text.contains("w:restart=") {
+            assert!(text.contains(&format!(r#"w:restart="{spelling}""#)), "{spelling}");
+        }
+        assert!(!text.contains("newPage") && !text.contains("newSection"), "{spelling}");
+        assert_eq!(read_xml(&xml).unwrap().last_section.line_numbers, Some(numbering), "{spelling}");
+    }
+}

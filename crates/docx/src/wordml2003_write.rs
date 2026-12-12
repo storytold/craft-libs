@@ -866,7 +866,8 @@ fn allowed_w(local: &str) -> bool {
 }
 
 /// The 2003 spelling of an ECMA-376 name: `w:szCs` → `w:sz-cs`, `w:eastAsia` → `w:fareast`,
-/// `w:vMerge` → `w:vmerge`. Names outside `w:` are kept.
+/// `w:vMerge` → `w:vmerge`, `w:suppressLineNumbers` → `w:supressLineNumbers`. Names outside `w:`
+/// are kept.
 fn rename(name: &str) -> String {
     let Some(local) = name.strip_prefix("w:") else { return name.to_string() };
     let new = match local {
@@ -885,6 +886,10 @@ fn rename(name: &str) -> String {
         "hangingChars" => "hanging-chars",
         "leftChars" => "left-chars",
         "rightChars" => "right-chars",
+        // `w:lnNumType`'s interval, and the paragraph exclusion, which the 2003 schema spells
+        // with one p.
+        "countBy" => "count-by",
+        "suppressLineNumbers" => "supressLineNumbers",
         other => other,
     };
     format!("w:{new}")
@@ -965,9 +970,25 @@ fn attrs(e: &El) -> Vec<(String, String)> {
         if (key == "w:val" && is_toggle(local_el)) || ((key == "w:default" || key == "w:customStyle") && e.name == "w:style") {
             val = switch(&val);
         }
+        if key == "w:restart" && e.name == "w:lnNumType" {
+            val = line_number_restart(&val, true);
+        }
         out.push((key, val));
     }
     out
+}
+
+/// A `w:lnNumType` restart value in the other vocabulary: ECMA-376 `newPage` and `newSection` are
+/// `new-page` and `new-section` in 2003 (`lineNumberRestartValue`); `continuous` is both.
+pub(crate) fn line_number_restart(v: &str, to_wordml2003: bool) -> String {
+    let pairs = [("newPage", "new-page"), ("newSection", "new-section")];
+    pairs
+        .into_iter()
+        .find_map(|(ooxml, wordml2003)| {
+            let (from, to) = if to_wordml2003 { (ooxml, wordml2003) } else { (wordml2003, ooxml) };
+            (v == from).then(|| to.to_string())
+        })
+        .unwrap_or_else(|| v.to_string())
 }
 
 /// An on/off value in 2003's spelling.
