@@ -278,14 +278,22 @@ fn configuration_search_preserves_non_unicode_folder_names() {
     use std::os::unix::ffi::OsStrExt;
     let root = temp("non-unicode-config");
     let _remove = RemoveOnDrop(root.clone());
-    // Apple's file systems refuse a name that is not valid UTF-8 (`EILSEQ`), so there the folder name is merely
-    // non-ASCII; elsewhere it is bytes no text can hold.
-    let name: &[u8] = if cfg!(target_vendor = "apple") { "config-\u{e9}".as_bytes() } else { b"config-\xff" };
-    let config = root.join(std::ffi::OsStr::from_bytes(name));
-    write(&config.join("fonts.conf"), "<fontconfig><dir>/configured/fonts</dir></fontconfig>");
+    // The folder a lossy conversion of the name would read instead.
+    write(&root.join("config-\u{FFFD}/fonts.conf"), "<fontconfig><dir>/lossy/fonts</dir></fontconfig>");
+    let config = root.join(std::ffi::OsStr::from_bytes(b"config-\xff"));
     let mut env = linux_env(&root);
-    env.fontconfig_path = Some(config.into_os_string());
-    assert_eq!(fontconfig_dirs(&env), [root.join("configured/fonts")]);
+    env.fontconfig_path = Some(config.clone().into_os_string());
+    // Apple may reject this name with EILSEQ; the search must not read the lossy folder.
+    match std::fs::create_dir(&config) {
+        Ok(()) => {
+            write(&config.join("fonts.conf"), "<fontconfig><dir>/configured/fonts</dir></fontconfig>");
+            assert_eq!(fontconfig_dirs(&env), [root.join("configured/fonts")]);
+        }
+        Err(refused) if cfg!(target_vendor = "apple") && refused.raw_os_error() == Some(92) => {
+            assert_eq!(fontconfig_dirs(&env), Vec::<PathBuf>::new());
+        }
+        Err(refused) => panic!("creating {config:?}: {refused}"),
+    }
 }
 
 #[cfg(unix)]
