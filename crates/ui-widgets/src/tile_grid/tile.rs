@@ -1690,7 +1690,8 @@ impl Tile<'_> {
             let title_layout = draw.layout(&title, title_area.width());
             let title_x =
                 if centered { title_area.center().x - title_layout.size().x / 2.0 } else { Self::text_x(title_area, title_layout.size().x, cx) };
-            draw.galley(egui::pos2(title_x, title_area.top()), &title_layout);
+            let title_y = if centered { title_area.top() } else { icon.center().y - title_layout.size().y / 2.0 };
+            draw.galley(egui::pos2(title_x, title_y), &title_layout);
             self.caption_rect = Some(title_area);
         }
         if !centered {
