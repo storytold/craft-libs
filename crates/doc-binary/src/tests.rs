@@ -745,6 +745,81 @@ fn character_formatting_applied() {
     assert!(p.runs.first().is_some_and(|r| r.props.bold.is_none()));
 }
 
+/// storytold/wordcraft#7131: `sprmCBrc80` and `sprmCBrc` are one border around the run, as DOCX
+/// `w:bdr` is. Both the Word 97 (Brc80) and the newer (BrcOperand) storage forms are read.
+#[test]
+fn character_border_from_sprm_cbrc() {
+    use craft_wordmodel::props::BorderStyle as S;
+    for border_sprm in [
+        (0x6865u16, [8u8, 1, 0, 0].as_slice()),                // sprmCBrc80: Brc80, single, 1 pt
+        (0xCA72u16, [8u8, 0, 0, 0, 0, 8, 1, 0, 0].as_slice()), // sprmCBrc: cb + Brc
+    ] {
+        let (op, operand) = border_sprm;
+        let spec = RichSpec {
+            text: "boxed plain\r",
+            styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+            fonts: vec!["Times New Roman"],
+            chpx_runs: vec![(0, grpprl(&[(op, operand)])), (6, Vec::new())],
+            papx_entries: vec![(0, 0, Vec::new())],
+        };
+        let doc = read(&rich_doc(&spec)).expect("opens");
+        let p = para0(&doc);
+        assert_eq!(p.text, "boxed plain");
+        let b = p.props_of_char(0).border.expect("the boxed run keeps its character border");
+        assert_eq!((b.style, b.width, b.space), (S::Single, 1.0, 0.0), "sprm {op:#06x}");
+        assert!(p.props_of_char(7).border.is_none(), "the plain run has no border");
+    }
+}
+
+/// A `[0,0,0,0]` `sprmCBrc80` is an explicit removal: the decoded no-border value stays on the
+/// run's props (resolution drops it there) instead of reading as absent and inheriting a style
+/// border.
+#[test]
+fn an_explicit_char_border_removal_is_kept_as_a_no_draw_border() {
+    for border_sprm in [
+        (0x6865u16, [0u8, 0, 0, 0].as_slice()),                // sprmCBrc80: Brc80, no border
+        (0xCA72u16, [8u8, 0, 0, 0, 0, 0, 0, 0, 0].as_slice()), // sprmCBrc: cb + Brc, no border
+    ] {
+        let (op, operand) = border_sprm;
+        let spec = RichSpec {
+            text: "plain boxed\r",
+            styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+            fonts: vec!["Times New Roman"],
+            chpx_runs: vec![(0, grpprl(&[(op, operand)])), (5, Vec::new())],
+            papx_entries: vec![(0, 0, Vec::new())],
+        };
+        let doc = read(&rich_doc(&spec)).expect("opens");
+        let p = para0(&doc);
+        let b = p.props_of_char(0).border.expect("the removal run keeps its decoded border");
+        assert_eq!(b.style, craft_wordmodel::props::BorderStyle::None, "a no-draw border, not a drawn one (sprm {op:#06x})");
+        assert!(p.props_of_char(5).border.is_none(), "the untouched run has no border of its own");
+    }
+}
+
+/// A malformed character-border operand (a `sprmCBrc` whose cb is not 8) is ignored: a
+/// border already on the run stays.
+#[test]
+fn a_malformed_char_border_operand_leaves_the_run_border_alone() {
+    use craft_wordmodel::props::BorderStyle as S;
+    for bad in [
+        (0xCA72u16, [7u8, 0, 0, 0, 0, 8, 1, 0].as_slice()), // sprmCBrc, cb is not 8
+        (0xCA72u16, [3u8, 0, 0, 0].as_slice()),             // sprmCBrc, cb is not 8, too short
+    ] {
+        let (op, operand) = bad;
+        let spec = RichSpec {
+            text: "boxed plain\r",
+            styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+            fonts: vec!["Times New Roman"],
+            chpx_runs: vec![(0, grpprl(&[(0x6865u16, [8u8, 1, 0, 0].as_slice()), (op, operand)])), (6, Vec::new())],
+            papx_entries: vec![(0, 0, Vec::new())],
+        };
+        let doc = read(&rich_doc(&spec)).expect("opens");
+        let p = para0(&doc);
+        let b = p.props_of_char(0).border.expect("the malformed operand leaves the border");
+        assert_eq!((b.style, b.width), (S::Single, 1.0), "sprm {op:#06x}");
+    }
+}
+
 #[test]
 fn font_and_size_from_style_and_direct() {
     let spec = RichSpec {
