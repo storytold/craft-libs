@@ -1,5 +1,6 @@
 #![allow(clippy::type_complexity)] // The tests came from an app whose lints allow this.
 use super::*;
+use craft_wordmodel::props::CharProps;
 
 fn texts(f: &Flow) -> Vec<String> {
     f.blocks
@@ -1409,6 +1410,8 @@ fn old_formatting_in_a_code_paragraph_has_the_code_font() {
         base: Fmt::default(),
         sections: Vec::new(),
         sect_i: 0,
+        para_styles: std::collections::HashMap::new(),
+        style_bases: std::collections::HashMap::new(),
     };
     let mut out = String::new();
     w.para(&p, false, None, "\\par", &mut out);
@@ -1439,6 +1442,8 @@ fn many_distinct_fonts_colours_and_authors_take_constant_steps_each() {
         base: Fmt::default(),
         sections: Vec::new(),
         sect_i: 0,
+        para_styles: std::collections::HashMap::new(),
+        style_bases: std::collections::HashMap::new(),
     };
     let mut out = String::new();
     let steps = crate::write::lookup_steps(|| w.para(&p, false, None, "\\par", &mut out));
@@ -2434,4 +2439,103 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
             .unwrap();
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
+}
+
+/// A paragraph's own spacing and indents (Ariadne's first-line indent and margins) reach the
+/// RTF, not only its style's.
+#[test]
+fn export_writes_direct_paragraph_spacing_and_indents() {
+    use craft_wordmodel::props::LineSpacing;
+    let mut p = craft_wordmodel::Paragraph::with_text("Indented", CharProps::default());
+    p.props.space_before = Some(6.0);
+    p.props.space_after = Some(7.5);
+    p.props.indent_left = Some(36.0);
+    p.props.indent_right = Some(18.0);
+    p.props.indent_first = Some(-18.0);
+    p.props.line_spacing = Some(LineSpacing::Multiple(1.5));
+    let rtf = export(&doc_with(vec![p], Vec::new()));
+    for word in ["\\sb120", "\\sa150", "\\li720", "\\ri360", "\\fi-360", "\\sl360", "\\slmult1"] {
+        assert!(rtf.contains(word), "{word} missing: {rtf}");
+    }
+}
+
+/// The document's own paragraph styles (a theme's Body, heading size and colour) become the
+/// stylesheet, and its paragraphs point at them, instead of the fixed slots.
+#[test]
+fn export_uses_the_documents_paragraph_styles() {
+    use craft_wordmodel::props::LineSpacing;
+    use craft_wordmodel::styles::{Style, StyleKind, StyleSheet};
+    let style = |id: &str, name: &str, para: craft_wordmodel::props::ParaProps, chr: CharProps| Style {
+        id: id.into(),
+        name: name.into(),
+        kind: StyleKind::Paragraph,
+        based_on: Some("Body".into()),
+        para,
+        chr,
+        ..Default::default()
+    };
+    let body = style(
+        "Body",
+        "Body",
+        craft_wordmodel::props::ParaProps {
+            indent_first: Some(18.0),
+            space_after: Some(6.0),
+            line_spacing: Some(LineSpacing::Multiple(1.4)),
+            ..Default::default()
+        },
+        CharProps { font: Some("Georgia".into()), size: Some(11.0), ..Default::default() },
+    );
+    let heading = style(
+        "Heading1",
+        "Heading 1",
+        craft_wordmodel::props::ParaProps { space_before: Some(12.0), outline_level: Some(0), ..Default::default() },
+        CharProps {
+            font: Some("Georgia".into()),
+            size: Some(18.0),
+            bold: Some(true),
+            color: Some(craft_wordmodel::TextColor::Rgb(Rgb(0x33, 0x66, 0x99))),
+            ..Default::default()
+        },
+    );
+    let pull = style(
+        "PullQuote",
+        "Pull Quote",
+        craft_wordmodel::props::ParaProps { indent_left: Some(36.0), ..Default::default() },
+        CharProps { italic: Some(true), ..Default::default() },
+    );
+    let mut sheet = StyleSheet::empty();
+    sheet.styles = vec![heading, body, pull];
+
+    let mut h = craft_wordmodel::Paragraph::with_text("Head", CharProps::default());
+    h.props.style = Some("Heading1".into());
+    let mut b = craft_wordmodel::Paragraph::with_text("Body", CharProps::default());
+    b.props.style = Some("Body".into());
+    let mut q = craft_wordmodel::Paragraph::with_text("Pull", CharProps::default());
+    q.props.style = Some("PullQuote".into());
+    let mut doc = doc_with(vec![h, b, q], Vec::new());
+    doc.styles = sheet.into();
+    let rtf = export(&doc);
+    // The theme's Heading 1: 18 pt (36 half-points) and its colour, not the fixed 20 pt.
+    assert!(rtf.contains("\\s1"), "{rtf}");
+    assert!(rtf.contains("\\fs36"), "{rtf}");
+    assert!(rtf.contains("\\cf1") && rtf.contains("\\red51\\green102\\blue153"), "{rtf}");
+    assert!(!rtf.contains("\\fs40"), "fixed heading size won: {rtf}");
+    // The theme's Body is the document's Normal: its first-line indent and spacing are in s0,
+    // and the body paragraph uses that entry.
+    assert!(rtf.contains("\\pard\\plain\\s0"), "{rtf}");
+    assert!(rtf.contains("\\fi360"), "{rtf}");
+    assert!(rtf.contains("\\sa120"), "{rtf}");
+    assert!(rtf.contains("\\sl336"), "{rtf}");
+    // A style outside the fixed slots follows from 10 and the paragraph uses it.
+    assert!(rtf.contains("\\s10") && rtf.contains("Pull Quote;"), "{rtf}");
+}
+
+/// A list paragraph's own indents are written after the list reference, so the level's defaults
+/// do not replace them on the round trip.
+#[test]
+fn a_list_paragraph_keeps_the_indent_it_set() {
+    let d = import(br"{\rtf1\ansi\pard\ls1\ilvl0\li1440\fi-200 Item\par}").unwrap();
+    let again = import(export(&d).as_bytes()).unwrap();
+    let ind = |d: &Document| d.body.iter().find_map(|b| b.as_para()).map(|p| (p.props.indent_left, p.props.indent_first)).unwrap();
+    assert_eq!(ind(&again), ind(&d));
 }
