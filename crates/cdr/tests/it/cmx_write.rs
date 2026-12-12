@@ -2,7 +2,8 @@
 //! drawing, and what it can't hold is refused or reported.
 
 use craft_cdr::model::{
-    Cap, Color, Drawing, Flags, Geometry, Join, Layer, LayerKind, Matrix, Object, Outline, Page, Path, Pt, Segment, Shape, SubPath,
+    Align, Blend, Cap, Color, Drawing, Flags, Geometry, Join, Layer, LayerKind, Matrix, Object, Outline, Page, Paragraph, Path, Pt, Run, Segment,
+    Shape, SubPath, Text,
 };
 use craft_cdr::{Error, Limits, MAX_CURVE_POINTS, Written, is_cmx, read_cmx};
 use proptest::prelude::*;
@@ -17,7 +18,7 @@ fn layer(name: &str, objects: Vec<Object>) -> Layer {
 }
 
 fn drawing(pages: Vec<Page>) -> Drawing {
-    Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: Vec::new() }
+    Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: Vec::new(), left_out: Default::default() }
 }
 
 fn square(x: f64, y: f64, side: f64) -> Geometry {
@@ -457,6 +458,26 @@ fn hidden_art_is_left_out_and_what_the_file_cant_hold_is_reported() {
     let mut master = one_shape(plain());
     master.master = vec![layer("Master", vec![Object::Shape(Box::new(plain()))])];
     assert!(write_cmx(&master).unwrap().left_out, "a master layer");
+}
+
+/// Text is left out, and the shapes beside it are written.
+#[test]
+fn text_is_left_out() {
+    let plain = Shape::new(square(0.0, 0.0, 1.0), Matrix::IDENTITY, Some(Color::Gray(0.5)), None);
+    let run = Run { text: "A".into(), font: None, size: Some(12.0), weight: 400, italic: false, fill: None, outline: None };
+    let text = Text {
+        frame: None,
+        matrix: Matrix::IDENTITY,
+        paragraphs: vec![Paragraph { align: Align::None, runs: vec![run] }],
+        opacity: 1.0,
+        blend: Blend::Normal,
+        flags: Flags::default(),
+    };
+    let d = drawing(vec![Page { size: None, layers: vec![layer("L", vec![Object::Text(Box::new(text)), Object::Shape(Box::new(plain))])] }]);
+    let w = write_cmx(&d).unwrap();
+    assert!(w.left_out);
+    let back = read_cmx(&w.bytes, Limits::default()).unwrap();
+    assert!(matches!(back.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]));
 }
 
 #[test]

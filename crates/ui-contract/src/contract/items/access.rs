@@ -1,7 +1,7 @@
 //! AccessKit nodes and requests of item rows, section rows and toggle cells.
 
 use super::{ITEM_NODE, ItemsHooks, Placement, TOGGLE_CELL, key_hash, section_part};
-use crate::contract::collection::{ActivateOn, CollectionEvent, LeadSource, OpenChange};
+use crate::contract::collection::{ActivateOn, CollectionEvent, ContextMenuRequest, LeadSource, OpenChange};
 use crate::contract::cx::Pointer as _;
 use crate::contract::{Collection, Cx};
 use crate::runtime::access::{self, Role};
@@ -11,13 +11,16 @@ use egui::{Context, Id, Rect};
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The access sub-node of each toggle cell of row `(at, key)`, named by its cell, else by its column's header, and carrying its state,
-    /// below the row's node for the cell, else the row's node `item`; an AccessKit click on it reaches `toggle_by_access`.
+    /// below the row's node for the cell, else the row's node `item`, clamped into the row's `clip`. An AccessKit click
+    /// on it reaches `toggle_by_access`. A cell the row recorded a whole key for is keyed with it; otherwise a row keyed
+    /// `row_key` keys each cell `<row key>.<part>`: the column's
+    /// [`automation_part`](crate::contract::ToggleColumn::automation_part), else its key.
     pub(super) fn report_toggle_cells(
         &self,
         ctx: &Context,
-        (id, item): (Id, Id),
+        (id, item, row_key): (Id, Id, Option<&str>),
         (at, key): (usize, &C::Key),
-        (cells, enabled): (&[(ColumnKey, Rect)], bool),
+        (cells, clip, enabled): (&[(ColumnKey, Rect)], Rect, bool),
         env: &crate::runtime::env::EnvView<'_>,
     ) {
         for (column, toggle) in self.header.toggle_columns() {
@@ -32,6 +35,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             node.name = access::Name::Text(cell.name);
             node.flags.set(crate::style::Flags::CHECKED, self.source.toggled(at, &column));
             node.flags.set(crate::style::Flags::MIXED, cell.mixed);
+            if let Some(whole) = cell.key {
+                node.full_key(whole);
+            } else if let Some(row) = row_key {
+                let part = column.part();
+                node.full_key(access::part_key(row, toggle.automation_part.unwrap_or(&part)));
+            }
             if let Some(chord) = toggle.key {
                 node.shortcut(chord.display(crate::runtime::windows::os_of(ctx)));
             }
@@ -40,9 +49,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 component: "",
                 node: &node,
                 rect: *rect,
+                clip,
                 enabled: enabled && self.source.enabled(at) && self.toggle_open(at, &column),
                 focusable: false,
                 clickable: enabled && self.source.enabled(at) && self.toggle_open(at, &column),
+                // The cell is part of its row, whose menu it opens (`toggle_by_access`).
+                context_menu: enabled && self.source.enabled(at),
                 active: false,
                 face: None,
                 label: "",
@@ -53,8 +65,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// The collection's node for the section row `at` that the component does not lay out itself: a heading named by
-    /// the row's text, expandable when it has children, that serves Click, Expand and Collapse.
-    pub(super) fn report_section_node(&self, ctx: &Context, id: Id, at: usize, rect: Rect, enabled: bool) {
+    /// the row's text, expandable when it has children, that serves Click, Expand and Collapse. Its bounds are the row's
+    /// `rect` clamped into the rows' `clip`.
+    pub(super) fn report_section_node(&self, ctx: &Context, id: Id, at: usize, (rect, clip): (Rect, Rect), enabled: bool) {
         let mut node = access::SubNode::new(section_part(&self.source.key(at)), Role::HEADING);
         node.name = access::Name::Text(self.source.text(at).map(|text| text.into_owned()).unwrap_or_default());
         node.level(self.source.depth(at) + 1);
@@ -66,9 +79,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             component: "",
             node: &node,
             rect,
+            clip,
             enabled: enabled && self.source.enabled(at),
             focusable: false,
             clickable: enabled && self.source.enabled(at),
+            context_menu: false,
             active: false,
             face: None,
             label: "",
@@ -80,8 +95,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// AccessKit requests on an item or section row's collection node (`report_section_node`), while the collection
     /// and row are enabled: Focus moves the lead to the row and key focus to the collection; Click also picks an item
     /// and activates it when the collection activates on click, or activates a section it does not select. Expand and
-    /// Collapse open and close rows with children. Scroll Into View brings the row into view without moving the lead or
-    /// focus. If the collection scrolls itself, the outer scroll owner then shows the row's visible piece.
+    /// Collapse open and close rows with children. Scroll Into View, which a disabled row takes too so a screen reader
+    /// can still reach it, brings the row into view without moving the lead or focus. If the collection scrolls itself, the outer scroll owner then shows the row's visible piece.
     pub(super) fn node_by_access(
         &mut self,
         comp: &C,
@@ -91,7 +106,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         place: Placement,
     ) {
         use craft_behavior::AccessAction;
-        if !cx.core.resolved.enabled || !cx.core.intents.has_targeted_access() {
+        let enabled = cx.core.resolved.enabled;
+        if !cx.core.intents.has_targeted_access() {
             return;
         }
         let (_, built) = self.built(layout, place.rect, place.offset, self.xf);
@@ -120,7 +136,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let Some(at) = request.target.and_then(|part| rows.iter().find(|(held, _)| *held == part)).map(|(_, at)| *at) else {
                 continue;
             };
-            if !self.source.enabled(at) {
+            if request.action != AccessAction::ScrollIntoView && !(enabled && self.source.enabled(at)) {
                 continue;
             }
             let key = self.source.key(at);
@@ -142,9 +158,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         }
                     }
                 }
+                AccessAction::ShowContextMenu => self.menu_by_access(cx, layout, place, at, None),
                 AccessAction::ScrollIntoView => {
                     self.reveal_with(layout, at);
-                    if self.scrolls {
+                    // In a view's body the view pans to the row (`reveal_with`); the rows' clipped rect would undo it.
+                    if self.scrolls && !self.in_view {
                         self.reveal_around = Some(at);
                     }
                 }
@@ -159,13 +177,29 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// An AccessKit click on a toggle cell's sub-node flips that cell, as a click on it does.
+    /// The context menu of row `at` (in `column`, for a cell's request) asked through AccessKit, not of the lead: the
+    /// row becomes the lead first.
+    fn menu_by_access(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, place: Placement, at: usize, column: Option<ColumnKey>) {
+        let key = self.source.key(at);
+        if self.lead.key.as_ref() != Some(&key) {
+            self.move_lead(at, LeadSource::Keys);
+        }
+        let rect = self.screen(layout, place.rect, at, place.offset, place.rtl);
+        crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
+        let spot = self.on_screen(rect.left_bottom());
+        self.ask_menu(ContextMenuRequest { key, at: spot, column, part: None, pointer: None });
+    }
+
+    /// An AccessKit click on a toggle cell's sub-node flips that cell, as a click on it does; its context-menu action
+    /// opens the row's menu in that cell's column, as a secondary click on the cell does.
     pub(super) fn toggle_by_access(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, place: Placement) {
+        use craft_behavior::AccessAction;
         if !cx.core.resolved.enabled {
             return;
         }
         let wanted = |request: &craft_behavior::AccessRequest| {
-            request.action == craft_behavior::AccessAction::Click && request.target.is_some_and(|part| part.key == TOGGLE_CELL)
+            matches!(request.action, AccessAction::Click | AccessAction::ShowContextMenu)
+                && request.target.is_some_and(|part| part.key == TOGGLE_CELL)
         };
         while let Some(request) = cx.core.intents.take_access_where(wanted) {
             let Some(part) = request.target else { continue };
@@ -181,8 +215,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         .map(|(column, toggle)| (at, column, toggle))
                 })
             });
-            if let Some((at, column, toggle)) = found {
-                self.flip_toggle(cx, at, column, toggle);
+            match found {
+                Some((at, column, _)) if request.action == AccessAction::ShowContextMenu => {
+                    self.menu_by_access(cx, layout, place, at, Some(column));
+                }
+                Some((at, column, toggle)) => {
+                    self.flip_toggle(cx, at, column, toggle);
+                }
+                None => {}
             }
         }
     }

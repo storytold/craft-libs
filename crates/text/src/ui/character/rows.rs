@@ -364,6 +364,8 @@ pub(crate) struct FamilyField {
     pub edits: Vec<EditEvent<CharacterChange>>,
     /// What this pass did to the live preview: the family under the pointer or keyboard row in the open list.
     pub preview: Preview<String>,
+    /// The style the preview shows while the lead is on a style row of an expanded family.
+    pub preview_style: Option<String>,
     /// The family the pointer or keyboard rested on in the open list.
     pub rested: Option<String>,
     /// The picker's id this pass; `None` without a picker.
@@ -446,7 +448,14 @@ pub(crate) fn family_field_keyed(
         if let Some(style) = out.picked_style {
             edits.push(picked_event(CharacterChange::Style(style), words.style.as_str()));
         }
-        return FamilyField { edits, preview: out.preview, rested: out.rested, picker: Some(id), host_picked: out.host_picked };
+        return FamilyField {
+            edits,
+            preview: out.preview,
+            preview_style: out.preview_style,
+            rested: out.rested,
+            picker: Some(id),
+            host_picked: out.host_picked,
+        };
     }
     let entries = string_entries(families.iter().map(|name| (name.clone(), name.clone())));
     let shown = Field::new(words.family.clone()).side(hidden_side()).show(ui, |ui, _| {

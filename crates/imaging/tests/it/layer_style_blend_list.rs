@@ -77,3 +77,25 @@ fn blending_options_can_offer_a_mode_excluded_from_effects() {
     assert!(option(&legacy, "Multiply").is_some());
     assert!(option(&legacy, "Pass Through").is_none());
 }
+
+/// Picking another page in the list leaves the dialog's frame and its buttons where they were: the body is as large as
+/// its largest page, an effect not added yet included.
+#[trial]
+fn switching_pages_keeps_the_dialog_size() {
+    let (mut fixture, host) = fixture(dialog(LayerStylePage::Blending, "Normal"));
+    let frame = |fixture: &Fixture| fixture.by_role(Role::DIALOG).first().map(|dialog| dialog.rect).expect("the dialog shows");
+    let ok = |fixture: &Fixture| fixture.by_label("OK").expect("the OK button").rect;
+    let (dialog_at, ok_at) = (frame(&fixture), ok(&fixture));
+    for label in ["Color Overlay", "Drop Shadow", "Bevel & Emboss", "Styles", "Blending Options"] {
+        let row = fixture
+            .by_role(Role::LIST_ITEM)
+            .into_iter()
+            .find(|target| name(fixture.tree(), target.node) == Some(label))
+            .unwrap_or_else(|| panic!("the {label} row"));
+        fixture.click(&row).settle();
+        assert_eq!(frame(&fixture), dialog_at, "the dialog keeps its place and size on {label}");
+        assert_eq!(ok(&fixture), ok_at, "OK stays put on {label}");
+    }
+    let page = host.borrow().get::<HostedLayerStyle>().map(|dialog| dialog.draft().page);
+    assert_eq!(page, Some(LayerStylePage::Blending), "the clicks switched pages");
+}

@@ -8,6 +8,7 @@ use crate::buttons::Button;
 use crate::contract::{Politeness, Show as _, clicked};
 use crate::display::{Shade, Text};
 use crate::primitives::IconSpec;
+use crate::runtime::commands::{CommandState, CommandStates};
 use crate::runtime::env::{Label, WindowKey};
 use crate::runtime::toast;
 use crate::testing::{Drive, StoryData, StoryOutput, stage, story};
@@ -75,6 +76,67 @@ fn notice_centred(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// An empty state whose actions stand one under the other, as wide as the widest (`CentredActions::Column`,
+/// FilmCraft's).
+#[story(Notice<'static>, covers = [], drive = Drive::Never)]
+fn notice_centred_actions_column(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Notice::new(Tone::Neutral, "Create a caption track or import a caption file.")
+        .layout(NoticeLayout::Centred)
+        .centred_actions(super::CentredActions::Column)
+        .icon(NoticeIcon::Custom(IconSpec::svg(IconId::new("image"))))
+        .title("Add captions")
+        .action(NoticeAction::new("Create new caption track"))
+        .action(NoticeAction::new("Import captions file\u{2026}"))
+        .show(ui)
+        .into()
+}
+
+/// A feature's empty state (`EmptyStateLook::Feature`, set at the app's root; FilmCraft's): a larger picture, the
+/// title in the heading role and wider buttons.
+#[story(Notice<'static>, covers = [], drive = Drive::Never, title = "Feature empty state")]
+fn notice_centred_feature(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::EmptyStateLook::Feature);
+        },
+        |ui| {
+            Notice::new(Tone::Neutral, "Create a caption track or import a caption file.")
+                .layout(NoticeLayout::Centred)
+                .centred_actions(super::CentredActions::Column)
+                .icon(NoticeIcon::Custom(IconSpec::svg(IconId::new("image"))))
+                .title("Add captions")
+                .action(NoticeAction::new("Create new caption track"))
+                .action(NoticeAction::new("Import captions file\u{2026}"))
+                .show(ui)
+                .into()
+        },
+    )
+}
+
+/// The command shown unavailable in the notice story.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::CommandSet)]
+#[command(prefix = "noticeStory", story)]
+#[non_exhaustive]
+pub(crate) enum NoticeStoryCommand {
+    /// Generates content for an open document.
+    #[command(label = "Generate")]
+    Generate,
+}
+
+fn notice_command_states(states: &mut CommandStates) {
+    states.set(NoticeStoryCommand::Generate, CommandState::new().enabled(false).hint("Open a document first"));
+}
+
+#[story(Notice<'static>, covers = [], drive = Drive::Never, commands = notice_command_states)]
+fn notice_command_action_disabled(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Notice::new(Tone::Neutral, "Generate content for the document.")
+        .layout(NoticeLayout::Centred)
+        .action(NoticeAction::command(NoticeStoryCommand::Generate))
+        .show(ui)
+        .into()
+}
+
 /// An app's start screen: the brand title with its byline, a description, two actions, a drop hint and a footer.
 #[story(Notice<'static>, covers = [], drive = Drive::Never)]
 fn notice_brand(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
@@ -122,6 +184,19 @@ fn notice_center(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     output.into()
 }
 
+#[story(NoticeCenter, covers = [], drive = Drive::Never)]
+fn notice_center_keyed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let ctx = ui.ctx().clone();
+    let window = WindowKey::new("notice-center-keyed-story");
+    if toast::cards(&ctx, &window).is_empty() {
+        let notice = PostedNotice::new("Settings restored").action("Review").automation_key("settings.notice").action_key("review").sticky();
+        let _ = NoticeCenter::new().window(window.clone()).post(&ctx, &notice, &[]);
+    }
+    let area = stage(ui);
+    ToastStack::show(ui, &window, area);
+    NoticeCenter::new().window(window).show(ui).into()
+}
+
 /// A notice with a title, a message, its own action and Don't Show Again in the bottom corner of the story's stage. It
 /// stays until closed, and comes back once closed.
 #[story(NoticeCenter, covers = [], drive = Drive::Never)]
@@ -142,6 +217,25 @@ fn notice_center_with_message(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let area = stage(ui);
     ToastStack::show(ui, &window, area);
     output.into()
+}
+
+/// A decision notice (`PostedNotice::card`) in the bottom corner of the story's stage: a floating card with its action
+/// and Close as buttons. It stays until closed, and comes back once closed.
+#[story(NoticeCenter, covers = [], drive = Drive::Never)]
+fn notice_center_decision(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let ctx = ui.ctx().clone();
+    let window = WindowKey::new("notice-center-decision-story");
+    if toast::cards(&ctx, &window).is_empty() {
+        let notice = PostedNotice::new("Safe graphics mode")
+            .card()
+            .message("An earlier start failed with the default graphics.")
+            .action("Use Default Graphics")
+            .sticky();
+        let _ = NoticeCenter::new().window(window.clone()).post(&ctx, &notice, &[]);
+    }
+    let area = stage(ui);
+    ToastStack::show(ui, &window, area);
+    NoticeCenter::new().window(window).show(ui).into()
 }
 
 /// A neutral toast, a warning with ten lines and an error in the bottom corner of the story's stage.

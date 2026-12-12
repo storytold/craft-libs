@@ -16,7 +16,7 @@ use crate::contract::overlay::{PlacementChange, PlacementKind, Popup, ResizeEdge
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderEdge, HeaderParts, HeaderRegion, Inner, MeasureCx,
     Mount, NoValue, OsFiles, Outcome, Overlay, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, Sizing,
-    WordSetCx as _,
+    WindowKeys, WordSetCx as _,
 };
 use crate::display::Icon;
 use crate::primitives::IconSpec;
@@ -70,7 +70,7 @@ pub struct FloatingGroupStyle {
 }
 
 /// The column a dock's floating window holds. The window's title row is the column's bar: it shows the column's
-/// double arrow at the end on `edge`, and a collapsed column shows against that edge of the window's rect.
+/// double arrow at its end, and a collapsed column shows against the `edge` of the window's rect.
 ///
 /// A column whose content fixes its height ([`held`](Self::held)) shows at that height whatever the rect's, and the
 /// rect keeps its own height for when the content no longer fixes it: a column collapsed to icons, and one whose
@@ -258,7 +258,7 @@ impl Outcome for FloatingGroupOutput {
 /// - Minimized: only the title row shows, at the width of the rect, and the edges do not resize. The rect given to
 ///   `new` keeps the height the group has when restored.
 /// - Column: a dock window holds one column ([`column`](FloatingGroup::column)); its title row is the column's bar,
-///   with the double arrow at the end the window keeps to. While the column is collapsed the group shows at the
+///   with the double arrow at its end. While the column is collapsed the group shows at the
 ///   collapsed size against that edge of the rect, its title row shows no actions (the band and the double arrow;
 ///   a context request on the band opens the menu), its sides resize its width within the column's widths (reported
 ///   in [`FloatingGroupOutput::collapsed_width`]) while its height stays the icons', and the rect keeps its size. A
@@ -423,6 +423,21 @@ impl<'a> FloatingGroup<'a> {
         .label(title)
     }
 
+    /// The script names of the window's move band and resize grips, which a dock area resolves from its host
+    /// (`DockPanels::source_key`): the body step keys the nodes of the parts it stands; without them they carry none.
+    /// The move band reports its named node only with a key to carry: a window without keys (a `PaneArea` pane) keeps
+    /// its band a bare drag part, so its title row's only buttons are its actions.
+    #[must_use]
+    pub fn keys(mut self, keys: WindowKeys) -> Self {
+        if keys.band.is_some()
+            && let Some(word) = <DockWords as craft_i18n::WordSet>::word("floatingGroup.move")
+        {
+            self.props = self.props.move_name(Label::from(word));
+        }
+        self.props = self.props.window_keys(keys);
+        self
+    }
+
     /// The group is the floating window of the dock model that holds `anchor`: a move by its title starts a
     /// window-unit drag, so the dock marks where the window would dock while it moves and docks it on release.
     #[must_use]
@@ -572,10 +587,10 @@ impl<'a> FloatingGroup<'a> {
         Rect::from_min_size(self.rect.min, self.frame_limits().clamp(self.rect.size()))
     }
 
-    /// The double arrow's square at the end of the title row the window keeps to.
+    /// The end of the title row that holds the double arrow's square. `None`: the row shows no double arrow.
     fn chevron_edge(&self) -> Option<HeaderEdge> {
-        let column = self.column.filter(|column| column.arrow.shown() && !self.grip)?;
-        Some(if column.edge == DockEdge::End { HeaderEdge::End } else { HeaderEdge::Start })
+        self.column.filter(|column| column.arrow.shown() && !self.grip)?;
+        Some(HeaderEdge::End)
     }
 }
 
@@ -675,11 +690,10 @@ impl Component for FloatingGroup<'_> {
 }
 
 impl Container for FloatingGroup<'_> {
-    /// The double arrow's square at the end of the title row the window keeps to.
+    /// The double arrow's square at the end of the title row.
     fn header_parts(&self, _: &MeasureCx<'_, Self>) -> HeaderParts {
         match self.chevron_edge() {
-            Some(HeaderEdge::End) => HeaderParts::NONE.end(self.header),
-            Some(_) => HeaderParts::NONE.start(self.header),
+            Some(_) => HeaderParts::NONE.end(self.header),
             None => HeaderParts::NONE,
         }
     }

@@ -78,18 +78,49 @@ impl Reader<'_> {
         !defaults.is_empty()
     }
 
+    /// The default paragraph style must be called `Normal` in our model. A file in another
+    /// language names it in that language (`Normale`), and can have another style with the id
+    /// `Normal` too, from a template made in English: Word shows it as "[Normal]". Word formats a
+    /// paragraph that names no style, or one the file lacks, with the default, and one that names
+    /// `Normal`, or a style based on it, with that other style (measured in Word for Windows,
+    /// wordcraft#8064). So that one takes a free id, unless the file flags it the default too.
+    /// Styles are taken as [`Self::read_styles`] keeps them: a style defined again is its last
+    /// definition, and one with no id isn't kept.
+    fn call_the_default_paragraph_style_normal(&mut self, root: &El) {
+        let mut kept: Vec<(&str, &El)> = Vec::new();
+        let mut at: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for s in root.children("w:style").take(10_000) {
+            let Some(id) = s.attr("w:styleId").filter(|i| !i.is_empty()) else { continue };
+            match at.get(id) {
+                Some(&i) => kept[i].1 = s,
+                None => {
+                    at.insert(id, kept.len());
+                    kept.push((id, s));
+                }
+            }
+        }
+        let normal = at.get("Normal").map(|&i| kept[i].1);
+        let paragraph_default = |s: &El| s.attr("w:type").unwrap_or("paragraph") == "paragraph" && style_is_default(s);
+        // A character or table style with that id flagged its own kind's default isn't one.
+        if normal.is_some_and(paragraph_default) {
+            return;
+        }
+        let Some(id) = kept.iter().find(|&&(_, s)| paragraph_default(s)).map(|(id, _)| *id).filter(|id| *id != "Normal") else {
+            return;
+        };
+        if normal.is_some() {
+            // Ten thousand styles take at most ten thousand ids.
+            let Some(free) = (0..=10_000).map(|n| format!("Normal{n}")).find(|c| !at.contains_key(c.as_str())) else { return };
+            self.pc.alias.insert("Normal".into(), free);
+        }
+        self.pc.alias.insert(id.to_string(), "Normal".into());
+    }
+
     pub(super) fn read_styles(&mut self, path: &str) -> Result<(), DocxError> {
         /// Largest `w:latentStyles` kept (Word's has ~380 exceptions, ~40 KB).
         const MAX_LATENT_STYLES_XML: usize = 1 << 20;
         let Some(root) = self.xml(path)? else { return Ok(()) };
-        // The default paragraph style must be called `Normal` in our model.
-        let has_normal = root.children("w:style").any(|s| s.attr("w:styleId") == Some("Normal"));
-        if !has_normal
-            && let Some(def) = root.children("w:style").find(|s| s.attr("w:type") == Some("paragraph") && style_is_default(s))
-            && let Some(id) = def.attr("w:styleId")
-        {
-            self.pc.alias.insert(id.to_string(), "Normal".into());
-        }
+        self.call_the_default_paragraph_style_normal(&root);
         // Word in other languages names the TOC styles' ids in that language (`toc 1` is `Sumrio1`
         // in Portuguese): they take the engine's ids, which Update Table and the writer's TOC
         // recognise the entries by (#3889). Not when the file or an earlier style has that id.
@@ -362,6 +393,7 @@ impl Reader<'_> {
                     // `multilevel` is what the writer derives for the nine levels read here.
                     .filter(|v| matches!(*v, "singleLevel" | "hybridMultilevel"))
                     .map(str::to_string),
+                restart_after_section_break: a.attr("w15:restartNumberingAfterBreak").is_some_and(|v| matches!(v.trim(), "1" | "true" | "on")),
             });
         }
         let mut nums = Vec::new();
@@ -404,6 +436,11 @@ impl Reader<'_> {
 
     fn level(&self, l: &El, i: usize) -> Level {
         let mut lv = default_level(i);
+        // ISO/IEC 29500-1 §17.9.25: an omitted start is zero. A present but malformed
+        // value keeps the reader's existing fallback; authored levels still default to one.
+        if l.child("w:start").is_none() {
+            lv.start = 0;
+        }
         if let Some(s) = l.child_val("w:start").and_then(u32_of) {
             lv.start = s;
         }

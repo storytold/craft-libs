@@ -184,6 +184,8 @@ pub(crate) fn channel_slider<'a>(
         .step(rule.step)
         .field_decimals(FieldDecimals::Fixed(usize::from(rule.decimals)))
         .round_trip_f32(rule.round_trip_f32);
+    // A hue's 360° is written back as 0°, the same colour: that is not a change of the host's under a drag.
+    let field = if unit == ChannelUnit::Degrees && rule.range == (0.0..=360.0) && rule.track_range.is_none() { field.wraps() } else { field };
     let field = if rule.track_range.is_some() { field.numeric_range(rule.range.clone()) } else { field };
     let field = match unit {
         ChannelUnit::None => field,

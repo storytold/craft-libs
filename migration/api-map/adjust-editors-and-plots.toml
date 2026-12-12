@@ -33,7 +33,7 @@ name = "CurveRules"
 old = "craft_ui::composites::curve::CurveRules"
 new = "craft_imaging::ui::curve::CurveRules"
 status = "moved"
-note = "The point rules, unchanged."
+note = "The point rules have a domain field; can_delete, delete and deleted use the rules' domain."
 
 [[type]]
 name = "CurveChannel"

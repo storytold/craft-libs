@@ -71,7 +71,7 @@ craft_ui::words! {
         clipboard: "newDocument.clipboard" = "Clipboard";
         custom: "newDocument.custom" = "Custom";
         untitled: "newDocument.untitled" = "Untitled-1";
-        name: "newDocument.name" = "Name";
+        name: "newDocument.documentName" = "Document Name";
         width: "newDocument.width" = "Width";
         height: "newDocument.height" = "Height";
         width_unit: "newDocument.widthUnit" = "Width Unit";
@@ -98,7 +98,7 @@ craft_ui::words! {
         transparent: "newDocument.transparent" = "Transparent";
         custom_color: "newDocument.customColor" = "Custom…";
         custom_swatch: "newDocument.customSwatch" = "Custom background color";
-        /// The icon right of Name that opens the naming pane, and the pane's header.
+        /// The save icon right of Document Name that opens the naming pane, and the pane's header.
         save_preset_title: "newDocument.savePresetTitle" = "Save Document Preset";
         /// The naming pane's button that saves the preset.
         save_preset: "newDocument.savePreset" = "Save Preset";
@@ -197,6 +197,7 @@ struct Shared<'a, S: DocumentSettings> {
     untitled: &'a str,
     /// The host opened the settings ([`NewDocumentDialog::opening`]).
     host_opened: bool,
+    reset_saved_card: bool,
 }
 
 /// What the dialog keeps while it is open besides the settings: the open tab and card, the orientation, the Save
@@ -354,13 +355,13 @@ impl<S: DocumentSettings> Outcome for NewDocumentOutput<S> {
 const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Fixed(DETAILS_WIDTH)];
 
 /// The width of the details column, in points.
-const DETAILS_WIDTH: f32 = 310.0;
+const DETAILS_WIDTH: f32 = 276.0;
 
-/// The size the dialog opens at until the user resizes it, in points: 3:2.
-const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 720.0);
+/// The size the dialog opens at until the user resizes it, in points: 3:2, three cards to a row.
+const OPEN_SIZE: egui::Vec2 = egui::vec2(860.0, 570.0);
 
-/// The least size the user can resize the dialog to, in points.
-const LEAST_SIZE: egui::Vec2 = egui::vec2(900.0, 530.0);
+/// The least size the user can resize the dialog to, in points: as wide as it opens.
+const LEAST_SIZE: egui::Vec2 = egui::vec2(860.0, 530.0);
 
 /// The body of the dialog: the columns, then what they asked for.
 fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mut S, shared: &Shared<'_, S>) -> bool {
@@ -384,6 +385,9 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
         && tab != session.tab
     {
         session.tab = tab;
+        session.card = None;
+    }
+    if shared.reset_saved_card && session.tab == TabId::Saved {
         session.card = None;
     }
     let recents: Vec<S> = shared.recents.iter().filter(|recent| recent.fits()).cloned().collect();
@@ -608,6 +612,7 @@ pub struct NewDocumentDialog<'a, S: DocumentSettings = DocumentOptions> {
     title: Option<Label>,
     /// Paints a card's picture from the borrowed thumbnail store; see [`NewDocumentDialog::thumbnails`].
     pictures: Option<Box<PicturePainter<'a>>>,
+    reset_saved_card: bool,
 }
 
 impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
@@ -634,6 +639,7 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             tabs: DocumentTabs::default(),
             title: None,
             pictures: None,
+            reset_saved_card: false,
         }
     }
 
@@ -729,6 +735,7 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             tabs,
             title,
             pictures,
+            reset_saved_card,
         } = self;
         S::set_resolutions(&mut setup, print_resolution, screen_resolution);
         let recent_is_bound = recent_bound.is_some();
@@ -763,6 +770,7 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             units: &units,
             untitled: &untitled,
             host_opened: opening.is_some(),
+            reset_saved_card,
         };
 
         let mut dialog = FormDialog::new(title.unwrap_or_else(|| words.title.clone()), bound)
@@ -784,7 +792,8 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             dialog = dialog.opening(opening);
         }
         dialog = dialog.shaped(move |dialog| {
-            let dialog = dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE));
+            // The category tabs follow the title at once, with no rule between them.
+            let dialog = dialog.title_rule(false).resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE));
             match remember {
                 Some(key) => dialog.remember(key),
                 None => dialog,
@@ -849,6 +858,8 @@ pub struct HostedNewDocument<S: DocumentSettings = DocumentOptions> {
     open: bool,
     /// The saved presets the app gave, as the user left them.
     saved: PresetLibrary<S>,
+    /// Whether the selected Saved card needs to be recalculated on the next pass.
+    reset_saved_card: bool,
     /// The recent documents the app gave; the app adds the created one itself.
     recent: Vec<S>,
     /// The shown tab's id.
@@ -932,6 +943,7 @@ impl<S: DocumentSettings> HostedNewDocument<S> {
             requests: HostRequests::new(),
             open: true,
             saved: PresetLibrary::new(),
+            reset_saved_card: false,
             recent: Vec::new(),
             tab,
             events: Vec::new(),
@@ -983,6 +995,16 @@ impl<S: DocumentSettings> HostedNewDocument<S> {
     pub fn recent(mut self, list: Vec<S>) -> Self {
         self.recent = list;
         self
+    }
+
+    /// Replaces the Saved tab's library, for example after the host refuses a preset edit.
+    /// Keeps the draft settings and recalculates the selected Saved card on the next pass.
+    /// Discards pending edits to the previous library. Take any edits to process first with
+    /// [`take_preset_events`](Self::take_preset_events).
+    pub fn set_saved_presets(&mut self, library: PresetLibrary<S>) {
+        self.saved = library;
+        self.events.clear();
+        self.reset_saved_card = true;
     }
 
     /// The saved presets as the user left them.
@@ -1096,6 +1118,7 @@ impl<S: DocumentSettings> StackDialog for HostedNewDocument<S> {
         if let Some(setup) = &self.setup {
             dialog = dialog.setup(setup.clone());
         }
+        dialog.reset_saved_card = !measuring && std::mem::take(&mut self.reset_saved_card);
         let shown = dialog.show(ui);
         self.requests.extend(shown.requests);
         self.events.extend(shown.presets);

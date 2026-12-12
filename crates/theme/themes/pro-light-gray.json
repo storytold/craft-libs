@@ -39,5 +39,17 @@
     "text.muted": "#2e2e2e",
     "text.normal": "#141414",
     "text.on_accent": "#ffffff"
+  },
+  "apps": {
+    "photocraft": {
+      "light": {
+        "overlay.cursor": "#ffffff"
+      }
+    },
+    "vectorcraft": {
+      "light": {
+        "state.text_selection": "#378ef08c"
+      }
+    }
   }
 }

@@ -57,18 +57,35 @@ fn layout(d: &store::Obj, size: u64) -> Option<Pcm> {
     (frames.checked_mul(u64::from(block_align))? <= size).then_some(Pcm { frames, block_align })
 }
 
+/// How much of an embedded stream is read for a WAVE header's rate: enough for the RIFF header,
+/// an RF64 `ds64` chunk and the `fmt ` chunk, with room for small chunks before them.
+const HEADER_BYTES: u64 = 4096;
+
 fn error(message: impl ToString) -> Error {
     Error::Other(message.to_string())
 }
 
 impl Preview {
-    /// Parse editorial metadata from a seekable input. No embedded essence stream is opened.
+    /// Parse editorial metadata from a seekable input. No embedded essence is read, except the first
+    /// bytes of a stream whose sample rate only its WAVE header gives.
     pub fn open(reader: impl Read + Seek + Send + 'static, options: &ReadOptions, report: &mut Report) -> Result<Self> {
         let cf = CompoundFile::open_reader(reader, Limits::default()).map_err(error)?;
-        let mut streams = HashMap::new();
-        let root = store::read_tree(&cf, Some(&mut streams)).map_err(error)?;
+        let mut found = Vec::new();
+        let mut root = store::read_tree(&cf, Some(&mut found)).map_err(error)?;
+        let ancestors = super::classes::built_in_ancestors(&root);
+        let streams = store::essence_streams(found, |c| ancestors.get(c).copied().unwrap_or(*c)).map_err(error)?;
+        super::classes::resolve(&mut root);
+        // An embedded stream that is a whole WAVE file says its rate in its header. Only a source
+        // whose rate nothing else gives asks for it, and only the header's first bytes are read.
+        let rate = |id: &[u8; 32]| {
+            let entry = *streams.get(id)?;
+            let size = cf.entry(entry)?.size.min(HEADER_BYTES);
+            let mut head = Vec::new();
+            cf.copy_stream_range(entry, 0, size, &mut head).ok()?;
+            read::wave_rate(&head)
+        };
         let mut embedded = HashMap::new();
-        let document = read::document(&root, options, report, Some(&streams), |index, id, desc| {
+        let document = read::document(&root, options, report, Some(&streams), &rate, None, |index, id, desc| {
             if let Some(&entry) = streams.get(&id)
                 && let Some(e) = cf.entry(entry)
             {

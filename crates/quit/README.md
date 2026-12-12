@@ -87,8 +87,8 @@ itself borrows its open binding and cannot be hosted. It passes the answer to `a
 | `Cancelled` | Drops the guard. Nothing more closes, and a quit does not happen. |
 | `Finished` | Finishes the operation. For `CloseScope::Quit`, it drops the guard and sends the root window `ViewportCommand::Close`; with nothing unsaved, `intercept_close` lets that close go on and the app calls `quit()` as above. |
 
-- For `CloseScope::Revert`, the prompt asks Revert and Cancel, and Revert answers
-  `CloseAnswer::DontSave`. On `Discard(doc)` the app reloads `doc` from its file instead of closing
+- For `CloseScope::Revert`, the prompt asks Cancel and Revert, and Revert answers
+  `CloseAnswer::DontSave`. Enter does not answer it: Cancel has the focus first. On `Discard(doc)` the app reloads `doc` from its file instead of closing
   it, then calls `discarded()`.
 - `CloseAnswer::Cancel` ends the whole operation. Documents already closed stay closed.
 - `answer_all` applies one answer to every remaining document, Save included. A canceled Save As

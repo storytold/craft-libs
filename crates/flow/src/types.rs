@@ -489,6 +489,10 @@ pub struct FlowOpts {
     /// Lists with their identity and labels ([`ListInfo::list`], [`ListInfo::label`]; otherwise
     /// consecutive items form one list in the default look of its kind).
     pub lists: bool,
+    /// The numbering instance of each list paragraph ([`ListInfo::num`]), which
+    /// [`ListLabels`](crate::ListLabels) needs to write the labels as the document's numbering
+    /// shows them.
+    pub numbering: bool,
 }
 
 /// Base text size (points) a phonetic guide falls back to when the source states none: the
@@ -536,13 +540,18 @@ pub struct ListInfo {
     /// of one list share its number, wherever they are, and a different number starts another
     /// list. 0: not stated (consecutive items form one list).
     pub list: u32,
+    /// The numbering instance (`w:num`) the paragraph's list belongs to, when
+    /// [`FlowOpts::numbering`] asks for it: [`ListLabels`](crate::ListLabels) counts the labels
+    /// as the document's numbering does by it. 0: not kept, or a source that states none (a
+    /// format with no numbering instances, such as ODT).
+    pub num: u32,
     /// How the paragraph's level shows its number or bullet, when the source says.
     pub label: Option<Label>,
 }
 
 impl Default for ListInfo {
     fn default() -> Self {
-        ListInfo { ordered: false, level: 0, start: 1, list: 0, label: None }
+        ListInfo { ordered: false, level: 0, start: 1, list: 0, num: 0, label: None }
     }
 }
 
@@ -740,6 +749,28 @@ pub struct Group {
     pub id: Option<(u32, u32)>,
 }
 
+// Each span `Para::trim_with` looks at, moves or removes.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static TRIM_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` spans handled while trimming (tests check that they stay linear).
+fn trim_steps(n: usize) {
+    #[cfg(test)]
+    TRIM_STEPS.with(|steps| steps.set(steps.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
+/// Removes the first `k` spans, counting every span the removal removes or moves forward.
+fn remove_leading(inlines: &mut Vec<Inline>, k: usize) {
+    if k > 0 {
+        trim_steps(inlines.len());
+        inlines.drain(..k);
+    }
+}
+
 impl Para {
     pub fn new(kind: Kind) -> Para {
         Para { kind, ..Default::default() }
@@ -852,13 +883,21 @@ impl Para {
     pub fn trim_with(&mut self, start: &[char], end: &[char]) {
         // The leading spans that trim to nothing go in one `drain`: removing them one at a time
         // shifted the rest each time, quadratic in a run of separately formatted line breaks.
-        let k = self.inlines.iter().take_while(|i| matches!(i, Inline::Text(t, _) if t.trim_start_matches(start).is_empty())).count();
-        self.inlines.drain(..k);
+        let k = self
+            .inlines
+            .iter()
+            .take_while(|i| {
+                trim_steps(1);
+                matches!(i, Inline::Text(t, _) if t.trim_start_matches(start).is_empty())
+            })
+            .count();
+        remove_leading(&mut self.inlines, k);
         if let Some(Inline::Text(t, _)) = self.inlines.first_mut() {
             let cut = t.len() - t.trim_start_matches(start).len();
             t.replace_range(..cut, "");
         }
         while let Some(Inline::Text(t, _)) = self.inlines.last_mut() {
+            trim_steps(1);
             let n = t.trim_end_matches(end).len();
             t.truncate(n);
             if t.is_empty() {
@@ -980,6 +1019,9 @@ pub struct TableExtra {
     /// ODT's `table:table-header-rows`). Its header cells (`FCell::header`) may be more: a
     /// table style's header row is one too.
     pub header_rows: usize,
+    /// Its columns run right to left: the first stands at the right edge (Word's
+    /// `w:bidiVisual`, ODT's `style:writing-mode="rl-tb"` on the table, RTF's `\taprtl`).
+    pub rtl: bool,
 }
 
 impl FTable {
