@@ -596,3 +596,5 @@ Canon	EOS 300D (EOS Digital Rebel, EOS Kiss Digital)	verified	corpus: crates/raw
 Canon	PowerShot G1	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES)
 Canon	PowerShot G6	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES)
 Canon	PowerShot G5	preview	CRW entropy anomaly (craft-libs crates/crw/clean-room/02-crw-format.md section 4); embedded JPEG
+Sigma	DP1	verified	CC0 raw.pixls.us 1116 (docs/x3f.md)
+Sigma	SD14	verified	CC0 raw.pixls.us 4462 (docs/x3f.md)

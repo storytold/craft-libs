@@ -98,7 +98,9 @@ def classify(maker, camera, ext_field):
         return "preview", "CRW", "pre-CIFF CRW is not decoded"
     if e == "MRW":
         return "unverified", "MRW", "MRW decoder (12-bit packed, 16-bit words)"
-    if e in ("3FR", "FFF", "IIQ", "MOS", "KDC", "X3F", "RAW", "ORI"):
+    if e == "X3F":
+        return "unverified", "X3F", "X3F stacked sensor decoder (formats 6, 30, 35, 37, 39)"
+    if e in ("3FR", "FFF", "IIQ", "MOS", "KDC", "RAW", "ORI"):
         return "preview", e, f"{e} is opened from its embedded JPEG only"
     return "unsupported", e, f"{e or 'unknown'} is not imported"
 

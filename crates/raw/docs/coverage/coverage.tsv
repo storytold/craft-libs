@@ -1227,14 +1227,14 @@ Samsung	Galaxy Z Trifold Rear Telephoto Camera	DNG	2025	unverified	DNG decoder (
 Samsung	Galaxy Z Trifold Rear Ultrawide Camera	DNG	2025	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
 Samsung	Galaxy Z Trifold Rear Wide Camera	DNG	2025	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
 Sigma	BF	DNG	2024	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
-Sigma	DP1	X3F	2007	preview	X3F is opened from its embedded JPEG only
-Sigma	DP1s	X3F	2008	preview	X3F is opened from its embedded JPEG only
-Sigma	DP2	X3F	2008	preview	X3F is opened from its embedded JPEG only
+Sigma	DP1	X3F	2007	verified	CC0 raw.pixls.us 1116 (docs/x3f.md)
+Sigma	DP1s	X3F	2008	unverified	X3F stacked sensor decoder (formats 6, 30, 35, 37, 39)
+Sigma	DP2	X3F	2008	unverified	X3F stacked sensor decoder (formats 6, 30, 35, 37, 39)
 Sigma	fp	DNG	2019	verified	corpus: crates/raw/tests/it/coverage_sweep_corpus.rs (pinned sensor hashes); bulk: docs/raw/coverage-sweep.tsv (CC0, SHA-256, camera-image check)
 Sigma	fp L	DNG	2020	verified	corpus: crates/raw/tests/it/coverage_sweep_corpus.rs (pinned sensor hashes); bulk: docs/raw/coverage-sweep.tsv (CC0, SHA-256, camera-image check)
-Sigma	SD9	X3F	2003	preview	X3F is opened from its embedded JPEG only
-Sigma	SD10	X3F	2003	preview	X3F is opened from its embedded JPEG only
-Sigma	SD14	X3F	2007	preview	X3F is opened from its embedded JPEG only
+Sigma	SD9	X3F	2003	unverified	X3F stacked sensor decoder (formats 6, 30, 35, 37, 39)
+Sigma	SD10	X3F	2003	unverified	X3F stacked sensor decoder (formats 6, 30, 35, 37, 39)
+Sigma	SD14	X3F	2007	verified	CC0 raw.pixls.us 4462 (docs/x3f.md)
 Skydio	Skydio 2	DNG	2019	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
 Sony	Xperia 5 IV Telephoto Camera	DNG	2022	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)
 Sony	Xperia 5 IV Ultrawide Camera	DNG	2022	unverified	DNG decoder (uncompressed, LJ92, lossy, Deflate, JPEG XL, LinearRaw)

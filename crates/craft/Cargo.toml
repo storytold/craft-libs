@@ -888,6 +888,7 @@ raw-pef = ["raw", "craft-raw/pef"]
 raw-raf = ["raw", "craft-raw/raf"]
 raw-rw2 = ["raw", "craft-raw/rw2"]
 raw-srw = ["raw", "craft-raw/srw"]
+raw-x3f = ["raw", "craft-raw/x3f"]
 
 review = ["dep:craft-review", "keymap", "pages"]
 
