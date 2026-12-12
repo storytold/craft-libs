@@ -134,12 +134,28 @@ fn paragraph_style_text_direction_is_preserved_and_direct_value_overrides_it() {
 #[test]
 fn cell_and_section_direction_survive_two_saves() {
     use TextDirection::*;
-    for (value, turn) in
-        [("lrTb", Horizontal), ("tbRl", Down), ("btLr", Up), ("btLrV", Up), ("lrTbV", Horizontal), ("tbRlV", Down), ("tbLrV", DownLeftToRight)]
-    {
-        let dir = format!(r#"<w:textDirection w:val="{value}"/>"#);
+    // Every ST_TextDirection value the reader accepts. Strict names save as their transitional
+    // equivalent; every other value, including `tbLr` beside `tbLrV`, keeps its own spelling.
+    for (value, saved, turn) in [
+        ("lrTb", "lrTb", Horizontal),
+        ("lrTbV", "lrTbV", Horizontal),
+        ("tb", "lrTb", Horizontal),
+        ("tbV", "lrTbV", Horizontal),
+        ("tbRl", "tbRl", Down),
+        ("tbRlV", "tbRlV", Down),
+        ("rl", "tbRl", Down),
+        ("rlV", "tbRlV", Down),
+        ("btLr", "btLr", Up),
+        ("btLrV", "btLrV", Up),
+        ("lr", "btLr", Up),
+        ("tbLr", "tbLr", DownLeftToRight),
+        ("tbLrV", "tbLrV", DownLeftToRight),
+        ("lrV", "tbLrV", DownLeftToRight),
+    ] {
+        let dir = |v: &str| format!(r#"<w:textDirection w:val="{v}"/>"#);
         let mut bytes = docx(&format!(
-            r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr>{dir}</w:tcPr><w:p/></w:tc></w:tr></w:tbl><w:p/><w:sectPr>{dir}</w:sectPr>"#
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr>{0}</w:tcPr><w:p/></w:tc></w:tr></w:tbl><w:p/><w:sectPr>{0}</w:sectPr>"#,
+            dir(value)
         ));
         for _ in 0..2 {
             let d = craft_docx::read(&bytes).unwrap();
@@ -147,7 +163,8 @@ fn cell_and_section_direction_survive_two_saves() {
             assert_eq!(d.sections()[0].1.text_direction, turn);
             bytes = craft_docx::write(&d).unwrap();
             let xml = document_xml(&bytes);
-            assert_eq!(xml.matches(&dir).count(), 2, "{value}: {xml}");
+            assert_eq!(xml.matches(&dir(saved)).count(), 2, "{value}: {xml}");
+            assert_eq!(xml.matches("w:textDirection").count(), 2, "{value}: {xml}");
         }
     }
 }

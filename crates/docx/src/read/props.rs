@@ -969,18 +969,24 @@ fn east_asian_layout(e: &El) -> EastAsianLayout {
     }
 }
 
-/// Keep vertical-glyph distinctions separately from the editable rotation.
-/// Strict aliases use the equivalent transitional spelling on save.
+/// Keep any value the editable rotation alone would not write back, so a
+/// save reproduces it. Strict aliases use the equivalent transitional
+/// spelling on save. The variant is derived from the rotation's own
+/// spelling rather than listed, so every value is covered.
 fn direction(k: &El) -> (TextDirection, bool, Option<ParagraphTextDirection>) {
     use ParagraphTextDirection::*;
     let Some(value) = k.attr("w:val").and_then(ParagraphTextDirection::from_ooxml) else {
         return (TextDirection::Horizontal, false, None);
     };
-    let variant = match value {
-        LrTbV | TbV => Some(LrTbV),
-        TbRlV | RlV => Some(TbRlV),
-        BtLrV => Some(BtLrV),
-        _ => None,
+    let transitional = match value {
+        Tb => LrTb,
+        TbV => LrTbV,
+        Rl => TbRl,
+        RlV => TbRlV,
+        Lr => BtLr,
+        LrV => TbLrV,
+        other => other,
     };
-    (value.turn(), matches!(value, LrTb | Tb), variant)
+    let variant = Some(transitional).filter(|v| v.ooxml() != v.turn().ooxml());
+    (value.turn(), transitional == LrTb, variant)
 }
