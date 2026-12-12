@@ -275,6 +275,9 @@ pub struct PanelSpec {
     /// The panel has a footer pinned under its body, which `DockPanels::footer` fills: it stays in view while the
     /// body scrolls.
     pub footer: bool,
+    /// Centers the title and shows the panel menu at the reading start when
+    /// [`DockConfig::titled_headers`](super::DockConfig::titled_headers) is enabled.
+    pub menu_at_start: bool,
     /// A number after the panel's name on its tab, in faint type and in its accessible name ("Comments, 3"): what
     /// the panel lists.
     pub count: Option<usize>,
@@ -320,6 +323,7 @@ impl PanelSpec {
             grid: None,
             command: None,
             footer: false,
+            menu_at_start: false,
             count: None,
             caption: None,
             swatch: None,
@@ -328,6 +332,14 @@ impl PanelSpec {
             host_body: false,
             command_scope: None,
         }
+    }
+
+    /// Centers the title and puts the panel menu at the reading start when
+    /// [`DockConfig::titled_headers`](super::DockConfig::titled_headers) is enabled.
+    #[must_use]
+    pub fn menu_at_start(mut self) -> Self {
+        self.menu_at_start = true;
+        self
     }
 
     /// The command scope the panel's body is an instance of.

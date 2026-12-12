@@ -149,6 +149,166 @@ fn a_titled_group_shows_the_panel_title_and_a_close_button_instead_of_tabs() {
     assert!(closed.get(), "it closes the shown panel");
 }
 
+#[trial]
+fn tab_follows_the_centered_headers_controls_in_reading_order() {
+    use craft_ui::runtime::env::Direction;
+    use egui::{Key, Modifiers};
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for menu_at_start in [false, true] {
+            let key = PanelKey::new(1);
+            let mut fixture = Fixture::new(move |ui| {
+                let panels = Titles::from_content(vec![PanelTitle::new(key, "Pages").closable(true)]);
+                DockGroup::new(1usize, panels, key)
+                    .centered_title()
+                    .closable()
+                    .menu(panel_rows)
+                    .menu_at_start(menu_at_start)
+                    .extra(|ui, _| {
+                        Button::new("Filter").show(ui);
+                    })
+                    .show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)), |ui, _| {
+                        Button::new("Body action").show(ui);
+                    });
+            });
+            fixture.direction(direction).settle();
+
+            let order = if menu_at_start {
+                ["Panel Menu", "Filter", "Move tab group", "Close Pages", "Body action"]
+            } else {
+                ["Filter", "Move tab group", "Panel Menu", "Close Pages", "Body action"]
+            };
+            let stops = order.map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("missing focus stop {name}")));
+            let reading_x = |rect: Rect| if direction.is_rtl() { -rect.center().x } else { rect.center().x };
+            assert!(stops[..4].windows(2).all(|pair| reading_x(pair[0].rect) < reading_x(pair[1].rect)));
+            for (name, stop) in order.iter().zip(&stops) {
+                fixture.key(Key::Tab, Modifiers::NONE).idle(1);
+                assert_eq!(fixture.tree().focused_key(), stop.node, "Tab should reach {name} ({direction:?}, menu at start: {menu_at_start})");
+            }
+            for (name, stop) in order[..4].iter().zip(&stops[..4]).rev() {
+                fixture.key(Key::Tab, Modifiers::SHIFT).idle(1);
+                assert_eq!(fixture.tree().focused_key(), stop.node, "Shift+Tab should reach {name} ({direction:?}, menu at start: {menu_at_start})");
+            }
+        }
+    }
+}
+
+#[trial]
+fn accesskit_reads_centered_header_parts_from_start_to_end() {
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::env::Direction;
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for menu_at_start in [false, true] {
+            let key = PanelKey::new(1);
+            let mut fixture = Fixture::new(move |ui| {
+                let panels = Titles::from_content(vec![PanelTitle::new(key, "Pages").closable(true)]);
+                DockGroup::new(1usize, panels, key).centered_title().closable().menu(panel_rows).menu_at_start(menu_at_start).show_at(
+                    ui,
+                    Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)),
+                    |_, _| (),
+                );
+            });
+            fixture.direction(direction).settle();
+
+            let expected =
+                if menu_at_start { ["Panel Menu", "Move tab group", "Close Pages"] } else { ["Move tab group", "Panel Menu", "Close Pages"] };
+            let pane =
+                fixture.by_role(Role::TAB_PANEL).into_iter().find(|pane| fixture.tree().name_of(pane.node) == Some("Pages")).expect("the Pages pane");
+            let buttons = fixture.by_role(Role::BUTTON).into_iter().map(|button| button.node).collect::<Vec<_>>();
+            let tree = fixture.tree();
+            let names = tree
+                .seen_children_of(pane.node)
+                .into_iter()
+                .filter(|node| buttons.contains(node))
+                .filter_map(|node| tree.name_of(node))
+                .collect::<Vec<_>>();
+            assert_eq!(names, expected, "{direction:?}, menu at start: {menu_at_start}");
+        }
+    }
+}
+
+#[trial]
+fn a_centered_heading_moves_below_controls_when_its_title_alone_would_fit() {
+    use craft_ui::contract::Role;
+    use craft_ui::docking::PanelDocument;
+
+    let key = PanelKey::new(1);
+    for (remaining, below) in [(42.0, true), (180.0, false)] {
+        let mut fixture = Fixture::new(move |ui| {
+            let panels = Titles::from_content(vec![
+                PanelTitle::new(key, "Pages").closable(true).documents(vec![PanelDocument::new(1, "Review.pdf").shown(true)]).count(Some(12)),
+            ]);
+            DockGroup::new(1usize, panels, key)
+                .centered_title()
+                .closable()
+                .menu(panel_rows)
+                .extra(move |ui, _| {
+                    Button::new("Filter").show(ui);
+                    ui.add_space(ui.available_width() - remaining);
+                })
+                .show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)), |ui, _| {
+                    Button::new("Body action").show(ui);
+                });
+        });
+        fixture.settle();
+
+        let label = |name| fixture.by_role(Role::LABEL).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(name)).expect(name).rect;
+        let filter = fixture.by_label("Filter").expect("the host control").rect;
+        let body = fixture.by_label("Body action").expect("the panel body").rect;
+        for name in ["Pages", "Review.pdf", "12"] {
+            let text = label(name);
+            assert!(text.is_positive() && text.bottom() <= body.top(), "the header has room to show {name}");
+            assert_eq!(text.top() >= filter.bottom(), below, "{name} at {text:?}, Filter at {filter:?}, with {remaining}pt on the first line");
+            assert!(fixture.texts().iter().any(|run| run.text == name && !run.elided), "{name} is shown in full");
+        }
+        assert!(label("Pages").right() < label("Review.pdf").left() && label("Review.pdf").right() < label("12").left());
+    }
+}
+
+#[trial]
+fn a_centered_header_keeps_its_panel_name_when_host_controls_fill_the_line() {
+    use craft_ui::contract::Role;
+    use craft_ui::layout_components::Row;
+    use craft_ui::runtime::env::Direction;
+
+    const TITLE: &str = "Accessibility Checker";
+    let key = PanelKey::new(1);
+    let group = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(210.0, 240.0));
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut fixture = Fixture::new(move |ui| {
+            let panels = Titles::from_content(vec![PanelTitle::new(key, TITLE).closable(true)]);
+            DockGroup::new(1usize, panels, key)
+                .centered_title()
+                .closable()
+                .menu(panel_rows)
+                .extra(|ui, _| {
+                    Row::new().fill_width().show(ui, |ui, _| {
+                        Button::new("Filter").show(ui);
+                    });
+                })
+                .show_at(ui, group, |ui, _| {
+                    Button::new("Body action").show(ui);
+                });
+        });
+        fixture.direction(direction).settle();
+
+        let named = |role| {
+            fixture.by_role(role).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(TITLE)).expect("the panel has its full name")
+        };
+        let pane = named(Role::TAB_PANEL).rect;
+        let title = named(Role::LABEL).rect;
+        assert!(title.is_positive() && pane.contains_rect(title), "the title has room inside the panel");
+        assert!(fixture.texts().iter().any(|run| run.text == TITLE && !run.elided), "the full name is visible on the second line");
+        for label in ["Filter", "Move tab group", "Panel Menu", "Close Accessibility Checker"] {
+            let control = fixture.by_label(label).expect(label).rect;
+            assert!(control.bottom() <= title.top(), "the title is below {label}");
+        }
+        let body = fixture.by_label("Body action").expect("the panel body is still available").rect;
+        assert!(title.bottom() <= body.top(), "the title is above the panel body");
+    }
+}
+
 // A floating window of a quick-action strip is a bare grip on top: no menu, float or close action, and no column
 // arrow, as production's floating toolbar is a rounded strip with grip dots.
 #[trial]
