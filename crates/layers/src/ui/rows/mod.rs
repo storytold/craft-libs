@@ -3,12 +3,12 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::{EditEvent, EditEvents, IconId};
+use craft_behavior::{ColumnWidth, EditEvent, EditEvents, IconId};
 use craft_theme::ControlSize;
 use craft_ui::buttons::ToggleButton;
-use craft_ui::contract::{Bind, Entry, Gap, NoValue, Outcome, Props as _, RowAlign, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec};
+use craft_ui::contract::{Bind, Entry, Gap, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec};
 use craft_ui::form::Field;
-use craft_ui::layout_components::{Row, Stack};
+use craft_ui::layout_components::{Grid, Row};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::focus::{self, FocusTarget};
@@ -166,69 +166,64 @@ impl<'a> BlendRows<'a> {
 
         let mut events = Vec::new();
         let (mut opacity, mut fill) = (None, None);
-        let block = Stack::new().fill_width().enabled(enabled).show(ui, |ui, _| {
-            // Opacity ends the blend row and Fill ends the lock row, as in Photoshop, so the two fields share one
-            // column; the blend select takes the room before Opacity. A section gap keeps each caption with its field
-            // rather than with the group before it.
-            Row::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
-                let blend_name = words.blend_mode.clone();
-                let picked = Select::new(blend_name.clone(), Bind::given(props.blend_key.clone()), blend_modes)
-                    .preview()
-                    .sizing(Sizing::FillWidth)
-                    .enabled(editable)
-                    .tooltip(TooltipSpec::new(blend_name).disabled_text(unavailable.clone()))
-                    .show(ui);
-                events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
-                let caption = words.opacity.clone();
-                let field = percent_field(ui, &caption, props.opacity, editable, percent_tooltip(&caption));
-                events.extend(field.edits.into_iter().map(LayerPropertyEdit::Opacity));
-                opacity = Some((field.id, field.left_by_tab));
-            });
+        // Keep the percentages in one column when there is room. A narrow dock stacks the cells
+        // at their measured minimum widths, so neither label nor editor is pushed past its edge.
+        let block = Grid::new(&[ColumnWidth::fill(1.0), ColumnWidth::Content]).fill_width().gap(Gap::Item).enabled(enabled).show(ui, |ui, _| {
+            let blend_name = words.blend_mode.clone();
+            let picked = Select::new(blend_name.clone(), Bind::given(props.blend_key.clone()), blend_modes)
+                .preview()
+                .sizing(Sizing::FillWidth)
+                .enabled(editable)
+                .tooltip(TooltipSpec::new(blend_name).disabled_text(unavailable.clone()))
+                .show(ui);
+            events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
+            let caption = words.opacity.clone();
+            let field = percent_field(ui, &caption, props.opacity, editable, percent_tooltip(&caption));
+            events.extend(field.edits.into_iter().map(LayerPropertyEdit::Opacity));
+            opacity = Some((field.id, field.left_by_tab));
             if !locks {
                 return;
             }
-            Row::new().fill_width().align(RowAlign::SpaceBetween).gap(Gap::Section).show(ui, |ui, _| {
-                // The lock buttons' side label: it names the group, and each button keeps its own name.
-                Field::new(words.lock.clone()).sizing(Sizing::Content).show(ui, |ui, _| {
-                    // Small buttons that touch, as Photoshop's: the five fit beside Fill in a panel's width.
-                    Row::new().gap(Gap::None).show(ui, |ui, _| {
-                        let names = [&words.lock_transparency, &words.lock_pixels, &words.lock_position, &words.lock_artboard, &words.lock_all];
-                        let icons = ["grid", "brush", "move", "scan", "lock"];
-                        for ((kind, name), icon) in LockKind::ALL.into_iter().zip(names).zip(icons) {
-                            let held = props.locks;
-                            let included = kind != LockKind::All && held.all;
-                            let unavailable = live && !props.locks_enabled;
-                            let reason = if unavailable {
-                                Some(&words.locks_unavailable)
-                            } else if included {
-                                Some(&words.all_included)
-                            } else if kind == LockKind::Transparency && held.pixels {
-                                Some(&words.transparency_included)
-                            } else {
-                                None
-                            };
-                            let disabled_reason = reason.unwrap_or(if live { &words.unavailable } else { &no_layer });
-                            let name = name.clone();
-                            let button = ToggleButton::new(name.clone(), Bind::given(held.get(kind) || included))
-                                .icon(IconId::new(icon))
-                                .icon_only()
-                                .size(ControlSize::Sm)
-                                .enabled(live && lock_buttons_enabled && reason.is_none())
-                                .tooltip(TooltipSpec::new(name).disabled_text(disabled_reason.clone()));
-                            // Where the document takes no locks a screen reader hears why, not only the tooltip.
-                            let button = if unavailable { button.description(words.locks_unavailable.as_str()) } else { button };
-                            let button = button.show(ui);
-                            if let Some(on) = button.value() {
-                                events.push(LayerPropertyEdit::Lock { kind, on: *on });
-                            }
+            // The lock buttons' side label: it names the group, and each button keeps its own name.
+            Field::new(words.lock.clone()).sizing(Sizing::Content).show(ui, |ui, _| {
+                // Small buttons that touch, as Photoshop's: the five fit beside Fill in a panel's width.
+                Row::new().gap(Gap::None).show(ui, |ui, _| {
+                    let names = [&words.lock_transparency, &words.lock_pixels, &words.lock_position, &words.lock_artboard, &words.lock_all];
+                    let icons = ["grid", "brush", "move", "scan", "lock"];
+                    for ((kind, name), icon) in LockKind::ALL.into_iter().zip(names).zip(icons) {
+                        let held = props.locks;
+                        let included = kind != LockKind::All && held.all;
+                        let unavailable = live && !props.locks_enabled;
+                        let reason = if unavailable {
+                            Some(&words.locks_unavailable)
+                        } else if included {
+                            Some(&words.all_included)
+                        } else if kind == LockKind::Transparency && held.pixels {
+                            Some(&words.transparency_included)
+                        } else {
+                            None
+                        };
+                        let disabled_reason = reason.unwrap_or(if live { &words.unavailable } else { &no_layer });
+                        let name = name.clone();
+                        let button = ToggleButton::new(name.clone(), Bind::given(held.get(kind) || included))
+                            .icon(IconId::new(icon))
+                            .icon_only()
+                            .size(ControlSize::Sm)
+                            .enabled(live && lock_buttons_enabled && reason.is_none())
+                            .tooltip(TooltipSpec::new(name).disabled_text(disabled_reason.clone()));
+                        // Where the document takes no locks a screen reader hears why, not only the tooltip.
+                        let button = if unavailable { button.description(words.locks_unavailable.as_str()) } else { button };
+                        let button = button.show(ui);
+                        if let Some(on) = button.value() {
+                            events.push(LayerPropertyEdit::Lock { kind, on: *on });
                         }
-                    });
+                    }
                 });
-                let caption = words.fill.clone();
-                let field = percent_field(ui, &caption, props.fill, editable, percent_tooltip(&caption));
-                events.extend(field.edits.into_iter().map(LayerPropertyEdit::Fill));
-                fill = Some((field.id, field.left_by_tab));
             });
+            let caption = words.fill.clone();
+            let field = percent_field(ui, &caption, props.fill, editable, percent_tooltip(&caption));
+            events.extend(field.edits.into_iter().map(LayerPropertyEdit::Fill));
+            fill = Some((field.id, field.left_by_tab));
         });
         // Tab and Shift+Tab off one of the two fields go to the other, not to the next stop in the panel.
         if let (Some((opacity, off_opacity)), Some((fill, off_fill))) = (opacity, fill) {

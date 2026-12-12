@@ -1,4 +1,4 @@
-//! `BlendRows`: a percent field keeps its side label while the field's tooltip shows.
+//! Layout, focus and editing trials for the Layers panel's blend and lock rows.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,6 +16,34 @@ use egui::{Key, Modifiers, Rect, vec2};
 /// The rect of the run whose text starts with `start`, if the last frame painted one.
 fn run(fixture: &Fixture, start: &str) -> Option<Rect> {
     fixture.texts().iter().find(|run| run.text.starts_with(start)).map(|run| run.rect)
+}
+
+#[trial]
+fn opacity_and_fill_remain_visible_in_a_narrow_dock() {
+    for width in [190.0, 320.0] {
+        let modes = FakeLayers::sample().blend_modes(false, "normal");
+        let mut properties = LayerProperties::new("normal");
+        properties.opacity = 73.0;
+        properties.fill = 56.0;
+        properties.editable = true;
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_width(width);
+            let mut clip = ui.clip_rect();
+            clip.max.x = ui.cursor().left() + width;
+            ui.set_clip_rect(clip);
+            let _ = BlendRows::new(Some(&properties), &modes).show(ui);
+        });
+        fixture.settle();
+
+        for value in ["73", "56"] {
+            let text = fixture.texts().iter().find(|run| run.text.starts_with(value)).expect(value);
+            assert!(!text.elided && text.clip.contains_rect(text.rect), "{width} pt dock clips {value}: {text:?}");
+        }
+        let opacity = fixture.by_label("Opacity").expect("Opacity spin button").rect;
+        let fill = fixture.by_label("Fill").expect("Fill spin button").rect;
+        assert!(opacity.bottom() <= fill.top(), "{width} pt dock overlaps the percentage fields");
+        assert!((opacity.left() - fill.left()).abs() <= 1.0, "{width} pt dock misaligns the percentage fields");
+    }
 }
 
 #[trial]
