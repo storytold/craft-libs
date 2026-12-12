@@ -1,5 +1,14 @@
 # Attribution
 
+## Original Extra Half-Brite swatches
+
+`crates/image-codecs/tests/fixtures/iff-ehb/` contains original ILBM color swatches,
+raw expected RGB/RGBA pixels, and their Python generator, by the PhotoCraft EHB
+contribution (OpenAI Codex-assisted), licensed MIT OR Apache-2.0. The generator uses
+only the palette and patterns recorded there, from the public EA ILBM specification;
+no third-party artwork or source code was copied. The directory README and manifest
+record the specification, generation recipe, hashes and independent decoder check.
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of
