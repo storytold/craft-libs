@@ -1,0 +1,12 @@
+### boolcontrol
+SHAPE 293 Line.Visible=-1 Line.Weight=2 Fill.Visible=-1
+RESAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_patched\p16_rect_boolcontrol_resaved.pub
+### terLineOff
+SHAPE 293 Line.Visible=0 Line.Weight=2 Fill.Visible=-1
+RESAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_patched\p16_rect_terLineOff_resaved.pub
+### foptLineOff
+SHAPE 293 Line.Visible=0 Line.Weight=2 Fill.Visible=-1
+RESAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_patched\p16_rect_foptLineOff_resaved.pub
+### foptOffTerOn
+SHAPE 293 Line.Visible=-1 Line.Weight=2 Fill.Visible=-1
+RESAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_patched\p16_rect_foptOffTerOn_resaved.pub

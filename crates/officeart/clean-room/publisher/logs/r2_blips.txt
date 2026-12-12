@@ -1,0 +1,414 @@
+FILE r16_big.pub EscherDelayStm=5800 bytes, BLIP records=30, FBSE=30, BStore recInstance=30
+  FBSE#1 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=909fbfc090d74febcc7faa061f9414f0 tag=0xFF size=192 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=184 total=192 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 167, 'magic': '89504e470d0a1a0a'}
+      data sha256=de67f9eb7054dca5... -> dist_00.png (whole file)
+  FBSE#2 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=0d4e7c0500898db808cb9956ea1db730 tag=0xFF size=194 cRef=1 foDelay=0xC0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@192: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=0c88a6c7c22db20f... -> dist_01.png (whole file)
+  FBSE#3 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=9f5a91d68a5771b6a6cd1fda7c1e02fe tag=0xFF size=195 cRef=1 foDelay=0x182 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@386: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=187 total=195 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 170, 'magic': '89504e470d0a1a0a'}
+      data sha256=e3892cd1316ee74b... -> dist_02.png (whole file)
+  FBSE#4 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=7747b623d0fe7b332ffd93127fcaa1f6 tag=0xFF size=194 cRef=1 foDelay=0x245 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@581: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=e76b4434c6c8d86c... -> dist_03.png (whole file)
+  FBSE#5 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=b4059d0cda1f35a72fbaa9b5e235c0dc tag=0xFF size=191 cRef=1 foDelay=0x307 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@775: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=183 total=191 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 166, 'magic': '89504e470d0a1a0a'}
+      data sha256=a663f46221d6d92b... -> dist_04.png (whole file)
+  FBSE#6 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=f2511d99d7eb6cb85690badda691408f tag=0xFF size=194 cRef=1 foDelay=0x3C6 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@966: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=3f2444a70f496fa2... -> dist_05.png (whole file)
+  FBSE#7 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=4f255e4671bdf0f379c5d4d304bbce74 tag=0xFF size=195 cRef=1 foDelay=0x488 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@1160: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=187 total=195 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 170, 'magic': '89504e470d0a1a0a'}
+      data sha256=5fc783c7f67f208b... -> dist_06.png (whole file)
+  FBSE#8 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=21df026dec799950923a11bbc7f43926 tag=0xFF size=194 cRef=1 foDelay=0x54B unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@1355: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=32244793183e317b... -> dist_07.png (whole file)
+  FBSE#9 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=6733ca96231fd44e37cbf20e5f8c5dbd tag=0xFF size=190 cRef=1 foDelay=0x60D unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@1549: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=182 total=190 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 165, 'magic': '89504e470d0a1a0a'}
+      data sha256=fe747aedfa5d7b99... -> dist_08.png (whole file)
+  FBSE#10 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=745a2bd414823b7b9d9695a5a4b77f0a tag=0xFF size=194 cRef=1 foDelay=0x6CB unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@1739: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=d039c77f495f5efb... -> dist_09.png (whole file)
+  FBSE#11 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=54db670451c66987832390d5a17b2af9 tag=0xFF size=195 cRef=1 foDelay=0x78D unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@1933: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=187 total=195 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 170, 'magic': '89504e470d0a1a0a'}
+      data sha256=b7325081a5639cca... -> dist_10.png (whole file)
+  FBSE#12 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=e1505b783d2b0da11ab62415a8e152e3 tag=0xFF size=194 cRef=1 foDelay=0x850 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@2128: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=d1b017e1ee6c2a50... -> dist_11.png (whole file)
+  FBSE#13 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=2311d9bb0753ea4abf28299cd076166d tag=0xFF size=190 cRef=1 foDelay=0x912 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@2322: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=182 total=190 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 165, 'magic': '89504e470d0a1a0a'}
+      data sha256=683a9a5f8af193a6... -> dist_12.png (whole file)
+  FBSE#14 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=d0fc2d8912554a104ea7a1209705f457 tag=0xFF size=194 cRef=1 foDelay=0x9D0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@2512: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=f067914beefde1af... -> dist_13.png (whole file)
+  FBSE#15 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=a4bfdb96aa5b0476a4fba403d47423f0 tag=0xFF size=195 cRef=1 foDelay=0xA92 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@2706: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=187 total=195 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 170, 'magic': '89504e470d0a1a0a'}
+      data sha256=21f28db3f4bb778a... -> dist_14.png (whole file)
+  FBSE#16 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=0b54d671854917adc77672027da0aac0 tag=0xFF size=194 cRef=1 foDelay=0xB55 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@2901: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=c90663bb14a078b4... -> dist_15.png (whole file)
+  FBSE#17 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=91ba4d04dd589fc29ddb76fbff34d0ea tag=0xFF size=190 cRef=1 foDelay=0xC17 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@3095: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=182 total=190 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 165, 'magic': '89504e470d0a1a0a'}
+      data sha256=541c64d724cf8f08... -> dist_16.png (whole file)
+  FBSE#18 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=972e1f575d22149e3c6cdc1cab9793a0 tag=0xFF size=194 cRef=1 foDelay=0xCD5 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@3285: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=676b0005f0178fda... -> dist_17.png (whole file)
+  FBSE#19 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=28c77bf461b014e17dafa4065c35dd52 tag=0xFF size=195 cRef=1 foDelay=0xD97 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@3479: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=187 total=195 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 170, 'magic': '89504e470d0a1a0a'}
+      data sha256=baa403a44b229de4... -> dist_18.png (whole file)
+  FBSE#20 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=87efb6bd3ea6ef482bb5f8cabde510ef tag=0xFF size=194 cRef=1 foDelay=0xE5A unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@3674: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=136e30d710e5af4a... -> dist_19.png (whole file)
+  FBSE#21 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=efad9ce415927f3f7eb5ead1a13961a0 tag=0xFF size=190 cRef=1 foDelay=0xF1C unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@3868: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=182 total=190 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 165, 'magic': '89504e470d0a1a0a'}
+      data sha256=fb873a129f729ce3... -> dist_20.png (whole file)
+  FBSE#22 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=833e20da1c4bf0def7100346b4955e07 tag=0xFF size=194 cRef=1 foDelay=0xFDA unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@4058: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=75dff4bdaa67009a... -> dist_21.png (whole file)
+  FBSE#23 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=4ca1f2df6422b1acb565dc0b11d59b87 tag=0xFF size=195 cRef=1 foDelay=0x109C unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@4252: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=187 total=195 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 170, 'magic': '89504e470d0a1a0a'}
+      data sha256=3f56a4dfcbbabfa6... -> dist_22.png (whole file)
+  FBSE#24 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=8a97677cc9a4986406a7cf9ca418e65e tag=0xFF size=194 cRef=1 foDelay=0x115F unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@4447: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=a44f6d0acab93d5a... -> dist_23.png (whole file)
+  FBSE#25 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=767ca37b4401b8590f8449230512d779 tag=0xFF size=191 cRef=1 foDelay=0x1221 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@4641: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=183 total=191 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 166, 'magic': '89504e470d0a1a0a'}
+      data sha256=f4ff5ad8dd7d33b4... -> dist_24.png (whole file)
+  FBSE#26 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=ce7b06dcf79c3e5fc2f79237b79749ca tag=0xFF size=194 cRef=1 foDelay=0x12E0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@4832: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=b3059e337640753d... -> dist_25.png (whole file)
+  FBSE#27 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=60b0c95f2b19c625307eb053214222a0 tag=0xFF size=195 cRef=1 foDelay=0x13A2 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@5026: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=187 total=195 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 170, 'magic': '89504e470d0a1a0a'}
+      data sha256=59af8fe054b13106... -> dist_26.png (whole file)
+  FBSE#28 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=4fb35ac67d455d4cb169c7afbdcb667a tag=0xFF size=194 cRef=1 foDelay=0x1465 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@5221: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=999ae87a46ea7a58... -> dist_27.png (whole file)
+  FBSE#29 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=fa29e437164ebd13e4caf343c05053be tag=0xFF size=191 cRef=1 foDelay=0x1527 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@5415: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=183 total=191 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 166, 'magic': '89504e470d0a1a0a'}
+      data sha256=6eaf230161993468... -> dist_28.png (whole file)
+  FBSE#30 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=69d4a2c5c3a683f2b86254eb0d7265c3 tag=0xFF size=194 cRef=1 foDelay=0x15E6 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@5606: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=bc91242f69770f67... -> dist_29.png (whole file)
+FILE r16_pic_bmp24.pub EscherDelayStm=929 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=7 recLen=36 btWin32=7 btMacOS=7 rgbUid=531bc967042ecfc1b3d53d1b80bab643 tag=0xFF size=929 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=921 total=929 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 904, 'magic': '2800000018000000'}
+      data sha256=82917bb9f49a7546... -> r2_bmp24.bmp (minus 14-byte BMP file header)
+FILE r16_pic_bmp8.pub EscherDelayStm=1377 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=7 recLen=36 btWin32=7 btMacOS=7 rgbUid=2d8a243907b11706c1b2d1f0fc9ceb32 tag=0xFF size=1377 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=1369 total=1377 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 1352, 'magic': '2800000018000000'}
+      data sha256=b753d35f405cf64e... -> r2_bmp8.bmp (minus 14-byte BMP file header)
+FILE r16_pic_cropped.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=6cd27b901ff57372390d9aa0c3b1f36e tag=0xFF size=938 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 total=938 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+      data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r16_pic_deleted.pub EscherDelayStm=854 bytes, BLIP records=1, FBSE=2, BStore recInstance=2
+  FBSE#1 ver=2 inst=0 recLen=36 btWin32=0 btMacOS=0 rgbUid=00000000000000000000000000000000 tag=0xFF size=0 cRef=0 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+  FBSE#2 ver=2 inst=5 recLen=36 btWin32=5 btMacOS=5 rgbUid=704470f5adb5b5927436907385154247 tag=0xFF size=854 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01D ver=0 inst=0x46A UIDs=1 recLen=846 total=854 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 829, 'magic': 'ffd8ffe000104a46'}
+      data sha256=cfd153d28ac5efec... -> r2_jpg.jpg (whole file)
+FILE r16_pic_emf.pub EscherDelayStm=367 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=2 recLen=36 btWin32=2 btMacOS=4 rgbUid=dc69f47ec865f399a062d78ce6d512c3 tag=0xFF size=367 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01A ver=0 inst=0x3D4 UIDs=1 recLen=359 total=367 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'cbSize': 680, 'rcBounds': (-11, -11, 231, 131), 'ptSize': (1143443, 667193), 'cbSave': 309, 'compression': 0, 'filter': 254, 'datalen': 309, 'decompressed': 680}
+      data sha256=48dfce9005314b46... -> r2_emf.emf (whole file)
+FILE r16_pic_gif.pub EscherDelayStm=1048 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=ec7d233db7ba2f15ce4499771a881a06 tag=0xFF size=1048 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=1040 total=1048 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 1023, 'magic': '4749463839611400'}
+      data sha256=21136bcf6e15cbf5... -> r2_gif.gif (whole file)
+FILE r16_pic_grey.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=6cd27b901ff57372390d9aa0c3b1f36e tag=0xFF size=938 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 total=938 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+      data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r16_pic_jpg.pub EscherDelayStm=854 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=5 recLen=36 btWin32=5 btMacOS=5 rgbUid=704470f5adb5b5927436907385154247 tag=0xFF size=854 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01D ver=0 inst=0x46A UIDs=1 recLen=846 total=854 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 829, 'magic': 'ffd8ffe000104a46'}
+      data sha256=cfd153d28ac5efec... -> r2_jpg.jpg (whole file)
+FILE r16_pic_large.pub EscherDelayStm=5595782 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=5 recLen=36 btWin32=5 btMacOS=5 rgbUid=3a04737f5723069b116812b50ebf354a tag=0xFF size=5595782 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01D ver=0 inst=0x46A UIDs=1 recLen=5595774 total=5595782 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 5595757, 'magic': 'ffd8ffe000104a46'}
+      data sha256=8528802d12abc8f3... -> r2_large.jpg (whole file)
+FILE r16_pic_png.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=6cd27b901ff57372390d9aa0c3b1f36e tag=0xFF size=938 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 total=938 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+      data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r16_pic_recolor.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=6cd27b901ff57372390d9aa0c3b1f36e tag=0xFF size=938 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 total=938 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+      data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r16_pic_tif.pub EscherDelayStm=973 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=17 recLen=36 btWin32=17 btMacOS=17 rgbUid=ed8173ebd07f66dbea3332a24974ecd3 tag=0xFF size=973 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF029 ver=0 inst=0x6E4 UIDs=1 recLen=965 total=973 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 948, 'magic': '49492a0008000000'}
+      data sha256=d0ac4efb56ab21d4... -> r2_tif.tif (whole file)
+FILE r16_pic_wmf.pub EscherDelayStm=124 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=3 recLen=36 btWin32=3 btMacOS=4 rgbUid=a6f8793bbfe38d019752575954cbb37d tag=0xFF size=124 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01B ver=0 inst=0x216 UIDs=1 recLen=116 total=124 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:False
+      {'cbSize': 80, 'rcBounds': (0, 0, 2000, 1000), 'ptSize': (1270000, 635000), 'cbSave': 66, 'compression': 0, 'filter': 254, 'datalen': 66, 'decompressed': 80}
+      data sha256=10874a36e29c491e... -> r2_wmf.wmf (minus 22-byte placeable header)
+FILE r16_props.pub EscherDelayStm=3973 bytes, BLIP records=3, FBSE=3, BStore recInstance=3
+  FBSE#1 ver=2 inst=7 recLen=36 btWin32=7 btMacOS=7 rgbUid=dd0ee2dddfbfdf9d586ff1e7f20eb998 tag=0xFF size=105 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=97 total=105 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 228, 'datalen': 80, 'magic': '2800000008000000'}
+      data sha256=c5c44617e131793f... -> no input file matches
+  FBSE#2 ver=2 inst=5 recLen=36 btWin32=5 btMacOS=5 rgbUid=3d1c2ec5c9bdf8a7f05e41c0364e27d9 tag=0xFF size=2930 cRef=3 foDelay=0x69 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@105: type=0xF01D ver=0 inst=0x46A UIDs=1 recLen=2922 total=2930 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 0, 'datalen': 2905, 'magic': 'ffd8ffe000104a46'}
+      data sha256=6f6120cba8ffa046... -> no input file matches
+  FBSE#3 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=6cd27b901ff57372390d9aa0c3b1f36e tag=0xFF size=938 cRef=2 foDelay=0xBDB unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@3035: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 total=938 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+      data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r07_big.pub EscherDelayStm=5800 bytes, BLIP records=30, FBSE=30, BStore recInstance=30
+  FBSE#1 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=909fbfc090d74febcc7faa061f9414f0 tag=0xFF size=192 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=184 total=192 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 167, 'magic': '89504e470d0a1a0a'}
+      data sha256=de67f9eb7054dca5... -> dist_00.png (whole file)
+  FBSE#2 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=0d4e7c0500898db808cb9956ea1db730 tag=0xFF size=194 cRef=1 foDelay=0xC0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@192: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=0c88a6c7c22db20f... -> dist_01.png (whole file)
+  FBSE#3 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=9f5a91d68a5771b6a6cd1fda7c1e02fe tag=0xFF size=195 cRef=1 foDelay=0x182 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@386: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=187 total=195 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 170, 'magic': '89504e470d0a1a0a'}
+      data sha256=e3892cd1316ee74b... -> dist_02.png (whole file)
+  FBSE#4 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=7747b623d0fe7b332ffd93127fcaa1f6 tag=0xFF size=194 cRef=1 foDelay=0x245 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@581: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=e76b4434c6c8d86c... -> dist_03.png (whole file)
+  FBSE#5 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=b4059d0cda1f35a72fbaa9b5e235c0dc tag=0xFF size=191 cRef=1 foDelay=0x307 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@775: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=183 total=191 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 166, 'magic': '89504e470d0a1a0a'}
+      data sha256=a663f46221d6d92b... -> dist_04.png (whole file)
+  FBSE#6 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=f2511d99d7eb6cb85690badda691408f tag=0xFF size=194 cRef=1 foDelay=0x3C6 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@966: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=3f2444a70f496fa2... -> dist_05.png (whole file)
+  FBSE#7 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=4f255e4671bdf0f379c5d4d304bbce74 tag=0xFF size=195 cRef=1 foDelay=0x488 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@1160: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=187 total=195 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 170, 'magic': '89504e470d0a1a0a'}
+      data sha256=5fc783c7f67f208b... -> dist_06.png (whole file)
+  FBSE#8 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=21df026dec799950923a11bbc7f43926 tag=0xFF size=194 cRef=1 foDelay=0x54B unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@1355: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=32244793183e317b... -> dist_07.png (whole file)
+  FBSE#9 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=6733ca96231fd44e37cbf20e5f8c5dbd tag=0xFF size=190 cRef=1 foDelay=0x60D unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@1549: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=182 total=190 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 165, 'magic': '89504e470d0a1a0a'}
+      data sha256=fe747aedfa5d7b99... -> dist_08.png (whole file)
+  FBSE#10 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=745a2bd414823b7b9d9695a5a4b77f0a tag=0xFF size=194 cRef=1 foDelay=0x6CB unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@1739: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=d039c77f495f5efb... -> dist_09.png (whole file)
+  FBSE#11 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=54db670451c66987832390d5a17b2af9 tag=0xFF size=195 cRef=1 foDelay=0x78D unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@1933: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=187 total=195 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 170, 'magic': '89504e470d0a1a0a'}
+      data sha256=b7325081a5639cca... -> dist_10.png (whole file)
+  FBSE#12 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=e1505b783d2b0da11ab62415a8e152e3 tag=0xFF size=194 cRef=1 foDelay=0x850 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@2128: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=d1b017e1ee6c2a50... -> dist_11.png (whole file)
+  FBSE#13 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=2311d9bb0753ea4abf28299cd076166d tag=0xFF size=190 cRef=1 foDelay=0x912 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@2322: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=182 total=190 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 165, 'magic': '89504e470d0a1a0a'}
+      data sha256=683a9a5f8af193a6... -> dist_12.png (whole file)
+  FBSE#14 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=d0fc2d8912554a104ea7a1209705f457 tag=0xFF size=194 cRef=1 foDelay=0x9D0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@2512: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=f067914beefde1af... -> dist_13.png (whole file)
+  FBSE#15 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=a4bfdb96aa5b0476a4fba403d47423f0 tag=0xFF size=195 cRef=1 foDelay=0xA92 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@2706: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=187 total=195 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 170, 'magic': '89504e470d0a1a0a'}
+      data sha256=21f28db3f4bb778a... -> dist_14.png (whole file)
+  FBSE#16 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=0b54d671854917adc77672027da0aac0 tag=0xFF size=194 cRef=1 foDelay=0xB55 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@2901: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=c90663bb14a078b4... -> dist_15.png (whole file)
+  FBSE#17 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=91ba4d04dd589fc29ddb76fbff34d0ea tag=0xFF size=190 cRef=1 foDelay=0xC17 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@3095: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=182 total=190 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 165, 'magic': '89504e470d0a1a0a'}
+      data sha256=541c64d724cf8f08... -> dist_16.png (whole file)
+  FBSE#18 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=972e1f575d22149e3c6cdc1cab9793a0 tag=0xFF size=194 cRef=1 foDelay=0xCD5 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@3285: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=676b0005f0178fda... -> dist_17.png (whole file)
+  FBSE#19 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=28c77bf461b014e17dafa4065c35dd52 tag=0xFF size=195 cRef=1 foDelay=0xD97 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@3479: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=187 total=195 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 170, 'magic': '89504e470d0a1a0a'}
+      data sha256=baa403a44b229de4... -> dist_18.png (whole file)
+  FBSE#20 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=87efb6bd3ea6ef482bb5f8cabde510ef tag=0xFF size=194 cRef=1 foDelay=0xE5A unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@3674: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=136e30d710e5af4a... -> dist_19.png (whole file)
+  FBSE#21 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=efad9ce415927f3f7eb5ead1a13961a0 tag=0xFF size=190 cRef=1 foDelay=0xF1C unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@3868: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=182 total=190 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 165, 'magic': '89504e470d0a1a0a'}
+      data sha256=fb873a129f729ce3... -> dist_20.png (whole file)
+  FBSE#22 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=833e20da1c4bf0def7100346b4955e07 tag=0xFF size=194 cRef=1 foDelay=0xFDA unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@4058: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=75dff4bdaa67009a... -> dist_21.png (whole file)
+  FBSE#23 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=4ca1f2df6422b1acb565dc0b11d59b87 tag=0xFF size=195 cRef=1 foDelay=0x109C unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@4252: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=187 total=195 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 170, 'magic': '89504e470d0a1a0a'}
+      data sha256=3f56a4dfcbbabfa6... -> dist_22.png (whole file)
+  FBSE#24 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=8a97677cc9a4986406a7cf9ca418e65e tag=0xFF size=194 cRef=1 foDelay=0x115F unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@4447: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=a44f6d0acab93d5a... -> dist_23.png (whole file)
+  FBSE#25 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=767ca37b4401b8590f8449230512d779 tag=0xFF size=191 cRef=1 foDelay=0x1221 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@4641: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=183 total=191 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 166, 'magic': '89504e470d0a1a0a'}
+      data sha256=f4ff5ad8dd7d33b4... -> dist_24.png (whole file)
+  FBSE#26 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=ce7b06dcf79c3e5fc2f79237b79749ca tag=0xFF size=194 cRef=1 foDelay=0x12E0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@4832: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=b3059e337640753d... -> dist_25.png (whole file)
+  FBSE#27 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=60b0c95f2b19c625307eb053214222a0 tag=0xFF size=195 cRef=1 foDelay=0x13A2 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@5026: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=187 total=195 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 170, 'magic': '89504e470d0a1a0a'}
+      data sha256=59af8fe054b13106... -> dist_26.png (whole file)
+  FBSE#28 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=4fb35ac67d455d4cb169c7afbdcb667a tag=0xFF size=194 cRef=1 foDelay=0x1465 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@5221: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=999ae87a46ea7a58... -> dist_27.png (whole file)
+  FBSE#29 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=fa29e437164ebd13e4caf343c05053be tag=0xFF size=191 cRef=1 foDelay=0x1527 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@5415: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=183 total=191 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 166, 'magic': '89504e470d0a1a0a'}
+      data sha256=6eaf230161993468... -> dist_28.png (whole file)
+  FBSE#30 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=69d4a2c5c3a683f2b86254eb0d7265c3 tag=0xFF size=194 cRef=1 foDelay=0x15E6 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@5606: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=186 total=194 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 169, 'magic': '89504e470d0a1a0a'}
+      data sha256=bc91242f69770f67... -> dist_29.png (whole file)
+FILE r07_pic_bmp24.pub EscherDelayStm=929 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=7 recLen=36 btWin32=7 btMacOS=7 rgbUid=531bc967042ecfc1b3d53d1b80bab643 tag=0xFF size=929 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=921 total=929 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 904, 'magic': '2800000018000000'}
+      data sha256=82917bb9f49a7546... -> r2_bmp24.bmp (minus 14-byte BMP file header)
+FILE r07_pic_bmp8.pub EscherDelayStm=1377 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=7 recLen=36 btWin32=7 btMacOS=7 rgbUid=2d8a243907b11706c1b2d1f0fc9ceb32 tag=0xFF size=1377 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=1369 total=1377 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 1352, 'magic': '2800000018000000'}
+      data sha256=b753d35f405cf64e... -> r2_bmp8.bmp (minus 14-byte BMP file header)
+FILE r07_pic_cropped.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=6cd27b901ff57372390d9aa0c3b1f36e tag=0xFF size=938 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 total=938 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+      data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r07_pic_deleted.pub EscherDelayStm=854 bytes, BLIP records=1, FBSE=2, BStore recInstance=2
+  FBSE#1 ver=2 inst=0 recLen=36 btWin32=0 btMacOS=0 rgbUid=00000000000000000000000000000000 tag=0xFF size=0 cRef=0 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+  FBSE#2 ver=2 inst=5 recLen=36 btWin32=5 btMacOS=5 rgbUid=704470f5adb5b5927436907385154247 tag=0xFF size=854 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01D ver=0 inst=0x46A UIDs=1 recLen=846 total=854 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 829, 'magic': 'ffd8ffe000104a46'}
+      data sha256=cfd153d28ac5efec... -> r2_jpg.jpg (whole file)
+FILE r07_pic_emf.pub EscherDelayStm=367 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=2 recLen=36 btWin32=2 btMacOS=4 rgbUid=dc69f47ec865f399a062d78ce6d512c3 tag=0xFF size=367 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01A ver=0 inst=0x3D4 UIDs=1 recLen=359 total=367 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'cbSize': 680, 'rcBounds': (-11, -11, 231, 131), 'ptSize': (1143443, 667193), 'cbSave': 309, 'compression': 0, 'filter': 254, 'datalen': 309, 'decompressed': 680}
+      data sha256=48dfce9005314b46... -> r2_emf.emf (whole file)
+FILE r07_pic_gif.pub EscherDelayStm=1048 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=ec7d233db7ba2f15ce4499771a881a06 tag=0xFF size=1048 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=1040 total=1048 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 1023, 'magic': '4749463839611400'}
+      data sha256=21136bcf6e15cbf5... -> r2_gif.gif (whole file)
+FILE r07_pic_grey.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=6cd27b901ff57372390d9aa0c3b1f36e tag=0xFF size=938 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 total=938 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+      data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r07_pic_jpg.pub EscherDelayStm=854 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=5 recLen=36 btWin32=5 btMacOS=5 rgbUid=704470f5adb5b5927436907385154247 tag=0xFF size=854 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01D ver=0 inst=0x46A UIDs=1 recLen=846 total=854 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 829, 'magic': 'ffd8ffe000104a46'}
+      data sha256=cfd153d28ac5efec... -> r2_jpg.jpg (whole file)
+FILE r07_pic_large.pub EscherDelayStm=5595782 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=5 recLen=36 btWin32=5 btMacOS=5 rgbUid=3a04737f5723069b116812b50ebf354a tag=0xFF size=5595782 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01D ver=0 inst=0x46A UIDs=1 recLen=5595774 total=5595782 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 5595757, 'magic': 'ffd8ffe000104a46'}
+      data sha256=8528802d12abc8f3... -> r2_large.jpg (whole file)
+FILE r07_pic_png.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=6cd27b901ff57372390d9aa0c3b1f36e tag=0xFF size=938 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 total=938 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+      data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r07_pic_recolor.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=6cd27b901ff57372390d9aa0c3b1f36e tag=0xFF size=938 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 total=938 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+      data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r07_pic_tif.pub EscherDelayStm=973 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=17 recLen=36 btWin32=17 btMacOS=17 rgbUid=ed8173ebd07f66dbea3332a24974ecd3 tag=0xFF size=973 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF029 ver=0 inst=0x6E4 UIDs=1 recLen=965 total=973 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 948, 'magic': '49492a0008000000'}
+      data sha256=d0ac4efb56ab21d4... -> r2_tif.tif (whole file)
+FILE r07_pic_wmf.pub EscherDelayStm=124 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=3 recLen=36 btWin32=3 btMacOS=4 rgbUid=a6f8793bbfe38d019752575954cbb37d tag=0xFF size=124 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01B ver=0 inst=0x216 UIDs=1 recLen=116 total=124 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:False
+      {'cbSize': 80, 'rcBounds': (0, 0, 2000, 1000), 'ptSize': (1270000, 635000), 'cbSave': 66, 'compression': 0, 'filter': 254, 'datalen': 66, 'decompressed': 80}
+      data sha256=10874a36e29c491e... -> r2_wmf.wmf (minus 22-byte placeable header)
+FILE r07_props.pub EscherDelayStm=3973 bytes, BLIP records=3, FBSE=3, BStore recInstance=3
+  FBSE#1 ver=2 inst=7 recLen=36 btWin32=7 btMacOS=7 rgbUid=dd0ee2dddfbfdf9d586ff1e7f20eb998 tag=0xFF size=105 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=97 total=105 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 228, 'datalen': 80, 'magic': '2800000008000000'}
+      data sha256=c5c44617e131793f... -> no input file matches
+  FBSE#2 ver=2 inst=5 recLen=36 btWin32=5 btMacOS=5 rgbUid=3d1c2ec5c9bdf8a7f05e41c0364e27d9 tag=0xFF size=2930 cRef=1 foDelay=0x69 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@105: type=0xF01D ver=0 inst=0x46A UIDs=1 recLen=2922 total=2930 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 0, 'datalen': 2905, 'magic': 'ffd8ffe000104a46'}
+      data sha256=6f6120cba8ffa046... -> no input file matches
+  FBSE#3 ver=2 inst=6 recLen=36 btWin32=6 btMacOS=6 rgbUid=6cd27b901ff57372390d9aa0c3b1f36e tag=0xFF size=938 cRef=2 foDelay=0xBDB unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@3035: type=0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 total=938 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+      data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE p16_two_pictures.pub EscherDelayStm=706 bytes, BLIP records=2, FBSE=2, BStore recInstance=2
+  FBSE#1 ver=2 inst=7 recLen=36 btWin32=7 btMacOS=7 rgbUid=25587485256becb0667cf0a8e617506c tag=0xFF size=449 cRef=1 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=441 total=449 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 424, 'magic': '2800000010000000'}
+      data sha256=5d1b351dbf2cfb43... -> pic16x8.bmp (minus 14-byte BMP file header)
+  FBSE#2 ver=2 inst=7 recLen=36 btWin32=7 btMacOS=7 rgbUid=6cf910425111bc0e825d35c4df3a09e2 tag=0xFF size=257 cRef=1 foDelay=0x1C1 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@449: type=0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=249 total=257 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 255, 'datalen': 232, 'magic': '2800000008000000'}
+      data sha256=0c971be0e5c4f267... -> pic16x8_b.bmp (minus 14-byte BMP file header)
+FILE p16_wordart.pub EscherDelayStm=2930 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 ver=2 inst=5 recLen=36 btWin32=5 btMacOS=5 rgbUid=3d1c2ec5c9bdf8a7f05e41c0364e27d9 tag=0xFF size=2930 cRef=2 foDelay=0x0 unused1=0 cbName=0 unused2=0 unused3=0 name='' embeddedBytes=0
+    BLIP@0: type=0xF01D ver=0 inst=0x46A UIDs=1 recLen=2922 total=2930 FBSE.size==total:True recLen_rule_ok=True uid1==FBSE.rgbUid:True md4(uid1)==data:True
+      {'tag': 0, 'datalen': 2905, 'magic': 'ffd8ffe000104a46'}
+      data sha256=6f6120cba8ffa046... -> no input file matches

@@ -1,0 +1,76 @@
+FILE files/r2_p2016/r16_props.pub
+  type=  0 spid=0xC00 flags=0x005 seq=None label= recs=F009 F00A
+  type=  1 spid=0xC01 flags=0xA00 seq=None label= recs=F00A F00B F122 F010
+  type= 20 spid=0xC02 flags=0xA00 seq=None label= recs=F00A F00B F122 F010
+  type=  0 spid=0x800 flags=0x005 seq=None label= recs=F009 F00A
+  type=  1 spid=0x801 flags=0xC00 seq=None label= recs=F00A F00B F122
+  type=  0 spid=0x400 flags=0x005 seq=None label= recs=F009 F00A
+  type=  1 spid=0x401 flags=0xA00 seq=293 label=solid recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x402 flags=0xA00 seq=294 label=grad_linear recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x403 flags=0xA00 seq=295 label=grad_radial recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x404 flags=0xA00 seq=296 label=pattern recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x405 flags=0xA00 seq=297 label=texture recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x406 flags=0xA00 seq=298 label=picfill recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x407 flags=0xA00 seq=299 label=transp recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x408 flags=0xA00 seq=300 label=lineweight recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x409 flags=0xA00 seq=301 label=dash recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x40A flags=0xA00 seq=302 label=compound recs=F00A F00B F122 F010 F011
+  type= 20 spid=0x40B flags=0xA00 seq=303 label=arrows recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x40C flags=0xA00 seq=304 label=shadow recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x40D flags=0xA00 seq=305 label=threed recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x40E flags=0xA40 seq=306 label=rotflip recs=F00A F00B F122 F010 F011
+  type=  0 spid=0x40F flags=0xA00 seq=307 label=freeform recs=F00A F00B F122 F010 F011
+  type=  2 spid=0x410 flags=0xA00 seq=308 label=roundrect recs=F00A F00B F122 F010 F011
+  type= 12 spid=0x411 flags=0xA00 seq=309 label=star recs=F00A F00B F122 F010 F011
+  type=136 spid=0x412 flags=0xA00 seq=310 label=wordart recs=F00A F00B F122 F010 F011
+  type=201 spid=0x413 flags=0xA00 seq=311 label=table recs=F00A F00B F122 F010 F011 F00D
+  type=  1 spid=0x414 flags=0xA00 seq=314 label=pic_crop_border recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x415 flags=0xA00 seq=316 label=borderart recs=F00A F00B F122 F010 F011
+  type=202 spid=0x416 flags=0xA00 seq=317 label=textbox recs=F00A F00B F122 F010 F011 F00D
+  type=  1 spid=0x417 flags=0xA00 seq=318 label=conn_a recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x418 flags=0xA00 seq=319 label=conn_b recs=F00A F00B F122 F010 F011
+  type= 32 spid=0x419 flags=0xB00 seq=320 label=connector recs=F00A F00B F122 F010 F011
+  type= 33 spid=0x41A flags=0xB40 seq=321 label=connector_elbow recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x41B flags=0xA00 seq=322 label=nolinefill recs=F00A F00B F122 F010 F011
+FILE files/r2_p2007/r07_props.pub
+  type=  0 spid=0xC00 flags=0x005 seq=None label= recs=F009 F00A
+  type=  1 spid=0xC01 flags=0xA00 seq=None label= recs=F00A F00B F122 F010
+  type= 20 spid=0xC02 flags=0xA00 seq=None label= recs=F00A F00B F122 F010
+  type=  0 spid=0x800 flags=0x005 seq=None label= recs=F009 F00A
+  type=  1 spid=0x801 flags=0xC00 seq=None label= recs=F00A F00B F122
+  type=  0 spid=0x400 flags=0x005 seq=None label= recs=F009 F00A
+  type=  1 spid=0x401 flags=0xA00 seq=293 label=solid recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x402 flags=0xA00 seq=294 label=grad_linear recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x403 flags=0xA00 seq=295 label=grad_radial recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x404 flags=0xA00 seq=296 label=pattern recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x405 flags=0xA00 seq=297 label=texture recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x406 flags=0xA00 seq=298 label=picfill recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x407 flags=0xA00 seq=299 label=transp recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x408 flags=0xA00 seq=300 label=lineweight recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x409 flags=0xA00 seq=301 label=dash recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x40A flags=0xA00 seq=302 label=compound recs=F00A F00B F122 F010 F011
+  type= 20 spid=0x40B flags=0xA00 seq=303 label=arrows recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x40C flags=0xA00 seq=304 label=shadow recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x40D flags=0xA00 seq=305 label=threed recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x40E flags=0xA40 seq=306 label=rotflip recs=F00A F00B F122 F010 F011
+  type=  0 spid=0x40F flags=0xA00 seq=307 label=freeform recs=F00A F00B F122 F010 F011
+  type=  2 spid=0x410 flags=0xA00 seq=308 label=roundrect recs=F00A F00B F122 F010 F011
+  type= 12 spid=0x411 flags=0xA00 seq=309 label=star recs=F00A F00B F122 F010 F011
+  type=136 spid=0x412 flags=0xA00 seq=310 label=wordart recs=F00A F00B F122 F010 F011
+  type=201 spid=0x413 flags=0xA00 seq=311 label=table recs=F00A F00B F122 F010 F011 F00D
+  type=  1 spid=0x414 flags=0xA00 seq=314 label=pic_crop_border recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x415 flags=0xA00 seq=316 label=borderart recs=F00A F00B F122 F010 F011
+  type=202 spid=0x416 flags=0xA00 seq=317 label=textbox recs=F00A F00B F122 F010 F011 F00D
+  type=  1 spid=0x417 flags=0xA00 seq=318 label=conn_a recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x418 flags=0xA00 seq=319 label=conn_b recs=F00A F00B F122 F010 F011
+  type= 32 spid=0x419 flags=0xB00 seq=320 label=connector recs=F00A F00B F122 F010 F011
+  type= 33 spid=0x41A flags=0xB40 seq=321 label=connector_elbow recs=F00A F00B F122 F010 F011
+  type=  1 spid=0x41B flags=0xA00 seq=322 label=nolinefill recs=F00A F00B F122 F010 F011
+FILE files/p2016/p16_table.pub
+  type=  0 spid=0xC00 flags=0x005 seq=None label= recs=F009 F00A
+  type=  1 spid=0xC01 flags=0xA00 seq=None label= recs=F00A F00B F122 F010
+  type= 20 spid=0xC02 flags=0xA00 seq=None label= recs=F00A F00B F122 F010
+  type=  0 spid=0x800 flags=0x005 seq=None label= recs=F009 F00A
+  type=  1 spid=0x801 flags=0xC00 seq=None label= recs=F00A F00B F122
+  type=  0 spid=0x400 flags=0x005 seq=None label= recs=F009 F00A
+  type=201 spid=0x401 flags=0xA00 seq=293 label= recs=F00A F00B F122 F010 F011 F00D

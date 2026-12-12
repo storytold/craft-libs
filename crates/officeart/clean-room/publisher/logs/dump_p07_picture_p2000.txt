@@ -1,0 +1,4 @@
+FILE p07_picture_p2000.pub
+STREAM Escher/EscherStm len=0
+STREAM Escher/EscherDelayStm len=0
+

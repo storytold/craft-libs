@@ -1,0 +1,5 @@
+u32 at offsets [(336, 2), (968, 1), (1110, 0)] stream size 1522
+directory entry at file offset 1664 sector unit 64 pieces 24
+wrote files/r2_patched\p16_rect_rewrite.pub size 1522 top-level: F000 u32 F002 u32 F002 u32 F002
+wrote files/r2_patched\p16_rect_noidx1.pub size 1518 top-level: F000 F002 u32 F002 u32 F002
+wrote files/r2_patched\p16_rect_noidxall.pub size 1510 top-level: F000 F002 F002 F002

@@ -1,0 +1,107 @@
+p16_blank.pub: F000+[2] F002+[1] F002+[0] F002
+p16_deleted_shape.pub: F000+[2] F002+[1] F002+[0] F002
+p16_flipped.pub: F000+[2] F002+[1] F002+[0] F002
+p16_group.pub: F000+[2] F002+[1] F002+[0] F002
+p16_linked_text.pub: F000+[2] F002+[1] F002+[0] F002
+p16_master_rect.pub: F000+[2] F002+[1] F002+[0] F002
+p16_page3_only.pub: F000+[2] F002+[1] F002+[0] F002
+p16_page_background.pub: F000+[2] F002+[1] F002+[0] F002
+p16_picture.pub: F000+[2] F002+[1] F002+[0] F002 F01F
+p16_picture_p2000.pub: (no Escher streams)
+p16_rect.pub: F000+[2] F002+[1] F002+[0] F002
+p16_rect_again.pub: F000+[2] F002+[1] F002+[0] F002
+p16_rect_moved.pub: F000+[2] F002+[1] F002+[0] F002
+p16_rect_p2000.pub: (no Escher streams)
+p16_rect_p98.pub: (no Escher streams)
+p16_rect_red.pub: F000+[2] F002+[1] F002+[0] F002
+p16_rect_resized.pub: F000+[2] F002+[1] F002+[0] F002
+p16_rect_rot30.pub: F000+[2] F002+[1] F002+[0] F002
+p16_rot90.pub: F000+[2] F002+[1] F002+[0] F002
+p16_spread.pub: F000+[2] F002+[1] F002+[0] F002
+p16_table.pub: F000+[2] F002+[1] F002+[0] F002
+p16_ten_rects.pub: F000+[2] F002+[1] F002+[0] F002
+p16_textbox.pub: F000+[2] F002+[1] F002+[0] F002
+p16_twelve_pages.pub: F000+[2] F002+[1] F002+[0] F002
+p16_two_masters.pub: F000+[2] F002+[1] F002+[0] F002
+p16_two_pages.pub: F000+[2] F002+[1] F002+[0] F002
+p16_two_pictures.pub: F000+[2] F002+[1] F002+[0] F002 F01F F01F
+p16_two_shapes.pub: F000+[2] F002+[1] F002+[0] F002
+p16_unlinked_text.pub: F000+[2] F002+[1] F002+[0] F002
+p16_web_pub.pub: F000+[2] F002+[1] F002+[0] F002
+p16_wordart.pub: F000+[2] F002+[1] F002+[0] F002 F01D
+p07_blank.pub: F000+[2] F002+[1] F002+[0] F002
+p07_deleted_shape.pub: F000+[2] F002+[1] F002+[0] F002
+p07_group.pub: F000+[2] F002+[1] F002+[0] F002
+p07_linked_text.pub: F000+[2] F002+[1] F002+[0] F002
+p07_master_rect.pub: F000+[2] F002+[1] F002+[0] F002
+p07_page3_only.pub: F000+[2] F002+[1] F002+[0] F002
+p07_page_background.pub: F000+[2] F002+[1] F002+[0] F002
+p07_picture.pub: F000+[2] F002+[1] F002+[0] F002 F01F
+p07_picture_p2000.pub: (no Escher streams)
+p07_rect.pub: F000+[2] F002+[1] F002+[0] F002
+p07_rect_again.pub: F000+[2] F002+[1] F002+[0] F002
+p07_rect_moved.pub: F000+[2] F002+[1] F002+[0] F002
+p07_rect_p2000.pub: (no Escher streams)
+p07_rect_p98.pub: (no Escher streams)
+p07_rect_red.pub: F000+[2] F002+[1] F002+[0] F002
+p07_rect_resized.pub: F000+[2] F002+[1] F002+[0] F002
+p07_rect_rot30.pub: F000+[2] F002+[1] F002+[0] F002
+p07_spread.pub: F000+[2] F002+[1] F002+[0] F002
+p07_table.pub: F000+[2] F002+[1] F002+[0] F002
+p07_ten_rects.pub: F000+[2] F002+[1] F002+[0] F002
+p07_textbox.pub: F000+[2] F002+[1] F002+[0] F002
+p07_twelve_pages.pub: F000+[2] F002+[1] F002+[0] F002
+p07_two_masters.pub: F000+[2] F002+[1] F002+[0] F002
+p07_two_pages.pub: F000+[2] F002+[1] F002+[0] F002
+p07_two_pictures.pub: F000+[2] F002+[1] F002+[0] F002 F01F F01F
+p07_two_shapes.pub: F000+[2] F002+[1] F002+[0] F002
+p07_unlinked_text.pub: F000+[2] F002+[1] F002+[0] F002
+p07_web_pub.pub: F000+[2] F002+[1] F002+[0] F002
+p07_wordart.pub: F000+[2] F002+[1] F002+[0] F002
+
+Top-level layouts (count of files):
+   49  F000+[2] F002+[1] F002+[0] F002
+    6  
+    2  F000+[2] F002+[1] F002+[0] F002 F01F
+    2  F000+[2] F002+[1] F002+[0] F002 F01F F01F
+    1  F000+[2] F002+[1] F002+[0] F002 F01D
+
+Lead u32 vs recLen:
+    12  ('F00D', 'lead==recLen')
+   208  ('F010', 'lead==recLen')
+   104  ('F011', 'lead==recLen')
+
+Leftover bytes after whole 6-byte pairs:
+    12  ('F00D', 0)
+   208  ('F010', 0)
+   104  ('F011', 0)
+
+ID sequences per record type:
+    12  F00D  2001
+    54  F010  (no pairs)
+    54  F010  2001
+   100  F010  2001 2002 2003 2004
+   104  F011  6801
+
+By saver prefix, drawing id, type, header ver/inst, ID sequence:
+     6  p07  dg1  F00D  ver=0xA inst=0x015  2001
+    49  p07  dg1  F010  ver=0xA inst=0x015  2001 2002 2003 2004
+    51  p07  dg1  F011  ver=0xA inst=0x015  6801
+    26  p07  dg3  F010  ver=0xA inst=0x015  (no pairs)
+    26  p07  dg3  F010  ver=0xA inst=0x015  2001
+     6  p16  dg1  F00D  ver=0xA inst=0x01A  2001
+    51  p16  dg1  F010  ver=0xA inst=0x01A  2001 2002 2003 2004
+    53  p16  dg1  F011  ver=0xA inst=0x01A  6801
+    28  p16  dg3  F010  ver=0xA inst=0x01A  (no pairs)
+    28  p16  dg3  F010  ver=0xA inst=0x01A  2001
+
+Records whose only pair is 0x2001: value distribution:
+     4  p07  dg1  F00D  1
+     1  p07  dg1  F00D  2
+     1  p07  dg1  F00D  3
+    26  p07  dg3  F010  1
+     4  p16  dg1  F00D  2
+     2  p16  dg1  F00D  3
+    28  p16  dg3  F010  1
+
+Invalid/gap headers inside containers: none

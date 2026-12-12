@@ -1,0 +1,21 @@
+# Group SpContainers (those with an FSPGR) that are not the patriarch: child record types
+r07_big.pub 2308 F009 F00A F010 F011
+r07_big.pub 2418 F009 F00A F00F F011
+r07_big.pub 2516 F009 F00A F00F F011
+r07_group_master.pub 980 F009 F00A F010 F011
+r07_group_moved.pub 980 F009 F00A F010 F011
+r07_group_nested3.pub 980 F009 F00A F010 F011
+r07_group_nested3.pub 1090 F009 F00A F00F F011
+r07_group_nested3.pub 1188 F009 F00A F00F F011
+r07_group_page2.pub 980 F009 F00A F010 F011
+r16_big.pub 2530 F009 F00A F122 F010 F011
+r16_big.pub 2654 F009 F00A F122 F00F F011
+r16_big.pub 2766 F009 F00A F122 F00F F011
+r16_group_master.pub 1202 F009 F00A F122 F010 F011
+r16_group_moved.pub 1202 F009 F00A F122 F010 F011
+r16_group_nested3.pub 1202 F009 F00A F122 F010 F011
+r16_group_nested3.pub 1326 F009 F00A F122 F00F F011
+r16_group_nested3.pub 1438 F009 F00A F122 F00F F011
+r16_group_page2.pub 1202 F009 F00A F122 F010 F011
+p07_group.pub 980 F009 F00A F010 F011
+p16_group.pub 1202 F009 F00A F122 F010 F011

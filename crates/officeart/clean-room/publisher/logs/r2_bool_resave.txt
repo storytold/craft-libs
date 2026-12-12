@@ -1,0 +1,8 @@
+boolcontrol:  opt 0x01FF = 0x00080008 (524296)  opt 0x01FF = 0x00400000 (4194304) 
+boolcontrol_resaved:  opt 0x01FF = 0x00080008 (524296)  opt 0x01FF = 0x00400000 (4194304) 
+terLineOff:  opt 0x01FF = 0x00080008 (524296)  opt 0x01FF = 0x00480000 (4718592) 
+terLineOff_resaved:  opt 0x01FF = 0x00080000 (524288)  opt 0x01FF = 0x00400000 (4194304) 
+foptLineOff:  opt 0x01FF = 0x00080000 (524288)  opt 0x01FF = 0x00400000 (4194304) 
+foptLineOff_resaved:  opt 0x01FF = 0x00080000 (524288)  opt 0x01FF = 0x00400000 (4194304) 
+foptOffTerOn:  opt 0x01FF = 0x00080000 (524288)  opt 0x01FF = 0x00480008 (4718600) 
+foptOffTerOn_resaved:  opt 0x01FF = 0x00080008 (524296)  opt 0x01FF = 0x00400000 (4194304) 

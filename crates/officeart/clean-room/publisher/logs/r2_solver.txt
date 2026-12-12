@@ -1,0 +1,12 @@
+files/r2_p2016/r16_props.pub DgContainer children: F008(len=8) F003(len=596)
+files/r2_p2016/r16_props.pub DgContainer children: F008(len=8) F003(len=48) F004(len=50)
+files/r2_p2016/r16_props.pub DgContainer children: F008(len=8) F003(len=8926) F005(len=64)
+  SolverContainer off=10212 ver=15 inst=2 len=64
+    F012 ver=1 inst=0 len=24 fields(u32)=['0x1', '0x417', '0x418', '0x419', '0x0', '0x0']
+    F012 ver=1 inst=0 len=24 fields(u32)=['0x2', '0x417', '0x418', '0x41a', '0x2', '0x1']
+files/r2_p2007/r07_props.pub DgContainer children: F008(len=8) F003(len=458)
+files/r2_p2007/r07_props.pub DgContainer children: F008(len=8) F003(len=48) F004(len=50)
+files/r2_p2007/r07_props.pub DgContainer children: F008(len=8) F003(len=7220) F005(len=64)
+  SolverContainer off=8284 ver=15 inst=2 len=64
+    F012 ver=1 inst=0 len=24 fields(u32)=['0x1', '0x417', '0x418', '0x419', '0x0', '0x0']
+    F012 ver=1 inst=0 len=24 fields(u32)=['0x2', '0x417', '0x418', '0x41a', '0x2', '0x1']

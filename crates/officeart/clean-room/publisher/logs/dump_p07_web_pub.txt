@@ -1,0 +1,193 @@
+FILE p07_web_pub.pub
+STREAM Escher/EscherStm len=1258
+@0 DggContainer 0xF000 ver=0xF inst=0x000 len=250
+  @8 FDGGBlock 0xF006 ver=0x0 inst=0x000 len=40
+    spidMax=3075 cidcl=4 cspSaved=6 cdgSaved=3
+      IDCL dgid=1 cspidCur=2
+      IDCL dgid=2 cspidCur=2
+      IDCL dgid=3 cspidCur=3
+  @56 FOPT 0xF00B ver=0x3 inst=0x010 len=96
+      opt 0x0081 = 0x00008EE0 (36576)
+      opt 0x0082 = 0x00008EE0 (36576)
+      opt 0x0083 = 0x00008EE0 (36576)
+      opt 0x0084 = 0x00008EE0 (36576)
+      opt 0x0181 = 0x08000007 (134217735)
+      opt 0x0183 = 0x08000007 (134217735)
+      opt 0x01BF = 0x00100000 (1048576)
+      opt 0x01C0 = 0x08000000 (134217728)
+      opt 0x01C2 = 0x08000007 (134217735)
+      opt 0x01D7 = 0x00000002 (2)
+      opt 0x01FF = 0x00080008 (524296)
+      opt 0x0201 = 0x08000004 (134217732)
+      opt 0x0384 = 0x00008EE0 (36576)
+      opt 0x0385 = 0x00008EE0 (36576)
+      opt 0x0386 = 0x00008EE0 (36576)
+      opt 0x0387 = 0x00008EE0 (36576)
+  @160 TertiaryFOPT 0xF122 ver=0x3 inst=0x00B len=66
+      opt 0x01FF = 0x00400000 (4194304)
+      opt 0x0540 = 0x08000000 (134217728)
+      opt 0x0542 = 0x08000007 (134217735)
+      opt 0x0580 = 0x08000000 (134217728)
+      opt 0x0582 = 0x08000007 (134217735)
+      opt 0x05C0 = 0x08000000 (134217728)
+      opt 0x05C2 = 0x08000007 (134217735)
+      opt 0x0600 = 0x08000000 (134217728)
+      opt 0x0602 = 0x08000007 (134217735)
+      opt 0x0640 = 0x08000000 (134217728)
+      opt 0x0642 = 0x08000007 (134217735)
+  @234 SplitMenuColorContainer 0xF11E ver=0x0 inst=0x004 len=16
+    body[:32]=010000080000000804000008f7000010
+TOPEND DggContainer 0xF000 start=0 recLen=250 end=258 streamlen=1258 next4=02000000 u32=2 as_hdr_noskip=False as_hdr_skip4=True end+4==streamlen=False
+  (skipping 4 bytes after 0xF000)
+@262 DgContainer 0xF002 ver=0xF inst=0x000 len=482
+  @270 FDG 0xF008 ver=0x0 inst=0x003 len=8
+    drawingId=3 csp=3 spidCur=3074
+  @286 SpgrContainer 0xF003 ver=0xF inst=0x000 len=458
+    @294 SpContainer 0xF004 ver=0xF inst=0x000 len=40
+      @302 FSPGR 0xF009 ver=0x1 inst=0x000 len=16
+        rect=(0, 0, 0, 0)
+      @326 FSP 0xF00A ver=0x2 inst=0x000 len=8
+        spid=3072 flags=0x00000005 shapetype=0
+    @342 SpContainer 0xF004 ver=0xF inst=0x000 len=200
+      @350 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=3073 flags=0x00000A00 shapetype=1
+      @366 FOPT 0xF00B ver=0x3 inst=0x00E len=84
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0xFFFFFFFF (4294967295)
+          opt 0x01BF = 0x001F000C (2031628)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000004 (134217732)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @458 TertiaryFOPT 0xF122 ver=0x3 inst=0x00C len=72
+          opt 0x01BF = 0x00600000 (6291456)
+          opt 0x01FF = 0x00400040 (4194368)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+      @538 ClientAnchor 0xF010 ver=0xA inst=0x015 len=4
+        lead_u32=4 (==recLen) recLen=4 pairs=0 leftover=0
+    @550 SpContainer 0xF004 ver=0xF inst=0x000 len=194
+      @558 FSP 0xF00A ver=0x2 inst=0x014 len=8
+        spid=3074 flags=0x00000A00 shapetype=20
+      @574 FOPT 0xF00B ver=0x3 inst=0x00E len=84
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x01BF = 0x00100000 (1048576)
+          opt 0x01C0 = 0xFFFFFFFF (4294967295)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00000000 (0)
+          opt 0x01FF = 0x00080000 (524288)
+          opt 0x0201 = 0x08000004 (134217732)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @666 TertiaryFOPT 0xF122 ver=0x3 inst=0x00A len=60
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+      @734 ClientAnchor 0xF010 ver=0xA inst=0x015 len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x2001 u32=0x00000001 (1) s32=1
+TOPEND DgContainer 0xF002 start=262 recLen=482 end=752 streamlen=1258 next4=01000000 u32=1 as_hdr_noskip=False as_hdr_skip4=True end+4==streamlen=False
+  (skipping 4 bytes after 0xF002)
+@756 DgContainer 0xF002 ver=0xF inst=0x000 len=130
+  @764 FDG 0xF008 ver=0x0 inst=0x002 len=8
+    drawingId=2 csp=1 spidCur=2049
+  @780 SpgrContainer 0xF003 ver=0xF inst=0x000 len=48
+    @788 SpContainer 0xF004 ver=0xF inst=0x000 len=40
+      @796 FSPGR 0xF009 ver=0x1 inst=0x000 len=16
+        rect=(0, 0, 0, 0)
+      @820 FSP 0xF00A ver=0x2 inst=0x000 len=8
+        spid=2048 flags=0x00000005 shapetype=0
+  @836 SpContainer 0xF004 ver=0xF inst=0x000 len=50
+    @844 FSP 0xF00A ver=0x2 inst=0x001 len=8
+      spid=2049 flags=0x00000C00 shapetype=1
+    @860 FOPT 0xF00B ver=0x3 inst=0x002 len=12
+        opt 0x0304 = 0x00000009 (9)
+        opt 0x033F = 0x00010001 (65537)
+    @880 TertiaryFOPT 0xF122 ver=0x3 inst=0x001 len=6
+        opt 0x01FF = 0x00400040 (4194368)
+TOPEND DgContainer 0xF002 start=756 recLen=130 end=894 streamlen=1258 next4=00000000 u32=0 as_hdr_noskip=False as_hdr_skip4=True end+4==streamlen=False
+  (skipping 4 bytes after 0xF002)
+@898 DgContainer 0xF002 ver=0xF inst=0x000 len=352
+  @906 FDG 0xF008 ver=0x0 inst=0x001 len=8
+    drawingId=1 csp=2 spidCur=1025
+  @922 SpgrContainer 0xF003 ver=0xF inst=0x000 len=328
+    @930 SpContainer 0xF004 ver=0xF inst=0x000 len=40
+      @938 FSPGR 0xF009 ver=0x1 inst=0x000 len=16
+        rect=(0, 0, 0, 0)
+      @962 FSP 0xF00A ver=0x2 inst=0x000 len=8
+        spid=1024 flags=0x00000005 shapetype=0
+    @978 SpContainer 0xF004 ver=0xF inst=0x000 len=272
+      @986 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=1025 flags=0x00000A00 shapetype=1
+      @1002 FOPT 0xF00B ver=0x3 inst=0x00F len=90
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0x08000007 (134217735)
+          opt 0x0183 = 0x08000007 (134217735)
+          opt 0x01BF = 0x00100000 (1048576)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000004 (134217732)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @1100 TertiaryFOPT 0xF122 ver=0x3 inst=0x010 len=96
+          opt 0x01FF = 0x00600000 (6291456)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x057F = 0x00600000 (6291456)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05BF = 0x00600000 (6291456)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x05FF = 0x00600000 (6291456)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x063F = 0x00600000 (6291456)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+          opt 0x06FF = 0x00030002 (196610)
+      @1204 ClientAnchor 0xF010 ver=0xA inst=0x015 len=28
+        lead_u32=28 (==recLen) recLen=28 pairs=4 leftover=0
+          pair id=0x2001 u32=0xFFC4B388 (4291081096) s32=-3886200
+          pair id=0x2002 u32=0xFEB12300 (4273021696) s32=-21945600
+          pair id=0x2003 u32=0xFFD2A768 (4291995496) s32=-2971800
+          pair id=0x2004 u32=0xFEBF16E0 (4273936096) s32=-21031200
+      @1240 ClientData 0xF011 ver=0xA inst=0x015 len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x6801 u32=0x00000125 (293) s32=293
+TOPEND DgContainer 0xF002 start=898 recLen=352 end=1258 streamlen=1258 next4= u32=None as_hdr_noskip=False as_hdr_skip4=False end+4==streamlen=False
+STREAM Escher/EscherDelayStm len=0
+

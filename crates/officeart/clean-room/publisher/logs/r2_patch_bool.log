@@ -1,0 +1,5 @@
+{'F00B/01BF': '0x100010', 'F00B/01FF': '0x80008', 'F122/01FF': '0x400000'}
+wrote files/r2_patched\p16_rect_terLineOff.pub [('0x552', '0x480000')]
+wrote files/r2_patched\p16_rect_foptLineOff.pub [('0x508', '0x80000')]
+no TertiaryFOPT 0x01BF on this shape; terFillOff not written
+wrote files/r2_patched\p16_rect_foptOffTerOn.pub [('0x508', '0x80000'), ('0x552', '0x480008')]

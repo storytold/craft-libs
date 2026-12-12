@@ -1,0 +1,6 @@
+APP Version=16.0 Build=20625 Path=C:\Program Files\Microsoft Office\Root\Office16\
+DOC p16_two_pictures.pub pageW=612 pageH=792 pages=1
+SHAPE	p16_two_pictures.pub	page1	1	Picture 1	293	13	0	0	72	36
+SHAPE	p16_two_pictures.pub	page1	2	Picture 2	295	13	144	144	36	72
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_two_pictures.pub fmt=1
+DONE

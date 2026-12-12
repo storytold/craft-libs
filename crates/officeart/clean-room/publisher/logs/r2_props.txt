@@ -1,0 +1,1750 @@
+== Property IDs seen. Columns: owner table id fBid fComplex count files ODRAW(section name, spec fBid/fComplex) in-ODRAW-list-for-this-table sample-values
+  Sp  FOPT    0x0004 fBid=[0] fCx=[0] n=7 files=5 | 2.3.18.5 rotation (fBid 0x0, fComplex 0x0) | listed | 0x1E0000,0x2D0000,0x5A0000
+  Sp  FOPT    0x007F fBid=[0] fCx=[0] n=94 files=34 | 2.3.20.1 Protection Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x800080
+  Sp  FOPT    0x0080 fBid=[0] fCx=[0] n=16 files=10 | 2.3.21.1 lTxid (fBid 0x0, fComplex 0x0) | listed | 0x1,0x2,0x3,0x4
+  Dgg FOPT    0x0081 fBid=[0] fCx=[0] n=94 files=94 | 2.3.21.2 dxTextLeft (fBid 0x0, fComplex 0x0) | listed | 0x8EE0
+  Sp  FOPT    0x0081 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.21.2 dxTextLeft (fBid 0x0, fComplex 0x0) | listed | 0x0,0x8EE0
+  Dgg FOPT    0x0082 fBid=[0] fCx=[0] n=94 files=94 | 2.3.21.3 dyTextTop (fBid 0x0, fComplex 0x0) | listed | 0x8EE0
+  Sp  FOPT    0x0082 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.21.3 dyTextTop (fBid 0x0, fComplex 0x0) | listed | 0x0,0x8EE0
+  Dgg FOPT    0x0083 fBid=[0] fCx=[0] n=94 files=94 | 2.3.21.4 dxTextRight (fBid 0x0, fComplex 0x0) | listed | 0x8EE0
+  Sp  FOPT    0x0083 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.21.4 dxTextRight (fBid 0x0, fComplex 0x0) | listed | 0x0,0x8EE0
+  Dgg FOPT    0x0084 fBid=[0] fCx=[0] n=94 files=94 | 2.3.21.5 dyTextBottom (fBid 0x0, fComplex 0x0) | listed | 0x8EE0
+  Sp  FOPT    0x0084 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.21.5 dyTextBottom (fBid 0x0, fComplex 0x0) | listed | 0x0,0x8EE0
+  Sp  FOPT    0x0085 fBid=[0] fCx=[0] n=12 files=8 | 2.3.21.6 WrapText (fBid 0x0, fComplex 0x0) | listed | 0x1
+  Sp  FOPT    0x00BF fBid=[0] fCx=[0] n=12 files=8 | 2.3.21.15 Text Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x20000
+  Sp  FOPT    0x00C0 fBid=[1] fCx=[1] n=4 files=4 | 2.3.22.1 gtextUNICODE (fBid ?, fComplex ?) | listed | 0x8
+  Sp  FOPT    0x00C5 fBid=[1] fCx=[1] n=4 files=4 | 2.3.22.6 gtextFont (fBid ?, fComplex ?) | listed | 0xC
+  Sp  FOPT    0x00FF fBid=[0] fCx=[0] n=4 files=4 | 2.3.22.10 Geometry Text Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0xFFFF5700
+  Sp  FOPT    0x0101 fBid=[0] fCx=[0] n=2 files=2 | 2.3.23.2 cropFromBottom (fBid 0x0, fComplex 0x0) | listed | 0x6666
+  Sp  FOPT    0x0102 fBid=[0] fCx=[0] n=4 files=4 | 2.3.23.3 cropFromLeft (fBid 0x0, fComplex 0x0) | listed | 0xB333
+  Sp  FOPT    0x0104 fBid=[1] fCx=[0] n=94 files=34 | 2.3.23.5 pib (fBid 0x1, fComplex ?) | listed | 0x1,0x2,0x3,0x4
+  Sp  FOPT    0x0105 fBid=[1] fCx=[1] n=94 files=34 | 2.3.23.7 pibName (fBid ?, fComplex ?) | listed | 0xE,0x10,0x12,0x14
+  Sp  FOPT    0x0106 fBid=[0] fCx=[0] n=94 files=34 | 2.3.23.9 pibFlags (fBid 0x0, fComplex 0x0) | listed | 0x1
+  Sp  FOPT    0x013F fBid=[0] fCx=[0] n=2 files=2 | 2.3.23.35 Blip Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x60004
+  Sp  FOPT    0x0142 fBid=[0] fCx=[0] n=2 files=2 | 2.3.6.3 geoRight (fBid 0x0, fComplex 0x0) | listed | 0x1170D8
+  Sp  FOPT    0x0143 fBid=[0] fCx=[0] n=2 files=2 | 2.3.6.4 geoBottom (fBid 0x0, fComplex 0x0) | listed | 0x1F018
+  Sp  FOPT    0x0144 fBid=[0] fCx=[0] n=2 files=2 | 2.3.6.5 shapePath (fBid 0x0, fComplex 0x0) | listed | 0x4
+  Sp  FOPT    0x0145 fBid=[1] fCx=[1] n=2 files=2 | 2.3.6.6 pVertices (fBid ?, fComplex ?) | listed | 0x36
+  Sp  FOPT    0x0146 fBid=[1] fCx=[1] n=2 files=2 | 2.3.6.8 pSegmentInfo (fBid ?, fComplex ?) | listed | 0x1A
+  Sp  FOPT    0x0147 fBid=[0] fCx=[0] n=4 files=2 | 2.3.6.10 adjustValue (fBid 0x0, fComplex 0x0) | listed | 0x1950,0xFF69418A,0xFF70CB10
+  Sp  FOPT    0x0148 fBid=[0] fCx=[0] n=2 files=2 | 2.3.6.11 adjust2Value (fBid 0x0, fComplex 0x0) | listed | 0x232F08,0x23A21D
+  Sp  FOPT    0x0149 fBid=[0] fCx=[0] n=2 files=2 | 2.3.6.12 adjust3Value (fBid 0x0, fComplex 0x0) | listed | 0xFF69418A,0xFF70CB10
+  Sp  FOPT    0x017F fBid=[0] fCx=[0] n=55 files=20 | 2.3.6.31 Geometry Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x10001,0x100000,0x300000
+  Dgg FOPT    0x0180 fBid=[0] fCx=[0] n=48 files=48 | 2.3.7.1 fillType (fBid 0x0, fComplex 0x0) | listed | 0x0
+  Sp  FOPT    0x0180 fBid=[0] fCx=[0] n=11 files=2 | 2.3.7.1 fillType (fBid 0x0, fComplex 0x0) | listed | 0x1,0x2,0x6,0x7
+  Dgg FOPT    0x0181 fBid=[0] fCx=[0] n=94 files=94 | 2.3.7.2 fillColor (fBid 0x0, fComplex 0x0) | listed | 0x8000001,0x8000007
+  Sp  FOPT    0x0181 fBid=[0] fCx=[0] n=1344 files=94 | 2.3.7.2 fillColor (fBid 0x0, fComplex 0x0) | listed | 0xFF,0x8000001,0x8000007,0xFFFFFFFF
+  Sp  FOPT    0x0182 fBid=[0] fCx=[0] n=2 files=2 | 2.3.7.3 fillOpacity (fBid 0x0, fComplex 0x0) | listed | 0x8000
+  Dgg FOPT    0x0183 fBid=[0] fCx=[0] n=94 files=94 | 2.3.7.4 fillBackColor (fBid 0x0, fComplex 0x0) | listed | 0x8000007
+  Sp  FOPT    0x0183 fBid=[0] fCx=[0] n=1250 files=86 | 2.3.7.4 fillBackColor (fBid 0x0, fComplex 0x0) | listed | 0x8000007
+  Sp  FOPT    0x0186 fBid=[1] fCx=[0] n=8 files=3 | 2.3.7.7 fillBlip (fBid 0x0, fComplex ?) | listed | 0x1,0x2,0x3
+  Sp  FOPT    0x0187 fBid=[1] fCx=[1] n=6 files=2 | 2.3.7.9 fillBlipName (fBid ?, fComplex ?) | listed | 0x8,0xA,0xE,0x10
+  Sp  FOPT    0x018C fBid=[0] fCx=[0] n=4 files=2 | 2.3.7.15 fillFocus (fBid 0x0, fComplex 0x0) | listed | 0x64
+  Sp  FOPT    0x018D fBid=[0] fCx=[0] n=2 files=2 | 2.3.7.16 fillToLeft (fBid 0x0, fComplex 0x0) | listed | 0x8000
+  Sp  FOPT    0x018E fBid=[0] fCx=[0] n=2 files=2 | 2.3.7.17 fillToTop (fBid 0x0, fComplex 0x0) | listed | 0x8000
+  Sp  FOPT    0x018F fBid=[0] fCx=[0] n=2 files=2 | 2.3.7.18 fillToRight (fBid 0x0, fComplex 0x0) | listed | 0x8000
+  Sp  FOPT    0x0190 fBid=[0] fCx=[0] n=2 files=2 | 2.3.7.19 fillToBottom (fBid 0x0, fComplex 0x0) | listed | 0x8000
+  Dgg FOPT    0x01BF fBid=[0] fCx=[0] n=94 files=94 | 2.3.7.43 Fill Style Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x100000,0x100010
+  Sp  FOPT    0x01BF fBid=[0] fCx=[0] n=1444 files=94 | 2.3.7.43 Fill Style Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x100000,0x100010,0x140014,0x1F000C
+  Dgg FOPT    0x01C0 fBid=[0] fCx=[0] n=94 files=94 | 2.3.8.1 lineColor (fBid 0x0, fComplex 0x0) | listed | 0x8000000
+  Sp  FOPT    0x01C0 fBid=[0] fCx=[0] n=1444 files=94 | 2.3.8.1 lineColor (fBid 0x0, fComplex 0x0) | listed | 0xFFFFFF,0x8000000,0xFFFFFFFF
+  Dgg FOPT    0x01C2 fBid=[0] fCx=[0] n=94 files=94 | 2.3.8.3 lineBackColor (fBid 0x0, fComplex 0x0) | listed | 0x8000007
+  Sp  FOPT    0x01C2 fBid=[0] fCx=[0] n=1444 files=94 | 2.3.8.3 lineBackColor (fBid 0x0, fComplex 0x0) | listed | 0x8000007,0xFFFFFFFF
+  Sp  FOPT    0x01C5 fBid=[1] fCx=[0] n=2 files=2 | 2.3.8.6 lineFillBlip (fBid 0x0, fComplex ?) | listed | 0x1,0x2
+  Dgg FOPT    0x01CB fBid=[0] fCx=[0] n=48 files=48 | 2.3.8.14 lineWidth (fBid 0x0, fComplex 0x0) | listed | 0x6338
+  Sp  FOPT    0x01CB fBid=[0] fCx=[0] n=775 files=94 | 2.3.8.14 lineWidth (fBid 0x0, fComplex 0x0) | listed | 0x0,0x6338,0x94D4,0x129A8
+  Sp  FOPT    0x01CD fBid=[0] fCx=[0] n=1 files=1 | 2.3.8.16 lineStyle (fBid 0x0, fComplex 0x0) | listed | 0x3
+  Sp  FOPT    0x01CE fBid=[0] fCx=[0] n=2 files=2 | 2.3.8.17 lineDashing (fBid 0x0, fComplex 0x0) | listed | 0x6
+  Sp  FOPT    0x01D0 fBid=[0] fCx=[0] n=2 files=2 | 2.3.8.20 lineStartArrowhead (fBid 0x0, fComplex 0x0) | listed | 0x1
+  Sp  FOPT    0x01D1 fBid=[0] fCx=[0] n=2 files=2 | 2.3.8.21 lineEndArrowhead (fBid 0x0, fComplex 0x0) | listed | 0x5
+  Dgg FOPT    0x01D7 fBid=[0] fCx=[0] n=94 files=94 | 2.3.8.27 lineEndCapStyle (fBid 0x0, fComplex 0x0) | listed | 0x2
+  Sp  FOPT    0x01D7 fBid=[0] fCx=[0] n=2 files=2 | 2.3.8.27 lineEndCapStyle (fBid 0x0, fComplex 0x0) | listed | 0x2
+  Dgg FOPT    0x01FF fBid=[0] fCx=[0] n=94 files=94 | 2.3.8.38 Line Style Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x80008
+  Sp  FOPT    0x01FF fBid=[0] fCx=[0] n=1448 files=94 | 2.3.8.38 Line Style Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x80000,0x80008,0x180018
+  Dgg FOPT    0x0201 fBid=[0] fCx=[0] n=94 files=94 | 2.3.13.2 shadowColor (fBid 0x0, fComplex 0x0) | listed | 0x8000000,0x8000004
+  Sp  FOPT    0x0201 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.13.2 shadowColor (fBid 0x0, fComplex 0x0) | listed | 0x868686,0x8000000,0x8000004
+  Sp  FOPT    0x0205 fBid=[0] fCx=[0] n=2 files=2 | 2.3.13.6 shadowOffsetX (fBid 0x0, fComplex 0x0) | listed | 0xC670
+  Sp  FOPT    0x0206 fBid=[0] fCx=[0] n=2 files=2 | 2.3.13.7 shadowOffsetY (fBid 0x0, fComplex 0x0) | listed | 0xC670
+  Sp  FOPT    0x023F fBid=[0] fCx=[0] n=6 files=4 | 2.3.13.23 Shadow Style Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x20002,0x30000
+  Sp  FOPT    0x027F fBid=[0] fCx=[0] n=4 files=4 | 2.3.14.13 Perspective Style Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x10000
+  Dgg FOPT    0x0285 fBid=[0] fCx=[0] n=48 files=48 | 2.3.15.6 c3DExtrudeBackward (fBid 0x0, fComplex 0x0) | not-listed | 0x0
+  Sp  FOPT    0x0285 fBid=[0] fCx=[0] n=724 files=49 | 2.3.15.6 c3DExtrudeBackward (fBid 0x0, fComplex 0x0) | not-listed | 0x0,0x3E030
+  Sp  FOPT    0x02BF fBid=[0] fCx=[0] n=8 files=4 | 2.3.15.15 3D-Object Boolean Properties (fBid 0x0, fComplex 0x0) | not-listed | 0x80000,0x80008,0xF0001
+  Dgg FOPT    0x02CB fBid=[0] fCx=[0] n=48 files=48 | 2.3.16.12 c3DXViewpoint (fBid 0x0, fComplex 0x0) | not-listed | 0x0
+  Sp  FOPT    0x02CB fBid=[0] fCx=[0] n=723 files=48 | 2.3.16.12 c3DXViewpoint (fBid 0x0, fComplex 0x0) | not-listed | 0x0
+  Dgg FOPT    0x02CC fBid=[0] fCx=[0] n=48 files=48 | 2.3.16.13 c3DYViewpoint (fBid 0x0, fComplex 0x0) | not-listed | 0x0
+  Sp  FOPT    0x02CC fBid=[0] fCx=[0] n=723 files=48 | 2.3.16.13 c3DYViewpoint (fBid 0x0, fComplex 0x0) | not-listed | 0x0
+  Dgg FOPT    0x02CE fBid=[0] fCx=[0] n=48 files=48 | 2.3.16.15 c3DOriginX (fBid 0x0, fComplex 0x0) | not-listed | 0x0
+  Sp  FOPT    0x02CE fBid=[0] fCx=[0] n=723 files=48 | 2.3.16.15 c3DOriginX (fBid 0x0, fComplex 0x0) | not-listed | 0x0
+  Dgg FOPT    0x02CF fBid=[0] fCx=[0] n=48 files=48 | 2.3.16.16 c3DOriginY (fBid 0x0, fComplex 0x0) | not-listed | 0x0
+  Sp  FOPT    0x02CF fBid=[0] fCx=[0] n=723 files=48 | 2.3.16.16 c3DOriginY (fBid 0x0, fComplex 0x0) | not-listed | 0x0
+  Sp  FOPT    0x02FF fBid=[0] fCx=[0] n=4 files=4 | 2.3.16.28 3D-Style Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x1F0016
+  Sp  FOPT    0x0303 fBid=[0] fCx=[0] n=4 files=2 | 2.3.2.2 cxstyle (fBid 0x0, fComplex 0x0) | listed | 0x0,0x1
+  Sp  FOPT    0x0304 fBid=[0] fCx=[0] n=94 files=94 | 2.3.2.3 bWMode (fBid 0x0, fComplex 0x0) | listed | 0x9
+  Sp  FOPT    0x033F fBid=[0] fCx=[0] n=188 files=94 | 2.3.2.12 Shape Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x10001,0x100010
+  Dgg FOPT    0x0384 fBid=[0] fCx=[0] n=94 files=94 | 2.3.4.9 dxWrapDistLeft (fBid 0x0, fComplex 0x0) | listed | 0x8EE0
+  Sp  FOPT    0x0384 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.4.9 dxWrapDistLeft (fBid 0x0, fComplex 0x0) | listed | 0x8EE0
+  Dgg FOPT    0x0385 fBid=[0] fCx=[0] n=94 files=94 | 2.3.4.10 dyWrapDistTop (fBid 0x0, fComplex 0x0) | listed | 0x8EE0
+  Sp  FOPT    0x0385 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.4.10 dyWrapDistTop (fBid 0x0, fComplex 0x0) | listed | 0x8EE0
+  Dgg FOPT    0x0386 fBid=[0] fCx=[0] n=94 files=94 | 2.3.4.11 dxWrapDistRight (fBid 0x0, fComplex 0x0) | listed | 0x8EE0
+  Sp  FOPT    0x0386 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.4.11 dxWrapDistRight (fBid 0x0, fComplex 0x0) | listed | 0x8EE0
+  Dgg FOPT    0x0387 fBid=[0] fCx=[0] n=94 files=94 | 2.3.4.12 dyWrapDistBottom (fBid 0x0, fComplex 0x0) | listed | 0x8EE0
+  Sp  FOPT    0x0387 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.4.12 dyWrapDistBottom (fBid 0x0, fComplex 0x0) | listed | 0x8EE0
+  Sp  TerFOPT 0x008D fBid=[0] fCx=[0] n=12 files=8 | 2.3.21.14 unused141 (fBid 0x0, fComplex 0x0) | not-listed | 0x11DC0
+  Sp  TerFOPT 0x017F fBid=[0] fCx=[0] n=15 files=9 | 2.3.6.31 Geometry Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x400040,0x2000000,0x3800000
+  Sp  TerFOPT 0x01BF fBid=[0] fCx=[0] n=94 files=94 | 2.3.7.43 Fill Style Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x600000
+  Dgg TerFOPT 0x01FF fBid=[0] fCx=[0] n=49 files=49 | 2.3.8.38 Line Style Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x400000
+  Sp  TerFOPT 0x01FF fBid=[0] fCx=[0] n=1440 files=94 | 2.3.8.38 Line Style Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x400000,0x400040,0x600000,0x600060
+  Sp  TerFOPT 0x023F fBid=[0] fCx=[0] n=1 files=1 | 2.3.13.23 Shadow Style Boolean Properties (fBid 0x0, fComplex 0x0) | not-listed | 0x40000
+  Dgg TerFOPT 0x0295 fBid=[0] fCx=[0] n=48 files=48 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x0
+  Sp  TerFOPT 0x0295 fBid=[0] fCx=[0] n=725 files=48 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x0
+  Dgg TerFOPT 0x0296 fBid=[0] fCx=[0] n=48 files=48 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x0
+  Sp  TerFOPT 0x0296 fBid=[0] fCx=[0] n=725 files=48 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x0
+  Dgg TerFOPT 0x0297 fBid=[0] fCx=[0] n=48 files=48 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x0
+  Sp  TerFOPT 0x0297 fBid=[0] fCx=[0] n=725 files=48 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x0
+  Dgg TerFOPT 0x0298 fBid=[0] fCx=[0] n=48 files=48 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x0
+  Sp  TerFOPT 0x0298 fBid=[0] fCx=[0] n=725 files=48 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x0
+  Dgg TerFOPT 0x0299 fBid=[0] fCx=[0] n=48 files=48 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x0
+  Sp  TerFOPT 0x0299 fBid=[0] fCx=[0] n=725 files=48 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x0
+  Dgg TerFOPT 0x029A fBid=[0] fCx=[0] n=48 files=48 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x0
+  Sp  TerFOPT 0x029A fBid=[0] fCx=[0] n=725 files=48 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x0
+  Dgg TerFOPT 0x0540 fBid=[0] fCx=[0] n=94 files=94 | 2.3.9.1 lineLeftColor (fBid 0x0, fComplex 0x0) | listed | 0x8000000
+  Sp  TerFOPT 0x0540 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.9.1 lineLeftColor (fBid 0x0, fComplex 0x0) | listed | 0x8000000
+  Dgg TerFOPT 0x0542 fBid=[0] fCx=[0] n=94 files=94 | 2.3.9.3 lineLeftBackColor (fBid 0x0, fComplex 0x0) | listed | 0x8000007
+  Sp  TerFOPT 0x0542 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.9.3 lineLeftBackColor (fBid 0x0, fComplex 0x0) | listed | 0x8000007
+  Sp  TerFOPT 0x054B fBid=[0] fCx=[0] n=4 files=4 | 2.3.9.14 lineLeftWidth (fBid 0x0, fComplex 0x0) | listed | 0x0
+  Sp  TerFOPT 0x057F fBid=[0] fCx=[0] n=14 files=10 | 2.3.9.38 Left Line Style Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x80000,0x600000
+  Dgg TerFOPT 0x0580 fBid=[0] fCx=[0] n=94 files=94 | 2.3.10.1 lineTopColor (fBid 0x0, fComplex 0x0) | listed | 0x8000000
+  Sp  TerFOPT 0x0580 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.10.1 lineTopColor (fBid 0x0, fComplex 0x0) | listed | 0x8000000
+  Dgg TerFOPT 0x0582 fBid=[0] fCx=[0] n=94 files=94 | 2.3.10.3 lineTopBackColor (fBid 0x0, fComplex 0x0) | listed | 0x8000007
+  Sp  TerFOPT 0x0582 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.10.3 lineTopBackColor (fBid 0x0, fComplex 0x0) | listed | 0x8000007
+  Sp  TerFOPT 0x058B fBid=[0] fCx=[0] n=4 files=4 | 2.3.10.14 lineTopWidth (fBid 0x0, fComplex 0x0) | listed | 0x0
+  Sp  TerFOPT 0x05BF fBid=[0] fCx=[0] n=14 files=10 | 2.3.10.38 Top Line Style Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x80000,0x600000
+  Dgg TerFOPT 0x05C0 fBid=[0] fCx=[0] n=94 files=94 | 2.3.11.1 lineRightColor (fBid 0x0, fComplex 0x0) | listed | 0x8000000
+  Sp  TerFOPT 0x05C0 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.11.1 lineRightColor (fBid 0x0, fComplex 0x0) | listed | 0x8000000
+  Dgg TerFOPT 0x05C2 fBid=[0] fCx=[0] n=94 files=94 | 2.3.11.3 lineRightBackColor (fBid 0x0, fComplex 0x0) | listed | 0x8000007
+  Sp  TerFOPT 0x05C2 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.11.3 lineRightBackColor (fBid 0x0, fComplex 0x0) | listed | 0x8000007
+  Sp  TerFOPT 0x05CB fBid=[0] fCx=[0] n=4 files=4 | 2.3.11.14 lineRightWidth (fBid 0x0, fComplex 0x0) | listed | 0x0
+  Sp  TerFOPT 0x05FF fBid=[0] fCx=[0] n=14 files=10 | 2.3.11.38 Right Line Style Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x80000,0x600000
+  Dgg TerFOPT 0x0600 fBid=[0] fCx=[0] n=94 files=94 | 2.3.12.1 lineBottomColor (fBid 0x0, fComplex 0x0) | listed | 0x8000000
+  Sp  TerFOPT 0x0600 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.12.1 lineBottomColor (fBid 0x0, fComplex 0x0) | listed | 0x8000000
+  Dgg TerFOPT 0x0602 fBid=[0] fCx=[0] n=94 files=94 | 2.3.12.3 lineBottomBackColor (fBid 0x0, fComplex 0x0) | listed | 0x8000007
+  Sp  TerFOPT 0x0602 fBid=[0] fCx=[0] n=1448 files=94 | 2.3.12.3 lineBottomBackColor (fBid 0x0, fComplex 0x0) | listed | 0x8000007
+  Sp  TerFOPT 0x060B fBid=[0] fCx=[0] n=4 files=4 | 2.3.12.14 lineBottomWidth (fBid 0x0, fComplex 0x0) | listed | 0x0
+  Sp  TerFOPT 0x063F fBid=[0] fCx=[0] n=14 files=10 | 2.3.12.38 Bottom Line Style Boolean Properties (fBid 0x0, fComplex 0x0) | listed | 0x80000,0x600000
+  Dgg TerFOPT 0x0640 fBid=[0] fCx=[0] n=94 files=94 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x8000000
+  Sp  TerFOPT 0x0640 fBid=[0] fCx=[0] n=1448 files=94 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x8000000
+  Dgg TerFOPT 0x0642 fBid=[0] fCx=[0] n=94 files=94 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x8000007
+  Sp  TerFOPT 0x0642 fBid=[0] fCx=[0] n=1448 files=94 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x8000007
+  Sp  TerFOPT 0x06FF fBid=[0] fCx=[0] n=1274 files=90 | NOT DEFINED IN [MS-ODRAW] 2.3 | not-listed | 0x20002,0x30002
+
+== Complex property data
+  p16_picture.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+112*99=11094) | 70006900630031003600780038000000
+  p16_two_pictures.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+112*99=11094) | 70006900630031003600780038000000
+  p16_two_pictures.pub | None | Sp | FOPT | 261 | size=20 op=20 not IMsoArray(6+112*99=11094) | 70006900630031003600780038005f0062000000
+  p16_wordart.pub | None | Sp | FOPT | 192 | size=8 op=8 not IMsoArray(6+65*116=7546) | 4100720074000000
+  p16_wordart.pub | None | Sp | FOPT | 197 | size=12 op=12 not IMsoArray(6+65*105=6831) | 41007200690061006c000000
+  p07_picture.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+112*99=11094) | 70006900630031003600780038000000
+  p07_two_pictures.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+112*99=11094) | 70006900630031003600780038000000
+  p07_two_pictures.pub | None | Sp | FOPT | 261 | size=20 op=20 not IMsoArray(6+112*99=11094) | 70006900630031003600780038005f0062000000
+  p07_wordart.pub | None | Sp | FOPT | 192 | size=8 op=8 not IMsoArray(6+65*116=7546) | 4100720074000000
+  p07_wordart.pub | None | Sp | FOPT | 197 | size=12 op=12 not IMsoArray(6+65*105=6831) | 41007200690061006c000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300030000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300031000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300032000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300033000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300034000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300035000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300036000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300037000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300038000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300039000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310030000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310031000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310032000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310033000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310034000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310035000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310036000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310037000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310038000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310039000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320030000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320031000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320032000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320033000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320034000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320035000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320036000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320037000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320038000000
+  r16_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320039000000
+  r16_pic_bmp24.pub | pic_bmp24 | Sp | FOPT | 261 | size=18 op=18 not IMsoArray(6+114*95=10836) | 720032005f0062006d007000320034000000
+  r16_pic_bmp8.pub | pic_bmp8 | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+114*95=10836) | 720032005f0062006d00700038000000
+  r16_pic_cropped.pub | cropped | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0070006e0067000000
+  r16_pic_deleted.pub | kept | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f006a00700067000000
+  r16_pic_emf.pub | pic_emf | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0065006d0066000000
+  r16_pic_gif.pub | pic_gif | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f006700690066000000
+  r16_pic_grey.pub | greyscale | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0070006e0067000000
+  r16_pic_jpg.pub | pic_jpg | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f006a00700067000000
+  r16_pic_large.pub | pic_large | Sp | FOPT | 261 | size=18 op=18 not IMsoArray(6+114*95=10836) | 720032005f006c0061007200670065000000
+  r16_pic_png.pub | pic_png | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0070006e0067000000
+  r16_pic_recolor.pub | recoloured | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0070006e0067000000
+  r16_pic_tif.pub | pic_tif | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f007400690066000000
+  r16_pic_wmf.pub | pic_wmf | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0077006d0066000000
+  r16_props.pub | pattern | Sp | FOPT | 391 | size=10 op=10 not IMsoArray(6+32*48=1542) | 20003300300025000000
+  r16_props.pub | texture | Sp | FOPT | 391 | size=16 op=16 not IMsoArray(6+80*112=8966) | 50006100700079007200750073000000
+  r16_props.pub | picfill | Sp | FOPT | 391 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0070006e0067000000
+  r16_props.pub | freeform | Sp | FOPT | 325 | size=54 op=54 IMsoArray(nElems=6,alloc=6,cbElem=0x8) exact | 060006000800000000000000000090a00b00000000000536
+  r16_props.pub | freeform | Sp | FOPT | 326 | size=26 op=26 IMsoArray(nElems=10,alloc=10,cbElem=0x2) exact | 0a000a000200004000ac010000ad012000ac010000ac0160
+  r16_props.pub | wordart | Sp | FOPT | 192 | size=8 op=8 not IMsoArray(6+65*116=7546) | 4100720074000000
+  r16_props.pub | wordart | Sp | FOPT | 197 | size=12 op=12 not IMsoArray(6+65*105=6831) | 41007200690061006c000000
+  r16_props.pub | pic_crop_border | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0070006e0067000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300030000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300031000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300032000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300033000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300034000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300035000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300036000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300037000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300038000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00300039000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310030000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310031000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310032000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310033000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310034000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310035000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310036000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310037000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310038000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00310039000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320030000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320031000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320032000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320033000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320034000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320035000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320036000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320037000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320038000000
+  r07_big.pub | None | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+100*115=11506) | 64006900730074005f00320039000000
+  r07_pic_bmp24.pub | pic_bmp24 | Sp | FOPT | 261 | size=18 op=18 not IMsoArray(6+114*95=10836) | 720032005f0062006d007000320034000000
+  r07_pic_bmp8.pub | pic_bmp8 | Sp | FOPT | 261 | size=16 op=16 not IMsoArray(6+114*95=10836) | 720032005f0062006d00700038000000
+  r07_pic_cropped.pub | cropped | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0070006e0067000000
+  r07_pic_deleted.pub | kept | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f006a00700067000000
+  r07_pic_emf.pub | pic_emf | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0065006d0066000000
+  r07_pic_gif.pub | pic_gif | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f006700690066000000
+  r07_pic_grey.pub | greyscale | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0070006e0067000000
+  r07_pic_jpg.pub | pic_jpg | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f006a00700067000000
+  r07_pic_large.pub | pic_large | Sp | FOPT | 261 | size=18 op=18 not IMsoArray(6+114*95=10836) | 720032005f006c0061007200670065000000
+  r07_pic_png.pub | pic_png | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0070006e0067000000
+  r07_pic_recolor.pub | recoloured | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0070006e0067000000
+  r07_pic_tif.pub | pic_tif | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f007400690066000000
+  r07_pic_wmf.pub | pic_wmf | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0077006d0066000000
+  r07_props.pub | pattern | Sp | FOPT | 391 | size=8 op=8 not IMsoArray(6+51*37=1893) | 3300300025000000
+  r07_props.pub | texture | Sp | FOPT | 391 | size=16 op=16 not IMsoArray(6+80*112=8966) | 50006100700079007200750073000000
+  r07_props.pub | picfill | Sp | FOPT | 391 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0070006e0067000000
+  r07_props.pub | freeform | Sp | FOPT | 325 | size=54 op=54 IMsoArray(nElems=6,alloc=8,cbElem=0x8) exact | 060008000800000000000000000090a00b00000000000536
+  r07_props.pub | freeform | Sp | FOPT | 326 | size=26 op=26 IMsoArray(nElems=10,alloc=12,cbElem=0x2) exact | 0a000c000200004000ac010000ad012000ac010000ac0160
+  r07_props.pub | wordart | Sp | FOPT | 192 | size=8 op=8 not IMsoArray(6+65*116=7546) | 4100720074000000
+  r07_props.pub | wordart | Sp | FOPT | 197 | size=12 op=12 not IMsoArray(6+65*105=6831) | 41007200690061006c000000
+  r07_props.pub | pic_crop_border | Sp | FOPT | 261 | size=14 op=14 not IMsoArray(6+114*95=10836) | 720032005f0070006e0067000000
+
+== Same property ID in more than one table of one owner
+  p16_blank.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_blank.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_blank.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_deleted_shape.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_deleted_shape.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_deleted_shape.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_deleted_shape.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_flipped.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_flipped.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_flipped.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_flipped.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_group.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_group.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_group.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_group.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_group.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_linked_text.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_linked_text.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_linked_text.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_linked_text.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  p16_linked_text.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  p16_master_rect.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_master_rect.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_master_rect.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_master_rect.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_page3_only.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_page3_only.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_page3_only.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_page3_only.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_page_background.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_page_background.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_page_background.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_picture.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_picture.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_picture.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_picture.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  p16_rect.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_rect.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_again.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_again.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_rect_again.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_again.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_moved.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_moved.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_rect_moved.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_moved.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_red.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_red.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_rect_red.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_red.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_resized.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_resized.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_rect_resized.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_resized.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_rot30.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_rot30.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_rect_rot30.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rect_rot30.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rot90.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rot90.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_rot90.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_rot90.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_spread.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_spread.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_spread.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_spread.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_table.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_table.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_table.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_table.pub label=None Sp id=0x017F FOPT=0x300000 TerFOPT=0x3800000
+  p16_table.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  p16_ten_rects.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_ten_rects.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_textbox.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_textbox.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_textbox.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_textbox.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  p16_twelve_pages.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_twelve_pages.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_two_masters.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_two_masters.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_two_masters.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_two_masters.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_two_pages.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_two_pages.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_two_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_two_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_two_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_two_pictures.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_two_pictures.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_two_pictures.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_two_pictures.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  p16_two_pictures.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  p16_two_shapes.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_two_shapes.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_two_shapes.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_two_shapes.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_two_shapes.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_unlinked_text.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_unlinked_text.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_unlinked_text.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_unlinked_text.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  p16_unlinked_text.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  p16_web_pub.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_web_pub.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_web_pub.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_web_pub.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x600000
+  p16_wordart.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p16_wordart.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p16_wordart.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p07_blank.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_blank.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_deleted_shape.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_deleted_shape.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_deleted_shape.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_group.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_group.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_group.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_group.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_linked_text.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_linked_text.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_linked_text.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  p07_linked_text.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  p07_master_rect.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_master_rect.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_master_rect.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_page3_only.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_page3_only.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_page3_only.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_page_background.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_page_background.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_picture.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_picture.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_picture.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  p07_rect.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_rect.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_rect.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_rect_again.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_rect_again.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_rect_again.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_rect_moved.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_rect_moved.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_rect_moved.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_rect_red.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_rect_red.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_rect_red.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_rect_resized.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_rect_resized.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_rect_resized.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_rect_rot30.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_rect_rot30.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_rect_rot30.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_spread.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_spread.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_spread.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_table.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_table.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_table.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  p07_ten_rects.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_ten_rects.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_textbox.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_textbox.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_textbox.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  p07_twelve_pages.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_twelve_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_two_masters.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_two_masters.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_two_masters.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_two_pages.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_two_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_two_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_two_pages.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_two_pictures.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_two_pictures.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_two_pictures.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  p07_two_pictures.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  p07_two_shapes.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_two_shapes.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_two_shapes.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_two_shapes.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_unlinked_text.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_unlinked_text.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_unlinked_text.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  p07_unlinked_text.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  p07_web_pub.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  p07_web_pub.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_web_pub.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  p07_web_pub.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x600000
+  p07_wordart.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  p07_wordart.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r16_big.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_email_pub.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_email_pub.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_email_pub.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_email_pub.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_master.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_master.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_group_master.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_master.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_master.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_moved.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_moved.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_group_moved.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_moved.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_moved.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_nested3.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_nested3.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_group_nested3.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_nested3.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_nested3.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_nested3.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_nested3.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_page2.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_page2.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_group_page2.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_page2.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_group_page2.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_bmp24.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_bmp24.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_pic_bmp24.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_bmp24.pub label=pic_bmp24 Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_pic_bmp8.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_bmp8.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_pic_bmp8.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_bmp8.pub label=pic_bmp8 Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_pic_cropped.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_cropped.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_pic_cropped.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_cropped.pub label=cropped Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_pic_deleted.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_deleted.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_pic_deleted.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_deleted.pub label=kept Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_pic_emf.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_emf.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_pic_emf.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_emf.pub label=pic_emf Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_pic_gif.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_gif.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_pic_gif.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_gif.pub label=pic_gif Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_pic_grey.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_grey.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_pic_grey.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_grey.pub label=greyscale Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_pic_jpg.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_jpg.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_pic_jpg.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_jpg.pub label=pic_jpg Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_pic_large.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_large.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_pic_large.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_large.pub label=pic_large Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_pic_png.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_png.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_pic_png.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_png.pub label=pic_png Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_pic_recolor.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_recolor.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_pic_recolor.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_recolor.pub label=recoloured Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_pic_tif.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_tif.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_pic_tif.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_tif.pub label=pic_tif Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_pic_wmf.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_wmf.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_pic_wmf.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_pic_wmf.pub label=pic_wmf Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_props.pub label=None Dgg id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r16_props.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=solid Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=grad_linear Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=grad_radial Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=pattern Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=texture Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=picfill Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=transp Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=lineweight Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=dash Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=compound Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=shadow Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=shadow Sp id=0x023F FOPT=0x20002 TerFOPT=0x40000
+  r16_props.pub label=threed Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=rotflip Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=roundrect Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=star Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=table Sp id=0x017F FOPT=0x300000 TerFOPT=0x3800000
+  r16_props.pub label=table Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_props.pub label=pic_crop_border Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=borderart Sp id=0x017F FOPT=0x100000 TerFOPT=0x2000000
+  r16_props.pub label=borderart Sp id=0x01FF FOPT=0x80008 TerFOPT=0x600060
+  r16_props.pub label=textbox Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r16_props.pub label=conn_a Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=conn_b Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400000
+  r16_props.pub label=nolinefill Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400000
+  r07_big.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_big.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_email_pub.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_email_pub.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_email_pub.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_group_master.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_group_master.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_group_master.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_group_master.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_group_moved.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_group_moved.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_group_moved.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_group_moved.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_group_nested3.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_group_nested3.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_group_nested3.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_group_nested3.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_group_nested3.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_group_nested3.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_group_page2.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_group_page2.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_group_page2.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_group_page2.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_pic_bmp24.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_pic_bmp24.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_pic_bmp24.pub label=pic_bmp24 Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_pic_bmp8.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_pic_bmp8.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_pic_bmp8.pub label=pic_bmp8 Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_pic_cropped.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_pic_cropped.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_pic_cropped.pub label=cropped Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_pic_deleted.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_pic_deleted.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_pic_deleted.pub label=kept Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_pic_emf.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_pic_emf.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_pic_emf.pub label=pic_emf Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_pic_gif.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_pic_gif.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_pic_gif.pub label=pic_gif Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_pic_grey.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_pic_grey.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_pic_grey.pub label=greyscale Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_pic_jpg.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_pic_jpg.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_pic_jpg.pub label=pic_jpg Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_pic_large.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_pic_large.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_pic_large.pub label=pic_large Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_pic_png.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_pic_png.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_pic_png.pub label=pic_png Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_pic_recolor.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_pic_recolor.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_pic_recolor.pub label=recoloured Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_pic_tif.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_pic_tif.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_pic_tif.pub label=pic_tif Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_pic_wmf.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_pic_wmf.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_pic_wmf.pub label=pic_wmf Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_props.pub label=None Sp id=0x01BF FOPT=0x1F000C TerFOPT=0x600000
+  r07_props.pub label=None Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=solid Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=grad_linear Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=grad_radial Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=pattern Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=texture Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=picfill Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=transp Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=lineweight Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=dash Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=compound Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=shadow Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=threed Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=rotflip Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=roundrect Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=star Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=table Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_props.pub label=pic_crop_border Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=borderart Sp id=0x01FF FOPT=0x80008 TerFOPT=0x600060
+  r07_props.pub label=textbox Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+  r07_props.pub label=conn_a Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=conn_b Sp id=0x01FF FOPT=0x80008 TerFOPT=0x400040
+  r07_props.pub label=nolinefill Sp id=0x01FF FOPT=0x80000 TerFOPT=0x400040
+
+== Tables whose complex data does not end exactly at recLen: none

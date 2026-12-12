@@ -1,0 +1,104 @@
+== record types, saver prefix p07
+  Delay 0xF01F BlipDIB                  3
+  Stm   0xF000 DggContainer             26
+  Stm   0xF001 BStoreContainer          2
+  Stm   0xF002 DgContainer              78
+  Stm   0xF003 SpgrContainer            79
+  Stm   0xF004 SpContainer              207
+  Stm   0xF006 FDGGBlock                26
+  Stm   0xF007 FBSE                     3
+  Stm   0xF008 FDG                      78
+  Stm   0xF009 FSPGR                    79
+  Stm   0xF00A FSP                      207
+  Stm   0xF00B FOPT                     154
+  Stm   0xF00D ClientTextbox            6
+  Stm   0xF00F ChildAnchor              2
+  Stm   0xF010 ClientAnchor             101
+  Stm   0xF011 ClientData               51
+  Stm   0xF11E SplitMenuColorContainer  26
+  Stm   0xF122 TertiaryFOPT             154
+== record types, saver prefix p16
+  Delay 0xF01D BlipJPEG                 1
+  Delay 0xF01F BlipDIB                  3
+  Stm   0xF000 DggContainer             28
+  Stm   0xF001 BStoreContainer          3
+  Stm   0xF002 DgContainer              84
+  Stm   0xF003 SpgrContainer            85
+  Stm   0xF004 SpContainer              221
+  Stm   0xF006 FDGGBlock                28
+  Stm   0xF007 FBSE                     4
+  Stm   0xF008 FDG                      84
+  Stm   0xF009 FSPGR                    85
+  Stm   0xF00A FSP                      221
+  Stm   0xF00B FOPT                     164
+  Stm   0xF00D ClientTextbox            6
+  Stm   0xF00F ChildAnchor              2
+  Stm   0xF010 ClientAnchor             107
+  Stm   0xF011 ClientData               53
+  Stm   0xF11E SplitMenuColorContainer  28
+  Stm   0xF122 TertiaryFOPT             165
+== record types, saver prefix r07
+  Delay 0xF01A BlipEMF                  1
+  Delay 0xF01B BlipWMF                  1
+  Delay 0xF01D BlipJPEG                 4
+  Delay 0xF01E BlipPNG                  36
+  Delay 0xF01F BlipDIB                  3
+  Delay 0xF029 BlipTIFF                 1
+  Stm   0xF000 DggContainer             20
+  Stm   0xF001 BStoreContainer          15
+  Stm   0xF002 DgContainer              60
+  Stm   0xF003 SpgrContainer            69
+  Stm   0xF004 SpContainer              710
+  Stm   0xF005 SolverContainer          1
+  Stm   0xF006 FDGGBlock                20
+  Stm   0xF007 FBSE                     47
+  Stm   0xF008 FDG                      60
+  Stm   0xF009 FSPGR                    69
+  Stm   0xF00A FSP                      710
+  Stm   0xF00B FOPT                     661
+  Stm   0xF00D ClientTextbox            2
+  Stm   0xF00F ChildAnchor              18
+  Stm   0xF010 ClientAnchor             612
+  Stm   0xF011 ClientData               590
+  Stm   0xF012 FConnectorRule           2
+  Stm   0xF11E SplitMenuColorContainer  20
+  Stm   0xF122 TertiaryFOPT             661
+== record types, saver prefix r16
+  Delay 0xF01A BlipEMF                  1
+  Delay 0xF01B BlipWMF                  1
+  Delay 0xF01D BlipJPEG                 4
+  Delay 0xF01E BlipPNG                  36
+  Delay 0xF01F BlipDIB                  3
+  Delay 0xF029 BlipTIFF                 1
+  Stm   0xF000 DggContainer             20
+  Stm   0xF001 BStoreContainer          15
+  Stm   0xF002 DgContainer              60
+  Stm   0xF003 SpgrContainer            69
+  Stm   0xF004 SpContainer              710
+  Stm   0xF005 SolverContainer          1
+  Stm   0xF006 FDGGBlock                20
+  Stm   0xF007 FBSE                     47
+  Stm   0xF008 FDG                      60
+  Stm   0xF009 FSPGR                    69
+  Stm   0xF00A FSP                      710
+  Stm   0xF00B FOPT                     661
+  Stm   0xF00D ClientTextbox            2
+  Stm   0xF00F ChildAnchor              18
+  Stm   0xF010 ClientAnchor             612
+  Stm   0xF011 ClientData               590
+  Stm   0xF012 FConnectorRule           2
+  Stm   0xF11E SplitMenuColorContainer  20
+  Stm   0xF122 TertiaryFOPT             670
+
+== OfficeArtFSP shape types (recInstance) per saver
+  p07: 0x79, 1x94, 3x1, 20x26, 136x1, 201x1, 202x5
+  p16: 0x85, 1x99, 3x1, 6x1, 20x28, 136x1, 201x1, 202x5
+  r07: 0x70, 1x311, 2x151, 3x151, 12x1, 20x21, 32x1, 33x1, 136x1, 201x1, 202x1
+  r16: 0x70, 1x311, 2x151, 3x151, 12x1, 20x21, 32x1, 33x1, 136x1, 201x1, 202x1
+
+== files containing each rarer record type (<= 6 files)
+  Delay 0xF01A: ['r07_pic_emf.pub', 'r16_pic_emf.pub']
+  Delay 0xF01B: ['r07_pic_wmf.pub', 'r16_pic_wmf.pub']
+  Delay 0xF029: ['r07_pic_tif.pub', 'r16_pic_tif.pub']
+  Stm 0xF005: ['r07_props.pub', 'r16_props.pub']
+  Stm 0xF012: ['r07_props.pub', 'r16_props.pub']

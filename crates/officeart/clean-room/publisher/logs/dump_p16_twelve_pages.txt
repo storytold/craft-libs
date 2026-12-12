@@ -1,0 +1,820 @@
+FILE p16_twelve_pages.pub
+STREAM Escher/EscherStm len=5130
+@0 DggContainer 0xF000 ver=0xF inst=0x000 len=328
+  @8 FDGGBlock 0xF006 ver=0x0 inst=0x000 len=40
+    spidMax=3075 cidcl=4 cspSaved=17 cdgSaved=3
+      IDCL dgid=1 cspidCur=13
+      IDCL dgid=2 cspidCur=2
+      IDCL dgid=3 cspidCur=3
+  @56 FOPT 0xF00B ver=0x3 inst=0x017 len=138
+      opt 0x0081 = 0x00008EE0 (36576)
+      opt 0x0082 = 0x00008EE0 (36576)
+      opt 0x0083 = 0x00008EE0 (36576)
+      opt 0x0084 = 0x00008EE0 (36576)
+      opt 0x0180 = 0x00000000 (0)
+      opt 0x0181 = 0x08000001 (134217729)
+      opt 0x0183 = 0x08000007 (134217735)
+      opt 0x01BF = 0x00100010 (1048592)
+      opt 0x01C0 = 0x08000000 (134217728)
+      opt 0x01C2 = 0x08000007 (134217735)
+      opt 0x01CB = 0x00006338 (25400)
+      opt 0x01D7 = 0x00000002 (2)
+      opt 0x01FF = 0x00080008 (524296)
+      opt 0x0201 = 0x08000000 (134217728)
+      opt 0x0285 = 0x00000000 (0)
+      opt 0x02CB = 0x00000000 (0)
+      opt 0x02CC = 0x00000000 (0)
+      opt 0x02CE = 0x00000000 (0)
+      opt 0x02CF = 0x00000000 (0)
+      opt 0x0384 = 0x00008EE0 (36576)
+      opt 0x0385 = 0x00008EE0 (36576)
+      opt 0x0386 = 0x00008EE0 (36576)
+      opt 0x0387 = 0x00008EE0 (36576)
+  @202 TertiaryFOPT 0xF122 ver=0x3 inst=0x011 len=102
+      opt 0x01FF = 0x00400000 (4194304)
+      opt 0x0295 = 0x00000000 (0)
+      opt 0x0296 = 0x00000000 (0)
+      opt 0x0297 = 0x00000000 (0)
+      opt 0x0298 = 0x00000000 (0)
+      opt 0x0299 = 0x00000000 (0)
+      opt 0x029A = 0x00000000 (0)
+      opt 0x0540 = 0x08000000 (134217728)
+      opt 0x0542 = 0x08000007 (134217735)
+      opt 0x0580 = 0x08000000 (134217728)
+      opt 0x0582 = 0x08000007 (134217735)
+      opt 0x05C0 = 0x08000000 (134217728)
+      opt 0x05C2 = 0x08000007 (134217735)
+      opt 0x0600 = 0x08000000 (134217728)
+      opt 0x0602 = 0x08000007 (134217735)
+      opt 0x0640 = 0x08000000 (134217728)
+      opt 0x0642 = 0x08000007 (134217735)
+  @312 SplitMenuColorContainer 0xF11E ver=0x0 inst=0x004 len=16
+    body[:32]=010000080000000804000008f7000010
+TOPEND DggContainer 0xF000 start=0 recLen=328 end=336 streamlen=5130 next4=02000000 u32=2 as_hdr_noskip=False as_hdr_skip4=True end+4==streamlen=False
+  (skipping 4 bytes after 0xF000)
+@340 DgContainer 0xF002 ver=0xF inst=0x000 len=620
+  @348 FDG 0xF008 ver=0x0 inst=0x003 len=8
+    drawingId=3 csp=3 spidCur=3074
+  @364 SpgrContainer 0xF003 ver=0xF inst=0x000 len=596
+    @372 SpContainer 0xF004 ver=0xF inst=0x000 len=40
+      @380 FSPGR 0xF009 ver=0x1 inst=0x000 len=16
+        rect=(0, 0, 0, 0)
+      @404 FSP 0xF00A ver=0x2 inst=0x000 len=8
+        spid=3072 flags=0x00000005 shapetype=0
+    @420 SpContainer 0xF004 ver=0xF inst=0x000 len=272
+      @428 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=3073 flags=0x00000A00 shapetype=1
+      @444 FOPT 0xF00B ver=0x3 inst=0x014 len=120
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0xFFFFFFFF (4294967295)
+          opt 0x01BF = 0x001F000C (2031628)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00006338 (25400)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000000 (134217728)
+          opt 0x0285 = 0x00000000 (0)
+          opt 0x02CB = 0x00000000 (0)
+          opt 0x02CC = 0x00000000 (0)
+          opt 0x02CE = 0x00000000 (0)
+          opt 0x02CF = 0x00000000 (0)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @572 TertiaryFOPT 0xF122 ver=0x3 inst=0x012 len=108
+          opt 0x01BF = 0x00600000 (6291456)
+          opt 0x01FF = 0x00400000 (4194304)
+          opt 0x0295 = 0x00000000 (0)
+          opt 0x0296 = 0x00000000 (0)
+          opt 0x0297 = 0x00000000 (0)
+          opt 0x0298 = 0x00000000 (0)
+          opt 0x0299 = 0x00000000 (0)
+          opt 0x029A = 0x00000000 (0)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+      @688 ClientAnchor 0xF010 ver=0xA inst=0x01A len=4
+        lead_u32=4 (==recLen) recLen=4 pairs=0 leftover=0
+    @700 SpContainer 0xF004 ver=0xF inst=0x000 len=260
+      @708 FSP 0xF00A ver=0x2 inst=0x014 len=8
+        spid=3074 flags=0x00000A00 shapetype=20
+      @724 FOPT 0xF00B ver=0x3 inst=0x013 len=114
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x01BF = 0x00100000 (1048576)
+          opt 0x01C0 = 0xFFFFFFFF (4294967295)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00000000 (0)
+          opt 0x01FF = 0x00080000 (524288)
+          opt 0x0201 = 0x08000000 (134217728)
+          opt 0x0285 = 0x00000000 (0)
+          opt 0x02CB = 0x00000000 (0)
+          opt 0x02CC = 0x00000000 (0)
+          opt 0x02CE = 0x00000000 (0)
+          opt 0x02CF = 0x00000000 (0)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @846 TertiaryFOPT 0xF122 ver=0x3 inst=0x010 len=96
+          opt 0x0295 = 0x00000000 (0)
+          opt 0x0296 = 0x00000000 (0)
+          opt 0x0297 = 0x00000000 (0)
+          opt 0x0298 = 0x00000000 (0)
+          opt 0x0299 = 0x00000000 (0)
+          opt 0x029A = 0x00000000 (0)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+      @950 ClientAnchor 0xF010 ver=0xA inst=0x01A len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x2001 u32=0x00000001 (1) s32=1
+TOPEND DgContainer 0xF002 start=340 recLen=620 end=968 streamlen=5130 next4=01000000 u32=1 as_hdr_noskip=False as_hdr_skip4=True end+4==streamlen=False
+  (skipping 4 bytes after 0xF002)
+@972 DgContainer 0xF002 ver=0xF inst=0x000 len=130
+  @980 FDG 0xF008 ver=0x0 inst=0x002 len=8
+    drawingId=2 csp=1 spidCur=2049
+  @996 SpgrContainer 0xF003 ver=0xF inst=0x000 len=48
+    @1004 SpContainer 0xF004 ver=0xF inst=0x000 len=40
+      @1012 FSPGR 0xF009 ver=0x1 inst=0x000 len=16
+        rect=(0, 0, 0, 0)
+      @1036 FSP 0xF00A ver=0x2 inst=0x000 len=8
+        spid=2048 flags=0x00000005 shapetype=0
+  @1052 SpContainer 0xF004 ver=0xF inst=0x000 len=50
+    @1060 FSP 0xF00A ver=0x2 inst=0x001 len=8
+      spid=2049 flags=0x00000C00 shapetype=1
+    @1076 FOPT 0xF00B ver=0x3 inst=0x002 len=12
+        opt 0x0304 = 0x00000009 (9)
+        opt 0x033F = 0x00010001 (65537)
+    @1096 TertiaryFOPT 0xF122 ver=0x3 inst=0x001 len=6
+        opt 0x01FF = 0x00400040 (4194368)
+TOPEND DgContainer 0xF002 start=972 recLen=130 end=1110 streamlen=5130 next4=00000000 u32=0 as_hdr_noskip=False as_hdr_skip4=True end+4==streamlen=False
+  (skipping 4 bytes after 0xF002)
+@1114 DgContainer 0xF002 ver=0xF inst=0x000 len=4008
+  @1122 FDG 0xF008 ver=0x0 inst=0x001 len=8
+    drawingId=1 csp=13 spidCur=1036
+  @1138 SpgrContainer 0xF003 ver=0xF inst=0x000 len=3984
+    @1146 SpContainer 0xF004 ver=0xF inst=0x000 len=40
+      @1154 FSPGR 0xF009 ver=0x1 inst=0x000 len=16
+        rect=(0, 0, 0, 0)
+      @1178 FSP 0xF00A ver=0x2 inst=0x000 len=8
+        spid=1024 flags=0x00000005 shapetype=0
+    @1194 SpContainer 0xF004 ver=0xF inst=0x000 len=320
+      @1202 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=1025 flags=0x00000A00 shapetype=1
+      @1218 FOPT 0xF00B ver=0x3 inst=0x015 len=126
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0x08000001 (134217729)
+          opt 0x0183 = 0x08000007 (134217735)
+          opt 0x01BF = 0x00100010 (1048592)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00006338 (25400)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000000 (134217728)
+          opt 0x0285 = 0x00000000 (0)
+          opt 0x02CB = 0x00000000 (0)
+          opt 0x02CC = 0x00000000 (0)
+          opt 0x02CE = 0x00000000 (0)
+          opt 0x02CF = 0x00000000 (0)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @1352 TertiaryFOPT 0xF122 ver=0x3 inst=0x012 len=108
+          opt 0x01FF = 0x00400000 (4194304)
+          opt 0x0295 = 0x00000000 (0)
+          opt 0x0296 = 0x00000000 (0)
+          opt 0x0297 = 0x00000000 (0)
+          opt 0x0298 = 0x00000000 (0)
+          opt 0x0299 = 0x00000000 (0)
+          opt 0x029A = 0x00000000 (0)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+          opt 0x06FF = 0x00020002 (131074)
+      @1468 ClientAnchor 0xF010 ver=0xA inst=0x01A len=28
+        lead_u32=28 (==recLen) recLen=28 pairs=4 leftover=0
+          pair id=0x2001 u32=0xFFC6A3A0 (4291208096) s32=-3759200
+          pair id=0x2002 u32=0xFFB532C8 (4290065096) s32=-4902200
+          pair id=0x2003 u32=0xFFD49780 (4292122496) s32=-2844800
+          pair id=0x2004 u32=0xFFC326A8 (4290979496) s32=-3987800
+      @1504 ClientData 0xF011 ver=0xA inst=0x01A len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x6801 u32=0x00000146 (326) s32=326
+    @1522 SpContainer 0xF004 ver=0xF inst=0x000 len=320
+      @1530 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=1026 flags=0x00000A00 shapetype=1
+      @1546 FOPT 0xF00B ver=0x3 inst=0x015 len=126
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0x08000001 (134217729)
+          opt 0x0183 = 0x08000007 (134217735)
+          opt 0x01BF = 0x00100010 (1048592)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00006338 (25400)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000000 (134217728)
+          opt 0x0285 = 0x00000000 (0)
+          opt 0x02CB = 0x00000000 (0)
+          opt 0x02CC = 0x00000000 (0)
+          opt 0x02CE = 0x00000000 (0)
+          opt 0x02CF = 0x00000000 (0)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @1680 TertiaryFOPT 0xF122 ver=0x3 inst=0x012 len=108
+          opt 0x01FF = 0x00400000 (4194304)
+          opt 0x0295 = 0x00000000 (0)
+          opt 0x0296 = 0x00000000 (0)
+          opt 0x0297 = 0x00000000 (0)
+          opt 0x0298 = 0x00000000 (0)
+          opt 0x0299 = 0x00000000 (0)
+          opt 0x029A = 0x00000000 (0)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+          opt 0x06FF = 0x00020002 (131074)
+      @1796 ClientAnchor 0xF010 ver=0xA inst=0x01A len=28
+        lead_u32=28 (==recLen) recLen=28 pairs=4 leftover=0
+          pair id=0x2001 u32=0xFFC893B8 (4291335096) s32=-3632200
+          pair id=0x2002 u32=0xFFB722E0 (4290192096) s32=-4775200
+          pair id=0x2003 u32=0xFFD68798 (4292249496) s32=-2717800
+          pair id=0x2004 u32=0xFFC516C0 (4291106496) s32=-3860800
+      @1832 ClientData 0xF011 ver=0xA inst=0x01A len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x6801 u32=0x00000147 (327) s32=327
+    @1850 SpContainer 0xF004 ver=0xF inst=0x000 len=320
+      @1858 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=1027 flags=0x00000A00 shapetype=1
+      @1874 FOPT 0xF00B ver=0x3 inst=0x015 len=126
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0x08000001 (134217729)
+          opt 0x0183 = 0x08000007 (134217735)
+          opt 0x01BF = 0x00100010 (1048592)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00006338 (25400)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000000 (134217728)
+          opt 0x0285 = 0x00000000 (0)
+          opt 0x02CB = 0x00000000 (0)
+          opt 0x02CC = 0x00000000 (0)
+          opt 0x02CE = 0x00000000 (0)
+          opt 0x02CF = 0x00000000 (0)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @2008 TertiaryFOPT 0xF122 ver=0x3 inst=0x012 len=108
+          opt 0x01FF = 0x00400000 (4194304)
+          opt 0x0295 = 0x00000000 (0)
+          opt 0x0296 = 0x00000000 (0)
+          opt 0x0297 = 0x00000000 (0)
+          opt 0x0298 = 0x00000000 (0)
+          opt 0x0299 = 0x00000000 (0)
+          opt 0x029A = 0x00000000 (0)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+          opt 0x06FF = 0x00020002 (131074)
+      @2124 ClientAnchor 0xF010 ver=0xA inst=0x01A len=28
+        lead_u32=28 (==recLen) recLen=28 pairs=4 leftover=0
+          pair id=0x2001 u32=0xFFCA83D0 (4291462096) s32=-3505200
+          pair id=0x2002 u32=0xFFB912F8 (4290319096) s32=-4648200
+          pair id=0x2003 u32=0xFFD877B0 (4292376496) s32=-2590800
+          pair id=0x2004 u32=0xFFC706D8 (4291233496) s32=-3733800
+      @2160 ClientData 0xF011 ver=0xA inst=0x01A len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x6801 u32=0x00000148 (328) s32=328
+    @2178 SpContainer 0xF004 ver=0xF inst=0x000 len=320
+      @2186 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=1028 flags=0x00000A00 shapetype=1
+      @2202 FOPT 0xF00B ver=0x3 inst=0x015 len=126
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0x08000001 (134217729)
+          opt 0x0183 = 0x08000007 (134217735)
+          opt 0x01BF = 0x00100010 (1048592)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00006338 (25400)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000000 (134217728)
+          opt 0x0285 = 0x00000000 (0)
+          opt 0x02CB = 0x00000000 (0)
+          opt 0x02CC = 0x00000000 (0)
+          opt 0x02CE = 0x00000000 (0)
+          opt 0x02CF = 0x00000000 (0)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @2336 TertiaryFOPT 0xF122 ver=0x3 inst=0x012 len=108
+          opt 0x01FF = 0x00400000 (4194304)
+          opt 0x0295 = 0x00000000 (0)
+          opt 0x0296 = 0x00000000 (0)
+          opt 0x0297 = 0x00000000 (0)
+          opt 0x0298 = 0x00000000 (0)
+          opt 0x0299 = 0x00000000 (0)
+          opt 0x029A = 0x00000000 (0)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+          opt 0x06FF = 0x00020002 (131074)
+      @2452 ClientAnchor 0xF010 ver=0xA inst=0x01A len=28
+        lead_u32=28 (==recLen) recLen=28 pairs=4 leftover=0
+          pair id=0x2001 u32=0xFFCC73E8 (4291589096) s32=-3378200
+          pair id=0x2002 u32=0xFFBB0310 (4290446096) s32=-4521200
+          pair id=0x2003 u32=0xFFDA67C8 (4292503496) s32=-2463800
+          pair id=0x2004 u32=0xFFC8F6F0 (4291360496) s32=-3606800
+      @2488 ClientData 0xF011 ver=0xA inst=0x01A len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x6801 u32=0x00000149 (329) s32=329
+    @2506 SpContainer 0xF004 ver=0xF inst=0x000 len=320
+      @2514 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=1029 flags=0x00000A00 shapetype=1
+      @2530 FOPT 0xF00B ver=0x3 inst=0x015 len=126
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0x08000001 (134217729)
+          opt 0x0183 = 0x08000007 (134217735)
+          opt 0x01BF = 0x00100010 (1048592)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00006338 (25400)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000000 (134217728)
+          opt 0x0285 = 0x00000000 (0)
+          opt 0x02CB = 0x00000000 (0)
+          opt 0x02CC = 0x00000000 (0)
+          opt 0x02CE = 0x00000000 (0)
+          opt 0x02CF = 0x00000000 (0)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @2664 TertiaryFOPT 0xF122 ver=0x3 inst=0x012 len=108
+          opt 0x01FF = 0x00400000 (4194304)
+          opt 0x0295 = 0x00000000 (0)
+          opt 0x0296 = 0x00000000 (0)
+          opt 0x0297 = 0x00000000 (0)
+          opt 0x0298 = 0x00000000 (0)
+          opt 0x0299 = 0x00000000 (0)
+          opt 0x029A = 0x00000000 (0)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+          opt 0x06FF = 0x00020002 (131074)
+      @2780 ClientAnchor 0xF010 ver=0xA inst=0x01A len=28
+        lead_u32=28 (==recLen) recLen=28 pairs=4 leftover=0
+          pair id=0x2001 u32=0xFFCE6400 (4291716096) s32=-3251200
+          pair id=0x2002 u32=0xFFBCF328 (4290573096) s32=-4394200
+          pair id=0x2003 u32=0xFFDC57E0 (4292630496) s32=-2336800
+          pair id=0x2004 u32=0xFFCAE708 (4291487496) s32=-3479800
+      @2816 ClientData 0xF011 ver=0xA inst=0x01A len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x6801 u32=0x0000014A (330) s32=330
+    @2834 SpContainer 0xF004 ver=0xF inst=0x000 len=320
+      @2842 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=1030 flags=0x00000A00 shapetype=1
+      @2858 FOPT 0xF00B ver=0x3 inst=0x015 len=126
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0x08000001 (134217729)
+          opt 0x0183 = 0x08000007 (134217735)
+          opt 0x01BF = 0x00100010 (1048592)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00006338 (25400)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000000 (134217728)
+          opt 0x0285 = 0x00000000 (0)
+          opt 0x02CB = 0x00000000 (0)
+          opt 0x02CC = 0x00000000 (0)
+          opt 0x02CE = 0x00000000 (0)
+          opt 0x02CF = 0x00000000 (0)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @2992 TertiaryFOPT 0xF122 ver=0x3 inst=0x012 len=108
+          opt 0x01FF = 0x00400000 (4194304)
+          opt 0x0295 = 0x00000000 (0)
+          opt 0x0296 = 0x00000000 (0)
+          opt 0x0297 = 0x00000000 (0)
+          opt 0x0298 = 0x00000000 (0)
+          opt 0x0299 = 0x00000000 (0)
+          opt 0x029A = 0x00000000 (0)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+          opt 0x06FF = 0x00020002 (131074)
+      @3108 ClientAnchor 0xF010 ver=0xA inst=0x01A len=28
+        lead_u32=28 (==recLen) recLen=28 pairs=4 leftover=0
+          pair id=0x2001 u32=0xFFD05418 (4291843096) s32=-3124200
+          pair id=0x2002 u32=0xFFBEE340 (4290700096) s32=-4267200
+          pair id=0x2003 u32=0xFFDE47F8 (4292757496) s32=-2209800
+          pair id=0x2004 u32=0xFFCCD720 (4291614496) s32=-3352800
+      @3144 ClientData 0xF011 ver=0xA inst=0x01A len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x6801 u32=0x0000014B (331) s32=331
+    @3162 SpContainer 0xF004 ver=0xF inst=0x000 len=320
+      @3170 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=1031 flags=0x00000A00 shapetype=1
+      @3186 FOPT 0xF00B ver=0x3 inst=0x015 len=126
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0x08000001 (134217729)
+          opt 0x0183 = 0x08000007 (134217735)
+          opt 0x01BF = 0x00100010 (1048592)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00006338 (25400)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000000 (134217728)
+          opt 0x0285 = 0x00000000 (0)
+          opt 0x02CB = 0x00000000 (0)
+          opt 0x02CC = 0x00000000 (0)
+          opt 0x02CE = 0x00000000 (0)
+          opt 0x02CF = 0x00000000 (0)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @3320 TertiaryFOPT 0xF122 ver=0x3 inst=0x012 len=108
+          opt 0x01FF = 0x00400000 (4194304)
+          opt 0x0295 = 0x00000000 (0)
+          opt 0x0296 = 0x00000000 (0)
+          opt 0x0297 = 0x00000000 (0)
+          opt 0x0298 = 0x00000000 (0)
+          opt 0x0299 = 0x00000000 (0)
+          opt 0x029A = 0x00000000 (0)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+          opt 0x06FF = 0x00020002 (131074)
+      @3436 ClientAnchor 0xF010 ver=0xA inst=0x01A len=28
+        lead_u32=28 (==recLen) recLen=28 pairs=4 leftover=0
+          pair id=0x2001 u32=0xFFD24430 (4291970096) s32=-2997200
+          pair id=0x2002 u32=0xFFC0D358 (4290827096) s32=-4140200
+          pair id=0x2003 u32=0xFFE03810 (4292884496) s32=-2082800
+          pair id=0x2004 u32=0xFFCEC738 (4291741496) s32=-3225800
+      @3472 ClientData 0xF011 ver=0xA inst=0x01A len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x6801 u32=0x0000014C (332) s32=332
+    @3490 SpContainer 0xF004 ver=0xF inst=0x000 len=320
+      @3498 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=1032 flags=0x00000A00 shapetype=1
+      @3514 FOPT 0xF00B ver=0x3 inst=0x015 len=126
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0x08000001 (134217729)
+          opt 0x0183 = 0x08000007 (134217735)
+          opt 0x01BF = 0x00100010 (1048592)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00006338 (25400)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000000 (134217728)
+          opt 0x0285 = 0x00000000 (0)
+          opt 0x02CB = 0x00000000 (0)
+          opt 0x02CC = 0x00000000 (0)
+          opt 0x02CE = 0x00000000 (0)
+          opt 0x02CF = 0x00000000 (0)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @3648 TertiaryFOPT 0xF122 ver=0x3 inst=0x012 len=108
+          opt 0x01FF = 0x00400000 (4194304)
+          opt 0x0295 = 0x00000000 (0)
+          opt 0x0296 = 0x00000000 (0)
+          opt 0x0297 = 0x00000000 (0)
+          opt 0x0298 = 0x00000000 (0)
+          opt 0x0299 = 0x00000000 (0)
+          opt 0x029A = 0x00000000 (0)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+          opt 0x06FF = 0x00020002 (131074)
+      @3764 ClientAnchor 0xF010 ver=0xA inst=0x01A len=28
+        lead_u32=28 (==recLen) recLen=28 pairs=4 leftover=0
+          pair id=0x2001 u32=0xFFD43448 (4292097096) s32=-2870200
+          pair id=0x2002 u32=0xFFC2C370 (4290954096) s32=-4013200
+          pair id=0x2003 u32=0xFFE22828 (4293011496) s32=-1955800
+          pair id=0x2004 u32=0xFFD0B750 (4291868496) s32=-3098800
+      @3800 ClientData 0xF011 ver=0xA inst=0x01A len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x6801 u32=0x0000014D (333) s32=333
+    @3818 SpContainer 0xF004 ver=0xF inst=0x000 len=320
+      @3826 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=1033 flags=0x00000A00 shapetype=1
+      @3842 FOPT 0xF00B ver=0x3 inst=0x015 len=126
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0x08000001 (134217729)
+          opt 0x0183 = 0x08000007 (134217735)
+          opt 0x01BF = 0x00100010 (1048592)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00006338 (25400)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000000 (134217728)
+          opt 0x0285 = 0x00000000 (0)
+          opt 0x02CB = 0x00000000 (0)
+          opt 0x02CC = 0x00000000 (0)
+          opt 0x02CE = 0x00000000 (0)
+          opt 0x02CF = 0x00000000 (0)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @3976 TertiaryFOPT 0xF122 ver=0x3 inst=0x012 len=108
+          opt 0x01FF = 0x00400000 (4194304)
+          opt 0x0295 = 0x00000000 (0)
+          opt 0x0296 = 0x00000000 (0)
+          opt 0x0297 = 0x00000000 (0)
+          opt 0x0298 = 0x00000000 (0)
+          opt 0x0299 = 0x00000000 (0)
+          opt 0x029A = 0x00000000 (0)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+          opt 0x06FF = 0x00020002 (131074)
+      @4092 ClientAnchor 0xF010 ver=0xA inst=0x01A len=28
+        lead_u32=28 (==recLen) recLen=28 pairs=4 leftover=0
+          pair id=0x2001 u32=0xFFD62460 (4292224096) s32=-2743200
+          pair id=0x2002 u32=0xFFC4B388 (4291081096) s32=-3886200
+          pair id=0x2003 u32=0xFFE41840 (4293138496) s32=-1828800
+          pair id=0x2004 u32=0xFFD2A768 (4291995496) s32=-2971800
+      @4128 ClientData 0xF011 ver=0xA inst=0x01A len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x6801 u32=0x0000014E (334) s32=334
+    @4146 SpContainer 0xF004 ver=0xF inst=0x000 len=320
+      @4154 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=1034 flags=0x00000A00 shapetype=1
+      @4170 FOPT 0xF00B ver=0x3 inst=0x015 len=126
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0x08000001 (134217729)
+          opt 0x0183 = 0x08000007 (134217735)
+          opt 0x01BF = 0x00100010 (1048592)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00006338 (25400)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000000 (134217728)
+          opt 0x0285 = 0x00000000 (0)
+          opt 0x02CB = 0x00000000 (0)
+          opt 0x02CC = 0x00000000 (0)
+          opt 0x02CE = 0x00000000 (0)
+          opt 0x02CF = 0x00000000 (0)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @4304 TertiaryFOPT 0xF122 ver=0x3 inst=0x012 len=108
+          opt 0x01FF = 0x00400000 (4194304)
+          opt 0x0295 = 0x00000000 (0)
+          opt 0x0296 = 0x00000000 (0)
+          opt 0x0297 = 0x00000000 (0)
+          opt 0x0298 = 0x00000000 (0)
+          opt 0x0299 = 0x00000000 (0)
+          opt 0x029A = 0x00000000 (0)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+          opt 0x06FF = 0x00020002 (131074)
+      @4420 ClientAnchor 0xF010 ver=0xA inst=0x01A len=28
+        lead_u32=28 (==recLen) recLen=28 pairs=4 leftover=0
+          pair id=0x2001 u32=0xFFD81478 (4292351096) s32=-2616200
+          pair id=0x2002 u32=0xFFC6A3A0 (4291208096) s32=-3759200
+          pair id=0x2003 u32=0xFFE60858 (4293265496) s32=-1701800
+          pair id=0x2004 u32=0xFFD49780 (4292122496) s32=-2844800
+      @4456 ClientData 0xF011 ver=0xA inst=0x01A len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x6801 u32=0x0000014F (335) s32=335
+    @4474 SpContainer 0xF004 ver=0xF inst=0x000 len=320
+      @4482 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=1035 flags=0x00000A00 shapetype=1
+      @4498 FOPT 0xF00B ver=0x3 inst=0x015 len=126
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0x08000001 (134217729)
+          opt 0x0183 = 0x08000007 (134217735)
+          opt 0x01BF = 0x00100010 (1048592)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00006338 (25400)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000000 (134217728)
+          opt 0x0285 = 0x00000000 (0)
+          opt 0x02CB = 0x00000000 (0)
+          opt 0x02CC = 0x00000000 (0)
+          opt 0x02CE = 0x00000000 (0)
+          opt 0x02CF = 0x00000000 (0)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @4632 TertiaryFOPT 0xF122 ver=0x3 inst=0x012 len=108
+          opt 0x01FF = 0x00400000 (4194304)
+          opt 0x0295 = 0x00000000 (0)
+          opt 0x0296 = 0x00000000 (0)
+          opt 0x0297 = 0x00000000 (0)
+          opt 0x0298 = 0x00000000 (0)
+          opt 0x0299 = 0x00000000 (0)
+          opt 0x029A = 0x00000000 (0)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+          opt 0x06FF = 0x00020002 (131074)
+      @4748 ClientAnchor 0xF010 ver=0xA inst=0x01A len=28
+        lead_u32=28 (==recLen) recLen=28 pairs=4 leftover=0
+          pair id=0x2001 u32=0xFFDA0490 (4292478096) s32=-2489200
+          pair id=0x2002 u32=0xFFC893B8 (4291335096) s32=-3632200
+          pair id=0x2003 u32=0xFFE7F870 (4293392496) s32=-1574800
+          pair id=0x2004 u32=0xFFD68798 (4292249496) s32=-2717800
+      @4784 ClientData 0xF011 ver=0xA inst=0x01A len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x6801 u32=0x00000150 (336) s32=336
+    @4802 SpContainer 0xF004 ver=0xF inst=0x000 len=320
+      @4810 FSP 0xF00A ver=0x2 inst=0x001 len=8
+        spid=1036 flags=0x00000A00 shapetype=1
+      @4826 FOPT 0xF00B ver=0x3 inst=0x015 len=126
+          opt 0x0081 = 0x00008EE0 (36576)
+          opt 0x0082 = 0x00008EE0 (36576)
+          opt 0x0083 = 0x00008EE0 (36576)
+          opt 0x0084 = 0x00008EE0 (36576)
+          opt 0x0181 = 0x08000001 (134217729)
+          opt 0x0183 = 0x08000007 (134217735)
+          opt 0x01BF = 0x00100010 (1048592)
+          opt 0x01C0 = 0x08000000 (134217728)
+          opt 0x01C2 = 0x08000007 (134217735)
+          opt 0x01CB = 0x00006338 (25400)
+          opt 0x01FF = 0x00080008 (524296)
+          opt 0x0201 = 0x08000000 (134217728)
+          opt 0x0285 = 0x00000000 (0)
+          opt 0x02CB = 0x00000000 (0)
+          opt 0x02CC = 0x00000000 (0)
+          opt 0x02CE = 0x00000000 (0)
+          opt 0x02CF = 0x00000000 (0)
+          opt 0x0384 = 0x00008EE0 (36576)
+          opt 0x0385 = 0x00008EE0 (36576)
+          opt 0x0386 = 0x00008EE0 (36576)
+          opt 0x0387 = 0x00008EE0 (36576)
+      @4960 TertiaryFOPT 0xF122 ver=0x3 inst=0x012 len=108
+          opt 0x01FF = 0x00400000 (4194304)
+          opt 0x0295 = 0x00000000 (0)
+          opt 0x0296 = 0x00000000 (0)
+          opt 0x0297 = 0x00000000 (0)
+          opt 0x0298 = 0x00000000 (0)
+          opt 0x0299 = 0x00000000 (0)
+          opt 0x029A = 0x00000000 (0)
+          opt 0x0540 = 0x08000000 (134217728)
+          opt 0x0542 = 0x08000007 (134217735)
+          opt 0x0580 = 0x08000000 (134217728)
+          opt 0x0582 = 0x08000007 (134217735)
+          opt 0x05C0 = 0x08000000 (134217728)
+          opt 0x05C2 = 0x08000007 (134217735)
+          opt 0x0600 = 0x08000000 (134217728)
+          opt 0x0602 = 0x08000007 (134217735)
+          opt 0x0640 = 0x08000000 (134217728)
+          opt 0x0642 = 0x08000007 (134217735)
+          opt 0x06FF = 0x00020002 (131074)
+      @5076 ClientAnchor 0xF010 ver=0xA inst=0x01A len=28
+        lead_u32=28 (==recLen) recLen=28 pairs=4 leftover=0
+          pair id=0x2001 u32=0xFFDBF4A8 (4292605096) s32=-2362200
+          pair id=0x2002 u32=0xFFCA83D0 (4291462096) s32=-3505200
+          pair id=0x2003 u32=0xFFE9E888 (4293519496) s32=-1447800
+          pair id=0x2004 u32=0xFFD877B0 (4292376496) s32=-2590800
+      @5112 ClientData 0xF011 ver=0xA inst=0x01A len=10
+        lead_u32=10 (==recLen) recLen=10 pairs=1 leftover=0
+          pair id=0x6801 u32=0x00000151 (337) s32=337
+TOPEND DgContainer 0xF002 start=1114 recLen=4008 end=5130 streamlen=5130 next4= u32=None as_hdr_noskip=False as_hdr_skip4=False end+4==streamlen=False
+STREAM Escher/EscherDelayStm len=0
+

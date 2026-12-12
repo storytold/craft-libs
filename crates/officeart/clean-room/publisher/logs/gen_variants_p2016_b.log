@@ -1,0 +1,11 @@
+APP Version=16.0 Build=20625
+flip: right triangle 72x36 at (36,36), flipped horizontally and vertically
+  ok  Flip horizontal
+  ok  Flip vertical
+SHAPE	p16_flipped.pub	page1	1	AutoShape 1	293	1	36	36	72	36
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_flipped.pub pages=1 masters=1
+rot90: rectangle 144x36 at (36,36) rotated 90 degrees
+  ok  Rotation 90
+SHAPE	p16_rot90.pub	page1	1	Rectangle 1	293	1	36	36	144	36
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_rot90.pub pages=1 masters=1
+DONE

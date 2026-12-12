@@ -1,0 +1,4 @@
+original: [(2, 3, 628), (1, 2, 138), (0, 1, 408)]
+wrote files/patched\p16_rect_swapTagged.pub pads/ids: [(1, 2), (2, 3), (0, 1)]
+wrote files/patched\p16_rect_swapCount.pub pads/ids: [(2, 2), (1, 3), (0, 1)]
+identity rewrite reproduces the file byte-for-byte

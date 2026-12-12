@@ -1,0 +1,55 @@
+APP Version=16.0 Build=20625 Path=C:\Program Files\Microsoft Office\Root\Office16\
+DOC p16_rect_moved.pub pageW=612 pageH=792 pages=1
+SHAPE	p16_rect_moved.pub	page1	1	Rectangle 1	293	1	72	144	72	72
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_rect_moved.pub fmt=1
+DOC p16_rect_resized.pub pageW=612 pageH=792 pages=1
+SHAPE	p16_rect_resized.pub	page1	1	Rectangle 1	293	1	0	0	144	36
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_rect_resized.pub fmt=1
+DOC p16_two_shapes.pub pageW=612 pageH=792 pages=1
+SHAPE	p16_two_shapes.pub	page1	1	Rectangle 1	293	1	0	0	72	72
+SHAPE	p16_two_shapes.pub	page1	2	Oval 2	294	1	144	72	108	36
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_two_shapes.pub fmt=1
+DOC p16_two_pages.pub pageW=612 pageH=792 pages=2
+SHAPE	p16_two_pages.pub	page1	1	Rectangle 1	296	1	0	0	72	72
+SHAPE	p16_two_pages.pub	page2	1	Rectangle 2	297	1	36	36	72	72
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_two_pages.pub fmt=1
+DOC p16_page3_only.pub pageW=612 pageH=792 pages=3
+SHAPE	p16_page3_only.pub	page3	1	Rectangle 1	299	1	0	0	72	72
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_page3_only.pub fmt=1
+DOC p16_master_rect.pub pageW=612 pageH=792 pages=1
+SHAPE	p16_master_rect.pub	master1	1	Rectangle 1	293	1	0	0	72	72
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_master_rect.pub fmt=1
+DOC p16_picture.pub pageW=612 pageH=792 pages=1
+SHAPE	p16_picture.pub	page1	1	Picture 1	293	13	0	0	72	36
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_picture.pub fmt=1
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_picture_p2000.pub fmt=3
+DOC p16_textbox.pub pageW=612 pageH=792 pages=1
+SHAPE	p16_textbox.pub	page1	1	Text Box 1	293	17	0	0	144	72
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_textbox.pub fmt=1
+DOC p16_linked_text.pub pageW=612 pageH=792 pages=1
+SHAPE	p16_linked_text.pub	page1	1	Text Box 1	293	17	0	0	72	36
+SHAPE	p16_linked_text.pub	page1	2	Text Box 2	294	17	144	144	72	36
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_linked_text.pub fmt=1
+DOC p16_unlinked_text.pub pageW=612 pageH=792 pages=1
+SHAPE	p16_unlinked_text.pub	page1	1	Text Box 1	293	17	0	0	72	36
+SHAPE	p16_unlinked_text.pub	page1	2	Text Box 2	294	17	144	144	72	36
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_unlinked_text.pub fmt=1
+DOC p16_group.pub pageW=612 pageH=792 pages=1
+SHAPE	p16_group.pub	page1	1	Group 3	295	6	0	0	216	216
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_group.pub fmt=1
+DOC p16_rect_rot30.pub pageW=612 pageH=792 pages=1
+SHAPE	p16_rect_rot30.pub	page1	1	Rectangle 1	293	1	0	0	72	72
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_rect_rot30.pub fmt=1
+DOC p16_ten_rects.pub pageW=612 pageH=792 pages=1
+SHAPE	p16_ten_rects.pub	page1	1	Rectangle 1	293	1	0	0	36	36
+SHAPE	p16_ten_rects.pub	page1	2	Rectangle 2	294	1	36	36	36	36
+SHAPE	p16_ten_rects.pub	page1	3	Rectangle 3	295	1	72	72	36	36
+SHAPE	p16_ten_rects.pub	page1	4	Rectangle 4	296	1	108	108	36	36
+SHAPE	p16_ten_rects.pub	page1	5	Rectangle 5	297	1	144	144	36	36
+SHAPE	p16_ten_rects.pub	page1	6	Rectangle 6	298	1	180	180	36	36
+SHAPE	p16_ten_rects.pub	page1	7	Rectangle 7	299	1	216	216	36	36
+SHAPE	p16_ten_rects.pub	page1	8	Rectangle 8	300	1	252	252	36	36
+SHAPE	p16_ten_rects.pub	page1	9	Rectangle 9	301	1	288	288	36	36
+SHAPE	p16_ten_rects.pub	page1	10	Rectangle 10	302	1	324	324	36	36
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_ten_rects.pub fmt=1
+DONE

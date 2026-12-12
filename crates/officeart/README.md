@@ -1,12 +1,14 @@
 # craft-officeart
 
 Clean-room reader for the Office Drawing records (OfficeArt) that Word's `.doc`, PowerPoint's
-`.ppt` and Excel's `.xls` binary formats all use for their shapes and pictures. It is shared by
-`craft-doc-binary`, `craft-ppt-binary` and `craft-xls`. No `unsafe`.
+`.ppt` and Excel's `.xls` binary formats all use for their shapes and pictures, and that Publisher's
+`.pub` files use too. It is shared by `craft-doc-binary`, `craft-ppt-binary` and `craft-xls`. No
+`unsafe`.
 
 | Document | Used for |
 |---|---|
 | [MS-ODRAW] Office Drawing Binary File Formats (Microsoft Open Specifications) | the record header, shape property tables, the BLIP store and its pictures |
+| The pub-format notes (<https://alehel.github.io/pub-format/>, chapter 4), prose only, checked by black-box observation of Publisher 2007 and 2016 ([`clean-room/publisher/`](clean-room/publisher/README.md)) | Publisher's drawing index and client-record layout (`publisher`) |
 
 ```rust
 use craft_officeart::props::{entries, prop};
@@ -47,3 +49,9 @@ the same files of them: a DIB decoded as a PNG (a BMP when it can't be), a WMF w
 header back. Each sets its budget's total. `craft-doc-binary` also keeps a Macintosh PICT as a
 placeholder its document model can show; the `.ppt` and `.xls` models have no such placeholder, so
 those readers leave PICT out, and `craft-xls` leaves TIFF out too.
+
+## Provenance
+
+The `publisher` module is clean-room work: one session observed Publisher as a black box and wrote
+[`clean-room/publisher/`](clean-room/publisher/README.md), and a different session wrote the code
+from that record alone. Neither read a Publisher reader or importer.

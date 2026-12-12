@@ -1,0 +1,17 @@
+FILE r16_many1100.pub EscherStm 361840
+  FDGG spidMax=0x104D cidcl=5 cspSaved=1105 cdgSaved=3 recLen=48 IDCLs(dgid,cspidCur)=[(1, 1024), (2, 2), (3, 3), (1, 77)]
+  Dg id=3 csp=3 spidCur=0xC02 nFSP=3 minSpid=0xC00 maxSpid=0xC02 len=620
+  Dg id=2 csp=1 spidCur=0x801 nFSP=2 minSpid=0x800 maxSpid=0x801 len=130
+  Dg id=1 csp=1101 spidCur=0x104C nFSP=1101 minSpid=0x400 maxSpid=0x104C len=360710
+   non-consecutive spid steps: [('0x7ff', '0x1000')]
+FILE r07_many1100.pub EscherStm 282418
+  FDGG spidMax=0x104D cidcl=5 cspSaved=1105 cdgSaved=3 recLen=48 IDCLs(dgid,cspidCur)=[(1, 1024), (2, 2), (3, 3), (1, 77)]
+  Dg id=3 csp=3 spidCur=0xC02 nFSP=3 minSpid=0xC00 maxSpid=0xC02 len=482
+  Dg id=2 csp=1 spidCur=0x801 nFSP=2 minSpid=0x800 maxSpid=0x801 len=130
+  Dg id=1 csp=1101 spidCur=0x104C nFSP=1101 minSpid=0x400 maxSpid=0x104C len=281510
+   non-consecutive spid steps: [('0x7ff', '0x1000')]
+FILE r16_big.pub EscherStm 178042
+  FDGG spidMax=0xC03 cidcl=4 cspSaved=538 cdgSaved=3 recLen=40 IDCLs(dgid,cspidCur)=[(1, 534), (2, 2), (3, 3)]
+  Dg id=3 csp=3 spidCur=0xC02 nFSP=3 minSpid=0xC00 maxSpid=0xC02 len=620
+  Dg id=2 csp=1 spidCur=0x801 nFSP=2 minSpid=0x800 maxSpid=0x801 len=130
+  Dg id=1 csp=534 spidCur=0x615 nFSP=534 minSpid=0x400 maxSpid=0x615 len=175592

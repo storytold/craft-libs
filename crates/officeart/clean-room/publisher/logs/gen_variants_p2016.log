@@ -1,0 +1,25 @@
+APP Version=16.0 Build=20625
+bg: page background colour
+  ERR Pages(1).Background.Fill.ForeColor.RGB: -2147221456 Page does not have background.
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_page_background.pub pages=1 masters=1
+web: convert to web publication
+  ok  ConvertPublicationType 2
+  PublicationType=2
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_web_pub.pub pages=1 masters=1
+table: 2x2 table
+  ok  AddTable
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_table.pub pages=1 masters=1
+wordart
+  ok  AddTextEffect
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_wordart.pub pages=1 masters=1
+deleted: add two rectangles, delete the first
+  ok  Shapes(1).Delete
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_deleted_shape.pub pages=1 masters=1
+spread: 3 pages, two-page spread view, facing masters
+  ok  ViewTwoPageSpread
+  ok  IsTwoPageMaster
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_spread.pub pages=3 masters=2
+many_pages: 12 pages, a rectangle on each
+  ok  12 pages
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_twelve_pages.pub pages=12 masters=1
+DONE

@@ -1,0 +1,174 @@
+FILE r16_big.pub EscherDelayStm=5800 bytes, BLIP records=30, FBSE=30, BStore recInstance=30
+FILE r16_pic_bmp24.pub EscherDelayStm=929 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=7 btMacOS=7 tag=0xFF size=929 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=921 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 904, 'magic': '2800000018000000'}
+     data sha256=82917bb9f49a7546... -> r2_bmp24.bmp (minus 14-byte BMP file header)
+FILE r16_pic_bmp8.pub EscherDelayStm=1377 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=7 btMacOS=7 tag=0xFF size=1377 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=1369 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 1352, 'magic': '2800000018000000'}
+     data sha256=b753d35f405cf64e... -> r2_bmp8.bmp (minus 14-byte BMP file header)
+FILE r16_pic_cropped.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=6 btMacOS=6 tag=0xFF size=938 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+     data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r16_pic_deleted.pub EscherDelayStm=854 bytes, BLIP records=1, FBSE=2, BStore recInstance=2
+  FBSE#1 btWin32=0 btMacOS=0 tag=0xFF size=0 cRef=0 foDelay=0x0 cbName=0 embedded=0
+  FBSE#2 btWin32=5 btMacOS=5 tag=0xFF size=854 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01D ver=0 inst=0x46A UIDs=1 recLen=846 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 829, 'magic': 'ffd8ffe000104a46'}
+     data sha256=cfd153d28ac5efec... -> r2_jpg.jpg (whole file)
+FILE r16_pic_emf.pub EscherDelayStm=367 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=2 btMacOS=4 tag=0xFF size=367 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01A ver=0 inst=0x3D4 UIDs=1 recLen=359 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'cbSize': 680, 'rcBounds': (-11, -11, 231, 131), 'ptSize': (1143443, 667193), 'cbSave': 309, 'compression': 0, 'filter': 254, 'datalen': 309, 'decompressed': 680}
+     data sha256=48dfce9005314b46... -> r2_emf.emf (whole file)
+FILE r16_pic_gif.pub EscherDelayStm=1048 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=6 btMacOS=6 tag=0xFF size=1048 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=1040 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 1023, 'magic': '4749463839611400'}
+     data sha256=21136bcf6e15cbf5... -> r2_gif.gif (whole file)
+FILE r16_pic_grey.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=6 btMacOS=6 tag=0xFF size=938 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+     data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r16_pic_jpg.pub EscherDelayStm=854 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=5 btMacOS=5 tag=0xFF size=854 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01D ver=0 inst=0x46A UIDs=1 recLen=846 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 829, 'magic': 'ffd8ffe000104a46'}
+     data sha256=cfd153d28ac5efec... -> r2_jpg.jpg (whole file)
+FILE r16_pic_large.pub EscherDelayStm=5595782 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=5 btMacOS=5 tag=0xFF size=5595782 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01D ver=0 inst=0x46A UIDs=1 recLen=5595774 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 5595757, 'magic': 'ffd8ffe000104a46'}
+     data sha256=8528802d12abc8f3... -> r2_large.jpg (whole file)
+FILE r16_pic_png.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=6 btMacOS=6 tag=0xFF size=938 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+     data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r16_pic_recolor.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=6 btMacOS=6 tag=0xFF size=938 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+     data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r16_pic_tif.pub EscherDelayStm=973 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=17 btMacOS=17 tag=0xFF size=973 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF029 ver=0 inst=0x6E4 UIDs=1 recLen=965 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 948, 'magic': '49492a0008000000'}
+     data sha256=d0ac4efb56ab21d4... -> r2_tif.tif (whole file)
+FILE r16_pic_wmf.pub EscherDelayStm=124 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=3 btMacOS=4 tag=0xFF size=124 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01B ver=0 inst=0x216 UIDs=1 recLen=116 size==total:True recLenRule:True uid==FBSE:True md4==data:False
+     {'cbSize': 80, 'rcBounds': (0, 0, 2000, 1000), 'ptSize': (1270000, 635000), 'cbSave': 66, 'compression': 0, 'filter': 254, 'datalen': 66, 'decompressed': 80}
+     data sha256=10874a36e29c491e... -> r2_wmf.wmf (minus 22-byte placeable header)
+FILE r16_props.pub EscherDelayStm=3973 bytes, BLIP records=3, FBSE=3, BStore recInstance=3
+  FBSE#1 btWin32=7 btMacOS=7 tag=0xFF size=105 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=97 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 228, 'datalen': 80, 'magic': '2800000008000000'}
+     data sha256=c5c44617e131793f... -> no input file matches
+  FBSE#2 btWin32=5 btMacOS=5 tag=0xFF size=2930 cRef=3 foDelay=0x69 cbName=0 embedded=0
+    BLIP@105 0xF01D ver=0 inst=0x46A UIDs=1 recLen=2922 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 0, 'datalen': 2905, 'magic': 'ffd8ffe000104a46'}
+     data sha256=6f6120cba8ffa046... -> no input file matches
+  FBSE#3 btWin32=6 btMacOS=6 tag=0xFF size=938 cRef=2 foDelay=0xBDB cbName=0 embedded=0
+    BLIP@3035 0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+     data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r07_big.pub EscherDelayStm=5800 bytes, BLIP records=30, FBSE=30, BStore recInstance=30
+FILE r07_pic_bmp24.pub EscherDelayStm=929 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=7 btMacOS=7 tag=0xFF size=929 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=921 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 904, 'magic': '2800000018000000'}
+     data sha256=82917bb9f49a7546... -> r2_bmp24.bmp (minus 14-byte BMP file header)
+FILE r07_pic_bmp8.pub EscherDelayStm=1377 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=7 btMacOS=7 tag=0xFF size=1377 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=1369 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 1352, 'magic': '2800000018000000'}
+     data sha256=b753d35f405cf64e... -> r2_bmp8.bmp (minus 14-byte BMP file header)
+FILE r07_pic_cropped.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=6 btMacOS=6 tag=0xFF size=938 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+     data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r07_pic_deleted.pub EscherDelayStm=854 bytes, BLIP records=1, FBSE=2, BStore recInstance=2
+  FBSE#1 btWin32=0 btMacOS=0 tag=0xFF size=0 cRef=0 foDelay=0x0 cbName=0 embedded=0
+  FBSE#2 btWin32=5 btMacOS=5 tag=0xFF size=854 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01D ver=0 inst=0x46A UIDs=1 recLen=846 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 829, 'magic': 'ffd8ffe000104a46'}
+     data sha256=cfd153d28ac5efec... -> r2_jpg.jpg (whole file)
+FILE r07_pic_emf.pub EscherDelayStm=367 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=2 btMacOS=4 tag=0xFF size=367 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01A ver=0 inst=0x3D4 UIDs=1 recLen=359 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'cbSize': 680, 'rcBounds': (-11, -11, 231, 131), 'ptSize': (1143443, 667193), 'cbSave': 309, 'compression': 0, 'filter': 254, 'datalen': 309, 'decompressed': 680}
+     data sha256=48dfce9005314b46... -> r2_emf.emf (whole file)
+FILE r07_pic_gif.pub EscherDelayStm=1048 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=6 btMacOS=6 tag=0xFF size=1048 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=1040 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 1023, 'magic': '4749463839611400'}
+     data sha256=21136bcf6e15cbf5... -> r2_gif.gif (whole file)
+FILE r07_pic_grey.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=6 btMacOS=6 tag=0xFF size=938 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+     data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r07_pic_jpg.pub EscherDelayStm=854 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=5 btMacOS=5 tag=0xFF size=854 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01D ver=0 inst=0x46A UIDs=1 recLen=846 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 829, 'magic': 'ffd8ffe000104a46'}
+     data sha256=cfd153d28ac5efec... -> r2_jpg.jpg (whole file)
+FILE r07_pic_large.pub EscherDelayStm=5595782 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=5 btMacOS=5 tag=0xFF size=5595782 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01D ver=0 inst=0x46A UIDs=1 recLen=5595774 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 5595757, 'magic': 'ffd8ffe000104a46'}
+     data sha256=8528802d12abc8f3... -> r2_large.jpg (whole file)
+FILE r07_pic_png.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=6 btMacOS=6 tag=0xFF size=938 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+     data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r07_pic_recolor.pub EscherDelayStm=938 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=6 btMacOS=6 tag=0xFF size=938 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+     data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE r07_pic_tif.pub EscherDelayStm=973 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=17 btMacOS=17 tag=0xFF size=973 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF029 ver=0 inst=0x6E4 UIDs=1 recLen=965 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 948, 'magic': '49492a0008000000'}
+     data sha256=d0ac4efb56ab21d4... -> r2_tif.tif (whole file)
+FILE r07_pic_wmf.pub EscherDelayStm=124 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=3 btMacOS=4 tag=0xFF size=124 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01B ver=0 inst=0x216 UIDs=1 recLen=116 size==total:True recLenRule:True uid==FBSE:True md4==data:False
+     {'cbSize': 80, 'rcBounds': (0, 0, 2000, 1000), 'ptSize': (1270000, 635000), 'cbSave': 66, 'compression': 0, 'filter': 254, 'datalen': 66, 'decompressed': 80}
+     data sha256=10874a36e29c491e... -> r2_wmf.wmf (minus 22-byte placeable header)
+FILE r07_props.pub EscherDelayStm=3973 bytes, BLIP records=3, FBSE=3, BStore recInstance=3
+  FBSE#1 btWin32=7 btMacOS=7 tag=0xFF size=105 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=97 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 228, 'datalen': 80, 'magic': '2800000008000000'}
+     data sha256=c5c44617e131793f... -> no input file matches
+  FBSE#2 btWin32=5 btMacOS=5 tag=0xFF size=2930 cRef=1 foDelay=0x69 cbName=0 embedded=0
+    BLIP@105 0xF01D ver=0 inst=0x46A UIDs=1 recLen=2922 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 0, 'datalen': 2905, 'magic': 'ffd8ffe000104a46'}
+     data sha256=6f6120cba8ffa046... -> no input file matches
+  FBSE#3 btWin32=6 btMacOS=6 tag=0xFF size=938 cRef=2 foDelay=0xBDB cbName=0 embedded=0
+    BLIP@3035 0xF01E ver=0 inst=0x6E0 UIDs=1 recLen=930 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 913, 'magic': '89504e470d0a1a0a'}
+     data sha256=1a99c07da86da527... -> r2_png.png (whole file)
+FILE p16_two_pictures.pub EscherDelayStm=706 bytes, BLIP records=2, FBSE=2, BStore recInstance=2
+  FBSE#1 btWin32=7 btMacOS=7 tag=0xFF size=449 cRef=1 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=441 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 424, 'magic': '2800000010000000'}
+     data sha256=5d1b351dbf2cfb43... -> pic16x8.bmp (minus 14-byte BMP file header)
+  FBSE#2 btWin32=7 btMacOS=7 tag=0xFF size=257 cRef=1 foDelay=0x1C1 cbName=0 embedded=0
+    BLIP@449 0xF01F ver=0 inst=0x7A8 UIDs=1 recLen=249 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 255, 'datalen': 232, 'magic': '2800000008000000'}
+     data sha256=0c971be0e5c4f267... -> pic16x8_b.bmp (minus 14-byte BMP file header)
+FILE p16_wordart.pub EscherDelayStm=2930 bytes, BLIP records=1, FBSE=1, BStore recInstance=1
+  FBSE#1 btWin32=5 btMacOS=5 tag=0xFF size=2930 cRef=2 foDelay=0x0 cbName=0 embedded=0
+    BLIP@0 0xF01D ver=0 inst=0x46A UIDs=1 recLen=2922 size==total:True recLenRule:True uid==FBSE:True md4==data:True
+     {'tag': 0, 'datalen': 2905, 'magic': 'ffd8ffe000104a46'}
+     data sha256=6f6120cba8ffa046... -> no input file matches

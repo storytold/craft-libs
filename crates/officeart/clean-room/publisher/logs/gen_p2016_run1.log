@@ -1,0 +1,11 @@
+(transcribed verbatim from the console output of the first run: gen_pubs.vbs new16 ... "blank,rect")
+APP Version=16.0 Build=20625 Path=C:\Program Files\Microsoft Office\Root\Office16\
+DOC p16_blank.pub pageW=612 pageH=792 pages=1
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_blank.pub fmt=1
+DOC p16_rect.pub pageW=612 pageH=792 pages=1
+SHAPE	p16_rect.pub	page1	1	Rectangle 1	293	1	0	0	72	72
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_rect.pub fmt=1
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_rect_again.pub fmt=1
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_rect_p2000.pub fmt=3
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\p2016\p16_rect_p98.pub fmt=2
+DONE

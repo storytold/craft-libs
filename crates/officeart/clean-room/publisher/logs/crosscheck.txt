@@ -1,0 +1,162 @@
+FILE p16_blank.pub
+FILE p16_deleted_shape.pub
+  spid=1026 0x6801=294 Contents[seq].type=0x01 on_page_chunk=266 COM-ID: no COM shape with this ID (child of group?)
+FILE p16_flipped.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'AutoShape 1' anchor=(-3429000, -4572000, -2514600, -4114800) expected=(-3429000, -4572000, -2514600, -4114800) OK
+FILE p16_group.pub
+  spid=1027 0x6801=295 Contents[seq].type=0x30 on_page_chunk=266 COM: page1 'Group 3' anchor=(-3886200, -5029200, -1143000, -2286000) expected=(-3886200, -5029200, -1143000, -2286000) OK
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=None COM-ID: no COM shape with this ID (child of group?)
+  spid=1026 0x6801=294 Contents[seq].type=0x01 on_page_chunk=None COM-ID: no COM shape with this ID (child of group?)
+FILE p16_linked_text.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Text Box 1' anchor=(-3886200, -5029200, -2971800, -4572000) expected=(-3886200, -5029200, -2971800, -4572000) OK
+  spid=1026 0x6801=294 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Text Box 2' anchor=(-2057400, -3200400, -1143000, -2743200) expected=(-2057400, -3200400, -1143000, -2743200) OK
+FILE p16_master_rect.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=263 COM: master1 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+FILE p16_page3_only.pub
+  spid=1025 0x6801=299 Contents[seq].type=0x01 on_page_chunk=296 COM: page3 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+FILE p16_page_background.pub
+FILE p16_picture.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Picture 1' anchor=(-3886200, -5029200, -2971800, -4572000) expected=(-3886200, -5029200, -2971800, -4572000) OK
+FILE p16_rect.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+FILE p16_rect_again.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM-ID: no COM shape with this ID (child of group?)
+FILE p16_rect_moved.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-2971800, -3200400, -2057400, -2286000) expected=(-2971800, -3200400, -2057400, -2286000) OK
+FILE p16_rect_red.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+FILE p16_rect_resized.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-3886200, -5029200, -2057400, -4572000) expected=(-3886200, -5029200, -2057400, -4572000) OK
+FILE p16_rect_rot30.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+FILE p16_rot90.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-2743200, -5257800, -2286000, -3429000) expected=(-3429000, -4572000, -1600200, -4114800) MISMATCH
+FILE p16_spread.pub
+  spid=1025 0x6801=304 Contents[seq].type=0x01 on_page_chunk=293 COM-ID: no COM shape with this ID (child of group?)
+FILE p16_table.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x10 on_page_chunk=266 COM-ID: no COM shape with this ID (child of group?)
+FILE p16_ten_rects.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-3886200, -5029200, -3429000, -4572000) expected=(-3886200, -5029200, -3429000, -4572000) OK
+  spid=1026 0x6801=294 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 2' anchor=(-3429000, -4572000, -2971800, -4114800) expected=(-3429000, -4572000, -2971800, -4114800) OK
+  spid=1027 0x6801=295 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 3' anchor=(-2971800, -4114800, -2514600, -3657600) expected=(-2971800, -4114800, -2514600, -3657600) OK
+  spid=1028 0x6801=296 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 4' anchor=(-2514600, -3657600, -2057400, -3200400) expected=(-2514600, -3657600, -2057400, -3200400) OK
+  spid=1029 0x6801=297 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 5' anchor=(-2057400, -3200400, -1600200, -2743200) expected=(-2057400, -3200400, -1600200, -2743200) OK
+  spid=1030 0x6801=298 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 6' anchor=(-1600200, -2743200, -1143000, -2286000) expected=(-1600200, -2743200, -1143000, -2286000) OK
+  spid=1031 0x6801=299 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 7' anchor=(-1143000, -2286000, -685800, -1828800) expected=(-1143000, -2286000, -685800, -1828800) OK
+  spid=1032 0x6801=300 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 8' anchor=(-685800, -1828800, -228600, -1371600) expected=(-685800, -1828800, -228600, -1371600) OK
+  spid=1033 0x6801=301 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 9' anchor=(-228600, -1371600, 228600, -914400) expected=(-228600, -1371600, 228600, -914400) OK
+  spid=1034 0x6801=302 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 10' anchor=(228600, -914400, 685800, -457200) expected=(228600, -914400, 685800, -457200) OK
+FILE p16_textbox.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Text Box 1' anchor=(-3886200, -5029200, -2057400, -4114800) expected=(-3886200, -5029200, -2057400, -4114800) OK
+FILE p16_twelve_pages.pub
+  spid=1025 0x6801=326 Contents[seq].type=0x01 on_page_chunk=266 COM-ID: no COM shape with this ID (child of group?)
+  spid=1026 0x6801=327 Contents[seq].type=0x01 on_page_chunk=293 COM-ID: no COM shape with this ID (child of group?)
+  spid=1027 0x6801=328 Contents[seq].type=0x01 on_page_chunk=296 COM-ID: no COM shape with this ID (child of group?)
+  spid=1028 0x6801=329 Contents[seq].type=0x01 on_page_chunk=299 COM-ID: no COM shape with this ID (child of group?)
+  spid=1029 0x6801=330 Contents[seq].type=0x01 on_page_chunk=302 COM-ID: no COM shape with this ID (child of group?)
+  spid=1030 0x6801=331 Contents[seq].type=0x01 on_page_chunk=305 COM-ID: no COM shape with this ID (child of group?)
+  spid=1031 0x6801=332 Contents[seq].type=0x01 on_page_chunk=308 COM-ID: no COM shape with this ID (child of group?)
+  spid=1032 0x6801=333 Contents[seq].type=0x01 on_page_chunk=311 COM-ID: no COM shape with this ID (child of group?)
+  spid=1033 0x6801=334 Contents[seq].type=0x01 on_page_chunk=314 COM-ID: no COM shape with this ID (child of group?)
+  spid=1034 0x6801=335 Contents[seq].type=0x01 on_page_chunk=317 COM-ID: no COM shape with this ID (child of group?)
+  spid=1035 0x6801=336 Contents[seq].type=0x01 on_page_chunk=320 COM-ID: no COM shape with this ID (child of group?)
+  spid=1036 0x6801=337 Contents[seq].type=0x01 on_page_chunk=323 COM-ID: no COM shape with this ID (child of group?)
+FILE p16_two_masters.pub
+  spid=1025 0x6801=297 Contents[seq].type=0x01 on_page_chunk=293 COM: master2 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+FILE p16_two_pages.pub
+  spid=1025 0x6801=296 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+  spid=1026 0x6801=297 Contents[seq].type=0x01 on_page_chunk=293 COM: page2 'Rectangle 2' anchor=(-3429000, -4572000, -2514600, -3657600) expected=(-3429000, -4572000, -2514600, -3657600) OK
+FILE p16_two_pictures.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Picture 1' anchor=(-3886200, -5029200, -2971800, -4572000) expected=(-3886200, -5029200, -2971800, -4572000) OK
+  spid=1026 0x6801=295 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Picture 2' anchor=(-2057400, -3200400, -1600200, -2286000) expected=(-2057400, -3200400, -1600200, -2286000) OK
+FILE p16_two_shapes.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+  spid=1026 0x6801=294 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Oval 2' anchor=(-2057400, -4114800, -685800, -3657600) expected=(-2057400, -4114800, -685800, -3657600) OK
+FILE p16_unlinked_text.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Text Box 1' anchor=(-3886200, -5029200, -2971800, -4572000) expected=(-3886200, -5029200, -2971800, -4572000) OK
+  spid=1026 0x6801=294 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Text Box 2' anchor=(-2057400, -3200400, -1143000, -2743200) expected=(-2057400, -3200400, -1143000, -2743200) OK
+FILE p16_web_pub.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM-ID: no COM shape with this ID (child of group?)
+FILE p16_wordart.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x20 on_page_chunk=266 COM-ID: no COM shape with this ID (child of group?)
+FILE p07_blank.pub
+FILE p07_deleted_shape.pub
+  spid=1026 0x6801=294 Contents[seq].type=0x01 on_page_chunk=266 COM-ID: no COM shape with this ID (child of group?)
+FILE p07_group.pub
+  spid=1027 0x6801=295 Contents[seq].type=0x30 on_page_chunk=266 COM: page1 'Group 3' anchor=(-3886200, -5029200, -1143000, -2286000) expected=(-3886200, -5029200, -1143000, -2286000) OK
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=None COM-ID: no COM shape with this ID (child of group?)
+  spid=1026 0x6801=294 Contents[seq].type=0x01 on_page_chunk=None COM-ID: no COM shape with this ID (child of group?)
+FILE p07_linked_text.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Text Box 1' anchor=(-3886200, -5029200, -2971800, -4572000) expected=(-3886200, -5029200, -2971800, -4572000) OK
+  spid=1026 0x6801=294 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Text Box 2' anchor=(-2057400, -3200400, -1143000, -2743200) expected=(-2057400, -3200400, -1143000, -2743200) OK
+FILE p07_master_rect.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=263 COM: master1 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+FILE p07_page3_only.pub
+  spid=1025 0x6801=299 Contents[seq].type=0x01 on_page_chunk=296 COM: page3 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+FILE p07_page_background.pub
+FILE p07_picture.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Picture 1' anchor=(-3886200, -5029200, -2971800, -4572000) expected=(-3886200, -5029200, -2971800, -4572000) OK
+FILE p07_picture_p2000.pub
+FILE p07_rect.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+FILE p07_rect_again.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM-ID: no COM shape with this ID (child of group?)
+FILE p07_rect_moved.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-2971800, -3200400, -2057400, -2286000) expected=(-2971800, -3200400, -2057400, -2286000) OK
+FILE p07_rect_p2000.pub
+FILE p07_rect_p98.pub
+FILE p07_rect_red.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+FILE p07_rect_resized.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-3886200, -5029200, -2057400, -4572000) expected=(-3886200, -5029200, -2057400, -4572000) OK
+FILE p07_rect_rot30.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+FILE p07_spread.pub
+  spid=1025 0x6801=304 Contents[seq].type=0x01 on_page_chunk=293 COM-ID: no COM shape with this ID (child of group?)
+FILE p07_table.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x10 on_page_chunk=266 COM-ID: no COM shape with this ID (child of group?)
+FILE p07_ten_rects.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-3886200, -5029200, -3429000, -4572000) expected=(-3886200, -5029200, -3429000, -4572000) OK
+  spid=1026 0x6801=294 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 2' anchor=(-3429000, -4572000, -2971800, -4114800) expected=(-3429000, -4572000, -2971800, -4114800) OK
+  spid=1027 0x6801=295 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 3' anchor=(-2971800, -4114800, -2514600, -3657600) expected=(-2971800, -4114800, -2514600, -3657600) OK
+  spid=1028 0x6801=296 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 4' anchor=(-2514600, -3657600, -2057400, -3200400) expected=(-2514600, -3657600, -2057400, -3200400) OK
+  spid=1029 0x6801=297 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 5' anchor=(-2057400, -3200400, -1600200, -2743200) expected=(-2057400, -3200400, -1600200, -2743200) OK
+  spid=1030 0x6801=298 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 6' anchor=(-1600200, -2743200, -1143000, -2286000) expected=(-1600200, -2743200, -1143000, -2286000) OK
+  spid=1031 0x6801=299 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 7' anchor=(-1143000, -2286000, -685800, -1828800) expected=(-1143000, -2286000, -685800, -1828800) OK
+  spid=1032 0x6801=300 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 8' anchor=(-685800, -1828800, -228600, -1371600) expected=(-685800, -1828800, -228600, -1371600) OK
+  spid=1033 0x6801=301 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 9' anchor=(-228600, -1371600, 228600, -914400) expected=(-228600, -1371600, 228600, -914400) OK
+  spid=1034 0x6801=302 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 10' anchor=(228600, -914400, 685800, -457200) expected=(228600, -914400, 685800, -457200) OK
+FILE p07_textbox.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Text Box 1' anchor=(-3886200, -5029200, -2057400, -4114800) expected=(-3886200, -5029200, -2057400, -4114800) OK
+FILE p07_twelve_pages.pub
+  spid=1025 0x6801=326 Contents[seq].type=0x01 on_page_chunk=266 COM-ID: no COM shape with this ID (child of group?)
+  spid=1026 0x6801=327 Contents[seq].type=0x01 on_page_chunk=293 COM-ID: no COM shape with this ID (child of group?)
+  spid=1027 0x6801=328 Contents[seq].type=0x01 on_page_chunk=296 COM-ID: no COM shape with this ID (child of group?)
+  spid=1028 0x6801=329 Contents[seq].type=0x01 on_page_chunk=299 COM-ID: no COM shape with this ID (child of group?)
+  spid=1029 0x6801=330 Contents[seq].type=0x01 on_page_chunk=302 COM-ID: no COM shape with this ID (child of group?)
+  spid=1030 0x6801=331 Contents[seq].type=0x01 on_page_chunk=305 COM-ID: no COM shape with this ID (child of group?)
+  spid=1031 0x6801=332 Contents[seq].type=0x01 on_page_chunk=308 COM-ID: no COM shape with this ID (child of group?)
+  spid=1032 0x6801=333 Contents[seq].type=0x01 on_page_chunk=311 COM-ID: no COM shape with this ID (child of group?)
+  spid=1033 0x6801=334 Contents[seq].type=0x01 on_page_chunk=314 COM-ID: no COM shape with this ID (child of group?)
+  spid=1034 0x6801=335 Contents[seq].type=0x01 on_page_chunk=317 COM-ID: no COM shape with this ID (child of group?)
+  spid=1035 0x6801=336 Contents[seq].type=0x01 on_page_chunk=320 COM-ID: no COM shape with this ID (child of group?)
+  spid=1036 0x6801=337 Contents[seq].type=0x01 on_page_chunk=323 COM-ID: no COM shape with this ID (child of group?)
+FILE p07_two_masters.pub
+  spid=1025 0x6801=297 Contents[seq].type=0x01 on_page_chunk=293 COM: master2 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+FILE p07_two_pages.pub
+  spid=1025 0x6801=296 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+  spid=1026 0x6801=297 Contents[seq].type=0x01 on_page_chunk=293 COM: page2 'Rectangle 2' anchor=(-3429000, -4572000, -2514600, -3657600) expected=(-3429000, -4572000, -2514600, -3657600) OK
+FILE p07_two_pictures.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Picture 1' anchor=(-3886200, -5029200, -2971800, -4572000) expected=(-3886200, -5029200, -2971800, -4572000) OK
+  spid=1026 0x6801=295 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Picture 2' anchor=(-2057400, -3200400, -1600200, -2286000) expected=(-2057400, -3200400, -1600200, -2286000) OK
+FILE p07_two_shapes.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-3886200, -5029200, -2971800, -4114800) expected=(-3886200, -5029200, -2971800, -4114800) OK
+  spid=1026 0x6801=294 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Oval 2' anchor=(-2057400, -4114800, -685800, -3657600) expected=(-2057400, -4114800, -685800, -3657600) OK
+FILE p07_unlinked_text.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Text Box 1' anchor=(-3886200, -5029200, -2971800, -4572000) expected=(-3886200, -5029200, -2971800, -4572000) OK
+  spid=1026 0x6801=294 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Text Box 2' anchor=(-2057400, -3200400, -1143000, -2743200) expected=(-2057400, -3200400, -1143000, -2743200) OK
+FILE p07_web_pub.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM-ID: no COM shape with this ID (child of group?)
+FILE p07_wordart.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x20 on_page_chunk=266 COM-ID: no COM shape with this ID (child of group?)
+TOTALS {'anchor_ok': 63, 'anchor_bad': 1, 'id_ok': 64, 'id_missing': 40, 'dir_ok': 104, 'dir_bad': 0}

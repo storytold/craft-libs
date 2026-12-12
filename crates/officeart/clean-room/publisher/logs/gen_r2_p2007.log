@@ -1,0 +1,137 @@
+APP Version=12.0 Build=4518
+== r07_pic_png.pub
+  ok  AddPicture r2_png.png
+LABEL	r07_pic_png.pub	pic_png	293	36	36	12	6
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_pic_png.pub pages=1
+== r07_pic_jpg.pub
+  ok  AddPicture r2_jpg.jpg
+LABEL	r07_pic_jpg.pub	pic_jpg	293	36	36	30	15
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_pic_jpg.pub pages=1
+== r07_pic_gif.pub
+  ok  AddPicture r2_gif.gif
+LABEL	r07_pic_gif.pub	pic_gif	293	36	36	7.5	3.75
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_pic_gif.pub pages=1
+== r07_pic_bmp24.pub
+  ok  AddPicture r2_bmp24.bmp
+LABEL	r07_pic_bmp24.pub	pic_bmp24	293	36	36	9	4.5
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_pic_bmp24.pub pages=1
+== r07_pic_bmp8.pub
+  ok  AddPicture r2_bmp8.bmp
+LABEL	r07_pic_bmp8.pub	pic_bmp8	293	36	36	9	4.5
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_pic_bmp8.pub pages=1
+== r07_pic_tif.pub
+  ok  AddPicture r2_tif.tif
+LABEL	r07_pic_tif.pub	pic_tif	293	36	36	16	16
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_pic_tif.pub pages=1
+== r07_pic_emf.pub
+  ok  AddPicture r2_emf.emf
+LABEL	r07_pic_emf.pub	pic_emf	293	36	36	90.03481	52.5348
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_pic_emf.pub pages=1
+== r07_pic_wmf.pub
+  ok  AddPicture r2_wmf.wmf
+LABEL	r07_pic_wmf.pub	pic_wmf	293	36	36	100	50
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_pic_wmf.pub pages=1
+== r07_pic_large.pub
+  ok  AddPicture r2_large.jpg
+LABEL	r07_pic_large.pub	pic_large	293	36	36	2250	1500
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_pic_large.pub pages=1
+== r07_pic_cropped.pub
+  ok  CropLeft
+  ok  CropBottom
+LABEL	r07_pic_cropped.pub	cropped	293	136.7998	36	43.20047	43.20173
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_pic_cropped.pub pages=1
+== r07_pic_grey.pub
+  ok  ColorType=msoPictureGrayscale
+LABEL	r07_pic_grey.pub	greyscale	293	36	36	144	72
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_pic_grey.pub pages=1
+== r07_pic_recolor.pub
+  ERR Recolor: 13 Type mismatch
+LABEL	r07_pic_recolor.pub	recoloured	293	36	36	144	72
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_pic_recolor.pub pages=1
+== r07_pic_deleted.pub
+LABEL	r07_pic_deleted.pub	deleted-later	293	36	36	12	6
+LABEL	r07_pic_deleted.pub	kept	295	200	200	30	15
+  ok  Delete first picture
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_pic_deleted.pub pages=1
+== r07_props.pub
+  ok  solid
+LABEL	r07_props.pub	solid	293	10	10	60	40
+  ok  gradient linear
+LABEL	r07_props.pub	grad_linear	294	80	10	60	40
+  ok  gradient from centre
+LABEL	r07_props.pub	grad_radial	295	150	10	60	40
+  ok  pattern
+LABEL	r07_props.pub	pattern	296	220	10	60	40
+  ok  texture
+LABEL	r07_props.pub	texture	297	290	10	60	40
+  ok  picture fill
+LABEL	r07_props.pub	picfill	298	360	10	60	40
+  ok  transparency
+LABEL	r07_props.pub	transp	299	430	10	60	40
+  ok  line weight
+LABEL	r07_props.pub	lineweight	300	10	70	60	40
+  ok  dash
+LABEL	r07_props.pub	dash	301	80	70	60	40
+  ERR compound: -2147221462 The line style is not compatible with the InsetPen property.  You must either set InsetPen to msoFalse or change Style to msoLineSingle before proceeding.
+LABEL	r07_props.pub	compound	302	150	70	60	40
+  ok  arrows
+LABEL	r07_props.pub	arrows	303	220	70	60	40
+  ok  shadow
+LABEL	r07_props.pub	shadow	304	290	70	60	40
+  ok  3-D
+LABEL	r07_props.pub	threed	305	360	70	60	40
+  ok  rot45+flipH
+LABEL	r07_props.pub	rotflip	306	430	70	60	40
+  ok  freeform
+LABEL	r07_props.pub	freeform	307	10	140	90	10
+  ok  roundrect adj
+LABEL	r07_props.pub	roundrect	308	80	140	60	40
+  ERR star adj: 70 Permission denied
+LABEL	r07_props.pub	star	309	150	140	60	40
+  ok  wordart
+LABEL	r07_props.pub	wordart	310	220	140	46.12504	40.12504
+  ok  table
+LABEL	r07_props.pub	table	311	290	140	120	60
+  ok  picture crop+border
+LABEL	r07_props.pub	pic_crop_border	314	480.3994	140	21.60024	36
+  ok  BorderArt Apples
+LABEL	r07_props.pub	borderart	316	10	220	144	72
+  ok  textbox
+LABEL	r07_props.pub	textbox	317	170	220	100	40
+LABEL	r07_props.pub	conn_a	318	300	220	40	40
+LABEL	r07_props.pub	conn_b	319	400	260	40	40
+  ok  connector
+LABEL	r07_props.pub	connector	320	320	220	100	40
+  ok  elbow connector
+LABEL	r07_props.pub	connector_elbow	321	350	230	20	80
+  ok  no line no fill
+LABEL	r07_props.pub	nolinefill	322	10	320	60	40
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_props.pub pages=1
+== r07_group_nested3.pub
+LABEL	r07_group_nested3.pub	inner	295	0	0	108	108
+LABEL	r07_group_nested3.pub	middle	297	0	0	180	108
+  ok  nested 3
+LABEL	r07_group_nested3.pub	outer	299	0	0	288	252
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_group_nested3.pub pages=1
+== r07_group_moved.pub
+  ok  group move/resize
+LABEL	r07_group_moved.pub	group	295	100	50	108	324
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_group_moved.pub pages=1
+== r07_group_master.pub
+  ok  group on master
+LABEL	r07_group_master.pub	group	295	0	0	216	216
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_group_master.pub pages=1
+== r07_group_page2.pub
+  ok  group on page 2
+LABEL	r07_group_page2.pub	group	298	0	0	216	216
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_group_page2.pub pages=2
+== r07_big.pub
+  ok  50 pages
+  ok  500 shapes + 30 pictures
+  ok  nested groups on page 1
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_big.pub pages=50
+== r07_email_pub.pub
+  ERR ConvertPublicationType 3: 5 Invalid procedure call or argument
+  PublicationType=1
+SAVED C:\src\officecraft\_Tasks\officeart-pub-quirks\observe\files\r2_p2007\r07_email_pub.pub pages=1
+DONE

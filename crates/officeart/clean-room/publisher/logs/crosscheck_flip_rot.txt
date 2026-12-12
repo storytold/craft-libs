@@ -1,0 +1,5 @@
+FILE p16_flipped.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'AutoShape 1' anchor=(-3429000, -4572000, -2514600, -4114800) expected=(-3429000, -4572000, -2514600, -4114800) OK
+FILE p16_rot90.pub
+  spid=1025 0x6801=293 Contents[seq].type=0x01 on_page_chunk=266 COM: page1 'Rectangle 1' anchor=(-2743200, -5257800, -2286000, -3429000) expected=(-3429000, -4572000, -1600200, -4114800) MISMATCH
+TOTALS {'anchor_ok': 1, 'anchor_bad': 1, 'id_ok': 2, 'id_missing': 0, 'dir_ok': 2, 'dir_bad': 0}
