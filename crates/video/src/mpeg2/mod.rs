@@ -325,6 +325,197 @@ impl AccessUnitInfo {
     pub fn is_disposable(&self) -> bool {
         !self.pictures.is_empty() && self.pictures.iter().all(|p| p.0.coding_type == PictureType::B)
     }
+    /// Whether this access unit opens a closed GOP, from its GOP header. The leading B pictures of
+    /// a closed GOP predict only from its first I picture, so they decode without the previous GOP;
+    /// that holds when `broken_link` is set too, since the flag only warns that a forward reference
+    /// may be missing and a closed GOP has none. `None` without a GOP header.
+    pub fn opens_closed_gop(&self) -> Option<bool> {
+        self.gop.as_ref().map(|g| g.closed_gop)
+    }
+}
+
+/// How a track stores field pictures in its access units, which [`presentation_order`] takes from
+/// the caller instead of guessing it from the headers.
+///
+/// An MXF caller reads it from the picture descriptor's `FrameLayout` and the edit rate: an index
+/// entry that is one frame (layouts 0 full frame, 3 mixed fields and 4 segmented frame, and 1
+/// separate fields at the frame rate) is [`FieldPacking::FramePerUnit`]; an index entry that is one
+/// field (layout 2 single field, or 1 at twice the frame rate) is [`FieldPacking::FieldPerUnit`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FieldPacking {
+    /// Each access unit holds one frame picture or one field picture; the two fields of a frame
+    /// are two access units in a row.
+    FieldPerUnit,
+    /// Each access unit holds one frame picture or both field pictures of one frame.
+    FramePerUnit,
+}
+
+/// Presentation positions of MPEG-2 access units in stored order, from the picture headers:
+/// a picture's `temporal_reference` counts display order within its GOP, and GOPs present in
+/// the order their first pictures are stored. A GOP opens at its GOP header, or, in a stream
+/// that omits them, at an I picture whose reference restarts the count. Pictures that share
+/// a reference (the two fields of one frame) keep their stored order between themselves.
+///
+/// Without GOP headers, an I picture opens a GOP when its reference is not above the highest
+/// one seen in the current GOP: within a GOP every anchor picture (I or P) presents after all
+/// pictures stored before it, so only a restarted count goes back. The second field of a frame
+/// stored as its own access unit shares the first field's reference and never opens a GOP.
+/// References count modulo 1024: a P picture's is read as the first value at or above the highest
+/// so far, a B picture's as the first value at or below the anchor stored before it, and an I
+/// picture's as the value nearest the highest so far. A stream that runs past 1023 without a GOP
+/// header keeps its order.
+///
+/// For containers whose index has no usable presentation order (an MXF index without temporal
+/// offsets, or with offsets that reach past a cut). `heads` is consumed one access unit at a
+/// time.
+///
+/// Each head must reach the end of its first picture's coding extension, for frame and field
+/// pictures alike: only that extension says whether the picture is a field. An MPEG-1 picture
+/// has no such extension, and its head must reach the first slice's start code. `None` when a
+/// head has no picture header or stops short of this; read more of each picture and call again.
+/// `None` too when an extension of the first picture does not parse: the picture may be a field.
+///
+/// `packing` says how the track stores fields; the function does not infer it. `None` when the
+/// heads contradict it: under [`FieldPacking::FieldPerUnit`], an access unit with more than one
+/// picture, or a field picture not followed by the field that completes its frame; under
+/// [`FieldPacking::FramePerUnit`], a head whose second picture is not the other field of the
+/// first. A head may end after the first field of a pair.
+pub fn presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>, packing: FieldPacking) -> Option<Vec<i64>> {
+    let mut pictures: Vec<StoredPicture> = Vec::new();
+    // FieldPerUnit: the picture stored last is a first field, and the next access unit must complete it.
+    let mut open_field = false;
+    for h in heads {
+        let h = h.as_ref();
+        let au = scan_access_unit(h);
+        let (picture, extension) = au.pictures.first()?;
+        // picture_structure: 1 top field, 2 bottom field, 3 frame (also MPEG-1, which has no extension)
+        let structure = match extension {
+            Some(e) => e.picture_structure,
+            None if first_picture_headers_end(h) => 3,
+            None => return None,
+        };
+        let mut p = StoredPicture {
+            reference: picture.temporal_reference as i64,
+            coding_type: picture.coding_type,
+            structure,
+            gop_header: au.gop.is_some(),
+            second_field: false,
+        };
+        match packing {
+            FieldPacking::FieldPerUnit => {
+                if au.pictures.len() > 1 {
+                    return None;
+                }
+                if open_field {
+                    if structure == 3 || !p.completes(pictures.last()?) {
+                        return None;
+                    }
+                    p.second_field = true;
+                    open_field = false;
+                } else {
+                    open_field = structure != 3;
+                }
+            }
+            FieldPacking::FramePerUnit => {
+                if let Some((second, second_extension)) = au.pictures.get(1) {
+                    // a head cut inside the second field's headers does not yet say its structure
+                    let partner = StoredPicture {
+                        reference: second.temporal_reference as i64,
+                        coding_type: second.coding_type,
+                        structure: second_extension.map_or(3 - structure, |e| e.picture_structure),
+                        gop_header: false,
+                        second_field: false,
+                    };
+                    if structure == 3 || au.pictures.len() > 2 || !partner.completes(&p) {
+                        return None;
+                    }
+                }
+            }
+        }
+        pictures.push(p);
+    }
+    if open_field {
+        return None;
+    }
+
+    let mut keys: Vec<(i64, i64)> = Vec::with_capacity(pictures.len());
+    let mut gop = 0i64;
+    let mut max_reference: Option<i64> = None;
+    // The anchor (I or P picture) stored last in this GOP: the B pictures stored after it present
+    // before it, and after the anchor stored before it.
+    let mut anchor: Option<i64> = None;
+    for p in &pictures {
+        let unwrapped = match (max_reference, anchor) {
+            (None, _) => p.reference,
+            // a P picture presents after every picture stored before it, however many B pictures follow
+            (Some(m), _) if p.coding_type == PictureType::P => m + (p.reference - m).rem_euclid(1024),
+            // a B picture presents before the anchor stored before it, however far back its reference is
+            (Some(_), Some(a)) if p.coding_type == PictureType::B => a - (a - p.reference).rem_euclid(1024),
+            (Some(m), _) => m + (p.reference - m + 512).rem_euclid(1024) - 512,
+        };
+        let intra = matches!(p.coding_type, PictureType::I | PictureType::D);
+        let opens = if p.gop_header { !keys.is_empty() } else { !p.second_field && intra && max_reference.is_some_and(|m| unwrapped <= m) };
+        let key = if opens {
+            gop += 1;
+            max_reference = None;
+            anchor = None;
+            p.reference
+        } else {
+            unwrapped
+        };
+        max_reference = Some(max_reference.map_or(key, |m| m.max(key)));
+        if p.coding_type != PictureType::B {
+            anchor = Some(key);
+        }
+        keys.push((gop, key));
+    }
+    let mut stored_by_key: Vec<usize> = (0..keys.len()).collect();
+    stored_by_key.sort_by_key(|&s| keys[s]);
+    let mut pts = vec![0i64; keys.len()];
+    for (d, s) in stored_by_key.into_iter().enumerate() {
+        pts[s] = d as i64;
+    }
+    Some(pts)
+}
+
+/// What [`presentation_order`] keeps of one access unit: its first picture's headers.
+struct StoredPicture {
+    reference: i64,
+    coding_type: PictureType,
+    structure: u8,
+    gop_header: bool,
+    second_field: bool,
+}
+
+impl StoredPicture {
+    /// Whether this field picture can be the second field of the frame `first` begins. A GOP header
+    /// never stands between the two, and both are B fields or neither is.
+    fn completes(&self, first: &Self) -> bool {
+        let b = |p: &Self| p.coding_type == PictureType::B;
+        !first.second_field && !self.gop_header && first.reference == self.reference && first.structure + self.structure == 3 && b(first) == b(self)
+    }
+}
+
+/// Whether `head` goes past the headers of its first picture, a start code other than an
+/// extension or user data following the picture header, and every extension among them parses.
+/// A rejected extension may be the picture coding extension, so the picture is not taken for MPEG-1.
+fn first_picture_headers_end(head: &[u8]) -> bool {
+    let codes = start_codes(head);
+    let after_picture = codes.iter().position(|c| c.1 == PICTURE_START).map_or(codes.len(), |k| k + 1);
+    for (k, &(pos, code)) in codes.iter().enumerate().skip(after_picture) {
+        match code {
+            EXTENSION => {
+                let end = codes.get(k + 1).map_or(head.len(), |c| c.0);
+                if Extension::parse(&head[(pos + 4).min(end)..end]).is_err() {
+                    return false;
+                }
+            }
+            headers::USER_DATA => {}
+            _ => return true,
+        }
+    }
+    false
 }
 
 pub fn scan_access_unit(data: &[u8]) -> AccessUnitInfo {

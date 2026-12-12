@@ -169,3 +169,197 @@ fn access_unit_scan() {
     assert!(au.sequence_header && au.is_intra() && !au.is_disposable());
     assert_eq!(au.pictures[0].1.unwrap().picture_structure, 3);
 }
+
+/// One MPEG-1 access-unit head for [`presentation_order`]: an optional GOP header, one picture
+/// header and the first slice's start code. `coding_type` is the picture_coding_type (1 I, 2 P,
+/// 3 B).
+fn order_head(closed_gop: Option<bool>, temporal_reference: u16, coding_type: u8) -> Vec<u8> {
+    let mut head = order_picture_header(closed_gop, temporal_reference, coding_type);
+    head.extend_from_slice(&[0, 0, 1, 0x01]);
+    head
+}
+
+/// [`order_head`] cut before the slice.
+fn order_picture_header(closed_gop: Option<bool>, temporal_reference: u16, coding_type: u8) -> Vec<u8> {
+    let mut head = Vec::new();
+    if let Some(closed) = closed_gop {
+        head.extend_from_slice(&[0, 0, 1, 0xB8, 0, 0, 0, if closed { 0x40 } else { 0 }]);
+    }
+    let word = ((temporal_reference as u32) << 22) | ((coding_type as u32) << 19);
+    head.extend_from_slice(&[0, 0, 1, 0x00]);
+    head.extend_from_slice(&word.to_be_bytes());
+    head.extend_from_slice(&[0; 4]);
+    head
+}
+
+/// [`order_head`] for one field picture: a picture coding extension with `picture_structure`
+/// 1 (top) or 2 (bottom) follows the picture header.
+fn order_field_head(temporal_reference: u16, coding_type: u8, structure: u8) -> Vec<u8> {
+    let mut head = order_picture_header(None, temporal_reference, coding_type);
+    head.extend_from_slice(&[0, 0, 1, 0xB5, 0x8F, 0xFF, 0xF0 | structure, 0, 0, 0, 0]);
+    head
+}
+
+#[test]
+fn gops_without_headers_open_at_a_restarted_intra_picture() {
+    // stored I(2) B(0) B(1) I(2) B(0) B(1), no GOP headers: the second I picture's reference is
+    // above the B picture stored just before it, but not above the GOP's anchor, so it opens
+    // the second GOP
+    let heads = [(2, 1), (0, 3), (1, 3), (2, 1), (0, 3), (1, 3)].map(|(r, t)| order_head(None, r, t));
+    let pts = presentation_order(heads, FieldPacking::FramePerUnit).expect("synthetic heads carry picture headers");
+    assert_eq!(pts, [2, 0, 1, 5, 3, 4]);
+}
+
+#[test]
+fn second_field_of_an_intra_frame_stays_in_its_gop() {
+    // field pictures stored one per access unit, two GOPs of I(2) B(0) B(1) without GOP
+    // headers: each frame's two fields share a reference, and the intra frame's second field
+    // must not open a GOP of its own
+    let gop = [(2, 1, 1), (2, 1, 2), (0, 3, 1), (0, 3, 2), (1, 3, 1), (1, 3, 2)];
+    let heads: Vec<Vec<u8>> = gop.iter().chain(gop.iter()).map(|&(r, t, s)| order_field_head(r, t, s)).collect();
+    let pts = presentation_order(&heads, FieldPacking::FieldPerUnit).expect("synthetic heads carry picture headers");
+    assert_eq!(pts, [4, 5, 0, 1, 2, 3, 10, 11, 6, 7, 8, 9]);
+}
+
+#[test]
+fn gop_headers_open_gops_and_a_head_without_a_picture_is_none() {
+    // stored I(2) B(0) B(1) behind a GOP header: the leading B pictures present first
+    let heads = [order_head(Some(true), 2, 1), order_head(None, 0, 3), order_head(None, 1, 3)];
+    assert_eq!(presentation_order(&heads, FieldPacking::FramePerUnit), Some(vec![2, 0, 1]));
+    assert_eq!(presentation_order([order_head(None, 0, 1), Vec::new()], FieldPacking::FramePerUnit), None);
+}
+
+#[test]
+fn closed_gop_reads_from_the_gop_header() {
+    assert_eq!(scan_access_unit(&order_head(Some(true), 2, 1)).opens_closed_gop(), Some(true));
+    assert_eq!(scan_access_unit(&order_head(Some(false), 2, 1)).opens_closed_gop(), Some(false));
+    assert_eq!(scan_access_unit(&order_head(None, 2, 1)).opens_closed_gop(), None);
+    // a broken link keeps a closed GOP's leading B pictures: they predict only from its I picture
+    let mut broken = order_head(Some(true), 2, 1);
+    broken[7] |= 0x20;
+    assert_eq!(scan_access_unit(&broken).opens_closed_gop(), Some(true));
+    let mut open_broken = order_head(Some(false), 2, 1);
+    open_broken[7] |= 0x20;
+    assert_eq!(scan_access_unit(&open_broken).opens_closed_gop(), Some(false));
+}
+
+#[test]
+fn a_head_cut_before_the_coding_extension_ends_is_none() {
+    // one GOP of I(2) B(0) B(1) as field pairs, one field per access unit
+    let heads: Vec<Vec<u8>> = [(2, 1, 1), (2, 1, 2), (0, 3, 1), (0, 3, 2), (1, 3, 1), (1, 3, 2)].map(|(r, t, s)| order_field_head(r, t, s)).to_vec();
+    let header = order_picture_header(None, 2, 1).len();
+    let full = heads[0].len();
+    let cut = |len: usize| presentation_order(heads.iter().map(|h| &h[..len]), FieldPacking::FieldPerUnit);
+    // the extension is whole once its last flag is in: 34 bits after the 4-byte start code
+    let needed = header + 4 + 34usize.div_ceil(8);
+    for len in 0..needed {
+        assert_eq!(cut(len), None, "heads of {len} bytes");
+    }
+    for len in needed..=full {
+        assert_eq!(cut(len), Some(vec![4, 5, 0, 1, 2, 3]), "heads of {len} bytes");
+    }
+}
+
+#[test]
+fn a_gop_after_a_whole_field_pair_is_not_taken_for_its_second_field() {
+    // each access unit holds both fields of a frame; B(1) is bottom field first, and the next
+    // GOP's I(1) is top field first with the same reference
+    let pair = |gop: bool, r: u16, t: u8, first: u8| {
+        let mut head = if gop { order_picture_header(Some(false), r, t)[..8].to_vec() } else { Vec::new() };
+        head.extend(order_field_head(r, t, first));
+        let one_field = head.len();
+        head.extend(order_field_head(r, t, 3 - first));
+        (head, one_field)
+    };
+    for gop_headers in [true, false] {
+        let heads = [pair(gop_headers, 2, 1, 1), pair(false, 0, 3, 1), pair(false, 1, 3, 2), pair(gop_headers, 1, 1, 1), pair(false, 0, 3, 1)];
+        assert_eq!(
+            presentation_order(heads.iter().map(|(h, _)| h), FieldPacking::FramePerUnit),
+            Some(vec![2, 0, 1, 4, 3]),
+            "gop headers: {gop_headers}"
+        );
+        // a head that reaches only the first field of each pair
+        assert_eq!(
+            presentation_order(heads.iter().map(|(h, n)| &h[..*n]), FieldPacking::FramePerUnit),
+            Some(vec![2, 0, 1, 4, 3]),
+            "gop headers: {gop_headers}"
+        );
+    }
+}
+
+#[test]
+fn references_past_1023_keep_counting() {
+    // no GOP headers: one I picture, then P pictures only
+    let heads = (0..1030u16).map(|r| order_head(None, r % 1024, if r == 0 { 1 } else { 2 }));
+    assert_eq!(presentation_order(heads, FieldPacking::FramePerUnit), Some((0..1030).collect()));
+    // I(2) after the wrap is stored before the B pictures 1023, 0 and 1 it follows on screen
+    let lead = (0..1023u16).map(|r| (r, if r == 0 { 1 } else { 2 }));
+    let heads = lead.chain([(2, 1), (1023, 3), (0, 3), (1, 3)]).map(|(r, t)| order_head(None, r, t));
+    assert_eq!(presentation_order(heads, FieldPacking::FramePerUnit), Some((0..1023).chain([1026, 1023, 1024, 1025]).collect()));
+}
+
+#[test]
+fn two_gops_meeting_on_one_reference_are_not_a_field_pair() {
+    // whole field pairs of I(0) P(1) I(2) and I(2) B(0) B(1), no GOP headers, the second GOP
+    // bottom field first: a head that ends in the first field must give the order of a whole one
+    let heads = [(0, 1, 1), (1, 2, 1), (2, 1, 1), (2, 1, 2), (0, 3, 2), (1, 3, 2)].map(|(r, t, first)| {
+        let head = order_field_head(r, t, first);
+        let one_field = head.len();
+        ([head, order_field_head(r, t, 3 - first)].concat(), one_field)
+    });
+    let order = Some(vec![0, 1, 2, 5, 3, 4]);
+    assert_eq!(presentation_order(heads.iter().map(|(h, _)| h), FieldPacking::FramePerUnit), order);
+    assert_eq!(presentation_order(heads.iter().map(|(h, n)| &h[..*n]), FieldPacking::FramePerUnit), order);
+}
+
+#[test]
+fn a_p_picture_presents_last_however_many_b_pictures_follow() {
+    let heads = [(0, 1), (600, 2)].into_iter().chain((100..600).map(|r| (r, 3))).map(|(r, t)| order_head(None, r, t));
+    assert_eq!(presentation_order(heads, FieldPacking::FramePerUnit), Some([0, 501].into_iter().chain(1..501).collect()));
+}
+
+#[test]
+fn b_pictures_far_below_their_anchor_present_before_it() {
+    let heads = [(0, 1), (600, 2)].into_iter().chain((1..600).map(|r| (r, 3))).map(|(r, t)| order_head(None, r, t));
+    assert_eq!(presentation_order(heads, FieldPacking::FramePerUnit), Some([0, 600].into_iter().chain(1..600).collect()));
+}
+
+#[test]
+fn a_rejected_coding_extension_is_none_not_mpeg1() {
+    // one GOP of I(2) B(0) B(1) as field pairs, one field per access unit; the first field's coding
+    // extension stops two bits short of its last flag and a slice follows, so the parser rejects it
+    let mut heads: Vec<Vec<u8>> =
+        [(2, 1, 1), (2, 1, 2), (0, 3, 1), (0, 3, 2), (1, 3, 1), (1, 3, 2)].map(|(r, t, s)| order_field_head(r, t, s)).to_vec();
+    assert_eq!(presentation_order(&heads, FieldPacking::FieldPerUnit), Some(vec![4, 5, 0, 1, 2, 3]));
+    let mut rejected = order_picture_header(None, 2, 1);
+    rejected.extend_from_slice(&[0, 0, 1, 0xB5, 0x8F, 0xFF, 0xF1, 0x00, 0, 0, 1, 0x01]);
+    heads[0] = rejected;
+    assert_eq!(presentation_order(&heads, FieldPacking::FieldPerUnit), None);
+}
+
+#[test]
+fn whole_frame_units_never_pair_fields_across_units() {
+    // whole field pairs of I(2), then I(2) B(0) B(1) bottom field first, no GOP headers: the second
+    // I(2) opens a GOP, whether each head holds the whole pair or ends after the first field
+    let heads = [(2, 1, 1), (2, 1, 2), (0, 3, 2), (1, 3, 2)].map(|(r, t, first)| {
+        let head = order_field_head(r, t, first);
+        let one_field = head.len();
+        ([head, order_field_head(r, t, 3 - first)].concat(), one_field)
+    });
+    let order = Some(vec![0, 3, 1, 2]);
+    assert_eq!(presentation_order(heads.iter().map(|(h, _)| h), FieldPacking::FramePerUnit), order);
+    assert_eq!(presentation_order(heads.iter().map(|(h, n)| &h[..*n]), FieldPacking::FramePerUnit), order);
+}
+
+#[test]
+fn heads_that_contradict_the_packing_are_none() {
+    let pair = [order_field_head(2, 1, 1), order_field_head(2, 1, 2)].concat();
+    // one field per unit, but a unit holds both
+    assert_eq!(presentation_order([&pair], FieldPacking::FieldPerUnit), None);
+    // one field per unit, and the last field has no second
+    assert_eq!(presentation_order([order_field_head(2, 1, 1)], FieldPacking::FieldPerUnit), None);
+    // whole frames per unit, and the second picture is not the other field of the first
+    let mismatched = [order_field_head(2, 1, 1), order_field_head(0, 3, 2)].concat();
+    assert_eq!(presentation_order([&mismatched], FieldPacking::FramePerUnit), None);
+    assert_eq!(presentation_order([&pair], FieldPacking::FramePerUnit), Some(vec![0]));
+}
