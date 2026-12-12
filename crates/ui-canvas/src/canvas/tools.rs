@@ -596,6 +596,18 @@ impl HandTool {
         Some(next)
     }
 
+    /// Stop both the proposed pan and its momentum when the rotated view reaches its screen margin.
+    fn limit_rotated_pan(&mut self, mut view: CanvasView, cx: &ToolContext<'_>) -> CanvasView {
+        if self.options.overscroll
+            && let Some(space) = cx.space()
+            && let Some(document) = space.document()
+            && super::CanvasScrollbars::clamp_rotated_overscroll(&mut view, Rect::from_origin_size(Point::ZERO, document), space.pixels_per_point)
+        {
+            self.flick.stop();
+        }
+        view
+    }
+
     /// The drag's `offset` from its press, in whole device pixels of the canvas's space: the picture moves by whole
     /// device pixels and stays within half a pixel of the pointer.
     fn drag_offset(offset: egui::Vec2, cx: &ToolContext<'_>) -> egui::Vec2 {
@@ -619,6 +631,7 @@ impl CanvasTool for HandTool {
         let Some(space) = cx.space() else { return };
         // The glide steps from the view it set, not the shown one, so the parts of a device pixel it keeps add up.
         if let Some(view) = self.glide(&space.target(), cx.time, space.pixels_per_point) {
+            let view = self.limit_rotated_pan(view, cx);
             cx.pan_view(view, self.scroll_all);
         }
         if self.flick.gliding() {
@@ -662,8 +675,9 @@ impl CanvasTool for HandTool {
         self.last = pointer.pos;
         let mut next = view;
         pan(&mut next, Self::drag_offset(pointer.pos - from, cx));
-        cx.pan_view(next, self.scroll_all);
         self.flick.drag(pointer.time, delta);
+        let next = self.limit_rotated_pan(next, cx);
+        cx.pan_view(next, self.scroll_all);
         if delta != egui::Vec2::ZERO {
             cx.request_repaint();
         }
@@ -685,6 +699,7 @@ impl CanvasTool for HandTool {
         if let Some(view) = self.glide(&next, pointer.time, pixels_per_point) {
             next = view;
         }
+        let next = self.limit_rotated_pan(next, cx);
         if self.flick.gliding() {
             cx.request_repaint();
         }

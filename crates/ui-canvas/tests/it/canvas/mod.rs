@@ -33,6 +33,8 @@ pub(crate) mod page_step_overlap;
 
 pub(crate) mod pan_whole_pixels;
 
+pub(crate) mod pan_limit_rotated;
+
 pub(crate) mod press_focus;
 
 pub(crate) mod pasteboard;
