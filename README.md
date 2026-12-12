@@ -270,8 +270,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   raw image (samples, CFA, black and white levels, active area, crop, orientation, colour tags,
   opcode lists, embedded previews), one Cargo feature per format. DNG reading and writing,
   Hasselblad 3FR/FFF, Minolta MRW, Epson ERF, Mamiya MEF, Kodak DCS, Pentax PEF, Samsung SRW, Canon CR2, Nikon NEF/NRW, Panasonic RW2, Fujifilm RAF, Olympus ORF (uncompressed), Sony ARW, Canon CR3 and Canon CRW (through
-  `craft-crw`) so far; demosaicing and everything after stay with the develop
-  pipeline.
+  `craft-crw`) so far. SuperCCD RAF needs diagonal lattice reconstruction to return
+  rectangular camera RGB. Other mosaics pass to the develop pipeline for demosaicing.
 - [`craft-render-parity`](crates/render-parity/README.md): test support for the shared develop
   pipeline (#587): how far two renders of the same photo are apart (per-channel error, CIEDE2000,
   the worst pixel) and whether that is within a stated tolerance.

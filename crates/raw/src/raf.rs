@@ -1,4 +1,4 @@
-//! Fujifilm RAF — uncompressed, lossless compressed and lossy compressed Bayer and X-Trans.
+//! Fujifilm RAF — uncompressed, lossless compressed and lossy compressed Bayer and X-Trans, plus bare FinePix and SuperCCD readouts.
 //!
 //! Sources: the ExifTool FujiFilm tag-name documentation (RAF header record tags `0x0100` RawImageFullSize,
 //! `0x0110` RawImageCropTopLeft, `0x0111` RawImageCroppedSize, `0x0131` XTransLayout; raw-IFD tags `0xf001`

@@ -30,8 +30,36 @@ struct Grid {
     active: Rect,
 }
 
+// The shared header reader accepts a prefix for preview extraction. A
+// sensor decode needs the complete record directory and disjoint blocks.
+// Return the first block offset, which bounds any header extensions even
+// in a file whose preview pointer has been cleared.
+fn header_end(bytes: &[u8], h: &Header) -> Result<usize> {
+    let block = |at| {
+        let start = be32(bytes, at)?;
+        let size = be32(bytes, at + 4)?;
+        let end = start.checked_add(size)?;
+        (start >= 108 && end <= bytes.len()).then_some(start..end)
+    };
+    let dir = block(92).ok_or_else(corrupt)?;
+    let raw = block(100).ok_or_else(corrupt)?;
+    if dir.end > raw.start && raw.end > dir.start || be32(&bytes[dir.clone()], 0) != Some(h.records.len()) {
+        return Err(corrupt());
+    }
+    let first = dir.start.min(raw.start);
+    if be32(bytes, 84) == Some(0) {
+        return Ok(first);
+    }
+    let jpeg = block(84).ok_or_else(corrupt)?;
+    if jpeg.end > dir.start && dir.end > jpeg.start || jpeg.end > raw.start && raw.end > jpeg.start {
+        return Err(corrupt());
+    }
+    Ok(first.min(jpeg.start))
+}
+
 impl Grid {
     fn parse(bytes: &[u8], h: &Header, rows: usize, cols: usize) -> Result<Self> {
+        let header_size = header_end(bytes, h)?;
         let (ih, iw) = pair(h, 0x121).ok_or_else(corrupt)?;
         let (top, left) = pair(h, CROP_TOP_LEFT).ok_or_else(corrupt)?;
         let (ch, cw) = pair(h, CROPPED_SIZE).ok_or_else(corrupt)?;
@@ -44,7 +72,7 @@ impl Grid {
             Some([0, 1, 2, 1]) if fits(2 * rows, cols) => {
                 // The original header ends at 108. Extended headers give the
                 // stride and band size in bytes (GX680: 1376 and 5305856).
-                let band_width = if be32(bytes, 84).is_some_and(|j| j >= 120) {
+                let band_width = if header_size >= 120 {
                     let stride = be32(bytes, 112).ok_or_else(corrupt)?;
                     if stride == 0 || !stride.is_multiple_of(2) || !(2 * cols).is_multiple_of(stride) || stride.checked_mul(rows) != be32(bytes, 116)
                     {
@@ -85,7 +113,7 @@ fn four(h: &Header, tag: u16) -> Option<[f32; 4]> {
 pub(super) fn decode(bytes: &[u8], h: &Header, raw: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> {
     let (rows, cols) = pair(h, 0x100).ok_or_else(corrupt)?;
     let n = rows * cols;
-    if n.checked_mul(2) != Some(raw.len()) || be32(bytes, 104) != Some(raw.len()) {
+    if n.checked_mul(2) != Some(raw.len()) {
         return Err(corrupt());
     }
     let grid = Grid::parse(bytes, h, rows, cols)?;
@@ -183,23 +211,39 @@ impl Grid {
             for x in ((y ^ reversed) & 1..w).step_by(2) {
                 let value = src[self.index(x, y)];
                 let mean = |neighbors: &[(isize, isize)]| {
-                    let (mut sum, mut count) = (0u32, 0u32);
+                    // The sample twice as far away along each ray has the
+                    // centre's colour. Use that gradient to avoid mixing across
+                    // an edge. Keep opposite weights equal on linear ramps and
+                    // use ordinary interpolation at the boundary.
+                    let interior = x >= 4 && y >= 4 && x + 4 < w && y + 4 < h;
+                    let mut sum = 0.0f32;
+                    let mut weights = 0.0f32;
+                    // Regularize by one code plus a fraction of the signal
+                    // so near-equal samples share weight even in bright areas.
+                    let floor = 1.0 + f32::from(value) / 64.0;
                     for &(dx, dy) in neighbors {
                         let (u, v) = (x.wrapping_add_signed(dx), y.wrapping_add_signed(dy));
                         if u < w && v < h {
-                            sum += u32::from(src[self.index(u, v)]);
-                            count += 1;
+                            let weight = if interior {
+                                let far = src[self.index(u.wrapping_add_signed(dx), v.wrapping_add_signed(dy))];
+                                let gradient = f32::from(value.abs_diff(far));
+                                1.0 / (floor + gradient)
+                            } else {
+                                1.0
+                            };
+                            sum += weight * f32::from(src[self.index(u, v)]);
+                            weights += weight;
                         }
                     }
                     // At a green corner one diagonal may lie entirely outside.
                     // Step three along the inward diagonal's horizontal axis
                     // instead of one to reach the missing colour (period four).
-                    if count == 0 {
+                    if weights == 0. {
                         let u = if x == 0 { 3 } else { w - 4 };
                         let v = if y == 0 { 1 } else { h - 2 };
                         return src[self.index(u, v)];
                     }
-                    ((sum + count / 2) / count) as u16
+                    (sum / weights).round() as u16
                 };
                 // Green occupies odd picture rows. On the even rows red
                 // repeats at x+y = 0 mod 4 (3 for the reversed scan).
@@ -212,6 +256,30 @@ impl Grid {
         // neighbours are measured sites, so this pass is order independent.
         for y in 0..h {
             for x in ((y ^ reversed ^ 1) & 1..w).step_by(2) {
+                let at = 3 * (y * w + x);
+                if x > 0 && y > 0 && x + 1 < w && y + 1 < h {
+                    // On an empty site prefer the pair running along the
+                    // edge. Share the direction across all three channels.
+                    let pair = |stride: usize| {
+                        let mut sum = [0u32; 3];
+                        let mut gradient = 0u32;
+                        for (c, s) in sum.iter_mut().enumerate() {
+                            let a = out[at + c - stride];
+                            let b = out[at + c + stride];
+                            *s = u32::from(a) + u32::from(b);
+                            gradient += u32::from(a.abs_diff(b));
+                        }
+                        (sum, gradient)
+                    };
+                    let (a, dx) = pair(3);
+                    let (b, dy) = pair(3 * w);
+                    let floor = 1 + a.iter().chain(&b).sum::<u32>() / 256;
+                    let horizontal = (dy + floor) as f32 / (dx + dy + 2 * floor) as f32;
+                    for c in 0..3 {
+                        out[at + c] = ((horizontal * a[c] as f32 + (1.0 - horizontal) * b[c] as f32) * 0.5).round() as u16;
+                    }
+                    continue;
+                }
                 let mut sum = [0u32; 3];
                 let mut count = 0;
                 for (dx, dy) in NEAREST {
@@ -224,7 +292,6 @@ impl Grid {
                         count += 1;
                     }
                 }
-                let at = 3 * (y * w + x);
                 out[at..at + 3].copy_from_slice(&sum.map(|s| ((s + count / 2) / count) as u16));
             }
         }
@@ -355,5 +422,66 @@ mod tests {
         let limits = Limits { max_samples: 16 * 12 * 3 - 1, ..Default::default() };
         assert!(matches!(crate::probe_info_with(&good, &limits), Err(RawError::Limit(_))));
         assert!(matches!(crate::decode_with(&good, &limits), Err(RawError::Limit(_))));
+    }
+
+    fn rejects(b: &[u8]) {
+        assert!(crate::probe_info(b).is_err());
+        assert!(crate::decode(b).is_err());
+    }
+
+    #[test]
+    fn raw_cannot_alias_directory_or_header() {
+        for offset in [16u32, 148] {
+            let mut b = columns(4);
+            b[100..104].copy_from_slice(&offset.to_be_bytes());
+            rejects(&b);
+        }
+    }
+
+    #[test]
+    fn a_partial_record_directory_is_not_a_layout() {
+        let mut b = columns(4);
+        // The mandatory layout records survive, but the last WB byte is missing.
+        let n = be32(&b, 96).unwrap() as u32;
+        b[96..100].copy_from_slice(&(n - 1).to_be_bytes());
+        rejects(&b);
+    }
+
+    #[test]
+    fn missing_preview_pointer_does_not_flatten_a_banded_readout() {
+        let good = columns(4);
+        let mut no_jpeg = good.clone();
+        no_jpeg[84..88].fill(0);
+        assert_eq!(crate::decode(&good).unwrap().data, crate::decode(&no_jpeg).unwrap().data);
+    }
+
+    #[test]
+    fn straight_neutral_edges_do_not_zipper() {
+        let grid = Grid { layout: Layout::Rows, width: 32, height: 32, active: Rect::new(0, 0, 32, 32) };
+        for vertical in [true, false] {
+            let plane = |x, y| if (if vertical { x } else { y }) < 16 { 1000u16 } else { 9000 };
+            let mut src = vec![0; 512];
+            for y in 0..32 {
+                for x in (y % 2..32).step_by(2) {
+                    src[grid.index(x, y)] = plane(x, y);
+                }
+            }
+            let rgb = grid.interpolate(&src);
+            // A straight edge has no modulation along it, even where the
+            // sensor alternates measured colours on successive lines.
+            for across in 12..20 {
+                for c in 0..3 {
+                    let mut lo = u16::MAX;
+                    let mut hi = 0;
+                    for along in 6..26 {
+                        let (x, y) = if vertical { (across, along) } else { (along, across) };
+                        let v = rgb[(y * 32 + x) * 3 + c];
+                        lo = lo.min(v);
+                        hi = hi.max(v);
+                    }
+                    assert!(hi - lo < (9000 - 1000) / 16, "vertical={vertical}, position {across}, channel {c}: {lo}..{hi}");
+                }
+            }
+        }
     }
 }

@@ -10,7 +10,9 @@ The big-endian offset and length at bytes 100 and 104 point directly to
 16-bit words. The length equals twice the product of the two dimensions
 in record 0x0100. Record 0x0121 describes the image before the default
 crop at 0x0110 and 0x0111. Its presence and the absence of TIFF magic
-distinguish these files from the raw-IFD family.
+distinguish these files from the raw-IFD family. Sensor decoding requires
+a complete directory and non-overlapping blocks. The earliest block
+bounds the header extensions even when the JPEG pointer is absent.
 
 Most readouts carry 14-bit codes in little-endian words. The right-to-left
 column readouts carry 12-bit codes in big-endian words. Some little-endian
@@ -43,10 +45,13 @@ steps. Three readouts give the same diagonal lattice.
 
 Green occupies odd picture rows. On even rows red and blue alternate,
 exchanging places every two rows. The two Bayer axes run along the
-diagonals. Interpolating along those axes at each occupied site and
-then averaging the four neighbours of each empty site produces linear
-camera RGB. This preserves each recorded component and avoids allocating
-the empty corners of a rotated bounding box. Consumers receive three
+diagonals. For each missing component at an occupied site, weight its
+neighbours by the inverse gradient along each ray. The sample twice
+as far away measures the same colour as the centre, so the gradient
+does not compare different channels. Near the boundary use the mean
+of available neighbours. At empty sites combine horizontal and vertical
+pairs, favouring the pair with less RGB variation. This preserves each
+recorded component and avoids allocating the empty corners of a rotated bounding box. Consumers receive three
 channels and no CFA for these files.
 
 ## Checks
@@ -56,9 +61,12 @@ JPEG in stored orientation. Reduce both to 160 by 120, subtract the
 reported black offsets and apply the recorded gains to the raw channels.
 For Bayer, take one sample per colour from each 2 by 2 cell before resizing.
 Pearson correlation of log(1 + 50 × green / white) with JPEG green
-ranged from 0.959 to 0.999. All 14 exceeded the horizontally flipped
-match. For the GX680 the scores were 0.966 and 0.162 respectively.
+ranged from 0.956 to 0.999. All 14 exceeded the horizontal, vertical and
+combined flips. For the GX680 the scores were 0.964 for the stored
+orientation and 0.165 for the strongest flip.
 The normalized red-minus-blue signal correlated positively in all 14
-(0.783 to 0.996). These checks establish orientation and colour phase.
+(0.791 to 0.996). These checks establish orientation and colour phase.
 They do not measure colour accuracy. The synthetic affine-plane test
 checks the individual pixel offsets and transitions across bands.
+A neutral step in both directions tests for alternating colour along
+straight edges.
