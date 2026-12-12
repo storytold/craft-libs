@@ -78,6 +78,19 @@ pub(crate) fn build(streams: &[(&str, &[u8])]) -> Vec<u8> {
     craft_cfb::write_streams(craft_cfb::Version::V3, streams).unwrap()
 }
 
+/// A picture stream that can't be read costs the pictures and says so; the slides still read.
+#[test]
+fn an_unreadable_picture_stream_is_reported_lost() {
+    let (cu, doc, _) = streams(0xE391_C05F);
+    let mut w = craft_cfb::Writer::new(craft_cfb::Version::V3);
+    w.stream(craft_cfb::Writer::ROOT, "Current User", cu).unwrap();
+    w.stream(craft_cfb::Writer::ROOT, "PowerPoint Document", doc).unwrap();
+    w.storage(craft_cfb::Writer::ROOT, "Pictures", [0; 16]).unwrap();
+    let (p, lost) = import_checked(&w.finish()).unwrap();
+    assert_eq!(p.slides.len(), 1);
+    assert_eq!(lost, ["pictures"]);
+}
+
 /// With no default master of the caller's, a file's masters still read: the plain master has no
 /// placeholders for the file's to place, and the slides keep their own.
 #[test]
@@ -1359,4 +1372,84 @@ fn a_broken_chain_reads_the_newest_edits() {
     let cu = atom(rt::CURRENT_USER, 0, &le32(&[0x14, 0xE391_C05F, junk_at, 0, 0]));
     let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &stream), ("Pictures", &pics)])).unwrap();
     assert_eq!(p.slides[0].shapes[0].text.as_ref().unwrap().text(), "Newest");
+}
+
+/// Text typed into a PowerPoint title slide's empty subtitle is saved as the slide's second outline
+/// block, its header numbered 1 like the placeholder's reference (LibreOffice matches the two).
+#[test]
+fn an_empty_subtitle_filled_in_is_saved_in_its_outline_slot() {
+    let outline =
+        [atom(rt::TEXT_HEADER, 0, &0u32.to_le_bytes()), atom(rt::TEXT_CHARS, 0, &utf16("Title")), atom(rt::TEXT_HEADER, 1, &1u32.to_le_bytes())];
+    let reference = |n: u32| container(rt::CLIENT_TEXTBOX, 0, &[atom(rt::OUTLINE_TEXT_REF, 0, &n.to_le_bytes())]);
+    let ph = |spid: u32, kind: u8, top: i16, n: u32| {
+        container(rt::SP_CONTAINER, 0, &[fsp(1, spid, 0xA00), anchor(top, 500, 5260, top + 800), placeholder(kind), reference(n)])
+    };
+    // A title slide: centred title and subtitle slots.
+    let mut atom_body = 0u32.to_le_bytes().to_vec();
+    atom_body.extend_from_slice(&[0x0F, 0x10, 0, 0, 0, 0, 0, 0]);
+    atom_body.extend_from_slice(&le32(&[MASTER_ID, 0]));
+    atom_body.extend_from_slice(&[0x7, 0, 0, 0]);
+    let slide = container(rt::SLIDE, 0, &[atom(rt::SLIDE_ATOM, 0, &atom_body), drawing(None, &[ph(2049, 0x0F, 400, 0), ph(2050, 0x10, 1500, 1)])]);
+    let (cu, doc, pics) = streams_with_outline(0xE391_C05F, 1, slide, None, &outline);
+    let mut p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+    let s = std::sync::Arc::make_mut(&mut p.slides[0]);
+    let sub = s.shapes.iter_mut().find(|sh| sh.ph_type() == Some(PhType::SubTitle)).expect("a subtitle");
+    sub.text = Some(craft_pptx::text::TextBody::from_text("Typed in"));
+    let bytes = crate::export(&p).unwrap();
+    let file = craft_cfb::CompoundFile::open(&bytes).unwrap();
+    let user = file.read_path_capped("Current User", bytes.len() as u64).unwrap();
+    let stream = file.read_path_capped(crate::DOCUMENT_STREAM, bytes.len() as u64).unwrap();
+    let d = crate::doc::read(&user, &stream).unwrap();
+    let headers: Vec<u16> = d.slides[0].outline.iter().filter_map(|b| b.clone().next().map(|h| h.instance)).collect();
+    assert_eq!(headers, [0, 1]);
+    let back = import(&bytes).unwrap();
+    let sub = back.slides[0].shapes.iter().find(|sh| sh.ph_type() == Some(PhType::SubTitle)).expect("a subtitle");
+    assert_eq!(sub.text.as_ref().map(|t| t.text()).as_deref(), Some("Typed in"));
+}
+
+/// A group marked as a table holding `cells` (left, top, right, bottom in the group's units, text).
+fn table_group(cells: &[([u32; 4], &str)]) -> Vec<u8> {
+    let mut marked = vec![];
+    marked.extend_from_slice(&crate::table::TABLE_PROPERTIES.to_le_bytes());
+    marked.extend_from_slice(&crate::table::IS_TABLE.to_le_bytes());
+    let head = container(
+        rt::SP_CONTAINER,
+        0,
+        &[atom(rt::FSPGR, 1, &le32(&[0, 0, 1000, 1000])), fsp(0, 2051, 0x201), atom(rt::TERTIARY_FOPT, 1, &marked), anchor(0, 0, 1000, 1000)],
+    );
+    let mut kids = vec![head];
+    for (i, (rect, text)) in cells.iter().enumerate() {
+        kids.push(container(rt::SP_CONTAINER, 0, &[fsp(1, 2052 + i as u32, 0x2), atom(rt::CHILD_ANCHOR, 0, &le32(rect)), text_box(4, text, &[])]));
+    }
+    let group = container(rt::SPGR_CONTAINER, 0, &kids);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[group])]);
+    let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
+    build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])
+}
+
+#[test]
+fn a_group_marked_as_a_table_reads_as_one() {
+    let bytes = table_group(&[([0, 0, 300, 400], "A"), ([300, 0, 1000, 400], "B"), ([0, 400, 300, 1000], "C"), ([300, 400, 1000, 1000], "D")]);
+    let p = import(&bytes).unwrap();
+    let ShapeKind::Table(t) = &p.slides[0].shapes[0].kind else { panic!("{:?}", p.slides[0].shapes[0].kind) };
+    assert_eq!((t.n_rows(), t.n_cols()), (2, 2));
+    let texts: Vec<String> = t.rows.iter().flat_map(|r| r.cells.iter().map(|c| c.text.text())).collect();
+    assert_eq!(texts, ["A", "B", "C", "D"]);
+    // The grid's sizes are the anchors', in points (eight master units each).
+    let heights: Vec<f64> = t.rows.iter().map(|r| r.height).collect();
+    assert_eq!((t.cols.as_slice(), heights.as_slice()), ([37.5, 87.5].as_slice(), [50.0, 75.0].as_slice()));
+    // A grid cell no shape holds, or an empty shape across two merges: no clean grid.
+    let holes = [
+        table_group(&[([0, 0, 500, 500], "A"), ([500, 0, 1000, 500], "B"), ([0, 500, 500, 1000], "C")]),
+        table_group(&[([0, 0, 500, 1000], "A"), ([500, 0, 1000, 1000], "B"), ([0, 0, 1000, 500], "")]),
+    ];
+    for bytes in holes {
+        let p = import(&bytes).unwrap();
+        assert!(matches!(p.slides[0].shapes[0].kind, ShapeKind::Group { .. }), "{:?}", p.slides[0].shapes[0].kind);
+    }
+    // Overlapping cells are no grid: the group stays, with both shapes.
+    let bytes = table_group(&[([0, 0, 600, 1000], "A"), ([400, 0, 1000, 1000], "B")]);
+    let p = import(&bytes).unwrap();
+    let ShapeKind::Group { children, .. } = &p.slides[0].shapes[0].kind else { panic!("{:?}", p.slides[0].shapes[0].kind) };
+    assert_eq!(children.len(), 2);
 }
