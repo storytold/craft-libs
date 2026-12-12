@@ -141,7 +141,7 @@ pub struct GradientOverlay<'a> {
     arrows_turn: bool,
     /// The distance from the line, in screen points, at which a stop tears off.
     /// A finite positive override includes its boundary. A missing or invalid override uses the style's default.
-    #[prop]
+    #[prop(quantity = "the pointer travel threshold in screen points")]
     tear_off_distance: Option<f32>,
     /// Decimals of a stop's location in its accessible value.
     #[prop(quantity = "decimals")]
