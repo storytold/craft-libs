@@ -849,6 +849,44 @@ fn quoted_css_semicolons_do_not_override_cell_padding() {
 }
 
 #[test]
+fn independent_css_sources_keep_their_declaration_boundaries() {
+    use craft_wordmodel::Block;
+
+    let html = r#"<style>td { padding-left:7pt !important }</style>
+        <style>td.edge { font-family:"unfinished</style>
+        <table><tr><td class="edge" style="padding:16pt">Cell</td></tr></table>"#;
+    let doc = import_page(html, &|_| None);
+    let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
+    assert_eq!(table.rows[0].cells[0].props.margins, Some([16.0, 7.0, 16.0, 16.0]));
+}
+
+#[test]
+fn bad_css_strings_stop_at_newlines_but_escaped_continuations_keep_their_semicolons() {
+    use craft_wordmodel::Block;
+
+    for newline in ["\n", "\r", "\r\n", "\x0c"] {
+        let html = format!(
+            "<table><tr><td style='font-family:\"unfinished{newline};padding:16pt'>Bad string</td>\
+             <td style='padding:16pt;font-family:\"a\\{newline};padding-left:0!important;z\";padding-right:5pt'>Continuation</td></tr></table>"
+        );
+        let doc = import_page(&html, &|_| None);
+        let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
+        let margins: Vec<_> = table.rows[0].cells.iter().map(|cell| cell.props.margins).collect();
+        assert_eq!(margins, [Some([16.0; 4]), Some([16.0, 16.0, 16.0, 5.0])], "{newline:?}");
+    }
+}
+
+#[test]
+fn image_style_comments_do_not_hide_later_dimensions() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let html = format!(r#"<p><img src="data:image/png;base64,{PNG}" height="100" style='width:120pt; /* ( */; width:60pt'></p>"#);
+    let doc = import_page(&html, &|_| None);
+    let para = doc.body[0].as_para().unwrap();
+    let [craft_wordmodel::para::InlineObject::Image { w, h, .. }] = para.objects.as_slice() else { panic!("expected one imported image") };
+    assert_eq!((*w, *h), (60.0, 75.0));
+}
+
+#[test]
 fn only_real_css_separators_count_toward_declaration_limits() {
     use craft_wordmodel::Block;
 

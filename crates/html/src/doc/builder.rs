@@ -133,7 +133,7 @@ fn apply_font_attributes(attrs: &[(String, String)], fmt: &mut Fmt) {
 }
 
 /// Whether an element's `border` attribute or its CSS declares a visible border.
-fn declares_border(attrs: &[(String, String)], css: &str, is_table: bool) -> bool {
+fn declares_border(attrs: &[(String, String)], css: &[String], is_table: bool) -> bool {
     if is_table && attr(attrs, "border").is_some_and(|b| b.trim().parse::<u32>().map(|n| n > 0).unwrap_or(b.trim().is_empty())) {
         return true;
     }
@@ -159,8 +159,8 @@ fn declares_border(attrs: &[(String, String)], css: &str, is_table: bool) -> boo
 
 /// A declaration block's declarations, at most [`MAX_DECLS`]: (property in lower case, value
 /// without `!important`).
-pub(super) fn decls(css: &str) -> impl Iterator<Item = (String, &str)> {
-    split_css_declarations(css).take(MAX_DECLS).filter_map(|d| {
+pub(super) fn decls(css: &[String]) -> impl Iterator<Item = (String, &str)> {
+    css.iter().take(MAX_DECLS).filter_map(|d| {
         let (k, v) = d.split_once(':')?;
         Some((trim_css_whitespace(k).to_ascii_lowercase(), strip_important(v)))
     })
@@ -282,7 +282,7 @@ fn closes_p(n: &str) -> bool {
 /// and left / right indents, `text-indent` as the first-line indent, `line-height` as line
 /// spacing (a number or percentage: a multiple; a length: exactly). `auto` and values that don't
 /// parse state nothing.
-fn block_spacing(css: &str) -> Spacing {
+fn block_spacing(css: &[String]) -> Spacing {
     let mut sp = Spacing::default();
     // A length with a unit, or 0: a bare number, a percentage or a keyword states nothing.
     let len = |v: &str| match v.trim() {
@@ -452,14 +452,13 @@ fn simple_selector(sel: &str) -> Option<(Option<String>, Vec<String>)> {
 impl Builder<'_> {
     /// An element's CSS: the declarations of the style sheet rules it matches, in cascade order,
     /// then its `style` attribute (later declarations win).
-    fn css_of(&mut self, name: &str, attrs: &[(String, String)]) -> String {
+    fn css_of(&mut self, name: &str, attrs: &[(String, String)]) -> Vec<String> {
         // The `style` attribute's first declarations always fit in what is read of the result.
         let css = without_css_comments(attr(attrs, "style").unwrap_or(""), false);
-        let inline: Vec<&str> = split_css_declarations(&css).take(INLINE_DECLS).collect();
-        let inline = inline.join(";");
+        let inline = split_css_declarations(&css).take(INLINE_DECLS);
         let sheet = &self.sheet;
         if sheet.rules.is_empty() || self.css_work == 0 {
-            return important_last(&inline);
+            return important_last(inline);
         }
         let mut classes: Vec<&str> = attr(attrs, "class").map(|c| c.split_whitespace().take(MAX_CLASSES).collect()).unwrap_or_default();
         classes.sort_unstable();
@@ -476,35 +475,36 @@ impl Builder<'_> {
             .map(|(i, r)| (r.specificity, i))
             .collect();
         hits.sort_unstable();
-        let mut css = String::new();
+        let mut declarations = Vec::new();
+        let mut bytes = 0;
         let mut count = 0;
         for (_, i) in hits {
             let Some(r) = sheet.rules.get(i) else { continue };
-            if css.len() + r.decls.len() > MAX_RULE_CSS || count + r.count > MAX_DECLS - INLINE_DECLS {
+            if bytes + r.decls.len() > MAX_RULE_CSS || count + r.count > MAX_DECLS - INLINE_DECLS {
                 break;
             }
-            css.push_str(&r.decls);
-            css.push(';');
+            declarations.extend(split_css_declarations(&r.decls));
+            bytes += r.decls.len() + 1;
             count += r.count;
         }
         // A page whose rules cost too much to apply reads on without them.
-        self.css_work = self.css_work.saturating_sub(candidates.len() + css.len());
-        css.push_str(&inline);
-        important_last(&css)
+        self.css_work = self.css_work.saturating_sub(candidates.len() + bytes);
+        important_last(declarations.into_iter().chain(inline))
     }
 }
 
 /// `css`'s declarations in order, the `!important` ones after the others: they win over normal
 /// ones wherever they come from (CSS Cascade 5 §6.4), an inline one over the sheet's.
-fn important_last(css: &str) -> String {
-    let (important, normal): (Vec<&str>, Vec<&str>) =
-        split_css_declarations(css).filter(|d| !trim_css_whitespace(d).is_empty()).partition(|d| strip_important(d) != trim_css_whitespace(d));
-    normal.into_iter().chain(important).collect::<Vec<_>>().join(";")
+fn important_last<'a>(declarations: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let (important, mut normal): (Vec<String>, Vec<String>) =
+        declarations.filter(|d| !trim_css_whitespace(d).is_empty()).map(str::to_owned).partition(|d| strip_important(d) != trim_css_whitespace(d));
+    normal.extend(important);
+    normal
 }
 
 /// The borders a cell's CSS gives it (`border`, `border-top`…: style, width and colour in any
 /// order; `windowtext` is the automatic colour). `None` when it states none.
-fn cell_borders(css: &str) -> Option<craft_wordmodel::props::Borders> {
+fn cell_borders(css: &[String]) -> Option<craft_wordmodel::props::Borders> {
     use craft_wordmodel::props::{Border, BorderStyle, Borders};
     let mut b = Borders::default();
     let mut any = false;
@@ -559,7 +559,7 @@ const MAX_TABLE_COLS: usize = 63;
 
 /// A cell's width, points: its CSS `width`, else its `width` attribute (pixels); percentages
 /// and widths that don't parse give none.
-fn cell_width(css: &str, attrs: &[(String, String)]) -> Option<f32> {
+fn cell_width(css: &[String], attrs: &[(String, String)]) -> Option<f32> {
     let from_css = decls(css).filter(|(k, v)| k == "width" && !v.ends_with('%')).filter_map(|(_, v)| css_len_pt(v));
     let from_attr = || {
         attr(attrs, "width")
@@ -1151,7 +1151,8 @@ impl<'r> Builder<'r> {
                 let mut width = dim("width");
                 let mut height = dim("height");
                 if let Some(style) = attr(attrs, "style") {
-                    for decl in split_css_declarations(style) {
+                    let style = without_css_comments(style, false);
+                    for decl in split_css_declarations(&style) {
                         if let Some((key, value)) = decl.split_once(':') {
                             match key.trim().to_ascii_lowercase().as_str() {
                                 "width" => width = css_len_pt(value).or(width),
@@ -1177,7 +1178,7 @@ impl<'r> Builder<'r> {
     }
 
     /// `css`: the element's declarations in cascade order ([`Builder::css_of`]).
-    fn element_style(&self, name: &str, attrs: &[(String, String)], kind: ElKind, css: &str) -> ElementStyle {
+    fn element_style(&self, name: &str, attrs: &[(String, String)], kind: ElKind, css: &[String]) -> ElementStyle {
         let mut fmt = self.fmt();
         let mut align = None;
         let mut preserve = self.preserve();

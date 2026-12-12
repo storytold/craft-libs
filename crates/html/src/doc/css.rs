@@ -39,7 +39,7 @@ pub fn css_len_pt(v: &str) -> Option<f32> {
 
 /// Cell padding from CSS Box Model Level 3, in Flow's top, left, bottom, right order.
 /// A cell without a valid declaration keeps the document's default margins.
-pub(super) fn cell_padding(css: &str) -> Option<[f32; 4]> {
+pub(super) fn cell_padding(css: &[String]) -> Option<[f32; 4]> {
     let mut padding = None;
     for (name, value) in decls(css) {
         let edge = match name.as_str() {
@@ -194,7 +194,7 @@ pub(super) fn without_css_comments(css: &str, stylesheet: bool) -> Cow<'_, str> 
         let after = &bytes[i + 1..];
         match c {
             b'\\' => i += if after.is_empty() { 1 } else { 2 },
-            b'\'' | b'"' => i += 1 + css_delimited_end(after, c),
+            b'\'' | b'"' => i += 1 + css_string_end(after, c),
             b'(' if starts_raw_css_url(&bytes[..i], after) => i += 1 + css_delimited_end(after, b')'),
             b'/' if after.starts_with(b"*") => {
                 out.push_str(&css[copied..i]);
@@ -236,6 +236,22 @@ fn css_delimited_end(bytes: &[u8], delimiter: u8) -> usize {
     bytes.len()
 }
 
+/// The length through a string's closing quote, or up to its unescaped newline.
+/// CSS normalizes CR, CRLF and form feed to LF, including after a backslash.
+fn css_string_end(bytes: &[u8], quote: u8) -> usize {
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b if b == quote => return i + 1,
+            b'\n' | b'\r' | b'\x0c' => return i,
+            b'\\' if bytes[i + 1..].starts_with(b"\r\n") => i += 3,
+            b'\\' if i + 1 < bytes.len() => i += 2,
+            _ => i += 1,
+        }
+    }
+    i
+}
+
 /// Split a declaration list at real separators, outside strings and function arguments.
 /// Keep the original slices, including empty declarations, for the cascade and its limits.
 pub(super) fn split_css_declarations(css: &str) -> impl Iterator<Item = &str> {
@@ -253,7 +269,7 @@ pub(super) fn split_css_declarations(css: &str) -> impl Iterator<Item = &str> {
                     return Some(&css[..i]);
                 }
                 b'\\' if !after.is_empty() => i += 1,
-                b'\'' | b'"' => i += css_delimited_end(after, byte),
+                b'\'' | b'"' => i += css_string_end(after, byte),
                 b'(' if starts_raw_css_url(&bytes[..i], after) => i += css_delimited_end(after, b')'),
                 b'(' => depth += 1,
                 b')' => depth = depth.saturating_sub(1),
@@ -657,7 +673,7 @@ fn is_valid_bg_layer(layer: &BgLayer<'_>) -> bool {
 
 /// Apply CSS `style` declarations to formatting and block properties, updating character and block attributes.
 pub(super) fn apply_style(
-    css: &str,
+    css: &[String],
     f: &mut Fmt,
     align: &mut Option<Align>,
     preserve: &mut bool,
