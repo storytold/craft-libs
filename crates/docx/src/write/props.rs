@@ -308,6 +308,16 @@ pub fn borders(w: &mut W, tag: &str, b: &Borders, inner: Option<&str>, extra: &[
             border_el(w, "w:insideV", x);
         }
     }
+    // Cell diagonals come after the interior borders (`w:tcBorders`' sequence), and only a
+    // cell's own borders carries them.
+    if tag == "w:tcBorders" {
+        if let Some(x) = &b.tl2br {
+            border_el(w, "w:tl2br", x);
+        }
+        if let Some(x) = &b.tr2bl {
+            border_el(w, "w:tr2bl", x);
+        }
+    }
     w.close(tag);
 }
 
