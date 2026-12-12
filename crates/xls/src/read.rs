@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use crate::formula::{Links, Mode, SupBook, Unsupported, Xti, cell_error, decode};
 use crate::model::{
-    CalcMode, Cell, CellRef, Column, ConditionRule, ConditionalFormat, DefinedName, Formula, Note, Range, Row, Sheet, Value, View,
-    Visibility, Workbook,
+    CalcMode, Cell, CellRef, Column, ConditionRule, ConditionalFormat, DefinedName, Formula, Note, Range, Row, Sheet, Value, View, Visibility,
+    Workbook,
 };
 use crate::records::{Cursor, Record, Records};
 use crate::{Error, Limits, Read, Warning, cond, drawing, notes, styles};
