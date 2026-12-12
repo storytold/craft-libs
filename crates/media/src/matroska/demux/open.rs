@@ -394,6 +394,9 @@ fn add_blocks(file: &mut MkvFile, cluster: u32, blocks: &[BlockRef]) {
         let t = &file.tracks[b.track];
         expand(b, t, scale, 0, &mut frames);
         let t = &mut file.tracks[b.track];
+        if let Some(pad) = b.discard_padding.filter(|&p| p != 0 && !frames.is_empty()) {
+            t.padding.push((t.samples.len(), pad));
+        }
         for f in &frames {
             if f.keyframe {
                 t.sync.push(t.samples.len() as u32);

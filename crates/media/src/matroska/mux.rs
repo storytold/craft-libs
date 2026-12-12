@@ -979,6 +979,35 @@ mod tests {
         }
     }
 
+    /// Indexing padding must not change packet boundaries, timing or data
+    /// for the other audio codecs. These opaque payloads exercise demux only.
+    #[test]
+    fn audio_laces_keep_their_packet_index_around_padded_blocks() {
+        for (codec, container) in [("A_OPUS", "webm"), ("A_VORBIS", "webm"), ("A_AAC", "matroska"), ("A_FLAC", "matroska")] {
+            let mut track = TrackSpec::new(TrackKind::Audio, codec);
+            track.audio = Some((48000., 2, None));
+            track.default_duration_ns = Some(20_000_000);
+            let opts = MuxOptions { doc_type: container.into(), lacing: LacingMode::FixedOrEbml, ..Default::default() };
+            let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![track], opts).unwrap();
+            let pads = [None, None, Some(-1_000_000), None, None, Some(2_000_000)];
+            for (i, padding) in pads.into_iter().enumerate() {
+                w.write_frame_inner(0, i as i64 * 20_000_000, true, &[i as u8; 4], None, padding).unwrap();
+            }
+            let bytes = w.finish().unwrap().into_inner();
+            let mut demux = Demuxer::from_slice(&bytes).unwrap();
+            for (i, padding) in pads.into_iter().enumerate() {
+                let packet = demux.next_packet().unwrap().unwrap();
+                assert_eq!(packet.pts_ns, i as i64 * 20_000_000);
+                assert_eq!(packet.lace, u16::from(i == 1 || i == 4));
+                assert_eq!(packet.discard_padding_ns, padding);
+                assert_eq!(demux.file().tracks[0].block_padding_ns(i), padding);
+                assert_eq!(demux.read_sample(0, i).unwrap(), packet.data);
+                assert_eq!(packet.data, [i as u8; 4]);
+            }
+            assert!(demux.next_packet().unwrap().is_none());
+        }
+    }
+
     /// DiscardPadding round-trips through a BlockGroup even without an explicit duration, and a
     /// frame written without it reads back with no padding. The 20_000_000 ns default duration
     /// is not an explicit duration, so these BlockGroups are there for the padding alone.
@@ -993,6 +1022,10 @@ mod tests {
         m.write_frame_with_discard_padding(0, 40_000_000, false, &[3; 4], None, -2_500_000).unwrap();
         let bytes = m.finish().unwrap().into_inner();
         let mut d = Demuxer::from_slice(&bytes).unwrap();
+        let track = &d.file().tracks[0];
+        assert_eq!(track.block_padding_ns(0), None);
+        assert_eq!(track.block_padding_ns(1), Some(7_300_000));
+        assert_eq!(track.block_padding_ns(2), Some(-2_500_000));
         let mut frames = Vec::new();
         while let Some(p) = d.next_packet().unwrap() {
             frames.push((p.pts_ns, p.keyframe, p.discard_padding_ns, p.data));
