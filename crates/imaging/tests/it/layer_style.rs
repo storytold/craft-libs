@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use craft_behavior::EditEvent;
 use craft_imaging::layer_style::{
-    EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams,
-    StyleValue,
+    ChoiceOption, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, LayerStylePage,
+    StyleParams, StyleValue,
 };
 use craft_imaging::ui::layer_style::LayerStyleDialog;
 use craft_ui::contract::Role;
@@ -31,7 +31,7 @@ struct Host {
 }
 
 fn spec(kind: EffectKind) -> EffectSpec {
-    EffectSpec { kind, label: Cow::Borrowed(""), fields: Vec::new(), defaults: StyleParams::default() }
+    EffectSpec { kind, label: Cow::Borrowed(""), fields: Vec::new(), defaults: StyleParams::default(), show_when: Vec::new() }
 }
 
 fn instance(id: u32, kind: EffectKind, on: bool) -> EffectInstance {
@@ -118,7 +118,7 @@ fn size_spec(kind: EffectKind) -> EffectSpec {
     let field = EffectField { key: "size".into(), label: "Size".into(), kind: FieldKind::Slider { min: 0.0, max: 250.0, unit: FieldUnit::Pixels } };
     let mut defaults = StyleParams::default();
     defaults.set("size", StyleValue::Number(5.0));
-    EffectSpec { kind, label: Cow::Borrowed(""), fields: vec![field], defaults }
+    EffectSpec { kind, label: Cow::Borrowed(""), fields: vec![field], defaults, show_when: Vec::new() }
 }
 
 /// Typing in Size and then clicking another effect's row commits the typing: the page the click leaves is drawn in the
@@ -204,6 +204,49 @@ fn bevel_style_offers_stroke_emboss_in_menu_order() {
     let (fixture, _host) = page_rig(EffectKind::BevelEmboss, Some(params));
     let style = one(&fixture, Role::COMBO_BOX, "Style");
     assert_eq!(fixture.tree().value_of(style.node), Some("Stroke Emboss"));
+}
+
+/// A Stroke page with a Fill Type choice, as a host builds it: the Color row only for Color, the Gradient and Style
+/// rows only for Gradient.
+fn fill_type_spec() -> EffectSpec {
+    let option = |value: &'static str, label: &'static str| ChoiceOption { value: value.into(), label: label.into() };
+    let mut spec = EffectSpec::photoshop(EffectKind::Stroke);
+    spec.fields.extend([
+        EffectField {
+            key: "fillType".into(),
+            label: "Fill Type".into(),
+            kind: FieldKind::Choice(vec![option("color", "Color"), option("gradient", "Gradient")].into()),
+        },
+        EffectField { key: "stops".into(), label: "Gradient".into(), kind: FieldKind::Gradient },
+        EffectField { key: "style".into(), label: "Style".into(), kind: FieldKind::Choice(vec![option("linear", "Linear")].into()) },
+    ]);
+    let fill = |value: &str| vec![StyleValue::Text(value.to_owned())];
+    spec.show_when("color", "fillType", fill("color")).show_when("stops", "fillType", fill("gradient")).show_when(
+        "style",
+        "fillType",
+        fill("gradient"),
+    )
+}
+
+/// Picking another Fill Type swaps the rows in the next pass: the page's row list is not fixed when the dialog opens.
+#[trial]
+fn a_fill_type_choice_shows_only_the_rows_of_the_chosen_type() {
+    let effects = vec![EffectInstance { id: EffectId(1), kind: EffectKind::Stroke, on: true, params: StyleParams::default() }];
+    let draft = LayerStyleDraft::new(LayerStyle { effects, ..LayerStyle::default() });
+    let (mut fixture, host) = rig_of(host(draft, vec![fill_type_spec()]));
+    assert!(named(&fixture, Role::COMBO_BOX, "Style").is_empty(), "the gradient rows are hidden while the fill is Color");
+    assert!(fixture.by_label("Color").is_some(), "a missing Fill Type shows its first option's rows");
+    assert!(fixture.by_label("Size").is_some(), "a row without a rule always shows");
+
+    let fill = one(&fixture, Role::COMBO_BOX, "Fill Type");
+    fixture.click(&fill).settle();
+    let gradient = named(&fixture, Role::LIST_BOX_OPTION, "Gradient").into_iter().next().expect("the Gradient option");
+    fixture.click(&gradient).settle();
+    let chosen = host.borrow().draft.style.effect(EffectId(1)).and_then(|e| e.params.get("fillType").cloned());
+    assert_eq!(chosen, Some(StyleValue::Text("gradient".into())));
+    assert!(!named(&fixture, Role::COMBO_BOX, "Style").is_empty(), "the gradient rows show once Gradient is picked");
+    assert!(fixture.by_label("Color").is_none(), "the Color row goes");
+    assert!(fixture.by_label("Size").is_some());
 }
 
 /// A page shows the spec's defaults for keys the instance lacks without writing them; editing one field writes only

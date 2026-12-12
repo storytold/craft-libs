@@ -82,6 +82,19 @@ pub struct EffectField {
     pub kind: FieldKind,
 }
 
+/// A rule that shows a row only while another parameter holds one of some values: a Stroke's
+/// gradient rows only while its Fill Type is Gradient. Rules are added with
+/// [`EffectSpec::show_when`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShowWhen {
+    /// The key of the row the rule shows or hides.
+    pub field: Cow<'static, str>,
+    /// The parameter the rule reads (`"fillType"`).
+    pub key: Cow<'static, str>,
+    /// The values of `key` that show the row.
+    pub values: Vec<StyleValue>,
+}
+
 /// An effect's page: its fields in order and its factory defaults. An app with effects of its
 /// own builds its specs by hand; Photoshop's ten come from [`EffectSpec::photoshop`].
 #[derive(Clone, Debug, PartialEq)]
@@ -95,6 +108,9 @@ pub struct EffectSpec {
     pub fields: Vec<EffectField>,
     /// The values a new instance starts from.
     pub defaults: StyleParams,
+    /// Rows shown only for some values of another parameter; a row without a rule always shows.
+    /// The page reads them on every pass, so a row appears or goes as soon as the value changes.
+    pub show_when: Vec<ShowWhen>,
 }
 
 impl EffectSpec {
@@ -439,12 +455,32 @@ impl EffectSpec {
             ),
         };
         let defaults = StyleParams(defaults.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
-        EffectSpec { kind, label: Cow::Borrowed(label), fields, defaults }
+        EffectSpec { kind, label: Cow::Borrowed(label), fields, defaults, show_when: Vec::new() }
     }
 
     /// The field with `key`.
     pub fn field(&self, key: &str) -> Option<&EffectField> {
         self.fields.iter().find(|f| f.key == key)
+    }
+
+    /// The spec with the row `field` shown only while parameter `key` holds one of `values`. Several
+    /// rules for one row must all hold.
+    pub fn show_when(mut self, field: impl Into<Cow<'static, str>>, key: impl Into<Cow<'static, str>>, values: Vec<StyleValue>) -> Self {
+        self.show_when.push(ShowWhen { field: field.into(), key: key.into(), values });
+        self
+    }
+
+    /// Whether the row `field` shows for an instance with `params`: every rule for it holds. A rule
+    /// reads the instance's value, else the default, else, for a Choice row, its first option, as
+    /// the page shows it.
+    pub fn shows(&self, field: &str, params: &StyleParams) -> bool {
+        self.show_when.iter().filter(|rule| rule.field == field).all(|rule| {
+            let value = params.get(&rule.key).or_else(|| self.defaults.get(&rule.key)).cloned().or_else(|| match self.field(&rule.key) {
+                Some(EffectField { kind: FieldKind::Choice(options), .. }) => options.first().map(|first| StyleValue::Text(first.value.to_string())),
+                _ => None,
+            });
+            value.is_some_and(|value| rule.values.contains(&value))
+        })
     }
 }
 
