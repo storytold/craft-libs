@@ -3626,6 +3626,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-ocio"
+version = "0.1.0"
+dependencies = [
+ "craft-cms",
+]
+
+[[package]]
 name = "craft-odf"
 version = "0.1.0"
 dependencies = [
