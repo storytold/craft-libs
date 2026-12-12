@@ -199,12 +199,13 @@ fn rebuilt_forms_keep_complete_local_namespace_declarations() {
     let mut saved = package(&xml, None);
     let expected = controls(&parse(&saved).unwrap());
     assert_eq!(expected.len(), 1);
-    let canonical = craft_xml::Canonical::new(&[
+    let namespaces = [
         ("office", uri),
         ("form", "urn:oasis:names:tc:opendocument:xmlns:form:1.0"),
         ("local", "urn:fixture:control"),
         ("fixture", "urn:fixture:outer"),
-    ]);
+    ];
+    let canonical = craft_xml::Canonical::new(&namespaces);
     for _ in 0..2 {
         saved = export(&import(&saved).unwrap()).unwrap();
         let content = entry(&saved, "content.xml");

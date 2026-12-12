@@ -419,14 +419,15 @@ fn flat_package_asset_links_resolve_their_namespace() {
     assert!(split.content.contains(&linked), "an existing expanded-name link wins");
     let paths: Vec<_> = split.files.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(paths, ["Pictures/flat1.png", "Object flat2/content.xml", "Pictures/flat3.png"]);
-    let canonical = craft_xml::Canonical::new(&[
+    let namespaces = [
         ("office", office),
         ("draw", "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"),
         ("text", "urn:oasis:names:tc:opendocument:xmlns:text:1.0"),
         ("xlink", xlink),
         ("foreign", "urn:fixture:other"),
         ("math", "http://www.w3.org/1998/Math/MathML"),
-    ]);
+    ];
+    let canonical = craft_xml::Canonical::new(&namespaces);
     let parse = |xml: &[u8]| craft_xml::Options::canonical(&canonical).strict().parse(xml).unwrap();
     let source = parse(split.content.as_bytes());
     fn paragraph(root: &craft_xml::El) -> &craft_xml::El {
