@@ -3,9 +3,11 @@
 //! sheet's MsoDrawing records hold its shapes; a shape whose properties name a BLIP (`pib`,
 //! 0x0104) and that has a client anchor (cells and fractions of them) is a picture.
 
+use std::cell::RefCell;
+use std::ops::Range;
 use std::sync::Arc;
 
-use craft_officeart::blip::{Decode, Format, parse, store_entries};
+use craft_officeart::blip::{Decode, Format, parse};
 use craft_officeart::props::{entries, prop};
 use craft_officeart::record::{MAX_DEPTH, Rec, Records};
 use craft_officeart::{dib, rt};
@@ -20,21 +22,70 @@ const MAX_PICTURE_BYTES: usize = 256 << 20;
 /// line up.
 pub(crate) type Blip = Option<(Arc<Vec<u8>>, &'static str)>;
 
-/// The pictures of the workbook's MsoDrawingGroup, in BStore order (`pib` 1 is the first).
-pub(crate) fn blip_store(dgg: &[u8]) -> Vec<Blip> {
-    let mut out = Vec::new();
-    let mut work = Decode::new(MAX_PICTURE_BYTES);
-    'stores: for dgg in Records::new(dgg).filter(|r| r.kind == rt::DGG_CONTAINER) {
-        for store in Records::new(dgg.data).filter(|r| r.kind == rt::BSTORE_CONTAINER) {
-            for fbse in store_entries(store.data) {
-                if out.len() == craft_officeart::blip::MAX_ENTRIES {
-                    break 'stores;
+/// The workbook's pictures, from its MsoDrawingGroup's BStore (`pib` 1 is the first).
+pub(crate) struct BlipStore {
+    /// The MsoDrawingGroup's records joined.
+    dgg: Vec<u8>,
+    /// Where each slot's FBSE body sits in `dgg`; `None` for a store child that isn't an FBSE,
+    /// so that `pib` indexes still line up.
+    slots: Vec<Option<Range<usize>>>,
+    /// What the workbook's pictures may still produce, and each slot once it has been read.
+    read: RefCell<(Decode, Vec<Option<Blip>>)>,
+}
+
+impl Default for BlipStore {
+    fn default() -> Self {
+        BlipStore::new(Vec::new())
+    }
+}
+
+impl BlipStore {
+    pub(crate) fn new(dgg: Vec<u8>) -> Self {
+        BlipStore::within(dgg, MAX_PICTURE_BYTES)
+    }
+
+    /// A store whose pictures may produce at most `budget` bytes together.
+    fn within(dgg: Vec<u8>, budget: usize) -> Self {
+        let mut slots = Vec::new();
+        'stores: for group in Records::new(&dgg).filter(|r| r.kind == rt::DGG_CONTAINER) {
+            let group_at = group.offset + 8;
+            for store in Records::new(group.data).filter(|r| r.kind == rt::BSTORE_CONTAINER) {
+                let store_at = group_at + store.offset + 8;
+                for entry in Records::new(store.data) {
+                    if slots.len() == craft_officeart::blip::MAX_ENTRIES {
+                        break 'stores;
+                    }
+                    let at = store_at + entry.offset + 8;
+                    slots.push((entry.kind == rt::FBSE).then(|| at..at + entry.data.len()));
                 }
-                out.push(fbse.and_then(|f| fbse_blip(f, &mut work)).map(|(b, m)| (Arc::new(b), m)));
             }
         }
+        let read = vec![None; slots.len()];
+        BlipStore { dgg, slots, read: RefCell::new((Decode::new(budget), read)) }
     }
-    out
+
+    /// How many slots the store has.
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// The picture `pib` names, `None` when there is none or it can't be read. A picture is read
+    /// the first time a shape asks for it and kept, read or not, for every later shape: a picture
+    /// no sheet shows costs nothing of the allowance, and one shown twice is charged once.
+    pub(crate) fn get(&self, pib: u32) -> Blip {
+        let i = usize::try_from(pib).ok()?.checked_sub(1)?;
+        let mut read = self.read.try_borrow_mut().ok()?;
+        let (work, read) = &mut *read;
+        let slot = read.get_mut(i)?;
+        if let Some(blip) = slot {
+            return blip.clone();
+        }
+        let entry = self.slots.get(i).cloned().flatten().and_then(|r| self.dgg.get(r));
+        let blip = entry.and_then(|f| fbse_blip(f, work)).map(|(b, m)| (Arc::new(b), m));
+        *slot = Some(blip.clone());
+        blip
+    }
 }
 
 /// A picture's bytes and MIME type.
@@ -170,10 +221,10 @@ mod tests {
         let fbse = rec(0x0062, 0xF007, &fbse_of(&blip));
         let wmf = rec(0x0062, 0xF007, &fbse_of(&rec(0x2160, 0xF01B, &[0; 60])));
         let dgg = rec(0x000F, 0xF000, &rec(0x002F, 0xF001, &[fbse, wmf].concat()));
-        let store = blip_store(&dgg);
+        let store = BlipStore::new(dgg.clone());
         assert_eq!(store.len(), 2);
-        assert_eq!(store[0], Some((Arc::new(png.to_vec()), "image/png")));
-        assert_eq!(store[1], None, "a damaged metafile keeps its slot");
+        assert_eq!(store.get(1), Some((Arc::new(png.to_vec()), "image/png")));
+        assert_eq!(store.get(2), None, "a damaged metafile keeps its slot");
         // A shape with pib 1 and an anchor from B2 (half way across) to D5.
         let opt = rec(0x0013, 0xF00B, &[&0x4104u16.to_le_bytes()[..], &1u32.to_le_bytes()].concat());
         let anchor_body: Vec<u8> = [0u16, 1, 512, 1, 0, 3, 0, 4, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -187,7 +238,7 @@ mod tests {
         }
         for bad in [&dg[..dg.len() - 5], &[0xFF; 40][..], &[][..], &dgg[..20]] {
             let _ = picture_shapes(bad, &mut MAX_RECORDS.clone());
-            let _ = blip_store(bad);
+            let _ = BlipStore::new(bad.to_vec()).get(1);
         }
     }
 
@@ -199,9 +250,24 @@ mod tests {
         let blip = rec(0x6E00, 0xF01E, &[&[0u8; 17][..], &png].concat());
         let fbse = rec(0x0062, 0xF007, &fbse_of(&blip));
         let dgg = rec(0x000F, 0xF000, &rec(0x002F, 0xF001, &[blip, fbse].concat()));
-        let store = blip_store(&dgg);
+        let store = BlipStore::new(dgg);
         assert_eq!(store.len(), 2);
-        assert_eq!(store[1], Some((Arc::new(png.to_vec()), "image/png")));
+        assert_eq!(store.get(2), Some((Arc::new(png.to_vec()), "image/png")));
+    }
+
+    /// A picture is read when a sheet first shows it: pictures no sheet shows don't use up the
+    /// allowance a shown one needs, and a picture shown twice is charged once.
+    #[test]
+    fn pictures_are_charged_when_first_shown() {
+        let png = |n: u8| [&[0x89, b'P', b'N', b'G'][..], &[n; 100]].concat();
+        let entry = |p: &[u8]| rec(0x0062, 0xF007, &fbse_of(&rec(0x6E00, 0xF01E, &[&[0u8; 17][..], p].concat())));
+        let dgg = rec(0x000F, 0xF000, &rec(0x002F, 0xF001, &[entry(&png(1)), entry(&png(2)), entry(&png(3))].concat()));
+        // Room for one picture's copy (104 bytes), not two.
+        let store = BlipStore::within(dgg, 150);
+        let shown = |pib| store.get(pib).map(|(b, _)| b[4]);
+        assert_eq!(shown(3), Some(3), "the picture shown is read; the two before it weren't");
+        assert_eq!(shown(3), Some(3), "shown again, it isn't charged again");
+        assert_eq!(shown(1), None, "a second picture is past the allowance");
     }
 
     #[test]
