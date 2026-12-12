@@ -457,7 +457,10 @@ pub struct RawDevelopWorkspace {
     navigation: NavigationOptions,
     checkerboard: Option<Checker>,
     view: FullWindowView,
+    /// Show Before is on: the before picture shows until it is pressed again.
     before: bool,
+    /// Y is held: the before picture shows while it is, whatever Show Before is.
+    held_before: bool,
     tool: RawTool,
     zoom_tool: Option<ZoomTool>,
     canvas: Option<Id>,
@@ -527,6 +530,7 @@ impl RawDevelopWorkspace {
             checkerboard: open.checkerboard,
             view: FullWindowView::new(),
             before: false,
+            held_before: false,
             tool: RawTool::default(),
             zoom_tool: None,
             canvas: None,
@@ -636,6 +640,11 @@ impl RawDevelopWorkspace {
             RawDevelopCommands::MarkForDeletion => Some(Mark::Delete),
             _ => command.stars().map(Mark::Rating).or_else(|| command.label().map(Mark::Label)),
         }
+    }
+
+    /// Whether the before picture shows: Show Before is on or Y is held.
+    fn shows_before(&self) -> bool {
+        self.before || self.held_before
     }
 
     /// The state of the commands the menus show checked or greyed.
@@ -1215,7 +1224,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let settings = w.settings.clone();
                 let demosaic = w.demosaic;
                 let original = w.original.clone();
-                let (before, floating_now) = (w.before, w.floating);
+                let (before, floating_now) = (w.shows_before(), w.floating);
                 let (at, has_selection) = (w.hover, source.has_selection());
                 let (offers_save, save_on, progress) = (!w.save_formats.is_empty(), w.save_enabled(RawDevelopCommands::SaveImages), w.save_progress);
                 FullWindowSide::new(words.settings.clone()).headerless().unscrolled().fill_rest().show(ui, |ui, _| {
@@ -1306,8 +1315,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         w.run_browse(command);
                     }
                     match (command, fired.phase) {
-                        (RawDevelopCommands::Before, FirePhase::Press) => w.before = true,
-                        (RawDevelopCommands::Before, FirePhase::Release) => w.before = false,
+                        (RawDevelopCommands::Before, FirePhase::Press) => w.held_before = true,
+                        (RawDevelopCommands::Before, FirePhase::Release) => w.held_before = false,
                         (RawDevelopCommands::ShowBefore, FirePhase::Press) => w.before = !w.before,
                         (RawDevelopCommands::SamplerTool, FirePhase::Press) => {
                             w.end_gesture(&ctx, CancelReason::Removed);
@@ -1369,7 +1378,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     })
                 });
 
-                let raster: &dyn RasterSource = if w.before { source.before() } else { source.after() };
+                let raster: &dyn RasterSource = if w.shows_before() { source.before() } else { source.after() };
                 let state_settings = w.scope.as_ref().map(|state| state.settings.clone()).unwrap_or_default();
                 let mode = state_settings.clipping_mode(w.diagnostic);
                 let mode = (mode != ClippingMode::None).then_some(mode);
@@ -1377,7 +1386,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     None
                 } else {
                     let rev = settings_hash(&[&revision.to_le_bytes(), &settings_hash_key.to_le_bytes()]);
-                    Some(preview::sampler_readouts(&w.samplers, source, w.before, rev, state_settings.lab_readouts, &mut w.sampler_cache))
+                    Some(preview::sampler_readouts(&w.samplers, source, w.shows_before(), rev, state_settings.lab_readouts, &mut w.sampler_cache))
                 };
                 let carried = w.sampler_tool.carried();
                 let size = [w.size.width, w.size.height];
@@ -1549,7 +1558,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 // The floating scope is a child dialog of the workspace; it shows the same state the strip does.
                 if w.floating {
                     let settings = w.settings.clone();
-                    let (before, at, has_selection) = (w.before, w.hover, source.has_selection());
+                    let (before, at, has_selection) = (w.shows_before(), w.hover, source.has_selection());
                     let mut floating = w.floating;
                     if let Some(state) = w.scope.as_mut() {
                         let region = state.settings.selected_region;
@@ -1658,7 +1667,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             let scope = self.scope.as_ref().map(|state| state.settings.clone()).unwrap_or_default();
             let lab = scope.lab_readouts;
             map.insert("scope".to_owned(), serde_json::to_value(scope).unwrap_or(serde_json::Value::Null));
-            let read = |at: [f64; 2]| preview::readout_json(source, at, self.before, lab);
+            let read = |at: [f64; 2]| preview::readout_json(source, at, self.shows_before(), lab);
             map.insert("pointerReadout".to_owned(), self.hover.map_or(serde_json::Value::Null, read));
             map.insert("samplerReadouts".to_owned(), self.samplers.points().iter().copied().map(read).collect());
             if self.target == RawTarget::OpenRaw {

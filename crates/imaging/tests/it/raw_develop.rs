@@ -403,6 +403,10 @@ fn show_before_keeps_the_before_picture_until_pressed_again() {
         fixture.key(Key::Backslash, Modifiers::NONE);
     };
     assert_eq!(read(&mut fixture, &backslash), (true, false), "\\ shows the before picture, and it stays after the key is up");
+    let hold_y = |fixture: &mut Fixture| {
+        fixture.frame(vec![key_event(Key::Y, true)]).idle(2).frame(vec![key_event(Key::Y, false)]);
+    };
+    assert!(!read(&mut fixture, &hold_y).1, "a press and release of Y leaves Show Before on");
     assert!(read(&mut fixture, &backslash).1, "\\ again shows the settings");
 }
 
