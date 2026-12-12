@@ -11,7 +11,7 @@ use crate::patterns::presets::PresetState;
 use crate::runtime::requests::{HostAnswer, PathFilter, PathRequest};
 use crate::sections::{DialogRole, FooterButton};
 
-use crate::contract::{Bind, Held, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 
 use crate::display::Text;
 use crate::layout_components::{Row, Stack};
@@ -692,6 +692,8 @@ impl<'a> SaveForWebDialog<'a> {
             .ok_label(ok_label.unwrap_or_else(|| words.save.clone()))
             .ok_enabled(!saving)
             .extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true)])
+            // The previews and the settings each scroll on their own, so the body does not.
+            .collection_body(true)
             .outer_gesture(true)
             .answers(answers)
             .on_reset(|cx| cx.memory::<Live>().reset())
@@ -775,7 +777,7 @@ impl<'a> SaveForWebDialog<'a> {
 
             let mut slice_click = None;
             let failed = failed_of(&pictures, live.selected);
-            Row::new().show(ui, |ui, _| {
+            Row::new().fill().show(ui, |ui, _| {
                 Stack::new().fill().id_salt("preview").show(ui, |ui, _| {
                     let reads = panes::Panes {
                         words: &words,
@@ -796,7 +798,7 @@ impl<'a> SaveForWebDialog<'a> {
                         Text::new(warning.clone()).role(TypeRole::Caption).tone(Tone::Warn).show(ui);
                     }
                 });
-                Stack::new().id_salt("settings").show(ui, |ui, _| {
+                Stack::new().sizing(Sizing::FillHeight).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
                     let kit = options::Kit {
                         words: &words,
                         sizing: &sizing,

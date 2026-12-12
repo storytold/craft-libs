@@ -126,6 +126,28 @@ fn print_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PrintDialog::new(data.bind("settings", start), &printers, Bind::given(DialogFields::default())).sheet(&sheet).ready(true).show(ui).into()
 }
 
+/// The panes layout: the paper rows in Printer Setup, a fixed section, then folding sections, one closed.
+#[story(PrintDialog<'static>, covers = [], drive = Drive::Never)]
+fn print_dialog_panes(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let printers = printers();
+    let sheet = sheet(ui, true);
+    let mark = |key: &str, label: &str| Param::new(key, label.to_owned(), ParamKind::bool(false));
+    let sections = [
+        PrintSection::new("Paper", vec![Param::new("paper", "Paper", ParamKind::text("Letter"))]).in_printer_setup(),
+        PrintSection::new("Position and Size", vec![Param::number("scale", "Scale", 100.0, 1.0, 0), mark("center", "Center").beside()]),
+        PrintSection::new("Printing Marks", vec![mark("corner", "Corner Crop Marks"), mark("labels", "Labels").beside()]).folded(true),
+        PrintSection::new("Functions", vec![mark("emulsion", "Emulsion Down")]).folded(false),
+    ];
+    PrintDialog::new(data.bind("settings", office()), &printers, Bind::given(DialogFields::default()))
+        .layout(PrintLayout::Panes)
+        .driver(DriverControls::Properties)
+        .sheet(&sheet)
+        .sections(&sections)
+        .ready(true)
+        .show(ui)
+        .into()
+}
+
 /// The artwork outlines of the sections story's document, in document points: the page inset half an inch and the
 /// image box of [`sheet`].
 const SECTIONS_OUTLINES: [Rect; 2] =
