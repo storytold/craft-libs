@@ -448,7 +448,9 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
   elements and clusters; mismatches go to `MkvFile::crc_errors` and are not fatal.
 - **Damage:** an undecodable or oversized element starts a byte scan for the next plausible level-1
   element (a Cluster whose first child is Timestamp, or a sized metadata element); a truncated final
-  block is dropped. Problems are listed in `MkvFile::warnings`.
+  block is dropped. Problems are listed in `MkvFile::warnings`. An integer element over 8 bytes,
+  which EBML does not allow, reads as absent: its field keeps the default, or what an earlier copy
+  of the element set (a Cluster's `Timestamp` then stays 0, as when it has none).
 - **Limits:** indexing stops with `Error::TooLarge` past 2²⁶ frames in the file, past one frame
   per file byte (each frame counts its stored size, and at least one byte), or past 2¹⁶
   TrackEntries. Level-1 elements read at most the file's length in all, so SeekHead entries that
@@ -488,7 +490,8 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
   bzlib and lzo compression and encryption are reported (`Track::frames_readable() == false`);
   packets are then returned as stored and `read_sample` fails with `Unsupported`.
 - `matroska::ebml` (public) has the EBML primitives: variable-length integers, element headers,
-  typed values, CRC-32 and lacing. `matroska::element_ids` lists the element IDs.
+  typed values, CRC-32 and lacing. Its integer readers `uint` and `int` return `None` for data over
+  `MAX_INT_LEN` (8) bytes. `matroska::element_ids` lists the element IDs.
 
 #### Codec mapping (`Codec`)
 
@@ -1252,7 +1255,7 @@ than the stream's previous packet.
   guards. For Matroska: EBML integers, typed values, CRC-32, every lacing mode, codec mapping, a
   hand-built file (unknown-size Segment and Clusters, header stripping, BlockGroups, block
   additions, color and mastering metadata, Chapters, Tags, Attachments, CRC-32, Cue-less seek,
-  hostile cluster timestamps) and mux-demux round trips. For Ogg (`src/ogg`): page parsing, CRC,
+  hostile cluster timestamps, each integer element over 8 bytes) and mux-demux round trips. For Ogg (`src/ogg`): page parsing, CRC,
   packets across pages, damage resync and its read budget, lost pages, chained links and stray
   beginning-of-stream flags, the packet and header caps, the first-pages probe and its limits, the
   sequential reader against `open`, Opus timing (end trimming, hostile granules) and the codec parameters of each codec.
