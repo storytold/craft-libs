@@ -312,6 +312,15 @@ pub enum BinEvent<K> {
         /// The target bin; `None` is the shown bin.
         into: Option<K>,
     },
+    /// Files and folders dropped from the OS onto a bin, in a view built with [`BinView::takes_files`]. A drop
+    /// anywhere else is left to the host's window.
+    #[non_exhaustive]
+    FileDrop {
+        /// The dropped files that have a path.
+        paths: Vec<std::path::PathBuf>,
+        /// The bin they were dropped on.
+        into: K,
+    },
     /// A reorder in a bin shown in User Order. `to` counts the rows shown, open bins' children included.
     Reorder(EditEvent<ReorderMove<K>>),
     /// Delete or Backspace.
@@ -493,6 +502,7 @@ pub(super) struct ViewIn<'a, K: TextureKey, M: ?Sized> {
     pub payload: Option<DragPayload>,
     pub header_commands: &'a [CommandRef],
     pub list_thumb_zoom: bool,
+    pub takes_files: bool,
     pub grid: Option<f32>,
     /// The Freeform view's picture side at zoom 1, one size for the whole bin.
     pub card_size: Option<f32>,
@@ -608,6 +618,7 @@ pub struct MediaBin<'a, K: TextureKey, M: ?Sized> {
     payload: Option<DragPayload>,
     header_commands: Vec<CommandRef>,
     list_thumb_zoom: bool,
+    takes_files: bool,
     grid: Option<f32>,
     card_size: Option<f32>,
     placement: FreePlacement,
@@ -646,6 +657,7 @@ where
             payload: None,
             header_commands: Vec::new(),
             list_thumb_zoom: false,
+            takes_files: false,
             grid: None,
             card_size: None,
             placement: FreePlacement::View,
@@ -764,6 +776,13 @@ where
     /// Commands the List view's header menu lists.
     pub fn header_commands(mut self, commands: Vec<CommandRef>) -> Self {
         self.header_commands = commands;
+        self
+    }
+
+    /// Bins take files and folders dropped on them from the OS, reported as [`BinEvent::FileDrop`]; a closed bin
+    /// held under them opens.
+    pub fn takes_files(mut self, on: bool) -> Self {
+        self.takes_files = on;
         self
     }
 
@@ -897,6 +916,7 @@ where
             payload,
             header_commands,
             list_thumb_zoom,
+            takes_files,
             grid,
             card_size,
             placement,
@@ -1061,6 +1081,7 @@ where
                         payload: payload.clone(),
                         header_commands: &header_commands,
                         list_thumb_zoom,
+                        takes_files,
                         grid,
                         card_size,
                         placement,

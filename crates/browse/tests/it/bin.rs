@@ -9,7 +9,7 @@ use craft_browse::ui::bin::{BinEntry, BinItem, BinModel, BinView, OpenHow};
 use craft_browse::ui::{BinEvent, BinState, MediaBin};
 use craft_ui::contract::{Bind, ColumnSort, ColumnSpec, ListDrag, ShowCollection as _};
 use craft_ui::list::{List, ListRow};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, Frames, pointer, trial};
 use craft_ui::tile_grid::{TileStatus, TileWords};
 use egui::{Key, Modifiers, vec2};
 
@@ -179,6 +179,76 @@ fn a_foreign_drop_off_the_bins_goes_into_the_shown_bin() {
             assert!(matches!(into, Some(None | Some(1))), "{view:?}, a drop on {place}: {into:?}");
         }
     }
+}
+
+/// Where the text `name` is painted in the last frame.
+fn painted_at(frames: &Frames, name: &str) -> Option<egui::Pos2> {
+    frames.texts().iter().find(|text| text.text == name).map(|text| text.rect.center())
+}
+
+/// OS files dropped on a bin go into that bin, in the List and Icon views; over an item, or in a view that doesn't take
+/// files, the bin reports none, so the host's window takes them.
+#[trial]
+fn os_files_dropped_on_a_bin_go_into_it() {
+    for view in [BinView::List, BinView::Icon] {
+        for (takes, name, expected) in [(true, "Interviews", Some(3)), (true, "Beach.mov", None), (false, "Interviews", None)] {
+            let mut seen: Vec<BinEvent<u32>> = Vec::new();
+            let mut state = BinState::<u32> { shown: Some(1), ..Default::default() };
+            state.settings.view = view;
+            let mut show = |ui: &mut egui::Ui| {
+                seen.extend(MediaBin::new("Project", Bind::bound(&mut state), &Project).takes_files(takes).show(ui).events);
+            };
+            let mut frames = Frames::new();
+            frames.idle(3, &mut show);
+            let at = painted_at(&frames, name).expect("the row or tile is shown");
+            frames.hover_files(&["take.mov", "Rushes"]);
+            for _ in 0..3 {
+                frames.frame(vec![pointer::moved(at)], &mut show);
+            }
+            frames.drop_files(&["take.mov", "Rushes"]);
+            frames.frame(vec![pointer::moved(at)], &mut show);
+            frames.idle(2, &mut show);
+            let drops: Vec<(usize, u32)> = seen
+                .iter()
+                .filter_map(|event| match event {
+                    BinEvent::FileDrop { paths, into, .. } => Some((paths.len(), *into)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(drops, expected.map(|into| (2, into)).into_iter().collect::<Vec<_>>(), "{view:?}, takes files: {takes}, on {name}");
+        }
+    }
+}
+
+/// A closed bin opens once under OS files that rest on it, not under files that only pass over.
+#[trial]
+fn a_closed_bin_opens_under_os_files_held_over_it() {
+    let mut seen: Vec<BinEvent<u32>> = Vec::new();
+    let mut state = BinState::<u32>::default();
+    state.settings.view = BinView::List;
+    let opened = {
+        let seen = std::cell::RefCell::new(&mut seen);
+        let mut show = |ui: &mut egui::Ui| {
+            let out = MediaBin::new("Project", Bind::bound(&mut state), &Project).takes_files(true).show(ui);
+            seen.borrow_mut().extend(out.events);
+        };
+        let opens = || seen.borrow().iter().filter(|event| matches!(event, BinEvent::Open(change) if change.key == 1 && change.open)).count();
+        let mut frames = Frames::new();
+        frames.still_clock();
+        frames.idle(3, &mut show);
+        let at = painted_at(&frames, "Footage").expect("the closed bin is shown");
+        frames.hover_files(&["take.mov"]);
+        for _ in 0..3 {
+            frames.frame(vec![pointer::moved(at)], &mut show);
+        }
+        let passing = opens();
+        for _ in 0..4 {
+            frames.advance(1.0);
+            frames.frame(vec![pointer::moved(at)], &mut show);
+        }
+        (passing, opens())
+    };
+    assert_eq!(opened, (0, 1), "opens before and after the files rest on the bin");
 }
 
 /// A drag in the Icon view begun in the space beside the first tile selects the tiles its rectangle sweeps, and only
