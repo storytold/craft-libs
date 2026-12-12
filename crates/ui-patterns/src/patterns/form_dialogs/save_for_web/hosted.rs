@@ -67,6 +67,7 @@ pub struct HostedSaveForWeb {
     marks: TableMarks,
     browser: BrowserPreview,
     optimize: bool,
+    table_files: bool,
     ok_label: Option<Label>,
     /// The next confirm answers Done: the settings with no path.
     done: bool,
@@ -134,6 +135,14 @@ impl HostedSaveForWeb {
     #[must_use]
     pub fn optimize(mut self) -> Self {
         self.optimize = true;
+        self
+    }
+
+    /// Shows Save Color Table… and Load Color Table… in the table menu; each comes back from `take_table_events` as a
+    /// [`ColorTableEdit::Save`] or [`ColorTableEdit::Load`] event, and the host asks for the file.
+    #[must_use]
+    pub fn table_files(mut self) -> Self {
+        self.table_files = true;
         self
     }
 
@@ -231,6 +240,7 @@ impl HostedSaveForWeb {
             marks: TableMarks::default(),
             browser: BrowserPreview::default(),
             optimize: false,
+            table_files: false,
             ok_label: None,
             done: false,
             inputs: Vec::new(),
@@ -562,6 +572,7 @@ impl StackDialog for HostedSaveForWeb {
                 color_tables: &self.color_tables,
                 marks: Some(&self.marks),
                 optimize: self.optimize,
+                table_files: self.table_files,
                 browser_preview: self.browser.clone(),
                 optimize_start: if measuring { None } else { self.optimize_start.take() },
                 optimize_answer: if measuring { None } else { self.optimize_answer.take() },

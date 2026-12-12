@@ -301,6 +301,56 @@ fn a_host_that_reports_no_web_shift_state_keeps_both_web_actions() {
     assert_eq!(table_events(&host), [(ColorTableEdit::Unshift, vec![[255, 0, 0]])], "Unshift sends the whole selection");
 }
 
+/// With `table_files`, the table menu's Save Color Table… and Load Color Table… file their events, with or without a
+/// selection.
+#[trial]
+fn the_table_menu_files_save_and_load_color_table_for_a_host_that_offers_them() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).table_files();
+    let (host, mut fixture) = open(web);
+    show_palette(&host, &mut fixture);
+    for selection in [serde_json::json!([]), serde_json::json!(["#ff0000", "#0000ff"])] {
+        select_table_colors(&host, &mut fixture, selection);
+        for (label, edit) in [("Save Color Table…", ColorTableEdit::Save), ("Load Color Table…", ColorTableEdit::Load)] {
+            let menu = fixture.by_label("Color Table Menu").expect("the table menu button");
+            fixture.click(&menu).settle();
+            let item = fixture.by_label(label).unwrap_or_else(|| panic!("the menu lists {label}"));
+            fixture.click(&item).settle();
+            assert_eq!(table_events(&host), [(edit, Vec::new())], "{label} files its event independently of the selection");
+        }
+    }
+}
+
+/// A host that does not offer `table_files` has no Save Color Table… or Load Color Table… in the table menu.
+#[trial]
+fn the_table_menu_has_no_table_files_unless_the_host_offers_them() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8));
+    let (host, mut fixture) = open(web);
+    show_palette(&host, &mut fixture);
+    let menu = fixture.by_label("Color Table Menu").expect("the table menu button");
+    fixture.click(&menu).settle();
+    assert!(fixture.by_label("Order: Hue").is_some(), "the menu is open");
+    assert!(fixture.by_label("Save Color Table…").is_none());
+    assert!(fixture.by_label("Load Color Table…").is_none());
+}
+
+/// A missing or failed encode supplies no table to save or replace, even for a host that offers file actions.
+#[trial]
+fn table_file_actions_are_absent_without_a_usable_palette() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).table_files();
+    let (host, mut fixture) = open(web);
+    select_optimized_pane(&mut fixture);
+    assert!(fixture.by_label("Color Table Menu").is_none(), "no menu before the encode answers");
+    let wanted = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").wanted_variants();
+    let revision = wanted.first().map_or(1, |want| want.request.revision);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_variant(WebVariant::failed(0, revision, "Encoding failed"));
+    fixture.settle();
+    assert!(fixture.by_label("Restore Generated Table").is_some(), "the failure offers recovery");
+    assert!(fixture.by_label("Color Table Menu").is_none(), "no menu for a failed encode");
+    assert!(fixture.by_label("Save Color Table…").is_none());
+    assert!(fixture.by_label("Load Color Table…").is_none());
+    assert!(table_events(&host).is_empty(), "no file action was requested");
+}
+
 #[trial]
 fn unshift_on_a_mixed_selection_leaves_the_colors_that_are_not_web_shifted() {
     let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8));

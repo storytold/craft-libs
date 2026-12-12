@@ -12,10 +12,19 @@ use crate::layout_components::{Row, Stack};
 use crate::patterns::form_dialogs::{PreviewPane, PreviewState, PreviewView, PreviewZoom};
 use crate::pickers::Select;
 use crate::primitives::{ContentPainterCx, StrokeWidth, TextRun};
-use crate::runtime::env::{Label, Units};
+use crate::runtime::env::{Env, Label, Units};
 use crate::style::TypeRole;
 use craft_behavior::{CanvasTransform, PixelSize};
 use egui::{Pos2, Rect, Ui, Vec2};
+
+// Keep optional pane actions outside the public SaveForWebWords fields.
+craft_ui::words! {
+    /// The action that adopts an alternative preview's settings.
+    struct VariantWords {
+        /// `{pane}` is the name of the alternative preview to adopt.
+        use_variant: template "saveForWeb.useVariant" = "Use {pane} settings";
+    }
+}
 
 /// Whether the zoom row has Preview in Browser.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -243,7 +252,8 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         Text::new(Label::from(second.clone())).role(TypeRole::Caption).shade(shade).id_salt("second").show(ui);
         if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
             let title = pane_title(panes.words, pane);
-            let label = Label::from(panes.words.use_variant.fill(&[("pane", title.as_str())]));
+            let words = Env::of(ui).words::<VariantWords>();
+            let label = Label::from(words.use_variant.fill(&[("pane", title.as_str())]));
             if clicked(&Button::new(label).enabled(variant_ready(panes, live, index)).id_salt("choose-variant").show(ui)) {
                 reported.variant = Some(VariantChoice { index, wait_for_refit: false });
             }
