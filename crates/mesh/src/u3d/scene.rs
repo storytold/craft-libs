@@ -167,7 +167,7 @@ impl State {
         let mut palettes = Vec::new();
         for source in &self.meshes {
             let palette = self.resources.palette(&source.name, 1, source.shading.len(), budget)?.unwrap_or_default();
-            push(&mut scene.meshes, source.convert(&palette, budget, limits)?, budget)?;
+            self.resources.add_mesh(source, &palette, &mut scene, limits, budget)?;
             push(&mut palettes, palette, budget)?;
         }
         if let Some(units) = units {
@@ -199,7 +199,7 @@ impl State {
                         return Err(large("instance material variants"));
                     }
                     mesh = Some(scene.meshes.len());
-                    push(&mut scene.meshes, source.convert(&palette, budget, limits)?, budget)?;
+                    self.resources.add_mesh(source, &palette, &mut scene, limits, budget)?;
                 }
             }
             budget.bytes(raw.name.len())?;

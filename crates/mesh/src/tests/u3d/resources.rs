@@ -29,21 +29,23 @@ fn material_with_emissive(name: &str, colour: [f32; 3], emissive: [f32; 3]) -> V
     block(0xffff_ff54, &b)
 }
 fn shader(name: &str, material: &str, texture: Option<&str>) -> Vec<u8> {
-    shader_with_transform(name, material, texture, IDENTITY.map(|v| v as f32))
+    shader_with_transform(name, material, texture.map(|t| (t, 0, 0, 1.0)), IDENTITY.map(|v| v as f32))
 }
-fn shader_with_transform(name: &str, material: &str, texture: Option<&str>, transform: [f32; 16]) -> Vec<u8> {
+// The texture specifies name, channel, coordinate generation mode and intensity.
+fn shader_with_transform(name: &str, material: &str, texture: Option<(&str, u32, u8, f32)>, transform: [f32; 16]) -> Vec<u8> {
     let mut b = Vec::new();
     string(&mut b, name);
     u32s(&mut b, &[1]);
     floats(&mut b, &[0.5]);
-    u32s(&mut b, &[0x617, 0x606, 1, u32::from(texture.is_some()), 0]);
+    let channels = texture.map_or(0, |(_, channel, ..)| 1 << channel);
+    u32s(&mut b, &[0x617, 0x606, 1, channels, 0]);
     string(&mut b, material);
-    if let Some(texture) = texture {
+    if let Some((texture, _, mode, intensity)) = texture {
         string(&mut b, texture);
-        floats(&mut b, &[1.0]);
+        floats(&mut b, &[intensity]);
         b.extend([0, 0]);
         floats(&mut b, &[1.0]);
-        b.push(0);
+        b.push(mode);
         floats(&mut b, &transform);
         floats(&mut b, &IDENTITY.map(|v| v as f32));
         b.push(3);
@@ -51,10 +53,16 @@ fn shader_with_transform(name: &str, material: &str, texture: Option<&str>, tran
     block(0xffff_ff53, &b)
 }
 fn shading(name: &str, shader: &str) -> Vec<u8> {
+    shared_shading(name, shader, 1)
+}
+fn shared_shading(name: &str, shader: &str, parts: u32) -> Vec<u8> {
     let mut b = Vec::new();
     string(&mut b, name);
-    u32s(&mut b, &[1, 1, 1, 1]);
-    string(&mut b, shader);
+    u32s(&mut b, &[1, 1, parts]);
+    for _ in 0..parts {
+        u32s(&mut b, &[1]);
+        string(&mut b, shader);
+    }
     block(0xffff_ff45, &b)
 }
 pub(super) fn png_pixel() -> Vec<u8> {
@@ -111,20 +119,40 @@ fn shading_names_resolve_forward_to_material_colours_and_opacity() {
     assert!(colour[3] > 0.0 && colour[3] < 1.0);
 }
 
+// Original triangles from ECMA-363 §§9.6.1.1.3.9 and 9.6.1.2.4.6. Each shading has
+// one face, with different UV indices on successive layers of the same corner.
+fn textured_shape(layers: &[usize]) -> (Vec<u8>, Vec<u8>) {
+    let count = layers.len() as u32;
+    let shadings: Vec<_> = layers.iter().map(|&n| (0, &[2; 8][..n])).collect();
+    let declaration = conversion::declared_shadings("shape", [count, 3, 0, 0, 0, 3], &shadings);
+    let mut data = conversion::base_data("shape", count, &[], &[[0.0; 4], [1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]]);
+    for (id, &n) in layers.iter().enumerate() {
+        u32s(&mut data, &[id as u32]);
+        for position in 0..3 {
+            u32s(&mut data, &[position]);
+            for layer in 0..n {
+                u32s(&mut data, &[(position + layer as u32) % 3]);
+            }
+        }
+    }
+    (chain("shape", 1, &[declaration, shared_shading("shape", "paint", count)]), block(0xffff_ff3b, &data))
+}
+
 pub(super) fn textured_file(png: &[u8]) -> Vec<u8> {
     textured_file_with(png, IDENTITY.map(|v| v as f32))
 }
 fn textured_file_with(png: &[u8], transform: [f32; 16]) -> Vec<u8> {
     let (td, tc) = texture("image", png);
+    let (shape, geometry) = textured_shape(&[1]);
     file(
         &[
-            chain("shape", 1, &[declaration("shape", 1, 3, 3), shading("shape", "paint")]),
+            shape,
             node("part", "", Some("shape"), 0.0),
-            shader_with_transform("paint", "white", Some("image"), transform),
+            shader_with_transform("paint", "white", Some(("image", 0, 0, 1.0)), transform),
             material("white", [1.0; 3]),
             td,
         ],
-        &[base("shape"), tc],
+        &[geometry, tc],
     )
 }
 
@@ -136,6 +164,74 @@ fn a_texture_continuation_keeps_its_encoded_image_and_named_binding() {
     let slot = scene.materials[scene.meshes[0].parts[0].material.unwrap()].base_color_texture.unwrap();
     assert_eq!(scene.images[slot.image].data.as_deref(), Some(png.as_slice()));
     assert_eq!(scene.images[slot.image].mime_type.as_deref(), Some("image/png"));
+}
+
+#[test]
+fn a_shared_shader_uses_only_the_uv_layers_of_each_part() {
+    let (shape, geometry) = textured_shape(&[0, 1, 2]);
+    let paint = shader_with_transform("paint", "red", Some(("image", 1, 0, 0.5)), IDENTITY.map(|v| v as f32));
+    let (image, pixels) = texture("image", &png_pixel());
+    let bytes = file(&[shape, paint, material("red", [1.0, 0.0, 0.0]), image], &[geometry, pixels]);
+    let limits = Limits { max_materials: 2, ..Limits::default() };
+    let scene = crate::u3d::read(&bytes, &limits).unwrap();
+    let mesh = &scene.meshes[0];
+    let material = |i: usize| &scene.materials[mesh.parts[i].material.unwrap()];
+    assert_eq!(material(2).base_color_texture.unwrap().uv_set, 1);
+    for i in [1, 0] {
+        assert!(material(i).base_color_texture.is_none(), "part {i} cannot sample its sibling's UVs");
+        // The red material keeps its opacity but not the missing texture's half intensity.
+        assert!(material(i).base_color[0] > material(2).base_color[0]);
+        assert_eq!(material(i).base_color[1..], material(2).base_color[1..]);
+    }
+    assert!(mesh.parts[0].corners.iter().all(|c| c.uv == NONE));
+    assert_eq!(scene.warnings.iter().filter(|w| w.contains("UV")).count(), 1);
+    assert!(matches!(crate::u3d::read(&bytes, &Limits { max_materials: 1, ..limits }), Err(Error::TooLarge(_))));
+}
+
+#[cfg(feature = "gltf")]
+#[test]
+fn a_node_override_cannot_export_a_missing_uv_attribute() {
+    let (shape, geometry) = textured_shape(&[1]);
+    let first = node("first", "", Some("shape"), 0.0);
+    let second = chain("second", 0, &[node("second", "", Some("shape"), 1.0), shading("second", "other")]);
+    let paint = shader("paint", "", Some("image"));
+    let other = shader_with_transform("other", "", Some(("image", 1, 0, 0.5)), IDENTITY.map(|v| v as f32));
+    let (image, pixels) = texture("image", &png_pixel());
+    let bytes = file(&[shape, first, second, paint, other, image], &[geometry, pixels]);
+    let limits = Limits::default();
+    let scene = crate::u3d::read(&bytes, &limits).unwrap();
+    let glb = crate::gltf::write_glb(&scene, &limits).unwrap();
+    let back = crate::gltf::read(&glb, &limits, &mut no_external).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(crate::gltf::split_glb(&glb).unwrap().0).unwrap();
+    for mesh in doc["meshes"].as_array().unwrap() {
+        let primitive = &mesh["primitives"][0];
+        let material = &doc["materials"][primitive["material"].as_u64().unwrap() as usize];
+        if let Some(texture) = material["pbrMetallicRoughness"].get("baseColorTexture") {
+            let set = texture["texCoord"].as_u64().unwrap_or(0);
+            assert!(primitive["attributes"].get(format!("TEXCOORD_{set}")).is_some(), "{primitive} lacks TEXCOORD_{set}");
+        }
+    }
+    for (name, expected) in [("first", Some(0)), ("second", None)] {
+        let node = back.nodes.iter().find(|n| n.name == name).unwrap();
+        let mesh = &back.meshes[node.mesh.unwrap()];
+        let material = &back.materials[mesh.parts[0].material.unwrap()];
+        assert_eq!(mesh.uv_sets.len(), 1);
+        assert_eq!(material.base_color_texture.map(|t| t.uv_set), expected, "{name}");
+    }
+}
+
+#[test]
+fn generated_coordinates_do_not_require_a_model_uv_set() {
+    let shape = chain("shape", 1, &[declaration("shape", 1, 3, 3), shading("shape", "paint")]);
+    let paint = shader_with_transform("paint", "", Some(("image", 0, 1, 1.0)), IDENTITY.map(|v| v as f32)); // planar
+    let (image, pixels) = texture("image", &png_pixel());
+    let bytes = file(&[shape, paint, image], &[base("shape"), pixels]);
+    let scene = crate::u3d::read(&bytes, &Limits { max_materials: 1, ..Limits::default() }).unwrap();
+    let mesh = &scene.meshes[0];
+    assert!(mesh.uv_sets.is_empty());
+    assert!(scene.materials[mesh.parts[0].material.unwrap()].base_color_texture.is_none());
+    assert!(scene.warnings.iter().any(|w| w.contains("generated coordinates")));
+    assert!(!scene.warnings.iter().any(|w| w.contains("UV")));
 }
 
 #[test]
@@ -301,4 +397,38 @@ fn unapplied_alpha_comparisons_are_counted_and_charged_once() {
     assert!(single >= base + one.warnings[0].capacity() + one.warnings.capacity() * size_of::<String>());
     assert_eq!((two.warnings.len(), repeated), (1, single));
     assert!(two.warnings[0].contains("alpha comparison") && two.warnings[0].contains(" 2 shader"));
+}
+
+#[test]
+fn framebuffer_blends_warn_once_independently_of_alpha_comparisons() {
+    // One pass, no textures. The framebuffer function (§9.8.3.5) is independent of the LESS test.
+    let paint = |name: &str, material: &str, blend, alpha_test| {
+        let mut b = Vec::new();
+        string(&mut b, name);
+        u32s(&mut b, &[if alpha_test { 3 } else { 1 }]);
+        floats(&mut b, &[0.5]);
+        u32s(&mut b, &[0x611, blend, 1, 0, 0]);
+        string(&mut b, material);
+        block(0xffff_ff53, &b)
+    };
+    let read = |blocks: &[Vec<u8>]| crate::u3d::read(&file(blocks, &[]), &Limits::default()).unwrap();
+    let mut half = Vec::new();
+    string(&mut half, "half");
+    u32s(&mut half, &[0x20]); // Only opacity is enabled (§9.8.4.2).
+    floats(&mut half, &[0.0; 13]);
+    floats(&mut half, &[0.5]);
+    let ordinary = read(&[paint("solid", "", 0x606, false), paint("glass", "half", 0x606, false), block(0xffff_ff54, &half)]);
+    assert!(ordinary.warnings.is_empty());
+    assert_eq!(ordinary.materials[0].alpha_mode, AlphaMode::Opaque);
+    assert_eq!(ordinary.materials[1].alpha_mode, AlphaMode::Blend);
+
+    let add = read(&[paint("add", "", 0x604, false)]);
+    assert_eq!(add.materials[0].extras.as_ref().unwrap()["u3d_shader"]["colour_blend"], 0x604);
+    assert_eq!(add.warnings.len(), 1);
+    assert!(add.warnings[0].contains("framebuffer"));
+
+    let mixed = read(&[paint("multiply", "", 0x605, true), paint("inverse", "", 0x607, true)]);
+    assert_eq!(mixed.warnings.len(), 2);
+    assert!(mixed.warnings.iter().any(|w| w.contains("framebuffer")));
+    assert!(mixed.warnings.iter().any(|w| w.contains("alpha comparison") && w.contains(" 2 shader")));
 }

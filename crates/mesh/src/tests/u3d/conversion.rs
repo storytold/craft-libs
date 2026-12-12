@@ -1,7 +1,7 @@
 //! Original three-position fixtures for the shared scene's colour and UV pools.
 use super::*;
 
-fn declared_shadings(name: &str, counts: [u32; 6], shadings: &[(u32, &[u32])]) -> Vec<u8> {
+pub(super) fn declared_shadings(name: &str, counts: [u32; 6], shadings: &[(u32, &[u32])]) -> Vec<u8> {
     let mut data = Vec::new();
     string(&mut data, name);
     u32s(&mut data, &[0, 1]); // no normals
@@ -19,7 +19,7 @@ fn declared_shadings(name: &str, counts: [u32; 6], shadings: &[(u32, &[u32])]) -
     block(0xffff_ff31, &data)
 }
 
-fn base_data(name: &str, faces: u32, colours: &[[f32; 4]], coordinates: &[[f32; 4]]) -> Vec<u8> {
+pub(super) fn base_data(name: &str, faces: u32, colours: &[[f32; 4]], coordinates: &[[f32; 4]]) -> Vec<u8> {
     let mut data = Vec::new();
     string(&mut data, name);
     u32s(&mut data, &[0, faces, 3, 0, colours.len() as u32, 0, coordinates.len() as u32]);

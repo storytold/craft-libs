@@ -1,7 +1,16 @@
 //! U3D shading groups, lit-texture shaders, materials and encoded images (§§9.7.5, 9.8).
-use super::{Budget, bits::Reader, large, malformed, mesh::Appearance, push, reserve, unsupported};
+use super::{
+    Budget,
+    bits::Reader,
+    large, malformed,
+    mesh::{Appearance, AuthorMesh},
+    push, reserve, unsupported,
+};
 use crate::{AlphaMode, Image, Limits, Material, Result, Scene, TextureRef, UvTransform, Wrap, srgb_to_linear};
 use std::collections::HashMap;
+
+const DEFAULT_COLOUR: [f32; 4] = [0.8, 0.8, 0.8, 1.0];
+const MATERIAL_METADATA_BYTES: usize = 4096;
 
 struct Layer {
     name: String,
@@ -36,6 +45,8 @@ pub(super) struct Resources {
     materials: HashMap<String, Material>,
     shaders: Vec<Shader>,
     shader_ids: HashMap<String, usize>,
+    /// Shader index to its material variant for parts missing the selected model UV set.
+    untextured: HashMap<usize, usize>,
     textures: Vec<Texture>,
     texture_ids: HashMap<String, usize>,
     groups: [HashMap<String, Group>; 2],
@@ -205,6 +216,10 @@ impl Resources {
         if passes != 1 {
             self.warn("U3D render-pass selection is not represented in the shared scene", r.budget)?;
         }
+        // Only FB_ALPHA_BLEND (§9.8.3.5) is represented by ordinary material opacity.
+        if blend != 0x606 {
+            self.warn("U3D framebuffer blend mode not applied; see u3d_shader.colour_blend in material extras", r.budget)?;
+        }
         r.budget.bytes(name.len())?;
         insert(&mut self.shader_ids, name.clone(), self.shaders.len(), r.budget)?;
         push(&mut self.shaders, Shader { name, material, flags, alpha_reference, alpha_function, blend, layers }, r.budget)
@@ -326,8 +341,8 @@ impl Resources {
         }
         let mut skipped_alpha_tests = 0usize;
         for shader in &self.shaders {
-            budget.bytes(4096 + shader.name.len() + self.materials.get(&shader.material).map_or(0, |m| m.name.len()))?;
-            let mut material = self.materials.get(&shader.material).cloned().unwrap_or_else(|| Material::plain("U3D default", [0.8, 0.8, 0.8, 1.0]));
+            budget.bytes(MATERIAL_METADATA_BYTES + shader.name.len() + self.materials.get(&shader.material).map_or(0, |m| m.name.len()))?;
+            let mut material = self.materials.get(&shader.material).cloned().unwrap_or_else(|| Material::plain("U3D default", DEFAULT_COLOUR));
             material.name = shader.name.clone();
             material.unlit = shader.flags & 1 == 0;
             // U3D culling belongs to model nodes; preserve their masks separately.
@@ -392,6 +407,44 @@ impl Resources {
             push(&mut out, Appearance { material: id, vertex_colours }, budget)?;
         }
         Ok(Some(out))
+    }
+
+    /// Bind either a resource or a node palette. Only model coordinates (§9.8.3.10.6)
+    /// produce a texture slot. Its channel (§9.8.3.7) selects a layer of this part's
+    /// shading description (§9.6.1.1.3.9), not the mesh-wide, padded UV arrays.
+    pub fn add_mesh(&mut self, source: &AuthorMesh, palette: &[Appearance], scene: &mut Scene, limits: &Limits, budget: &mut Budget) -> Result<()> {
+        let mut mesh = source.convert(palette, budget, limits)?;
+        for (part, shading) in mesh.parts.iter_mut().zip(&source.shading) {
+            budget.work(1)?;
+            let Some(id) = part.material.filter(|_| !part.corners.is_empty()) else { continue };
+            let material = scene.materials.get(id).ok_or_else(|| malformed("part material index"))?;
+            if material.base_color_texture.is_none_or(|t| (t.uv_set as usize) < shading.layers) {
+                continue;
+            }
+            if let Some(&index) = self.untextured.get(&id) {
+                part.material = Some(index);
+                continue;
+            }
+            let index = scene.materials.len();
+            if index >= limits.max_materials {
+                return Err(large("resolved material count"));
+            }
+            if self.untextured.is_empty() {
+                let message = "U3D base-colour textures were omitted on parts missing the selected UV set";
+                budget.bytes(message.len())?;
+                push(&mut scene.warnings, message.to_owned(), budget)?;
+            }
+            // Keep the shared shader intact. Its texture intensity (§9.8.3.10.2) was
+            // folded into the colour, so recover the original rather than dividing it out.
+            budget.bytes(MATERIAL_METADATA_BYTES + material.name.len())?;
+            let mut plain = material.clone();
+            plain.base_color_texture = None;
+            plain.base_color = self.shaders.get(id).and_then(|s| self.materials.get(&s.material)).map_or(DEFAULT_COLOUR, |m| m.base_color);
+            push(&mut scene.materials, plain, budget)?;
+            insert(&mut self.untextured, id, index, budget)?;
+            part.material = Some(index);
+        }
+        push(&mut scene.meshes, mesh, budget)
     }
 }
 /// The U3D texture matrix (§9.8.3.10.7, column-major by §5.4) as a [`UvTransform`], whose
