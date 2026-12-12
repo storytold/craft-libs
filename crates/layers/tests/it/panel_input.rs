@@ -445,6 +445,27 @@ fn send_backward_on_a_layer_above_an_open_group_with_effects_steps_into_it() {
     assert_eq!(layer_drop(&take(&app)), Some((vec![top], group, LayerPosition::Into, false)));
 }
 
+/// Send Backward enters an open sublayer showing effects as it enters an open group: the gap below any open row with
+/// children is a drop into it, not only a group's. (storytold/photocraft#21376)
+#[trial]
+fn send_backward_on_a_layer_above_an_open_sublayer_with_effects_steps_into_it() {
+    let mut tree = FakeLayers::default();
+    let layer = tree.add(None, LayerInfo::new("Layer 1", LayerKind::Layer), true);
+    let top = tree.add(Some(layer), LayerInfo::new("Top", LayerKind::Path), false);
+    let sublayer = tree.add(Some(layer), LayerInfo::new("Sublayer", LayerKind::Layer), true);
+    tree.add(Some(sublayer), LayerInfo::new("Inside", LayerKind::Path), false);
+    tree.layer_mut(sublayer).info.has_effects = true;
+    tree.layer_mut(sublayer).effects_open = true;
+    tree.layer_mut(sublayer).effects = Some(effects(&["Drop Shadow", "Stroke"]));
+    let (mut fixture, app) = rig(tree);
+    take(&app);
+    let top_row = row(&fixture, "Top").center();
+    fixture.click_at(top_row).settle();
+    take(&app);
+    fixture.key(Key::OpenBracket, Modifiers::COMMAND).settle();
+    assert_eq!(layer_drop(&take(&app)), Some((vec![top], sublayer, LayerPosition::Into, false)));
+}
+
 /// A host that takes no layer into `group` and every other drop.
 #[derive(PlainData)]
 struct RefusesGroup {

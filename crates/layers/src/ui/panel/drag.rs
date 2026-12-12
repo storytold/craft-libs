@@ -212,12 +212,12 @@ pub(super) fn accepts_drop<T: LayerTree>(
         None => mv,
     };
     // Layers land above or among a layer's effects or Smart Filter rows only by a drop onto that layer's row, which
-    // goes into it. A stacking key has no row under a pointer (`over` is `None`): it steps into an open group past its
-    // row, so the gap right below a group's row is such a drop.
+    // goes into it. A stacking key has no row under a pointer (`over` is `None`): it steps into an open row with children
+    // (a group, a sublayer) past its row, so the gap right below such a row is a drop into it.
     if let Some(owner) = sub_row_owner(order.get(insert), &drag.keys).filter(|_| drag.keys.iter().all(LayerRowKey::is_layer)) {
         let onto = insert.checked_sub(1).is_some_and(|row| match over {
             Some(over) => over == &order[row] && over == &LayerRowKey::Layer(owner.clone()) && rows.allows_center_drop(row),
-            None => order[row] == LayerRowKey::Layer(owner.clone()) && tree.info(owner).kind == LayerKind::Group,
+            None => order[row] == LayerRowKey::Layer(owner.clone()) && rows.has_children(row) && rows.open(row),
         });
         return onto && tree.accepts_drop(&mv.in_group(Some(LayerRowKey::Layer(owner.clone()))), mods);
     }
