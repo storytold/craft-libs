@@ -8,6 +8,7 @@ pub(crate) mod fixed_body;
 pub(crate) mod fonts;
 pub(crate) mod grid_labels;
 pub(crate) mod grid_least;
+pub(crate) mod memo_cell;
 pub(crate) mod most_height;
 pub(crate) mod nested;
 pub(crate) mod room_height;

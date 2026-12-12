@@ -53,6 +53,7 @@ pub mod scroll;
 pub mod selection;
 pub mod sense;
 pub mod sizing;
+pub mod spatial_layout;
 pub mod typing;
 pub mod value;
 pub mod value_drag;
@@ -74,7 +75,7 @@ pub use kurbo;
 pub use codec::{Caret, Codec, NotAValue, NumberCodec, ParseNote, PlainText, decimals_for_step};
 pub use columns::{ColumnKey, ColumnWidth, GridSection, GridView, sub_row_cells};
 pub use command::{CommandFlags, pick_instance, resolve_flags};
-pub use cursor::{CountMark, Cursor, CursorBadge, CursorIcon, CursorPriority, IconId, PaintedCursor, PointerGlyph};
+pub use cursor::{CountMark, Cursor, CursorBadge, CursorIcon, CursorPriority, IconId, OutlineWeight, PaintedCursor, PointerGlyph, RingTone};
 pub use digit_keys::{DigitEntry, DigitKeys};
 pub use doc_key::DocKey;
 pub use dock::DockSide;
@@ -98,6 +99,7 @@ pub use monitor::{Monitor, MonitorKey};
 pub use motion::{MotionKind, MotionMode, Playback};
 pub use nav::{Arrows, Letters, NavOutline, NavShape, NavState, NavStep, Roving, TypeAhead, lead_step, wheel_step};
 pub use part::{PartKey, PartRef};
+pub use spatial_layout::SpatialLayout;
 
 pub use pixel_size::PixelSize;
 
@@ -108,7 +110,7 @@ pub use press::{
 };
 pub use quantity::Reader;
 pub use role_rule::{GridFacts, RoleRule, is_checkable, is_selectable, role_violations};
-pub use scroll::{ScrollPos, ScrollSpan};
+pub use scroll::{ScrollPos, ScrollSpan, ThumbEnd};
 pub use selection::{
     CellAdvance, CellAt, CellDirection, CellRange, CellSelection, CellSpace, PlacedSelection, Positions, RowAt, Selection, SelectionChange,
     SelectionModel,
@@ -121,7 +123,9 @@ pub use value::{
     same_in_f32, same_in_f32_at,
 };
 pub use value_drag::{DragModifier, DragModifiers, DragWarp, ValueDrag, wrap_value};
-pub use wheel::{GESTURE_GAP, Wheel, WheelEase, WheelFocus, WheelGesture, WheelNotch, WheelPhase, WheelRoom, WheelSource, WheelTaker, WheelUnit};
+pub use wheel::{
+    GESTURE_GAP, SidewaysWheel, Wheel, WheelEase, WheelFocus, WheelGesture, WheelNotch, WheelPhase, WheelRoom, WheelSource, WheelTaker, WheelUnit,
+};
 
 #[cfg(test)]
 extern crate self as craft_behavior;

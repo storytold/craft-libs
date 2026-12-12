@@ -214,6 +214,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
+    /// The item the collection asks the lead to move to (`Collection::lead_to`), with no scroll and no report. A bound
+    /// keyboard lead, set or cleared, takes precedence and the request is ignored.
+    pub(super) fn requested_lead(&mut self, comp: &C) {
+        if comp.items().keyboard_lead.as_deref().and_then(|lead| lead.downcast_ref::<Option<C::Key>>()).is_some() {
+            return;
+        }
+        let Some(key) = comp.lead_to() else { return };
+        let takes = |at: usize| self.source.enabled(at) && !self.source.is_section(at);
+        let Some(at) = self.index_of(key).filter(|&at| takes(at)) else { return };
+        self.lead.key = Some(key.clone());
+        self.lead.at = at;
+    }
+
     /// The row under the pointer while it is over the collection and the row can be picked and shows: the row whose
     /// `ROW` part contains it.
     fn hovered_row(&self, cx: &Cx<'_, C>, layout: &C::ItemLayout) -> Option<usize> {
@@ -265,6 +278,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let over = self.hovered_row(cx, layout);
         let held = lead.is_some() && self.lead.rested != lead && over.is_some_and(|row| lead.as_ref() == Some(&self.source.key(row)));
         let (ctx, id) = (cx.core.ctx.clone(), cx.core.id);
+        // Another lead restarts the wait: a rest that fired for the last lead does not hold off the next one, even when
+        // the pointer is on it in the first pass after.
+        let timed = cx.core.memory.shown::<Option<C::Key>>(sub(id, "rest key"));
+        if *timed != lead {
+            *timed = lead.clone();
+            crate::contract::overlay::dwell(&ctx, &mut *cx.core.memory, id, "rest", false, crate::contract::tooltip::DELAY);
+        }
         if crate::contract::overlay::dwell(&ctx, &mut *cx.core.memory, id, "rest", held, crate::contract::tooltip::DELAY)
             && let Some(key) = lead
         {

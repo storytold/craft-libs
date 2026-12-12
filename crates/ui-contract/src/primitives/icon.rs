@@ -9,7 +9,7 @@ use craft_behavior::IconId;
 use craft_i18n::Direction;
 use craft_theme::{IconPackId, Srgba};
 use egui::emath::GuiRounding as _;
-use egui::{Color32, Painter, Rect, pos2, vec2};
+use egui::{Color32, Painter, Rect, Vec2, pos2, vec2};
 use std::any::Any;
 
 pub use super::svg_set::IconSet;
@@ -59,6 +59,8 @@ pub enum IconSource<'a> {
     /// A colour from data, painted as a swatch (a guide colour, a matte colour); `None` paints the empty swatch of a
     /// colour the theme decides.
     Swatch(Option<Srgba>),
+    /// A swatch with a diagonal mark for an explicit choice of no colour.
+    NoColorSwatch,
     /// A filled circle as wide as the icon's square, in the spec's colour or ink (`IconSpec::data_color` for a colour
     /// from data).
     Disc,
@@ -88,6 +90,7 @@ impl MemoProps for IconSource<'_> {
                 color.key(key);
             }
             IconSource::Disc => key.write_u32(3),
+            IconSource::NoColorSwatch => key.write_u32(6),
             IconSource::Initial(letter) => {
                 key.write_u32(4);
                 letter.key(key);
@@ -107,6 +110,7 @@ impl std::fmt::Debug for IconSource<'_> {
             IconSource::Glyph(_) => f.write_str("Glyph(..)"),
             IconSource::Swatch(color) => f.debug_tuple("Swatch").field(color).finish(),
             IconSource::Disc => f.write_str("Disc"),
+            IconSource::NoColorSwatch => f.write_str("NoColorSwatch"),
             IconSource::Initial(letter) => f.debug_tuple("Initial").field(letter).finish(),
             IconSource::Mark(badge) => f.debug_tuple("Mark").field(badge).finish(),
         }
@@ -120,7 +124,7 @@ impl PartialEq for IconSource<'_> {
             (IconSource::Svg(a), IconSource::Svg(b)) => a == b,
             (IconSource::Glyph(a), IconSource::Glyph(b)) => std::ptr::addr_eq(*a, *b),
             (IconSource::Swatch(a), IconSource::Swatch(b)) => a == b,
-            (IconSource::Disc, IconSource::Disc) => true,
+            (IconSource::Disc, IconSource::Disc) | (IconSource::NoColorSwatch, IconSource::NoColorSwatch) => true,
             (IconSource::Initial(a), IconSource::Initial(b)) => a == b,
             (IconSource::Mark(a), IconSource::Mark(b)) => a == b,
             _ => false,
@@ -198,6 +202,11 @@ impl<'a> IconSpec<'a> {
     /// the labels after a column of swatches line up.
     pub fn empty_swatch() -> Self {
         IconSpec { source: IconSource::Swatch(None), ..IconSpec::swatch(Srgba::rgb(0.0, 0.0, 0.0)) }
+    }
+
+    /// A swatch crossed by a diagonal to show an explicit choice of no colour.
+    pub fn no_color_swatch() -> Self {
+        IconSpec { source: IconSource::NoColorSwatch, ..IconSpec::empty_swatch() }
     }
 
     /// The first letter of `name` in capitals, in an outlined box, in the panel ink: the icon of something that has
@@ -293,7 +302,7 @@ pub(crate) fn paint(painter: &Painter, tokens: &UiTokens, direction: Direction, 
     let square = Rect::from_center_size(rect.center(), vec2(side, side));
     match &spec.source {
         // `Draw::icon` paints swatches with the data-colour fill and initials as text.
-        IconSource::Swatch(_) | IconSource::Initial(_) => {}
+        IconSource::Swatch(_) | IconSource::NoColorSwatch | IconSource::Initial(_) => {}
         IconSource::Disc => {
             painter.circle_filled(square.center(), side / 2.0, color);
         }
@@ -344,12 +353,28 @@ impl SvgIcon {
         Some(SvgIcon { entry, set: tokens.icons(), mirrored, stroke: stroke(tokens, side) })
     }
 
+    /// The drawing's working point (a pen's nib) in the 24-unit icon box, as painted: flipped across the box when the
+    /// icon is mirrored. `None` for an icon the manifest names no tip for in this set.
+    pub(crate) fn tip(&self) -> Option<Vec2> {
+        let [x, y] = svg_set::entry_tip(self.entry, self.set)?;
+        let x = if self.mirrored { super::pointer_art::ICON_UNITS - x } else { x };
+        Some(vec2(x, y))
+    }
+
     /// The image's side in pixels and its stroke in 64ths of a pixel for a square of `side` points at `ppp`: the
     /// texture key, so requests that draw the same pixels share an entry. A document drawn with fills ignores the
     /// stroke, so all its requests share one.
     fn pixels(&self, side: f32, ppp: f32) -> (u32, u32) {
         let px = (side * ppp).round().max(1.0) as u32;
-        let stroke_px = if svg_set::entry_stroke_width(self.entry, self.set).is_some() { (self.stroke * ppp * 64.0).round() as u32 } else { 0 };
+        self.pixels_of(px, px, ppp)
+    }
+
+    /// The image's side `px` and its stroke in 64ths of a pixel at `ppp`, for an icon whose side was `full` pixels
+    /// before it was fitted to `px`. The stroke shrinks with the side, so it stays the same share of it.
+    fn pixels_of(&self, px: u32, full: u32, ppp: f32) -> (u32, u32) {
+        let scale = px as f32 / full.max(1) as f32;
+        let stroke_px =
+            if svg_set::entry_stroke_width(self.entry, self.set).is_some() { (self.stroke * ppp * scale * 64.0).round() as u32 } else { 0 };
         (px, stroke_px)
     }
 
@@ -365,39 +390,45 @@ impl SvgIcon {
     }
 
     /// Paints every layer of the icon in `color` centred in `square`, on whole pixels: a one-ink silhouette (a
-    /// cursor's icon).
+    /// cursor's icon). The icon keeps its side in pixels wherever `square` starts, so it can reach past a `square`
+    /// with fractional bounds by up to a pixel.
     pub(crate) fn paint(&self, painter: &Painter, square: Rect, color: Color32) {
-        self.paint_layers(painter, square, LayerInks::Single(color));
+        self.paint_in(painter, square, LayerInks::Single(color), false);
     }
 
-    /// Paints the icon centred in `square`, on whole pixels. Layered app icons paint consecutive colour runs in
-    /// document order; single-ink and catalog icons paint one silhouette. Empty runs paint no quad.
+    /// Paints the icon centred in `square`, on whole pixels inside it. Layered app icons paint consecutive colour runs
+    /// in document order; single-ink and catalog icons paint one silhouette. Empty runs paint no quad.
     /// An app icon's fill (`AppIcons::with_fills`) paints underneath in its own colour whatever the inks.
     pub(crate) fn paint_layers(&self, painter: &Painter, square: Rect, inks: LayerInks) {
+        self.paint_in(painter, square, inks, true);
+    }
+
+    /// Paints the icon as `paint_layers` does. With `fit` the icon stays inside `square`; without it, it keeps the
+    /// side `square`'s width rounds to.
+    fn paint_in(&self, painter: &Painter, square: Rect, inks: LayerInks, fit: bool) {
         let ctx = painter.ctx();
         let ppp = ctx.pixels_per_point();
-        let (px, stroke_px) = self.pixels(square.width(), ppp);
-        let side = px as f32 / ppp;
-        let min = (square.center() - vec2(side, side) / 2.0).round_to_pixels(ppp);
-        let rect = Rect::from_min_size(min, vec2(side, side));
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let (rect, px) = if fit { snapped(square, ppp) } else { centred(square, ppp) };
+        let full = (square.width() * ppp).round().max(1.0) as u32;
+        let (px, stroke_px) = self.pixels_of(px, full, ppp);
         if let Some((svg, [r, g, b, a])) = svg_set::fill_of(self.entry) {
             // The fill's key type keeps its texture apart from the layers'.
             let key = (self.entry, self.set, px, stroke_px, self.mirrored, true);
-            let texture = TextureCache::texture(ctx, key, || svg_set::rasterise_fill(svg, px));
-            let tint = Color32::from_rgba_unmultiplied(r, g, b, a);
-            crate::runtime::egui::textures::paint(painter, texture, rect, uv, tint, egui::CornerRadius::ZERO);
+            if let Some(tex) = TextureCache::packed_if(ctx, key, || Some(svg_set::rasterise_fill(svg, px))) {
+                let tint = Color32::from_rgba_unmultiplied(r, g, b, a);
+                crate::runtime::egui::textures::paint(painter, tex.id, rect, tex.uv(), tint, egui::CornerRadius::ZERO);
+            }
         }
         let paint = |layer, color| {
             let key = (self.entry, self.set, px, stroke_px, self.mirrored, layer);
             let drawn = || {
-                let image = self.layer(square.width(), ppp, layer);
+                let image = svg_set::rasterise_entry(self.entry, self.set, px, stroke_px as f32 / 64.0, self.mirrored, layer);
                 (!image.pixels.iter().all(|pixel| pixel.a() == 0)).then_some(image)
             };
-            let Some(texture) = TextureCache::texture_if(ctx, key, drawn) else {
+            let Some(tex) = TextureCache::packed_if(ctx, key, drawn) else {
                 return;
             };
-            crate::runtime::egui::textures::paint(painter, texture, rect, uv, color, egui::CornerRadius::ZERO);
+            crate::runtime::egui::textures::paint(painter, tex.id, rect, tex.uv(), color, egui::CornerRadius::ZERO);
         };
         match inks {
             LayerInks::Single(color) => paint(svg_set::Layer::Silhouette, color),
@@ -415,6 +446,31 @@ impl SvgIcon {
             }
         }
     }
+}
+
+/// The whole-pixel square centred on `square` at `ppp` whose side is `square`'s width rounded to pixels, with that
+/// side in pixels.
+fn centred(square: Rect, ppp: f32) -> (Rect, u32) {
+    let px = (square.width() * ppp).round().max(1.0);
+    let side = px / ppp;
+    let min = (square.center() - vec2(side, side) / 2.0).round_to_pixels(ppp);
+    (Rect::from_min_size(min, vec2(side, side)), px as u32)
+}
+
+/// The whole-pixel square an icon paints in for `square` at `ppp`, with its side in pixels. The side is `square`'s
+/// width rounded to pixels, but no more than the whole pixels inside `square` on either axis, and the square is
+/// centred and then moved so it stays inside them. A `square` that holds no whole pixel still paints one pixel, the one nearest its centre.
+fn snapped(square: Rect, ppp: f32) -> (Rect, u32) {
+    let (lo, hi) = ((square.min.to_vec2() * ppp).ceil(), (square.max.to_vec2() * ppp).floor());
+    let room = (hi - lo).min_elem().max(1.0);
+    let px = (square.width() * ppp).round().clamp(1.0, room);
+    let place = |center: f32, lo: f32, hi: f32| {
+        let at = (center * ppp - px / 2.0).round();
+        if hi - px >= lo { at.clamp(lo, hi - px) } else { at }
+    };
+    let center = square.center();
+    let min = pos2(place(center.x, lo.x, hi.x), place(center.y, lo.y, hi.y)) / ppp;
+    (Rect::from_min_size(min, vec2(px, px) / ppp), px as u32)
 }
 
 /// The inks an icon paints in; fixed parts retain their drawn colours in the layered look.

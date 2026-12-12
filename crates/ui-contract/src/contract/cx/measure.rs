@@ -97,9 +97,12 @@ impl<C: Component> MeasureCx<'_, C> {
     /// column that sizes its width from its content (which offers no room), it is `least`: a picture needs no width of
     /// its own, so it never sets that column's width, and the real run shows it across the width the column settles
     /// on. Offered less room than `least` (a panel at its narrowest width), it takes that room, down to the plot's
-    /// least height (`size.plot.height`, or `least` when that is smaller), so it stays inside its container.
+    /// least height (`size.plot.height`, or `least` when that is smaller), so it stays inside its container. A picture
+    /// the host sized to its content (`Sizing::Content`) is `least` whatever the room, so the units beside it in a row
+    /// take the rest.
     pub fn picture_width(&self, least: f32, most: f32) -> f32 {
-        match self.room.filter(|_| self.proposal != Proposal::Min) {
+        let content = self.resolved.sizing() == Some(crate::contract::Sizing::Content);
+        match self.room.filter(|_| self.proposal != Proposal::Min && !content) {
             Some(room) => room.clamp(least.min(self.tokens.size.plot.height), most.max(least)),
             None => least,
         }
@@ -141,7 +144,16 @@ impl<C: Component> MeasureCx<'_, C> {
 
     /// Lays `run` out `width` wide, for a text that paints in a band narrower than the room.
     pub fn layout_at(&self, run: &TextRun<'_>, width: f32) -> TextLayout {
-        run.layout(self.ui.ctx(), &self.text_env(), width)
+        let layout = run.layout(self.ui.ctx(), &self.text_env(), width);
+        // A text laid out at its scope's line length that broke a line there (not at a newline of its own) would take
+        // more of a column that settles wider: the column sweeps again across its width (`layout::LineBreaks`).
+        if let Some(line) = self.env.measure()
+            && (width - line).abs() <= 0.5
+            && layout.galley.rows.iter().rev().skip(1).any(|row| !row.ends_with_newline)
+        {
+            crate::layout::report_line_break(self.ui.ctx());
+        }
+        layout
     }
 
     /// `run`, a run that elides, laid out whole and its width at its readable least
@@ -187,6 +199,16 @@ impl<C: Component> MeasureCx<'_, C> {
         crate::contract::measure_under(child, self.ui, Some(id), proposal, Some(&under))
     }
 
+    /// The width the label `label` with `side` takes beside a child that `PaintUi::labelled_in_column` shows (`lead`
+    /// 0) or `PaintUi::labelled_in_column_after` shows with `lead` points kept free before it: the label column of the
+    /// group around the composite, which a measuring run reports the lead and the label to, or the lead and the
+    /// label's own width where no column is shared. The gap after it is the composite's to add.
+    pub fn label_column(&self, key: impl Hash + Debug, label: &Label, side: &crate::contract::SideLabel, lead: f32) -> f32 {
+        // The child is not known here: the column is capped as for a control of no least width.
+        let key = self.id.with(key).with("label");
+        crate::contract::label::caption_column(self.ui, self.scope, key, label, side, &self.under(), (lead, 0.0)).width
+    }
+
     fn under(&self) -> crate::contract::cx::Under {
         crate::contract::cx::Under::new(self.enabled_size.0, self.enabled_size.1)
     }
@@ -207,6 +229,36 @@ impl<C: Component> MeasureCx<'_, C> {
         crate::contract::run::measure_face(&mut face, self.ui, id, proposal, &self.under())
     }
 
+    /// The size `measure` gives, kept across passes: a later call of the same component with an equal `key` takes the
+    /// kept size and does not run `measure`. `key` holds what `measure` reads besides what the call keys on itself:
+    /// whether the proposal is `Min` (what [`face`](Self::face) reads of it), the resolved `enabled`, `size` and
+    /// sizing, the ink, the scope's style and inherited values, and egui's fonts. A `measure` that reads the room, or
+    /// more of the proposal than whether it is `Min`, feeds what it reads into `key`. A scope whose key cannot follow
+    /// its inputs (an item's facts, an inside label) keeps nothing, and `measure` runs on every call. Each component
+    /// keeps the sizes of its last two keys, so a component asked at its least and its ideal in turn keeps both. A
+    /// `measure` that reads the width of the column around it (`column_room`, `picture_size`) is not kept: a kept size
+    /// reads nothing.
+    pub fn kept(&self, key: impl Hash, measure: impl FnOnce() -> Vec2) -> Vec2 {
+        let (scope, follows) = self.scope.scope_key(self.ui.ctx());
+        if !follows {
+            return measure();
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        (scope, self.scope.key, self.ink, self.enabled_size, self.resolved.sizing.as_ref().map(std::mem::discriminant)).hash(&mut hasher);
+        (self.proposal == Proposal::Min).hash(&mut hasher);
+        let key = std::hash::Hasher::finish(&hasher);
+        let ctx = self.ui.ctx();
+        let fonts = ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used());
+        let pass = ctx.cumulative_pass_nr();
+        if let Some(size) = crate::runtime::egui::memory::with::<KeptMeasures, _>(ctx, |kept| kept.get(self.id, key, &fonts, pass)) {
+            return size;
+        }
+        let size = measure();
+        crate::runtime::egui::memory::with::<KeptMeasures, _>(ctx, |kept| kept.keep(self.id, KeptMeasure { key, fonts, size, used: pass }));
+        size
+    }
+
     /// The icon side of the component's size.
     pub fn icon(&self) -> f32 {
         self.env.control(self.resolved.size).icon
@@ -215,5 +267,53 @@ impl<C: Component> MeasureCx<'_, C> {
     /// The gap between the component's items.
     pub fn gap(&self) -> f32 {
         self.style.metrics().gap
+    }
+}
+
+/// Passes a kept size stays without being read.
+const KEPT_UNUSED_PASSES: u64 = 60;
+
+/// A size `MeasureCx::kept` keeps: the key it was measured under, egui's fonts then, and the pass that last read it.
+#[derive(Clone)]
+struct KeptMeasure {
+    key: u64,
+    fonts: egui::epaint::text::FontCacheRevision,
+    size: Vec2,
+    used: u64,
+}
+
+/// The sizes `MeasureCx::kept` keeps, by component: the last two keys of each, the newer first.
+#[derive(Default)]
+struct KeptMeasures {
+    by_id: egui::IdMap<[Option<KeptMeasure>; 2]>,
+    /// The pass of the last prune.
+    pass: u64,
+}
+
+impl KeptMeasures {
+    /// The size kept for `id` under `key` with `fonts`, marked read in `pass`.
+    fn get(&mut self, id: Id, key: u64, fonts: &egui::epaint::text::FontCacheRevision, pass: u64) -> Option<Vec2> {
+        if self.pass != pass {
+            self.pass = pass;
+            self.by_id.retain(|_, slots| {
+                for slot in slots.iter_mut() {
+                    if slot.as_ref().is_some_and(|kept| pass.saturating_sub(kept.used) >= KEPT_UNUSED_PASSES) {
+                        *slot = None;
+                    }
+                }
+                slots.iter().any(Option::is_some)
+            });
+        }
+        let kept = self.by_id.get_mut(&id)?.iter_mut().flatten().find(|kept| kept.key == key && kept.fonts == *fonts)?;
+        kept.used = pass;
+        Some(kept.size)
+    }
+
+    /// Keeps `kept` as `id`'s newest size; the older of its two goes.
+    fn keep(&mut self, id: Id, kept: KeptMeasure) {
+        let slots = self.by_id.entry(id).or_default();
+        let [first, second] = std::mem::take(slots);
+        let older = first.filter(|old| old.key != kept.key).or_else(|| second.filter(|old| old.key != kept.key));
+        *slots = [Some(kept), older];
     }
 }

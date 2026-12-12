@@ -7,7 +7,7 @@ use kurbo::{Point, Vec2};
 
 use super::{CornerEdit, CornerPoint, CornerRadii, CornerRef, CornerTarget};
 use crate::geometry::fillet::fillet;
-use craft_behavior::CanvasView;
+use crate::ui::object_view::ObjectView;
 
 /// A widget the pass shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,7 +46,7 @@ pub(super) fn widget_at(corner: &CornerPoint, radius: f64, inset_screen: f32, zo
 /// Whether `corner`'s widget shows: both its sides at least `min_side_screen` points long on the
 /// screen (the min side), and its inner angle (`2 * half_angle`, degrees) not wider than
 /// `hide_above` degrees (180 by default; VectorCraft's preference passes 177).
-pub(super) fn shown(corner: &CornerPoint, view: &CanvasView, min_side_screen: f32, hide_above: f64) -> bool {
+pub(super) fn shown(corner: &CornerPoint, view: &ObjectView, min_side_screen: f32, hide_above: f64) -> bool {
     // vectorcraft: crates/tools/src/corners.rs:23-25 (`MIN_INSET_PX` 10, `MIN_SIDE_PX` 30);
     // crates/engine/src/prefs.rs:60, :355 (`hide_corner_widget_above`, 177).
     let Some(f) = fillet(corner.prev, corner.vertex, corner.next, 1.0) else { return false };
@@ -57,7 +57,7 @@ pub(super) fn shown(corner: &CornerPoint, view: &CanvasView, min_side_screen: f3
 
 /// The widgets of `targets` the pass shows, in target order and corner order (the host lists the
 /// topmost target first).
-pub(super) fn widgets(targets: &[CornerTarget], view: &CanvasView, inset_screen: f32, min_side_screen: f32, hide_above: f64) -> Vec<Widget> {
+pub(super) fn widgets(targets: &[CornerTarget], view: &ObjectView, inset_screen: f32, min_side_screen: f32, hide_above: f64) -> Vec<Widget> {
     // pc: crates/ui-egui/src/tools/corner_radius.rs:322-327 (every corner of every target).
     let mut out = Vec::new();
     for target in targets {
@@ -66,7 +66,7 @@ pub(super) fn widgets(targets: &[CornerTarget], view: &CanvasView, inset_screen:
                 continue;
             }
             let radius = corner.radius.clamp(0.0, max_radius(corner));
-            let Some(centre) = widget_at(corner, radius, inset_screen, view.zoom) else { continue };
+            let Some(centre) = widget_at(corner, radius, inset_screen, view.zoom()) else { continue };
             let Some(f) = fillet(corner.prev, corner.vertex, corner.next, 1.0) else { continue };
             out.push(Widget { corner: CornerRef { target: target.key, corner: i }, at: view.to_screen(centre), step: f.step(), radius });
         }

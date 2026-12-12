@@ -1,5 +1,7 @@
 //! The pages of a settings document: StandardPage and PageInfo.
 
+use craft_i18n::Word;
+
 /// A page of the usual creative-app preferences, in its order, with the id (the top-level key of the settings struct
 /// that fills it) and English title each has. An app shows the pages it has settings for; [`PageInfo::new`] adds its
 /// own.
@@ -104,12 +106,22 @@ pub struct PageInfo {
     pub id: String,
     /// The English title; translated under `settingsPage.<id>`.
     pub title: String,
+    pub(super) search_words: Vec<Word>,
 }
 
 impl PageInfo {
     /// A page with the given id and English title.
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
-        Self { id: id.into(), title: title.into() }
+        Self { id: id.into(), title: title.into(), search_words: Vec::new() }
+    }
+
+    /// Additional labels and help text that should find this page in Search, including for a custom page.
+    ///
+    /// Search matches the English text and any translation. These words do not create settings rows.
+    #[must_use]
+    pub fn search_words(mut self, words: impl IntoIterator<Item = Word>) -> Self {
+        self.search_words.extend(words);
+        self
     }
 }
 

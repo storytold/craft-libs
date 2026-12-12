@@ -228,6 +228,8 @@ fn only_chunks_follow(src: &Src<'_>, from: u64) -> bool {
     let total = src.size();
     let mut pos = from;
     while pos < total {
+        #[cfg(test)]
+        tests::HEADERS_WALKED.with(|n| n.set(n.get() + 1));
         let (Some(id), Some(size)) = (src.tag(pos), src.le_u32(pos + 4)) else { return false };
         if !id.iter().all(|c| (0x20..0x7f).contains(c)) {
             return false;
@@ -395,4 +397,35 @@ pub(crate) fn parse(src: &Src<'_>) -> Result<WavParse> {
         data_start,
         data_len,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        /// How many chunk headers [`super::only_chunks_follow`] has looked at on this thread.
+        pub(super) static HEADERS_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Whether an empty `data` chunk is followed by chunks alone is decided by walking the rest of
+    /// the file. Doing that for every empty `data` chunk made parsing quadratic in their number;
+    /// only the first one is walked, so each chunk header after it is looked at once at most.
+    #[test]
+    fn many_empty_data_chunks_walk_the_rest_of_the_file_once() {
+        for (empty_data, junk) in [(3, 4), (30, 40)] {
+            let mut b = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0".to_vec();
+            b.extend_from_slice(&[1, 0, 1, 0, 0x80, 0xBB, 0, 0, 0, 0x77, 1, 0, 2, 0, 16, 0]);
+            b.extend_from_slice(&b"data\0\0\0\0".repeat(empty_data));
+            b.extend_from_slice(&b"junk\0\0\0\0".repeat(junk));
+            let n = (b.len() - 8) as u32;
+            b[4..8].copy_from_slice(&n.to_le_bytes());
+            HEADERS_WALKED.with(|n| n.set(0));
+            let WavParse::Native(layout) = parse(&Src::Slice(&b)).unwrap() else { panic!("a PCM WAV is read natively") };
+            assert_eq!(layout.data_len, 0, "{empty_data} data chunks, {junk} junk chunks");
+            let walked = HEADERS_WALKED.with(std::cell::Cell::get);
+            let following = empty_data - 1 + junk;
+            assert!(walked <= following, "walked {walked} headers with {following} chunks after the first data chunk");
+        }
+    }
 }

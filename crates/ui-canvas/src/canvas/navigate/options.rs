@@ -16,6 +16,8 @@ pub struct NavigationOptions {
     pub zoom_resizes_windows: bool,
     /// General, Zoom Clicked Point to Center: a Zoom tool click centres the clicked point. Off.
     pub zoom_clicked_point_to_center: bool,
+    /// A Zoom tool zoom-out click at the minimum steps up once. Off.
+    pub zoom_out_click_toggles_minimum: bool,
     /// Tools, Enable Flick Panning: a Hand drag released while moving glides on. On.
     pub flick_panning: bool,
     /// Tools, Overscroll: the view may scroll the document past the canvas edge. Off.
@@ -100,6 +102,7 @@ impl Default for NavigationOptions {
             animated_zoom: true,
             zoom_resizes_windows: false,
             zoom_clicked_point_to_center: false,
+            zoom_out_click_toggles_minimum: false,
             flick_panning: true,
             overscroll: false,
             scrubby_zoom: true,

@@ -1,7 +1,7 @@
 //! The stroke editor's dash fields: typing in the blank after the pattern adds an entry, clearing a later field ends
 //! the pattern there, and the first field never clears. Its Caps row on a solid closed path: disabled by default,
 //! enabled with `caps_on_closed`. Its labeled rows in a host's group: a label column of their own by default, the
-//! host group's with `host_labels`.
+//! host group's with `host_labels`. A change of its edit target: the typed value and the invalid edit it drops.
 
 use craft_draw::ui::stroke::{LineCap, StrokeEditor, StrokeSections, StrokeStyle};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
@@ -9,7 +9,7 @@ use craft_ui::form::{Field, FieldGroup};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use egui::{Key, Modifiers};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The panel editor over a style with `dashes`, and the style it writes through to.
@@ -151,4 +151,76 @@ fn round_cap_and_round_join_names_lead_to_their_own_actions() {
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(style.borrow().join, LineJoin::Round);
     assert_eq!(style.borrow().cap, LineCap::Round);
+}
+
+/// The two styles of [`targeted_editor`], each its own edit target.
+type Styles = Rc<RefCell<[StrokeStyle; 2]>>;
+
+/// The panel editor over two styles, each its own edit target, showing the one `target` holds, and the styles it
+/// writes through to.
+fn targeted_editor(styles: [StrokeStyle; 2]) -> (Fixture, Rc<Cell<usize>>, Styles) {
+    let target = Rc::new(Cell::new(0));
+    let styles = Rc::new(RefCell::new(styles));
+    let (shown_target, shown) = (Rc::clone(&target), Rc::clone(&styles));
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let mut styles = shown.borrow_mut();
+        let _ = StrokeEditor::new("Stroke", Bind::bound(&mut styles[current])).sections(StrokeSections::PANEL).edit_target(current).show(ui);
+    });
+    fixture.settle();
+    (fixture, target, styles)
+}
+
+/// A number field whose edit target changes drops the value typed for the old target, even when the new target has
+/// the same value, and keeps the focus: the next value typed goes to the new target.
+#[trial]
+fn changing_the_edit_target_drops_a_number_fields_typed_value() {
+    type Read = fn(&StrokeStyle) -> f32;
+    let fields: [(&str, Read); 4] =
+        [("Miter limit", |s| s.miter_limit), ("Dash 1", |s| s.dashes[0]), ("Gap 1", |s| s.dashes[1]), ("Dash offset", |s| s.dash_offset)];
+    for (label, read) in fields {
+        let style = StrokeStyle { dashes: vec![12.0, 12.0], ..StrokeStyle::default() };
+        let (mut fixture, target, styles) = targeted_editor([style.clone(), style]);
+        let before = read(&styles.borrow()[0]);
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the editor shows {label}"));
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("3+").settle();
+        assert!(fixture.texts().iter().any(|text| text.text.starts_with("3+")), "{label} shows the typed value");
+        let focus = fixture.focused();
+
+        target.set(1);
+        fixture.settle();
+        assert_eq!(fixture.focused(), focus, "{label} keeps the focus");
+        assert!(!fixture.texts().iter().any(|text| text.text.starts_with("3+")), "{label} drops the typed value");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("5").key(Key::Enter, Modifiers::NONE).settle();
+        let styles = styles.borrow();
+        assert_eq!((read(&styles[0]), read(&styles[1])), (before, 5.0), "{label}: the new target takes 5, not 3+5");
+    }
+}
+
+/// An invalid edit the editor keeps showing for one target is dropped when the target changes, even when the new
+/// target has the same style, and does not come back with the first target: each next edit is built from its target's
+/// style.
+#[trial]
+fn changing_the_edit_target_drops_an_invalid_edit() {
+    let style = StrokeStyle { dashes: vec![1.0], ..StrokeStyle::default() };
+    let (mut fixture, target, styles) = targeted_editor([style.clone(), style]);
+    // Arrow Down takes the only dash to 0, a pattern with no length: the editor shows it and reports nothing.
+    let dash = fixture.by_label("Dash 1").expect("the editor shows Dash 1");
+    fixture.click(&dash).key(Key::ArrowDown, Modifiers::NONE).settle();
+    let invalid = |fixture: &Fixture| fixture.texts().iter().any(|text| text.text.starts_with("Use finite lengths"));
+    assert!(invalid(&fixture), "the editor names the invalid edit");
+    assert_eq!(styles.borrow()[0].dashes, [1.0], "the invalid edit is not reported");
+
+    target.set(1);
+    fixture.settle();
+    assert!(!invalid(&fixture), "the new target shows no invalid edit");
+    target.set(0);
+    fixture.settle();
+    assert!(!invalid(&fixture), "the first target does not get the dropped edit back");
+    type_into(&mut fixture, "Gap 1", "3");
+    target.set(1);
+    fixture.settle();
+    type_into(&mut fixture, "Gap 1", "2");
+    let styles = styles.borrow();
+    assert_eq!((styles[0].dashes.clone(), styles[1].dashes.clone()), (vec![1.0, 3.0], vec![1.0, 2.0]), "each target keeps its dash");
 }

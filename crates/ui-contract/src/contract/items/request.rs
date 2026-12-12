@@ -16,7 +16,8 @@ impl<K> Default for RenameRequests<K> {
 
 /// Asks the collection `collection` (the id it is built with, `Props::id`) to start renaming the item `key`. At its
 /// next item step the lead moves to the item, the item is revealed and its rename field opens, as for the rename
-/// key. A request for a key the source lacks, or for a collection that cannot rename the item, is dropped. A second
+/// key. A request for a key the source lacks, for an item that is not shown (inside a closed group), or for a
+/// collection that cannot rename the item, is dropped and not retried; open the item's group first. A second
 /// request for the same collection replaces the first.
 pub fn request_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id, key: &K) {
     if !crate::runtime::measure::effect(ctx, "request_rename") {
@@ -67,17 +68,28 @@ pub(super) fn peek_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, colle
     store::Service::<RenameRequests<K>>::run(ctx, |requests| requests.0.iter().find(|(id, _)| *id == collection).and_then(|(_, key)| key.clone()))
 }
 
-/// The lead's position as the item step left it at the end of its last pass.
+/// Whether a rename asked of `collection` (`request_rename` with a key of type `K`) waits for the collection to take
+/// it: the collection's item step has not run since (one left no room shows nothing and runs none).
+pub fn rename_pending<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) -> bool {
+    peek_rename::<K>(ctx, collection).is_some()
+}
+
+/// The lead's position as the item step left it at the end of its last pass, the room the rows' view had to spare
+/// around the row it keeps in view (`lead_slack`), and the pass that recorded them.
 #[derive(Clone, Copy)]
-struct LeadFact(Option<usize>);
+struct LeadFact {
+    at: Option<usize>,
+    slack: Option<f32>,
+    pass: u64,
+}
 
 fn lead_slot(collection: Id) -> Id {
     crate::runtime::memory::sub(collection, "lead_position")
 }
 
-pub(super) fn record_lead(ctx: &Context, collection: Id, at: Option<usize>) {
+pub(super) fn record_lead(ctx: &Context, collection: Id, at: Option<usize>, slack: Option<f32>) {
     let slot = lead_slot(collection);
-    store::put(ctx, slot, LeadFact(at));
+    store::put(ctx, slot, LeadFact { at, slack, pass: crate::runtime::pointer::pass_of(ctx) });
     crate::runtime::memory::adopt::<LeadFact>(ctx, collection, slot);
 }
 
@@ -85,5 +97,16 @@ pub(super) fn record_lead(ctx: &Context, collection: Id, at: Option<usize>) {
 /// none. It reads what the collection recorded, so code outside a pass (an inspector, an automation query) reads it
 /// too.
 pub fn lead_position(ctx: &Context, collection: Id) -> Option<usize> {
-    store::peek_clone::<LeadFact>(ctx, lead_slot(collection)).and_then(|fact| fact.0)
+    store::peek_clone::<LeadFact>(ctx, lead_slot(collection)).and_then(|fact| fact.at)
+}
+
+/// How much taller the view of the scrolling collection `collection` was in this pass than the row it keeps in view
+/// (the row being renamed, else the lead, else the first row), negative by as much as the view fell short of showing
+/// it whole. `None` for a collection that does not scroll or has no rows, and for one whose item step has not run in
+/// this pass (one left no room shows nothing and runs none). A host that squeezes the collection (a capped layer whose
+/// fixed parts take its room) gives it what it lacks, so a rename or a reveal has its row to show and focus.
+pub fn lead_slack(ctx: &Context, collection: Id) -> Option<f32> {
+    store::peek_clone::<LeadFact>(ctx, lead_slot(collection))
+        .filter(|fact| fact.pass == crate::runtime::pointer::pass_of(ctx))
+        .and_then(|fact| fact.slack)
 }

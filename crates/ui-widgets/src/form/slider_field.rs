@@ -4,13 +4,13 @@
 pub(crate) mod stories;
 
 use crate::contract::{
-    Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome, PaintUi, Props as _, Role,
-    SideLabel, Sizing, Validity, WordSetCx as _,
+    Access, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome, PaintUi,
+    Props as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
 };
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::style::{ComponentStyle, StyleCx};
-use crate::text::{NumberField, RangeAlert};
+use crate::text::{NumberField, RangeAlert, UnitPlacement};
 use crate::value_drag::{Slider, SliderScale, SliderThumb, TrackFace, TrackPress};
 use craft_behavior::{Flow, Metrics, Mixed, NumberCodec, Proposal, Sense, decimals_for_step};
 use egui::{Rect, Response, Vec2, pos2};
@@ -77,7 +77,8 @@ pub struct SliderFieldStyle {
 /// it was. A scrub keeps the step's precision even when the field shows fewer places, so a field showing whole numbers
 /// over a hundredth step still moves by hundredths. The field and the slider are Tab stops in the order they are read:
 /// the field then the slider when stacked, the slider then the field when inline. Clicking the label focuses the number
-/// field in either layout. A log, power or custom scale curves only the track: field, typing and steps stay in model units.
+/// field in either layout. A log, power, table or custom scale curves only the track: field, typing and steps stay in
+/// model units.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct SliderField<'a> {
     #[common]
@@ -107,6 +108,10 @@ pub struct SliderField<'a> {
     /// Preserve finite f32 numbers in the numeric child instead of its decimal step grid.
     #[prop]
     round_trip_f32: bool,
+    /// The range's end and its start are the same value (a hue in degrees): a host that writes the end back as the
+    /// start has not changed the value under a drag of the slider, which goes on.
+    #[prop(flag)]
+    wraps: bool,
     /// The decimals the number field shows: its own look (the default), exactly the step's, or exactly a fixed count,
     /// a percent included ("66.70" with a step of 0.01, not the percent look's "66.7"). Typed values snap to the step as
     /// they do without it.
@@ -162,6 +167,10 @@ pub struct SliderField<'a> {
     /// row, the Color panel's channels) instead of the number cell, and the slider takes the room it leaves.
     #[prop]
     field_sizing: Option<Sizing>,
+    /// The number field's look (`NumberField::look`): its own fill and edge (the default), or inline, the value as text in the value
+    /// colour with its frame shown only while it has focus (a grading panel's rows).
+    #[prop]
+    field_look: crate::text::FieldLook,
     /// The marks under the slider's track: one list, the last of `marks` and `marks_labelled` wins.
     marks: Option<FieldMarks>,
     /// The slider asks for a short length ([`Slider::short`]): with a content-sized number field, the line is as wide as
@@ -184,10 +193,18 @@ pub struct SliderField<'a> {
     /// in a whole-number field is 2. A slider drag or a step is unchanged.
     #[prop(flag)]
     truncate_typed: bool,
-    /// The number field's width from this pass's measure (its `Proposal::Ideal` call, which runs before `paint`).
-    field_width: f32,
+    /// The target of the number field's edit ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
+    /// Leave the number field empty and omit the slider thumb and fill while this row is disabled.
+    /// The bound value is retained and shown normally when the row is enabled again.
+    #[prop(flag)]
+    blank_when_disabled: bool,
+    /// The number field's size from this pass's measure, which runs before `paint`.
+    field_size: Vec2,
     /// The field's range alert of this pass, which `finish` reports.
     out_of_range: Option<RangeAlert>,
+    /// The field refused a typed entry that is not a number this pass, which `finish` reports.
+    rejected: bool,
 }
 
 /// What a slider field reports: the edit of its value and its field's range alert.
@@ -198,6 +215,8 @@ pub struct SliderFieldOutput {
     /// A value typed into the field outside the range and clamped, in the pass it committed; never for a slider drag
     /// or a step.
     pub out_of_range: Option<RangeAlert>,
+    /// Enter committed text in the field that is not a number, in that pass; the value stays.
+    pub rejected: bool,
 }
 
 impl Deref for SliderFieldOutput {
@@ -235,6 +254,7 @@ impl<'a> SliderField<'a> {
             step: None,
             typed_decimals: None,
             round_trip_f32: false,
+            wraps: false,
             field_decimals: FieldDecimals::Look,
             wheel_step: None,
             track_press: TrackPress::OnRelease,
@@ -249,14 +269,18 @@ impl<'a> SliderField<'a> {
             track_face: None,
             thumb: SliderThumb::Round,
             field_sizing: None,
+            field_look: crate::text::FieldLook::default(),
             marks: None,
             short: false,
             typed_range: None,
             select_on_focus: false,
             explicit_plus: false,
             truncate_typed: false,
-            field_width: 0.0,
+            edit_target: None,
+            blank_when_disabled: false,
+            field_size: Vec2::ZERO,
             out_of_range: None,
+            rejected: false,
         }
         .label(label)
     }
@@ -275,6 +299,17 @@ impl<'a> SliderField<'a> {
         self
     }
 
+    /// Identifies the target of the number field's edit, for a control reused across drawings or selections
+    /// ([`NumberField::edit_target`]). Changing the key discards a value typed into the field and not yet committed,
+    /// with its editor Undo/Redo and input-method composition, even when the two bound values are equal, so a later
+    /// Enter or blur does not commit it to the new target. The field keeps its identity and focus. It also cancels a
+    /// drag on the slider (`CancelReason::HostChanged`), so the rest of that press does not change the new target.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
+    }
+
     /// What the children are built from, apart from the binding and the track face.
     fn look(&self) -> Look {
         Look {
@@ -287,6 +322,7 @@ impl<'a> SliderField<'a> {
             step: self.step,
             typed_decimals: self.typed_decimals,
             round_trip_f32: self.round_trip_f32,
+            wraps: self.wraps,
             field_decimals: self.field_decimals,
             wheel_step: self.wheel_step,
             scrub_step: self.scrub_step,
@@ -300,11 +336,14 @@ impl<'a> SliderField<'a> {
             thumb: self.thumb,
             reset: self.value.reset_value().copied(),
             field_sizing: self.field_sizing,
+            field_look: self.field_look,
             marks: self.marks.clone(),
             short: self.short,
             select_on_focus: self.select_on_focus,
             explicit_plus: self.explicit_plus,
             truncate_typed: self.truncate_typed,
+            edit_target: self.edit_target,
+            blank: false,
         }
     }
 }
@@ -330,6 +369,7 @@ struct Look {
     step: Option<f64>,
     typed_decimals: Option<usize>,
     round_trip_f32: bool,
+    wraps: bool,
     field_decimals: FieldDecimals,
     wheel_step: Option<f64>,
     scrub_step: Option<f64>,
@@ -344,11 +384,14 @@ struct Look {
     /// The reset value of the composite's own binding, which both children restore on a double click.
     reset: Option<f64>,
     field_sizing: Option<Sizing>,
+    field_look: crate::text::FieldLook,
     marks: Option<FieldMarks>,
     short: bool,
     select_on_focus: bool,
     explicit_plus: bool,
     truncate_typed: bool,
+    edit_target: Option<egui::IdSalt>,
+    blank: bool,
 }
 
 /// The composite's check, which its children check their values with.
@@ -361,7 +404,8 @@ impl Look {
     }
 
     fn field_step(&self) -> f64 {
-        self.set_step().unwrap_or(if (self.range.end() - self.range.start()).abs() <= SHORT_RANGE { SHORT_STEP } else { LONG_STEP })
+        let range = self.numeric_range.as_ref().unwrap_or(&self.range);
+        self.set_step().unwrap_or(if (range.end() - range.start()).abs() <= SHORT_RANGE { SHORT_STEP } else { LONG_STEP })
     }
 
     /// `shown` held to the track's range, in either order of its ends: a value typed past the track (inside
@@ -377,7 +421,7 @@ impl Look {
     /// The slider showing `shown`. Its check is the composite's, so a value the composite refuses or warns about
     /// looks invalid or warned on the slider too, and a value it fixes is fixed before the composite adopts it.
     fn slider<'c>(&self, name: &Label, shown: Mixed<f64>, check: Check<'c>, face: Option<TrackFace<'c>>) -> Slider<'c> {
-        let mut bind = Bind::given(shown);
+        let mut bind = Bind::given(if self.blank { Mixed::Mixed } else { shown });
         if let Some(reset) = self.reset {
             bind = bind.reset(reset);
         }
@@ -388,10 +432,16 @@ impl Look {
             .track_press(self.track_press)
             .scale(self.scale)
             .fill(self.fill)
+            .wraps(self.wraps)
             .thumb(self.thumb)
             .short(self.short)
             .label(name.clone())
             .pointer_modifiers(self.pointer_modifiers);
+        let slider = match self.edit_target {
+            Some(target) => slider.edit_target(target),
+            None => slider,
+        };
+        let slider = if self.blank { slider.hide_empty_thumb() } else { slider };
         let slider = match self.pointer_model_step {
             Some(step) => slider.pointer_model_step(step),
             None => slider,
@@ -428,9 +478,10 @@ impl Look {
     /// The number field showing `shown`, with the composite's check as the slider has it. `length_scale` is
     /// [`Look::length_scale`]'s answer.
     fn field<'c>(&self, name: &Label, shown: Mixed<f64>, check: Check<'c>, length_scale: Option<f64>) -> NumberField<'c> {
-        let number = match shown {
-            Mixed::Same(value) => Mixed::Same(Some(value)),
-            Mixed::Mixed => Mixed::Mixed,
+        let number = match (self.blank, shown) {
+            (true, _) => Mixed::Same(None),
+            (false, Mixed::Same(value)) => Mixed::Same(Some(value)),
+            (false, Mixed::Mixed) => Mixed::Mixed,
         };
         let mut bind = Bind::given(number);
         if let Some(reset) = self.reset {
@@ -490,8 +541,8 @@ impl Look {
         self.finish_field(field)
     }
 
-    /// `field` with the parts a length field and a plain one share: the scrub rate and reader, focus selection, sizing
-    /// and the unit text.
+    /// `field` with the parts a length field and a plain one share: the scrub rate and reader, focus selection, the edit
+    /// target, sizing and the unit text.
     fn finish_field<'c>(&self, field: NumberField<'c>) -> NumberField<'c> {
         let field = match self.scrub_step {
             Some(rate) => field.scrub_step(rate),
@@ -504,14 +555,20 @@ impl Look {
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };
+        let field = field.look(self.field_look);
+        let field = match self.edit_target {
+            Some(target) => field.edit_target(target),
+            None => field,
+        };
         let field = match self.field_sizing {
             Some(sizing) => field.sizing(sizing),
             None => field,
         };
-        match &self.unit {
+        let field = match &self.unit {
             Some(unit) => field.unit(unit.clone()),
             None => field,
-        }
+        };
+        if self.blank { field.unit_placement(UnitPlacement::After) } else { field }
     }
 }
 
@@ -554,15 +611,23 @@ impl Component for SliderField<'_> {
         if self.key_policy.is_some_and(ScalarKeyPolicy::is_valid) { Sense::HOVER } else { Sense::empty() }
     }
 
+    /// The field's key names its slider, the node with the value (`<key>`, its track `<key>.track`); the number field
+    /// is `<key>.field`.
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if cx.resolved.automation_key.is_some() {
+            access.key_moved();
+        }
+    }
+
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let shown = shown_of(cx.value());
         let name = cx.label();
         let look = self.look();
         let slider = cx.child("slider", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Ideal);
         let field = cx.child("field", &mut look.field(&name, shown, None, look.length_scale(&cx.env)), Proposal::Ideal);
-        if cx.proposal == Proposal::Ideal {
-            self.field_width = field.x;
-        }
+        // The field is measured at its ideal under any proposal (a label after the control measures it at its least),
+        // so every measure records the size `paint` gives it.
+        self.field_size = field;
         match self.layout {
             SliderFieldLayout::Inline => Vec2::new(slider.x + cx.style.inline_gap + field.x, slider.y.max(field.y)),
             SliderFieldLayout::Stacked => Vec2::new(slider.x.max(cx.style.width), cx.style.row.max(field.y) + cx.gap() + slider.y),
@@ -575,7 +640,8 @@ impl Component for SliderField<'_> {
 
     /// A host that keeps the value in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &f64, host: &f64) -> bool {
-        if self.round_trip_f32 { (*proposed as f32) == (*host as f32) } else { craft_behavior::same_in_f32(*proposed, *host) }
+        let same = |a: f64, b: f64| if self.round_trip_f32 { (a as f32) == (b as f32) } else { craft_behavior::same_in_f32(a, b) };
+        same(*proposed, *host) || (self.wraps && same(*proposed, *self.range.end()) && same(*host, *self.range.start()))
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -597,12 +663,12 @@ impl Component for SliderField<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let shown = shown_of(cx.value());
         let name = cx.label();
-        let look = self.look();
+        let look = Look { blank: self.blank_when_disabled && !cx.resolved.enabled, ..self.look() };
         let (track, field) = match self.layout {
             // The field takes the width its own measure gives: a number cell, or its widest value and unit when
             // content-sized, which in a column group are the group's widest. So every row of the column ends its slider
             // at one place.
-            SliderFieldLayout::Inline => arrange(cx.rect.size(), cx.style.inline_gap, self.field_width),
+            SliderFieldLayout::Inline => arrange(cx.rect.size(), cx.style.inline_gap, self.field_size),
             SliderFieldLayout::Stacked => stack(cx.rect.size(), cx.style.metrics.gap, cx.style.row),
         };
         let flow = Flow::new(cx.rect, cx.env.direction().is_rtl());
@@ -616,6 +682,10 @@ impl Component for SliderField<'_> {
         // A read-only field's track is read-only too: no press on it edits the value, whatever `track_press` is, and an
         // inert composite arms no first-Down gesture in its child for a later writable release.
         let slider = look.slider(&name, look.on_track(shown), Some(bind.check_of()), face).read_only(cx.resolved.read_only);
+        let (slider, field_view) = match cx.resolved.automation_key {
+            Some(key) => (slider.automation_key(key), field_view.automation_key(crate::runtime::access::part_key(key, "field"))),
+            None => (slider, field_view),
+        };
         let (typed, dragged) = match self.layout {
             // The label step puts the caption at the line's start and the field in the number cell at its end.
             SliderFieldLayout::Stacked => {
@@ -644,6 +714,7 @@ impl Component for SliderField<'_> {
             }
         };
         self.out_of_range = typed.out_of_range.clone();
+        self.rejected = typed.rejected;
         let start = *self.range.start();
         cx.adopt(&typed, &start, |value, mine| {
             if let Some(value) = value {
@@ -663,7 +734,7 @@ impl Component for SliderField<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> SliderFieldOutput {
-        SliderFieldOutput { edit: cx.edit_response(), out_of_range: self.out_of_range }
+        SliderFieldOutput { edit: cx.edit_response(), out_of_range: self.out_of_range, rejected: self.rejected }
     }
 }
 
@@ -673,12 +744,13 @@ fn shown_of(shown: Option<&f64>) -> Mixed<f64> {
 }
 
 /// The slider's and the number field's rects in a room of `size`, in logical coordinates from the start edge: the
-/// field at the end, the slider in the room before it.
-fn arrange(size: Vec2, gap: f32, field_width: f32) -> (Rect, Rect) {
-    let field = field_width.min(size.x);
+/// field at the end, the slider in the room before it. The field keeps its own height on the line's top, where the
+/// slider's track runs, so a slider with captioned marks under its track does not stretch the field over them.
+fn arrange(size: Vec2, gap: f32, field_size: Vec2) -> (Rect, Rect) {
+    let field = field_size.x.min(size.x);
     let track = (size.x - field - gap).max(0.0);
-    let rect = |x: f32, width: f32| Rect::from_min_size(pos2(x, 0.0), Vec2::new(width, size.y));
-    (rect(0.0, track), rect(size.x - field, field))
+    let height = if field_size.y > 0.0 { field_size.y.min(size.y) } else { size.y };
+    (Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(track, size.y)), Rect::from_min_size(pos2(size.x - field, 0.0), Vec2::new(field, height)))
 }
 
 /// The first line's and the slider's rects in a room of `size`, in logical coordinates from the start edge: a line of

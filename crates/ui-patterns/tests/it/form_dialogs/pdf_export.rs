@@ -204,6 +204,76 @@ fn custom_flattener_options_mark_the_preset_as_modified() {
     assert!(painted(&fixture, "Mine") && !painted(&fixture, "Mine (modified)"), "without them: {:?}", fixture.texts());
 }
 
+/// Advanced's note that the preset flattens transparency shows where the file has none (PDF 1.3, PDF/X-1a, PDF/X-3)
+/// and the Flattener preset takes input, not where the file keeps transparency.
+#[trial]
+fn the_flattener_note_shows_only_where_the_file_is_flattened() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(10);
+    assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "section", json!("advanced")), Ok(()));
+    let note = "PDF 1.3 files have no transparency: the preset flattens it.";
+    for (standard, compatibility) in [("none", "1.7"), ("pdfX4", "1.6"), ("none", "1.3"), ("pdfX1a", "1.3"), ("pdfX3", "1.3")] {
+        for (field, value) in [("standard", standard), ("compatibility", compatibility)] {
+            assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, field, json!(value)), Ok(()), "{field} {value}");
+        }
+        fixture.idle(4);
+        let flattens = host.borrow_mut().get_mut::<HostedPdfExport>().expect("open").settings().pdf13();
+        let noted = fixture.texts().iter().any(|run| run.text == note);
+        assert_eq!(noted, flattens, "{standard} at {compatibility}: {:?}", fixture.texts());
+    }
+}
+
+/// The rows over the section list share one label column, and so do a section's rows in all its groups: the captions
+/// end at one edge, where the controls start.
+#[trial]
+fn the_rows_of_a_section_share_one_label_column() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(10);
+    let sections: [(&str, &[&str]); 4] = [
+        ("general", &["Preset", "Standard", "Compatibility"]),
+        ("output", &["Color conversion", "Destination", "Output intent profile", "Registry name"]),
+        ("advanced", &["Subset fonts below", "Overprint", "Flattener preset"]),
+        ("security", &["Open password", "Permissions password", "Printing allowed"]),
+    ];
+    for (section, captions) in sections {
+        assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "section", json!(section)), Ok(()));
+        fixture.idle(6);
+        let end = |name: &str| {
+            let run = fixture.texts().iter().find(|run| run.text.trim_end_matches(':') == name).map(|run| run.rect.max.x);
+            run.unwrap_or_else(|| panic!("{section}: the caption {name:?} is painted: {:?}", fixture.texts()))
+        };
+        let first = end(captions[0]);
+        for name in &captions[1..] {
+            assert!((end(name) - first).abs() <= 1.0, "{section}: {name:?} ends at {}, {:?} at {first}", end(name), captions[0]);
+        }
+    }
+}
+
+/// "of characters used" reads on from the subset field, on its line.
+#[trial]
+fn the_subset_fields_suffix_stands_after_the_field() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(10);
+    assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "section", json!("advanced")), Ok(()));
+    fixture.idle(6);
+    let field = fixture.by_label("Subset fonts below").expect("the subset field").rect;
+    let suffix = fixture.texts().iter().find(|run| run.text == "of characters used").map(|run| run.rect).expect("the suffix is painted");
+    assert!(suffix.min.x >= field.max.x, "the suffix starts after the field: {suffix:?} {field:?}");
+    assert!((suffix.center().y - field.center().y).abs() <= 3.0, "on its line: {suffix:?} {field:?}");
+}
+
 #[trial]
 fn summary_text_writes_lf_whatever_the_values_hold() {
     let words = Rc::new(RefCell::new(None));

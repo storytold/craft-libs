@@ -1,6 +1,7 @@
 //! [`ColorStrip`]: one component of a colour along a vertical strip, the others fixed.
 
 use super::channels::{QUANTIZE_CELLS, channel_range, channel_step, quantized, settled, snapped};
+use super::picker::value::hue_wrapped;
 use crate::AreaMode;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_until_changed, step_value};
 use craft_behavior::{Axis, Insets, Metrics, NavMove, PartKey, Sense, ValueDrag};
@@ -161,6 +162,13 @@ impl Component for ColorStrip<'_> {
 
     fn bind(&mut self) -> Option<BindMut<'_, ModelValues>> {
         Some(self.values.reborrow())
+    }
+
+    /// A picker shows a hue of 360° as 0°, the same colour: a drag above the strip's top end that the host wrote back
+    /// as 0° is still the gesture's own value, not a change of the host's.
+    fn same_value(&self, proposed: &ModelValues, host: &ModelValues) -> bool {
+        let model = self.mode.model();
+        proposed == host || hue_wrapped(proposed, model) == hue_wrapped(host, model)
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {

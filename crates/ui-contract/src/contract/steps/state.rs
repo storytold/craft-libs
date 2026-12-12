@@ -49,6 +49,9 @@ pub(crate) fn value_flags<C: Component>(comp: &C, cx: &Cx<'_, C>) -> Flags {
     if cx.core.resolved.selected == Some(true) {
         flags |= Flags::SELECTED;
     }
+    if cx.core.resolved.live == crate::contract::Live::Recording {
+        flags |= Flags::RECORDING;
+    }
     if shown_bool(cx) == Some(true) {
         flags |= Flags::CHECKED;
     }

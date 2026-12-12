@@ -35,6 +35,18 @@ const STRIP: PartKey = PartKey::new("strip");
 /// The colour of a HUD whose binding shows none.
 const BLACK: Srgba = Srgba::rgb(0.0, 0.0, 0.0);
 
+/// `color` in the HUD's model, with `hue` in place of the hue of a colour that has none: a grey, black or white
+/// (saturation or brightness under 1 of 100, as the Color panel reads a grey).
+fn values_of(color: Srgba, hue: Option<f32>) -> ModelValues {
+    let mut values = MODE.model().from_srgb(color);
+    if let Some(hue) = hue
+        && (values.values[1] < 1.0 || values.values[2] < 1.0)
+    {
+        values.values[0] = hue;
+    }
+    values
+}
+
 /// The sizes of the HUD's content, from tokens, so that nothing is measured in an earlier pass: the area is a plot
 /// square, the strip stands to its right.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,7 +101,9 @@ fn origin(tokens: &UiTokens, at: Pos2, start: Option<Srgba>) -> Pos2 {
 /// (a rerun pass of the frame has no move and picks nothing); no pick while the pointer is still `at`; one gesture
 /// per open; Escape or `held(false)` commits and closes.
 ///
-/// The host shows the HUD while its press is held and stops showing it once `closed` is reported.
+/// The host shows the HUD while its press is held and stops showing it once `closed` is reported. A host that keeps
+/// the reported `hue` and gives it back through [`ColorHud::hue`] keeps the hue of a grey, black or white: across opens,
+/// and through a gesture that reaches saturation or brightness 0.
 #[must_use = "show the HUD with `show`"]
 #[derive(Pattern)]
 pub struct ColorHud<'a> {
@@ -98,13 +112,14 @@ pub struct ColorHud<'a> {
     color: Bind<'a, Srgba>,
     start: Option<Srgba>,
     held: bool,
+    hue: Option<f32>,
     edge_crossing: bool,
 }
 
 impl<'a> ColorHud<'a> {
     /// A HUD named `label` at `at` over `color`.
     pub fn new(label: impl Into<Label>, at: Pos2, color: Bind<'a, Srgba>) -> Self {
-        ColorHud { label: label.into(), at, color, start: None, held: true, edge_crossing: false }
+        ColorHud { label: label.into(), at, color, start: None, held: true, hue: None, edge_crossing: false }
     }
 
     /// The colour under `at` when the host's press began; the popover is placed so this colour's point sits at `at`.
@@ -120,6 +135,13 @@ impl<'a> ColorHud<'a> {
         self
     }
 
+    /// The hue, from 0 to 360, the HUD shows and picks in while the colour has none (a grey, black or white): the hue
+    /// last picked. Without it such a colour shows hue 0.
+    pub fn hue(mut self, hue: f32) -> Self {
+        self.hue = Some(hue);
+        self
+    }
+
     /// Picks saturation and brightness where the pointer leaves the square. Hue picks only on the painted strip,
     /// excluding its first and last screen pixel rows.
     pub fn with_edge_crossing(mut self) -> Self {
@@ -129,26 +151,27 @@ impl<'a> ColorHud<'a> {
 
     /// Draws the HUD.
     pub fn show(self, ui: &mut Ui) -> ColorHudOutput {
-        let ColorHud { label, at, mut color, start, held, edge_crossing } = self;
+        let ColorHud { label, at, mut color, start, held, hue, edge_crossing } = self;
+        let mut shown = hue.unwrap_or(0.0);
         let origin = origin(&Env::of(ui).tokens, at, start);
-        let shown = Popover::new(label.clone(), Bind::given(true)).at_point(origin).initial_focus(Initial::First).show(ui, |ui, body| {
+        let popover = Popover::new(label.clone(), Bind::given(true)).at_point(origin).initial_focus(Initial::First).show(ui, |ui, body| {
             // A released press closes the HUD; the pick below commits in this same pass.
             if !held {
                 body.request_close();
             }
             let live = held && body.is_open();
-            let edit = HudPick::new(label.clone(), color.reborrowed(), at, live, edge_crossing).show(ui);
+            let edit = HudPick::new(label.clone(), color.reborrowed(), at, live, hue, &mut shown, edge_crossing).show(ui);
             // A commit while the press is held is Escape's: the picked colour stays and the popover closes.
             if held && (&edit.events).into_iter().any(|event| matches!(event, EditEvent::Commit { .. })) {
                 body.request_close_as(CloseReason::Escape);
             }
             edit
         });
-        let events = match shown.inner {
+        let events = match popover.inner {
             Some(edit) => edit.events,
             None => EditEvents::new(),
         };
-        ColorHudOutput { response: shown.output.response, events, closed: shown.output.closed }
+        ColorHudOutput { response: popover.output.response, events, closed: popover.output.closed, hue: shown }
     }
 }
 
@@ -162,6 +185,9 @@ pub struct ColorHudOutput {
     pub events: EditEvents<Srgba>,
     /// Why it closed this pass.
     pub closed: Option<CloseReason>,
+    /// The hue, from 0 to 360, the HUD shows after this pass: the colour's own, the one given through
+    /// [`ColorHud::hue`] while the colour has none, or the one the pointer picked on the strip.
+    pub hue: f32,
 }
 
 impl Outcome for ColorHudOutput {
@@ -278,12 +304,21 @@ struct HudPick<'a> {
     at: Pos2,
     /// Whether the press is held and the popover open.
     live: bool,
+    /// The hue to show while the colour has none.
+    hue: Option<f32>,
+    /// The hue shown after this pass, reported to the host.
+    shown: &'a mut f32,
     edge_crossing: bool,
 }
 
 impl<'a> HudPick<'a> {
-    fn new(label: impl Into<Label>, color: Bind<'a, Srgba>, at: Pos2, live: bool, edge_crossing: bool) -> Self {
-        HudPick { common: Common::new(), color, at, live, edge_crossing }.label(label)
+    fn new(label: impl Into<Label>, color: Bind<'a, Srgba>, at: Pos2, live: bool, hue: Option<f32>, shown: &'a mut f32, edge_crossing: bool) -> Self {
+        HudPick { common: Common::new(), color, at, live, hue, shown, edge_crossing }.label(label)
+    }
+
+    /// The colour's values, with the hue to show in place of the hue of a colour that has none.
+    fn values(&self, color: Srgba) -> ModelValues {
+        values_of(color, self.hue)
     }
 }
 
@@ -326,6 +361,8 @@ impl Component for HudPick<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let current = cx.value().copied().unwrap_or(BLACK);
+        *self.shown = self.values(current).values[0];
         let phase = cx.gesture();
         let running = phase.is_some();
         if !self.live {
@@ -334,15 +371,18 @@ impl Component for HudPick<'_> {
             }
             return;
         }
+        // A HUD that refuses edits picks nothing, its hue included: it keeps showing the hue it was given.
+        if !cx.resolved.enabled || cx.resolved.read_only {
+            return;
+        }
         let geometry = cx.style.geometry();
         let area = geometry.area(cx.rect.min);
         let strip = geometry.strip(cx.rect.min);
         if self.edge_crossing && matches!(phase, Some(GesturePhase::Commit | GesturePhase::Cancel)) {
             return;
         }
-        let current = cx.value().copied().unwrap_or(BLACK);
         let model = MODE.model();
-        let stored = model.from_srgb(current);
+        let stored = self.values(current);
         let (picked, path) = if self.edge_crossing {
             let ctx = cx.ctx.clone();
             let Some(frame) = frame::running(&ctx) else { return };
@@ -371,8 +411,9 @@ impl Component for HudPick<'_> {
                         }
                         PointerEvent::Released { button: PointerButton::Secondary, .. } | PointerEvent::Gone => {
                             path.forget_pointer();
-                            // Keep this pass's picks, but discard components their RGB cannot represent.
-                            values = model.from_srgb(model.to_srgb(&values.values));
+                            // Reset the sampled color. A host that explicitly remembers hue keeps the last pick.
+                            let retained_hue = self.hue.map(|_| values.values[0]);
+                            values = values_of(model.to_srgb(&values.values), retained_hue);
                         }
                         _ => {}
                     }
@@ -393,6 +434,9 @@ impl Component for HudPick<'_> {
             (picked, None)
         };
         let Some(values) = picked else { return };
+        // Keep a picked hue visible even when the resulting RGB is grey, white, or black.
+        *self.shown = values.values[0];
+        self.hue = Some(values.values[0]);
         let mut next = model.to_srgb(&values.values);
         next.a = current.a;
         if let Some(path) = path.filter(|path| path.previous.is_some()) {
@@ -405,7 +449,7 @@ impl Component for HudPick<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let model = MODE.model();
-        let values = model.from_srgb(cx.value().copied().unwrap_or(BLACK));
+        let values = self.values(cx.value().copied().unwrap_or(BLACK));
         ui.face(AREA, ColorArea::new(Label::from(MODE.name()), MODE, Bind::given(values)));
         ui.face(STRIP, ColorStrip::new(Label::from(model.channels()[MODE.strip()].name.to_owned()), MODE, Bind::given(values)));
     }
