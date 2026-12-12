@@ -90,20 +90,73 @@ pub fn sp_tree(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, tree: &El, depth: us
     out
 }
 
-/// ActiveX controls (`p:controls`): each control's picture (`p:pic`), the image PowerPoint shows
-/// for it, as a picture above the slide's shapes. Controls without one are left out.
+/// Import each ActiveX control's preview element (`p:pic`) above the slide's shapes.
+/// Controls without a preview element are left out.
 pub fn controls(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, controls: &El) -> Vec<Shape> {
     let mut out = vec![];
-    for c in controls.children(Local("control")) {
+    let mut preview_retained = false;
+    let mut preview_not_retained = false;
+    let mut omitted = false;
+    let mut capped = false;
+    for c in control_elements(controls, &mut omitted) {
         if ctx.count >= MAX_SHAPES {
+            capped = true;
             break;
         }
         if let Some(p) = c.child(Local("pic")) {
             ctx.count += 1;
-            out.push(pic(imp, part, ctx, p));
+            let shape = pic(imp, part, ctx, p);
+            if control_preview_retained(&shape.kind) {
+                preview_retained = true;
+            } else {
+                preview_not_retained = true;
+            }
+            out.push(shape);
+        } else {
+            omitted = true;
+        }
+    }
+    if preview_retained {
+        imp.warn_control(format!("preview images were retained for embedded controls in {}. Embedded control behavior was lost", part.name));
+    }
+    if preview_not_retained {
+        imp.warn_control(format!("no preview image was retained for some embedded controls in {}", part.name));
+    }
+    if omitted {
+        imp.warn_control(format!("embedded controls without a preview picture in {} were omitted", part.name));
+    }
+    if capped {
+        imp.warn_control(format!("remaining embedded controls in {} were omitted because the shape limit was reached", part.name));
+    }
+    out
+}
+
+/// The `p:control` elements of `p:controls`, reading an `mc:AlternateContent` child as its
+/// `mc:Fallback` (the control with its preview picture), or its `mc:Choice` when there is none.
+/// Alternate content with no control in it counts as an omitted control.
+fn control_elements<'a>(controls: &'a El, omitted: &mut bool) -> Vec<&'a El> {
+    let mut out = vec![];
+    for e in controls.elements() {
+        match e.local() {
+            "control" => out.push(e),
+            "AlternateContent" => {
+                let found = [Local("Fallback"), Local("Choice")].into_iter().find_map(|branch| {
+                    let found: Vec<&El> = e.children(branch).flat_map(|b| b.children(Local("control"))).collect();
+                    (!found.is_empty()).then_some(found)
+                });
+                match found {
+                    Some(found) => out.extend(found),
+                    None => *omitted = true,
+                }
+            }
+            _ => {}
         }
     }
     out
+}
+
+fn control_preview_retained(kind: &ShapeKind) -> bool {
+    matches!(kind, ShapeKind::Picture { .. } | ShapeKind::Media(MediaClip { poster: Some(_), .. }))
 }
 
 fn remap_connectors(shapes: &mut [Shape], ctx: &IdCtx, depth: usize) {
@@ -848,4 +901,91 @@ fn cell(imp: &mut Imp, part: &Part, tc: &El) -> Cell {
         c.fill = dml::fill_of(&mut Src(imp, part), pr);
     }
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_media_preview_requires_a_poster() {
+        let mut clip = MediaClip::default();
+        assert!(!control_preview_retained(&ShapeKind::Media(clip.clone())));
+        clip.poster = Some(crate::MediaId(2));
+        assert!(control_preview_retained(&ShapeKind::Media(clip)));
+    }
+
+    #[test]
+    fn controls_report_unreadable_preview_and_shape_limit() {
+        const SLIDE: &str = "ppt/slides/slide1.xml";
+        // Hand-authored controls with no control relationships, classes or payloads.
+        let xml = br#"<p:controls xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:control><p:pic>
+                <p:nvPicPr><p:cNvPr id="20" name="Unreadable preview"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+                <p:blipFill><a:blip r:embed="rIdMissing"/></p:blipFill>
+                <p:spPr><a:xfrm><a:off x="38100" y="50800"/><a:ext cx="635000" cy="254000"/></a:xfrm></p:spPr>
+            </p:pic></p:control>
+            <p:control name="Beyond the limit"><p:pic/></p:control>
+        </p:controls>"#;
+        let mut package = craft_opc::PackageOut::default();
+        package.xml_part(SLIDE, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml", xml.to_vec());
+        let pkg = crate::package::Package::open(&package.finish().unwrap()).unwrap();
+        let doc = pkg.xml(SLIDE).unwrap();
+        let part = Part::new(&pkg, SLIDE, &doc);
+        let mut imp = Imp::new(&pkg, &crate::Plain, 0, 0);
+        let mut ctx = IdCtx { count: MAX_SHAPES - 1, ..Default::default() };
+
+        let shapes = controls(&mut imp, &part, &mut ctx, &doc.root);
+        let [fallback] = shapes.as_slice() else { panic!("expected only the fallback shape") };
+        assert!(matches!(fallback.kind, ShapeKind::Shape));
+        assert_eq!(fallback.xfrm.map(|x| (x.x, x.y, x.w, x.h)), Some((3.0, 4.0, 50.0, 20.0)));
+        assert_eq!(ctx.count, MAX_SHAPES);
+        let [without_preview, capped] = imp.warnings.as_slice() else { panic!("unexpected warnings: {:?}", imp.warnings) };
+        assert!(without_preview.contains(SLIDE) && without_preview.contains("no preview image was retained"), "{without_preview}");
+        assert!(capped.contains("shape limit"), "{capped}");
+    }
+
+    #[test]
+    fn controls_in_alternate_content_are_read_from_the_fallback() {
+        const SLIDE: &str = "ppt/slides/slide1.xml";
+        let xml = br#"<p:controls xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <mc:AlternateContent>
+                <mc:Choice Requires="v"><p:control name="Chosen"/></mc:Choice>
+                <mc:Fallback><p:control name="Fallback"><p:pic>
+                    <p:nvPicPr><p:cNvPr id="20" name="Fallback preview"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+                    <p:blipFill><a:blip r:embed="rIdMissing"/></p:blipFill>
+                    <p:spPr><a:xfrm><a:off x="38100" y="50800"/><a:ext cx="635000" cy="254000"/></a:xfrm></p:spPr>
+                </p:pic></p:control></mc:Fallback>
+            </mc:AlternateContent>
+            <mc:AlternateContent><mc:Choice Requires="v"><p:control name="No preview"/></mc:Choice></mc:AlternateContent>
+        </p:controls>"#;
+        let mut package = craft_opc::PackageOut::default();
+        package.xml_part(SLIDE, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml", xml.to_vec());
+        let pkg = crate::package::Package::open(&package.finish().unwrap()).unwrap();
+        let doc = pkg.xml(SLIDE).unwrap();
+        let part = Part::new(&pkg, SLIDE, &doc);
+        let mut imp = Imp::new(&pkg, &crate::Plain, 0, 0);
+        let mut ctx = IdCtx::default();
+
+        let shapes = controls(&mut imp, &part, &mut ctx, &doc.root);
+        assert_eq!(shapes.len(), 1, "the control with a preview is imported once");
+        assert!(imp.warnings.iter().any(|w| w.contains("without a preview picture")), "{:?}", imp.warnings);
+    }
+
+    #[test]
+    fn control_warnings_do_not_use_the_cap_of_other_warnings() {
+        let pkg = crate::package::Package::open(&craft_opc::PackageOut::default().finish().unwrap()).unwrap();
+        let mut imp = Imp::new(&pkg, &crate::Plain, 0, 0);
+        for i in 0..100 {
+            imp.warn_control(format!("control {i}"));
+        }
+        imp.warn("table cut".to_string());
+        assert!(imp.warnings.iter().any(|w| w == "table cut"));
+        assert!(imp.warnings.len() < 100);
+    }
 }

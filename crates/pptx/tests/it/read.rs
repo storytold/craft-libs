@@ -108,6 +108,56 @@ fn shape<'a>(p: &'a Presentation, name: &str) -> &'a craft_pptx::Shape {
 }
 
 #[test]
+fn embedded_controls_report_passive_import_loss() {
+    const SLIDE: &str = "ppt/slides/slide1.xml";
+    let original = deck();
+    let (baseline, _, warnings) = craft_pptx::import_report(&original, &Plain).unwrap();
+    assert!(warnings.is_empty(), "an ordinary picture should not warn: {warnings:?}");
+
+    // Hand-authored controls with no control relationships, classes or payloads. The preview
+    // uses the synthetic deck's existing picture data, at a different position and size.
+    let controls = r#"<p:controls>
+        <p:control name="With preview"><p:pic>
+            <p:nvPicPr><p:cNvPr id="20" name="Control preview"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+            <p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+            <p:spPr><a:xfrm><a:off x="38100" y="50800"/><a:ext cx="635000" cy="254000"/></a:xfrm></p:spPr>
+        </p:pic></p:control>
+        <p:control name="Without preview"/>
+    </p:controls></p:cSld>"#;
+    let bytes = common::rewrite(
+        &original,
+        |part, data| {
+            if part == SLIDE { Some(std::str::from_utf8(data).unwrap().replace("</p:cSld>", controls).into_bytes()) } else { Some(data.to_vec()) }
+        },
+        &[],
+    );
+    let (p, _, warnings) = craft_pptx::import_report(&bytes, &Plain).unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings.iter().any(|warning| warning.contains(SLIDE)
+            && warning.contains("preview images were retained")
+            && warning.contains("Embedded control behavior was lost")),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings.iter().any(|warning| warning.contains(SLIDE) && warning.contains("without a preview picture") && warning.contains("omitted")),
+        "{warnings:?}"
+    );
+    assert_eq!(p.slides[0].shapes.len(), baseline.slides[0].shapes.len() + 1);
+
+    let exported = common::export(&p);
+    assert!(!common::part(&exported, SLIDE).contains("<p:controls"));
+    let (reopened, lost, warnings) = craft_pptx::import_report(&exported, &Plain).unwrap();
+    assert!(lost.is_empty() && warnings.is_empty(), "{lost:?}, {warnings:?}");
+    for deck in [&p, &reopened] {
+        let preview = shape(deck, "Control preview");
+        let ShapeKind::Picture { fill } = &preview.kind else { panic!("the control preview should be an ordinary picture") };
+        assert_eq!(preview.xfrm.map(|x| (x.x, x.y, x.w, x.h)), Some((3.0, 4.0, 50.0, 20.0)));
+        assert_eq!(deck.media(fill.media).unwrap().data.as_slice(), b"png bytes");
+    }
+}
+
+#[test]
 fn direct_nested_compatibility_choice_imports_selected_shape() {
     let before = sp(20, "Before choice", "", XFRM, "Before");
     let outer_rejected = sp(21, "Outer rejected", "", XFRM, "Outer");
