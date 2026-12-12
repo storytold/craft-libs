@@ -13,6 +13,7 @@ pub(crate) mod channels_spot_label_style;
 pub(crate) mod color_range;
 pub(crate) mod contour_field;
 pub(crate) mod curve;
+pub(crate) mod curve_display_options;
 pub(crate) mod curve_hover_readout;
 pub(crate) mod curve_point_keys;
 pub(crate) mod fill;
