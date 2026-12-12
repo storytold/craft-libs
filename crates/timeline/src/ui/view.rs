@@ -28,6 +28,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 pub(super) const MOVE_CAPTURE: PartKey = PartKey::new("clipMoveCapture");
+pub(super) const MARQUEE_CAPTURE: PartKey = PartKey::new("marqueeCapture");
 
 craft_ui::words! {
     /// The panel's names and tooltips, English by default (FilmCraft's).
@@ -650,6 +651,10 @@ impl<'a> TimelineView<'a> {
         if !area.contains(held.origin) || on_bar || pos.distance(held.origin) <= frame.slop {
             return;
         }
+        // The timeline scrolls for the clip moves and marquees it controls itself.
+        if [MOVE_CAPTURE, MARQUEE_CAPTURE].into_iter().any(|part| cx.part_if_declared(part).is_some_and(|result| result.press.phase.is_drag())) {
+            return;
+        }
         let reach = frame.target;
         let toward = if pos.x < area.left() + reach {
             -1.0
@@ -880,6 +885,7 @@ impl Component for TimelineView<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         if self.props.arena {
             cx.part(MOVE_CAPTURE, Rect::from_min_size(rect.min, egui::Vec2::ZERO)).pointer_only("clip moves are controlled by the timeline");
+            cx.part(MARQUEE_CAPTURE, Rect::from_min_size(rect.min, egui::Vec2::ZERO)).pointer_only("marquees are controlled by the timeline");
         }
         if !self.shows_bar() {
             return;

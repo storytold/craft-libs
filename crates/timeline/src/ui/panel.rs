@@ -16,7 +16,7 @@ use super::stack::{
 };
 use super::transition::{TransitionEdit, TransitionInfo};
 use super::value_line::ValueLineEdit;
-use super::view::{MOVE_CAPTURE, Overlay, TimeAxis, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis};
+use super::view::{MARQUEE_CAPTURE, MOVE_CAPTURE, Overlay, TimeAxis, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis};
 use super::{DragEvent, LabelPalette, TimecodeField, label_palette, marked_edges, marked_range};
 use crate::clips::{ClipEdit, EdgeZones, SnapTargets};
 use crate::clock::FollowMode;
@@ -666,6 +666,8 @@ struct Held {
     track_select: Option<Vec<ClipId>>,
     /// Where the running marquee began, in the content's terms.
     marquee: Option<MarqueeAnchor>,
+    /// The marquee transferred to the view for this press: its row may scroll out of its pane while it runs.
+    marquee_capture: Option<MarqueeReport>,
     /// The running clip gesture's latest proposal was refused: the drag shows not-allowed, also in passes that
     /// propose nothing, until a proposal is allowed or the gesture ends.
     refused: bool,
@@ -690,20 +692,97 @@ impl MarqueeAnchor {
         MarqueeAnchor { at: axis.tick_at(origin.x, lane_left), row, y: origin.y }
     }
 
-    /// Where the anchor is in this pass's geometry, kept inside `pane`, the pane the marquee began in: the row's new
+    /// Where the anchor is in this pass's geometry, in the content's terms (it may lie outside the pane): the row's new
     /// place while it is shown, else the last y it had.
-    fn origin(&mut self, axis: &TimeAxis, lane_left: f32, placed: &[PlacedRow], tracks: &[TrackInfo<'_>], pane: Rect) -> Pos2 {
+    fn origin(&mut self, axis: &TimeAxis, lane_left: f32, placed: &[PlacedRow], tracks: &[TrackInfo<'_>]) -> Pos2 {
         if let Some((track, offset)) = self.row
             && let Some(top) =
                 placed.iter().find(|row| tracks[row.track].id == track).and_then(|row| row.shown.as_ref()).map(|shown| shown.rect.top())
         {
             self.y = top + offset;
         }
-        Pos2::new(axis.x_of(self.at, lane_left), self.y).clamp(pane.min, pane.max)
+        Pos2::new(axis.x_of(self.at, lane_left), self.y)
+    }
+}
+
+/// How near an edge of the time area, in points, a held drag starts to scroll it: sideways, and up or down (less, so a
+/// drag along the row next to the divider keeps the tracks still).
+const EDGE_SIDE: f32 = 28.0;
+const EDGE_ROWS: f32 = 16.0;
+/// The scroll speed in points a second for each point into the edge or past it, and the most.
+const EDGE_GAIN: f32 = 30.0;
+const EDGE_MOST: f32 = 1800.0;
+
+/// How far a drag at `at` scrolls this pass between the edges `low` and `high` of width `edge`: negative towards `low`.
+fn edge_step(at: f32, low: f32, high: f32, edge: f32, dt: f32) -> f32 {
+    let into = if at > high - edge {
+        at - (high - edge)
+    } else if at < low + edge {
+        at - (low + edge)
+    } else {
+        0.0
+    };
+    (into * EDGE_GAIN).clamp(-EDGE_MOST, EDGE_MOST) * dt
+}
+
+/// A new marquee moves to the view's press, which stays when its row scrolls away; from then on the view runs it, and
+/// `report` is what it has this pass, whatever a lane still holds.
+fn carry_marquee(cx: &mut BodyCx<'_>, capture: &mut Option<MarqueeReport>, report: &mut Option<MarqueeReport>, edits: &mut Vec<TimelineEdit>) {
+    let Some(held) = capture.as_mut() else {
+        if let Some(new) = report.as_ref().filter(|report| !report.ended)
+            && let Some(origin) = new.origin
+        {
+            *capture = Some(new.clone());
+            cx.take_part_drag(MARQUEE_CAPTURE, origin);
+        }
+        return;
+    };
+    *report = match cx.part_press(MARQUEE_CAPTURE).phase {
+        PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
+            held.marquee.update(pos);
+            Some(held.clone())
+        }
+        PressPhase::Release { pos, .. } => {
+            held.marquee.update(pos);
+            Some(MarqueeReport { ended: true, ..held.clone() })
+        }
+        PressPhase::Cancel { .. } => {
+            let base = held.marquee.clone().cancel();
+            let change = if base.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(base) };
+            edits.push(TimelineEdit::Select { change, unlinked: held.unlinked });
+            None
+        }
+        _ => Some(held.clone()),
+    };
+    if report.as_ref().is_none_or(|report| report.ended) {
+        *capture = None;
+    }
+}
+
+/// Scrolls the time area towards a held drag that is near one of its edges or past it: time at the sides, the tracks of
+/// the pane nearest the pointer above and below. `left` is where the lanes begin.
+fn scroll_at_edges(ui: &Ui, pane_rects: &[(Side, Rect)], left: Option<f32>, held: &Held, reports: &mut Reports) {
+    let dragging = held.marquee_capture.is_some() || (held.move_capture.is_some() && reports.drag.is_some());
+    let (Some(left), Some(pointer)) = (left.filter(|_| dragging), pointer_state::frame(ui.ctx()).pos) else { return };
+    // A move with Shift held keeps the clips' time.
+    let sideways = held.marquee_capture.is_some() || !pointer_state::mods(ui.ctx()).shift;
+    let away = |rect: Rect| (rect.top() - pointer.y).max(pointer.y - rect.bottom()).max(0.0);
+    let nearest = pane_rects.iter().filter(|(_, rect)| rect.area() > 0.0).min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+    let Some(&(side, pane)) = nearest else { return };
+    let dt = ui.input(|i| i.stable_dt).min(0.1);
+    let across = if sideways { edge_step(pointer.x, left, pane.right(), EDGE_SIDE, dt) } else { 0.0 };
+    let down = edge_step(pointer.y, pane.top(), pane.bottom(), EDGE_ROWS, dt);
+    reports.pan.x -= across;
+    if down != 0.0 {
+        reports.scroll.push((side, -down));
+    }
+    if across != 0.0 || down != 0.0 {
+        ui.ctx().request_repaint();
     }
 }
 
 /// A marquee a pane reported in a pass.
+#[derive(Clone, Debug)]
 struct MarqueeReport {
     marquee: MarqueeSelect<ClipId>,
     /// It was released in this pass.
@@ -1495,11 +1574,17 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 if ended || refused_now {
                     held.move_capture = None;
                 }
+                carry_marquee(cx, &mut held.marquee_capture, &mut reports.marquee, &mut edits);
                 let mut marquee_rect = None;
                 match (&reports.marquee, &axis, lane_left) {
                     (Some(report), Some(axis), Some(lane_left)) => {
-                        let laid = Laid { placed: &placed, tracks: &tracks, clips: &clips };
-                        let (select, shown) = laid.marquee(report, axis, lane_left, &mut held.marquee, &pane_rects, &selection);
+                        let sizes = TrackSizes::of(&Env::of(ui).tokens);
+                        let laid = Laid { placed: &placed, tracks: &tracks, axis, lane_left, panes: &panes, sizes: &sizes, pane_rects: &pane_rects };
+                        let clips_in = |track: TrackId, range: TimeRange| {
+                            model.clips(track, range).into_iter().map(|clip| (clip.id, clip.range)).collect::<Vec<_>>()
+                        };
+                        let pointer = pointer_state::frame(ui.ctx()).pos;
+                        let (select, shown) = laid.marquee(report, &mut held.marquee, &clips_in, &selection, pointer);
                         edits.extend(select);
                         marquee_rect = shown;
                     }
@@ -1545,6 +1630,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     let targets = shared.targets.unwrap_or(&no_targets);
                     show_bands(&gesture_bands, pointer, area, &shown_rows, &axis, targets, &overlay);
                 }
+                scroll_at_edges(ui, &pane_rects, lane_left, &held, &mut reports);
                 shown_axis = axis;
                 zoom = reports.zoom;
                 pan = reports.pan;
@@ -1555,8 +1641,12 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 if tracks.is_empty() {
                     Text::new(words.empty.clone()).show(ui);
                 }
-                *cx.press_slot::<Held>() =
-                    (held.track_select.is_some() || held.marquee.is_some() || held.refused || held.move_capture.is_some()).then_some(held);
+                *cx.press_slot::<Held>() = (held.track_select.is_some()
+                    || held.marquee.is_some()
+                    || held.marquee_capture.is_some()
+                    || held.refused
+                    || held.move_capture.is_some())
+                .then_some(held);
                 *cx.keep::<Memory>() = memory;
             };
             let shown = match at {
@@ -1791,41 +1881,113 @@ fn scroll_panes(scrolls: &mut [Option<ScrollPos>; 3], steps: &[(Side, f32)], kep
     }
 }
 
-/// The time area's rows as this pass laid them out, with the model's tracks and their clips by place.
+/// The time area's rows as this pass laid them out, with the model's tracks and what places them in time and height.
 struct Laid<'r, 'a> {
     placed: &'r [PlacedRow],
     tracks: &'r [TrackInfo<'a>],
-    clips: &'r [Vec<ClipInfo<'a>>],
+    axis: &'r TimeAxis,
+    lane_left: f32,
+    panes: &'r [(Side, Vec<usize>); 3],
+    sizes: &'r TrackSizes,
+    pane_rects: &'r [(Side, Rect)],
 }
 
 impl Laid<'_, '_> {
+    /// The rect of the pane `side`, while it shows.
+    fn pane(&self, side: Side) -> Option<Rect> {
+        self.pane_rects.iter().find(|(of, rect)| *of == side && rect.area() > 0.0).map(|(_, rect)| *rect)
+    }
+
+    /// The tracks of the pane `side` with their top and bottom where they would be with no pane to cut them: the built
+    /// rows give the place, the heights give the rest.
+    fn rows(&self, side: Side) -> Vec<(usize, f32, f32)> {
+        let Some((_, indices)) = self.panes.iter().find(|(of, _)| *of == side) else { return Vec::new() };
+        let heights: Vec<f32> = indices.iter().map(|&at| self.sizes.height_of(&self.tracks[at])).collect();
+        let built = indices.iter().enumerate().find_map(|(at, &track)| {
+            let row = self.placed.iter().find(|row| row.track == track)?.shown.as_ref()?;
+            Some((at, row.rect.top()))
+        });
+        let Some((built_at, built_top)) = built else { return Vec::new() };
+        let mut top = built_top - heights.iter().take(built_at).sum::<f32>();
+        let placed = indices.iter().zip(&heights).map(|(&track, &height)| {
+            let row = (track, top, top + height);
+            top += height;
+            row
+        });
+        placed.collect()
+    }
+
     /// The running marquee `report` over these rows: the selection it sweeps, when that differs from `selection`, and
     /// the rect it shows until its release. Its fixed corner stays on the content it began over while the pane scrolls
-    /// or the view zooms: `anchor` keeps it in content terms from the first pass that sees it, until the release.
+    /// or the view zooms: `anchor` keeps it in content terms from the first pass that sees it, until the release. It
+    /// picks by time and track (`clips` gives a track's clips in a range), so what has scrolled out of the view stays
+    /// picked.
     fn marquee(
         &self,
         report: &MarqueeReport,
-        axis: &TimeAxis,
-        lane_left: f32,
         anchor: &mut Option<MarqueeAnchor>,
-        pane_rects: &[(Side, Rect)],
+        clips: &dyn Fn(TrackId, TimeRange) -> Vec<(ClipId, TimeRange)>,
         selection: &[ClipId],
+        pointer: Option<Pos2>,
     ) -> (Option<TimelineEdit>, Option<Rect>) {
+        let (axis, lane_left) = (self.axis, self.lane_left);
         let mut marquee = report.marquee.clone();
         if anchor.is_none() {
             *anchor = report.origin.map(|origin| MarqueeAnchor::new(origin, axis, lane_left, self.placed, self.tracks));
         }
-        let pane = pane_rects.iter().find(|(side, _)| *side == report.side).map(|(_, rect)| *rect);
-        if let (Some(held), Some(pane)) = (anchor.as_mut(), pane) {
-            marquee.re_anchor(held.origin(axis, lane_left, self.placed, self.tracks, pane));
-        }
-        let items = self.placed.iter().filter_map(|row| Some((row, row.shown.as_ref()?, row.lane_left()?))).flat_map(|(row, shown, lane_left)| {
-            let (top, bottom) = (shown.rect.top(), shown.rect.bottom());
-            self.clips[row.track].iter().map(move |clip| {
-                let (x0, x1) = (axis.x_of(clip.range.start, lane_left), axis.x_of(clip.range.end(), lane_left));
-                (clip.id, Rect::from_min_max(Pos2::new(x0, top), Pos2::new(x1, bottom)))
-            })
+        let pos = marquee.rect();
+        let cursor = pointer.unwrap_or(pos.max);
+        let origin = match anchor.as_mut() {
+            Some(held) => {
+                let mut at = held.origin(axis, lane_left, self.placed, self.tracks);
+                if let Some((track, offset)) = held.row
+                    && let Some((_, top, _)) = self.rows(report.side).into_iter().find(|(row, ..)| self.tracks[*row].id == track)
+                {
+                    at.y = top + offset;
+                }
+                marquee.re_anchor(at);
+                at
+            }
+            None => cursor,
+        };
+        let home = self.pane(report.side);
+        let area = marquee.rect();
+        // The pointer's height in the content of the pane the marquee began in: past an edge another pane lies beyond,
+        // the sweep takes that pane's rows to the end.
+        let reach = home.map_or(cursor.y, |home| {
+            let above = self.pane_rects.iter().any(|(_, rect)| rect.area() > 0.0 && rect.bottom() <= home.top());
+            let below = self.pane_rects.iter().any(|(_, rect)| rect.area() > 0.0 && rect.top() >= home.bottom());
+            if cursor.y > home.bottom() && below {
+                f32::INFINITY
+            } else if cursor.y < home.top() && above {
+                f32::NEG_INFINITY
+            } else {
+                cursor.y.clamp(home.top(), home.bottom())
+            }
         });
+        let (from, to) = (origin.y.min(reach), origin.y.max(reach));
+        let swept = TimeRange::from_bounds(axis.tick_at(area.left(), lane_left), axis.tick_at(area.right(), lane_left));
+        let mut items = Vec::new();
+        for (side, _) in self.panes {
+            let (Some(pane), Some(home)) = (self.pane(*side), home) else { continue };
+            for (track, top, bottom) in self.rows(*side) {
+                let taken = if *side == report.side {
+                    bottom > from && top < to.max(from + 1.0)
+                } else if pane.top() >= home.bottom() {
+                    cursor.y > pane.top() && top < cursor.y
+                } else {
+                    cursor.y < pane.bottom() && bottom > cursor.y
+                };
+                if !taken {
+                    continue;
+                }
+                for (id, range) in clips(self.tracks[track].id, swept) {
+                    let (x0, x1) = (axis.x_of(range.start, lane_left), axis.x_of(range.end(), lane_left));
+                    // The row is already picked by its height; the marquee's own test then only has the time to settle.
+                    items.push((id, Rect::from_min_max(Pos2::new(x0, area.top()), Pos2::new(x1, area.bottom().max(area.top() + 1.0)))));
+                }
+            }
+        }
         let keys = marquee.selection(items);
         let select = (keys != selection).then(|| {
             let change = if keys.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(keys) };
@@ -1834,7 +1996,14 @@ impl Laid<'_, '_> {
         if report.ended {
             *anchor = None;
         }
-        (select, (!report.ended).then(|| marquee.rect()))
+        let drawn = self
+            .pane_rects
+            .iter()
+            .filter(|(_, rect)| rect.area() > 0.0)
+            .map(|(_, rect)| *rect)
+            .reduce(Rect::union)
+            .map_or(area, |panes| area.intersect(Rect::from_min_max(Pos2::new(lane_left, panes.top()), panes.max)));
+        (select, (!report.ended).then_some(drawn))
     }
 }
 

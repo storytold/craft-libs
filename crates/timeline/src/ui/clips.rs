@@ -1306,6 +1306,8 @@ impl<'a> ClipLane<'a> {
                     events.marquee_ended = true;
                 }
             }
+            // The press is no longer the lane's (the panel took it over): neither is the marquee it swept.
+            Some(PressPhase::Idle | PressPhase::Hover) | None => *cx.press_slot::<Sweep>() = None,
             Some(PressPhase::Cancel { .. }) => {
                 if let Some(Sweep(marquee, _)) = cx.press_slot::<Sweep>().take() {
                     let base = marquee.cancel();
