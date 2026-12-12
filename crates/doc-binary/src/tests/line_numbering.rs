@@ -4,7 +4,7 @@
 
 use craft_wordmodel::section::{LineNumberRestart, LineNumbering};
 
-use super::{grpprl, one_section, struct_doc};
+use super::{RichExtra, RichSpec, grpprl, one_section, para0, rich_doc_with, struct_doc};
 use crate::read;
 
 #[test]
@@ -47,4 +47,25 @@ fn written_line_numbering_reads_back() {
     assert_eq!(again.last_section.line_numbers, doc.last_section.line_numbers);
     let excluded: Vec<_> = again.body.iter().filter_map(|b| b.as_para()).map(|p| p.props.suppress_line_numbers).collect();
     assert_eq!(excluded, [None, Some(true)]);
+}
+
+#[test]
+fn a_piece_prm0_sets_and_clears_the_exclusion() {
+    // [MS-DOC] §2.9.215: Prm0 isprm 0x0E is sprmPFNoLineNumb, applied after the PAPX's sprms.
+    // A Prm0 packs fComplex (bit 0, 0), isprm (bits 1-7) and val (bits 8-15).
+    let excluded = |papx: Vec<u8>, prm: u16| {
+        let spec = RichSpec {
+            text: "Text\r",
+            styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+            fonts: vec!["Times New Roman"],
+            chpx_runs: vec![(0, Vec::new())],
+            papx_entries: vec![(4, 0, papx)],
+        };
+        let doc = read(&rich_doc_with(&spec, &RichExtra { prm, ..Default::default() })).expect("opens");
+        para0(&doc).props.suppress_line_numbers
+    };
+    let suppressed = || grpprl(&[(0x240C, &[1])]);
+    assert_eq!(excluded(suppressed(), 0x0000), Some(true), "the PAPX's exclusion");
+    assert_eq!(excluded(suppressed(), (0x0E << 1) as u16), Some(false), "a Prm0 turns it off");
+    assert_eq!(excluded(Vec::new(), 0x0100 | (0x0E << 1) as u16), Some(true), "a Prm0 turns it on");
 }
