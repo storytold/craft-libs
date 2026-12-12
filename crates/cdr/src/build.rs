@@ -80,8 +80,8 @@ struct Ctx<'a, 'b> {
     styles: Result<Styles, ()>,
     /// The groups of `LIST clpt` that containers clip, by the id in their `spnd` chunk (R46).
     clips: HashMap<u32, &'b Chunk>,
-    /// Whether each group of `clips` that a bitmap names holds an object, in it or in a group
-    /// inside it, or is past the depth limit, and whether it holds a guideline.
+    /// Whether each group of `clips` that a bitmap or text object names holds an object, in it
+    /// or in a group inside it, or is past the depth limit, and whether it holds a guideline.
     clip_holds: HashMap<u32, (bool, bool)>,
     /// The clipped groups being read, innermost last.
     open_clips: Vec<u32>,
@@ -1365,8 +1365,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 
     /// Whether the clipped group `id` holds objects, and guidelines, as [`holds_objects`] says,
-    /// looked at the first time a bitmap names it. A group that is missing counts as holding
-    /// objects.
+    /// looked at the first time a bitmap or text object names it. A group that is missing counts
+    /// as holding objects.
     fn clip_holds_objects(&mut self, id: u32) -> (bool, bool) {
         if let Some(&holds) = self.clip_holds.get(&id) {
             return holds;
