@@ -281,6 +281,7 @@ craft-mcp-server = { path = "crates/mcp-server" }
 craft-epub = { path = "crates/epub" }
 craft-ews = { path = "crates/ews" }
 craft-video = { path = "crates/video" }
+craft-protobuf = { path = "crates/protobuf" }
 craft-snappy = { path = "crates/snappy" }
 craft-web-api = { path = "crates/web-api" }
 craft-tablet = { path = "crates/tablet" }

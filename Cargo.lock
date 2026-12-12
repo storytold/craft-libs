@@ -1883,6 +1883,7 @@ dependencies = [
  "craft-print",
  "craft-proof",
  "craft-proto",
+ "craft-protobuf",
  "craft-prproj",
  "craft-ps",
  "craft-psd",
@@ -4099,6 +4100,13 @@ dependencies = [
  "log",
  "proptest",
  "zeroize",
+]
+
+[[package]]
+name = "craft-protobuf"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]
