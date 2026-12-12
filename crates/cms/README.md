@@ -71,6 +71,16 @@ Buffers are checked once per call, before any pixel is written.
   offsets, and 4096-entry output curves indexed by `x^(1/4)`. Each channel is interpolated
   separately using float texels; SDR input/output are clamped to `[0, 1]`. A final RGB
   33³ table cannot resolve steep inverse gamma curves near black, even with float texels.
+* RGB profiles with AToB tables but no BToA tables and no matrix/TRC (they would otherwise be
+  source-only) are inverted numerically when used as a destination: a 33³ table indexed by
+  v4-encoded Lab, one damped Newton solve per node (the AToB pipeline runs in `f32`, the
+  Jacobian and step in `f64`), each step clamped per channel to the device cube, with trilinear
+  interpolation like the other Lab-input destination tables. Colours outside the device gamut
+  land on the clamped solution of that step. A solve that stops on a flat part of an input
+  curve is retried from grey seeds. The table inverts the AToB table of the intent (`A2B0`
+  fallback), so a profile with `A2B0` is a destination for every intent; one with only `A2B1`
+  or `A2B2` only for the intents that use it, and `can_be_destination` is false for it. The
+  table is built when a `Transform` is built for such a profile, once per `Transform` and intent.
 * Rendering intents: AToB0/1/2 and BToA0/1/2 by intent with AToB0/BToA0 fallback; absolute
   colorimetric scales by media white (`wtpt`; v2 display profiles treated as D50; a zero,
   negative or non-finite white is refused with `CmsError::Invalid`); BPC uses

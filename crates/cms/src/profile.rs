@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::clut::Clut;
 use crate::curve::Curve;
+use crate::invert;
 use crate::math::{self, Mat3};
 use crate::pipeline::Stage;
 use crate::{CmsError, Intent};
@@ -485,10 +486,28 @@ impl Profile {
     }
 
     /// Whether colours can be converted into this profile for every intent. Input profiles with
-    /// only AToB tables (Apple's Wide Color Sharing Profile on iPhone photos) can't: they
-    /// describe a source but have no PCS → device path.
+    /// only AToB tables (Apple's Wide Color Sharing Profile on iPhone photos) can't, unless they
+    /// are RGB profiles with an AToB0 table, which [`Profile::pcs_to_device`] inverts: they
+    /// describe a source but have no PCS → device path of their own. An RGB profile with only
+    /// AToB1 or AToB2 is inverted for the intents that use that table, but not for every intent.
     pub fn can_be_destination(&self) -> bool {
-        [Intent::Perceptual, Intent::RelativeColorimetric, Intent::Saturation].into_iter().all(|i| self.pcs_to_device(i).is_ok())
+        // An inverted table counts without being built: building it is the slow part.
+        [Intent::Perceptual, Intent::RelativeColorimetric, Intent::Saturation]
+            .into_iter()
+            .all(|i| self.invertible_a2b(i).is_some() || self.pcs_to_device(i).is_ok())
+    }
+
+    /// The AToB table [`Profile::pcs_to_device`] inverts for `intent`: that of an RGB profile
+    /// that has no BToA table and no matrix/TRC to go back through.
+    fn invertible_a2b(&self, intent: Intent) -> Option<&Lut> {
+        if self.color_space != ColorSpace::Rgb
+            || self.class == ProfileClass::DeviceLink
+            || (self.matrix.is_some() && self.trc.is_some())
+            || Self::lut_for(&self.b2a, intent).is_some()
+        {
+            return None;
+        }
+        Self::lut_for(&self.a2b, intent).filter(|l| l.inputs == 3 && l.outputs == 3)
     }
 
     fn lut_for(luts: &[Option<Lut>; 3], intent: Intent) -> Option<&Lut> {
@@ -500,16 +519,22 @@ impl Profile {
         luts[i].as_ref().or(luts[0].as_ref())
     }
 
-    /// Whether the profile has a dedicated table for `intent` (matrix profiles support every
-    /// intent colorimetrically).
+    /// Whether the profile has a dedicated table for `intent`. A usable inverse of a dedicated
+    /// AToB table also counts on output. An AToB0 fallback does not count as a dedicated table
+    /// for another intent. Matrix profiles without tables support every intent colorimetrically.
     pub fn supports_intent(&self, intent: Intent, input: bool) -> bool {
-        let luts = if input { &self.a2b } else { &self.b2a };
         let i = match intent {
             Intent::Perceptual => 0,
             Intent::RelativeColorimetric | Intent::AbsoluteColorimetric => 1,
             Intent::Saturation => 2,
         };
-        luts[i].is_some() || luts.iter().all(Option::is_none)
+        if input {
+            return self.a2b[i].is_some() || self.a2b.iter().all(Option::is_none);
+        }
+        if self.b2a[i].is_some() || (self.a2b[i].is_some() && self.invertible_a2b(intent).is_some()) {
+            return true;
+        }
+        self.b2a.iter().all(Option::is_none) && (self.color_space != ColorSpace::Rgb || (self.matrix.is_some() && self.trc.is_some()))
     }
 
     /// Stages mapping normalised device values to the float PCS.
@@ -545,6 +570,11 @@ impl Profile {
     }
 
     /// Stages mapping the float PCS (of the returned kind) to normalised device values.
+    /// An RGB profile with AToB tables but no BToA tables and no matrix/TRC is inverted
+    /// numerically: the stages end in a table sampled from its AToB table by a damped Newton
+    /// step per node, clamped per channel to the device cube, so colours the device cannot show
+    /// land on the clamped solution of that step. The table is built on every call, that is once
+    /// per `Transform` built for such a profile.
     /// Cloned Lab-PCS BToA stages use trilinear interpolation for 3-input CLUTs; stored stages
     /// and DeviceLink tables (whose header PCS names an output device space) are unchanged.
     pub fn pcs_to_device(&self, intent: Intent) -> Result<(Vec<Stage>, Pcs), CmsError> {
@@ -563,7 +593,11 @@ impl Profile {
         match self.color_space {
             ColorSpace::Rgb => {
                 let (Some(m), Some(trc)) = (&self.matrix, &self.trc) else {
-                    return Err(CmsError::Unsupported("RGB profile without matrix/TRC or BToA tags".into()));
+                    if self.invertible_a2b(intent).is_none() {
+                        return Err(CmsError::Unsupported("RGB profile without matrix/TRC, BToA or three-channel AToB tags".into()));
+                    }
+                    let (forward, pcs) = self.device_to_pcs(intent)?;
+                    return Ok((invert::invert_a2b(forward, pcs)?, pcs));
                 };
                 let inv = math::invert(m).ok_or_else(|| CmsError::Invalid("singular colorant matrix".into()))?;
                 Ok((vec![Stage::matrix3(&inv), Stage::InvCurves(trc.to_vec())], Pcs::Xyz))
