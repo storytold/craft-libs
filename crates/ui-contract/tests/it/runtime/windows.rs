@@ -2357,7 +2357,8 @@ fn a_window_work_area_uses_its_own_monitor_and_interface_zoom() {
     windows.root_env(RootEnv::new().scale(Scale::new(1.25)));
     let frame = || {
         windows.frame(vec![], vec![], |ui| {
-            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            // Let the scripted OS report the window size instead of fitting an empty body.
+            Palette::full_window("tool").show(ui, |_, _| {});
         })
     };
     let (id, _) = builder_titled(&frame(), "tool");
@@ -2370,7 +2371,9 @@ fn a_window_work_area_uses_its_own_monitor_and_interface_zoom() {
     frame();
     let host = WindowHost::of(&windows.ctx);
     assert_eq!(windows.ctx.zoom_factor(), 1.25, "the kit reports the configured interface zoom");
-    assert_eq!(host.facts(id).and_then(|facts| facts.scale), Some(2.0), "the window reports its own display scale");
+    let facts = host.facts(id).expect("the child window reported its geometry");
+    assert_eq!(facts.outer, Some(placed), "the viewport keeps the reported outer rect");
+    assert_eq!(facts.scale, Some(2.0), "the window reports its own display scale");
     assert_eq!(host.monitor_of(id).map(|monitor| monitor.key.name).as_deref(), Some("second"));
     let expected = Rect::from_min_max(Pos2::new(1984.0, -360.0) / 2.5, Pos2::new(4480.0, 1152.0) / 2.5);
     assert_eq!(host.monitor_work_area(id), Some(expected));
@@ -2379,6 +2382,7 @@ fn a_window_work_area_uses_its_own_monitor_and_interface_zoom() {
     windows.child_info(reports(1.0));
     frame();
     frame();
+    assert_eq!(host.facts(id).and_then(|facts| facts.outer), Some(placed));
     assert_eq!(host.monitor_of(id).map(|monitor| monitor.key.name).as_deref(), Some("first"));
     assert_eq!(host.monitor_work_area(id), None, "known display bounds do not stand in for its unknown work area");
 }
