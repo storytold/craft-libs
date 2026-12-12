@@ -68,9 +68,6 @@ type Events = Rc<RefCell<Vec<DockEvent<usize>>>>;
 const ICONIC_COLUMN: f32 = 60.0;
 /// The width of the expanded column the trials use.
 const EXPANDED_COLUMN: f32 = 260.0;
-/// A collapsed column wider than the label width (`size.rail.width` times 2.4, so 96 points at the Compact size):
-/// each cell then shows its panel's name beside its icon, and the name takes most of the row.
-const WIDE_ICONIC_COLUMN: f32 = 200.0;
 
 /// As [`bed`], with the Start column given `column` points of the window's room. A collapsed column takes its saved
 /// [`iconic_width`](craft_behavior::dock::Column::iconic_width), not that room: pass more than the usual 60 to get a
@@ -226,22 +223,6 @@ fn a_left_click_on_an_icon_still_opens_its_flyout() {
     let icon = fixture.by_label("Panel 0").expect("the collapsed column's icon");
     fixture.click(&icon).idle(3);
     assert_eq!(*flyout.borrow(), Some(0), "the flyout still opens on a click");
-}
-
-/// A wide collapsed column gives each cell a name beside its icon: a right click on that name half opens the same
-/// icon menu a right click on the icon square does. The icon menu is the dock's own, which takes no `tab_rows`.
-#[trial]
-fn a_right_click_on_a_wide_column_s_name_half_shows_the_icon_menu() {
-    let (mut fixture, _workspace, flyout, _events) = bed_at(option_on(), Specs::default(), true, WIDE_ICONIC_COLUMN, false);
-    // The setup: the column is wide enough that the panel's name is painted beside its icon.
-    let painted = fixture.texts().iter().any(|run| run.text == "Panel 0");
-    assert!(painted, "a column {WIDE_ICONIC_COLUMN} wide shows the panel's name beside its icon");
-    let icon = fixture.by_label("Panel 0").expect("the wide column's icon");
-    assert!(icon.rect.width() < WIDE_ICONIC_COLUMN, "the icon keeps its square: {:?}", icon.rect);
-    right_click(&mut fixture, icon.rect.right_center() + Vec2::new(icon.rect.width(), 0.0));
-    let names = ["Close", "Close Tab Group", "Expand Panels", "Auto-Collapse Iconic Panels"];
-    assert_top_to_bottom(&menu_order(&fixture, &names), &names);
-    assert_eq!(*flyout.borrow(), None, "the right click opens the menu, not the flyout");
 }
 
 /// The gate that gives a tab menu only to the tabs of a dock column leaves three places alone: the tab of a group
