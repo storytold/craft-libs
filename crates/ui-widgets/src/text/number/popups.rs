@@ -78,8 +78,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         // A restoring slider's pointer lands on the commit decimals the field rounds its value to, so the value the field
         // gives back is the one the drag proposed and the drag runs on; off that grid the slider would take the rounded
         // value for the host changing it under the drag and end the drag after its first step. A slider that snaps to
-        // the field's step keeps its stops: the grid would take the place of the step's.
-        let grid = places.filter(|_| restores && step.is_none()).map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))));
+        // the field's step keeps its stops when every stop (the range's ends and the multiples of the step from its
+        // start) is already on those decimals: the grid would take the place of the step's. Stops off them (a step of
+        // 2.5 in whole numbers) would round away under the drag, so that slider keeps the grid.
+        let on_places = |stored: f64| {
+            let shown = stored * scale;
+            places.is_none_or(|places| (round_to(shown, places) - shown).abs() <= 1e-9 * shown.abs().max(1.0))
+        };
+        let stops_kept = step.is_some_and(|step| on_places(step) && on_places(*range.start()) && on_places(*range.end()));
+        let grid = places.filter(|_| restores && !stops_kept).map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))));
         let edit = ui.show(popup, overlay, |ui, _| {
             let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
             let slider = match grid {

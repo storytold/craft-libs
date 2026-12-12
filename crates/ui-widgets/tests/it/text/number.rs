@@ -951,6 +951,34 @@ fn a_drag_along_a_restoring_popup_slider_with_a_step_lands_on_the_step() {
     }
 }
 
+/// A restoring popup slider of whole numbers whose step has stops between whole numbers (2.5) keeps landing on whole
+/// numbers under a drag: a stop the field would round away would read as the host changing the value and end the drag
+/// after its first step.
+#[trial]
+fn a_drag_along_a_restoring_popup_slider_with_a_fractional_step_follows_the_pointer() {
+    use craft_ui::contract::Role;
+    fn stepped(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Spacing", data.bind("value", Some(10.0)))
+            .range(0.0..=100.0)
+            .step(2.5)
+            .commit_decimals(0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_fraction_step_drag", stepped));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let from = egui::pos2(track.left() + track.width() * 0.23, track.center().y);
+    fixture.drag_hold_at(from, Vec2::new(track.width() * 0.5, 0.0));
+    fixture.settle();
+    let held: f64 = fixture.data().value("value", Some(10.0)).expect("a value");
+    assert!(held > 60.0 && held.fract() == 0.0, "the drag carried the value past the track's middle, in whole numbers: {held}");
+}
+
 /// A glyph label inside the field is a scrub handle at the field's start: it lies before the text without
 /// overlapping it, and a drag on it scrubs the value, in edit too.
 #[trial]
