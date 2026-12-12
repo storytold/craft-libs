@@ -59,16 +59,33 @@ pub(crate) fn parse_time(s: &str) -> Option<Tick> {
         if b == 0 {
             return None;
         }
-        let n = a * TICKS_PER_SECOND as i128;
+        let n = a.checked_mul(TICKS_PER_SECOND as i128)?;
         // Exact for every broadcast rate; round to the nearest tick otherwise.
-        let q = n.div_euclid(b);
-        let r = n.rem_euclid(b);
-        return Some(Tick((if 2 * r >= b.abs() { q + 1 } else { q }) as i64));
+        let q = n.checked_div_euclid(b)?;
+        let r = n.checked_rem_euclid(b)? as u128;
+        // Compare the distances without doubling the remainder or taking a signed abs.
+        let other = b.unsigned_abs() - r;
+        // Keep the positive-divisor tie rule: choose the greater tick when distances match.
+        let t = if b > 0 && r >= other {
+            q.checked_add(1)?
+        } else if b < 0 && r > other {
+            q.checked_sub(1)?
+        } else {
+            q
+        };
+        return i64::try_from(t).ok().map(Tick);
     }
     if let Ok(i) = s.parse::<i64>() {
-        return Some(Tick(i * TICKS_PER_SECOND));
+        // A time too large for ticks reads as absent, like any other bad attribute.
+        return i.checked_mul(TICKS_PER_SECOND).map(Tick);
     }
-    s.parse::<f64>().ok().map(Tick::from_seconds_f64)
+    let f = s.parse::<f64>().ok()?;
+    let ticks = (f * TICKS_PER_SECOND as f64).round();
+    // NaN, infinities and times beyond the tick range read as absent, like the integer forms.
+    if !ticks.is_finite() || ticks < Tick::MIN.0 as f64 || ticks > Tick::MAX.0 as f64 {
+        return None;
+    }
+    Some(Tick::from_seconds_f64(f))
 }
 
 /// Format ticks as an FCPXML rational time, frame-based at `rate` when the value is on a frame.
@@ -2014,6 +2031,30 @@ pub(crate) mod tests {
         assert!(actual.link.is_some());
         assert_eq!(actual.link, seq.video_tracks[0].items[0].link);
         assert!(imp.audio_replay.get(&parent).unwrap().unplaced.is_empty());
+    }
+
+    /// #7291: a time that does not fit in ticks reads as absent. It used to overflow (a panic in
+    /// debug builds, a wrapped tick count in release), and `inf`/`NaN` became a clamped time.
+    #[trial]
+    fn times_too_large_for_ticks_read_as_absent() {
+        assert_eq!(parse_time("1000s"), Some(Tick(1000 * TICKS_PER_SECOND)));
+        assert_eq!(parse_time("40000000s"), None);
+        assert_eq!(parse_time("9223372036854775807s"), None);
+        assert_eq!(parse_time("99999999999999999999999999999/1s"), None);
+        assert_eq!(parse_time("inf"), None);
+        assert_eq!(parse_time("NaN"), None);
+        assert_eq!(parse_time("40000000.0s"), None);
+        assert_eq!(parse_time("1000.0s"), Some(Tick(1000 * TICKS_PER_SECOND)));
+    }
+
+    #[trial]
+    fn equivalent_rational_times_round_the_same_with_either_divisor_sign() {
+        let per_second = i128::from(TICKS_PER_SECOND);
+        for (numerator, denominator, tick) in [(1, 3, 0), (2, 3, 1), (-2, 3, -1), (1, 2, 1), (-1, 2, 0)] {
+            let denominator = denominator * per_second;
+            assert_eq!(parse_time(&format!("{numerator}/{denominator}s")), Some(Tick(tick)));
+            assert_eq!(parse_time(&format!("{}/{}s", -numerator, -denominator)), Some(Tick(tick)));
+        }
     }
 
     #[trial]
