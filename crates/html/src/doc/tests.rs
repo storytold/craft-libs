@@ -2297,3 +2297,142 @@ fn the_fragment_leaves_code_and_table_cells_unspaced() {
     assert!(fragment.contains("One") && fragment.contains("code"), "{fragment}");
     assert!(!fragment.contains("margin-"), "{fragment}");
 }
+
+/// storytold/wordcraft#7134: HTML import keeps letter spacing, small caps and exact baseline shifts
+/// on the run's character properties.
+#[test]
+fn html_import_keeps_letter_spacing_small_caps_and_position() {
+    let f = parse(
+        "<p><span style='letter-spacing:2pt'>Tracking</span></p>\
+         <p><span style='font-variant:small-caps'>Small caps</span></p>\
+         <p><span style='vertical-align:5pt'>Raise</span></p>\
+         <p><span style='vertical-align:-5pt'>Lower</span></p>",
+    );
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc
+        .body
+        .iter()
+        .filter_map(|b| match &**b {
+            craft_wordmodel::Block::Para(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ps.len(), 4);
+    let props = |i: usize| ps[i].runs[0].props.clone();
+    assert_eq!(props(0).spacing, Some(2.0), "letter-spacing:2pt -> CharProps.spacing (points)");
+    assert_eq!(props(1).small_caps, Some(true), "font-variant:small-caps -> CharProps.small_caps");
+    assert_eq!(props(2).position, Some(5.0), "vertical-align:5pt -> CharProps.position (points, raised)");
+    assert_eq!(props(3).position, Some(-5.0), "vertical-align:-5pt -> CharProps.position (points, lowered)");
+}
+
+/// `letter-spacing:normal` is zero additional spacing: it resets a spacing set earlier in the
+/// same declarations.
+#[test]
+fn letter_spacing_normal_resets_the_tracking() {
+    let f = parse(
+        "<p><span style='letter-spacing:2pt;letter-spacing:normal'>Normal</span>\
+<span style='letter-spacing:2pt'>Kept</span></p>",
+    );
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    let props = |i: usize| ps[0].runs[i].props.clone();
+    assert_eq!(props(0).spacing, Some(0.0), "the second declaration selects normal: {:?}", props(0));
+    assert_eq!(props(1).spacing, Some(2.0), "a later numeric declaration still applies: {:?}", props(1));
+}
+
+/// `em` and `%` letter spacing and baseline shifts resolve against the element's final font
+/// size, whatever order the declarations come in.
+#[test]
+fn relative_lengths_resolve_against_the_final_font_size() {
+    let f = parse(
+        "<p><span style='font-size:24pt;letter-spacing:0.1em'>A</span></p>\
+<p><span style='letter-spacing:0.1em;font-size:24pt'>B</span></p>\
+<p><span style='font-size:24pt;vertical-align:0.5em'>C</span></p>",
+    );
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    let run = |i: usize| ps[i].runs[0].props.clone();
+    assert_eq!(run(0).spacing, Some(2.4), "0.1em of 24pt: {:?}", run(0));
+    assert_eq!(run(1).spacing, Some(2.4), "declaration order does not matter: {:?}", run(1));
+    assert_eq!(run(2).position, Some(12.0), "0.5em of 24pt: {:?}", run(2));
+}
+
+/// `small-caps` is recognized inside a valid `font-variant` combination.
+#[test]
+fn small_caps_is_read_from_a_font_variant_combination() {
+    let f = parse("<p><span style='font-variant:small-caps common-ligatures'>Caps</span></p>");
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    assert_eq!(ps[0].runs[0].props.small_caps, Some(true), "{:?}", ps[0].runs[0].props);
+}
+
+/// A keyword `vertical-align` selects the parent baseline instead of an earlier numeric shift
+/// on the same element, and a nested element's shift composes with the parent's.
+#[test]
+fn baseline_resets_a_shift_and_nested_shifts_compose() {
+    let f = parse(
+        "<p><span style='vertical-align:5pt;vertical-align:baseline'>Flat</span>\
+<span style='vertical-align:5pt'>o<span style='vertical-align:3pt'>i</span></span></p>",
+    );
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    let props = |i: usize| ps[0].runs[i].props.clone();
+    assert_eq!(props(0).position, None, "baseline, not the 5pt shift: {:?}", props(0));
+    assert_eq!(props(1).position, Some(5.0), "the outer span's shift: {:?}", props(1));
+    assert_eq!(props(2).position, Some(8.0), "the inner shift composes with the parent's: {:?}", props(2));
+}
+
+/// A font-size keyword is not a length: `letter-spacing` and `vertical-align` ignore one, while
+/// positive, negative, percentage and zero lengths still apply.
+#[test]
+fn font_size_keywords_are_not_lengths_for_tracking_and_baseline_shift() {
+    let f = parse(
+        "<p><span style='letter-spacing:large;vertical-align:small'>Keywords</span></p>\
+         <p><span style='letter-spacing:2pt'>Pos</span><span style='letter-spacing:-1pt'>Neg</span>\
+<span style='letter-spacing:0'>Zero</span><span style='font-size:20pt;letter-spacing:10%'>Pct</span></p>\
+         <p><span style='vertical-align:5pt'>Pos</span><span style='vertical-align:-5pt'>Neg</span>\
+<span style='vertical-align:0'>Zero</span><span style='font-size:20pt;vertical-align:-10%'>Pct</span></p>",
+    );
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    let props = |p: usize, r: usize| ps[p].runs[r].props.clone();
+    let keywords = props(0, 0);
+    assert_eq!(keywords.spacing, None, "letter-spacing:large is not a length: {keywords:?}");
+    assert_eq!(keywords.position, None, "vertical-align:small is not a length: {keywords:?}");
+    assert_eq!(props(1, 0).spacing, Some(2.0));
+    assert_eq!(props(1, 1).spacing, Some(-1.0));
+    assert_eq!(props(1, 2).spacing, Some(0.0));
+    assert_eq!(props(1, 3).spacing, Some(2.0));
+    assert_eq!(props(2, 0).position, Some(5.0));
+    assert_eq!(props(2, 1).position, Some(-5.0));
+    assert_eq!(props(2, 2).position, Some(0.0));
+    assert_eq!(props(2, 3).position, Some(-2.0));
+}
+
+/// An invalid `font-variant` declaration is ignored, so it cannot clear small caps set earlier;
+/// valid combinations and an explicit `normal` still apply.
+#[test]
+fn an_invalid_font_variant_does_not_clear_small_caps() {
+    let f = parse(
+        "<p><span style='font-variant:small-caps;font-variant:bogus'>Kept</span></p>\
+         <p><span style='font-variant:small-caps common-ligatures'>Combined</span></p>\
+         <p><span style='font-variant:small-caps;font-variant:normal'>Reset</span></p>",
+    );
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    let props = |p: usize| ps[p].runs[0].props.clone();
+    assert_eq!(props(0).small_caps, Some(true), "an invalid value must leave its predecessor: {:?}", props(0));
+    assert_eq!(props(1).small_caps, Some(true), "a valid combination keeps small caps: {:?}", props(1));
+    assert_eq!(props(2).small_caps, Some(false), "normal resets small caps: {:?}", props(2));
+}
+
+/// `font-variant:inherit` preserves the small caps the parent enables.
+#[test]
+fn an_inherited_font_variant_keeps_small_caps() {
+    let f = parse("<p><span style='font-variant:small-caps'>Parent <span style='font-variant:inherit'>child</span></span></p>");
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    let caps: Vec<_> = ps[0].runs.iter().map(|r| r.props.small_caps).collect();
+    assert!(!caps.is_empty(), "expected runs");
+    assert!(caps.iter().all(|c| *c == Some(true)), "inherit keeps the parent's small caps: {caps:?}");
+}
