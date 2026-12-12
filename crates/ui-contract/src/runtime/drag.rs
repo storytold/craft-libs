@@ -1215,7 +1215,7 @@ pub(crate) fn ended<P: Clone + 'static>(ctx: &Context, source: Id) -> Option<Dra
 /// it: the drop's operation (`None` when no target took it), the release point in the space of `layer` and the payload.
 /// `None` after a cancel, and in another window when the release point cannot be placed in it. For code without the source's `Cx`, which tells its own drags apart by what the payload
 /// carries.
-pub fn ended_with<P: Clone + 'static>(ctx: &Context, layer: egui::LayerId) -> Option<(Option<DropOperation>, Pos2, P)> {
+pub fn ended_with<P: Clone + 'static>(ctx: &Context, layer: Layer) -> Option<(Option<DropOperation>, Pos2, P)> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
     let frame = pass::root_frame_nr(ctx);
     let (op, at, from, origin, payload) = board(ctx, |board| {
