@@ -404,6 +404,39 @@ fn a_wayland_offer_serves_plain_text_from_the_text_only() {
     }
 }
 
+// A Wayland picture copy with RTF or MathML but no text or HTML does not offer RTF or MathML and
+// must not serve their raw markup under the plain-text names, while a non-picture copy with RTF
+// or MathML still falls back to it.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_wayland_picture_with_rtf_or_mathml_offers_no_plain_text() {
+    use super::Plan;
+    use super::unix::wayland_offer;
+    use crate::clipboard::types::{ClipboardImage, Flavor, MATHML, RTF};
+
+    let plain_names = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"];
+    let served = |offer: &[(&str, Vec<u8>)], name: &str| offer.iter().find(|&&(mime, _)| mime == name).map(|(_, data)| data.clone());
+    let image = ClipboardImage { width: 1, height: 1, rgba: vec![0, 0, 0, 255] };
+    let rtf = Flavor::new(RTF, b"{\\rtf1 hi}".to_vec());
+    let mathml = Flavor::new(MATHML, b"<math><mi>x</mi></math>".to_vec());
+
+    for extra in [rtf.clone(), mathml.clone()] {
+        let flavors = [Flavor::rgba8(&image), extra];
+        let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
+        assert_eq!(served(&offer, RTF), None);
+        assert_eq!(served(&offer, MATHML), None);
+        for name in plain_names {
+            assert_eq!(served(&offer, name), None, "{name}");
+        }
+    }
+
+    let (_, offer) = wayland_offer(&Plan::new(&[rtf], None), b"owner").expect("offer").expect("a Wayland offer");
+    assert_eq!(served(&offer, RTF).as_deref(), Some(&b"{\\rtf1 hi}"[..]));
+    for name in plain_names {
+        assert_eq!(served(&offer, name).as_deref(), Some(&b"{\\rtf1 hi}"[..]), "{name}");
+    }
+}
+
 /// Ported from WordCraft (#7317). An X11 property read is taken only when it came whole and within the cap: over the
 /// cap, or with bytes still left to read, it is refused rather than pasted truncated.
 #[cfg(all(unix, not(target_os = "macos")))]

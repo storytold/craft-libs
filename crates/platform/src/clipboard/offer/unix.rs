@@ -498,8 +498,9 @@ type WaylandOffer = Vec<(&'static str, Vec<u8>)>;
 /// The plan as one Wayland offer with the owner marker, and the index of the first flavour
 /// written. A bitmap given as pixels only is encoded as PNG here, and a failed encoding is the
 /// write's error. The plain-text names ([`TEXT_ALIASES`]) hold the copy's text, or without text
-/// its HTML, RTF or MathML, the first of them the copy has; a copy with none of these offers no
-/// plain text. `None` when the plan needs arboard (a file list) or offers nothing.
+/// the first of the text-like parts the offer holds (HTML, or for a non-picture copy RTF or
+/// MathML); a copy with none of these offers no plain text. `None` when the plan needs arboard
+/// (a file list) or offers nothing.
 pub(super) fn wayland_offer(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<(usize, WaylandOffer)>, ClipboardError> {
     build_wayland_offer(plan, owner, false)
 }
@@ -526,7 +527,8 @@ pub(super) fn build_wayland_offer(plan: &Plan<'_>, owner: &[u8], include_files: 
         _ => [text(&plan.text, UTF8_TEXT), text(&plan.html, HTML), text(&plan.rtf, RTF), text(&plan.mathml, MATHML)].into_iter().flatten().collect(),
     };
     let Some(first) = parts.iter().map(|&(index, _, _)| index).min() else { return Ok(None) };
-    let plain = [&plan.text, &plan.html, &plan.rtf, &plan.mathml].into_iter().flatten().next().map(|part| part.text.as_bytes().to_vec());
+    let plain =
+        [UTF8_TEXT, HTML, RTF, MATHML].iter().find_map(|&wanted| parts.iter().find(|&&(_, mime, _)| mime == wanted).map(|(_, _, data)| data.clone()));
     let mut offer: WaylandOffer = parts.into_iter().map(|(_, mime, data)| (mime, data)).collect();
     if let Some(plain) = plain {
         for alias in TEXT_ALIASES {
