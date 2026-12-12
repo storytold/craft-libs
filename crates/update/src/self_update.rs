@@ -83,6 +83,8 @@ mod helper;
 #[cfg(unix)]
 mod relaunch;
 mod replace;
+#[cfg(windows)]
+pub(crate) mod stage;
 
 #[cfg(target_os = "linux")]
 use detect::{FlatpakLevel, flatpak_level};
@@ -103,6 +105,22 @@ use replace::unmark_unless_scheduled;
 use replace::{after_install, keep_download, mark_installed};
 
 pub use detect::{DEV_VAR, PRETEND_VAR, current, current_version, is_self_updating, just_updated_to, release_installs};
+#[cfg(windows)]
+pub use stage::{StagedWindowsPortable, stage_windows_portable};
+
+/// The publisher of a Windows file with a valid Authenticode signature.
+#[cfg(windows)]
+#[derive(PartialEq, Eq)]
+pub struct AuthenticodePublisher(verifysign::Name);
+
+#[cfg(windows)]
+impl AuthenticodePublisher {
+    /// Verify the file and return its publisher for comparison with another
+    /// verified file, using the self-updater's publisher policy.
+    pub fn verify(file: &Path) -> Result<Self, String> {
+        verifysign::verify_file(file).map(|signature| Self(signature.subject_name())).map_err(|error| error.to_string())
+    }
+}
 #[cfg(feature = "ui")]
 pub(crate) use helper::record_failure;
 pub use helper::{FINISH_FLAG, Outcome, finish, take_failure, take_outcome};
