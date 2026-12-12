@@ -822,6 +822,47 @@ fn frame_num_gap_is_filled_when_the_sps_allows_gaps() {
     assert_eq!(dec.stats().frame_num_gaps, 1);
 }
 
+/// With POC type 1 a "non-existing" frame has order counts of its own (8.2.5.2, 8.2.1), which place
+/// it in the lists of a B picture (8.2.4.2.3). Pictures in decoding order: POC 0 (evicted by the
+/// gap), -2, 8, the missing frame at 12 and a B picture at 1, whose skipped macroblocks average
+/// list 0 (POC -2) and list 1 (POC 8). At order count 0 the missing frame would head list 0.
+#[test]
+fn a_frame_num_gap_takes_its_place_in_the_lists_of_a_b_picture() {
+    for cabac in [false, true] {
+        let mut seed = 23u32;
+        let mut pcm = || (0..NMB).map(|_| Some(random_mb(&mut seed))).collect::<Vec<_>>();
+        let (a, b, c) = (pcm(), pcm(), pcm());
+        let pics = [
+            Pic { idr: true, frame_num: 0, ref_idc: 3, poc_delta: Some(0), mbs: a.clone(), ..Default::default() },
+            Pic { frame_num: 1, ref_idc: 2, poc_delta: Some(-6), mbs: b.clone(), ..Default::default() },
+            Pic { frame_num: 2, ref_idc: 2, poc_delta: Some(0), mbs: c.clone(), ..Default::default() },
+            Pic { frame_num: 4, ref_idc: 0, poc_delta: Some(-8), b: true, mbs: vec![None; NMB], ..Default::default() },
+        ];
+        let mut stream = sps(77, 3, true, PocType::T1);
+        stream.extend(pps(cabac, false));
+        for p in &pics {
+            stream.extend(slice_nal(p, cabac));
+        }
+        let (pa, pb, pc) = (render(&a, None), render(&b, None), render(&c, None));
+        let avg = |x: &[u8], y: &[u8]| x.iter().zip(y).map(|(&p, &q)| (u16::from(p) + u16::from(q)).div_ceil(2) as u8).collect::<Vec<_>>();
+        let bi = (avg(&pb.0, &pc.0), avg(&pb.1, &pc.1), avg(&pb.2, &pc.2));
+        let name = if cabac { "synth_gap_poc1_cabac" } else { "synth_gap_poc1_cavlc" };
+        let expected = [pb, pa, bi, pc];
+        cross_check_ffmpeg(&stream, &expected, name);
+        for threads in [1, 3] {
+            let mut dec = Decoder::with_threads(threads);
+            let mut out = dec.decode(&stream, 0).unwrap();
+            out.extend(dec.flush());
+            assert!(dec.take_error().is_none());
+            assert_eq!(dec.stats().frame_num_gaps, 1);
+            assert_eq!(out.iter().map(|p| p.poc).collect::<Vec<_>>(), [-2, 0, 1, 8]);
+            for (p, e) in out.iter().zip(&expected) {
+                assert!(p.y == e.0 && p.u == e.1 && p.v == e.2, "picture {} differs (cabac={cabac}, threads={threads})", p.poc);
+            }
+        }
+    }
+}
+
 /// An IDR picture followed by `pictures` reference P pictures of P_Skip macroblocks.
 fn skip_stream(pictures: u32) -> (Vec<u8>, Vec<Vec<u8>>) {
     let mut seed = 11u32;

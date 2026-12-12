@@ -16,6 +16,7 @@ use crate::h264::decode::slicedec::{PicState, SliceDecoder};
 use crate::h264::decode::transform::LevelScale;
 use crate::h264::decode::{ChromaFormat, ColorInfo, DecodedPicture, Picture};
 use craft_media::bitstream::{BitReader, annexb_nals, length_prefixed_nals, unescape_rbsp};
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -596,9 +597,9 @@ impl Decoder {
                 // conforming streams; copy the latest decoded frame for concealment.
                 let meta = Arc::new(output_meta(sps, pts, false));
                 let next_id = &mut self.next_id;
-                let poc_state = &mut self.poc_state;
+                let poc_state = Cell::new(self.poc_state);
                 let last = self.dpb.entries.iter().filter(|e| !e.non_existing).max_by_key(|e| e.frame.id()).map(|e| e.frame.clone());
-                let mut make = |_fnum: u32| {
+                let mut make = |fnum: u32| {
                     let id = *next_id;
                     *next_id += 1;
                     let frame = if fmt.wide() {
@@ -606,11 +607,16 @@ impl Decoder {
                     } else {
                         gap_frame::<u8>(id, last.as_ref(), (mb_w, mb_h), fmt)
                     };
-                    (Stored::Frame(Arc::new(frame)), 0, meta.clone())
+                    (Stored::Frame(Arc::new(frame)), poc_state.get().gap_frame_poc(fnum, sps), meta.clone())
                 };
-                let mut upd = |fnum: u32| poc_state.update_gap_frame(fnum, sps);
+                let mut upd = |fnum: u32| {
+                    let mut state = poc_state.get();
+                    state.update_gap_frame(fnum, sps);
+                    poc_state.set(state);
+                };
                 self.shared.stats.lock().map(|mut s| s.frame_num_gaps += 1).ok();
                 self.dpb.fill_frame_num_gap(self.prev_ref_frame_num, sh.frame_num, max, sps.max_num_ref_frames as usize, &mut make, &mut upd);
+                self.poc_state = poc_state.get();
                 self.prev_ref_frame_num = (sh.frame_num + max - 1) % max;
             }
         }
