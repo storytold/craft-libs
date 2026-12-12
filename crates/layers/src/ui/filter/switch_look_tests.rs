@@ -3,7 +3,7 @@
 
 use craft_behavior::Mixed;
 use craft_layers::ui::filter::{FilterBy, FilterKind, LayerFilter, LayerFilterBar};
-use craft_theme::{Contrast, Mode, Rgba, relative_luminance};
+use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, non_text_contrast_min, relative_luminance};
 use craft_ui::contract::{Bind, Role};
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::pointer::{moved, press, release};
@@ -86,7 +86,6 @@ fn knob_is_up_and_red_only_while_filtering_by_a_criterion_and_down_while_off() {
     for mode in [Mode::Dark, Mode::Light] {
         let Rig { mut fixture, filter, on } = rig(mode);
         let env = Env::of_root(fixture.ctx());
-        let red = env.tokens.color.status.bad.solid;
         let neutral = env.tokens.color.text.normal;
 
         let ((track, _), (knob, idle)) = pill(&mut fixture);
@@ -95,9 +94,13 @@ fn knob_is_up_and_red_only_while_filtering_by_a_criterion_and_down_while_off() {
 
         click(&mut fixture, PIXEL);
         assert_eq!(filter.borrow().kinds, [FilterKind::Pixel]);
-        let ((track, _), (knob, armed)) = pill(&mut fixture);
+        let ((track, track_fill), (knob, armed)) = pill(&mut fixture);
         assert!(knob_up(track, knob), "filtering: up");
-        assert_eq!(Rgba::from(armed), red, "filtering: the red token");
+        assert!(armed.r() > armed.g() && armed.r() > armed.b(), "filtering: red");
+        assert!(
+            contrast_ratio(Rgba::from(armed), Rgba::from(track_fill)) >= non_text_contrast_min(Contrast::Standard),
+            "{mode:?}: the red knob contrasts with its track"
+        );
 
         click(&mut fixture, SWITCH);
         assert!(!*on.borrow(), "a click turns filtering off");
@@ -174,4 +177,35 @@ fn hovering_keeps_the_look_and_the_switch_reads_as_a_named_switch() {
     click(&mut fixture, SWITCH);
     let node = fixture.by_label(SWITCH).expect("the switch").node;
     assert_eq!(fixture.tree().toggled_of(node), Some(Mixed::Same(false)));
+}
+
+#[trial]
+fn kept_switch_uses_the_same_value_for_its_knob_and_the_controls() {
+    for initial in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = LayerFilterBar::new(Bind::given(LayerFilter::default())).switch(Bind::kept().reset(initial)).show(ui);
+        });
+        fixture.settle();
+        for expected in [initial, !initial, initial] {
+            let ((track, _), (knob, _)) = pill(&mut fixture);
+            assert_eq!(knob_up(track, knob), expected);
+            let pixel = fixture.by_label(PIXEL).expect("pixel filter");
+            assert_eq!(fixture.tree().is_disabled_key(pixel.node), !expected);
+            click(&mut fixture, SWITCH);
+        }
+    }
+}
+
+#[trial]
+fn knob_uses_the_new_filter_criterion_on_the_click_frame() {
+    let Rig { mut fixture, .. } = rig(Mode::Dark);
+    let switch = fixture.by_label(SWITCH).expect("the switch").rect;
+    let pixel = fixture.by_label(PIXEL).expect("pixel filter").center();
+    for red in [true, false] {
+        fixture.frame(vec![moved(pixel)]).frame(vec![press(pixel)]);
+        let shapes = fixture.frame_shapes_with(vec![release(pixel)]);
+        let parts = filled(&shapes, switch);
+        let (_, colour) = parts.iter().find(|(rect, _)| rect.height() < 10.0).expect("the knob");
+        assert_eq!(colour.r() > colour.g() && colour.r() > colour.b(), red);
+    }
 }

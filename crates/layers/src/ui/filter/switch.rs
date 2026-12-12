@@ -3,6 +3,7 @@
 //! otherwise; hovering does not change the look.
 
 use craft_behavior::{Metrics, Sense};
+use craft_theme::{ensure_contrast, non_text_contrast_min};
 use craft_ui::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Props as _, Role};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, StyleCx, SurfaceEdge, SurfaceStyle};
@@ -53,18 +54,19 @@ impl Component for FilterSwitch<'_> {
 
     fn style(cx: &StyleCx<'_>, _: FilterSwitchStyleKey) -> FilterSwitchStyle {
         let colors = &cx.tokens.color;
+        let track = colors.surface.sunken;
         let border = Stroke::new(cx.tokens.stroke.thin, cx.color(colors.line.control_edge).egui());
         FilterSwitchStyle {
             metrics: Metrics::new().min_size(PILL),
             focus: cx.focus_look(),
             track: SurfaceStyle {
-                fill: cx.color(colors.surface.sunken).egui(),
+                fill: cx.color(track).egui(),
                 radius: CornerRadius::same(u8::MAX),
                 edge: SurfaceEdge::Border(border),
                 shadow: None,
             },
             inset: cx.tokens.stroke.thin,
-            knob_on: cx.color(colors.status.bad.solid).egui(),
+            knob_on: cx.color(ensure_contrast(colors.status.bad.solid, track, non_text_contrast_min(cx.contrast()))).egui(),
             knob_neutral: cx.color(colors.text.normal).egui(),
         }
     }

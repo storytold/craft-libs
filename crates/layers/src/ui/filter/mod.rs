@@ -914,7 +914,8 @@ impl<'a> LayerFilterBar<'a> {
             let select_name = std::mem::replace(&mut cx.memory::<FindName>().select, focus_name);
             let Some(Mixed::Same(current)) = filter.reborrow().read(cx) else { return };
             // Switched off, the controls keep their criteria but take no input.
-            let live = !matches!(switch.as_mut().and_then(|on| on.reborrow().read(cx)), Some(Mixed::Same(false)));
+            let switch_value = switch.as_mut().and_then(|on| on.reborrow().read(cx));
+            let live = !matches!(switch_value, Some(Mixed::Same(false)));
             let stored = current;
             let mut current = stored.clone();
             current.by = current.by.among(&offered);
@@ -1049,8 +1050,24 @@ impl<'a> LayerFilterBar<'a> {
                 }
             }
             if let Some(on) = switch.as_mut() {
-                let toggled = switch::FilterSwitch::new(words.switch.clone(), on.reborrowed(), current.active()).show(ui);
-                switched = toggled.value().copied();
+                let armed = if enabled && live { next.active() } else { current.active() };
+                if on.reborrow().get().is_none() {
+                    // Kept bindings live under this row's id. The child proposes the toggle;
+                    // reading and storing session state both belong to the row.
+                    let shown = switch_value.unwrap_or(Mixed::Same(true));
+                    let toggled = switch::FilterSwitch::new(words.switch.clone(), Bind::given(shown), armed).show(ui);
+                    for event in &toggled.events {
+                        if on.reborrow().write(cx, event) {
+                            switched = on.reborrow().read(cx).and_then(|value| match value {
+                                Mixed::Same(on) => Some(on),
+                                Mixed::Mixed => None,
+                            });
+                        }
+                    }
+                } else {
+                    let toggled = switch::FilterSwitch::new(words.switch.clone(), on.reborrowed(), armed).show(ui);
+                    switched = toggled.value().copied();
+                }
             }
             if enabled && live && next != stored {
                 let name: std::sync::Arc<str> = std::sync::Arc::from(words.filter_type.as_str());
