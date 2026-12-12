@@ -1350,6 +1350,9 @@ fn unsaved_dialog_exposes_its_stable_automation_key() {
     assert_eq!(fixture.tree().find_key("unsaved").len(), 1);
 }
 
+/// Horizontal title drag used to save a position without resizing the dialog.
+const OPENING_MOVE: Vec2 = Vec2::new(20.0, 0.0);
+
 /// A resizable dialog with no size of its own, whose content is taller than its window, opens at the share of the
 /// window's height every dialog is capped at. The user may resize it past that, and it reopens at the size it was left
 /// at.
@@ -1382,7 +1385,7 @@ fn a_resizable_dialog_opens_within_the_cap_of_every_dialog_and_resizes_past_it()
 
     let title =
         fixture.by_role(Role::HEADING).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Options")).expect("the title band");
-    fixture.drag(&title, Vec2::new(20.0, 0.0)).settle();
+    fixture.drag(&title, OPENING_MOVE).settle();
     reopen(&mut fixture, &open);
     let moved = dialog(&fixture);
     assert!((moved.height() - opened.height()).abs() < HALF_POINT, "a saved position alone keeps the cap: {opened:?} -> {moved:?}");

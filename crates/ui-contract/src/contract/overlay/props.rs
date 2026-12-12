@@ -600,8 +600,8 @@ impl Overlay {
 
     /// The most a layer sized from its content takes of a safe rect of size `room`, by its fit: the share a
     /// content-capped layer takes, or the whole rect. A resizable layer with no size of its own takes its opening
-    /// height, at least its least height, while that leaves more than the screen inset `gap` above and below it; in a
-    /// shorter window it takes the whole rect.
+    /// height, raised to its minimum height within the room. If the opening share would leave no more than the
+    /// screen inset `gap` above and below it, it takes the whole rect.
     pub(crate) fn capped_size(&self, room: Vec2, gap: f32) -> Vec2 {
         match (self.fit, self.opening_height) {
             (OverlayFit::ContentCapped(share), _) => Vec2::new(room.x * share.x, self.capped_height(share.y, room.y)),
@@ -761,10 +761,13 @@ pub(crate) mod opening_height_tests {
     use super::{Overlay, OverlayFit, Pos2, Vec2};
     use crate::testing::trial;
 
+    /// Synthetic window room for opening-height boundary checks.
+    const OPENING_ROOM: Vec2 = Vec2::new(800.0, 600.0);
+
     #[trial]
     fn a_dialog_opening_cap_gives_way_when_the_window_cannot_leave_a_gap() {
         let overlay = Overlay::dialog().fit(OverlayFit::Resizable);
-        let room = Vec2::new(800.0, 600.0);
+        let room = OPENING_ROOM;
         let gap = 20.0;
         let capped = overlay.capped_size(room, gap);
         assert!(capped.y < room.y && room.y - capped.y > 2.0 * gap);
@@ -776,7 +779,7 @@ pub(crate) mod opening_height_tests {
     #[trial]
     fn a_dialog_opening_cap_respects_minimums_and_explicit_sizes() {
         let mut overlay = Overlay::dialog().fit(OverlayFit::Resizable);
-        let room = Vec2::new(800.0, 600.0);
+        let room = OPENING_ROOM;
         let gap = 20.0;
         let capped = overlay.capped_size(room, gap);
         overlay.size_limits.min.y = (capped.y + room.y) / 2.0;
