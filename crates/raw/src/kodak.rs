@@ -110,6 +110,7 @@ fn overlaps_preview(root: &Ifd, raw: &Ifd, start: u64, end: u64) -> bool {
                 .any(|k| matches!((offsets.get_u64(k),counts.get_u64(k)),(Some(off),Some(n)) if n>0 && off < end && start < off.saturating_add(n)))
         };
         overlaps(t::JPEG_INTERCHANGE_FORMAT, t::JPEG_INTERCHANGE_FORMAT_LENGTH)
+            || overlaps(t::TILE_OFFSETS, t::TILE_BYTE_COUNTS)
             || (i.offset != raw.offset && overlaps(t::STRIP_OFFSETS, t::STRIP_BYTE_COUNTS))
     })
 }

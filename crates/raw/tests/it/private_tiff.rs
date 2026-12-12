@@ -104,11 +104,14 @@ fn kodak(table: Vec<u16>, data: Vec<u8>, planar: bool) -> Vec<u8> {
 }
 
 fn kodak_with_tag(table: Vec<u16>, data: Vec<u8>, planar: bool, extra: Option<u16>) -> Vec<u8> {
-    kodak_with_preview(table, data, planar, extra, None)
+    kodak_with_preview(table, data, planar, extra, None, false)
 }
 
-fn kodak_with_preview(table: Vec<u16>, data: Vec<u8>, planar: bool, extra: Option<u16>, jpeg: Option<u32>) -> Vec<u8> {
+fn kodak_with_preview(table: Vec<u16>, data: Vec<u8>, planar: bool, extra: Option<u16>, jpeg: Option<u32>, tiled: bool) -> Vec<u8> {
     let mut root = image(4, 2, 1, vec![vec![55; 8]]);
+    if tiled {
+        root.set_image(ImageData::Tiles { tile_width: 32, tile_height: 16, tiles: vec![vec![55; 512]] });
+    }
     if let Some(offset) = jpeg {
         root.set(t::JPEG_INTERCHANGE_FORMAT, Value::Long(vec![offset]));
         root.set(t::JPEG_INTERCHANGE_FORMAT_LENGTH, Value::Long(vec![8]));
@@ -248,7 +251,7 @@ fn canon_probe_and_decode_agree_on_unsupported_restart_intervals() {
 
 #[test]
 fn kodak_jpeg_may_share_the_preview_but_not_sensor_bytes() {
-    let file = |offset| kodak_with_preview((0..256).collect(), vec![7; 512], true, None, Some(offset));
+    let file = |offset| kodak_with_preview((0..256).collect(), vec![7; 512], true, None, Some(offset), false);
     let tif = Tiff::parse(&file(0)).unwrap();
     let root = &tif.ifds[0];
     let off = root.sub_ifds[1].u32(t::STRIP_OFFSETS).unwrap();
@@ -297,4 +300,16 @@ fn canon_ignores_a_white_balance_pointer_outside_the_note() {
     file.extend([1024u16, 512, 768].repeat(192).into_iter().flat_map(u16::to_le_bytes));
     assert_eq!(probe_info(&file).unwrap().wb_multipliers, None);
     assert_eq!(decode(&file).unwrap().wb_multipliers, None);
+}
+
+#[test]
+fn kodak_tiled_preview_must_be_disjoint() {
+    let mut bytes = kodak_with_preview((0..256).collect(), vec![7; 512], true, None, None, true);
+    assert!(decode(&bytes).is_ok());
+    let tiff = Tiff::parse(&bytes).unwrap();
+    let root = &tiff.ifds[0];
+    let at = root.sub_ifds[1].get(t::STRIP_OFFSETS).unwrap().offset as usize;
+    bytes[at..at + 4].copy_from_slice(&root.u32(t::TILE_OFFSETS).unwrap().to_le_bytes());
+    assert!(probe_info(&bytes).is_err());
+    assert!(decode(&bytes).is_err());
 }
