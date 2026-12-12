@@ -383,7 +383,7 @@ impl Component for HudPick<'_> {
         }
         let model = MODE.model();
         let stored = self.values(current);
-        let (picked, path) = if self.edge_crossing {
+        let (values, path, picked) = if self.edge_crossing {
             let ctx = cx.ctx.clone();
             let Some(frame) = frame::running(&ctx) else { return };
             let strip = strip.shrink2(vec2(cx.style.strip_inset, 0.0));
@@ -394,6 +394,7 @@ impl Component for HudPick<'_> {
             let picked = pointer::with_pass_pointer(&ctx, |pass| {
                 if pass.focus_lost {
                     path.forget_pointer();
+                    values = stored;
                     return false;
                 }
                 let mut picked = false;
@@ -420,23 +421,25 @@ impl Component for HudPick<'_> {
                 }
                 picked
             });
-            (picked.then_some(values), Some(path))
+            (values, Some(path), picked)
         } else {
             let moved = pointer::with_pass_pointer(&cx.ctx, |pass| pass.stirred.then_some(pass.hover).flatten());
             let Some(pointer) = moved.filter(|pointer| *pointer != self.at || running) else { return };
-            let picked = if area.contains(pointer) {
-                Some(ColorArea::new("", MODE, Bind::given(stored)).value_at(area, &stored, pointer))
+            let values = if area.contains(pointer) {
+                ColorArea::new("", MODE, Bind::given(stored)).value_at(area, &stored, pointer)
             } else if strip.contains(pointer) {
-                Some(strip::value_at(strip, MODE, &stored, pointer))
+                strip::value_at(strip, MODE, &stored, pointer)
             } else {
-                None
+                return;
             };
-            (picked, None)
+            (values, None, true)
         };
-        let Some(values) = picked else { return };
-        // Keep a picked hue visible even when the resulting RGB is grey, white, or black.
+        // Use the same hue for picks and for the preview, even when RGB cannot represent it.
         *self.shown = values.values[0];
         self.hue = Some(values.values[0]);
+        if !picked {
+            return;
+        }
         let mut next = model.to_srgb(&values.values);
         next.a = current.a;
         if let Some(path) = path.filter(|path| path.previous.is_some()) {

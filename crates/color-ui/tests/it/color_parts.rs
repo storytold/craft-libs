@@ -387,6 +387,7 @@ struct HudRig {
     closed: Rc<RefCell<Vec<CloseReason>>>,
     /// The hue the host keeps, when it keeps one.
     hue: Rc<Cell<Option<f32>>>,
+    reported_hue: Rc<Cell<f32>>,
 }
 
 impl HudRig {
@@ -418,6 +419,8 @@ impl HudRig {
         let (h, c, e, x) = (held.clone(), color.clone(), events.clone(), closed.clone());
         let hue = Rc::new(Cell::new(hue));
         let kept = hue.clone();
+        let reported_hue = Rc::new(Cell::new(0.0));
+        let reported = reported_hue.clone();
         let mut fixture = Fixture::new(move |ui| {
             if !enabled {
                 ui.disable();
@@ -428,6 +431,7 @@ impl HudRig {
             }
             let hud = if edge_crossing { hud.with_edge_crossing() } else { hud };
             let out = hud.show(ui);
+            reported.set(out.hue);
             if kept.get().is_some() {
                 kept.set(Some(out.hue));
             }
@@ -445,7 +449,7 @@ impl HudRig {
         });
         fixture.room(vec2(600.0, 400.0));
         fixture.settle();
-        HudRig { fixture, held, color, events, closed, hue }
+        HudRig { fixture, held, color, events, closed, hue, reported_hue }
     }
 
     fn count(&self, which: impl Fn(&EditEvent<Srgba>) -> bool) -> usize {
@@ -526,6 +530,43 @@ fn color_hud_retires_only_unrepresentable_hue_on_pointer_loss_in_a_frame() {
         assert!((hue - 180.0).abs() < 3.0, "the strip's representable hue survives pointer loss={pointer_loss}: {hue}");
         assert!((saturation - 50.0).abs() < 3.0 && (brightness - 50.0).abs() < 3.0, "the following square still picks: {saturation}, {brightness}");
     }
+}
+
+/// A hue sampled over black remains visible while held still, even without a host-supplied hue.
+#[trial]
+fn color_hud_idle_previews_the_hue_sampled_over_black() {
+    let black = Srgba::rgb(0.0, 0.0, 0.0);
+    let mut rig = HudRig::with_edge_crossing(black, true);
+    let area = rig.fixture.by_label(AreaMode::Hue.name()).expect("the area").rect;
+    let strip = rig.fixture.by_label("Hue").expect("the strip").rect.center();
+
+    rig.fixture.frame(vec![Event::PointerGone]);
+    rig.fixture.frame(vec![Event::PointerMoved(strip)]);
+    let picked_hue = rig.reported_hue.get();
+    assert!((picked_hue - 180.0).abs() < 3.0, "the strip picks cyan: {picked_hue}");
+    assert_eq!(rig.color.get(), black, "the hue cannot change black");
+    let event_count = rig.events.borrow().len();
+
+    let shapes = rig.fixture.frame_shapes();
+    assert!(within(rig.reported_hue.get(), picked_hue), "the idle pass reports the same hue");
+    assert!(
+        shapes.iter().any(|shape| match shape {
+            egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|vertex| {
+                vertex.pos.distance(area.right_top()) < 3.0 && vertex.color.r() < 5 && vertex.color.g() > 240 && vertex.color.b() > 240
+            }),
+            _ => false,
+        }),
+        "the saturated corner of the square previews cyan"
+    );
+    assert_eq!(rig.events.borrow().len(), event_count, "an idle preview does not edit the color");
+
+    rig.fixture.frame(vec![Event::PointerGone]);
+    assert!(within(rig.reported_hue.get(), 0.0), "losing the pointer clears the sampled hue");
+    rig.fixture.frame(vec![Event::PointerMoved(strip)]);
+    assert!(within(rig.reported_hue.get(), picked_hue));
+    rig.color.set(Srgba::rgb(0.5, 0.5, 0.5));
+    rig.fixture.idle(1);
+    assert!(within(rig.reported_hue.get(), 0.0), "a different host color clears the sampled hue");
 }
 
 /// After a pointer gap, an opt-in HUD honors the same host-kept hue as the default picker.
