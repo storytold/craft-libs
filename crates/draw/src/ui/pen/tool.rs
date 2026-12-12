@@ -12,7 +12,7 @@ use craft_behavior::kurbo::{BezPath, Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{CancelReason, CanvasView, Cursor, CursorBadge, EditEvent, GestureId, Mixed, PaintedCursor, PointerButton};
 use craft_keymap::{Key, Mods};
 use craft_theme::Rgba;
-use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolAnchor, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft_ui::canvas::{CanvasTool, NUDGE, NUDGE_FAR, ToolAccess, ToolAction, ToolAnchor, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::path_runs;
 use craft_ui::primitives::{Dashes, Draw, PaintShape, StrokeWidth, ToolIcon};
 use craft_ui::style::{HandleLook, StyleColor, StyleCx};
@@ -432,6 +432,29 @@ impl PenTool {
     /// Whether Backspace, Delete and the host's Undo remove the draft's last anchor now.
     fn takes_back(&self) -> bool {
         !self.foreign && !self.shown.knots.is_empty() && self.drag.is_none()
+    }
+
+    /// The ordinary Pen can nudge a newly drawn anchor after the pointer is released.
+    fn nudges_last(&self) -> bool {
+        self.sensing && self.mode == PenMode::Pen && self.takes_back() && self.shown.knots.len() > self.kept && !self.shown.closed
+    }
+
+    fn nudge_last(&mut self, direction: Vec2, shift: bool, cx: &ToolContext<'_>) -> bool {
+        let Some(space) = cx.space() else { return false };
+        let doc = space.view.unmap_vec(direction);
+        let length = doc.hypot();
+        if !length.is_finite() || length == 0.0 {
+            return false;
+        }
+        let step = if shift { NUDGE_FAR } else { NUDGE };
+        let by = doc / length * step;
+        let mut draft = self.shown.clone();
+        let Some(knot) = draft.knots.last_mut() else { return false };
+        knot.anchor += by;
+        knot.in_ctrl += by;
+        knot.out_ctrl += by;
+        self.change(draft);
+        true
     }
 
     /// The events since the last call, in order.
@@ -929,7 +952,7 @@ impl CanvasTool for PenTool {
         }
     }
 
-    fn key(&mut self, key: &ToolKey, _: &mut ToolContext<'_>) -> bool {
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
         if self.shown.knots.is_empty() || self.drag.is_some() {
             return false;
         }
@@ -950,12 +973,16 @@ impl CanvasTool for PenTool {
                 self.remove_last_anchor(CancelReason::UndoDuringGesture);
                 true
             }
+            ToolKey::Nudge { direction, mods, .. } if self.nudges_last() && !mods.alt && !mods.cmd && !mods.ctrl => {
+                self.nudge_last(*direction, mods.shift, cx)
+            }
             _ => false,
         }
     }
 
     fn claims(&self) -> ToolClaims {
-        if self.takes_back() { ToolClaims::NONE.deletes() } else { ToolClaims::NONE }
+        let claims = if self.takes_back() { ToolClaims::NONE.deletes() } else { ToolClaims::NONE };
+        if self.nudges_last() { claims.nudges() } else { claims }
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
@@ -1001,7 +1028,8 @@ impl CanvasTool for PenTool {
         let words = cx.words::<PenWords>();
         let (units, rulers) = (cx.units(), space.rulers());
         let mut bounds = DocRect::from_points(self.shown.knots[0].anchor, self.shown.knots[0].anchor);
-        let mut access = ToolAccess::new(words.group.as_str()).description(words.description.as_str());
+        let description = if self.nudges_last() { &words.nudge_description } else { &words.description };
+        let mut access = ToolAccess::new(words.group.as_str()).description(description.as_str());
         for (i, knot) in self.shown.knots.iter().enumerate() {
             bounds = bounds.union_pt(knot.anchor);
             let at = knot.anchor;
