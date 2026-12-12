@@ -16,28 +16,30 @@ use std::borrow::Cow;
 use std::cell::Cell;
 
 use crate::ui::length::{DocUnit, length_field, shown};
-use craft_behavior::{Axis, EditEvent, Metrics, Mixed, NumberCodec, SelectionChange, keyed};
+use craft_behavior::{Axis, ColumnWidth, EditEvent, Metrics, Mixed, NumberCodec, SelectionChange, keyed};
 use craft_theme::variant::Tone;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
+use craft_ui::contract::overlay::OverlayFit;
 use craft_ui::contract::{
-    Bind, CollectionEvent, Common, Component, Cx, Entry, FieldLayout, MeasureCx, PaintUi, Props as _, Role, Show as _, ShowCollection as _,
-    ShowContainer as _, SideLabel,
+    Bind, CollectionEvent, Common, Component, Cx, Entry, FieldLayout, Gap, MeasureCx, Pad, PadEdges, PaintUi, Props, Role, Show, ShowCollection as _,
+    ShowContainer as _, SideLabel, Sizing,
 };
 use craft_ui::dialog::{
     ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field,
 };
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup, Help};
-use craft_ui::layout_components::Stack;
+use craft_ui::layout::{CellAlign, RowAlign};
+use craft_ui::layout_components::{Grid, Row as LayoutRow, Stack};
 use craft_ui::pickers::Select;
-use craft_ui::primitives::TextRun;
+use craft_ui::primitives::{TextRun, Wrap};
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::runtime::words::CommonWords;
-use craft_ui::sections::{DialogRole, FooterButton, GroupBox};
+use craft_ui::sections::{DialogRole, FooterButton, GroupBox, HeaderStrength, Section};
 use craft_ui::style::{ComponentStyle, Corners, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
 use craft_ui::text::NumberField;
-use egui::{Rect, Response, Ui, Vec2, pos2, vec2};
+use egui::{Rect, Response, Ui, Vec2, pos2};
 
 craft_ui::words! {
     /// The dialog's words (DeckCraft's strings).
@@ -390,6 +392,12 @@ const AT_DECIMALS: usize = 2;
 const SAMPLE_LINES: usize = 3;
 /// How many samples wide the preview is when its room is not known.
 const PREVIEW_SAMPLES: f32 = 6.0;
+/// Room for a field caption and a useful editing width in each side-by-side group.
+const MIN_SECTION_CONTROLS: f32 = 8.0;
+/// Preferred footprint of the tabbed dialog, capped to its document viewport.
+const TABBED_SIZE: Vec2 = Vec2::new(560.0, 632.0);
+/// A single compact control column with room for a dropdown value and its arrow.
+const FIELD_COLUMN: [ColumnWidth; 1] = [ColumnWidth::Fixed(104.0)];
 /// The index of the OK button among the dialog's buttons.
 const OK: usize = 0;
 /// The index of the Tabs… button among the dialog's buttons.
@@ -619,21 +627,20 @@ impl ParagraphDialog {
         }
         let units = scope.units;
         let shown_field = field.show(ui, |ui, _| {
-            let out = match count {
-                Count::Length(unit) => length_field(unit, caption.clone(), shown, f64::from(low)..=f64::from(high)).enabled(enabled).show(ui),
+            self.show_control(ui, || match count {
+                Count::Length(unit) => length_field(unit, caption.clone(), shown, f64::from(low)..=f64::from(high)).enabled(enabled),
                 Count::Lines => {
                     // No range: a number typed here replaces the lines with points, whatever it is.
                     let codec = NumberCodec::new(units.reader(None), AT_DECIMALS);
-                    NumberField::new(caption.clone(), Bind::given(shown)).codec(codec).enabled(enabled).show(ui)
+                    NumberField::new(caption.clone(), Bind::given(shown)).codec(codec).enabled(enabled)
                 }
-            };
-            (out.edit.events, out.edit.unparsed)
+            })
         });
-        let Some((events, unparsed)) = shown_field.inner else { return };
-        if unparsed {
+        let Some(out) = shown_field.inner.flatten() else { return };
+        if out.edit.unparsed {
             valid.set(false);
         }
-        for event in events {
+        for event in out.edit.events {
             let event = match count {
                 Count::Length(_) | Count::Lines => event,
             };
@@ -651,12 +658,16 @@ impl ParagraphDialog {
         valid.set(true);
         let paged = self.paged();
         if paged {
-            self.tab_strip(ui, words);
-        }
-        match self.tab {
-            ParagraphTab::LineAndPageBreaks if paged => self.breaks_page(ui, words),
-            ParagraphTab::AsianTypography if paged => self.asian_page(ui, words),
-            _ => self.indents_page(ui, scope, valid),
+            Stack::new().fill_width().pad(Pad::Dialog).pad_edges(PadEdges::Block).gap(Gap::Section).show(ui, |ui, _| {
+                self.tab_strip(ui, words);
+                Stack::new().fill_width().pad(Pad::Dialog).pad_edges(PadEdges::Inline).show(ui, |ui, _| match self.tab {
+                    ParagraphTab::LineAndPageBreaks => self.breaks_page(ui, words),
+                    ParagraphTab::AsianTypography => self.asian_page(ui, words),
+                    _ => self.indents_page(ui, scope, valid),
+                });
+            });
+        } else {
+            self.indents_page(ui, scope, valid);
         }
         if !self.out_of_range().is_empty() {
             valid.set(false);
@@ -665,20 +676,49 @@ impl ParagraphDialog {
 
     fn indents_page(&mut self, ui: &mut Ui, scope: &Scope<'_>, valid: &Cell<bool>) {
         let words = scope.words;
-        FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
-            GroupBox::new(words.general.clone(), None).show(ui, |ui, _| {
+        let gap = if self.word { Gap::Section } else { Gap::Row };
+        FieldGroup::new(words.title.clone()).gap(gap).show(ui, |ui, _| {
+            GroupBox::new(words.general.clone(), None).shaded(self.word).show(ui, |ui, _| {
                 self.direction(ui, words);
                 self.alignment(ui, words);
             });
-            GroupBox::new(words.indentation.clone(), None).show(ui, |ui, _| {
-                self.indentation(ui, scope, valid);
-                self.mirror(ui, words);
-            });
-            GroupBox::new(words.spacing.clone(), None).show(ui, |ui, _| self.spacing(ui, scope, valid));
-            GroupBox::new(words.preview.clone(), None).show(ui, |ui, _| {
+            self.indent_and_spacing(ui, scope, valid);
+            GroupBox::new(words.preview.clone(), None).shaded(self.word).show(ui, |ui, _| {
                 ParagraphPreview::new(words.preview.clone(), &self.format, words.sample.as_str()).show(ui);
             });
         });
+    }
+
+    fn indent_and_spacing(&mut self, ui: &mut Ui, scope: &Scope<'_>, valid: &Cell<bool>) {
+        let words = scope.words;
+        if self.word {
+            // Give both columns one surface so wrapped labels cannot leave uneven panel edges.
+            Stack::new().fill_width().surface(SurfaceKind::Background).pad(Pad::Dialog).show(ui, |ui, _| {
+                let fields = |ui: &mut Ui, _: &mut craft_ui::contract::BodyCx<'_>| {
+                    Section::fixed(words.indentation.clone()).strength(HeaderStrength::Subheading).show(ui, |ui, _| {
+                        self.indentation(ui, scope, valid);
+                        self.mirror(ui, words);
+                    });
+                    Section::fixed(words.spacing.clone()).strength(HeaderStrength::Subheading).show(ui, |ui, _| self.spacing(ui, scope, valid));
+                };
+                let env = Env::of(ui);
+                let style = StyleCx::of_env(ui.ctx(), &env);
+                let two_sections = 2.0 * MIN_SECTION_CONTROLS * style.control().height + style.tokens.space.gap.section;
+                // Keep the descendant field IDs when the viewport switches layouts during an edit.
+                let layout_id = "indentation-and-spacing";
+                if ui.available_width() >= two_sections {
+                    Grid::new(&super::TWO_COLUMNS).id_salt(layout_id).fill_width().cells(CellAlign::Top).gap(Gap::Section).show(ui, fields);
+                } else {
+                    Stack::new().id_salt(layout_id).fill_width().gap(Gap::Section).show(ui, fields);
+                }
+            });
+            return;
+        }
+        GroupBox::new(words.indentation.clone(), None).show(ui, |ui, _| {
+            self.indentation(ui, scope, valid);
+            self.mirror(ui, words);
+        });
+        GroupBox::new(words.spacing.clone(), None).show(ui, |ui, _| self.spacing(ui, scope, valid));
     }
 
     fn tab_strip(&mut self, ui: &mut Ui, words: &ParagraphDialogWords) {
@@ -688,16 +728,28 @@ impl ParagraphDialog {
             (ParagraphTab::AsianTypography, words.asian_typography.as_str().to_owned()),
         ];
         let source = keyed(&tabs[..], |tab: &(ParagraphTab, String)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
-        let strip = TabStrip::new(words.title.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(self.tab).natural_height(true);
-        let out = strip
-            .show_items(ui, &source, &mut |key, _| Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(String::new, |tab| tab.1.clone())));
-        for event in out.response.events {
-            if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
-                && let Some(chosen) = keys.last()
-            {
-                self.tab = *chosen;
-            }
-        }
+        LayoutRow::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+            Stack::new().surface(SurfaceKind::Raised).pad(Pad::Tight).show(ui, |ui, _| {
+                let out = TabStrip::new(words.title.clone())
+                    .kind(DialogTabLook::Filled.kind())
+                    .sizing(Sizing::Content)
+                    .shown(self.tab)
+                    .natural_height(true)
+                    .show_items(ui, &source, &mut |key, _| {
+                        Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(String::new, |tab| tab.1.clone())).text_role(TypeRole::Label)
+                    });
+                for event in out.response.events {
+                    if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+                        && let Some(chosen) = keys.last()
+                    {
+                        self.tab = *chosen;
+                    }
+                }
+                if let Some(picked) = out.picked {
+                    self.tab = picked;
+                }
+            });
+        });
     }
 
     /// Left to right and Right to left; a paragraph with another or differing direction leaves both unchecked.
@@ -706,14 +758,19 @@ impl ParagraphDialog {
         let before = current.filter(|direction| matches!(direction, super::ParagraphDirection::LeftToRight | super::ParagraphDirection::RightToLeft));
         let mut picked = before;
         RadioGroup::new(words.direction.clone(), Bind::bound(&mut picked)).show(ui, |ui, _| {
-            Stack::new().show(ui, |ui, cx| {
+            let choices = |ui: &mut Ui, cx: &mut craft_ui::contract::BodyCx<'_>| {
                 Text::new(words.direction.clone()).show(ui);
                 let options =
                     [(super::ParagraphDirection::LeftToRight, &words.left_to_right), (super::ParagraphDirection::RightToLeft, &words.right_to_left)];
                 for (at, (direction, label)) in options.into_iter().enumerate() {
                     cx.labelled(ui, at, label.clone(), SideLabel::new().layout(FieldLayout::After), Radio::new(Some(direction)));
                 }
-            });
+            };
+            if self.word {
+                LayoutRow::new().wrap(true).show(ui, choices);
+            } else {
+                Stack::new().show(ui, choices);
+            }
         });
         if picked != before
             && let Some(direction) = picked
@@ -731,13 +788,13 @@ impl ParagraphDialog {
 
     fn breaks_page(&mut self, ui: &mut Ui, words: &ParagraphDialogWords) {
         let Some(breaks) = self.format.breaks.as_mut() else { return };
-        GroupBox::new(words.line_and_page_breaks.clone(), None).show(ui, |ui, _| {
+        GroupBox::new(words.line_and_page_breaks.clone(), None).shaded(self.word).show(ui, |ui, _| {
             toggle(ui, &words.widow_control, &mut breaks.widow_control);
             toggle(ui, &words.keep_with_next, &mut breaks.keep_with_next);
             toggle(ui, &words.keep_lines_together, &mut breaks.keep_lines_together);
             toggle(ui, &words.page_break_before, &mut breaks.page_break_before);
         });
-        GroupBox::new(words.exceptions.clone(), None).show(ui, |ui, _| {
+        GroupBox::new(words.exceptions.clone(), None).shaded(self.word).show(ui, |ui, _| {
             toggle(ui, &words.suppress_line_numbers, &mut breaks.suppress_line_numbers);
             toggle(ui, &words.dont_hyphenate, &mut breaks.dont_hyphenate);
         });
@@ -745,16 +802,24 @@ impl ParagraphDialog {
 
     fn asian_page(&mut self, ui: &mut Ui, words: &ParagraphDialogWords) {
         let Some(asian) = self.format.asian.as_mut() else { return };
-        GroupBox::new(words.line_breaking.clone(), None).show(ui, |ui, _| {
+        GroupBox::new(words.line_breaking.clone(), None).shaded(self.word).show(ui, |ui, _| {
             toggle(ui, &words.kinsoku, &mut asian.kinsoku);
             toggle(ui, &words.word_wrap, &mut asian.word_wrap);
             toggle(ui, &words.overflow_punct, &mut asian.overflow_punct);
         });
-        GroupBox::new(words.character_spacing.clone(), None).show(ui, |ui, _| {
+        GroupBox::new(words.character_spacing.clone(), None).shaded(self.word).show(ui, |ui, _| {
             toggle(ui, &words.top_line_punct, &mut asian.top_line_punct);
             toggle(ui, &words.auto_space_de, &mut asian.auto_space_de);
             toggle(ui, &words.auto_space_dn, &mut asian.auto_space_dn);
         });
+    }
+
+    fn show_control<C: Show + Props>(&self, ui: &mut Ui, mut control: impl FnMut() -> C) -> Option<C::Output> {
+        if self.word {
+            Grid::new(&FIELD_COLUMN).show(ui, |ui, _| control().sizing(Sizing::FillWidth).show(ui)).inner
+        } else {
+            Some(control().show(ui))
+        }
     }
 
     fn alignment(&mut self, ui: &mut Ui, words: &ParagraphDialogWords) {
@@ -776,7 +841,7 @@ impl ParagraphDialog {
             .collect();
         let current = self.format.align.map_or(Mixed::Mixed, Mixed::Same);
         let picked = Field::new(words.alignment.clone())
-            .show(ui, |ui, _| Select::new(words.alignment.clone(), Bind::given(current), &entries).show(ui).value().copied())
+            .show(ui, |ui, _| self.show_control(ui, || Select::new(words.alignment.clone(), Bind::given(current), &entries))?.value().copied())
             .inner
             .flatten();
         if let Some(align) = picked {
@@ -801,7 +866,7 @@ impl ParagraphDialog {
         ];
         let current = self.format.special.map_or(Mixed::Mixed, Mixed::Same);
         let picked = Field::new(words.special.clone())
-            .show(ui, |ui, _| Select::new(words.special.clone(), Bind::given(current), &entries).show(ui).value().copied())
+            .show(ui, |ui, _| self.show_control(ui, || Select::new(words.special.clone(), Bind::given(current), &entries))?.value().copied())
             .inner
             .flatten();
         if let Some(special) = picked.filter(|special| Some(*special) != self.format.special) {
@@ -836,7 +901,9 @@ impl ParagraphDialog {
         entries.push(Entry::new(LinePreset::Exactly, words.exactly.clone()));
         let picked = Field::new(words.line_spacing.clone())
             .show(ui, |ui, _| {
-                Select::new(words.line_spacing.clone(), Bind::given(current.map_or(Mixed::Mixed, Mixed::Same)), &entries).show(ui).value().copied()
+                self.show_control(ui, || Select::new(words.line_spacing.clone(), Bind::given(current.map_or(Mixed::Mixed, Mixed::Same)), &entries))?
+                    .value()
+                    .copied()
             })
             .inner
             .flatten();
@@ -938,8 +1005,14 @@ impl StackDialog for ParagraphDialog {
             FooterButton::new(common.cancel.clone(), DialogRole::Cancel),
             FooterButton::new(words.tabs.clone(), DialogRole::Other).stays_open(self.hold),
         ];
-        let shown = Dialog::new(words.title.clone())
-            .button_place(ButtonPlace::Side)
+        let mut dialog = Dialog::new(words.title.clone());
+        if self.paged() {
+            let size = TABBED_SIZE.min(ui.ctx().content_rect().size() * Vec2::new(0.95, 0.88));
+            // Reserve one footprint for all pages. A short page cannot shrink it and the body can scroll in a small viewport.
+            dialog = dialog.overlay(|overlay| overlay.fit(OverlayFit::Resizable).size(size).min_size(size));
+        }
+        let shown = dialog
+            .button_place(if self.word { ButtonPlace::Foot } else { ButtonPlace::Side })
             .buttons(buttons)
             .settle_buttons(|_, buttons| {
                 for (at, button) in buttons.iter_mut().enumerate() {
@@ -1063,31 +1136,45 @@ impl Component for ParagraphPreview {
         let pad = cx.style.pad;
         let width = cx.room.filter(|room| room.is_finite()).unwrap_or(one.x * PREVIEW_SAMPLES);
         let plan = sample_plan(&self.format, (width - 2.0 * pad).max(0.0), one.y);
-        Vec2::new(width, plan.height + 2.0 * pad)
+        Vec2::new(width, (plan.height + 2.0 * pad).ceil())
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
         let draw = ui.draw();
-        draw.surface(cx.rect, SurfaceKind::Sunken, Corners::All);
+        draw.surface(cx.rect, SurfaceKind::Well, Corners::All);
         let inner = cx.rect.shrink(style.pad);
-        let run = |text: String, color: StyleColor| TextRun::new(text).role(TypeRole::Body).color(color);
-        let one = draw.layout(&run(self.sample.clone(), style.subject), f32::INFINITY).size();
+        let one = draw.layout(&TextRun::new(self.sample.as_str()).role(TypeRole::Body), f32::INFINITY).size();
         let plan = sample_plan(&self.format, inner.width(), one.y);
         for row in &plan.rows {
-            let slot = row.rect.translate(inner.min.to_vec2());
+            let slot = row.rect.translate(inner.min.to_vec2()).intersect(inner);
+            if slot.width() <= 0.0 || slot.height() <= 0.0 {
+                continue;
+            }
             let color = if row.subject { style.subject } else { style.context };
-            let text =
-                if row.full { format!("{} ", self.sample).repeat((slot.width() / one.x.max(1.0)).ceil() as usize + 1) } else { self.sample.clone() };
-            let x = match row.last_align {
-                ParagraphAlign::Center if !row.full => slot.center().x - one.x / 2.0,
-                ParagraphAlign::Right if !row.full => slot.right() - one.x,
+            let repeats = if row.full { (slot.width() / one.x.max(1.0)).ceil() as usize + 1 } else { 1 };
+            let text = format!("{} ", self.sample.trim()).repeat(repeats);
+            // Fit the logical text before shaping it. Rebuilding a line from glyphs can lose or reorder characters.
+            let layout = text
+                .match_indices(' ')
+                .map(|(end, _)| TextRun::new(text[..end].trim_end()).role(TypeRole::Body).color(color))
+                .map(|run| draw.layout(&run, f32::INFINITY))
+                .take_while(|layout| layout.size().x <= slot.width())
+                .last()
+                .unwrap_or_else(|| {
+                    let run = TextRun::new(self.sample.as_str()).role(TypeRole::Body).color(color).wrap(Wrap::Clip);
+                    draw.layout(&run, slot.width())
+                });
+            // Translating the line into the well can round its height down by a fraction of a point.
+            if layout.size().y > slot.height() + 0.01 {
+                continue;
+            }
+            let x = match row.align {
+                ParagraphAlign::Center => slot.center().x - layout.size().x / 2.0,
+                ParagraphAlign::Right => slot.right() - layout.size().x,
                 _ => slot.left(),
             };
-            let at = Rect::from_min_size(pos2(x, slot.top()), vec2((slot.right() - x).max(one.x), slot.height()));
-            draw.clipped(slot.intersect(inner), |draw| {
-                draw.text(at, &run(text, color));
-            });
+            draw.clipped(slot, |draw| draw.galley(pos2(x, slot.top()), &layout));
         }
     }
 
@@ -1105,8 +1192,8 @@ struct SampleRow {
     subject: bool,
     /// Whether the line is full (not the last of its paragraph, or a distributed last line).
     full: bool,
-    /// Where a short line sits.
-    last_align: ParagraphAlign,
+    /// Where the line sits within its indents.
+    align: ParagraphAlign,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1139,20 +1226,24 @@ fn sample_plan(format: &ParagraphFormat, width: f32, row_height: f32) -> SampleP
             LineSpacing::Exactly(e) => e,
             LineSpacing::AtLeast(a) => row_height.max(a),
         };
-        y += f.space_before.unwrap_or(0.0);
-        for line in 0..SAMPLE_LINES {
+        // Leave room for whole glyphs, and keep extreme spacing values from making the illustrative preview taller than its dialog.
+        let pitch = pitch.clamp(row_height, 2.0 * row_height);
+        let space = |points: Option<f32>| points.unwrap_or(0.0).clamp(0.0, 2.0 * row_height);
+        y += space(f.space_before);
+        let lines = if index == 1 { SAMPLE_LINES } else { 1 };
+        for line in 0..lines {
             let start = (left + if line == 0 { first } else { rest }).clamp(0.0, width);
             let end = (width - right).clamp(start, width);
-            let last = line + 1 == SAMPLE_LINES;
+            let last = line + 1 == lines;
             rows.push(SampleRow {
                 rect: Rect::from_min_max(pos2(start, y), pos2(end, y + pitch)),
                 subject: index == 1,
-                full: !last || align == ParagraphAlign::Distributed,
-                last_align: align,
+                full: index != 1 || !last || align == ParagraphAlign::Distributed,
+                align,
             });
             y += pitch;
         }
-        y += f.space_after.unwrap_or(0.0);
+        y += space(f.space_after);
     }
     SamplePlan { rows, height: y }
 }

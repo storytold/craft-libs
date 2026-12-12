@@ -47,6 +47,15 @@ impl<'a> GroupBox<'a> {
         GroupBox { common: Common::new(), props, gate, strength: HeaderStrength::Section, header_fill: true }.label(title)
     }
 
+    /// A softly shaded section for related dialog settings, using the theme's background tint and dialog spacing.
+    #[must_use]
+    pub fn shaded(mut self, on: bool) -> Self {
+        if on {
+            self.props = self.props.surface(SurfaceKind::Background).pad(Pad::Dialog);
+        }
+        self
+    }
+
     /// A bulk-edit row labelled `label`: the check box edits `apply`, and the body, the caller's field bound to a
     /// `Mixed` value, is enabled only while `apply` is on. Opening a dialog or visiting a tab never turns mixed values
     /// into the first item's value: the caller starts `apply` off.
