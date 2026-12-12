@@ -4,7 +4,8 @@
 //! parts it needs. The first object to use a part writes it under its original name (unless that
 //! name is one this writer uses for something else: then it's renamed). An object written again
 //! (copied and pasted in WordCraft) gets its own renamed copies of every part, so the copies stay
-//! independent in Word; past [`MAX_COPY_BYTES`] of such copies, later ones share the first's parts.
+//! independent in Word, except pictures, which copies of an object share; past [`MAX_COPY_BYTES`]
+//! of such copies, later ones share the first's parts.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -275,13 +276,22 @@ impl<'d> EmbedWriter<'d> {
         true
     }
 
+    /// The pictures written so far (original name → written name): image parts that relate to no
+    /// other part. Nothing edits one in place, so every copy of an object relates to the one
+    /// already written.
+    fn shared_pictures(&self) -> HashMap<String, String> {
+        let picture = |orig: &str| self.manifest.parts.get(orig).is_some_and(|i| i.content_type.starts_with("image/") && i.rels.is_empty());
+        self.first.iter().filter(|(orig, _)| picture(orig)).map(|(orig, name)| (orig.clone(), name.clone())).collect()
+    }
+
     /// What copying the parts reached from `roots` costs against the copy budget.
     fn tree_cost(&self, roots: &[&str]) -> u64 {
+        let shared = self.shared_pictures();
         let mut seen: HashSet<&str> = HashSet::new();
         let mut todo: Vec<&str> = roots.to_vec();
         let mut cost = 0u64;
         while let Some(p) = todo.pop() {
-            if !seen.insert(p) || seen.len() > MAX_EMBEDDED_PARTS {
+            if !seen.insert(p) || seen.len() > MAX_EMBEDDED_PARTS || shared.contains_key(p) {
                 continue;
             }
             cost = cost.saturating_add(self.passthrough.get(p).map_or(0, |b| b.len() as u64)).saturating_add(PART_COST);
@@ -379,7 +389,7 @@ impl super::Writer<'_> {
         if fresh {
             self.embeds.copy_bytes -= cost;
         }
-        let mut memo = if fresh { HashMap::new() } else { std::mem::take(&mut self.embeds.first) };
+        let mut memo = if fresh { self.embeds.shared_pictures() } else { std::mem::take(&mut self.embeds.first) };
         let mut written = Vec::new();
         let mut ids: HashMap<String, String> = HashMap::new();
         for r in &src.refs {
