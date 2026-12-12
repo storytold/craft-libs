@@ -80,6 +80,50 @@ pub fn format_time(t: Tick, format: &TimeFormat) -> String {
     }
 }
 
+/// Append a time to an accessible name or value without an intermediate
+/// allocation for the common four two-digit fields. Keep craft-time's
+/// frame rounding and drop-frame rules, and its general formatter for
+/// wider fields or other time displays.
+pub(crate) fn append_time(out: &mut String, t: Tick, format: &TimeFormat) {
+    let rate = format.rate;
+    if format.display == TimeDisplay::Timecode && rate.timecode_base() < 100 {
+        let drop = format.drop_frame && rate.supports_drop_frame();
+        let (negative, h, m, s, f) = craft_time::frames_to_fields(rate.frame_at(t), rate, drop);
+        if h < 100 {
+            if negative {
+                out.push('-');
+            }
+            for (i, value) in [h, m, s, f].into_iter().enumerate() {
+                if i != 0 {
+                    out.push(if drop { ';' } else { ':' });
+                }
+                out.push(char::from(b'0' + (value / 10) as u8));
+                out.push(char::from(b'0' + (value % 10) as u8));
+            }
+            return;
+        }
+    }
+    out.push_str(&format_time(t, format));
+}
+
+#[cfg(test)]
+#[craft_ui::testing::trial]
+fn appended_access_times_match_display_text() {
+    for rate in [FrameRate::FPS_23_976, FrameRate::FPS_29_97, FrameRate::FPS_59_94, FrameRate::FPS_120] {
+        for drop_frame in [false, true] {
+            for display in [TimeDisplay::Timecode, TimeDisplay::Frames, TimeDisplay::Seconds] {
+                let format = TimeFormat { rate, display, drop_frame, ..TimeFormat::default() };
+                for frame in [-1000000000, -1800, -1, 0, 1, 1799, 1800, 17982, 1000000000] {
+                    let t = rate.tick_of(frame);
+                    let mut value = String::from("time ");
+                    append_time(&mut value, t, &format);
+                    assert_eq!(&value[5..], format_time(t, &format));
+                }
+            }
+        }
+    }
+}
+
 /// A frame count as film feet + frames, `ft+ff` (`2+08`; `-2+08` before zero). A
 /// `frames_per_foot` below 1 counts as 1, so a bad value never divides by zero.
 // filmcraft: crates/time/src/lib.rs:404.
