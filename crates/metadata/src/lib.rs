@@ -3,7 +3,7 @@
 //!
 //! One module per format:
 //! - EXIF: [`read_exif`] reads a TIFF-structured Exif block, [`from_tiff`] an already parsed stream,
-//!   [`write_exif`] writes one. Maker notes supply the lens and, in [`focus`], where the camera focused.
+//!   [`write_exif`] writes one. Maker notes supply the lens, in [`focus`] where the camera focused and, in [`sequence`], a photo's frame number within one press of the shutter.
 //!   [`tags`] lists every tag by name.
 //! - IPTC-IIM: [`parse_iptc`] reads record 2 datasets.
 //! - XMP: [`parse_xmp`] and [`write_xmp`] read and write packets; [`merge_xmp`] updates a packet
@@ -34,6 +34,7 @@ mod gpx;
 mod iptc;
 pub mod jxl;
 pub mod mpf;
+pub mod sequence;
 pub mod tags;
 mod xmp;
 mod xmp_merge;
@@ -46,6 +47,7 @@ pub use fuji::{FujiRecipe, FujiRow, might_hold_fuji_recipe, read_recipe_file, re
 pub use geom::{Orientation, Point, Rect};
 pub use gpx::{GpxError, Match, TrackPoint, Tracklog, parse_gpx};
 pub use iptc::parse_iptc;
+pub use sequence::{CaptureSequence, Drive};
 pub use tags::{TagRow, file_tag_rows, tag_rows};
 pub use xmp::{
     CRS_NS, XmpData, XmpError, XmpNamespace, XmpValue, XmpWrite, parse_gps_position, parse_xmp, parse_xmp_with, write_xmp, write_xmp_with,
@@ -165,6 +167,10 @@ pub struct Metadata {
     /// Where the camera focused, from its maker notes ([`focus`]; Sony only for now), on the upright photo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<FocusPoint>,
+    /// The drive mode and the photo's frame number within one press of the shutter, from its maker notes
+    /// ([`sequence`]; Sony only for now). Read-only camera data: not written back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_sequence: Option<CaptureSequence>,
     /// Fujifilm in-camera film recipe from the MakerNote. Not written back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fuji_recipe: Option<FujiRecipe>,
@@ -265,6 +271,9 @@ impl Metadata {
         }
         if self.focus.is_none() {
             self.focus.clone_from(&other.focus);
+        }
+        if self.capture_sequence.is_none() {
+            self.capture_sequence = other.capture_sequence;
         }
         if self.fuji_recipe.is_none() {
             self.fuji_recipe.clone_from(&other.fuji_recipe);
