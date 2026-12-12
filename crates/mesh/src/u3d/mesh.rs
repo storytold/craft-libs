@@ -3,6 +3,8 @@ use super::{Budget, bits::Reader, large, malformed, push, reserve, unsupported};
 use crate::{Corner, Limits, Mesh, NONE, Part, Result};
 use std::collections::HashMap;
 
+const MAX_TEXTURE_LAYERS: usize = 8;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Appearance {
     pub material: Option<usize>,
@@ -22,11 +24,11 @@ pub(super) struct AuthorCorner {
     pub normal: u32,
     pub diffuse: u32,
     pub specular: u32,
-    pub texture: [u32; 8],
+    pub texture: [u32; MAX_TEXTURE_LAYERS],
 }
 impl Default for AuthorCorner {
     fn default() -> Self {
-        Self { position: NONE, normal: NONE, diffuse: NONE, specular: NONE, texture: [NONE; 8] }
+        Self { position: NONE, normal: NONE, diffuse: NONE, specular: NONE, texture: [NONE; MAX_TEXTURE_LAYERS] }
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -50,8 +52,8 @@ pub(super) struct AuthorMesh {
     pub faces: Vec<Face>,
     pub adjacent: Vec<Vec<usize>>,
     pub base_read: bool,
-    /// Attribute indices last used at a new face's split, new and third corners (§9.6.1.3.4.9).
-    pub last_attributes: [[u32; 3]; 3],
+    /// Last split, new and third indices for diffuse, specular, then each texture layer (§9.6.1.3.4.9).
+    pub last_attributes: [[u32; 3]; 2 + MAX_TEXTURE_LAYERS],
 }
 
 impl AuthorMesh {
@@ -77,7 +79,7 @@ impl AuthorMesh {
                 return Err(unsupported("shading attributes"));
             }
             let layers = r.u32()? as usize;
-            if layers > 8 {
+            if layers > MAX_TEXTURE_LAYERS {
                 return Err(unsupported("more than eight texture layers"));
             }
             let mut one_dimensional = 0u8;
@@ -127,7 +129,7 @@ impl AuthorMesh {
             faces: Vec::new(),
             adjacent: Vec::new(),
             base_read: minimum == 0,
-            last_attributes: [[0; 3]; 3],
+            last_attributes: Default::default(),
         })
     }
 
@@ -237,7 +239,7 @@ impl AuthorMesh {
         for _ in 0..layers {
             push(&mut mesh.uv_sets, Vec::new(), budget)?;
         }
-        let mut uv_map = HashMap::<([u32; 8], u8), u32>::new();
+        let mut uv_map = HashMap::<([u32; MAX_TEXTURE_LAYERS], u8), u32>::new();
         for (i, _) in self.shading.iter().enumerate() {
             push(&mut mesh.parts, Part { material: materials.get(i).and_then(|a| a.material), ..Part::default() }, budget)?;
         }

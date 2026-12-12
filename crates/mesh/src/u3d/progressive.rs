@@ -324,6 +324,10 @@ impl AuthorMesh {
             for a in [DIFFUSE, SPECULAR, TEXTURE] {
                 let layers = if a.slot == 2 { shading.layers } else { usize::from(shading.colours & (1 << a.slot) != 0) };
                 for layer in 0..layers {
+                    // A corner has one index per texture layer (§8.8.1). A duplicate refers to
+                    // the corresponding index at the previous corner (§9.6.1.3.4.9.3.1), not
+                    // the preceding layer at this corner. Colours only use layer zero.
+                    let history = a.slot + layer;
                     let duplicate = r.compressed(a.duplicate, 1)?;
                     if duplicate & !7 != 0 {
                         return Err(malformed("attribute duplicate mask"));
@@ -332,12 +336,12 @@ impl AuthorMesh {
                         // §9.6.1.3.4.9.1.1 names no previous face for the first new face. An
                         // independent encoder sets the duplicate flag there, meaning index 0.
                         let value = if duplicate & (1 << logical) != 0 {
-                            self.last_attributes[a.slot][logical]
+                            self.last_attributes[history][logical]
                         } else {
                             self.new_face_attribute(position, a, layer, r)?
                         };
                         checked_index(value, self.pool(a.slot).len())?;
-                        self.last_attributes[a.slot][logical] = value;
+                        self.last_attributes[history][logical] = value;
                         set_attribute(&mut face.corners[slot], a.slot, layer, value);
                     }
                 }

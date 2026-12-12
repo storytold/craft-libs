@@ -89,6 +89,46 @@ fn each_uv_layer_gets_the_vertex_allowance() {
 }
 
 #[test]
+fn texture_duplicates_preserve_uv_layers_across_continuations() {
+    // Hand-built from ECMA-363 (4th ed.) §§8.8.1 and 9.6.1.3.4.9.3. Each corner has two
+    // different UVs. The next face repeats both layers, but reverses the winding.
+    let declaration = declaration_with("shape", [2, 5, 0, 0, 0, 3], 3, 1, 0, 2);
+    let base = base_data("shape", 0, &[], &[[0.0; 4], [1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]]);
+    let mut blocks = vec![block(0xffff_ff3b, &base)];
+    for (start, orientation, third) in [(3, 1, 1), (4, 2, 2)] {
+        let mut update = Vec::new();
+        string(&mut update, "shape");
+        u32s(&mut update, &[0, start, start + 1, 0]); // split position 0
+        update.extend([0; 6]); // no new attributes
+        u32s(&mut update, &[1, 0]); // one face, shading zero
+        update.extend([orientation, 2]);
+        u32s(&mut update, &[third]);
+        if start == 3 {
+            for indices in [[0, 1, 2], [1, 2, 0]] {
+                update.push(0); // no duplicates
+                for index in indices {
+                    update.push(3); // global index
+                    u32s(&mut update, &[index]);
+                }
+            }
+        } else {
+            update.extend([0, 7, 7]); // old face stays; duplicate split, new and third in each layer
+        }
+        update.push(0);
+        u32s(&mut update, &[0, 0, start - 2]);
+        blocks.push(block(0xffff_ff3c, &update));
+    }
+    let scene = crate::u3d::read(&file(&[declaration], &blocks), &Limits::default()).unwrap();
+    let mesh = &scene.meshes[0];
+    let uvs = |c: Corner| [mesh.uv_sets[0][c.uv as usize], mesh.uv_sets[1][c.uv as usize]];
+    let mut faces = mesh.parts[0].triangles();
+    let first = faces.next().unwrap().map(uvs);
+    let [new, split, third] = faces.next().unwrap();
+    assert_ne!(first[0][0], first[0][1]);
+    assert_eq!([split, new, third].map(uvs), first);
+}
+
+#[test]
 fn expanded_uv_rows_still_share_one_file_limit() {
     // Two source coordinates make four distinct pairs, in each of two meshes. The source
     // pools fit in six entries, but the converted pools need eight entries apiece.
