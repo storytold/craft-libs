@@ -254,6 +254,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
   a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
 
+### craft-media: the program that is in the transport stream
+
+- `mpegts::open` reads the first program of the PAT whose PMT and video or audio packets are in the file. It read the
+  first program listed, so a recording that keeps the PAT of a whole multiplex but stores another of its programs
+  opened with no streams. A file whose first listed program has video or audio reads as before. `File::program` names
+  the program read, and a file with a PAT but no PMT has the warning "no program map table".
+
 ### craft-media: the sample description an MP4 track decodes
 
 - `isobmff::Track::decoded_entry` is the sample description `Track::codec_params` describes: the first sample's,

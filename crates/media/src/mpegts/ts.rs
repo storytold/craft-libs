@@ -1,10 +1,10 @@
 //! Transport streams (H.222.0 §2.4.3): packets, PSI (PAT/PMT), PES reassembly.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::es::Splitter;
 use super::pes::{self, PesHeader};
-use super::{ByteSource, ClockRange, Codec, Error, File, Format, OpusConfig, Result, Stream, StreamId, Unit, Unwrap, read_some};
+use super::{ByteSource, ClockRange, Codec, Error, File, Format, Kind, OpusConfig, Result, Stream, StreamId, Unit, Unwrap, read_some};
 
 /// Byte-wise table for the MSB-first CRC-32 (polynomial 0x04C11DB7): entry `i` is the CRC register
 /// after shifting the byte `i` through eight bit steps.
@@ -227,7 +227,7 @@ impl Psi {
     }
 }
 
-/// Elementary stream of the selected program.
+/// Elementary stream of a program being indexed.
 struct EsState {
     stream: Stream,
     split: Splitter,
@@ -239,6 +239,11 @@ struct EsState {
 }
 
 impl EsState {
+    fn new(stream: Stream) -> Self {
+        let split = Splitter::new(&stream.codec);
+        Self { stream, split, asm: PesAsm::default(), cc: None, dup: DupGuard::default(), random_access: false }
+    }
+
     /// Reassemble PES packets from packet `pk` (at file offset `pos`) and pass their payload to
     /// the splitter.
     fn feed(&mut self, pk: &Packet<'_>, pos: u64, unwrap: &mut Unwrap) {
@@ -536,122 +541,283 @@ fn add_pmt_streams(sec: &[u8], packet_size: usize, later: bool, es: &mut HashMap
             pes_packets: 0,
             skipped_bytes: 0,
         };
-        es.insert(
-            pid,
-            EsState { stream, split: Splitter::new(&codec), asm: PesAsm::default(), cc: None, dup: DupGuard::default(), random_access: false },
-        );
+        es.insert(pid, EsState::new(stream));
         order.push(pid);
     }
     changed || (later && es.keys().any(|p| !listed.contains(p)))
 }
 
-/// The PSI state gathered while scanning: the selected program and its PMT, the PMT's PCR_PID
-/// and whether a later PMT version added streams mid-stream.
+/// A program whose PMT has been read, and what is indexed of it.
 #[derive(Default)]
-struct PmtState {
-    pmt_pid: Option<u16>,
-    program: Option<u16>,
-    pmt: Psi,
-    pmt_version: Option<u8>,
-    pcr_pid: Option<u16>,
-    pmt_changed: bool,
-}
-
-/// One program clock across every PCR_PID that is active in packet order. Until the first PMT
-/// names the clock, each PID carrying a PCR keeps its own candidate (a fixed-size min/max, so at
-/// most one per 13-bit PID); the named PID's candidate becomes the clock. Without a PMT, the first
-/// PID carrying a PCR stands in.
-#[derive(Default)]
-struct ProgramClock {
+struct Program {
+    number: u16,
+    pmt_pid: u16,
+    /// version_number of the PMT in use.
+    version: u8,
+    /// The PMT's PCR_PID, whose PCRs are the program's clock.
+    pcr_pid: u16,
     clock: ClockRange,
-    candidates: HashMap<u16, ClockRange>,
-    first_pid: Option<u16>,
+    /// A later PMT version changed or left out a known stream.
+    pmt_changed: bool,
+    es: HashMap<u16, EsState>,
+    /// The streams' PIDs in PMT order.
+    order: Vec<u16>,
+    /// One timestamp unwrapper for the program: its streams share one clock, so a stream whose
+    /// first timestamp lies just after the 33-bit wrap stays in step with one just before it.
+    unwrap: Unwrap,
+    cc_errors: u64,
+    duplicates: u64,
 }
 
-impl ProgramClock {
-    /// A PCR on `pid`, with the PMT's PCR_PID so far.
-    fn push(&mut self, pcr_pid: Option<u16>, pid: u16, pcr: i64) {
-        match pcr_pid {
-            Some(p) if p == pid => self.clock.push(pcr),
-            Some(_) => {}
-            None => {
-                self.first_pid.get_or_insert(pid);
-                self.candidates.entry(pid).or_default().push(pcr);
+impl Program {
+    /// Use a (CRC-checked) PMT section. A later version may only add PIDs, existing streams are
+    /// never re-mapped or dropped.
+    fn read_pmt(&mut self, sec: &[u8], packet_size: usize, later: bool) {
+        self.version = pmt_version(sec);
+        self.pcr_pid = (((sec[8] & 0x1F) as u16) << 8) | sec[9] as u16;
+        self.pmt_changed |= add_pmt_streams(sec, packet_size, later, &mut self.es, &mut self.order);
+    }
+
+    /// Index from this packet on, with the PCRs read so far as the clock. Packets may have been
+    /// passed over since the program was last indexed, so nothing is kept of that.
+    fn start(&mut self, clock: ClockRange) {
+        self.clock = clock;
+        self.unwrap = Unwrap::default();
+        (self.cc_errors, self.duplicates) = (0, 0);
+        for e in self.es.values_mut() {
+            *e = EsState::new(Stream { pes_packets: 0, ..e.stream.clone() });
+        }
+    }
+
+    /// Feed a packet with clear payload.
+    fn feed(&mut self, pk: &Packet<'_>, pos: u64) {
+        if pk.pid == self.pmt_pid {
+            return;
+        }
+        let Some(e) = self.es.get_mut(&pk.pid) else { return };
+        if e.dup.is_dup(pk) {
+            self.duplicates += 1;
+            return;
+        }
+        if pk.has_payload {
+            if let Some(prev) = e.cc
+                && !pk.discontinuity
+                && pk.cc != (prev + 1) & 15
+                && pk.cc != prev
+            {
+                self.cc_errors += 1;
+            }
+            e.cc = Some(pk.cc);
+        }
+        e.feed(pk, pos, &mut self.unwrap);
+    }
+
+    /// What the program counts for in [`MAX_STREAMS`].
+    fn weight(&self) -> usize {
+        1 + self.es.len()
+    }
+}
+
+/// version_number of a PMT section.
+fn pmt_version(sec: &[u8]) -> u8 {
+    (sec[5] >> 1) & 0x1F
+}
+
+/// Sections and duplicate packets of a PID that carries PMTs.
+#[derive(Default)]
+struct PmtPid {
+    psi: Psi,
+    dup: DupGuard,
+    duplicates: u64,
+}
+
+/// Programs remembered from the PATs: more than one PAT can list (256 sections of 253 programs).
+const MAX_PROGRAMS: usize = 1 << 16;
+
+/// Programs whose PMT has been read, plus their streams: past this the last programs in the PATs'
+/// order are forgotten. A program alone can have as many streams as there are PIDs.
+const MAX_STREAMS: usize = 1 << 13;
+
+/// The programs of the PATs, and which one to demux: the first, in the PATs' order, with a PMT and
+/// packets of a video or audio stream it lists. The programs listed before it need not be in the
+/// file: a recorder that keeps one program of a multiplex often keeps the multiplex's PAT.
+///
+/// An earlier program may still begin anywhere, so the choice is final only at the end of the
+/// file, or once the first program of the PAT has video or audio. Until then two programs at most
+/// are indexed: the first one with a PMT, from its PMT on, and the first one with video or audio,
+/// from there on when it is another.
+#[derive(Default)]
+struct Programs {
+    /// Place of each (program_number, PMT PID) in the order the PATs list them. A later PAT adds
+    /// programs after those of the earlier ones.
+    places: HashMap<(u16, u16), usize>,
+    /// The pair in place 0.
+    first: Option<(u16, u16)>,
+    pmt_pids: BTreeMap<u16, PmtPid>,
+    /// The programs with a PMT, by place; none after `taken`.
+    known: BTreeMap<usize, Program>,
+    /// The weights of `known` together.
+    weight: usize,
+    /// The first place whose program has video or audio so far.
+    taken: Option<usize>,
+    /// For each video or audio PID of the programs before `taken`, the first of those places.
+    waiting: HashMap<u16, usize>,
+    /// PMT sections with a bad CRC, by place.
+    bad_crc: HashMap<usize, u64>,
+    /// The PCRs so far of each PID that carries any, for the programs that are yet to start (a
+    /// fixed-size min/max, so at most one per 13-bit PID).
+    clocks: HashMap<u16, ClockRange>,
+    /// The first PID seen carrying a PCR: the clock of a file without a PMT.
+    first_pcr_pid: Option<u16>,
+}
+
+impl Programs {
+    /// The programs being indexed: the first one known and the one taken (the last one known).
+    fn indexed(&mut self) -> impl Iterator<Item = &mut Program> {
+        let taken = self.taken;
+        let mut known = self.known.iter_mut();
+        let first = known.next();
+        let last = known.next_back().filter(|(place, _)| Some(**place) == taken);
+        first.into_iter().chain(last).map(|(_, p)| p)
+    }
+
+    fn pcr(&mut self, pid: u16, pcr: i64) {
+        if self.taken != Some(0) {
+            self.first_pcr_pid.get_or_insert(pid);
+            self.clocks.entry(pid).or_default().push(pcr);
+        }
+        for p in self.indexed().filter(|p| p.pcr_pid == pid) {
+            p.clock.push(pcr);
+        }
+    }
+
+    /// Feed one PAT packet; returns the sections with a bad CRC.
+    fn feed_pat(&mut self, pk: &Packet<'_>, pat: &mut Psi) -> u64 {
+        let mut crc_errors = 0;
+        for sec in pat.feed(pk.pusi, pk.payload) {
+            if sec.len() < 12 || sec[0] != 0 {
+                continue;
+            }
+            if sec[5] & 1 == 0 {
+                // not yet applicable (current_next_indicator 0)
+                continue;
+            }
+            if crc32_mpeg(&sec) != 0 {
+                crc_errors += 1;
+                continue;
+            }
+            if self.taken.is_some() {
+                // a program new in this PAT comes after the one taken
+                continue;
+            }
+            let body = &sec[8..sec.len() - 4];
+            for e in body.as_chunks::<4>().0 {
+                let num = u16::from_be_bytes([e[0], e[1]]);
+                let pid = (((e[2] & 0x1F) as u16) << 8) | e[3] as u16;
+                let next = self.places.len();
+                if num == 0 || next >= MAX_PROGRAMS {
+                    continue;
+                }
+                self.first.get_or_insert((num, pid));
+                self.places.entry((num, pid)).or_insert(next);
+                self.pmt_pids.entry(pid).or_default();
             }
         }
+        crc_errors
     }
 
-    /// The first PMT names `pid`: the PCRs it carried before count, the other candidates go
-    /// (0x1fff, "no PCR PID", has none).
-    fn named(&mut self, pid: u16) {
-        self.clock = self.candidates.remove(&pid).unwrap_or_default();
-        self.candidates = HashMap::new();
-    }
-
-    fn range(&self, pcr_pid: Option<u16>) -> Option<(i64, i64)> {
-        match (pcr_pid, self.first_pid) {
-            (None, Some(pid)) => self.candidates.get(&pid).and_then(ClockRange::range),
-            _ => self.clock.range(),
-        }
-    }
-}
-
-/// Feed one PAT section stream: the first program's PMT PID is chosen; later PAT repeats
-/// cannot change it.
-fn feed_pat(pk: &Packet<'_>, pat: &mut Psi, pmt: &mut PmtState, crc_errors: &mut u64) {
-    for sec in pat.feed(pk.pusi, pk.payload) {
-        if sec.len() < 12 || sec[0] != 0 {
-            continue;
-        }
-        if sec[5] & 1 == 0 {
-            // not yet applicable (current_next_indicator 0)
-            continue;
-        }
-        if crc32_mpeg(&sec) != 0 {
-            *crc_errors += 1;
-            continue;
-        }
-        let body = &sec[8..sec.len() - 4];
-        for e in body.as_chunks::<4>().0 {
-            let num = u16::from_be_bytes([e[0], e[1]]);
-            let pid = (((e[2] & 0x1F) as u16) << 8) | e[3] as u16;
-            if num != 0 && pmt.pmt_pid.is_none() {
-                pmt.pmt_pid = Some(pid);
-                pmt.program = Some(num);
+    /// Feed a packet with clear payload on any PID but the PAT's.
+    fn feed(&mut self, pk: &Packet<'_>, pos: u64, packet_size: usize) {
+        if let Some(p) = self.pmt_pids.get_mut(&pk.pid) {
+            if p.dup.is_dup(pk) {
+                // a repeated packet would append its payload to the section in progress
+                p.duplicates += 1;
+            } else {
+                for sec in p.psi.feed(pk.pusi, pk.payload) {
+                    self.feed_pmt(&sec, pk.pid, packet_size);
+                }
             }
         }
+        if !pk.payload.is_empty()
+            && let Some(&place) = self.waiting.get(&pk.pid)
+        {
+            self.take(place);
+        }
+        for p in self.indexed() {
+            p.feed(pk, pos);
+        }
     }
-}
 
-/// Feed one PMT section stream: the PMT's PCR_PID becomes the file clock and new PIDs are
-/// registered; a later PMT version may only add PIDs, existing streams are never re-mapped or
-/// dropped.
-fn feed_pmt<'a>(pk: &Packet<'a>, pmt: &mut PmtState, packet_size: usize, es: &mut HashMap<u16, EsState>, order: &mut Vec<u16>, crc_errors: &mut u64) {
-    for sec in pmt.pmt.feed(pk.pusi, pk.payload) {
+    /// Use a PMT section of PID `pid`, when it is of a program that can still be chosen and not a
+    /// repeat of the version in use.
+    fn feed_pmt(&mut self, sec: &[u8], pid: u16, packet_size: usize) {
         if sec.len() < 16 || sec[0] != 2 {
-            continue;
+            return;
         }
         // current_next_indicator 0: not yet applicable; a PMT is one section (0 of 0)
         if sec[5] & 1 == 0 || sec[6] != 0 || sec[7] != 0 {
-            continue;
+            return;
         }
-        if Some(u16::from_be_bytes([sec[3], sec[4]])) != pmt.program {
-            continue;
+        let number = u16::from_be_bytes([sec[3], sec[4]]);
+        let Some(&place) = self.places.get(&(number, pid)) else { return };
+        if self.taken.is_some_and(|t| place > t) {
+            return;
         }
-        if crc32_mpeg(&sec) != 0 {
-            *crc_errors += 1;
-            continue;
+        if crc32_mpeg(sec) != 0 {
+            *self.bad_crc.entry(place).or_default() += 1;
+            return;
         }
-        let version = (sec[5] >> 1) & 0x1F;
-        if pmt.pmt_version == Some(version) {
-            // a repeat of the PMT already used: no need to check it again
-            continue;
+        let before = self.known.get(&place).map_or(0, Program::weight);
+        if let Some(p) = self.known.get_mut(&place) {
+            if p.version == pmt_version(sec) {
+                // a repeat of the PMT already used: no need to check it again
+                return;
+            }
+            p.read_pmt(sec, packet_size, true);
+        } else {
+            let mut p = Program { number, pmt_pid: pid, ..Program::default() };
+            p.read_pmt(sec, packet_size, false);
+            p.clock = self.clocks.get(&p.pcr_pid).copied().unwrap_or_default();
+            self.known.insert(place, p);
         }
-        let later = pmt.pmt_version.is_some();
-        pmt.pmt_version = Some(version);
-        pmt.pcr_pid = Some((((sec[8] & 0x1F) as u16) << 8) | sec[9] as u16);
-        if add_pmt_streams(&sec, packet_size, later, es, order) {
-            pmt.pmt_changed = true;
+        let Some(p) = self.known.get(&place) else { return };
+        self.weight += p.weight() - before;
+        if self.taken.is_none_or(|t| place < t) {
+            for e in p.es.values().filter(|e| matches!(e.stream.kind(), Kind::Video | Kind::Audio)) {
+                if let StreamId::Pid(av) = e.stream.id
+                    && av != pid
+                {
+                    self.waiting.entry(av).and_modify(|w| *w = place.min(*w)).or_insert(place);
+                }
+            }
+        }
+        while self.weight > MAX_STREAMS {
+            // neither the first program nor the one taken
+            let Some(last) = self.known.keys().copied().skip(1).rfind(|&k| Some(k) != self.taken) else { break };
+            self.weight -= self.known.remove(&last).map_or(0, |p| p.weight());
+        }
+    }
+
+    /// The first video or audio packet of the program in `place`, which comes before the one taken
+    /// so far: the programs after it are out.
+    fn take(&mut self, place: usize) {
+        let indexed = self.known.first_key_value().is_some_and(|(&first, _)| first == place);
+        // `None`: forgotten (`MAX_STREAMS`)
+        let Some(p) = self.known.get_mut(&place) else { return };
+        if !indexed {
+            p.start(self.clocks.get(&p.pcr_pid).copied().unwrap_or_default());
+        }
+        self.taken = Some(place);
+        self.known.retain(|&k, _| k <= place);
+        self.weight = self.known.values().map(Program::weight).sum();
+        self.waiting.retain(|_, k| *k < place);
+    }
+
+    /// A scrambled packet on `pid`: its payload is noise to the splitter, only the continuity
+    /// counter is kept in step.
+    fn scrambled(&mut self, pid: u16, cc: u8) {
+        for e in self.indexed().filter_map(|p| p.es.get_mut(&pid)) {
+            e.cc = Some(cc);
         }
     }
 }
@@ -663,15 +829,9 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_off
     let mut off = first_sync(&head[..n], packet_size, sync_offset).ok_or(Error::NotMpeg)? as u64;
     let mut warnings: Vec<String> = Vec::new();
     let mut pat = Psi::default();
-    let mut pmt = PmtState::default();
-    let mut psi_dup: HashMap<u16, DupGuard> = HashMap::new();
-    let mut es: HashMap<u16, EsState> = HashMap::new();
-    let mut order: Vec<u16> = Vec::new();
-    // one timestamp unwrapper for the program: its streams share one clock, so a stream whose
-    // first timestamp lies just after the 33-bit wrap stays in step with one just before it
-    let mut unwrap = Unwrap::default();
-    let mut pcr_clock = ProgramClock::default();
-    let (mut lost_sync, mut cc_errors, mut crc_errors) = (0u64, 0u64, 0u64);
+    let mut pat_dup = DupGuard::default();
+    let mut programs = Programs::default();
+    let (mut lost_sync, mut crc_errors) = (0u64, 0u64);
     let (mut tei_dropped, mut scrambled, mut duplicates) = (0u64, 0u64, 0u64);
     const BLOCK: usize = 4096;
     let mut block = vec![0u8; BLOCK * packet_size];
@@ -716,57 +876,34 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_off
             };
             p += packet_size;
             if let Some(pcr) = pk.pcr {
-                pcr_clock.push(pmt.pcr_pid, pk.pid, pcr);
+                programs.pcr(pk.pid, pcr);
             }
             if is_scrambled {
-                // encrypted payload is noise to the splitter; keep the counter in step
                 scrambled += 1;
-                if let Some(e) = es.get_mut(&pk.pid)
-                    && pk.has_payload
-                {
-                    e.cc = Some(pk.cc);
+                if pk.has_payload {
+                    programs.scrambled(pk.pid, pk.cc);
                 }
                 continue;
             }
-            if pk.pid == 0 || Some(pk.pid) == pmt.pmt_pid {
-                // a repeated packet would append its payload to the section in progress
-                if psi_dup.entry(pk.pid).or_default().is_dup(&pk) {
-                    duplicates += 1;
-                    continue;
-                }
-            }
-            if pk.pid == 0 {
-                feed_pat(&pk, &mut pat, &mut pmt, &mut crc_errors);
-                continue;
-            }
-            if Some(pk.pid) == pmt.pmt_pid {
-                let had_pcr_pid = pmt.pcr_pid.is_some();
-                feed_pmt(&pk, &mut pmt, packet_size, &mut es, &mut order, &mut crc_errors);
-                if !had_pcr_pid && let Some(pid) = pmt.pcr_pid {
-                    pcr_clock.named(pid);
-                }
-                continue;
-            }
-            let Some(e) = es.get_mut(&pk.pid) else { continue };
-            if e.dup.is_dup(&pk) {
+            if pk.pid != 0 {
+                programs.feed(&pk, pos, packet_size);
+            } else if pat_dup.is_dup(&pk) {
                 duplicates += 1;
-                continue;
+            } else {
+                crc_errors += programs.feed_pat(&pk, &mut pat);
             }
-            if pk.has_payload {
-                if let Some(prev) = e.cc
-                    && !pk.discontinuity
-                    && pk.cc != (prev + 1) & 15
-                    && pk.cc != prev
-                {
-                    cc_errors += 1;
-                }
-                e.cc = Some(pk.cc);
-            }
-            e.feed(&pk, pos, &mut unwrap);
         }
         // `p >= 1` here (the loop ran at least once or `resync` moved past the failed packet)
         off += p.max(1) as u64;
     }
+    // no program has video or audio: the first one with a PMT
+    let place = programs.taken.or_else(|| programs.known.keys().next().copied());
+    let mut program = place.and_then(|k| programs.known.remove(&k));
+    crc_errors += programs.bad_crc.get(&place.unwrap_or(0)).copied().unwrap_or(0);
+    let used = program.as_ref().map(|p| (p.number, p.pmt_pid)).or(programs.first);
+    duplicates += used.and_then(|(_, pid)| programs.pmt_pids.get(&pid)).map_or(0, |p| p.duplicates);
+    duplicates += program.as_ref().map_or(0, |p| p.duplicates);
+    let cc_errors = program.as_ref().map_or(0, |p| p.cc_errors);
     if lost_sync > 0 {
         warnings.push(format!("lost packet sync {lost_sync} time(s)"));
     }
@@ -785,18 +922,20 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_off
     if duplicates > 0 {
         warnings.push(format!("{duplicates} duplicate packet(s) dropped"));
     }
-    if pmt.pmt_changed {
+    if program.as_ref().is_some_and(|p| p.pmt_changed) {
         warnings.push("program map table changed mid-stream; new streams were added, changes to or removal of known ones ignored".into());
     }
     if crc_errors > 0 {
         warnings.push(format!("{crc_errors} PSI section(s) with bad CRC"));
     }
-    if pmt.pmt_pid.is_none() {
+    if programs.first.is_none() {
         warnings.push("no program association table".into());
+    } else if program.is_none() {
+        warnings.push("no program map table".into());
     }
     let mut streams = Vec::new();
-    for pid in order {
-        let Some(mut e) = es.remove(&pid) else { continue };
+    for pid in program.as_mut().map(|p| std::mem::take(&mut p.order)).unwrap_or_default() {
+        let Some(mut e) = program.as_mut().and_then(|p| p.es.remove(&pid)) else { continue };
         e.split.finish();
         e.stream.units = std::mem::take(&mut e.split.units);
         e.stream.skipped_bytes = e.split.skipped;
@@ -808,8 +947,11 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_off
         }
         streams.push(e.stream);
     }
-    let pcr_range = pcr_clock.range(pmt.pcr_pid);
-    Ok(File { format: Format::Ts { packet_size, sync_offset }, streams, program: pmt.program, pcr_range, warnings })
+    let pcr_range = match &program {
+        Some(p) => p.clock.range(),
+        None => programs.first_pcr_pid.and_then(|pid| programs.clocks.get(&pid)).and_then(ClockRange::range),
+    };
+    Ok(File { format: Format::Ts { packet_size, sync_offset }, streams, program: used.map(|(number, _)| number), pcr_range, warnings })
 }
 
 /// Collect unit `u` of stream `st`: from the packet at `u.pos`, the PID's elementary-stream bytes.
@@ -882,6 +1024,31 @@ mod tests {
         assert!(asm.dropping && asm.hdr.is_empty());
         let (h, es) = asm.packet(true, &[0, 0, 1, 0xC0, 0, 0, 0x80, 0, 0, 0xAA, 0xBB]);
         assert_eq!((h.map(|h| h.header_len), es), (Some(9), &[0xAA, 0xBB][..]));
+    }
+
+    /// Hundreds of programs with hundreds of streams each, none of which sends anything: what is
+    /// kept of them is limited, and the program taken and the first one are not given up for it.
+    #[test]
+    fn programs_waiting_for_their_streams_are_limited() {
+        let streams: Vec<(u8, u16)> = (0..180).map(|k| (0x03, 0x1000 + k)).collect();
+        let pmt = |number: u16, streams: &[(u8, u16)]| {
+            let mut sec = super::super::tests::pmt_section_for(number, 0, true, 0x1FFF, streams);
+            sec.extend(crc32_mpeg(&sec).to_be_bytes());
+            sec
+        };
+        let last = 300;
+        let mut programs = Programs::default();
+        for place in 0..=last {
+            programs.places.insert((place + 1, 0x100), usize::from(place));
+        }
+        programs.feed_pmt(&pmt(last + 1, &[(0x03, 0x200)]), 0x100, 188);
+        programs.take(usize::from(last));
+        for place in (0..last).rev() {
+            programs.feed_pmt(&pmt(place + 1, &streams), 0x100, 188);
+            assert!(programs.known.values().map(Program::weight).sum::<usize>() <= MAX_STREAMS, "{} programs kept", programs.known.len());
+            assert!(programs.known.contains_key(&usize::from(place)), "the first program with a PMT is kept");
+        }
+        assert_eq!(programs.known.keys().next_back(), Some(&usize::from(last)), "the program taken is kept");
     }
 }
 

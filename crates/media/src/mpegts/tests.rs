@@ -86,7 +86,7 @@ impl TsMux {
         s.extend(crc.to_be_bytes());
         let mut payload = vec![0];
         payload.extend(s);
-        self.packet(pid, true, &payload);
+        self.pes(pid, &payload);
     }
     pub(super) fn psi(&mut self, streams: &[(u8, u16)]) {
         self.psi_pcr(streams, 0x100);
@@ -976,7 +976,7 @@ fn duplicate_packet_is_dropped_but_a_different_payload_with_the_same_counter_is_
 }
 
 /// A PMT section with the given program, version, applicability, PCR PID and streams (valid CRC).
-fn pmt_section_for(program: u16, version: u8, current_next: bool, pcr_pid: u16, streams: &[(u8, u16)]) -> Vec<u8> {
+pub(super) fn pmt_section_for(program: u16, version: u8, current_next: bool, pcr_pid: u16, streams: &[(u8, u16)]) -> Vec<u8> {
     let mut pmt = vec![
         0x02,
         0xB0,
@@ -1003,6 +1003,133 @@ fn pmt_section_for(program: u16, version: u8, current_next: bool, pcr_pid: u16, 
 /// A PMT section for program 1 with the given version / current_next / streams (valid CRC).
 fn pmt_section(version: u8, current_next: bool, streams: &[(u8, u16)]) -> Vec<u8> {
     pmt_section_for(1, version, current_next, 0x100, streams)
+}
+
+/// The PAT section `number` with the given version and (program_number, PMT PID) pairs.
+fn pat_section(version: u8, number: u8, programs: &[(u16, u16)]) -> Vec<u8> {
+    let len = 5 + 4 * programs.len() + 4;
+    let mut pat = vec![0x00, 0xB0 | (len >> 8) as u8, len as u8, 0, 1, 0xC1 | version << 1, number, number];
+    for &(program, pid) in programs {
+        pat.extend(program.to_be_bytes());
+        pat.extend((0xE000 | pid).to_be_bytes());
+    }
+    pat
+}
+
+/// Writes a PAT that lists `programs` and then what the items say, in order: the PMT of program n
+/// (on PID n00, with MPEG audio on n01 and private data on n02), or a PES packet of its audio or
+/// its data.
+enum Put {
+    Pmt(u16),
+    Audio(u16, u8),
+    Data(u16, u8),
+}
+
+impl TsMux {
+    fn put(&mut self, items: &[Put]) {
+        for item in items {
+            match *item {
+                Put::Pmt(n) => self.section(n << 8, &pmt_section_for(n, 0, true, n << 8 | 1, &[(0x03, n << 8 | 1), (0x06, n << 8 | 2)])),
+                Put::Audio(n, k) => {
+                    self.pcr(n << 8 | 1, 2160 * i64::from(k));
+                    self.pes(n << 8 | 1, &pes(0xC0, Some(90_000 + 2160 * i64::from(k)), None, &mp2_frame(k), true));
+                }
+                Put::Data(n, k) => self.pes(n << 8 | 2, &pes(0xBD, Some(90_000 + 2160 * i64::from(k)), None, &[k; 400], true)),
+            }
+        }
+    }
+}
+
+/// The units of stream `s`, read back.
+fn stream_bytes(f: &File, data: &[u8], s: usize) -> Vec<Vec<u8>> {
+    (0..f.streams[s].units.len()).map(|i| f.read_unit(data, s, i).unwrap()).collect()
+}
+
+/// A recorder that stores one program of a multiplex and keeps the multiplex's PAT: the file reads
+/// as one whose PAT lists only that program, whatever is listed before it.
+#[test]
+fn the_program_in_the_file_is_read_when_the_pat_lists_others_before_it() {
+    let record = |pats: &[Vec<u8>]| {
+        let mut mux = TsMux::new(false);
+        for pat in pats {
+            mux.section(0, pat);
+        }
+        mux.put(&[Put::Data(2, 9), Put::Pmt(2), Put::Data(2, 0), Put::Audio(2, 1), Put::Audio(2, 2), Put::Pmt(2), Put::Audio(2, 3)]);
+        mux.out
+    };
+    let alone = record(&[pat_section(0, 0, &[(2, 0x200)])]);
+    let want = open(&alone).unwrap();
+    assert_eq!((want.program, want.streams.len()), (Some(2), 2));
+    assert_eq!((stream_bytes(&want, &alone, 0).len(), stream_bytes(&want, &alone, 1).len()), (3, 1));
+    let full: Vec<(u16, u16)> = (3..=60_000).map(|n| (n, 0x20 + n % 0x1FD0)).filter(|&(_, pid)| pid >> 8 != 2).chain([(2, 0x200)]).collect();
+    let full: Vec<Vec<u8>> = full.chunks(253).enumerate().map(|(k, c)| pat_section(0, k as u8, c)).collect();
+    for (pats, what) in [
+        (vec![pat_section(0, 0, &[(0, 0x10), (1, 0x100), (2, 0x200), (3, 0x300)])], "a multiplex"),
+        (vec![pat_section(0, 0, &[(1, 0x200), (2, 0x200)])], "two PMTs on one PID"),
+        (vec![pat_section(0, 0, &[(1, 0x201), (2, 0x200)])], "a PMT PID that is a stream's"),
+        (vec![pat_section(0, 0, &[(1, 0), (4, 0x1FFF), (2, 0x200)])], "PMT PIDs of the PAT and of null packets"),
+        (vec![pat_section(0, 0, &[(1, 0x100)]), pat_section(1, 0, &[(2, 0x200)])], "the program is new in a later PAT"),
+        (full, "a PAT of 238 sections"),
+    ] {
+        let data = record(&pats);
+        let f = open(&data).unwrap();
+        assert_eq!((f.program, f.pcr_range), (want.program, want.pcr_range), "{what}");
+        assert!(f.warnings.is_empty(), "{what}: {:?}", f.warnings);
+        assert_eq!(f.streams.len(), want.streams.len(), "{what}");
+        for (s, (st, w)) in f.streams.iter().zip(&want.streams).enumerate() {
+            assert_eq!((st.id, &st.codec), (w.id, &w.codec), "{what}");
+            assert_eq!(stream_bytes(&f, &data, s), stream_bytes(&want, &alone, s), "{what}");
+        }
+    }
+}
+
+/// The PAT's order decides between programs whose audio is in the file, not which begins first.
+#[test]
+fn the_first_program_of_the_pat_is_read_however_late_it_begins() {
+    let mut mux = TsMux::new(false);
+    mux.section(0, &pat_section(0, 0, &[(1, 0x100), (2, 0x200), (3, 0x300)]));
+    mux.put(&[Put::Pmt(3), Put::Audio(3, 1), Put::Pmt(2), Put::Audio(2, 2), Put::Audio(3, 3), Put::Data(1, 0), Put::Pmt(1)]);
+    mux.put(&[Put::Audio(2, 4), Put::Data(1, 5), Put::Audio(1, 6), Put::Audio(2, 7), Put::Audio(1, 8)]);
+    let f = open(&mux.out).unwrap();
+    assert_eq!(f.program, Some(1));
+    assert_eq!(stream_bytes(&f, &mux.out, 0), [mp2_frame(6), mp2_frame(8)]);
+    assert_eq!(stream_bytes(&f, &mux.out, 1), [vec![5; 400]]);
+    assert_eq!(f.pcr_range, Some((2160 * 6 * 300, 2160 * 8 * 300)));
+}
+
+/// A program whose PMT is in the file but none of its video or audio gives way to one that has
+/// some, which is read from its first video or audio packet on; without one its data is read.
+#[test]
+fn a_program_with_a_pmt_but_no_video_or_audio_gives_way() {
+    let mut mux = TsMux::new(false);
+    mux.section(0, &pat_section(0, 0, &[(1, 0x100), (2, 0x200)]));
+    mux.put(&[Put::Pmt(2), Put::Data(2, 0), Put::Pmt(1), Put::Data(2, 1), Put::Data(1, 2)]);
+    let f = open(&mux.out).unwrap();
+    assert_eq!(f.program, Some(1));
+    assert_eq!(stream_bytes(&f, &mux.out, 1), [vec![2; 400]]);
+    mux.put(&[Put::Audio(2, 3), Put::Data(2, 4), Put::Data(1, 5), Put::Audio(2, 6)]);
+    let f = open(&mux.out).unwrap();
+    assert_eq!(f.program, Some(2));
+    assert_eq!(stream_bytes(&f, &mux.out, 0), [mp2_frame(3), mp2_frame(6)]);
+    assert_eq!(stream_bytes(&f, &mux.out, 1), [vec![4; 400]]);
+    assert!(f.warnings.is_empty(), "{:?}", f.warnings);
+    // scrambled audio cannot be read either
+    let clear = mux.out.len();
+    mux.put(&[Put::Audio(1, 7)]);
+    for packet in mux.out[clear..].chunks_mut(188) {
+        packet[3] |= 0x80;
+    }
+    assert_eq!(open(&mux.out).unwrap().program, Some(2));
+}
+
+#[test]
+fn a_file_without_any_pmt_has_no_streams_and_says_why() {
+    let mut mux = TsMux::new(false);
+    mux.section(0, &pat_section(0, 0, &[(1, 0x100), (2, 0x200)]));
+    mux.put(&[Put::Audio(2, 0), Put::Audio(2, 1)]);
+    let f = open(&mux.out).unwrap();
+    assert!(f.streams.is_empty());
+    assert!(f.warnings.iter().any(|w| w == "no program map table"), "{:?}", f.warnings);
 }
 
 #[test]
