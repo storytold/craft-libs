@@ -180,7 +180,7 @@ pub enum DialogHeaderLook {
     Flat,
 }
 
-/// Applies the app's header look to a stacked dialog header.
+/// Applies the app's header look to a stacked dialog header for this pass.
 pub(crate) fn adapt_header(props: &mut ContainerProps, env: &crate::runtime::env::Env) {
     if let Some(header) = props.header.as_mut()
         && !header.inline
@@ -188,9 +188,7 @@ pub(crate) fn adapt_header(props: &mut ContainerProps, env: &crate::runtime::env
     {
         let look = env.get::<DialogHeaderLook>();
         header.hide_rule = look == DialogHeaderLook::Flat;
-        if look == DialogHeaderLook::Band {
-            header.gap = Some(Gap::Row);
-        }
+        header.gap = Some(if look == DialogHeaderLook::Band { Gap::Row } else { header_gap(header.rule) });
     }
 }
 
@@ -283,9 +281,7 @@ fn flat_title(ui: &mut Ui, row: TitleRow<'_>, pad: Pad, room: f32) -> TitleOutpu
         return row.show(ui);
     }
     let bounds = region.expand2(egui::vec2(bleed, 0.0)).translate(egui::vec2(0.0, stroke - room));
-    let shown = row.show_at(ui, bounds);
-    crate::runtime::egui::alloc::space(ui, region.size());
-    shown
+    row.show_at_in_slot(ui, bounds, region.size())
 }
 
 /// Fills the footer region: the caller's content closure in a footer bar, and under it the dialog buttons, whose
@@ -416,6 +412,11 @@ pub fn close_action(closable: bool) -> &'static [HeaderAction] {
 
 /// The space between a dialog's regions: under the header's rule, above the footer and beside a column of buttons.
 pub(super) const REGION_GAP: Gap = Gap::Section;
+
+/// The configured gap for a title row that draws or reserves space for its rule.
+pub(super) const fn header_gap(rule: bool) -> Gap {
+    if rule { REGION_GAP } else { Gap::None }
+}
 
 /// The header region of a dialog shell: the title row centered between the dialog's top edge and the rule under it, the
 /// whole padding above and under it (`HeaderRoom::Full`), so the close x stands as far from the top edge as from the end

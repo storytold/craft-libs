@@ -2257,44 +2257,52 @@ fn a_flat_header_keeps_dialog_content_in_place_and_its_close_keyboard_operable()
 }
 
 #[trial]
-fn measuring_a_flat_dialog_frame_does_not_hide_its_ruled_divider() {
+fn measuring_a_dialog_frame_preserves_the_shown_header_rule_and_gap() {
     use craft_behavior::Proposal;
-    use craft_ui::dialog::{DialogFrame, DialogHeaderLook};
+    use craft_ui::dialog::DialogFrame;
+    use craft_ui::dialog::DialogHeaderLook::{Band, Flat, Ruled};
     use craft_ui::runtime::env::{Env, with_env};
 
-    let has_rule = |look, measure_flat| {
+    let render_header = |shown_look, measured_look| {
         let mut fixture = Fixture::new(move |ui| {
             let mut frame = DialogFrame::new("Grid");
             let body = |ui: &mut Ui, _: &mut craft_ui::contract::BodyCx<'_>| {
                 Text::new("Snap to grid").show(ui);
             };
-            if measure_flat {
-                let flat = with_env(
+            if let Some(measured_look) = measured_look {
+                let measured = with_env(
                     ui,
                     |scope| {
-                        scope.values.set(DialogHeaderLook::Flat);
+                        scope.values.set(measured_look);
                     },
                     |ui| Env::of(ui),
                 );
-                let _ = frame.measure_with_env(ui.ctx(), &flat, Proposal::Ideal, body);
+                let _ = frame.measure_with_env(ui.ctx(), &measured, Proposal::Ideal, body);
             }
             frame.show(ui, body);
         });
-        fixture.root_value(look).settle();
+        fixture.root_value(shown_look).settle();
         let title = fixture.by_role(Role::HEADING)[0].rect;
         let body = fixture.by_label("Snap to grid").expect("the body text").rect;
-        fixture.frame_shapes().iter().any(|shape| {
+        let has_rule = fixture.frame_shapes().iter().any(|shape| {
             let bounds = shape.visual_bounding_rect();
             bounds.is_positive()
                 && bounds.height() <= 2.5
                 && bounds.width() >= title.width() / 2.0
                 && bounds.top() >= title.bottom() - 0.5
                 && bounds.bottom() < body.top()
-        })
+        });
+        (has_rule, body.top())
     };
-    assert!(!has_rule(DialogHeaderLook::Flat, false), "the flat frame hides its divider");
-    assert!(has_rule(DialogHeaderLook::Ruled, false), "a fresh ruled frame paints its divider");
-    assert!(has_rule(DialogHeaderLook::Ruled, true), "the ruled frame still paints its divider after flat measurement");
+    let flat = render_header(Flat, None);
+    let ruled = render_header(Ruled, None);
+    let band = render_header(Band, None);
+    assert!(!flat.0, "the flat frame hides its divider");
+    assert!(ruled.0, "a fresh ruled frame paints its divider");
+    assert!(band.1 < flat.1, "the band frame keeps its tighter gap");
+    assert_eq!(render_header(Ruled, Some(Flat)), ruled, "flat measurement preserves the ruled divider and gap");
+    assert_eq!(render_header(Flat, Some(Band)), flat, "band measurement preserves the flat gap");
+    assert_eq!(render_header(Ruled, Some(Band)), ruled, "band measurement preserves the ruled gap");
 }
 
 /// The rects of a Save / Don't Save / Cancel dialog's buttons on Linux and the dialog's, with the app's

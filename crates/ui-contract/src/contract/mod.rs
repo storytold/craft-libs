@@ -922,6 +922,14 @@ pub trait Show: Component + Meta<Shape = shape::Leaf> + sealed::Show {
         run::show_leaf(&mut Some(self), ui, (ShowAt::Rect(rect), place), None)
     }
 
+    /// Shows the component at `rect` and takes a separate `size` in the parent's flow.
+    #[doc(hidden)]
+    fn show_at_in_slot(self, ui: &mut Ui, rect: Rect, size: Vec2) -> Self::Output {
+        let shown = self.show_at(ui, rect);
+        crate::runtime::egui::alloc::space(ui, size);
+        shown
+    }
+
     /// Shows the component with rich tooltip content from the same call.
     fn show_with_tip(self, ui: &mut Ui, tip: impl FnOnce(&mut Ui)) -> Self::Output {
         let place = Env::of(ui);

@@ -212,7 +212,7 @@ impl<'a> Dialog<'a> {
     /// whose own first row heads it at once, such as a row of tabs.
     #[must_use]
     pub fn title_rule(mut self, on: bool) -> Self {
-        self.props.header = self.props.header.map(|header| header.rule(on).gap(if on { REGION_GAP } else { Gap::None }));
+        self.props.header = self.props.header.map(|header| header.rule(on).gap(frame::header_gap(on)));
         self
     }
 
