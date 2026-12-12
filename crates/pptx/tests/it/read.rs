@@ -256,18 +256,20 @@ fn other_files_are_refused() {
 }
 
 const THEME_MANAGER: &str = "theme/start.xml";
+const THEME_MANAGER_TYPE: &str = "application/vnd.openxmlformats-officedocument.thememanager+xml";
+const MIXED_CASE_THEME_MANAGER_TYPE: &str = "application/vnd.openxmlformats-officedocument.themeManager+xml";
 const THEME_PART: &str = "styles/linked-theme.xml";
 const SWATCH: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="#315D82"/></svg>"##;
 
 /// Original in-memory package with an ISO/IEC 29500-1 theme manager and an authored SVG swatch.
-fn theme_file(main: &str, manager_target: Option<&str>, theme: String) -> Vec<u8> {
+fn theme_file(main: &str, manager_type: &str, manager_target: Option<&str>, theme: String) -> Vec<u8> {
     let mut manager_rels = vec![("officeDocument", "presentation.xml")];
     if let Some(target) = manager_target {
         manager_rels.push(("theme", target));
     }
     package(
         &[
-            (THEME_MANAGER, "application/vnd.openxmlformats-officedocument.themeManager+xml", format!(r#"<a:themeManager {NS}/>"#)),
+            (THEME_MANAGER, manager_type, format!(r#"<a:themeManager {NS}/>"#)),
             (THEME_PART, "application/vnd.openxmlformats-officedocument.theme+xml", theme),
             ("theme/presentation.xml", CT_PRES, format!(r#"<p:presentation {NS}/>"#)),
             ("styles/media/swatch.svg", "image/svg+xml", SWATCH.into()),
@@ -287,8 +289,10 @@ fn linked_theme_xml() -> String {
 
 #[test]
 fn a_theme_manager_resolves_its_theme_and_that_themes_media() {
-    for root in [THEME_MANAGER, THEME_PART] {
-        let bytes = theme_file(root, Some("../styles/linked-theme.xml"), linked_theme_xml());
+    for (root, manager_type) in
+        [(THEME_MANAGER, THEME_MANAGER_TYPE), (THEME_MANAGER, MIXED_CASE_THEME_MANAGER_TYPE), (THEME_PART, THEME_MANAGER_TYPE)]
+    {
+        let bytes = theme_file(root, manager_type, Some("../styles/linked-theme.xml"), linked_theme_xml());
         let (theme, media) = craft_pptx::import_theme(&bytes).unwrap();
         assert_eq!(theme.name, "Harbour");
         assert_eq!(theme.colors.get(SchemeSlot::Accent1), Rgba::rgb(0x12, 0x34, 0x56));
@@ -310,7 +314,7 @@ fn a_theme_manager_reports_a_missing_or_invalid_theme() {
         (Some("../styles/missing.xml"), linked_theme_xml(), "missing or unreadable styles/missing.xml"),
         (Some("../styles/linked-theme.xml"), format!(r#"<a:themeOverride {NS}/>"#), "styles/linked-theme.xml is not a theme part"),
     ] {
-        let bytes = theme_file(THEME_MANAGER, target, theme);
+        let bytes = theme_file(THEME_MANAGER, MIXED_CASE_THEME_MANAGER_TYPE, target, theme);
         let error = craft_pptx::import_theme(&bytes).unwrap_err();
         assert!(matches!(error, craft_pptx::Error::NotPptx(message) if message.contains(expected)));
     }

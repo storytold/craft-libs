@@ -377,7 +377,11 @@ pub fn import_theme(bytes: &[u8]) -> Result<(crate::theme::Theme, Vec<MediaItem>
     let pkg = Package::open(bytes)?;
     let target = pkg.rels("").first("officeDocument").map(|r| r.target.clone());
     let theme_path = match &target {
-        Some(path) if pkg.content_type(path).as_deref() == Some("application/vnd.openxmlformats-officedocument.themeManager+xml") => {
+        Some(path)
+            if pkg
+                .content_type(path)
+                .is_some_and(|media_type| media_type.eq_ignore_ascii_case("application/vnd.openxmlformats-officedocument.thememanager+xml")) =>
+        {
             // ISO/IEC 29500-1:2008 defines a:themeManager as the starting part of a theme file.
             if !load(&pkg, path).is_some_and(|doc| doc.root.is(Local("themeManager"))) {
                 return Err(Error::NotPptx(format!("{path} is missing, unreadable, or not a theme manager part")));
