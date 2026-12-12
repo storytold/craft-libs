@@ -430,8 +430,8 @@ fn liquify_opacity_changes_use_the_same_source_pixels_until_the_host_replaces_th
             _ => None,
         });
         painted.textures_delta.clear();
-        let picture = picture.expect("the opacity change updated the picture texture");
-        assert!(picture.pixels.iter().all(|pixel| *pixel == expected), "the canvas showed the new opacity");
+        let picture = picture.expect("the canvas updated the picture texture");
+        assert!(picture.pixels.iter().all(|pixel| *pixel == expected), "the canvas showed the expected composite");
     };
 
     let initially = counts(&first);
@@ -442,10 +442,11 @@ fn liquify_opacity_changes_use_the_same_source_pixels_until_the_host_replaces_th
 
     let replacement = sources(premultiplied(180, 50, 150, 180), premultiplied(100, 130, 200, 250));
     app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().unwrap().set_source(replacement.clone());
-    update_opacity(&mut fixture, &replacement, 50.0);
+    // The replacement must repaint even if opacity and both raster revisions stay the same.
+    update_opacity(&mut fixture, &replacement, 75.0);
     let fresh = counts(&replacement);
     assert!(fresh.into_iter().all(|reads| reads > 0), "new source pixels are read even when the raster revisions match");
-    update_opacity(&mut fixture, &replacement, 75.0);
+    update_opacity(&mut fixture, &replacement, 50.0);
     assert_eq!(counts(&replacement), fresh, "the new inputs are reused");
 }
 

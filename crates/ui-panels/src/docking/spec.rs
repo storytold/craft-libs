@@ -286,6 +286,10 @@ pub struct PanelSpec {
     pub swatch: Option<Option<Srgba>>,
     /// The documents the panel shows, as tabs of its group after the panel tabs ([`PanelDocument`]).
     pub documents: Vec<PanelDocument>,
+    /// The panel shows no tab while it is alone in its group: the host's items in the group's header already name what
+    /// it shows (a timeline's sequence tabs). The group is still dragged by its header's empty room, and among other
+    /// panels the tab shows, as it is how the panel is reached.
+    pub hide_lone_tab: bool,
     /// The panel's body is the app's own egui code: the dock hands `DockPanels::body`, `footer`, `group_header`,
     /// `rail_footer` and the group's `group_view` (while the panel is the one its group shows) a `Ui` with the style
     /// of the `Ui` the dock was shown in, so the code lays out as it does outside the dock, and runs them once per pass,
@@ -320,6 +324,7 @@ impl PanelSpec {
             caption: None,
             swatch: None,
             documents: Vec::new(),
+            hide_lone_tab: false,
             host_body: false,
             command_scope: None,
         }
@@ -357,6 +362,13 @@ impl PanelSpec {
     #[must_use]
     pub fn documents(mut self, documents: Vec<PanelDocument>) -> Self {
         self.documents = documents;
+        self
+    }
+
+    /// Whether the panel shows no tab while it is alone in its group.
+    #[must_use]
+    pub fn hide_lone_tab(mut self, hide: bool) -> Self {
+        self.hide_lone_tab = hide;
         self
     }
 
