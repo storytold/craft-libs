@@ -83,25 +83,40 @@ fn parse_cc(block: &str) -> Cdl {
     c
 }
 
+fn correction_id(mut attrs: &str) -> Option<&str> {
+    loop {
+        attrs = attrs.trim_start();
+        let end = attrs.find(|c: char| c.is_whitespace() || c == '=')?;
+        let name = &attrs[..end];
+        attrs = attrs[end..].trim_start().strip_prefix('=')?.trim_start();
+        let quote = attrs.chars().next().filter(|q| matches!(q, '"' | '\''))?;
+        let (value, tail) = attrs.strip_prefix(quote)?.split_once(quote)?;
+        if name == "id" {
+            return Some(value);
+        }
+        attrs = tail;
+    }
+}
+
 /// Parse ASC CDL XML (`.cc`, `.ccc`, `.cdl`): every `<ColorCorrection>` with its `id`.
 pub fn parse_cdl_xml(xml: &str) -> Vec<(String, Cdl)> {
     let mut out = vec![];
     let mut rest = xml;
-    while let Some(i) = rest.find("<ColorCorrection") {
-        let after = &rest[i..];
-        let head_end = after.find('>').unwrap_or(after.len());
-        let head = &after[..head_end];
-        let id = head
-            .find("id=")
-            .and_then(|k| {
-                let q = head[k + 3..].chars().next()?;
-                let s = &head[k + 4..];
-                s.find(q).map(|e| s[..e].to_string())
-            })
-            .unwrap_or_default();
-        let end = after.find("</ColorCorrection>").map(|e| e + "</ColorCorrection>".len()).unwrap_or(after.len());
-        out.push((id, parse_cc(&after[..end])));
-        rest = &after[end..];
+    while let Some((_, after)) = rest.split_once("<ColorCorrection") {
+        rest = after;
+        if !after.starts_with(['>', '/']) && !after.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let Some((head, body)) = after.split_once('>') else { break };
+        let id = correction_id(head).unwrap_or_default().to_string();
+        if head.trim_end().ends_with('/') {
+            out.push((id, Cdl::default()));
+            rest = body;
+        } else {
+            let (block, tail) = body.split_once("</ColorCorrection>").unwrap_or((body, ""));
+            out.push((id, parse_cc(block)));
+            rest = tail;
+        }
     }
     out
 }

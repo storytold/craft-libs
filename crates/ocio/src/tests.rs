@@ -188,3 +188,93 @@ colorspaces:
     let path = cfg.path(cfg.space("loop").unwrap(), cfg.space("reference").unwrap());
     assert!(path.unsupported_list().iter().any(|s| s.contains("nested")));
 }
+
+#[test]
+fn collection_preserves_ids_and_empty_corrections() {
+    let rows = parse_cdl_xml(
+        r#"<ColorCorrectionCollection>
+        <ColorCorrection otherid="first" id = 'day' />
+        <ColorCorrection id="night"><SOPNode><Slope>2 2 2</Slope></SOPNode></ColorCorrection>
+    </ColorCorrectionCollection>"#,
+    );
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], ("day".into(), Cdl::default()));
+    assert_eq!(rows[1].0, "night");
+    assert_eq!(rows[1].1.slope, [2.0; 3]);
+    assert_eq!(parse_cdl_xml("<ColorCorrection id=\u{e9} />")[0].0, "");
+}
+
+#[test]
+fn root_flow_quotes_and_truncated_configs() {
+    let cfg = Config::<NoFiles>::parse(r##"{colorspaces: [{name: 'Camera''s Log'}, {name: "A \"quoted\" # name"}]}"##, Path::new(".")).unwrap();
+    assert_eq!(cfg.space_names(), vec!["Camera's Log", "A \"quoted\" # name"]);
+    for tail in ["[1,2", "[1,2}", "{x: [1]"] {
+        assert!(Config::<NoFiles>::parse(&format!("{CONFIG}\nextra: {tail}"), Path::new(".")).is_err());
+    }
+}
+
+#[test]
+fn scaled_and_singular_inverses() {
+    let cfg = Config::<NoFiles>::parse(
+        r#"
+colorspaces:
+  - {name: lin}
+  - {name: tiny, from_reference: !<MatrixTransform> {matrix: [1e-5,0,0, 0,1e-5,0, 0,0,1e-5]}}
+  - {name: flat, from_reference: !<MatrixTransform> {matrix: [0,0,0, 0,1,0, 0,0,1]}}
+"#,
+        Path::new("."),
+    )
+    .unwrap();
+    let lin = cfg.space("lin").unwrap();
+    let flat = cfg.space("flat").unwrap();
+    assert!(cfg.path(lin, flat).unsupported_list().is_empty());
+    assert!(!cfg.path(flat, lin).unsupported_list().is_empty());
+    assert!(close(cfg.convert(cfg.space("tiny").unwrap(), lin, [1e-5; 3]), [1.0; 3], 1e-9));
+}
+
+#[test]
+fn display_data_override_and_unknown_look_space() {
+    let cfg = Config::<NoFiles>::parse(
+        r#"
+colorspaces:
+  - {name: raw, isdata: true}
+  - {name: lin}
+  - {name: out, from_reference: !<ExponentTransform> {value: [2,2,2,1]}}
+  - {name: test, to_reference: !<DisplayViewTransform> {src: raw, display: d, view: v, data_bypass: false}}
+displays:
+  d:
+    - !<View> {name: v, colorspace: out}
+    - !<View> {name: broken, colorspace: lin, looks: wrong}
+looks:
+  - !<Look> {name: wrong, process_space: typo, transform: !<ExponentTransform> {value: [2,2,2,1]}}
+"#,
+        Path::new("."),
+    )
+    .unwrap();
+    let lin = cfg.space("lin").unwrap();
+    assert_eq!(cfg.convert(cfg.space("test").unwrap(), lin, [0.5; 3]), [0.25; 3]);
+    let path = cfg.display_path(lin, "d", "broken");
+    assert!(!path.unsupported_list().is_empty());
+    assert_eq!(path.apply([0.5; 3], false), [0.5; 3]);
+}
+
+#[test]
+fn empty_groups_spend_the_traversal_budget() {
+    let cfg = Config::<NoFiles>::parse(CONFIG, Path::new(".")).unwrap();
+    let mut builder = Build::new(&cfg);
+    builder.visits = 3;
+    builder.xf(&Xf::Group(vec![Xf::Group(vec![]); 3]), false, 0);
+    assert!(!builder.done().unsupported_list().is_empty());
+}
+
+#[test]
+fn checked_spaces_and_unclipped_identity() {
+    use space::{ACES_CCT, Xform};
+    let invalid = sp("Bad", [[0.3, 0.3]; 3], D65, Tf::Linear);
+    assert!(invalid.try_to_ref(true).is_none());
+    assert!(Xform::try_new(&invalid, &ACES_CG).is_none());
+    for s in space::SPACES {
+        assert!(Xform::try_new(s, &ACES_CG).is_some());
+    }
+    assert_eq!(Xform::new(&ACES_CCT, &ACES_CCT).apply([2.0; 3]), [2.0; 3]);
+}

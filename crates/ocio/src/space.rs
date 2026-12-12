@@ -175,14 +175,19 @@ pub fn bradford(src: [f64; 2], dst: [f64; 2]) -> M3 {
 
 impl Space {
     /// Linear RGB → XYZ D65 (Bradford-adapted when `adapt`, else the space's own white).
+    /// For built-ins. Returns identity for invalid input. Use [`Space::try_to_ref`] for custom spaces.
     pub fn to_ref(self, adapt: bool) -> M3 {
-        match self.prims {
-            None => IDENTITY,
-            Some((p, w)) => {
-                let m = rgb_to_xyz_matrix(p[0], p[1], p[2], xy_to_xyz(w)).unwrap_or(IDENTITY);
-                if adapt { mul(&bradford(w, D65), &m) } else { m }
-            }
-        }
+        self.try_to_ref(adapt).unwrap_or(IDENTITY)
+    }
+
+    /// Reject a singular RGB basis or invalid white instead of substituting XYZ.
+    pub fn try_to_ref(self, adapt: bool) -> Option<M3> {
+        let Some((p, w)) = self.prims else { return Some(IDENTITY) };
+        let white = xy_to_xyz(w);
+        let m = rgb_to_xyz_matrix(p[0], p[1], p[2], white)?;
+        let m = if adapt && w != D65 { mul(&craft_cms::math::bradford_checked(white, xy_to_xyz(D65))?, &m) } else { m };
+        craft_cms::math::inverse(&m)?;
+        Some(m)
     }
 }
 
@@ -201,13 +206,30 @@ pub struct Xform {
 }
 
 impl Xform {
+    /// Built-in spaces. Invalid custom spaces fall back to pass-through.
+    /// Use [`Xform::try_new`] to report those errors.
     pub fn new(a: &Space, b: &Space) -> Xform {
+        Self::try_new(a, b).unwrap_or_else(Self::identity)
+    }
+
+    fn identity() -> Self {
+        Self { dec: Tf::Linear, m: IDENTITY.map(|r| r.map(|v| v as f32)), ident: true, enc: Tf::Linear }
+    }
+
+    /// Compile a conversion, rejecting invalid primaries and out-of-range coefficients.
+    pub fn try_new(a: &Space, b: &Space) -> Option<Xform> {
         if a.raw || b.raw {
-            return Xform { dec: Tf::Linear, m: IDENTITY.map(|r| r.map(|v| v as f32)), ident: true, enc: Tf::Linear };
+            return Some(Self::identity());
         }
-        let m = matrix(a, b);
+        let src = a.try_to_ref(true)?;
+        let dst = b.try_to_ref(true)?;
+        if a.prims == b.prims && a.tf == b.tf {
+            return Some(Self::identity());
+        }
+        let m = mul(&craft_cms::math::inverse(&dst)?, &src);
         let ident = (0..3).all(|i| (0..3).all(|j| (m[i][j] - IDENTITY[i][j]).abs() < 1e-12));
-        Xform { dec: a.tf, m: m.map(|r| r.map(|v| v as f32)), ident, enc: b.tf }
+        let m = m.map(|r| r.map(|v| v as f32));
+        m.iter().flatten().all(|v| v.is_finite()).then_some(Self { dec: a.tf, m, ident, enc: b.tf })
     }
     #[inline]
     pub fn apply(&self, c: [f32; 3]) -> [f32; 3] {
