@@ -26,6 +26,9 @@ pub mod diagnostics;
 pub mod dialog_outcome;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dialogs;
+pub mod home;
+#[cfg(test)]
+mod home_tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod libs;
 #[cfg(all(test, not(target_arch = "wasm32")))]
