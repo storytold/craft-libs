@@ -5,6 +5,7 @@
 //! - White balance by correlated color temperature and tint ([`cct`]).
 //! - OkLab and OkLCh ([`oklab`]).
 //! - Monotone tone curves and 1D lookup tables ([`curve`]).
+//! - Gamut compression and luminance-preserving desaturation ([`gamut`]).
 //! - PQ tone mapping with the reference EETF of Report ITU-R BT.2408 Annex 5 ([`tonemap`]).
 //! - HLG to SDR with the BT.2100 HLG OOTF at an SDR display's system gamma, and its reference
 //!   values; the OOTF of any display and its inverse ([`hlg`]).
@@ -16,6 +17,7 @@
 
 pub mod cct;
 pub mod curve;
+pub mod gamut;
 pub mod hlg;
 pub mod oklab;
 mod space;
