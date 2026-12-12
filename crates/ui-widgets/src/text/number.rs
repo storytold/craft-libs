@@ -164,6 +164,14 @@ fn non_finite<V: NumberValue>(value: Option<&V>) -> bool {
     value.is_some_and(|v| v.named().is_none() && v.number().is_some_and(|number| !number.is_finite()))
 }
 
+/// The number `event` replaced with a blank value, when it committed one over a number.
+fn emptied_from<V: NumberValue>(event: &EditEvent<V>) -> Option<f64> {
+    let (EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. }) = event else { return None };
+    let blank = after.named().is_none() && after.number().is_none();
+    let before = before.same().filter(|before| before.named().is_none()).and_then(NumberValue::number);
+    before.filter(|_| blank)
+}
+
 /// Whether the host sized the field to its content (`Sizing::Content`).
 fn content_sized<C: Component>(cx: &MeasureCx<'_, C>) -> bool {
     cx.resolved.sizing() == Some(Sizing::Content)
@@ -1480,12 +1488,17 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let edit = cx.edit_response();
         let proposed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
         let live_out_of_range = (committed.is_none() && proposed && !self.stepped).then(|| self.live_alert(&cx)).flatten();
+        let emptied = (text.is_some() && self.picked.is_none())
+            .then(|| edit.events.iter().find_map(emptied_from))
+            .flatten()
+            .map(|before| self.range_alert(before, Some(before)));
         NumberOutput {
             edit,
             preset: self.picked,
             typed_unit: committed.and_then(|note| note.unit).and_then(UnitKind::from_tag),
             out_of_range,
             live_out_of_range,
+            emptied,
             cut: committed.is_some_and(|note| note.cut),
             rejected,
             link: cx.link_activated(),
