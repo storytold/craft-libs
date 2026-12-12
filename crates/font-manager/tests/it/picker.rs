@@ -509,6 +509,31 @@ fn the_closed_fields_wheel_steps_one_family_per_line_through_the_filtered_order_
     assert_eq!(seen.borrow().picks, [(all[2].clone(), None)]);
 }
 
+/// Escape during a wheel run over the closed field puts the family back, and the notches left in that wheel gesture
+/// neither step a family nor reach a host row; the next gesture does.
+#[trial]
+fn after_escape_the_rest_of_a_wheel_gesture_reaches_no_family_and_no_host_row() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let host = vec![vec![HostFontRow::action("load", "Load font file")]];
+    let (mut fx, seen) = rig_with_host(three_faces(), vec![], host, None);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert_eq!(seen.borrow().family, all[1], "the notch steps the family");
+    fx.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(seen.borrow().family, all[0], "Escape puts the family back");
+    fx.frame(vec![wheel_lines(1.0)]);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[0], "the rest of the gesture steps no family");
+    assert!(seen.borrow().host_picks.is_empty(), "and runs no host row: {:?}", seen.borrow().host_picks);
+    assert!(seen.borrow().picks.is_empty(), "nothing is picked: {:?}", seen.borrow().picks);
+
+    fx.frame(vec![wheel_lines(1.0)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().host_picks, ["load"], "the next gesture reaches the host row");
+}
+
 /// A huge or non-finite wheel delta takes at most one pass over the stops. The step counter fails the test on the
 /// first step past the last stop, so a walk that would run on stops there.
 #[trial]

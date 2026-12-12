@@ -10,11 +10,29 @@ use craft_behavior::{
 use egui::Pos2;
 use std::sync::Arc;
 
-/// The number of the wheel gesture an edit-target switch blocked.
+/// The number of the wheel gesture an edit-target switch or an Escape blocked.
 #[derive(Clone, Default)]
 struct WheelBlocked(Option<u64>);
 
 impl CxCore<'_> {
+    /// Blocks the rest of the wheel gesture this component owns, so its later shares, momentum included, begin no run:
+    /// the edit target switched, or Escape cancelled the run.
+    pub(crate) fn block_wheel_run(&mut self) {
+        if let Some(gesture) = crate::runtime::wheel::owned_gesture(&self.ctx, self.id) {
+            *self.memory.shown::<WheelBlocked>(sub(self.id, "wheel_blocked")) = WheelBlocked(Some(gesture));
+        }
+    }
+
+    /// Whether this pass's wheel share belongs to a gesture an edit-target switch or an Escape blocked. The block ends
+    /// when the wheel service opens a new gesture.
+    pub(super) fn wheel_blocked(&mut self) -> bool {
+        let id = sub(self.id, "wheel_blocked");
+        let Some(blocked) = self.memory.recall::<WheelBlocked>(id).0 else { return false };
+        let same = blocked == crate::runtime::wheel::gesture_serial(&self.ctx);
+        *self.memory.shown::<WheelBlocked>(id) = WheelBlocked(same.then_some(blocked));
+        same
+    }
+
     /// The resolved label as the name an edit event carries.
     #[doc(hidden)]
     pub fn label_arc(&self) -> Arc<str> {
@@ -293,6 +311,10 @@ impl<V: Value> ValueCx<'_, '_, V> {
         }
         let ended = slot.ended(dead);
         let running = std::mem::replace(slot, ended);
+        // As a press's gesture stays cancelled until the release, a wheel run Escape ended stays so for its gesture.
+        if running.wheel && reason == CancelReason::Escape {
+            self.core.block_wheel_run();
+        }
         let restored = running.before.clone().filter(|_| !reason.document_moved());
         self.events.push(EditEvent::cancel(running.id, reason, restored.clone()));
         if let Some(before) = restored {
@@ -435,9 +457,10 @@ impl<C: Component> Cx<'_, C> {
     /// hands when a new gesture begins in the pass the last one ended, commits the running run first, so its notch
     /// begins the next run. A notch inside a gesture a press carries joins that gesture; inside one no press carries
     /// (an open list's key preview) it makes the gesture a wheel run, which the wheel's end commits. A run a host change
-    /// or a removal cancelled stays cancelled; the end then changes nothing.
+    /// or a removal cancelled stays cancelled; the end then changes nothing. After Escape cancels a run, the notches
+    /// left in its wheel gesture change nothing either; the next gesture begins a run.
     pub fn wheel_run(&mut self, phase: WheelPhase, next: Option<ValueOf<C>>) {
-        if self.wheel_blocked() {
+        if self.core.wheel_blocked() {
             return;
         }
         if phase == WheelPhase::Start && self.in_wheel_run() {
@@ -474,24 +497,6 @@ impl<C: Component> Cx<'_, C> {
         if self.vals().take_proposal(v) {
             self.gesture_slot().note = Some(GestureNote::new(note));
         }
-    }
-
-    /// Blocks the rest of the wheel gesture this component owns when its edit target switches, so the gesture's later
-    /// shares, momentum included, do not begin a run on the new target.
-    pub(crate) fn block_wheel_run(&mut self) {
-        if let Some(gesture) = crate::runtime::wheel::owned_gesture(&self.core.ctx, self.core.id) {
-            *self.core.memory.shown::<WheelBlocked>(sub(self.core.id, "wheel_blocked")) = WheelBlocked(Some(gesture));
-        }
-    }
-
-    /// Whether this pass's wheel share belongs to a gesture an edit-target switch blocked. The block ends when the
-    /// wheel service opens a new gesture.
-    fn wheel_blocked(&mut self) -> bool {
-        let id = sub(self.core.id, "wheel_blocked");
-        let Some(blocked) = self.core.memory.recall::<WheelBlocked>(id).0 else { return false };
-        let same = blocked == crate::runtime::wheel::gesture_serial(&self.core.ctx);
-        *self.core.memory.shown::<WheelBlocked>(id) = WheelBlocked(same.then_some(blocked));
-        same
     }
 
     /// Whether the running gesture is a wheel run.

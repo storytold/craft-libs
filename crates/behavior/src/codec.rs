@@ -57,6 +57,12 @@ pub trait Codec {
         false
     }
 
+    /// Whether `text` holds nothing the user typed: a text part whose emptied draft does not apply as typed puts back
+    /// the value from before the typing. A codec that writes a unit or a `#` into the text counts that alone as empty.
+    fn is_blank(&self, text: &str) -> bool {
+        text.trim().is_empty()
+    }
+
     /// Whether a rewrite (`TypingRun::rewrite`: a Tab or a press that holds the draft) writes `text` in its normal
     /// form. A draft the commit has more to say about, such as a number past a range it is clamped to, stays as typed.
     fn rewrites(&self, _text: &str) -> bool {
@@ -128,6 +134,10 @@ impl<C: Codec + ?Sized> Codec for &C {
 
     fn applies_as_typed(&self, text: &str) -> bool {
         (**self).applies_as_typed(text)
+    }
+
+    fn is_blank(&self, text: &str) -> bool {
+        (**self).is_blank(text)
     }
 
     fn rewrites(&self, text: &str) -> bool {

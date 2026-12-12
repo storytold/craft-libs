@@ -6,7 +6,7 @@ use crate::primitives::PartResult;
 use crate::runtime::drag::{self, DragPreview, DropTarget, DropZone, Typed, WindowDropTarget};
 use crate::runtime::egui::areas;
 use crate::runtime::{cursor, frame, pointer, wheel};
-use craft_behavior::{Cursor, CursorPriority, DropOperation, MultiTap, PartKey, PartRef, PressCancel, PressState, Wheel};
+use craft_behavior::{Cursor, CursorPriority, DropOperation, MultiTap, PartKey, PartRef, PressCancel, PressState, Wheel, WheelPhase};
 use egui::{Id, Pos2, Vec2};
 use std::any::{Any, TypeId};
 use std::ops::Range;
@@ -70,6 +70,7 @@ pub trait Pointer {
     /// For an arena root, the member activated this pass.
     fn activated_member(&self) -> Option<Id>;
     /// This pass's wheel share, once, with the pointer it came at (`Wheel::at`) in this component's egui layer space (8.3).
+    /// `None` for the notches left in a wheel gesture whose run Escape cancelled or whose edit target switched.
     fn take_wheel(&mut self) -> Option<Wheel>;
     /// This pass's tap, once, when it lies in this component's rect and this component (an arena root with its members)
     /// wins a press there.
@@ -174,7 +175,10 @@ impl Pointer for CxCore<'_> {
         if let (Some(at), Some(map)) = (wheel.at, areas::layer_map(&self.ctx, self.response.layer_id)) {
             wheel.at = Some(map.to_layer(at));
         }
-        Some(wheel)
+        // The notches of a blocked gesture are taken and dropped, so they neither step the component nor scroll what
+        // holds it. The share that ends the gesture still comes, for a component that counts gestures.
+        let ends = matches!(wheel.phase, WheelPhase::End | WheelPhase::Cancel);
+        (ends || !self.wheel_blocked()).then_some(wheel)
     }
 
     fn take_multi_tap(&mut self) -> Option<MultiTap> {
