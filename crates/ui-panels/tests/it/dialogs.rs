@@ -2208,6 +2208,115 @@ fn a_band_header_is_tighter_than_the_ruled_one() {
     assert!(band_title.center().y < band_body.top(), "the title stands over the body: {band_title:?} {band_body:?}");
 }
 
+#[trial]
+fn a_flat_header_keeps_dialog_content_in_place_and_its_close_keyboard_operable() {
+    use craft_ui::dialog::DialogHeaderLook;
+    let make = |look, rule| {
+        let is_open = Rc::new(Cell::new(true));
+        let state = Rc::clone(&is_open);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = state.get();
+            Dialog::new("Paste Attributes")
+                .title_rule(rule)
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept)])
+                .show(ui, |ui, _| {
+                    Text::new("Video Attributes").show(ui);
+                });
+            state.set(open);
+        });
+        fixture.root_value(look).settle();
+        (fixture, is_open)
+    };
+    for rule in [true, false] {
+        let (ruled, _) = make(DialogHeaderLook::Ruled, rule);
+        let (mut flat, is_open) = make(DialogHeaderLook::Flat, rule);
+        let dialog = flat.by_role(craft_ui::contract::Role::DIALOG)[0].rect;
+        let close = flat.by_label("Close").expect("the window close action");
+        assert!((0.0..=2.0).contains(&(close.rect.top() - dialog.top())), "close is at the top edge, rule {rule}: {close:?}, {dialog:?}");
+        assert!((0.0..=2.0).contains(&(dialog.right() - close.rect.right())), "close is at the end edge, rule {rule}: {close:?}, {dialog:?}");
+        for label in ["Video Attributes", "OK"] {
+            assert_eq!(flat.by_label(label).expect(label).rect, ruled.by_label(label).expect(label).rect);
+        }
+        for _ in 0..4 {
+            if flat.tree().focused_key() == close.node {
+                break;
+            }
+            flat.key(egui::Key::Tab, Modifiers::NONE).settle();
+        }
+        assert_eq!(flat.tree().focused_key(), close.node, "Tab reaches the corner close button");
+        flat.key(egui::Key::Space, Modifiers::NONE).settle();
+        assert!(!is_open.get(), "Tab and Space activate the named corner close action");
+    }
+
+    let (mut flat, is_open) = make(DialogHeaderLook::Flat, true);
+    flat.key(egui::Key::Escape, Modifiers::NONE).settle();
+    assert!(!is_open.get(), "Escape still dismisses the dialog");
+
+    let (mut flat, is_open) = make(DialogHeaderLook::Flat, true);
+    let ok = flat.by_label("OK").expect("the footer button");
+    flat.click(&ok).settle();
+    assert!(!is_open.get(), "the footer OK button still closes the dialog");
+}
+
+#[trial]
+fn measuring_a_dialog_frame_preserves_the_shown_header_rule_and_gap() {
+    use craft_behavior::Proposal;
+    use craft_ui::dialog::DialogFrame;
+    use craft_ui::dialog::DialogHeaderLook::{Band, Flat, Ruled};
+    use craft_ui::runtime::env::{Env, with_env};
+
+    let render_header = |shown_look, measured_look| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut frame = DialogFrame::new("Grid");
+            let body = |ui: &mut Ui, _: &mut craft_ui::contract::BodyCx<'_>| {
+                Text::new("Snap to grid").show(ui);
+            };
+            if let Some(measured_look) = measured_look {
+                let measured = with_env(
+                    ui,
+                    |scope| {
+                        scope.values.set(measured_look);
+                    },
+                    |ui| Env::of(ui),
+                );
+                let _ = frame.measure_with_env(ui.ctx(), &measured, Proposal::Ideal, body);
+            }
+            frame.show(ui, body);
+        });
+        fixture.root_value(shown_look).settle();
+        let title = fixture.by_role(Role::HEADING)[0].rect;
+        let body = fixture.by_label("Snap to grid").expect("the body text").rect;
+        let has_rule = fixture.frame_shapes().iter().any(|shape| {
+            let bounds = shape.visual_bounding_rect();
+            bounds.is_positive()
+                && bounds.height() <= 2.5
+                && bounds.width() >= title.width() / 2.0
+                && bounds.top() >= title.bottom() - 0.5
+                && bounds.bottom() < body.top()
+        });
+        (has_rule, body.top(), body.top() - title.bottom())
+    };
+    let (flat_rule, flat_top, _) = render_header(Flat, None);
+    let (ruled_rule, _, _) = render_header(Ruled, None);
+    let (_, band_top, _) = render_header(Band, None);
+    assert!(!flat_rule, "the flat frame hides its divider");
+    assert!(ruled_rule, "a fresh ruled frame paints its divider");
+    assert!(band_top < flat_top, "the band frame keeps its tighter gap");
+
+    // Compare the rendered gap after the same measure/show sequence in the controls.
+    let rule_and_gap = |shown, measured| {
+        let (has_rule, _, gap) = render_header(shown, Some(measured));
+        (has_rule, gap)
+    };
+    let flat = rule_and_gap(Flat, Flat);
+    let ruled = rule_and_gap(Ruled, Ruled);
+    assert!(!flat.0 && ruled.0, "the measured controls keep their shown divider choices");
+    assert_eq!(rule_and_gap(Ruled, Flat), ruled, "flat measurement preserves the ruled divider and gap");
+    assert_eq!(rule_and_gap(Flat, Band), flat, "band measurement preserves the flat divider and gap");
+    assert_eq!(rule_and_gap(Ruled, Band), ruled, "band measurement preserves the ruled divider and gap");
+}
+
 /// The rects of a Save / Don't Save / Cancel dialog's buttons on Linux and the dialog's, with the app's
 /// `DialogFooterLook` when `look` names one, and the variants its buttons show.
 fn start_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, [Rect; 3], Vec<craft_theme::Variant>) {

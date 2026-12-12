@@ -601,7 +601,11 @@ impl<'b> BodyHooks<'b> {
         };
         let across = |top: f32, width: f32| (width > 0.0).then(|| (Rect::from_x_y_ranges(inner.x_range(), top..=top + width), RectSide::Top));
         let above = across(inner.min.y + self.rules.lead - rise, self.rules.above);
-        let under = if inline { None } else { across(header.max.y + self.rules.under_lead, self.rules.under) };
+        let under = if inline || props.header.is_some_and(|header| header.hide_rule) {
+            None
+        } else {
+            across(header.max.y + self.rules.under_lead, self.rules.under)
+        };
         // The end region keeps the width it measured (with a footer in it, the wider of the two) and takes the end
         // edge; the body takes the rest. Before its first measure it spans the line and the body keeps its width.
         let measured = props.end.and(sizes.end).map(|end| {
