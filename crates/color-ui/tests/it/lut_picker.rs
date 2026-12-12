@@ -4,11 +4,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use craft_behavior::{CancelReason, EditEvent};
 use craft_color_ui::ui::{LutChoice, LutPicker};
 use craft_host::{AppInfo, Host, ScriptedFiles};
-use craft_ui::contract::{Bind, Show};
-use craft_ui::testing::{Fixture, trial};
-use egui::vec2;
+use craft_ui::contract::{Bind, Role, Show};
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Key, Modifiers, vec2};
 
 /// A mouse click on a row reaches the picker as a set, not a commit: the click must still ask for the file, and
 /// leave the choice as it was.
@@ -34,4 +35,114 @@ fn clicking_load_3d_lut_asks_for_the_file() {
     assert_eq!(requests.len(), 1, "one click, one request");
     assert_eq!(requests[0].purpose, "lut");
     assert_eq!(*value.borrow(), LutChoice::None, "the choice stays until the app embeds the LUT");
+}
+
+#[trial]
+fn load_prompt_is_the_empty_face_and_a_selected_lut_can_be_cleared() {
+    let value = Rc::new(RefCell::new(LutChoice::None));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = LutPicker::new(Bind::bound(&mut *held.borrow_mut())).load_prompt().show(ui);
+    });
+    fixture.room(vec2(500.0, 650.0)).settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "Load 3D LUT…"), "the empty face prompts to load");
+
+    let select = fixture.by_label("3D LUT File").expect("the select");
+    fixture.click(&select).settle();
+    let load = fixture.by_label("Load 3D LUT…").expect("the open list has the Load row");
+    let warm = fixture.by_label("Warm Filter").expect("the open list has the first preset");
+    assert!(load.center().y < warm.center().y);
+    fixture.click(&warm).settle();
+    assert_eq!(*value.borrow(), LutChoice::Builtin("warm"));
+    assert!(fixture.texts().iter().any(|run| run.text == "Warm Filter"), "the face shows the chosen LUT");
+
+    let select = fixture.by_label("3D LUT File").expect("the select");
+    fixture.click(&select).settle();
+    let list = fixture.by_role(Role::LIST_BOX).first().expect("the reopened list").center();
+    fixture.frame(vec![pointer::moved(list)]);
+    for _ in 0..3 {
+        fixture.frame(vec![pointer::wheel(-120.0)]);
+    }
+    fixture.settle();
+    assert_eq!(*value.borrow(), LutChoice::Builtin("warm"), "scrolling the open list keeps the selected LUT");
+    let clear = fixture.by_label("None").expect("the open list can clear the choice");
+    fixture.click(&clear).settle();
+    assert_eq!(*value.borrow(), LutChoice::None);
+    assert!(fixture.texts().iter().any(|run| run.text == "Load 3D LUT…"), "clearing restores the load prompt");
+}
+
+#[trial]
+fn keyboard_clear_stays_available_until_the_pick_is_confirmed_or_cancelled() {
+    let value = Rc::new(RefCell::new(LutChoice::Builtin("warm")));
+    let held = Rc::clone(&value);
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let reported = Rc::clone(&edits);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = LutPicker::new(Bind::bound(&mut *held.borrow_mut())).load_prompt().show(ui);
+        reported.borrow_mut().extend(out.edit.events.iter().cloned());
+    });
+    fixture.room(vec2(500.0, 650.0)).settle();
+
+    let open = |fixture: &mut Fixture| {
+        let select = fixture.by_label("3D LUT File").expect("the select");
+        fixture.click(&select).settle();
+    };
+    let preview_clear = |fixture: &mut Fixture| {
+        edits.borrow_mut().clear();
+        let proposed = |event: &EditEvent<LutChoice>| matches!(event, EditEvent::Update { value: LutChoice::None, .. });
+        for _ in 0..craft_cms::lutfile::BUILTIN.len() + 2 {
+            fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+            if edits.borrow().iter().any(proposed) {
+                break;
+            }
+        }
+        fixture.idle(3);
+        let edits = edits.borrow();
+        assert!(edits.iter().any(proposed), "keyboard navigation proposed None: {edits:?}");
+        assert!(!edits.iter().any(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. })));
+        assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "the list is still open before activation");
+    };
+
+    open(&mut fixture);
+    preview_clear(&mut fixture);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(
+        edits.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { reason: CancelReason::Escape | CancelReason::Dismissed, .. })),
+        "Escape cancels the preview: {:?}",
+        edits.borrow()
+    );
+    assert_eq!(*value.borrow(), LutChoice::Builtin("warm"), "Escape restores the original preset");
+
+    open(&mut fixture);
+    preview_clear(&mut fixture);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(edits.borrow().iter().any(|event| matches!(event, EditEvent::Commit { after: LutChoice::None, .. })));
+    assert_eq!(*value.borrow(), LutChoice::None, "Enter commits the keyboard clear");
+    assert!(fixture.texts().iter().any(|run| run.text == "Load 3D LUT…"), "the empty face prompts to load");
+    open(&mut fixture);
+    assert!(fixture.by_label("None").is_none(), "an empty picker has no clear row");
+}
+
+#[trial]
+fn loading_a_lut_ends_the_keyboard_preview_without_changing_the_choice() {
+    let files = Arc::new(ScriptedFiles::held());
+    let value = Rc::new(RefCell::new(LutChoice::Builtin("warm")));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = LutPicker::new(Bind::bound(&mut *held.borrow_mut())).load_prompt().show(ui);
+    });
+    fixture.host(Arc::new(Host::builder(AppInfo { id: "test", name: "Test", version: "1.0" }).files(files.clone()).build()));
+    fixture.room(vec2(500.0, 650.0)).settle();
+    let select = fixture.by_label("3D LUT File").expect("the select");
+    fixture.click(&select).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), LutChoice::Builtin("cool"), "the keyboard preview reached the next preset");
+    assert!(files.requests().is_empty());
+
+    let load = fixture.by_label("Load 3D LUT…").expect("the open list has the Load row");
+    fixture.click(&load).settle().idle(2);
+    assert_eq!(*value.borrow(), LutChoice::Builtin("warm"), "Load restores the choice that opened the list");
+    let requests = files.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].purpose, "lut");
 }
