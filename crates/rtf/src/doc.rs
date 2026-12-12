@@ -71,3 +71,5 @@ mod tests;
 mod tests_fields;
 #[cfg(test)]
 mod tests_shapes;
+#[cfg(test)]
+mod tests_upr;
