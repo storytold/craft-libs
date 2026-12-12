@@ -29,6 +29,13 @@ const MU: f64 = 8.0;
 /// EMUs per point.
 const EMU: f64 = 12700.0;
 
+#[cfg(test)]
+thread_local! {
+    /// The formatting-run starts the text conversion has compared on this thread: its work, which
+    /// a trial can bound where wall time would depend on the machine's load.
+    pub(crate) static RUN_STARTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The eight colours of a `.ppt` colour scheme: background, text, shadow, title text, fill,
 /// accent, accent and hyperlink, accent and followed hyperlink.
 pub(crate) type Scheme = [Rgba; 8];
@@ -896,7 +903,15 @@ impl<'a> Ctx<'a> {
         // The starts never decrease (a running sum), so both lookups are binary searches. A scan per
         // run, break and field made text with many runs quadratic: 1M one-character runs, about 10 MB
         // of file, took minutes.
-        let run_at = |starts: &[usize], i: usize| starts.partition_point(|&s| s <= i).checked_sub(1);
+        let run_at = |starts: &[usize], i: usize| {
+            starts
+                .partition_point(|&s| {
+                    #[cfg(test)]
+                    RUN_STARTS_READ.with(|n| n.set(n.get() + 1));
+                    s <= i
+                })
+                .checked_sub(1)
+        };
         let mut out = vec![];
         let mut start = 0usize;
         loop {

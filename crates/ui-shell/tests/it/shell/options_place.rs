@@ -20,20 +20,24 @@ struct Seen {
 struct Window {
     frames: Frames,
     place: OptionsBarPlace,
+    /// Whether the bottom band docks the bar.
+    bottom_dock: bool,
 }
 
 impl Window {
     fn new() -> Self {
-        Window { frames: Frames::new(), place: OptionsBarPlace::default() }
+        Window { frames: Frames::new(), place: OptionsBarPlace::default(), bottom_dock: true }
     }
 
     fn pass(&mut self, events: Vec<Event>) -> Seen {
-        let Window { frames, place } = self;
+        let Window { frames, place, bottom_dock } = self;
+        let bottom_dock = *bottom_dock;
         let mut seen = Seen { grip: Rect::NOTHING, body: Rect::NOTHING, options: None };
         frames.frame(events, |ui| {
             let mut grip = Rect::NOTHING;
             let out = AppShell::new(WindowKey::main())
                 .options_place(Bind::bound(&mut *place))
+                .options_bottom_dock(bottom_dock)
                 .options_bar(
                     true,
                     |_| None,
@@ -132,4 +136,45 @@ fn dragging_the_bar_grip_docks_or_floats_the_options_bar_and_escape_leaves_it() 
     window.pass(vec![Event::WindowFocused(false)]);
     window.drop_at(middle);
     assert_eq!(window.place, rest, "losing the window's focus leaves the drag");
+}
+
+#[trial]
+fn without_the_bottom_dock_only_the_top_band_docks_the_options_bar() {
+    let mut window = Window { bottom_dock: false, ..Window::new() };
+    let docked = window.settle();
+    let to_bottom = pos2(docked.body.center().x, docked.body.bottom() - 2.0);
+    window.hold(to_bottom);
+    let floating = window.drop_at(to_bottom);
+    assert!(window.place.floating && !window.place.bottom, "a release in the bottom band floats the bar");
+    assert!(floating.options.is_none(), "the floating bar claims no slot");
+
+    let to_top = pos2(floating.body.center().x, floating.body.top() + 2.0);
+    window.hold(to_top);
+    let top = window.drop_at(to_top);
+    assert!(!window.place.floating && !window.place.bottom, "the top band still docks the bar");
+    assert!(top.options.expect("the bar shows in the top slot").bottom() <= top.body.top() + 0.5, "docked at the top, the bar is above the body");
+}
+
+#[trial]
+fn without_the_bottom_dock_the_lower_half_of_a_short_room_floats_the_options_bar() {
+    let mut window = Window { bottom_dock: false, ..Window::new() };
+    let tall = window.settle();
+    let bar = tall.options.expect("the bar shows in the top slot").height();
+    // A window whose body is one and a half bars tall, so the top band reaches past the middle of the body.
+    window.frames.window(vec2(800.0, 600.0 - tall.body.height() + 1.5 * bar));
+    let short = window.settle();
+    assert!(short.body.height() < 2.0 * bar && short.body.height() > bar, "the body is taller than one bar and shorter than two");
+
+    let lower = pos2(short.body.center().x, short.body.top() + 0.9 * bar);
+    assert!(lower.y > short.body.center().y && lower.y < short.body.top() + bar, "the drop is in the lower half and in the top band");
+    window.hold(lower);
+    window.drop_at(lower);
+    assert!(window.place.floating && !window.place.bottom, "a release in the lower half of a short room floats the bar");
+
+    let floating = window.settle();
+    let upper = pos2(floating.body.center().x, floating.body.top() + 2.0);
+    assert!(upper.y < floating.body.center().y, "the drop is in the upper half");
+    window.hold(upper);
+    window.drop_at(upper);
+    assert!(!window.place.floating && !window.place.bottom, "a release in the upper half still docks the bar at the top");
 }

@@ -486,7 +486,7 @@ impl Component for Navigator<'_> {
         {
             // A zoom that keeps the centre eases about it; the zoom rectangle moves the centre, so it eases freely.
             let anchor = (next.center == view.center).then_some((view.center, view.rect.center()));
-            zoom_motion::steer(&cx.core.ctx, canvas, Steer::Ease { from: view, anchor });
+            zoom_motion::steer(&cx.core.ctx, canvas, Steer::Ease { from: view, anchor, token: None, step: false });
         }
         cx.set(next);
     }

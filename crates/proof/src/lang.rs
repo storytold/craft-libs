@@ -126,8 +126,8 @@ impl ProofLang {
     /// `ProofLang::spanish`), for Portuguese (Portugal and the regions CLDR gives `pt_PT` as
     /// parent) and for German (`CH`, `LI`). No tag (or an empty one) is English, WordCraft's
     /// default editing language. Any other valid language tag is [`ProofLang::Pack`] with its
-    /// [`PackLocale`]; `x-none`, `und`, `zxx`, `mul`, `mis` and malformed tags are
-    /// [`ProofLang::Other`].
+    /// [`PackLocale`] (liturgical Latin, `la-x-liturgic`, is its own; other `la-x-…` tags are
+    /// `la`); `x-none`, `und`, `zxx`, `mul`, `mis` and malformed tags are [`ProofLang::Other`].
     pub fn from_tag(tag: Option<&str>) -> ProofLang {
         let Some(tag) = tag.map(str::trim).filter(|t| !t.is_empty()) else { return ProofLang::En };
         let primary = tag.split(['-', '_', '.', '@']).next().unwrap_or("");
@@ -294,11 +294,15 @@ impl ProofLang {
 
 /// The locale of a [`ProofLang::Pack`] language: a lowercase BCP 47 tag (`nl`, `fr-fr`,
 /// `sr-latn`) of at most [`PackLocale::MAX_LEN`] bytes, stored inline so [`ProofLang`] stays `Copy`.
+/// It holds no private-use or extension subtags, except liturgical Latin's `la-x-liturgic`
+/// ([`PackLocale::new`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PackLocale {
     len: u8,
     bytes: [u8; PackLocale::MAX_LEN],
 }
+
+pub(crate) const LITURGICAL_LATIN: &str = "la-x-liturgic";
 
 impl PackLocale {
     /// Longest locale kept; a longer tag is cut at the subtag that would pass it (whatever the
@@ -308,8 +312,18 @@ impl PackLocale {
     /// The locale of a language tag (`nl-NL`, `sr_Latn`, `fr-FR.UTF-8`): lowercased, `_` as `-`,
     /// without a POSIX `.…`/`@…` tail or anything from a singleton on (`-x-…`, `-u-…`). `None` for
     /// a tag that isn't a language (`x-none`, `i-…`, `und`, `zxx`, `mul`, `mis`, malformed ones).
+    ///
+    /// One private-use tag is kept whole: liturgical Latin, `la-x-liturgic` (or `la_x_liturgic`,
+    /// in any case), whose hyphenation patterns are their own. Any other `la-x-…` tag is `la`.
     pub fn new(tag: &str) -> Option<PackLocale> {
         let tag = tag.trim().split(['.', '@']).next().unwrap_or("");
+        if tag.replace('_', "-").eq_ignore_ascii_case(LITURGICAL_LATIN) {
+            let mut bytes = [0u8; Self::MAX_LEN];
+            for (b, c) in bytes.iter_mut().zip(LITURGICAL_LATIN.bytes()) {
+                *b = c;
+            }
+            return Some(PackLocale { len: u8::try_from(LITURGICAL_LATIN.len()).ok()?, bytes });
+        }
         let mut parts = tag.split(['-', '_']);
         let primary = parts.next()?.to_ascii_lowercase();
         if !(2..=8).contains(&primary.len())
@@ -369,7 +383,16 @@ pub(crate) fn default_script(primary: &str) -> Option<&'static str> {
         "sr" | "ru" | "uk" | "be" | "bg" | "mk" | "kk" | "ky" | "tg" | "mn" | "tt" | "ba" | "cv" | "os" | "ce" => "cyrl",
         "bs" | "hr" | "sh" | "az" | "uz" | "tk" | "ms" | "ha" | "ro" | "sq" | "tr" | "ku" | "so" => "latn",
         "zh" => "hans",
-        "pa" => "guru",
+        "pa" | "pan" => "guru",
+        "bn" | "ben" | "as" | "asm" => "beng",
+        "gu" | "guj" => "gujr",
+        "hi" | "hin" | "mr" | "mar" | "ne" | "npi" | "sa" | "san" | "mai" | "bho" | "kok" | "gom" => "deva",
+        "ks" | "kas" => "arab",
+        "or" | "ori" | "ory" => "orya",
+        "ta" | "tam" => "taml",
+        "te" | "tel" => "telu",
+        "kn" | "kan" => "knda",
+        "ml" | "mal" => "mlym",
         _ => return None,
     })
 }
@@ -498,5 +521,20 @@ mod tests {
         for bad in ["", " ", "p", "1pl", "pl--PL", "pl PL", "pl-PL;", "polski język", "-pl", "pl-", "abcdefghi", &"a".repeat(40)] {
             assert_eq!(normalize_tag(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn indic_language_tags_have_default_scripts() {
+        for tag in
+            ["ne", "npi", "sa", "san", "mai", "bho", "kok", "gom", "ks", "kas", "mr", "mar", "bn", "as", "pa", "pan", "or", "ta", "te", "kn", "ml"]
+        {
+            assert!(effective_script(tag).is_some(), "{tag}");
+        }
+        assert_eq!(effective_script("ne-NP").as_deref(), Some("deva"));
+        assert_eq!(effective_script("kok-Latn").as_deref(), Some("latn"));
+        assert_eq!(effective_script("pa-Arab").as_deref(), Some("arab"));
+        assert_eq!(effective_script("ks").as_deref(), Some("arab"));
+        assert_eq!(effective_script("ks-Deva").as_deref(), Some("deva"));
+        assert_eq!(effective_script("pan").as_deref(), Some("guru"));
     }
 }

@@ -8,7 +8,7 @@ name = "AboutDialog"
 old = "craft_ui::dialog::about::AboutDialog"
 new = "craft_ui::patterns::form_dialogs::AboutDialog"
 status = "moved"
-note = "A pattern: `AboutDialog::new(&info, &credits)` with `show(ui) -> AboutOutput { response, closed, link }`. It is no `StackDialog`: the app shows it each pass while it is open (`opened(Bind<bool>)`) and stops on `closed`. The tab, name mode and sort order are kept in the dialog's container."
+note = "A pattern: `AboutDialog::new(&info, &credits)` with `show(ui) -> AboutOutput { response, closed }`. It is no `StackDialog`: the app shows it each pass while it is open (`opened(Bind<bool>)`) and stops on `closed`. The tab, name mode and sort order are kept in the dialog's container."
 
 [[type]]
 name = "AboutLink"
@@ -90,7 +90,7 @@ name = "AboutOutput"
 old = ""
 new = "craft_ui::patterns::form_dialogs::AboutOutput"
 status = "replaced"
-note = "`AboutOutput { response, closed, link }`: `link` is `AboutDialog::take_link()` of the legacy dialog, reported in the pass of the click."
+note = "`AboutOutput { response, closed }`; the dialog opens activated links."
 
 [[type]]
 name = "sorted_contributors"
@@ -121,8 +121,8 @@ note = "Binds the shown tab: the dialog opens on it and writes a tab pick back. 
 [[setter]]
 type = "AboutDialog"
 old = "take_link()"
-new = "AboutOutput.link"
-note = "The clicked URL comes back in the output of the pass that clicked it."
+new = "Cx::open_url"
+note = "The dialog opens the clicked URL through the runtime."
 
 [[setter]]
 type = "AboutDialog"

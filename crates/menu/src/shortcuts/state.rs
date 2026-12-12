@@ -27,6 +27,8 @@ pub(crate) struct Env<'e> {
     pub text: &'e Say,
     /// The app's Hold Shortcuts setting; `None`: the dialog has no hold parts.
     pub holds: Option<&'e mut HoldSetting>,
+    /// The dialog's automation key, which its parts are keyed under (`<key>.search`, `<key>.import`).
+    pub key: Option<std::sync::Arc<str>>,
     /// The app's own controls under the set row ([`ShortcutsDialog::under_sets`](super::ShortcutsDialog::under_sets)).
     pub under_sets: Option<&'e mut dyn FnMut(&mut egui::Ui)>,
 }
@@ -37,6 +39,11 @@ pub(crate) fn shorten_draw<'s, 'a: 's>(draw: &'s mut (dyn FnMut(&mut egui::Ui) +
 }
 
 impl Env<'_> {
+    /// The automation key of the dialog's part `part`, when the dialog has a key.
+    pub(crate) fn part_key(&self, part: &str) -> Option<std::sync::Arc<str>> {
+        self.key.as_deref().map(|key| craft_ui::runtime::access::part_key(key, part))
+    }
+
     pub(crate) fn has_app_tab(&self, id: Option<&str>) -> bool {
         id.is_some_and(|id| self.tabs.as_ref().is_some_and(|tabs| (0..tabs.len()).any(|i| tabs.describe(i).is_some_and(|(tab, _)| tab == id))))
     }
@@ -55,7 +62,7 @@ impl Env<'_> {
         for h in holders {
             let label = self.label(&h.command);
             let s = match &h.binding.scope {
-                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.segment(scope.as_str()))),
+                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.panel_name(self.keymap.scopes(), scope.as_str()))),
                 None => label,
             };
             if !out.contains(&s) {
@@ -202,7 +209,7 @@ pub(crate) struct Message {
     pub refused: bool,
     /// Offers Go to Conflict.
     pub goto: Option<CommandRef>,
-    /// Offers Undo.
+    /// Offers Undo (where the footer has none under `Options::single_undo`).
     pub undo: bool,
     /// The chord text inside `text`, which stays where it is when the text around it changes sides.
     pub chord: Option<String>,
@@ -956,7 +963,9 @@ impl DialogState {
             };
             let label = env.label(command);
             let target = match env.keymap.bindable(command) {
-                Some(entry) => fill!(env, label_scope, ("label", &label), ("scope", &env.text.scope_name(old.scope_or(&entry.scope)))),
+                Some(entry) => {
+                    fill!(env, label_scope, ("label", &label), ("scope", &env.text.scope_name(env.keymap.scopes(), old.scope_or(&entry.scope))))
+                }
                 None => label,
             };
             conflict.text = fill!(
@@ -1030,12 +1039,11 @@ impl DialogState {
 
     fn apply(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, policy: Policy) -> Option<Assigned> {
         let chord = env.chord_text(&binding.trigger);
-        let km = &mut *env.keymap;
-        let session = self.session.get_or_insert_with(|| EditSession::begin(km));
-        let result = match &old {
+        let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
+        let result = of_command(env, command, |km| match &old {
             Some(o) => session.replace(km, command, o, binding, policy),
             None => session.assign(km, command, binding, policy),
-        };
+        });
         match result {
             Ok(a) => {
                 self.edited(env);
@@ -1053,7 +1061,7 @@ impl DialogState {
         }
     }
 
-    /// Applies with Steal or Keep and says what it did, with Go to Conflict (and Undo for Steal).
+    /// Applies with Steal or Keep and says what it did, with Go to Conflict (and Undo for Steal, unless the footer's is the one Undo).
     fn apply_and_say(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, policy: Policy) -> bool {
         let chord = env.chord_text(&binding.trigger);
         let Some(a) = self.apply(env, command, old, binding, policy) else { return false };
@@ -1159,11 +1167,22 @@ impl DialogState {
         done
     }
 
+    /// Runs one session edit of `command` alone, with the app's rule for it; true when it changed something.
+    fn edit_command(&mut self, env: &mut Env, command: &CommandRef, f: impl FnOnce(&mut EditSession, &mut Keymap) -> bool) -> bool {
+        self.message = None;
+        let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
+        let done = of_command(env, command, |km| f(session, km));
+        if done {
+            self.edited(env);
+        }
+        done
+    }
+
     /// × on a chip, or Remove.
     pub(crate) fn remove(&mut self, env: &mut Env, command: &CommandRef, binding: &Binding) {
         self.message = None;
-        let km = &mut *env.keymap;
-        let result = self.session.get_or_insert_with(|| EditSession::begin(km)).edit(km, |km| km.try_remove(command, binding));
+        let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
+        let result = of_command(env, command, |km| session.edit(km, |km| km.try_remove(command, binding)));
         match result {
             Ok(true) => self.edited(env),
             Ok(false) => {}
@@ -1181,12 +1200,12 @@ impl DialogState {
 
     /// Clear: no shortcut.
     pub(crate) fn clear(&mut self, env: &mut Env, command: &CommandRef) {
-        self.edit(env, |s, km| s.clear(km, command));
+        self.edit_command(env, command, |s, km| s.clear(km, command));
     }
 
     /// Use Default, ↺.
     pub(crate) fn use_default(&mut self, env: &mut Env, command: &CommandRef) {
-        self.edit(env, |s, km| s.reset(km, command));
+        self.edit_command(env, command, |s, km| s.reset(km, command));
     }
 
     /// Whether Use Default does anything.
@@ -1729,6 +1748,19 @@ impl DialogState {
     pub(crate) fn close_review(&mut self) {
         self.review = None;
     }
+}
+
+/// Runs `f`, an edit of `command` alone, then the app's rule for such an edit ([`Options::after_edit`]) when the edit
+/// changed the keymap. The rule's change joins the edit's undo step: an undo step holds the overrides from before
+/// the edit, and the redo step the overrides undo leaves.
+fn of_command<R>(env: &mut Env, command: &CommandRef, f: impl FnOnce(&mut Keymap) -> R) -> R {
+    let Some(rule) = &env.options.after_edit else { return f(env.keymap) };
+    let before = env.keymap.clone();
+    let out = f(env.keymap);
+    if env.keymap.overrides() != before.overrides() {
+        rule(env.keymap, command, &before);
+    }
+    out
 }
 
 fn assign_error(env: &Env, e: &AssignError) -> String {

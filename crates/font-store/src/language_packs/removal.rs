@@ -207,6 +207,10 @@ impl PackRemovalRoot {
 /// Restore through the retained stage on a failed commit; retain the backup if rollback fails.
 pub(super) fn finish_pack_removal(stage: Stage, backup: &Path, dest: &Path, moved: bool, saved: Result<(), Error>) -> Result<(), Error> {
     if let Err(error) = saved {
+        if matches!(&error, Error::Io { source, .. } if craft_atomic::written_but_not_flushed(source)) {
+            stage.keep_for_recovery();
+            return Ok(());
+        }
         let restore = || {
             let locale = dest.file_name().and_then(|name| name.to_str()).ok_or_else(|| std::io::Error::other("invalid pack name"))?;
             stage.recovery_root()?.restore_pack(locale)

@@ -2,17 +2,20 @@
 //! arrow and Page keys, the wheel and AccessKit step the angle, round the range when it wraps. Its degree field is a
 //! `NumberField` the caller shows beside it, bound to the same value.
 
+use crate::contract::MemoProps;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
-    Role, Styled as _,
+    Remember as _, Role, Styled as _,
 };
 use crate::primitives::{PaintShape, StrokeWidth};
-use crate::runtime::env::UnitKind;
+use crate::runtime::env::{EnvValue, UnitKind};
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceLook};
 use craft_behavior::geometry::crop::snap_angle;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, snap_to_step, step_value};
-use craft_behavior::{HitShape, Metrics, MoveMods, NavMove, PartKey, PressPhase, Sense, Wheel, decimals_for_step, wheel_step, wrap_value};
+use craft_behavior::{
+    Axis, HitShape, Metrics, MoveMods, NavMove, PartKey, PressPhase, Sense, ValueDrag, Wheel, decimals_for_step, wheel_step, wrap_value,
+};
 use craft_theme::{Stateful, States};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 use std::ops::RangeInclusive;
@@ -68,6 +71,33 @@ impl AngleOrientation {
     }
 }
 
+/// The look of every angle dial (and pan knob) in an app. An app sets it once at its root (`RootEnv::values`); the
+/// default is the face. Both looks have the same parts' places and the same behaviour; they differ in what is filled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DialLook {
+    /// A filled round face with a thin edge, an accent needle, a dot at the centre and, under a sweep, the sweep's arc.
+    #[default]
+    Face,
+    /// An open ring and a needle in the ring's ink, nothing filled and no dot or arc: FilmCraft's pan knobs.
+    Ring,
+}
+
+/// How large the angle dials (and pan knobs) of a scope are. A container sets it for what it holds (`with_env`); the
+/// default is the standard side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DialSize {
+    /// One and three quarter standard control heights: 42 at a 24 control.
+    #[default]
+    Standard,
+    /// A header action's square: `size.icon.md` with `space.pad.control` round it (28 at the compact sizes), as
+    /// FilmCraft's Clip Mixer drew its pan knobs.
+    Small,
+}
+
 /// The style of an angle dial.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -80,6 +110,10 @@ pub struct AngleDialStyle {
     focus: FocusLook,
     /// The needle.
     needle: Stateful<StyleColor>,
+    /// The needle's line width.
+    needle_width: StrokeWidth,
+    /// The sweep's arc, when the look draws it.
+    arc: Option<Stateful<StyleColor>>,
     /// The dot at the centre.
     hub_fill: Stateful<StyleColor>,
     /// From the face's edge to the needle's tip.
@@ -88,6 +122,7 @@ pub struct AngleDialStyle {
     hub: f32,
     /// The radius round the centre within which the pointer changes nothing.
     dead_zone: f32,
+    travel: f32,
 }
 
 /// An angle in degrees: a dial whose needle points where the pointer is.
@@ -113,6 +148,28 @@ pub struct AngleDial<'a> {
     /// into the range modulo its span. By default only a range of exactly one turn wraps.
     #[prop]
     wrap: Option<bool>,
+    /// What a drag does: `Point` points the needle at the pointer; `Relative` leaves the value on a press and moves it
+    /// by the drag's travel.
+    #[prop]
+    drag: DialDrag,
+    /// The range drawn as an arc of this sweep, in degrees, clockwise from 12 o’clock.
+    /// The sweep uses clockwise orientation; pointing still follows `orientation`.
+    #[prop(quantity = "degrees")]
+    sweep: Option<f64>,
+    /// The value in the caller's words for assistive technology; without it the dial speaks degrees.
+    #[prop(into)]
+    value_text: Option<crate::runtime::env::Label>,
+}
+
+/// What a drag on an [`AngleDial`] does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DialDrag {
+    /// The needle points at the pointer.
+    #[default]
+    Point,
+    /// A press does not move the value; a drag moves it by its travel over one control's length.
+    Relative,
 }
 
 impl<'a> AngleDial<'a> {
@@ -125,6 +182,9 @@ impl<'a> AngleDial<'a> {
             step: DEFAULT_STEP,
             orientation: AngleOrientation::default(),
             wrap: None,
+            drag: DialDrag::default(),
+            sweep: None,
+            value_text: None,
         }
     }
 
@@ -250,22 +310,44 @@ impl Component for AngleDial<'_> {
         let control = cx.control();
         let colors = &cx.tokens.color;
         let standard = cx.tokens.size.control.md;
-        let side = standard * SIDE_IN_CONTROLS;
+        let side = match cx.env::<DialSize>() {
+            DialSize::Small => cx.tokens.size.icon.md + 2.0 * cx.tokens.space.pad.control,
+            _ => standard * SIDE_IN_CONTROLS,
+        };
         let disabled = colors.state.disabled_fill;
         let states = |rest, hover, pressed, off| {
             Stateful::new(cx.color(rest)).off(States::new(cx.color(rest), cx.color(hover), cx.color(pressed), cx.color(off)))
         };
-        let face = states(colors.surface.sunken, colors.surface.sunken, colors.surface.sunken, disabled);
-        let edge = states(colors.line.control_edge, colors.text.normal, colors.text.normal, colors.line.control_edge);
+        let radius = CornerRadius::same((side / 2.0).round() as u8);
+        let muted = states(colors.text.muted, colors.text.muted, colors.text.muted, colors.text.disabled);
+        let (surface, needle, needle_width, arc, hub) = match cx.env::<DialLook>() {
+            DialLook::Ring => {
+                // The ring and the needle are one ink, brightened under the pointer; nothing inside is filled.
+                let ink = states(colors.text.muted, colors.text.normal, colors.text.normal, colors.text.disabled);
+                let surface = SurfaceLook::new(Stateful::new(cx.color(craft_theme::Rgba::TRANSPARENT)))
+                    .radius(radius)
+                    .border(ink.clone(), cx.tokens.stroke.medium);
+                (surface, ink, StrokeWidth::Medium, None, 0.0)
+            }
+            _ => {
+                let face = states(colors.surface.sunken, colors.surface.sunken, colors.surface.sunken, disabled);
+                let edge = states(colors.line.control_edge, colors.text.normal, colors.text.normal, colors.line.control_edge);
+                let surface = SurfaceLook::new(face).radius(radius).border(edge, cx.tokens.stroke.thin);
+                (surface, cx.accent_fill(), StrokeWidth::Thick, Some(muted.clone()), cx.tokens.size.handle.sm / 2.0)
+            }
+        };
         AngleDialStyle {
-            surface: SurfaceLook::new(face).radius(CornerRadius::same((side / 2.0).round() as u8)).border(edge, cx.tokens.stroke.thin),
+            surface,
             metrics: Metrics::new().min_size(Vec2::splat(side)),
             focus: cx.focus_look(),
-            needle: cx.accent_fill(),
-            hub_fill: states(colors.text.muted, colors.text.muted, colors.text.muted, colors.text.disabled),
+            needle,
+            needle_width,
+            arc,
+            hub_fill: muted,
             needle_inset: control.gap,
-            hub: cx.tokens.size.handle.sm / 2.0,
+            hub,
             dead_zone: standard * DEAD_ZONE_IN_CONTROLS,
+            travel: cx.tokens.size.length.track,
         }
     }
 
@@ -299,32 +381,52 @@ impl Component for AngleDial<'_> {
         let press = cx.part(FACE).press;
         let shown = cx.value().copied();
         let at = |pos: Pos2| pointing.at(pos, shown, press.mods.shift).map(|value| self.snap(value, self.step_size()));
-        match press.phase {
-            PressPhase::DragStart { pos, .. } => {
+        if self.drag == DialDrag::Relative {
+            if let PressPhase::DragStart { .. } = press.phase {
+                *cx.memory::<f64>() = shown.unwrap_or(self.bounds().0);
                 cx.begin();
-                if let Some(next) = at(pos) {
-                    cx.propose(next);
-                }
             }
-            PressPhase::Drag { pos, .. } => {
-                if let Some(next) = at(pos) {
-                    cx.propose(next);
+            // Each pass applies only its own press phase; a click has no drag gesture.
+            if matches!(press.phase, PressPhase::DragStart { .. } | PressPhase::Drag { .. } | PressPhase::Release { .. }) && cx.gesture().is_some() {
+                let start = *cx.memory::<f64>();
+                let (min, max) = self.bounds();
+                let rate = (max - min) / f64::from(cx.style.travel.max(1.0));
+                let drag = ValueDrag::relative(rate, f64::NEG_INFINITY..=f64::INFINITY).coarse(LARGE_STEPS);
+                if let (Some(x), Some(y)) = (drag.value(start, &press, false), drag.axis(Axis::Y).value(start, &press, false)) {
+                    cx.propose(self.snap(x + y - start, self.step_size()));
                 }
-            }
-            PressPhase::Release { pos, click, .. } => {
-                let running = cx.gesture().is_some();
-                if let Some(next) = at(pos) {
-                    if running {
-                        cx.propose(next);
-                    } else if click {
-                        cx.set(next);
-                    }
-                }
-                if running {
+                if matches!(press.phase, PressPhase::Release { .. }) {
                     cx.commit();
                 }
             }
-            _ => {}
+        } else {
+            match press.phase {
+                PressPhase::DragStart { pos, .. } => {
+                    cx.begin();
+                    if let Some(next) = at(pos) {
+                        cx.propose(next);
+                    }
+                }
+                PressPhase::Drag { pos, .. } => {
+                    if let Some(next) = at(pos) {
+                        cx.propose(next);
+                    }
+                }
+                PressPhase::Release { pos, click, .. } => {
+                    let running = cx.gesture().is_some();
+                    if let Some(next) = at(pos) {
+                        if running {
+                            cx.propose(next);
+                        } else if click {
+                            cx.set(next);
+                        }
+                    }
+                    if running {
+                        cx.commit();
+                    }
+                }
+                _ => {}
+            }
         }
         let (running, rtl) = (cx.gesture().is_some(), cx.flow.is_rtl());
         let mut now = cx.value().copied();
@@ -347,10 +449,14 @@ impl Component for AngleDial<'_> {
     }
 
     fn value_text(&self, cx: &Cx<'_, Self>) -> Option<String> {
-        cx.value().and_then(|value| self.word_value(value, cx))
+        let value = cx.value()?;
+        self.word_value(value, cx)
     }
 
     fn word_value(&self, value: &f64, cx: &Cx<'_, Self>) -> Option<String> {
+        if let Some(text) = &self.value_text {
+            return Some(cx.env.resolve(text).as_str().to_owned());
+        }
         let decimals = decimals_for_step(self.step_size());
         Some(cx.env.units().text(UnitKind::Degrees, *value, decimals..=decimals))
     }
@@ -368,11 +474,30 @@ impl Component for AngleDial<'_> {
         let style = cx.style;
         let draw = ui.draw();
         let (center, radius) = (cx.rect.center(), cx.rect.width().min(cx.rect.height()) / 2.0);
-        if let Some(value) = cx.value() {
-            let tip = center + self.orientation.direction(*value) * (radius - style.needle_inset).max(0.0);
-            draw.stroke(&PaintShape::Path(vec![center, tip]), StrokeWidth::Thick, cx.resolve(&style.needle));
+        let needle_radius = (radius - style.needle_inset).max(0.0);
+        if let (Some(sweep), Some(arc)) = (self.sweep, &style.arc) {
+            let points = (0..=48)
+                .map(|i| {
+                    let angle = -sweep + 2.0 * sweep * f64::from(i) / 48.0;
+                    center + AngleOrientation::Clockwise.direction(angle) * needle_radius
+                })
+                .collect();
+            draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, cx.resolve(arc));
         }
-        draw.fill(&PaintShape::Circle(center, style.hub), cx.resolve(&style.hub_fill));
+        if let Some(value) = cx.value() {
+            let direction = if let Some(sweep) = self.sweep {
+                let (min, max) = self.bounds();
+                let share = if max > min { ((*value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.5 };
+                AngleOrientation::Clockwise.direction((2.0 * share - 1.0) * sweep)
+            } else {
+                self.orientation.direction(*value)
+            };
+            let tip = center + direction * needle_radius;
+            draw.stroke(&PaintShape::Path(vec![center, tip]), style.needle_width, cx.resolve(&style.needle));
+        }
+        if style.hub > 0.0 {
+            draw.fill(&PaintShape::Circle(center, style.hub), cx.resolve(&style.hub_fill));
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<f64> {

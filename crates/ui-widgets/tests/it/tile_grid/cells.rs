@@ -28,6 +28,46 @@ fn band_tile_check_does_not_cover_its_picture() {
     assert!(check.bottom() <= picture.get().top(), "check {check:?} overlaps picture {:?}", picture.get());
 }
 
+/// The pointer over a grid tile's picture reports where along it the pointer is, so a host can scrub the item's media
+/// by hovering: further along the picture reads further along.
+#[trial]
+fn hovering_a_grid_tiles_picture_reports_how_far_along_it_the_pointer_is() {
+    use craft_ui::contract::CollectionEvent;
+    use craft_ui::tile_grid::TilePartEvent;
+    use std::cell::RefCell;
+    let picture = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let painted = Rc::clone(&picture);
+    let scrubs = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&scrubs);
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&KEYS[..2], |key: &usize| *key);
+        // A media bin's grid: its tiles rename, delete and reorder by drag.
+        let grid = TileGrid::new("Clips").detail_line().rename(true).deletable(true).reorder(craft_ui::contract::ReorderRule::new());
+        let out = grid.show_items(ui, &source, &mut |key, _| {
+            let (painted, first) = (Rc::clone(&painted), *key == 0);
+            Tile::new(format!("Clip {key}")).thumb(craft_ui::list::ThumbAspect::SQUARE, move |_, rect| {
+                if first {
+                    painted.set(rect);
+                }
+            })
+        });
+        seen.borrow_mut().extend(out.response.events.into_iter().filter_map(|event| match event {
+            CollectionEvent::Item(0, TilePartEvent::Scrub(fraction)) => Some(fraction),
+            _ => None,
+        }));
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let rect = picture.get();
+    let mut along = |fraction: f32| {
+        scrubs.borrow_mut().clear();
+        fixture.frame(vec![pointer::moved(egui::pos2(rect.left() + rect.width() * fraction, rect.center().y))]).settle();
+        scrubs.borrow().last().copied()
+    };
+    let early = along(0.25).expect("hovering the picture a quarter in scrubs");
+    let late = along(0.75).expect("hovering it three quarters in scrubs");
+    assert!(early < late, "further along the picture reads further along: {early} then {late}");
+}
+
 fn icon_grid(content_cells: bool) -> Fixture {
     let mut fixture = Fixture::new(move |ui| {
         let source = keyed(&KEYS, |key: &usize| *key);

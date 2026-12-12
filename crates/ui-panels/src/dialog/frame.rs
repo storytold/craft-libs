@@ -3,14 +3,14 @@
 
 use super::host::DialogResult;
 use crate::contract::{
-    BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, FooterRegion, Gap, HeaderRegion, LeastWidth, Pad, Props as _, Role, Scroll,
-    Show as _, ShowContainer as _, WordSetCx as _, WrapWidth,
+    BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, FooterRegion, Gap, HeaderRegion, HeaderRoom, LeastWidth, Pad, Props as _,
+    Role, Scroll, Show as _, ShowContainer as _, WordSetCx as _, WrapWidth,
 };
 use crate::contract::{NoValue, Outcome};
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
-use crate::sections::{DialogRole, FooterBar, FooterButton, HeaderAction, HeaderStrength, TitleRow};
+use crate::sections::{DialogRole, FooterBar, FooterButton, HeaderAction, HeaderStrength, TitleActionLook, TitleAlign, TitleRow};
 use crate::style::Ink;
 use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
 use craft_behavior::{Metrics, Sense};
@@ -138,11 +138,120 @@ pub struct FooterHost<'s, 'a> {
     pub settle: &'s mut Option<ButtonState<'a>>,
 }
 
+/// Where every dialog's title stands in its title row. An app sets it once at its root (`RootEnv::values`); the default
+/// is the start edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DialogTitleAlign {
+    /// At the start edge, a title note running on after it.
+    #[default]
+    Start,
+    /// Centred over the dialog, with no title note: FilmCraft's.
+    Centre,
+}
+
+/// How every dialog's close x is drawn. An app sets it once at its root (`RootEnv::values`); the default is the bare
+/// glyph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DialogCloseLook {
+    /// A bare x: a ghost icon button, filled only under the pointer.
+    #[default]
+    Plain,
+    /// An outlined square: the x in an icon button whose edge shows at rest.
+    Framed,
+}
+
+/// How every dialog's title stands over its body. An app sets it once at its root (`RootEnv::values`); the default
+/// is the ruled title row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DialogHeaderLook {
+    /// The title row on the dialog's surface, a rule under it inside the padding and the region gap before the body.
+    #[default]
+    Ruled,
+    /// A title bar: the title row on a band of the chrome surface (`surface.chrome`) across the dialog's top, the rule
+    /// under it and the row gap before the body: FilmCraft's.
+    Band,
+}
+
+/// The header region of a dialog shell under the app's [`DialogHeaderLook`]: as `header` is for the ruled look; under
+/// the band look with the row gap.
+pub(crate) fn adapt_header(props: &mut ContainerProps, env: &crate::runtime::env::Env) {
+    if env.get::<DialogHeaderLook>() != DialogHeaderLook::Band {
+        return;
+    }
+    if let Some(header) = props.header.as_mut()
+        && !header.inline
+        && header.fill.is_none()
+    {
+        header.gap = Some(Gap::Row);
+    }
+}
+
+/// Paints the band of a dialog's title bar under [`DialogHeaderLook::Band`] behind the header region `ui` fills: the
+/// chrome surface from the dialog's inner edge at the top and the sides, `pad` out from the region, down across the
+/// room [`HEADER`]'s `HeaderRoom::Full` keeps under the row (one `pad`) to the header's rule.
+fn title_band(ui: &Ui, pad: Pad) {
+    let env = crate::runtime::env::Env::of(ui);
+    if env.get::<DialogHeaderLook>() != DialogHeaderLook::Band || ui.is_sizing_pass() {
+        return;
+    }
+    let tokens = &env.tokens;
+    let colors = &tokens.color;
+    let pad_y = if pad == Pad::Message { tokens.tokens().space.pad.message_y } else { crate::contract::pad_of(tokens, pad) };
+    let pad = crate::contract::pad_of(tokens, pad);
+    let region = ui.max_rect();
+    // Inside the dialog's one-point edge, which stays drawn round the band.
+    let edge = tokens.stroke.thin;
+    let band = egui::Rect::from_min_max(
+        egui::pos2(region.min.x - pad + edge, region.min.y - pad_y + edge),
+        egui::pos2(region.max.x + pad - edge, region.max.y + pad_y),
+    );
+    if !band.is_positive() {
+        return;
+    }
+    let radius = tokens.shape.radius.surface;
+    let corner = crate::style::UiTokens::corner(radius - edge);
+    let fill = crate::style::rgba_color(colors.surface.chrome);
+    let rounding = egui::CornerRadius { sw: 0, se: 0, ..corner };
+    ui.painter().rect_filled(band, rounding, fill);
+}
+
 /// Fills the header region: the title, the muted `note` after it when there is one and, for a closable shell, the
 /// close action.
 #[doc(hidden)]
 pub fn header(ui: &mut Ui, cx: &mut BodyCx<'_>, actions: &[HeaderAction], note: Option<&Label>, icon: Option<&craft_behavior::IconId>) {
-    let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).framed_actions(true);
+    header_in(ui, cx, actions, note, icon, None);
+}
+
+/// [`header`], on the title band of [`DialogHeaderLook::Band`] when the app asks for it and the shell is padded by
+/// `band`'s tier. The title row is a title bar, as high as its close x's part, so the x stands no farther from the
+/// dialog's top edge than from its end edge.
+pub(crate) fn header_in(
+    ui: &mut Ui,
+    cx: &mut BodyCx<'_>,
+    actions: &[HeaderAction],
+    note: Option<&Label>,
+    icon: Option<&craft_behavior::IconId>,
+    band: Option<Pad>,
+) {
+    let env = crate::runtime::env::Env::of(ui);
+    let align = match env.get::<DialogTitleAlign>() {
+        DialogTitleAlign::Start => TitleAlign::Start,
+        DialogTitleAlign::Centre => TitleAlign::Centre,
+    };
+    let look = match env.get::<DialogCloseLook>() {
+        DialogCloseLook::Plain => TitleActionLook::Plain,
+        DialogCloseLook::Framed => TitleActionLook::Framed,
+    };
+    if let Some(pad) = band {
+        title_band(ui, pad);
+    }
+    let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).align(align).action_look(look).bar(true);
     if let Some(icon) = icon {
         row = row.icon(IconSpec::svg(icon.clone())).icon_ink(Ink::Accent);
     }
@@ -209,7 +318,10 @@ pub(crate) fn footer_in(
     if buttons.is_empty() {
         show_content(ui, cx, content, &mut close);
     } else {
-        let bar = FooterBar::buttons(buttons.iter().cloned()).id(cx.resolved.id.with("footer buttons")).enter_activates(enter);
+        let mut bar = FooterBar::buttons(buttons.iter().cloned()).id(cx.resolved.id.with("footer buttons")).enter_activates(enter);
+        if let Some(key) = cx.resolved.automation_key {
+            bar = bar.owner_key(std::sync::Arc::from(key));
+        }
         // Side buttons that stand in a row in a short window (`BodyCx::footer_across`) keep their content under them,
         // in the place and scope it has under their column, so its controls keep their state and focus.
         let across = cx.footer_across();
@@ -279,11 +391,13 @@ pub fn close_action(closable: bool) -> &'static [HeaderAction] {
 }
 
 /// The space between a dialog's regions: under the header's rule, above the footer and beside a column of buttons.
-const REGION_GAP: Gap = Gap::Section;
+pub(super) const REGION_GAP: Gap = Gap::Section;
 
-/// The header region of a dialog shell: the title row, a rule under it and the region gap before the body.
+/// The header region of a dialog shell: the title row centered between the dialog's top edge and the rule under it, the
+/// whole padding above and under it (`HeaderRoom::Full`), so the close x stands as far from the top edge as from the end
+/// edge and off the rule by the dialog's padding (photocraft#22763), and the region gap before the body.
 #[doc(hidden)]
-pub const HEADER: HeaderRegion = HeaderRegion::new().rule(true).gap(REGION_GAP);
+pub const HEADER: HeaderRegion = HeaderRegion::new().rule(true).room(HeaderRoom::Full).gap(REGION_GAP);
 
 /// The footer region of a shell that has footer content: the region gap above it, and no rule.
 #[doc(hidden)]
@@ -366,8 +480,12 @@ impl Component for DialogFrame<'_> {
 }
 
 impl Container for DialogFrame<'_> {
+    fn adapt(&mut self, env: &crate::runtime::env::Env) {
+        adapt_header(&mut self.props, env);
+    }
+
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        header(ui, cx, close_action(self.closable && close_button(ui.ctx())), None, None);
+        header_in(ui, cx, close_action(self.closable && close_button(ui.ctx())), None, None, Some(self.props.pad));
     }
 
     fn footer(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {

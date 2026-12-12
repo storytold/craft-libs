@@ -70,6 +70,7 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
                     save: props.save.as_ref().map(|key| key.as_str().to_owned()),
                     spec: spec.clone(),
                     dismissed: None,
+                    unopened: None,
                 };
                 Mounted { host: Box::new(viewport), exiting: false }
             } else {
@@ -348,6 +349,8 @@ struct ViewportHost {
     /// How the window opens; none opens by the fallback's rank.
     spec: Option<WindowSpec>,
     dismissed: Option<CloseReason>,
+    /// Set when the window could not be opened in this frame.
+    unopened: Option<CloseReason>,
 }
 
 impl Host for ViewportHost {
@@ -434,9 +437,17 @@ impl Host for ViewportHost {
             }
             Env::restore(&ctx, installed);
         });
+        // A window that could not be opened ran no body to take the close request `show_viewport` queued for it.
+        if windows::take_close_request(&ctx, id) {
+            self.unopened = Some(CloseReason::Requested);
+        }
     }
 
     fn dismissed(&self) -> Option<CloseReason> {
         self.dismissed
+    }
+
+    fn unopened(&self) -> Option<CloseReason> {
+        self.unopened
     }
 }
