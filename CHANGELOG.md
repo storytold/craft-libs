@@ -4,11 +4,35 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: the font menu keeps its size while it is open
+
+- `FontPicker`'s menu keeps its width and its height whatever the filters and the typed text leave in the list, so its
+  edges and the rows of the class column stay where they are. The name column has one width, and a longer name is cut
+  and shows whole in its row's tooltip. The list keeps room for as many rows as it holds with no filter on, up to what
+  fits in the window, also when few families or the empty list's text show. A window too narrow for the least name and
+  sample columns shows the names without their samples.
+- The line of the toolbar's filter summary, and in the `Chips` layout the line of the Show Similar chip, keep their
+  room while no filter is on, and the menu may be one line taller for it. A summary or a family name longer than the
+  menu is cut at its end.
+- The preview banner takes the menu's width instead of widening the menu to its sample.
+
 ### craft-ui-patterns: pictures before a choice row's options
 
 - `Param::option_pictures(aspect, paint)` draws a picture before the label of every option of a choice row, in the open
   list and on the closed field, through `Select::picture`. `paint` gets the option's id. The pictures take the place
   of the row's option icons. The options keep their labels as their accessible names, and the row stores the same ids.
+
+### craft-ui-canvas, craft-ui-contract: slim ruler strips, and a left ruler that keeps its numbers
+
+- `RulerStrip` sets how thick the canvas rulers' strips are, app-wide. `RulerStrip::Slim` makes them as thin as the
+  numbers and the short ticks allow (14 points compact, 15 comfortable), for a drawing canvas that shows no text or
+  page ruler along them. The default, `RulerStrip::Tall`, keeps the thickness the strips have (18 and 20 points). An app
+  opts in with `root.values.set(RulerStrip::Slim)`.
+- The left ruler keeps its stacked numbers where a shorter tick would run into one, as at many zooms with numbers of two
+  digits or more. The tick is shortened, or left out when a short one would run into the number too; before, the number
+  was left out. A number too long for its step stacks its characters closer, down to 0.8 of their size, and is left out
+  only where it still does not fit. The top ruler shortens the tick that a long number reaches in the same way.
+- `TickRank::length` gives the length of a tick of a rank in a strip of a given depth.
 
 ### craft-ui-contract, craft-ui-panels: a dialog on a short screen keeps its buttons in reach
 
@@ -28,6 +52,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   it to the splits, dock columns and floating windows that hold the panel from the next pass, on top of
   `PanelSpec::limits`. A minimized group, a group the host's `group_view` shows and a `host_body` panel are not
   measured, and a stepped column (one with steps and a valid `PanelSpec::grid`) keeps the widths of its steps.
+
+### craft-color-ui, craft-ui-panels: a swatch pair can fill its width
+
+- `SwatchPair::fill_width(true)` grows the two wells, in proportion, to take the width of a room wider than their full
+  size, such as under a two-column tool rail. The Default and Swap buttons and the widths of the outlines, the gap and
+  the frame stay. It is off by default.
+- Round wells drawn smaller or larger than their full size keep corners of half their drawn side.
+- A `ToolRail` with `footer_scrolls` measures a footer item whose height follows its width, as this pair's does, at the
+  width the rail gives it.
 
 ### X11 tool windows stay off the taskbar
 
