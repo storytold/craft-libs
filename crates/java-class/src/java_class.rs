@@ -773,17 +773,34 @@ fn const_display(pool: &[Const], idx: u16) -> String {
         Some(Const::Class(n)) => format!("{}.class", internal_to_dotted(utf8_of(pool, *n))),
         Some(Const::MethodHandle(k, _)) => format!("MethodHandle(kind {k})"),
         Some(Const::MethodType(d)) => format!("MethodType({})", utf8_of(pool, *d)),
+        Some(Const::Dynamic(bsm, nat)) => match pool.get(*nat as usize) {
+            Some(Const::NameAndType(n, d)) => format!("Dynamic #{bsm}:{}:{}", utf8_of(pool, *n), utf8_of(pool, *d)),
+            _ => format!("#{idx}"),
+        },
         _ => format!("#{idx}"),
     }
 }
 
 /// The key under which `Names` keeps the length of `const_display(pool, idx)`: the Utf8 a
-/// `String`, `Class` or `MethodType` constant copies, otherwise the constant itself.
+/// `String`, `Class` or `MethodType` constant copies, the `NameAndType` a `Dynamic` constant
+/// copies, otherwise the constant itself. `Dynamic` entries over one `NameAndType` differ in
+/// length only by the digits of their bootstrap index, so the key includes that digit count and
+/// entries sharing a key have texts of exactly the same length.
 fn const_text_key(pool: &[Const], idx: u16) -> (&'static str, u16) {
     match pool.get(idx as usize) {
         Some(Const::String(s)) => ("const-string", *s),
         Some(Const::Class(n)) => ("const-class", *n),
         Some(Const::MethodType(d)) => ("const-method-type", *d),
+        Some(Const::Dynamic(bsm, nat)) if matches!(pool.get(*nat as usize), Some(Const::NameAndType(..))) => {
+            let kind = match *bsm {
+                0..=9 => "const-dynamic-1",
+                10..=99 => "const-dynamic-2",
+                100..=999 => "const-dynamic-3",
+                1000..=9999 => "const-dynamic-4",
+                _ => "const-dynamic-5",
+            };
+            (kind, *nat)
+        }
         _ => ("const", idx),
     }
 }
