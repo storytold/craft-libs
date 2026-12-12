@@ -57,6 +57,8 @@ craft_ui::words! {
         bits: "export.bits" = "Bits/Pixel";
         auto: "export.auto" = "Auto";
         preview: "export.preview" = "Preview";
+        fit_preview: "export.fitPreview" = "Fit";
+        actual_pixels: "export.actualPixels" = "Actual Pixels";
         ico_limit: "export.icoLimit" = "ICO is limited to 256 × 256 pixels";
         scale_range: "export.scaleRange" = "Scale must be within 1–1000 percent";
         pixel_range: "export.pixelRange" = "Export size must be within 1–300,000 pixels";
@@ -511,12 +513,22 @@ pub struct ExportPreview {
     pub state: super::PreviewState,
     /// The file size estimate for these settings; `None` until the app has one.
     pub estimate: Option<SizeEstimate>,
+    /// Whether the host rendered the full output into the texture at one texel per output pixel.
+    output_pixels: bool,
 }
 
 impl ExportPreview {
     /// The answer for `revision`.
     pub fn new(revision: u64, state: super::PreviewState) -> Self {
-        ExportPreview { revision, state, estimate: None }
+        ExportPreview { revision, state, estimate: None, output_pixels: false }
+    }
+
+    /// Marks a ready texture whose texels are the full export's pixels at the output dimensions.
+    /// This enables the Actual Pixels view. An overview or a reduced proxy should use the default.
+    #[must_use]
+    pub fn output_pixels(mut self) -> Self {
+        self.output_pixels = true;
+        self
     }
 
     /// The same answer with the size estimate of the settings.
