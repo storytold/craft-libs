@@ -91,6 +91,8 @@ pub(crate) struct Shared {
     /// The mouse buttons and the command modifier as the system told them in `set_input`; `None` where it does not.
     system_buttons: Option<HeldButtons>,
     system_command: Option<bool>,
+    /// The keys each viewport's key stage holds pressed, with separate system read histories from `set_input`.
+    system_keys: Vec<KeyRead>,
     /// The interface zoom in `set_input`, which the root's input measured its window at: a zoom change the pass applies
     /// comes after that measurement.
     input_zoom: Option<f32>,
@@ -162,6 +164,12 @@ pub(crate) struct Shared {
 #[derive(Default)]
 pub(crate) struct Record {
     facts: Option<viewports::Facts>,
+    /// The input hook finds a held key with an answer or no read yet ([`let_go_keys`]): the pass asks for a poll.
+    poll_keys: bool,
+    /// The keys a synthetic release lets go, whose presses are dropped until admission starts a new hold, or a real
+    /// release or focus loss clears the record. Typed-only events match typed keys before physical keys; a release
+    /// owned by a live hold reaches the key stage.
+    released_keys: Vec<(egui::Key, Option<egui::Key>)>,
     /// The measured traffic-lights inset, kept until the scale changes or full screen ends.
     lights: craft_window::mac::Cache,
     /// What the OS reserves at the window's edges, once measured.
@@ -354,7 +362,8 @@ fn keep_root_frame(shared: &mut Shared, decision: Decision, layouts: LayoutWatch
 
 /// Before the pass, from `set_input`, outside every egui lock: reads the OS services and refreshes the window
 /// info of every viewport the last root input reported. The system tells the pointer in its own points; egui's are
-/// those divided by the interface zoom, the one the coming frame's window facts were measured at.
+/// those divided by the interface zoom, the one the coming frame's window facts were measured at. Keys with a
+/// released record are read too, so a new press in this frame has a current answer before the input hook runs.
 pub(crate) fn set_input(ctx: &Context) {
     let system = shared(ctx, |shared| shared.system.clone());
     let zoom = ctx.zoom_factor();
@@ -362,15 +371,32 @@ pub(crate) fn set_input(ctx: &Context) {
     let buttons = system.as_ref().and_then(|system| system.buttons_held());
     let command = system.as_ref().and_then(|system| system.command_held());
     let mut discard = false;
+    let mut pressed = Vec::new();
     for (viewport, facts) in viewports::reported(ctx) {
         refresh(ctx, viewport, facts);
         discard |= ime::take_discard(ctx, viewport);
+        for (key, _) in crate::runtime::keys::pressed_in(ctx, viewport) {
+            pressed.push((viewport, key));
+        }
+        let released = PerViewport::<Record>::with(ctx, viewport, |record| record.released_keys.clone());
+        for (key, _) in released {
+            if let Some(key) = craft_keymap::Key::from_egui(key)
+                && !pressed.contains(&(viewport, key))
+            {
+                pressed.push((viewport, key));
+            }
+        }
     }
+    let told: Vec<_> = pressed
+        .into_iter()
+        .map(|(viewport, key)| (viewport, key, system.as_ref().and_then(|system| system.key_held(key.to_egui().name()))))
+        .collect();
     shared(ctx, |shared| {
         shared.system_pointer = pointer;
         shared.system_buttons = buttons;
         shared.system_command = command;
         shared.input_zoom = Some(zoom);
+        shared.system_keys = follow_key_reads(&shared.system_keys, &told);
     });
     if discard && let Some(system) = &system {
         system.discard_marked_text();
@@ -409,6 +435,238 @@ pub(crate) fn let_go_at_touch_end(ctx: &Context, viewport: ViewportId, events: &
         let still_touching = follow_touch([&arrived.event], &mut contact);
         touching && !still_touching
     })
+}
+
+/// The system's latest answer and read history for a live hold or released record in one viewport. The read runs
+/// before the input hook, so a released key's new press can use this frame's down answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct KeyRead {
+    /// The viewport whose key stage holds the key or keeps its released record.
+    viewport: ViewportId,
+    /// The key, as the key stage holds it (its physical key, or its typed key without one).
+    key: craft_keymap::Key,
+    /// Whether a read reports the key down since its press or last unanswered read. A key with no down read stays
+    /// held: the system may report every key up when this app cannot read key states.
+    seen_down: bool,
+    /// Whether the latest read returns a key state; an unanswered key needs no idle poll. With `seen_down` and zero
+    /// `up_reads`, the latest read reports the key down and admits a new press after a synthetic release.
+    answered: bool,
+    /// The consecutive reads that report the key up.
+    up_reads: u8,
+}
+
+/// The consecutive up reads a held key in one viewport needs after a down read before [`let_go_keys`] lets it go.
+/// Two reads give a late release another input to arrive in; a release buffered for a later frame still prevents a
+/// synthetic release after this count is reached.
+const KEY_UP_READS: u8 = 2;
+
+/// Seconds between the passes that read the system's key state while a key is held and the window is otherwise idle.
+const KEY_POLL_SECONDS: f64 = 0.1;
+
+/// The key reads after `told`, with each viewport's live and released keys and their latest answers. A down answer
+/// starts the up count over, an up answer counts one more read, and no answer clears the history and stops idle
+/// polling of that key.
+fn follow_key_reads(before: &[KeyRead], told: &[(ViewportId, craft_keymap::Key, Option<bool>)]) -> Vec<KeyRead> {
+    told.iter()
+        .map(|&(viewport, key, down)| {
+            let (seen_down, up_reads) =
+                before.iter().find(|read| read.viewport == viewport && read.key == key).map_or((false, 0), |read| (read.seen_down, read.up_reads));
+            KeyRead {
+                viewport,
+                key,
+                seen_down: down.is_some() && (seen_down || down == Some(true)),
+                answered: down.is_some(),
+                up_reads: if down == Some(false) { up_reads.saturating_add(1) } else { 0 },
+            }
+        })
+        .collect()
+}
+
+/// H0e, in the input hook before the key stage. The window does not always receive a key's release: an input method can take
+/// it on macOS, and the key then stays down in egui and the key stage (a held Space keeps the Hand tool). Each key the key
+/// stage holds in `viewport` with a down read followed by [`KEY_UP_READS`] consecutive up reads is let go once, before
+/// `events`, with its typed key and its physical key, as a real release does. A key with no down read since its press or
+/// last unanswered read stays held. A press in `events` or `held` starts a new hold only if its held identity matches no
+/// live hold, including holds earlier presses in this input start. Explicit repeats start no hold unless admission clears
+/// their repeat flag. A new hold starts only this viewport's count over and keeps a current down read. A key event in either
+/// prevents a synthetic release of its held key, as matched by the key stage after conversion to craft-keymap keys. Dropped
+/// window input, injected holds and a modal layer in another viewport also prevent synthetic releases. An injected hold of
+/// either the typed key or the physical key prevents release and idle polling. From a key's press until its release, live
+/// window input requests a pass every [`KEY_POLL_SECONDS`], so the reads come in an idle window, unless injected input holds
+/// the key or that key has an unanswered read. The next real release and any repeat presses of a synthetically released key
+/// are dropped, along with one text event immediately after each dropped press. A press matching a released record starts a
+/// new hold if injected input holds its physical or typed key, this viewport's latest platform read reports that record's
+/// key down, or a release of the incoming press's normalized identity follows in `events` or `held`; its repeat flag is
+/// cleared so the key stage records the hold. Delivered events, buffered events and tap lookahead use the same admission
+/// rules, add fresh holds and consume intervening releases. A focus loss stops tap lookahead. In lookahead, a release already owed
+/// to another hold rejects a remapped tap. An admitted tap keeps its press, text and release even when the
+/// platform reads the key up. If speculative work exhausts the batch budget, the whole plan
+/// uses only down reads and injected holds for admission; tap-only presses may be dropped. Otherwise the press is a stale
+/// repeat, whatever its repeat flag, and keeps the record. A real release or focus loss clears the record. Release ownership matches live held keys and released
+/// records together, with typed matches before physical fallbacks. Modal-blocked presses leave released records intact
+/// and remain in the stream for the modal and sampler stages. New presses use normalized physical-or-typed identity to
+/// distinguish holds. A new press adds its held identity to the live holds, and a kept release ends that hold for the events
+/// after it in `events`. Matching for synthetic releases also adds fresh holds and consumes each released hold in order
+/// through `events` and `held`, so successive typed-only releases can end separate holds of the same typed key. A focus loss
+/// in `events` or `held` prevents synthetic releases and new released records, since the key stage lets every held key go
+/// when the focus loss arrives. Delivered focus loss also clears this viewport's read history; buffered focus loss preserves
+/// it until delivery. Returns whether it changes an event or adds or removes one.
+pub(crate) fn let_go_keys(ctx: &Context, viewport: ViewportId, events: &mut Vec<raw_input::Arrived>, held: &[egui::Event]) -> bool {
+    let pressed: Vec<(egui::Key, Option<egui::Key>)> = crate::runtime::keys::pressed_in(ctx, viewport)
+        .into_iter()
+        .map(|(key, typed)| (key.to_egui(), typed.map(craft_keymap::Key::to_egui)))
+        .collect();
+    let reads = shared(ctx, |shared| shared.system_keys.clone());
+    let delivered = events.len();
+    let all_events: Vec<_> = events.iter().map(|arrived| &arrived.event).chain(held.iter()).collect();
+    let admitted: Vec<_> = PerViewport::<Record>::with(ctx, viewport, |record| record.released_keys.clone())
+        .into_iter()
+        .filter(|&(key, typed)| {
+            injected_holds_key(ctx, viewport, key, typed)
+                || reads
+                    .iter()
+                    .any(|read| read.viewport == viewport && read.key.to_egui() == key && read.answered && read.seen_down && read.up_reads == 0)
+        })
+        .collect();
+    let plan = PerViewport::<Record>::with(ctx, viewport, |record| {
+        raw_input::plan_key_events(
+            &all_events,
+            delivered,
+            &pressed,
+            &mut record.released_keys,
+            |hold| admitted.contains(&hold),
+            overlay::modal_elsewhere(ctx, viewport),
+        )
+    });
+    let pending: Vec<_> = all_events
+        .iter()
+        .zip(&plan)
+        .skip(delivered)
+        .filter_map(|(event, action)| {
+            if *action == raw_input::KeyEventAction::Drop {
+                return None;
+            }
+            let mut event = (*event).clone();
+            if *action == raw_input::KeyEventAction::Promote {
+                raw_input::start_key_hold(&mut event);
+            }
+            Some(event)
+        })
+        .collect();
+    let mut changed = false;
+    let mut drop_next_text = false;
+    let mut next = plan.iter();
+    events.retain_mut(|arrived| {
+        let action = next.next().copied().unwrap_or(raw_input::KeyEventAction::Keep);
+        if std::mem::take(&mut drop_next_text) && matches!(arrived.event, egui::Event::Text(_)) {
+            changed = true;
+            return false;
+        }
+        if action == raw_input::KeyEventAction::Drop {
+            drop_next_text = !raw_input::is_key_release(&arrived.event);
+            changed = true;
+            return false;
+        }
+        if action == raw_input::KeyEventAction::Promote {
+            changed |= raw_input::start_key_hold(&mut arrived.event);
+        }
+        true
+    });
+    // Delivered focus loss clears the old hold's reads even if focus and a new press follow in this batch.
+    // A buffered focus loss only suppresses synthesis until the key stage actually receives it.
+    if events.iter().any(|arrived| matches!(arrived.event, egui::Event::WindowFocused(false))) {
+        shared(ctx, |shared| shared.system_keys.retain(|read| read.viewport != viewport));
+    }
+    let all = || events.iter().map(|arrived| &arrived.event).chain(pending.iter());
+    if crate::runtime::frame::window_input(ctx) == crate::runtime::frame::WindowInput::Dropped
+        || all().any(|event| matches!(event, egui::Event::WindowFocused(false)))
+    {
+        return changed;
+    }
+    let mut live = pressed.clone();
+    let first_presses: Vec<_> = all()
+        .filter_map(|event| {
+            if raw_input::is_key_release(event) {
+                if let Some(at) = raw_input::held_key_of(event, &live) {
+                    live.remove(at);
+                }
+                return None;
+            }
+            let hold = raw_input::first_press_hold(event, &live)?;
+            live.push(hold);
+            Some(hold)
+        })
+        .collect();
+    // Each event matches the remaining holds, including fresh presses. Only original holds index `pressed`.
+    let mut remaining = pressed.clone();
+    let mut indices: Vec<_> = (0..pressed.len()).map(Some).collect();
+    let matched: Vec<(usize, bool)> = all()
+        .filter_map(|event| {
+            if let Some(hold) = raw_input::first_press_hold(event, &remaining) {
+                remaining.push(hold);
+                indices.push(None);
+                return None;
+            }
+            let at = raw_input::held_key_of(event, &remaining)?;
+            let index = indices.get(at).copied().flatten();
+            let release = raw_input::is_key_release(event);
+            if release {
+                remaining.remove(at);
+                indices.remove(at);
+            }
+            index.map(|index| (index, release))
+        })
+        .collect();
+    let holding = !first_presses.is_empty() || (0..pressed.len()).any(|at| !matched.contains(&(at, true)));
+    if !holding {
+        return changed;
+    }
+    // An idle window polls answered keys until their release, except while injected input holds them.
+    // The pass asks for it (`begin`): egui drops a request made before the pass starts.
+    let polls = |key, typed: Option<egui::Key>| {
+        !injected_holds_key(ctx, viewport, key, typed)
+            && !reads.iter().any(|read| read.viewport == viewport && read.key.to_egui() == key && !read.answered)
+    };
+    let first_poll = first_presses.iter().any(|&(key, typed)| polls(key, typed));
+    if first_poll || pressed.iter().enumerate().any(|(at, (key, typed))| !matched.contains(&(at, true)) && polls(*key, *typed)) {
+        PerViewport::<Record>::with(ctx, viewport, |record| record.poll_keys = true);
+    }
+    // A modal layer in another viewport drops presses but keeps releases. The key stage clears released keys from
+    // both `pressed` and `down` there, so only real releases run under the modal.
+    if overlay::modal_elsewhere(ctx, viewport) {
+        return changed;
+    }
+    // A new hold starts its history over; a current down answer also belongs to this press. Live repeats keep the
+    // history, including native repeats whose repeat flag is still false before egui processes them.
+    let reads = shared(ctx, |shared| {
+        shared.system_keys.retain(|read| {
+            read.viewport != viewport
+                || !first_presses.iter().any(|(key, _)| *key == read.key.to_egui())
+                || (read.answered && read.seen_down && read.up_reads == 0)
+        });
+        shared.system_keys.clone()
+    });
+    let modifiers = ctx.input_for(viewport, |state| state.modifiers);
+    let mut released = Vec::new();
+    for (at, &(key, typed)) in pressed.iter().enumerate() {
+        let up = reads.iter().any(|read| read.viewport == viewport && read.key.to_egui() == key && read.seen_down && read.up_reads >= KEY_UP_READS);
+        let carried = matched.iter().any(|(held, _)| *held == at);
+        if !up || carried || injected_holds_key(ctx, viewport, key, typed) {
+            continue;
+        }
+        PerViewport::<Record>::with(ctx, viewport, |record| record.released_keys.push((key, typed)));
+        released.push(raw_input::Arrived { event: raw_input::key_release_of(key, typed, modifiers), at: None, reported: None });
+    }
+    if released.is_empty() {
+        return changed;
+    }
+    events.splice(0..0, released);
+    true
+}
+
+/// Whether injected input holds the physical key or its typed key in `viewport`.
+fn injected_holds_key(ctx: &Context, viewport: ViewportId, key: egui::Key, typed: Option<egui::Key>) -> bool {
+    injected::held_key(ctx, viewport, key) || typed.is_some_and(|typed| injected::held_key(ctx, viewport, typed))
 }
 
 /// The system's bit of an egui pointer button.
@@ -640,6 +898,9 @@ pub(crate) fn begin(ctx: &Context) {
         crate::runtime::access::announce(ctx, title, crate::runtime::access::Politeness::Polite);
     }
     reshow_cursor(ctx, viewport);
+    if PerViewport::<Record>::with(ctx, viewport, |record| std::mem::take(&mut record.poll_keys)) {
+        repaint::request_after(ctx, viewport, KEY_POLL_SECONDS);
+    }
     let gained_focus = facts.focused && had_focus_before == Some(false);
     if (overlay::take_dropped_press(ctx, viewport) || gained_focus)
         && let Some(modal) = blocking_modal(ctx)

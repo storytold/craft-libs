@@ -601,6 +601,12 @@ pub(crate) fn held_button(ctx: &Context, viewport: ViewportId, button: egui::Poi
     Service::<Injected>::run(ctx, |injected| injected.held.get(&viewport).is_some_and(|held| held.buttons.contains(&button)))
 }
 
+/// Whether injected input holds `key` down in `viewport` with a key event, from the step that pressed it to the one
+/// that releases it.
+pub(crate) fn held_key(ctx: &Context, viewport: ViewportId, key: egui::Key) -> bool {
+    Service::<Injected>::run(ctx, |injected| injected.held.get(&viewport).is_some_and(|held| held.keys.contains(&key)))
+}
+
 /// Queues the release of what `released` names, at `at` (a move there first) or where the pointer is. Releasing
 /// everything lets the modifiers and the held file hover go too; releasing the files ends the hover with no drop.
 /// Nothing held queues nothing. A non-finite `at` releases where the pointer is.

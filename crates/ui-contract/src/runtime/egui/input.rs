@@ -86,6 +86,15 @@ impl HeldInput {
         !self.events.is_empty()
     }
 
+    /// The key events and focus losses that wait for a later frame, in arrival order.
+    pub(crate) fn key_events_and_focus_loss(&self) -> Vec<Event> {
+        self.events
+            .iter()
+            .filter(|arrived| matches!(arrived.event, Event::Key { .. } | Event::WindowFocused(false)))
+            .map(|arrived| arrived.event.clone())
+            .collect()
+    }
+
     /// The held events the frame `frame`'s input gets: none once that frame took them.
     pub(crate) fn delivered_in(&self, frame: u64) -> Vec<Event> {
         if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }
@@ -1031,6 +1040,225 @@ pub(crate) fn push_release(input: &mut RawInput, button: egui::PointerButton, po
     input.events.push(Event::PointerButton { pos, button, pressed: false, modifiers: egui::Modifiers::NONE });
 }
 
+/// The release of the held key `physical` (its physical key, or its typed key without one), whose press typed `typed`,
+/// with `modifiers` held: a release the window did not receive.
+pub(crate) fn key_release_of(physical: Key, typed: Option<Key>, modifiers: egui::Modifiers) -> Event {
+    Event::Key { key: typed.unwrap_or(physical), physical_key: Some(physical), pressed: false, repeat: false, modifiers }
+}
+
+/// Where in `held` the held key that the key event `event` belongs to is, each held key as its physical key (or typed
+/// key without one) and its typed key, matched as the key stage matches a release to its press: by the event's
+/// physical key when craft-keymap has it, else by its typed key against every typed key first and then against every
+/// physical key. `None` for any other event, or a key event of no held key.
+pub(crate) fn held_key_of(event: &Event, held: &[(Key, Option<Key>)]) -> Option<usize> {
+    let Event::Key { key, physical_key, .. } = *event else { return None };
+    let key = craft_keymap::Key::from_egui(key).map(craft_keymap::Key::to_egui);
+    match physical_key.and_then(craft_keymap::Key::from_egui).map(craft_keymap::Key::to_egui) {
+        Some(physical) => held.iter().position(|(held, _)| *held == physical),
+        None => {
+            let key = key?;
+            held.iter().position(|(_, typed)| *typed == Some(key)).or_else(|| held.iter().position(|(held, _)| *held == key))
+        }
+    }
+}
+
+/// Whether `event` is a key release.
+pub(crate) fn is_key_release(event: &Event) -> bool {
+    matches!(event, Event::Key { pressed: false, .. })
+}
+
+/// How recovery handles an original event. Promotion clears a key press's repeat flag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyEventAction {
+    Keep,
+    Drop,
+    Promote,
+}
+
+/// A release plan uses the same admission rules for delivered events, buffered events and hypothetical taps.
+/// `delivered` is the prefix reaching the key stage now; only that prefix changes the saved released records.
+/// Hypothetical scans share a linear event-visit budget. Exhausting it replans the whole batch using only
+/// down-read and injected-hold admission, so complex tap-only batches can be rejected without stalling input.
+/// Each entry keeps, drops or promotes the original event without copying its payload.
+pub(crate) fn plan_key_events(
+    events: &[&Event],
+    delivered: usize,
+    live: &[(Key, Option<Key>)],
+    released: &mut Vec<(Key, Option<Key>)>,
+    admits: impl Fn((Key, Option<Key>)) -> bool,
+    blocked: bool,
+) -> Vec<KeyEventAction> {
+    #[derive(Clone)]
+    struct Scan {
+        live: Vec<(Key, Option<Key>)>,
+        released: Vec<(Key, Option<Key>)>,
+        next: usize,
+        target: Option<Key>,
+        prior_typed: Option<Key>,
+    }
+    let initial_released = released.clone();
+    let mut allow_taps = true;
+    'planning: loop {
+        let mut scan = Scan { live: live.to_vec(), released: initial_released.clone(), next: 0, target: None, prior_typed: None };
+        // A hypothetical tap may need to examine another tap. Keep those continuations on the heap rather than
+        // recursing through an arbitrarily long input batch.
+        let mut parents = Vec::new();
+        // Charge every hypothetical event visit across all branches. If that work exceeds a linear budget,
+        // restart the entire plan without tap admission. Keeping a partial plan could admit an earlier tap
+        // using a release owner that the remaining, budget-limited plan no longer admits.
+        let mut work_left = events.len().saturating_mul(8);
+        let mut delivered_released = initial_released.clone();
+        let mut answer = None;
+        let mut plan = Vec::with_capacity(events.len());
+        loop {
+            if scan.target.is_some() {
+                if work_left == 0 {
+                    allow_taps = false;
+                    continue 'planning;
+                }
+                work_left -= 1;
+            }
+            let event = events.get(scan.next).copied();
+            let focused_out = event.is_some_and(|event| matches!(event, Event::WindowFocused(false)));
+            // Resolve ownership once for both tap lookahead and event consumption: a released record's typed
+            // match takes precedence over a hypothetical hold's physical fallback too.
+            let keys: Vec<_> = if event.is_some_and(is_key_event) { scan.live.iter().chain(&scan.released).copied().collect() } else { Vec::new() };
+            let owner = event.and_then(|event| held_key_of(event, &keys));
+            let mut steals_release = false;
+            // A remapped hypothetical tap cannot take a release already owed to another hold. Check
+            // that ownership using the tap's previous typed identity. A conflict rejects the tap even if
+            // another release follows; admission must preserve ownership throughout the delivered batch.
+            if event.is_some_and(is_key_release)
+                && let Some(target) = scan.target
+                && let Some(at) = scan.live.iter().position(|hold| hold.0 == target)
+                && scan.live[at].1 != scan.prior_typed
+            {
+                let mut prior = keys.clone();
+                prior[at].1 = scan.prior_typed;
+                if let Some(other) = event.and_then(|event| held_key_of(event, &prior))
+                    && other != at
+                {
+                    steals_release = owner == Some(at);
+                }
+            }
+            let ends_target =
+                event.is_some_and(is_key_release) && owner.is_some_and(|at| at < scan.live.len() && scan.target == Some(scan.live[at].0));
+            if scan.target.is_some() && (event.is_none() || focused_out || ends_target || steals_release) {
+                let Some(parent) = parents.pop() else { break };
+                scan = parent;
+                answer = Some(ends_target && !focused_out && !steals_release);
+                continue;
+            }
+            let Some(event) = event else { break };
+            let mut action = KeyEventAction::Keep;
+            if focused_out {
+                scan.live.clear();
+                scan.released.clear();
+            } else if is_key_event(event) && !(blocked && matches!(event, Event::Key { pressed: true, .. })) {
+                let release = is_key_release(event);
+                if let Some(at) = owner {
+                    if at < scan.live.len() {
+                        if release {
+                            scan.live.remove(at);
+                        }
+                    } else {
+                        let at = at - scan.live.len();
+                        let strong = admits(scan.released[at]);
+                        let new_hold = if release || strong {
+                            strong
+                        } else if !allow_taps {
+                            false
+                        } else if let Some(answer) = answer.take() {
+                            answer
+                        } else if let Some(key) = first_press_key(event, &scan.live) {
+                            let mut child = scan.clone();
+                            let (_, prior_typed) = child.released.remove(at);
+                            // Admission must model the exact hold the incoming press creates. Other released
+                            // records still participate in ownership before any physical fallback.
+                            let typed = match event {
+                                Event::Key { key, .. } => craft_keymap::Key::from_egui(*key).map(craft_keymap::Key::to_egui),
+                                _ => None,
+                            };
+                            child.live.push((key, typed));
+                            child.next += 1;
+                            child.target = Some(key);
+                            child.prior_typed = prior_typed;
+                            parents.push(scan);
+                            scan = child;
+                            continue;
+                        } else {
+                            false
+                        };
+                        if release || new_hold {
+                            scan.released.remove(at);
+                        }
+                        if release || !new_hold {
+                            action = KeyEventAction::Drop;
+                        } else {
+                            action = KeyEventAction::Promote;
+                        }
+                    }
+                }
+                if action != KeyEventAction::Drop {
+                    let mut promoted;
+                    let event = if action == KeyEventAction::Promote {
+                        promoted = event.clone();
+                        start_key_hold(&mut promoted);
+                        &promoted
+                    } else {
+                        event
+                    };
+                    if let Some(hold) = first_press_hold(event, &scan.live) {
+                        scan.live.push(hold);
+                    }
+                }
+            }
+            scan.next += 1;
+            if scan.target.is_none() {
+                plan.push(action);
+                if scan.next == delivered {
+                    delivered_released = scan.released.clone();
+                }
+            }
+        }
+        *released = delivered_released;
+        return plan;
+    }
+}
+
+/// The craft-keymap physical key (or typed key without one) of a press in `event` that matches no live hold.
+/// The repeat flag does not identify a new hold: native auto-repeats can arrive before egui sets that flag.
+pub(crate) fn first_press_key(event: &Event, live: &[(Key, Option<Key>)]) -> Option<Key> {
+    let Event::Key { key, physical_key, pressed: true, .. } = *event else { return None };
+    let key = physical_key.and_then(craft_keymap::Key::from_egui).or_else(|| craft_keymap::Key::from_egui(key))?.to_egui();
+    (!live.iter().any(|(held, _)| *held == key)).then_some(key)
+}
+
+/// The held identity of a press that matches no hold in `live`: its [`first_press_key`] and its typed key as
+/// craft-keymap has it. Explicit repeats add no hold, as in the key stage; a matching live hold also makes the
+/// press a repeat, whatever its repeat flag. Released records
+/// need an injected hold, a current platform down read or a later release in the same input before this identity
+/// starts a new hold.
+pub(crate) fn first_press_hold(event: &Event, live: &[(Key, Option<Key>)]) -> Option<(Key, Option<Key>)> {
+    let held = first_press_key(event, live)?;
+    let Event::Key { key, repeat: false, .. } = *event else { return None };
+    Some((held, craft_keymap::Key::from_egui(key).map(craft_keymap::Key::to_egui)))
+}
+
+/// Marks a press admitted by an injected hold, a current platform down read or a later release in the same input as
+/// a new hold, so the key stage records it even if the platform sets its repeat flag. Returns whether the flag changes.
+pub(crate) fn start_key_hold(event: &mut Event) -> bool {
+    if let Event::Key { pressed: true, repeat, .. } = event {
+        return std::mem::replace(repeat, false);
+    }
+    false
+}
+
+/// Whether `event` is a key press or release.
+pub(crate) fn is_key_event(event: &Event) -> bool {
+    matches!(event, Event::Key { .. })
+}
+
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last
 /// position any pointer event named.
 pub(crate) fn follow_buttons(events: &[Event], down: &mut Vec<egui::PointerButton>, last: &mut Option<Pos2>) {
@@ -1322,4 +1550,55 @@ pub(crate) fn take_tab(ctx: &Context) -> Option<bool> {
         });
         forward
     })
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod key_plan_trials {
+    use super::{KeyEventAction, plan_key_events};
+    use egui::{Event, Key};
+    use std::cell::Cell;
+
+    #[crate::testing::trial]
+    fn recovery_lookahead_bounds_work_and_restarts_consistently() {
+        let keys = [Key::A, Key::B, Key::C, Key::D, Key::E, Key::F, Key::G, Key::H, Key::I, Key::J, Key::K, Key::L];
+        let key_event = |key, pressed| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        for with_tap in [false, true] {
+            let mut events = Vec::new();
+            let mut records: Vec<_> = keys.iter().map(|&key| (key, Some(key))).collect();
+            if with_tap {
+                records.push((Key::Y, Some(Key::Y)));
+                events.extend([key_event(Key::Y, true), key_event(Key::Y, false)]);
+            }
+            events.extend(keys.iter().map(|&key| key_event(key, true)));
+            records.push((Key::Z, Some(Key::Z)));
+            events.extend([key_event(Key::Z, true), key_event(Key::Z, false)]);
+            for delivered in [events.len(), usize::from(with_tap) * 2] {
+                let calls = Cell::new(0);
+                let mut released = records.clone();
+                let borrowed: Vec<_> = events.iter().collect();
+                let plan = plan_key_events(
+                    &borrowed,
+                    delivered,
+                    &[],
+                    &mut released,
+                    |(key, _)| {
+                        calls.set(calls.get() + 1);
+                        key == Key::Z
+                    },
+                    false,
+                );
+                assert!(calls.get() < events.len() * 32, "speculative work must grow with batch size, not key combinations: {}", calls.get());
+                assert!(
+                    plan[..events.len() - 2].iter().all(|action| *action == KeyEventAction::Drop),
+                    "exhaustion must discard every speculative admission, including an earlier completed tap"
+                );
+                assert!(
+                    plan[events.len() - 2] != KeyEventAction::Drop && plan[events.len() - 1] != KeyEventAction::Drop,
+                    "direct admission and its release survive exhaustion"
+                );
+                assert!(released.contains(&(Key::A, Some(Key::A))), "unconfirmed presses keep their released records");
+                assert_eq!(released.contains(&(Key::Z, Some(Key::Z))), delivered < events.len(), "buffered input must not consume saved records");
+            }
+        }
+    }
 }

@@ -1,5 +1,5 @@
-//! `WindowSystem`: the OS calls the window host makes outside egui (desktop pointer, mouse button and modifier state,
-//! pointer warp, monitors). egui-free. `SystemWindows` is the running platform's, `ListingWindows` the running
+//! `WindowSystem`: the OS calls the window host makes outside egui (desktop pointer, mouse button, modifier and key
+//! state, pointer warp, monitors). egui-free. `SystemWindows` is the running platform's, `ListingWindows` the running
 //! platform's with the monitors from a listing the app supplies, `FakeSystem` the scripted implementation for tests.
 
 use craft_behavior::Monitor;
@@ -73,6 +73,16 @@ pub trait WindowSystem: Send + Sync {
     /// does not tell. Read while the OS moves a window for a drag and sends the app no key events.
     fn command_held(&self) -> Option<bool>;
 
+    /// Whether the physical key `name` is down now, or `None` where the platform does not tell or has no such key.
+    /// `name` is the key's name as `egui::Key::name` gives it (`"Space"`, `"A"`, `"Left"`), for the key at that place
+    /// on a US keyboard. On macOS, a key the keypad also types (a digit, Enter, Period, Slash, Minus or Equals) is down
+    /// while either its main key or its keypad key is down, since the key stage holds a keypad press as the key it
+    /// types. Plus reads its keypad key. Read to find a key release the window never receives.
+    fn key_held(&self, name: &str) -> Option<bool> {
+        let _ = name;
+        None
+    }
+
     /// Moves the system pointer to `to` in desktop points. Returns whether the platform moved it.
     fn warp_pointer(&self, to: [f32; 2]) -> bool;
 
@@ -110,8 +120,9 @@ impl WindowSystem for NoWindows {
     }
 }
 
-/// The running platform's services. AppKit tells the pointer, the primary button and Cmd on macOS (with the
-/// `appkit` feature); Windows tells the pointer, the mouse buttons and Ctrl; elsewhere none is told. It warps no pointer and lists no monitors.
+/// The running platform's services. AppKit tells the pointer, the primary button and Cmd on macOS, and Core Graphics
+/// the state of a key (with the `appkit` feature); Windows tells the pointer, the mouse buttons and Ctrl; elsewhere
+/// none is told. It warps no pointer and lists no monitors.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemWindows;
 
@@ -203,6 +214,22 @@ impl WindowSystem for SystemWindows {
         }
     }
 
+    /// Core Graphics tells the state of a key by its virtual key code in the combined session state. A key the keypad
+    /// also types (a digit, Enter, Period, Slash, Minus or Equals) is down while either of its two keys is down.
+    /// Plus reads only its keypad key.
+    fn key_held(&self, name: &str) -> Option<bool> {
+        #[cfg(all(feature = "appkit", target_os = "macos"))]
+        {
+            use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
+            combined_key_state(name, |code| CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, code))
+        }
+        #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+        {
+            let _ = name;
+            None
+        }
+    }
+
     fn warp_pointer(&self, _: [f32; 2]) -> bool {
         false
     }
@@ -210,6 +237,134 @@ impl WindowSystem for SystemWindows {
     fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
     }
+}
+
+/// Whether either macOS key that types `name` is down, or `None` for a name with no main or keypad key.
+#[cfg(any(all(feature = "appkit", target_os = "macos"), test))]
+fn combined_key_state(name: &str, down: impl Fn(u16) -> bool) -> Option<bool> {
+    let (main, keypad) = (mac_key_code(name), mac_keypad_code(name));
+    if main.is_none() && keypad.is_none() {
+        return None;
+    }
+    Some(main.is_some_and(&down) || keypad.is_some_and(down))
+}
+
+/// The macOS virtual key code (`kVK_ANSI_Keypad*`) of the keypad key that types `name`: the key stage
+/// holds a keypad press as the key it types. Plus has no unshifted main key. `None` for a key the keypad does not type.
+#[cfg(any(all(feature = "appkit", target_os = "macos"), test))]
+fn mac_keypad_code(name: &str) -> Option<u16> {
+    Some(match name {
+        "Period" => 0x41,
+        "Plus" => 0x45,
+        "Slash" => 0x4B,
+        "Enter" => 0x4C,
+        "Minus" => 0x4E,
+        "Equals" => 0x51,
+        "0" => 0x52,
+        "1" => 0x53,
+        "2" => 0x54,
+        "3" => 0x55,
+        "4" => 0x56,
+        "5" => 0x57,
+        "6" => 0x58,
+        "7" => 0x59,
+        "8" => 0x5B,
+        "9" => 0x5C,
+        _ => return None,
+    })
+}
+
+/// The macOS virtual key code (`kVK_*` in `HIToolbox/Events.h`) of the physical key `name`, as `egui::Key::name` names
+/// the key at that place on a US keyboard, plus the ISO section key and F16 through F20. `None` for a name with no
+/// fixed main key, including Plus, which only the keypad types without Shift.
+#[cfg(any(all(feature = "appkit", target_os = "macos"), test))]
+fn mac_key_code(name: &str) -> Option<u16> {
+    Some(match name {
+        "A" => 0x00,
+        "S" => 0x01,
+        "D" => 0x02,
+        "F" => 0x03,
+        "H" => 0x04,
+        "G" => 0x05,
+        "Z" => 0x06,
+        "X" => 0x07,
+        "C" => 0x08,
+        "V" => 0x09,
+        "IntlBackslash" => 0x0A,
+        "B" => 0x0B,
+        "Q" => 0x0C,
+        "W" => 0x0D,
+        "E" => 0x0E,
+        "R" => 0x0F,
+        "Y" => 0x10,
+        "T" => 0x11,
+        "1" => 0x12,
+        "2" => 0x13,
+        "3" => 0x14,
+        "4" => 0x15,
+        "6" => 0x16,
+        "5" => 0x17,
+        "Equals" => 0x18,
+        "9" => 0x19,
+        "7" => 0x1A,
+        "Minus" => 0x1B,
+        "8" => 0x1C,
+        "0" => 0x1D,
+        "CloseBracket" => 0x1E,
+        "O" => 0x1F,
+        "U" => 0x20,
+        "OpenBracket" => 0x21,
+        "I" => 0x22,
+        "P" => 0x23,
+        "Enter" => 0x24,
+        "L" => 0x25,
+        "J" => 0x26,
+        "Quote" => 0x27,
+        "K" => 0x28,
+        "Semicolon" => 0x29,
+        "Backslash" => 0x2A,
+        "Comma" => 0x2B,
+        "Slash" => 0x2C,
+        "N" => 0x2D,
+        "M" => 0x2E,
+        "Period" => 0x2F,
+        "Tab" => 0x30,
+        "Space" => 0x31,
+        "Backtick" => 0x32,
+        "Backspace" => 0x33,
+        "Escape" => 0x35,
+        "F17" => 0x40,
+        "F18" => 0x4F,
+        "F19" => 0x50,
+        "F20" => 0x5A,
+        "F5" => 0x60,
+        "F6" => 0x61,
+        "F7" => 0x62,
+        "F3" => 0x63,
+        "F8" => 0x64,
+        "F9" => 0x65,
+        "F11" => 0x67,
+        "F13" => 0x69,
+        "F16" => 0x6A,
+        "F14" => 0x6B,
+        "F10" => 0x6D,
+        "F12" => 0x6F,
+        "F15" => 0x71,
+        "Insert" => 0x72,
+        "Home" => 0x73,
+        "PageUp" => 0x74,
+        "Delete" => 0x75,
+        "F4" => 0x76,
+        "End" => 0x77,
+        "F2" => 0x78,
+        "PageDown" => 0x79,
+        "F1" => 0x7A,
+        "Left" => 0x7B,
+        "Right" => 0x7C,
+        "Down" => 0x7D,
+        "Up" => 0x7E,
+        _ => return None,
+    })
 }
 
 /// How long [`ListingWindows`] uses one listing of the monitors. Placement asks for the monitors several times a frame;
@@ -278,6 +433,10 @@ impl WindowSystem for ListingWindows {
 
     fn command_held(&self) -> Option<bool> {
         SystemWindows.command_held()
+    }
+
+    fn key_held(&self, name: &str) -> Option<bool> {
+        SystemWindows.key_held(name)
     }
 
     fn warp_pointer(&self, to: [f32; 2]) -> bool {
@@ -447,8 +606,8 @@ fn from_edges(left: i32, top: i32, right: i32, bottom: i32) -> Option<([i32; 2],
     Some(([left, top], [width, height]))
 }
 
-/// A scripted system: the pointer, the button and modifier state and the monitors are set by the test, warps are
-/// recorded.
+/// A scripted system: the pointer, the button, modifier and key state and the monitors are set by the test, warps and
+/// key reads are recorded.
 #[derive(Debug, Default)]
 pub struct FakeSystem {
     state: Mutex<FakeState>,
@@ -460,6 +619,10 @@ struct FakeState {
     buttons: Option<HeldButtons>,
     discards: usize,
     command: Option<bool>,
+    /// The keys reported down, by name; `None` where the platform does not tell.
+    keys: Option<Vec<String>>,
+    /// The count of key state reads.
+    key_reads: usize,
     monitors: Vec<Monitor>,
     warps: Vec<[f32; 2]>,
 }
@@ -488,6 +651,16 @@ impl FakeSystem {
     /// Sets whether the command modifier is down; `None` where the platform does not tell.
     pub fn set_command_held(&self, held: Option<bool>) {
         self.with(|state| state.command = held);
+    }
+
+    /// Sets the keys the test system reports down, by their `egui::Key::name`; `None` where the platform does not tell.
+    pub fn set_keys_held(&self, held: Option<&[&str]>) {
+        self.with(|state| state.keys = held.map(|keys| keys.iter().map(|key| (*key).to_owned()).collect()));
+    }
+
+    /// The count of key state reads ([`WindowSystem::key_held`]) so far.
+    pub fn key_reads(&self) -> usize {
+        self.with(|state| state.key_reads)
     }
 
     /// Sets the monitors.
@@ -525,6 +698,13 @@ impl WindowSystem for FakeSystem {
         self.with(|state| state.command)
     }
 
+    fn key_held(&self, name: &str) -> Option<bool> {
+        self.with(|state| {
+            state.key_reads += 1;
+            state.keys.as_ref().map(|keys| keys.iter().any(|key| key == name))
+        })
+    }
+
     fn warp_pointer(&self, to: [f32; 2]) -> bool {
         self.with(|state| {
             state.warps.push(to);
@@ -540,7 +720,42 @@ impl WindowSystem for FakeSystem {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeldButtons, physical_buttons};
+    use super::{HeldButtons, combined_key_state, mac_key_code, mac_keypad_code, physical_buttons};
+
+    /// A digit or Enter stays down while either its main key or its keypad key is down, and is up when both are up.
+    /// Plus reads only its keypad key, and a name with no key has no state even if the reader reports keys down.
+    #[test]
+    fn mac_key_state_combines_main_and_keypad_keys() {
+        for (name, main, keypad) in [("8", 0x1C, 0x5B), ("Enter", 0x24, 0x4C)] {
+            assert_eq!(combined_key_state(name, |code| code == main), Some(true), "the main key alone holds {name}");
+            assert_eq!(combined_key_state(name, |code| code == keypad), Some(true), "the keypad key alone holds {name}");
+            assert_eq!(combined_key_state(name, |_| false), Some(false), "both keys are up for {name}");
+        }
+        assert_eq!(combined_key_state("Plus", |code| code == 0x45), Some(true));
+        assert_eq!(combined_key_state("Plus", |_| false), Some(false));
+        assert_eq!(combined_key_state("no key", |_| true), None);
+    }
+
+    /// A key's macOS code is the one of its US place, whatever the layout types there (`kVK_ANSI_Y` and `kVK_ANSI_Z`
+    /// are the keys a German layout swaps); a name with no fixed key, such as a typed symbol, has none. A digit or
+    /// Enter also has the keypad key that types it. The ISO section key and extended function keys have fixed places,
+    /// and Plus has only a keypad key that types it without Shift.
+    #[test]
+    fn mac_key_codes_follow_us_key_places() {
+        assert_eq!(mac_key_code("Space"), Some(0x31));
+        assert_eq!(mac_key_code("Y"), Some(0x10));
+        assert_eq!(mac_key_code("Z"), Some(0x06));
+        assert_eq!(mac_key_code("Left"), Some(0x7B));
+        assert_eq!(mac_key_code("IntlBackslash"), Some(0x0A));
+        assert_eq!(mac_key_code("F16"), Some(0x6A));
+        assert_eq!(mac_key_code("F17"), Some(0x40));
+        assert_eq!(mac_key_code("F20"), Some(0x5A));
+        assert_eq!((mac_key_code("Plus"), mac_keypad_code("Plus")), (None, Some(0x45)));
+        assert_eq!(mac_key_code(""), None);
+        assert_eq!((mac_key_code("8"), mac_keypad_code("8")), (Some(0x1C), Some(0x5B)));
+        assert_eq!((mac_key_code("Enter"), mac_keypad_code("Enter")), (Some(0x24), Some(0x4C)));
+        assert_eq!(mac_keypad_code("Space"), None);
+    }
 
     #[test]
     fn physical_buttons_map_to_held_buttons_and_follow_the_swap_setting() {
