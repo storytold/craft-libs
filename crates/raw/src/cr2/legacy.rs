@@ -5,7 +5,7 @@ use crate::shared::{active_rows, white_from_data_sourced};
 use crate::{
     BlackLevel, Camera, Cfa, ColorData, Limits, Mode, OpcodeLists, Orientation, RawData, RawError, RawFormat, RawImage, Rect, Result, ljpeg,
 };
-use craft_tiff::{Ifd, Tiff, Value, makernote, tags as t};
+use craft_tiff::{ByteOrder, FieldType, Ifd, Tiff, directory_entries, entry_span, tags as t};
 
 const RAW_OFFSET: u16 = 0x0081;
 const RAW_END: u16 = 0x0082;
@@ -19,6 +19,54 @@ pub(crate) struct Layout<'a> {
     wb: Option<[f32; 3]>,
 }
 
+/// This is a classic TIFF directory with file-relative values. Keep the
+/// original base for the WB table, but do not let the directory borrow
+/// bytes beyond the Exif field. Only the two LONGs refer outside the note.
+fn sensor_note<'a>(bytes: &'a [u8], exif: &Ifd, order: ByteOrder) -> Option<(&'a [u8], Option<[f32; 3]>)> {
+    let e = exif.get(t::MAKER_NOTE)?;
+    if e.field_type() != FieldType::Undefined {
+        return None;
+    }
+    let limit = usize::try_from(e.offset).ok()?.checked_add(e.count())?;
+    let bounded = bytes.get(..limit)?;
+    let dir = directory_entries(bounded, e.offset, order, false, usize::MAX).ok()?;
+    if dir.declared() != dir.read() as u64 {
+        return None;
+    }
+    let mut start = None;
+    let mut end = None;
+    let mut wb = None;
+    for pos in dir.positions() {
+        match order.read_u16(bounded, pos)? {
+            tag @ (RAW_OFFSET | RAW_END) => {
+                let span = entry_span(bounded, pos, order, false, 0)?;
+                if span.field_type != FieldType::Long || span.count != 1 {
+                    return None;
+                }
+                let slot = if tag == RAW_OFFSET { &mut start } else { &mut end };
+                if slot.replace(order.read_u32(bounded, pos + 8)? as usize).is_some() {
+                    return None;
+                }
+            }
+            WB_TABLE => {
+                // The first of the 24 records starts with as-shot RGB.
+                if let Some(span) = entry_span(bounded, pos, order, false, 0)
+                    && span.field_type == FieldType::Short
+                    && span.count == 24 * 24
+                    && span.start >= e.offset
+                {
+                    let at = span.start as usize;
+                    let green = f32::from(order.read_u16(bounded, at + 2)?);
+                    wb = wb_from_levels(f32::from(order.read_u16(bounded, at)?), green, green, f32::from(order.read_u16(bounded, at + 4)?));
+                }
+            }
+            _ => {}
+        }
+    }
+    // 0082 is the absolute start of the following preview, not a length.
+    Some((bytes.get(start?..end.unwrap_or(bytes.len()))?, wb))
+}
+
 pub(crate) fn layout<'a>(tiff: &Tiff, bytes: &'a [u8]) -> Option<Layout<'a>> {
     let root = tiff.ifds.first()?;
     if root.u16(t::PHOTOMETRIC)? != t::photometric::RGB || root.u16(t::SAMPLES_PER_PIXEL)? != 3 {
@@ -30,30 +78,15 @@ pub(crate) fn layout<'a>(tiff: &Tiff, bytes: &'a [u8]) -> Option<Layout<'a>> {
     if pw <= root.u32(t::IMAGE_WIDTH)? || ph <= root.u32(t::IMAGE_LENGTH)? {
         return None;
     }
-    let e = exif.get(t::MAKER_NOTE)?;
-    let mn = makernote::parse_makernote(bytes, e.offset, e.count() as u64, tiff.order, "Canon")?;
-    let start = usize::try_from(mn.ifd.u64(RAW_OFFSET)?).ok()?;
-    // Despite the name RawDataLength, 0082 points to the start of
-    // the following JPEG preview. On the older layout it is absent.
-    let end = if mn.ifd.contains(RAW_END) { usize::try_from(mn.ifd.u64(RAW_END)?).ok()? } else { bytes.len() };
-    let stream = bytes.get(start..end)?;
-    let (width, rows, 2, 12) = ljpeg::frame_info(stream).ok()? else { return None };
+    let (stream, wb) = sensor_note(bytes, exif, tiff.order)?;
+    let (width, rows, 2, 12) = ljpeg::complete_frame_info(stream).ok()? else { return None };
     let height = rows * 2;
-    // At least one Huffman bit per sample, even for a constant frame.
-    if (stream.len() as u64) * 8 < width as u64 * height as u64 {
-        return None;
-    }
     let (pw, ph) = (pw as usize, ph as usize);
     if !width.is_multiple_of(2) || pw > width || ph > height {
         return None;
     }
     // Preserve the GRBG phase at the picture origin.
     let crop = Rect::new(((width - pw) / 2) & !1, ((height - ph) / 2) & !1, pw, ph);
-    // First record of the 24 presets is as-shot RGB (unity green).
-    let wb = match mn.ifd.value(WB_TABLE) {
-        Some(Value::Short(v)) if v.len() == 24 * 24 => wb_from_levels(v[0] as f32, v[1] as f32, v[1] as f32, v[2] as f32),
-        _ => None,
-    };
     Some(Layout { stream, width, height, crop, wb })
 }
 

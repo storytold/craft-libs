@@ -98,6 +98,21 @@ fn byte_mosaic(root: &Ifd) -> Option<&Ifd> {
     })
 }
 
+/// The two previews can share samples with one another (the green
+/// thumbnail plane is IFD0), but neither is part of the sensor strip.
+fn overlaps_preview(root: &Ifd, raw: &Ifd, start: u64, end: u64) -> bool {
+    std::iter::once(root).chain(&root.sub_ifds).any(|i| {
+        if i.offset == raw.offset {
+            return false;
+        }
+        let (Some(offsets), Some(counts)) = (i.value(t::STRIP_OFFSETS), i.value(t::STRIP_BYTE_COUNTS)) else {
+            return false;
+        };
+        (0..offsets.count().min(counts.count()))
+            .any(|k| matches!((offsets.get_u64(k),counts.get_u64(k)),(Some(off),Some(n)) if off < end && start < off.saturating_add(n)))
+    })
+}
+
 fn byte_image(bytes: &[u8], root: &Ifd, raw: &Ifd, w: usize, h: usize, mode: Mode) -> Result<RawImage> {
     let bad = || RawError::Corrupt("invalid Kodak byte mosaic".into());
     let Some(craft_tiff::Value::Short(curve)) = root.value(RESPONSE_CURVE) else { return Err(bad()) };
@@ -106,7 +121,9 @@ fn byte_image(bytes: &[u8], root: &Ifd, raw: &Ifd, w: usize, h: usize, mode: Mod
     }
     let n = w * h;
     let off = usize::try_from(raw.u64(t::STRIP_OFFSETS).ok_or_else(bad)?).map_err(|_| bad())?;
-    if raw.get(t::STRIP_OFFSETS).is_none_or(|e| e.count() != 1)
+    if off < 8
+        || [t::FILL_ORDER, t::SAMPLE_FORMAT, t::PREDICTOR].iter().any(|&tag| raw.contains(tag) && raw.u16(tag) != Some(1))
+        || raw.get(t::STRIP_OFFSETS).is_none_or(|e| e.count() != 1)
         || raw.get(t::STRIP_BYTE_COUNTS).is_none_or(|e| e.count() != 1)
         || raw.u64(t::STRIP_BYTE_COUNTS) != Some(n as u64)
         || n > isize::MAX as usize / 2
@@ -114,6 +131,9 @@ fn byte_image(bytes: &[u8], root: &Ifd, raw: &Ifd, w: usize, h: usize, mode: Mod
         return Err(bad());
     }
     let src = bytes.get(off..).and_then(|s| s.get(..n)).ok_or_else(bad)?;
+    if overlaps_preview(root, raw, off as u64, (off + n) as u64) {
+        return Err(bad());
+    }
     let data = if mode == Mode::Full { src.iter().map(|&v| curve[v as usize]).collect() } else { Vec::new() };
     // Two light-shielded columns at either edge. The response curve
     // already maps the masked pedestal to zero.

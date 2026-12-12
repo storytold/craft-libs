@@ -72,6 +72,11 @@ fn canon_two_rows_per_scanline_and_absolute_end() {
     assert!(decode(&canon(&cut, true, 24)).is_err());
     let mut file = canon(&stream, true, 24);
     let offset = Tiff::parse(&file).unwrap().exif().unwrap().get(t::MAKER_NOTE).unwrap().offset as usize;
+    // Leave all the data in place, including EOI and the following
+    // preview. The exclusive bound alone must stop the entropy reader.
+    let end = u32::from_le_bytes(file[offset + 22..offset + 26].try_into().unwrap());
+    file[offset + 22..offset + 26].copy_from_slice(&(end - 1).to_le_bytes());
+    assert!(decode(&file).is_err());
     file[offset + 22..offset + 26].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(decode(&file).is_err());
     assert!(decode(&canon(&stream, true, 33)).is_err());
@@ -79,6 +84,10 @@ fn canon_two_rows_per_scanline_and_absolute_end() {
 }
 
 fn kodak(table: Vec<u16>, data: Vec<u8>, planar: bool) -> Vec<u8> {
+    kodak_with_tag(table, data, planar, None)
+}
+
+fn kodak_with_tag(table: Vec<u16>, data: Vec<u8>, planar: bool, extra: Option<u16>) -> Vec<u8> {
     let mut root = image(4, 2, 1, vec![vec![55; 8]]);
     root.set(t::MAKE, Value::Ascii("KODAK".into()));
     root.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![1]));
@@ -89,6 +98,9 @@ fn kodak(table: Vec<u16>, data: Vec<u8>, planar: bool) -> Vec<u8> {
         root.add_sub_ifd(preview);
     }
     let mut sensor = image(32, 16, 1, vec![data]);
+    if let Some(tag) = extra {
+        sensor.set(tag, Value::Short(vec![2]));
+    }
     sensor.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![0]));
     root.add_sub_ifd(sensor);
     TiffWriter::new(ByteOrder::Little, false).write(&[root]).unwrap()
@@ -172,4 +184,78 @@ fn public_sensor_buffers() {
         }
         assert_eq!(format!("{:x}", digest.finalize()), hash);
     }
+}
+
+#[test]
+fn canon_respects_the_declared_note_extent() {
+    let stream = ljpeg::encode(&[1024; 512], 32, 8, 2, 12, 1, 0);
+    let mut bytes = canon(&stream, true, 24);
+    let exif = Tiff::parse(&bytes).unwrap().exif().unwrap().offset as usize;
+    let dir = craft_tiff::directory_entries(&bytes, exif as u64, ByteOrder::Little, false, 3).unwrap();
+    let at = dir.positions().find(|&i| bytes[i..i + 2] == t::MAKER_NOTE.to_le_bytes()).unwrap();
+    // Neither the start nor end field belongs to the shortened note.
+    bytes[at + 4..at + 8].copy_from_slice(&8u32.to_le_bytes());
+    assert!(probe_info(&bytes).is_err());
+    assert!(decode(&bytes).is_err());
+}
+
+#[test]
+fn canon_accepts_marker_fill_without_swallowing_another_scan() {
+    let pixels = [1024; 512];
+    let mut stream = ljpeg::encode(&pixels, 32, 8, 2, 12, 1, 0);
+    stream.insert(stream.len() - 2, 0xff);
+    assert_eq!(decode(&canon(&stream, true, 24)).unwrap().data, RawData::U16(pixels.to_vec()));
+    let last = stream.len() - 1;
+    stream[last] = 0xda;
+    stream.extend([0xff, 0xd9]);
+    assert!(decode(&canon(&stream, true, 24)).is_err());
+}
+
+#[test]
+fn canon_probe_and_decode_agree_on_unsupported_restart_intervals() {
+    let mut stream = ljpeg::encode(&[1024; 512], 32, 8, 2, 12, 1, 0);
+    stream.splice(2..2, [0xff, 0xdd, 0, 4, 0, 1]);
+    let bytes = canon(&stream, true, 24);
+    assert!(decode(&bytes).is_err());
+    assert!(probe_info(&bytes).is_err());
+}
+
+#[test]
+fn kodak_sensor_cannot_alias_the_previews() {
+    let bytes = kodak((0..256).collect(), vec![7; 512], true);
+    let tiff = Tiff::parse(&bytes).unwrap();
+    let root = &tiff.ifds[0];
+    let at = root.sub_ifds[1].get(t::STRIP_OFFSETS).unwrap().offset as usize;
+    for off in [0, root.u32(t::STRIP_OFFSETS).unwrap(), root.sub_ifds[0].u32(t::STRIP_OFFSETS).unwrap()] {
+        let mut broken = bytes.clone();
+        broken[at..at + 4].copy_from_slice(&off.to_le_bytes());
+        assert!(decode(&broken).is_err(), "offset {off}");
+        assert!(probe_info(&broken).is_err());
+    }
+}
+
+#[test]
+fn kodak_requires_plain_unsigned_codes() {
+    for tag in [t::FILL_ORDER, t::SAMPLE_FORMAT, t::PREDICTOR] {
+        let file = kodak_with_tag((0..256).collect(), vec![7; 512], true, Some(tag));
+        assert!(decode(&file).is_err(), "{tag}");
+        assert!(probe_info(&file).is_err());
+    }
+}
+
+#[test]
+fn canon_ignores_a_white_balance_pointer_outside_the_note() {
+    let stream = ljpeg::encode(&[1024; 512], 32, 8, 2, 12, 1, 0);
+    let mut file = canon(&stream, true, 24);
+    let at = Tiff::parse(&file).unwrap().exif().unwrap().get(t::MAKER_NOTE).unwrap().offset as usize;
+    // Replace the optional preview offset with a complete, plausible WB
+    // table stored beyond the end of the note.
+    let ptr = file.len() as u32;
+    file[at + 14..at + 16].copy_from_slice(&0xa4u16.to_le_bytes());
+    file[at + 16..at + 18].copy_from_slice(&3u16.to_le_bytes());
+    file[at + 18..at + 22].copy_from_slice(&576u32.to_le_bytes());
+    file[at + 22..at + 26].copy_from_slice(&ptr.to_le_bytes());
+    file.extend([1024u16, 512, 768].repeat(192).into_iter().flat_map(u16::to_le_bytes));
+    assert_eq!(probe_info(&file).unwrap().wb_multipliers, None);
+    assert_eq!(decode(&file).unwrap().wb_multipliers, None);
 }
