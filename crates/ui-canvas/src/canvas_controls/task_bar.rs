@@ -97,6 +97,10 @@ pub struct TaskBar<'a> {
     hang: Hang<'a>,
     place: Bind<'a, TaskBarPlace>,
     rows: Vec<PanelRow>,
+    /// Sets the host actions above a separator and Hide, Reset, Pin in the More menu, in the given order.
+    /// Selecting one reports its index through [`TaskBarOutput::leading_action_index`]. An empty list keeps the default menu.
+    #[prop]
+    leading_more_actions: Vec<Label>,
     /// Which bar this is: the task bar, a bar over a selection, or a fixed bar.
     #[prop]
     kind: TaskBarKind,
@@ -201,6 +205,10 @@ pub struct TaskBarOutput {
     pub response: Response,
     /// Hide bar was picked from the More menu.
     pub hide: bool,
+    /// One of the host's leading actions was picked from the More menu.
+    pub leading_action: bool,
+    /// The zero-based index of the host's picked leading action, if any.
+    pub leading_action_index: Option<usize>,
     /// The bar's rect on screen.
     pub rect: Rect,
     /// The bar closed: an outside press, Escape or its anchor going. The caller stops showing it.
@@ -232,6 +240,7 @@ impl TaskBarCx<'_> {
 /// A row of the More menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuPick {
+    Leading(usize),
     Hide,
     Reset,
     Pin,
@@ -246,6 +255,7 @@ struct MoreMenu {
     pinned: bool,
     /// The host's rows, after the bar's own.
     rows: Vec<PanelRow>,
+    leading_actions: Vec<Label>,
     placed: bool,
     pick: Option<MenuPick>,
 }
@@ -259,13 +269,31 @@ impl MoreMenu {
         let words = Arc::clone(&self.words);
         let more = IconButton::new(IconId::new("more")).popup(PopupKind::Menu).label(words.task_bar_more.clone()).show(ui);
         let mut pick = None;
-        let rows = [
+        let mut rows = [
             (MenuPick::Hide, "eye_off", &words.task_bar_hide, false),
             (MenuPick::Pin, "pin", &words.task_bar_pin, self.pinned),
             (MenuPick::Reset, "reset", &words.task_bar_reset, false),
         ];
+        let leading = &self.leading_actions;
+        if !leading.is_empty() {
+            // Leading actions use Hide, Reset, Pin regardless of the default menu order.
+            rows.sort_unstable_by_key(|(row, ..)| match row {
+                MenuPick::Hide => 0,
+                MenuPick::Reset => 1,
+                MenuPick::Pin => 2,
+                MenuPick::Leading(_) => 3,
+            });
+        }
         let host = &self.rows;
         let _ = Menu::new(words.task_bar_more.clone()).opened_by(&more, Trigger::Click).align(Align::End).show(ui, |ui, _| {
+            for (index, label) in leading.iter().enumerate() {
+                if MenuItem::new(label.clone()).show(ui).ran {
+                    pick = Some(MenuPick::Leading(index));
+                }
+            }
+            if !leading.is_empty() {
+                Divider::horizontal().show(ui);
+            }
             for (row, icon, name, checked) in rows {
                 if MenuItem::new(name.clone()).icon(IconSpec::svg(IconId::new(icon))).check(checked).show(ui).ran {
                     pick = Some(row);
@@ -297,6 +325,7 @@ impl<'a> TaskBar<'a> {
             hang: Hang::Points(anchor),
             place,
             rows: Vec::new(),
+            leading_more_actions: Vec::new(),
             kind: TaskBarKind::Task,
             side: None,
             align: Align::Center,
@@ -328,6 +357,7 @@ impl<'a> TaskBar<'a> {
             hang,
             place: Bind::given(Mixed::Same(TaskBarPlace::default())),
             rows: Vec::new(),
+            leading_more_actions: Vec::new(),
             kind,
             side: None,
             align: Align::Center,
@@ -357,6 +387,12 @@ impl<'a> TaskBar<'a> {
         self
     }
 
+    /// Puts a host action above a separator and Hide, Reset, Pin in the More menu.
+    /// Selecting it sets [`TaskBarOutput::leading_action`].
+    pub fn leading_more_action(self, label: impl Into<Label>) -> Self {
+        self.leading_more_actions(vec![label.into()])
+    }
+
     /// Hangs the bar on `side` of the anchor's screen bounds, aligned by `align`, in place of the kind's side (below
     /// for the task bar, above for a selection bar) and centred.
     pub fn side(mut self, side: Side, align: Align) -> Self {
@@ -372,6 +408,7 @@ impl<'a> TaskBar<'a> {
             hang,
             mut place,
             rows,
+            leading_more_actions,
             kind,
             side,
             align,
@@ -427,7 +464,15 @@ impl<'a> TaskBar<'a> {
             TaskBarKind::Task | TaskBarKind::Fixed => layer_overlay(&held, hung.as_ref(), area, movable),
         };
         let layer = TaskBarLayer::new(label, overlay, shows, kind);
-        let mut menu = MoreMenu { words: Arc::clone(&words), offered: movable && more_menu, pinned: held.pinned, rows, placed: false, pick: None };
+        let mut menu = MoreMenu {
+            words: Arc::clone(&words),
+            offered: movable && more_menu,
+            pinned: held.pinned,
+            rows,
+            leading_actions: leading_more_actions,
+            placed: false,
+            pick: None,
+        };
         // Only the task bar moves, so only it starts with the grip.
         let grip = movable.then(|| words.task_bar_move.clone());
         let mut shown = layer.show(ui, |ui, layer| {
@@ -473,8 +518,18 @@ impl<'a> TaskBar<'a> {
                 let _ = shown.settle(|cx, _| place.reborrow().write(cx, &event));
             }
         }
-        let output =
-            TaskBarOutput { response: shown.output.response, hide: pick == Some(MenuPick::Hide), rect, closed: shown.output.closed.is_some() };
+        let leading_action_index = match pick {
+            Some(MenuPick::Leading(index)) => Some(index),
+            _ => None,
+        };
+        let output = TaskBarOutput {
+            response: shown.output.response,
+            hide: pick == Some(MenuPick::Hide),
+            leading_action: leading_action_index.is_some(),
+            leading_action_index,
+            rect,
+            closed: shown.output.closed.is_some(),
+        };
         match shown.inner {
             Some(bar) => Inner { output, inner: bar.inner, settle: bar.settle },
             None => Inner { output, inner: None, settle: None },
