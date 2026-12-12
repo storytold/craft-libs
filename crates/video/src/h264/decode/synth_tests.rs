@@ -1850,6 +1850,10 @@ enum Mb {
     IntraByPcm,
     /// I_PCM with the samples of `random_mb` from this seed.
     Pcm(u32),
+    /// An mb_type outside Table 7-13: decoding fails in this macroblock.
+    Invalid,
+    /// Nothing: the slice ends before this macroblock, which must be its last.
+    Missing,
 }
 
 /// A CAVLC P slice of an MBAFF frame from pair `p.first_mb`: per pair its field flag and its two
@@ -1871,9 +1875,13 @@ fn mbaff_inter_slice_nal(p: &Pic, pairs: &[(bool, [Mb; 2])]) -> Vec<u8> {
             _ => w.write_ue(0),
         };
         for (k, mb) in mbs.into_iter().enumerate() {
-            if let Mb::Skip = mb {
-                run += 1;
-                continue;
+            match mb {
+                Mb::Skip => {
+                    run += 1;
+                    continue;
+                }
+                Mb::Missing => continue,
+                _ => {}
             }
             w.write_ue(run);
             run = 0;
@@ -1881,7 +1889,8 @@ fn mbaff_inter_slice_nal(p: &Pic, pairs: &[(bool, [Mb; 2])]) -> Vec<u8> {
                 w.write_bit(field);
             }
             match mb {
-                Mb::Skip => {}
+                Mb::Skip | Mb::Missing => {}
+                Mb::Invalid => w.write_ue(31),
                 Mb::Mvd(x, y) | Mb::Ref(_, x, y) => {
                     w.write_ue(0); // P_L0_16x16
                     let ri = if let Mb::Ref(r, ..) = mb { r } else { 0 };
@@ -2025,6 +2034,44 @@ fn mbaff_deblocking_idc2_stops_at_slices() {
         stream.extend(mbaff_inter_slice_nal(&p, &DEBLOCK_PAIRS[..2]));
         stream.extend(mbaff_inter_slice_nal(&Pic { first_mb: 2, ..p }, &DEBLOCK_PAIRS[2..]));
         check_mbaff_deblocking(&stream, want, &format!("synth_mbaff_deblock_idc{idc}"));
+    }
+}
+
+/// A macroblock whose syntax turns out to be damaged is left out of the deblocking filter like one
+/// that its slice never reached: the bottom macroblock of pair 0 fails or is missing, pair 1 beside
+/// it and pair 4 under it come in another slice, and both pictures are the same outside pair 0
+/// (whose undecoded macroblock holds whatever the picture buffer held).
+#[test]
+fn mbaff_edges_to_a_failed_macroblock_are_not_filtered() {
+    let (i_frame, _) = smooth_mbaff_i_frame();
+    let picture = |pair: (bool, [Mb; 2]), rest: &[(bool, [Mb; 2])], threads: usize| {
+        let mut stream = interlaced_sps_with(77, true);
+        stream.extend(pps(false, false));
+        stream.extend(i_frame.clone());
+        let p = Pic { frame_num: 1, ref_idc: 2, poc_lsb: Some(4), qp_delta: 12, ..Default::default() };
+        stream.extend(mbaff_inter_slice_nal(&p, &[pair]));
+        stream.extend(mbaff_inter_slice_nal(&Pic { first_mb: 1, ..p }, rest));
+        let mut dec = Decoder::with_threads(threads);
+        // (the error of the failed slice comes instead of the pictures, which stay queued)
+        let mut out = dec.decode(&stream, 0).unwrap_or_default();
+        out.extend(dec.flush());
+        assert_eq!(out.len(), 2);
+        let blank = |plane: &mut [u8], (w, pw, ph): (usize, usize, usize)| plane.chunks_mut(w).take(ph).for_each(|l| l[..pw].fill(0));
+        let mut p = out.remove(1);
+        blank(&mut p.y, (MB_W * 16, 16, 32));
+        blank(&mut p.u, (MB_W * 8, 8, 16));
+        blank(&mut p.v, (MB_W * 8, 8, 16));
+        (p.y, p.u, p.v)
+    };
+    for field in [false, true] {
+        for other in [false, true] {
+            let rest = [(other, [Mb::Mvd(4, 2), Mb::Mvd(0, 6)]); PAIRS - 1];
+            let with = |bottom: Mb, threads| picture((field, [Mb::Mvd(-4, 0), bottom]), &rest, threads);
+            let missing = with(Mb::Missing, 1);
+            for threads in [1, 3] {
+                assert!(with(Mb::Invalid, threads) == missing, "failed pair field {field}, others field {other}, threads {threads}");
+            }
+        }
     }
 }
 

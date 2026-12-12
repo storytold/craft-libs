@@ -73,7 +73,7 @@ impl<T: Pixel> SliceDecoder<'_, T> {
             } else {
                 self.decode_mb_cabac(&mut c)?;
             }
-            self.pic.mb_done(addr)?;
+            self.finish_mb(addr)?;
             ensure!(!c.overrun(), "CABAC read past end of slice data");
             if c.decode_terminate() == 1 {
                 break;
@@ -128,7 +128,7 @@ impl<T: Pixel> SliceDecoder<'_, T> {
                 } else {
                     self.decode_mb_cabac(c)?;
                 }
-                self.pic.mb_done(m)?;
+                self.finish_mb(m)?;
                 ensure!(!c.overrun(), "CABAC read past end of slice data");
             }
             if c.decode_terminate() == 1 {

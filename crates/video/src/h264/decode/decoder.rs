@@ -825,13 +825,17 @@ fn run_job_t<T: Pixel>(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, 
 fn decode_slice<T: Pixel>(s: &SliceJob, pic: &mut PicState<T>) -> Result<()> {
     pic.field_poc = s.field_poc;
     let mut sd = SliceDecoder::new(&s.sh, &s.pps, &s.sps, pic, &s.refs, &s.ls)?;
-    if s.pps.entropy_coding_mode {
+    let result = if s.pps.entropy_coding_mode {
         sd.decode_cabac(&s.rbsp)
     } else {
         let mut r = BitReader::new(&s.rbsp);
         r.seek_bits(s.sh.header_bits);
         sd.decode_cavlc(&mut r)
+    };
+    if result.is_err() {
+        sd.drop_unfinished();
     }
+    result
 }
 
 /// A stored picture as a reference of a frame: the frame itself, or a field pair woven. A

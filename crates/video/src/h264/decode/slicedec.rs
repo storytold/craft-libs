@@ -354,6 +354,9 @@ pub struct SliceDecoder<'a, T> {
     pub mb_addr: usize,
     pub mb_x: usize,
     pub mb_y: usize,
+    /// Macroblocks started and not finished: the current one and, in an MBAFF frame, the other one
+    /// of its pair once its flags are being read.
+    open: [Option<usize>; 2],
     /// Neighbouring macroblocks A (left), B (above), C (above right), D (above left) when available:
     /// the macroblocks covering luma locations (-1, 0), (0, -1), (16, -1) and (-1, -1) (6.4.11.1).
     pub nb: [Option<usize>; 4],
@@ -565,6 +568,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
             mb_addr: 0,
             mb_x: 0,
             mb_y: 0,
+            open: [None; 2],
             nb: [None; 4],
             mbaff,
             field: sh.field_pic,
@@ -653,6 +657,27 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
             self.pic.mbs[addr] = MbState { slice_num: sn, field: self.field, ..MbState::default() };
         }
         self.mv_done = 0;
+        self.open[self.open_slot()] = Some(addr);
+    }
+
+    fn open_slot(&self) -> usize {
+        usize::from(self.mbaff && self.mb_y % 2 == 1)
+    }
+
+    /// The current macroblock (raster address `addr`) is reconstructed.
+    pub fn finish_mb(&mut self, addr: usize) -> Result<()> {
+        self.open[self.open_slot()] = None;
+        self.pic.mb_done(addr)
+    }
+
+    /// After an error: the macroblocks it left unfinished count as never reached, so that the
+    /// deblocking filter does not touch the finished macroblocks beside them.
+    pub fn drop_unfinished(&mut self) {
+        for addr in self.open.iter_mut().filter_map(Option::take) {
+            if let Some(m) = self.pic.mbs.get_mut(addr) {
+                *m = MbState::default();
+            }
+        }
     }
 
     /// The macroblock covering luma location (xn, yn) relative to the current macroblock's
@@ -2007,7 +2032,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
                 for _ in 0..run {
                     self.start_mb(addr, field);
                     self.decode_skip()?;
-                    self.pic.mb_done(addr)?;
+                    self.finish_mb(addr)?;
                     addr += 1;
                 }
                 if run > 0 && !r.more_rbsp_data() {
@@ -2018,7 +2043,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
             self.pic.reserve_mbs(1)?;
             self.start_mb(addr, field);
             self.decode_mb_cavlc(r)?;
-            self.pic.mb_done(addr)?;
+            self.finish_mb(addr)?;
             addr += 1;
             if !r.more_rbsp_data() {
                 break;
@@ -2074,7 +2099,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
                     let m = self.mbaff_raster(addr);
                     self.start_mb(m, field);
                     self.decode_skip()?;
-                    self.pic.mb_done(m)?;
+                    self.finish_mb(m)?;
                     addr += 1;
                 }
                 if run > 0 && !r.more_rbsp_data() {
@@ -2089,7 +2114,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
             let m = self.mbaff_raster(addr);
             self.start_mb(m, field);
             self.decode_mb_cavlc(r)?;
-            self.pic.mb_done(m)?;
+            self.finish_mb(m)?;
             addr += 1;
             if !r.more_rbsp_data() {
                 break;
