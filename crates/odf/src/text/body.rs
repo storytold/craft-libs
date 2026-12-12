@@ -943,6 +943,9 @@ impl Body<'_> {
         if let Some(c) = look.contextual {
             p.extra.get_or_insert_with(Default::default).contextual_spacing = Some(c);
         }
+        if let Some(direction) = look.direction {
+            p.extra.get_or_insert_with(Default::default).text_direction = Some(direction);
+        }
         if look.rtl == Some(true) {
             p.extra.get_or_insert_with(Default::default).bidi = Some(true);
         }

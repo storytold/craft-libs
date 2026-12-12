@@ -102,3 +102,21 @@ fn unknown_writing_modes_run_across() {
     );
     assert_eq!(cell_directions(&d), [TextDirection::Horizontal]);
 }
+
+#[test]
+fn paragraph_direction_is_written_as_a_writing_mode() {
+    use craft_wordmodel::{Path, StoryRef, props::ParagraphTextDirection::*};
+    let mut doc = Document::from_text("up\ndown\nleft\nplain");
+    for (i, dir) in [BtLrV, TbRl, TbLrV, LrTb].into_iter().enumerate() {
+        doc.para_mut(StoryRef::Body, &Path::top(i)).unwrap().props.text_direction = Some(dir);
+    }
+    let bytes = export_model(&doc).unwrap();
+    let xml = content_of(&bytes);
+    let back = import(&bytes).unwrap();
+    let turns: Vec<_> =
+        back.body.iter().filter_map(|b| b.as_para()).map(|p| back.styles.resolve_para(&p.props).text_direction.map(|dir| dir.turn())).collect();
+    assert_eq!(turns, [Some(TextDirection::Up), Some(TextDirection::Down), Some(TextDirection::DownLeftToRight), Some(TextDirection::Horizontal)]);
+    for attr in [r#"loext:writing-mode="bt-lr""#, r#"style:writing-mode="tb-rl""#, r#"style:writing-mode="tb-lr""#] {
+        assert!(xml.contains(attr), "{xml}");
+    }
+}

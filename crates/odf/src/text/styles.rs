@@ -313,6 +313,7 @@ struct StyleInfo {
     contextual: Option<bool>,
     /// `style:writing-mode` of a paragraph style: right to left or not.
     rtl: Option<bool>,
+    direction: Option<craft_wordmodel::props::ParagraphTextDirection>,
     /// A drop cap (§17.9 `style:drop-cap`): lines it spans and its distance from the text.
     drop_cap: Option<(u8, f32)>,
     /// How its lines break across pages: `fo:keep-together` (`always`: kept together),
@@ -453,6 +454,7 @@ pub(super) struct ParaLook {
     pub(super) contextual: Option<bool>,
     /// Right to left (`style:writing-mode`).
     pub(super) rtl: Option<bool>,
+    pub(super) direction: Option<craft_wordmodel::props::ParagraphTextDirection>,
     /// A drop cap: lines it spans (2–10) and its distance from the text, points.
     pub(super) drop_cap: Option<(u8, f32)>,
     /// Lines kept together, widow and orphan control, a page break after it, hyphenation.
@@ -993,9 +995,16 @@ fn paragraph_properties(a: &Attrs, s: &mut StyleInfo) {
         s.contextual = Some(c.trim() == "true");
     }
     // `page` (the page's direction) is left to the section.
-    match get(a, "style:writing-mode").map(str::trim) {
-        Some("rl-tb" | "rl" | "tb-rl") => s.rtl = Some(true),
-        Some("lr-tb" | "lr" | "tb-lr") => s.rtl = Some(false),
+    use craft_wordmodel::props::ParagraphTextDirection as Dir;
+    let mode = get(a, "loext:writing-mode").or_else(|| get(a, "style:writing-mode")).map(str::trim);
+    match mode {
+        Some(horizontal @ ("rl-tb" | "rl" | "lr-tb" | "lr")) => {
+            s.rtl = Some(matches!(horizontal, "rl-tb" | "rl"));
+            s.direction = Some(Dir::LrTb);
+        }
+        Some("tb-rl" | "tb") => s.direction = Some(Dir::TbRl),
+        Some("tb-lr") => s.direction = Some(Dir::TbLrV),
+        Some("bt-lr") => s.direction = Some(Dir::BtLr),
         _ => {}
     }
     if let Some(bg) = get(a, "fo:background-color") {
@@ -1724,6 +1733,7 @@ impl Styles {
             shading: s.para_shading.flatten(),
             contextual: s.contextual,
             rtl: s.rtl,
+            direction: s.direction,
             ..Default::default()
         };
         let name = s.display.clone().unwrap_or_else(|| odt.replace("_20_", " "));
@@ -1790,7 +1800,10 @@ impl Styles {
         let borders = own().find_map(|(_, s)| s.para_borders).filter(|b| b.takes_room());
         let shading = own().find_map(|(_, s)| s.para_shading).flatten();
         let contextual = own().find_map(|(_, s)| s.contextual);
-        let rtl = own().find_map(|(_, s)| s.rtl);
+        // A nearer horizontal mode cancels inherited vertical flow and vice versa.
+        let mode = own().find(|(_, s)| s.direction.is_some());
+        let rtl = mode.and_then(|(_, s)| s.rtl);
+        let direction = mode.and_then(|(_, s)| s.direction);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
         let keep_lines = own().find_map(|(_, s)| s.keep_lines);
         let widow_control = own().find_map(|(_, s)| s.widow_control);
@@ -1815,6 +1828,7 @@ impl Styles {
             named,
             contextual,
             rtl,
+            direction,
             tab_origin,
             drop_cap,
             keep_lines,

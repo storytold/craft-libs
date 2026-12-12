@@ -325,6 +325,19 @@ fn para_attrs(p: &Para, spaced: bool) -> String {
     if p.page_break {
         css.push("break-before:page;page-break-before:always".to_string());
     }
+    if let Some(dir) = p.extra.as_ref().and_then(|x| x.text_direction) {
+        use craft_wordmodel::props::ParagraphTextDirection::*;
+        css.push(
+            match dir {
+                LrTb | LrTbV | Tb | TbV => "writing-mode:horizontal-tb",
+                TbRl | Rl => "writing-mode:sideways-rl",
+                TbRlV | RlV => "writing-mode:vertical-rl",
+                TbLr | TbLrV | LrV => "writing-mode:vertical-lr",
+                BtLr | BtLrV | Lr => "writing-mode:sideways-lr",
+            }
+            .into(),
+        );
+    }
     if let Some(bg) = p.extra.as_ref().and_then(|x| x.shading) {
         css.push(format!("background-color:#{}", bg.hex()));
     }
@@ -438,12 +451,22 @@ fn table_html(t: &FTable, out: &mut String, depth: usize) {
             if let Some(w) = c.width {
                 css.push(format!("width:{w:.2}pt"));
             }
+            use craft_wordmodel::props::TextDirection;
+            match c.direction {
+                TextDirection::Horizontal => {}
+                TextDirection::Down => css.push("writing-mode:sideways-rl".into()),
+                TextDirection::DownLeftToRight => css.push("writing-mode:vertical-lr".into()),
+                TextDirection::Up => css.push("writing-mode:sideways-lr".into()),
+            }
             if let Some(s) = c.shading {
                 css.push(format!("background-color:#{}", s.hex()));
             }
             let single = match c.blocks.as_slice() {
                 [FBlock::Para(p)]
-                    if p.kind == Kind::Normal && p.list.is_none() && !p.page_break && p.extra.as_ref().and_then(|x| x.shading).is_none() =>
+                    if p.kind == Kind::Normal
+                        && p.list.is_none()
+                        && !p.page_break
+                        && !p.extra.as_ref().is_some_and(|x| x.shading.is_some() || x.text_direction.is_some()) =>
                 {
                     Some(p)
                 }

@@ -434,9 +434,17 @@ impl Writer {
         if let Some(c) = p.extra.as_ref().and_then(|x| x.contextual_spacing) {
             props.push_str(&format!(" style:contextual-spacing=\"{c}\""));
         }
-        if p.extra.as_ref().and_then(|x| x.bidi) == Some(true) {
-            props.push_str(" style:writing-mode=\"rl-tb\"");
-        }
+        // A vertical writing mode determines line progression independently of bidi.
+        use craft_wordmodel::props::TextDirection;
+        let rtl = p.extra.as_ref().and_then(|x| x.bidi) == Some(true);
+        props.push_str(match p.extra.as_ref().and_then(|x| x.text_direction).map(|d| d.turn()) {
+            Some(TextDirection::Down) => r#" style:writing-mode="tb-rl""#,
+            Some(TextDirection::DownLeftToRight) => r#" style:writing-mode="tb-lr""#,
+            Some(TextDirection::Up) => r#" loext:writing-mode="bt-lr""#,
+            _ if rtl => r#" style:writing-mode="rl-tb""#,
+            Some(TextDirection::Horizontal) => r#" style:writing-mode="lr-tb""#,
+            None => "",
+        });
         // How its lines break across pages (§20.247, §20.251, §20.250).
         if p.extra.as_ref().and_then(|x| x.keep_lines) == Some(true) {
             props.push_str(" fo:keep-together=\"always\"");
