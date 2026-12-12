@@ -23,6 +23,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `PanelSpec::limits`. A minimized group, a group the host's `group_view` shows and a `host_body` panel are not
   measured, and a stepped column (one with steps and a valid `PanelSpec::grid`) keeps the widths of its steps.
 
+### craft-layers: a Selected filter type
+
+- `FilterBy::Selected`, after Smart Object in `FilterBy::ALL` and the filter bar's type select ("Selected", no
+  controls), lists the selected layers without the artboards and groups that hold them, also inside closed groups. It
+  is always active, so with nothing selected it lists no row. `LayerFilter::lists` reads the current selection; an app
+  that keeps the set selected when the type was picked answers from it in `LayerTree::listed`. `FilterBy::ALL` is now
+  an array of 11, and a bar or panel that offers the default types now offers Selected too.
+
 ### X11 tool windows stay off the taskbar
 
 - Repinned egui at `131f0f905fe8836407e92f2d7a3628133e2bcb6e`, the head of egui's `next` branch and

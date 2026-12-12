@@ -29,8 +29,7 @@ use egui::{Response, Ui};
 use super::panel::LayerSelect;
 use super::tree::{LayerInfo, LayerKind, LayerPart, LayerTree};
 
-/// What the Layers panel filters by: the filter bar's type select, Photoshop's types in its order
-/// (Selected waits for the feature that needs it).
+/// What the Layers panel filters by: the filter bar's type select, Photoshop's types in its order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, MemoProps)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -50,6 +49,8 @@ pub enum FilterBy {
     Color,
     /// Smart objects by source, toggled with three buttons.
     SmartObject,
+    /// The selected layers, without the groups that hold them; no controls.
+    Selected,
     /// The artboards that hold the selected layers; no controls.
     Artboard,
     /// Every group with its contents; no controls.
@@ -60,7 +61,7 @@ pub enum FilterBy {
 
 impl FilterBy {
     /// Every type, in the type select's order.
-    pub const ALL: [FilterBy; 10] = [
+    pub const ALL: [FilterBy; 11] = [
         FilterBy::Kind,
         FilterBy::Name,
         FilterBy::Effect,
@@ -68,6 +69,7 @@ impl FilterBy {
         FilterBy::Attribute,
         FilterBy::Color,
         FilterBy::SmartObject,
+        FilterBy::Selected,
         FilterBy::Artboard,
         FilterBy::Group,
         FilterBy::Objects,
@@ -517,7 +519,7 @@ impl Default for LayerFilter {
 }
 
 impl LayerFilter {
-    /// Whether the panel is filtered. As Photoshop, Effect, Mode, Attribute, Color, Artboard and
+    /// Whether the panel is filtered. As Photoshop, Effect, Mode, Attribute, Color, Selected, Artboard and
     /// Group always filter (by Bevel & Emboss, Normal, Visible and no colour at first); Kind and
     /// Smart Object only once a toggle is on, Name only once the trimmed text is not empty, Objects once
     /// something is ticked or the name is not blank.
@@ -528,7 +530,9 @@ impl LayerFilter {
             FilterBy::Kind => !self.kinds.is_empty(),
             FilterBy::Name => !self.name.trim().is_empty(),
             FilterBy::SmartObject => !self.smart.is_empty(),
-            FilterBy::Effect | FilterBy::Mode | FilterBy::Attribute | FilterBy::Color | FilterBy::Artboard | FilterBy::Group => true,
+            FilterBy::Effect | FilterBy::Mode | FilterBy::Attribute | FilterBy::Color | FilterBy::Selected | FilterBy::Artboard | FilterBy::Group => {
+                true
+            }
             FilterBy::Objects => !self.objects.is_empty() || !self.states.is_empty() || !self.name.trim().is_empty(),
         }
     }
@@ -551,7 +555,7 @@ impl LayerFilter {
     /// Effect: `effect` is one of its [`effect_kinds`](LayerInfo::effect_kinds). Mode:
     /// `info.blend_key == mode`. Attribute: [`LayerAttribute::shows`]. Color: its label is
     /// `color`. Smart Object: its [`smart`](LayerInfo::smart) source is toggled on (Missing lists
-    /// none here). Artboard and Group read the tree, so this lists every layer for them; use
+    /// none here). Selected, Artboard and Group read the tree, so this lists every layer for them; use
     /// [`LayerFilter::lists`]. Objects: one of the ticked `objects` and one of the ticked `states` (each
     /// group takes every row while nothing is ticked in it) and the name, all AND-ed.
     pub fn shows(&self, info: &LayerInfo) -> bool {
@@ -571,7 +575,7 @@ impl LayerFilter {
                 Some(SmartSource::Embedded) => self.smart.contains(&SmartKind::Embedded),
                 None => false,
             },
-            FilterBy::Artboard | FilterBy::Group => true,
+            FilterBy::Selected | FilterBy::Artboard | FilterBy::Group => true,
             FilterBy::Objects => {
                 (self.objects.is_empty() || self.objects.iter().any(|object| object.matches(info)))
                     && (self.states.is_empty() || self.states.iter().any(|state| state.matches(info)))
@@ -585,7 +589,10 @@ impl LayerFilter {
     /// group here, but the groups inside it are). Artboard: the layer is in the outermost artboard
     /// of a selected layer; every layer while nothing is selected or a selected layer is in no
     /// artboard. It reads the selection for each layer, so an app with large trees computes the
-    /// artboards once in its own `listed`. Every other type: [`LayerFilter::shows`].
+    /// artboards once in its own `listed`. Selected: the layer is selected now; an app that keeps
+    /// the layers selected when the type was picked (so a click on a listed row does not
+    /// change what is listed), answers from that set in its own `listed`. Every other type:
+    /// [`LayerFilter::shows`].
     pub fn lists<T: LayerTree + ?Sized>(&self, tree: &T, id: &T::Id) -> bool {
         // pc: crates/ui-egui/src/panels/layer_filter_ui/group.rs `listed`, layer_filter_ui.rs `board_rows`.
         match self.by {
@@ -606,6 +613,7 @@ impl LayerFilter {
                     _ => true,
                 }
             }
+            FilterBy::Selected => tree.selection().layers.contains(id),
             _ => self.shows(&tree.info(id)),
         }
     }
@@ -686,6 +694,7 @@ craft_ui::words! {
         attribute: "layerFilterBar.attribute" = "Attribute";
         color: "layerFilterBar.color" = "Color";
         smart_objects: "layerFilterBar.smartObjects" = "Smart Object";
+        selected: "layerFilterBar.selected" = "Selected";
         artboard: "layerFilterBar.artboard" = "Artboard";
         group: "layerFilterBar.group" = "Group";
         objects: "layerFilterBar.objects" = "Objects";
@@ -765,7 +774,7 @@ craft_ui::words! {
 }
 
 /// PhotoCraft's filter row: the type select (Kind, Name, Effect, Mode, Attribute, Color, Smart
-/// Object, Artboard, Group), then that type's controls.
+/// Object, Selected, Artboard, Group), then that type's controls.
 ///
 /// ```ignore
 /// let out = LayerFilterBar::new(Bind::bound(&mut ui_state.layer_filter)).blend_modes(&modes).show(ui);
@@ -781,7 +790,7 @@ craft_ui::words! {
 /// - **Mode**: a [`Select`] with `blend_modes` (the layer modes, without Pass Through: a group set
 ///   to Pass Through is never listed by Mode).
 /// - **Smart Object**: three icon toggle buttons in [`SmartKind::ALL`] order, as Kind's.
-/// - **Artboard**, **Group**: no controls.
+/// - **Selected**, **Artboard**, **Group**: no controls.
 /// - **Objects**: a search field and a Filter button whose popover ticks object kinds and row states;
 ///   Clear All unticks both. The type select shows only when more than one type is offered.
 /// - **Keyboard**: each control is its own Tab stop; a select opens with Space or Alt+Down.
@@ -977,8 +986,8 @@ impl<'a> LayerFilterBar<'a> {
                     ];
                     toggles(ui, &kinds, smart_salt, &mut next.smart);
                 }
-                // The selected layers pick the artboards; Group lists every group.
-                FilterBy::Artboard | FilterBy::Group => {}
+                // Selected lists the selection; the selected layers pick the artboards; Group lists every group.
+                FilterBy::Selected | FilterBy::Artboard | FilterBy::Group => {}
                 FilterBy::Objects => {
                     let mut field =
                         TextField::search(words.search_layers.clone(), Bind::given(current.name.clone())).placeholder(words.search_all.clone());
@@ -1043,6 +1052,7 @@ fn type_label(by: FilterBy, words: &LayerFilterWords) -> &Label {
         FilterBy::Attribute => &words.attribute,
         FilterBy::Color => &words.color,
         FilterBy::SmartObject => &words.smart_objects,
+        FilterBy::Selected => &words.selected,
         FilterBy::Artboard => &words.artboard,
         FilterBy::Group => &words.group,
         FilterBy::Objects => &words.objects,

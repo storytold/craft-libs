@@ -93,6 +93,28 @@ fn artboard_and_group_filters_keep_each_group_open_or_closed() {
     assert_eq!(rig.rows(), ["Oak"], "Name lists a match inside a closed group");
 }
 
+/// storytold/photocraft#10882: Selected, picked in the type select, lists the selected layers alone, without the
+/// artboard and group that hold them, also inside a closed group; with nothing selected it lists none.
+#[trial]
+fn the_selected_filter_lists_the_selection_without_its_holders() {
+    let mut rig = rig(|_| {});
+    let select = rig.fixture.by_label("Filter type").expect("the type select is shown");
+    rig.fixture.click(&select);
+    rig.fixture.idle(3);
+    let entry = rig.fixture.by_label("Selected").expect("Selected is offered");
+    rig.fixture.click(&entry);
+    rig.fixture.idle(3);
+    assert_eq!(rig.filter.borrow().by, FilterBy::Selected);
+    assert_eq!(rig.rows(), ["Oak"], "the selected Oak, not the Cover artboard or the Trees group holding it");
+    let trees = rig.id("Trees");
+    rig.tree.borrow_mut().layer_mut(trees).open = false;
+    rig.fixture.idle(3);
+    assert_eq!(rig.rows(), ["Oak"], "a selected layer in a closed group is listed");
+    rig.tree.borrow_mut().selection = LayerSelection::default();
+    rig.fixture.idle(3);
+    assert!(rig.rows().is_empty(), "nothing selected: no rows, {:?}", rig.rows());
+}
+
 /// Empty, Not Empty and Missing list what the app's `listed` says.
 #[trial]
 fn the_app_decides_what_only_it_knows() {
