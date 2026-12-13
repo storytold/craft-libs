@@ -4,7 +4,7 @@ use craft_behavior::Axis;
 use craft_behavior::geometry::{SnapKind, SnapKinds, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{ParamCurve as _, Point, Rect, Vec2};
 use craft_behavior::{CanvasView, EditEvent};
-use craft_draw::geometry::shape::ShapeGeometry;
+use craft_draw::geometry::shape::{BoxSnap, ShapeGeometry};
 use craft_draw::ui::shape::VectorMode;
 use craft_draw::ui::shape_drag::{
     BoxConstraint, BoxConstraints, CreateShapeDialog, CreateShapeOptions, CreatedShape, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind,
@@ -50,6 +50,11 @@ impl Shapes {
         let mut fixture = ToolFixture::with_snap("Shape", tool, room_view, snap, |_, _| {});
         fixture.fixture().frame(Vec::new());
         Shapes { fixture, log: Vec::new() }
+    }
+
+    fn with_box_snap(mut self, snap: BoxSnap) -> Self {
+        self.fixture.tool_mut().box_snap(snap);
+        self
     }
 
     fn sync(&mut self) {
@@ -136,6 +141,70 @@ impl Shapes {
 }
 
 const PRESS: Point = Point::new(100.0, 100.0);
+
+/// Pixel-grid shape boxes expand all four measured edges, and the preview/readout geometry is
+/// the geometry that release commits. Every box-framed shape uses the same box contract.
+#[trial]
+fn pixel_grid_shape_boxes_snap_outward_for_preview_and_commit() {
+    for kind in [
+        ShapeKind::Rectangle,
+        ShapeKind::RoundedRectangle,
+        ShapeKind::Ellipse,
+        ShapeKind::Triangle,
+        ShapeKind::Polygon,
+        ShapeKind::Star,
+        ShapeKind::Custom,
+    ] {
+        let snap = Snap::new(std::sync::Arc::new(SnapTargets::new()), SnapOptions::default()).whole_pixels(true);
+        let mut tool = ShapeDragTool::new();
+        tool.options(ShapeDragOptions::new(kind)).box_snap(BoxSnap::Outward);
+        let fixture = ToolFixture::with_snap("Shape", tool, room_view, snap, |_, _| {});
+        let mut shapes = Shapes { fixture, log: Vec::new() };
+        let from = Point::new(373.833, 266.5);
+        let to = Point::new(424.167, 288.833);
+        shapes.drag(from, to, Modifiers::NONE);
+        let expected = Rect::new(373.0, 266.0, 425.0, 289.0);
+        assert_eq!(shapes.proposed().map(|shape| shape.bounds()), Some(expected), "{kind:?} preview includes all fractional edges");
+        assert_eq!(shapes.committed_box(), Some(expected), "{kind:?} commit matches its preview");
+    }
+}
+
+/// The geometry-aware pixel policy still honors canvas targets before it expands the box edges.
+#[trial]
+fn outward_box_snapping_keeps_canvas_targets_without_point_rounding() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 374.5, SnapKind::Guide));
+    let snap = Snap::new(std::sync::Arc::new(targets), SnapOptions::default()).whole_pixels(true);
+    let mut tool = ShapeDragTool::new();
+    tool.options(ShapeDragOptions::new(ShapeKind::Rectangle)).box_snap(BoxSnap::Outward);
+    let fixture = ToolFixture::with_snap("Shape", tool, room_view, snap, |_, _| {});
+    let mut shapes = Shapes { fixture, log: Vec::new() };
+    shapes.drag(Point::new(373.833, 266.5), Point::new(424.167, 288.833), Modifiers::NONE);
+    assert_eq!(
+        shapes.committed_box(),
+        Some(Rect::new(374.0, 266.0, 425.0, 289.0)),
+        "the guide's fractional location is honored before outward edge snapping"
+    );
+}
+
+/// Fractional/off-grid mode preserves fractional edges while the default nearest mode stays
+/// backward-compatible; reversing drag direction does not change outward containment.
+#[trial]
+fn shape_box_snap_modes_preserve_fractional_and_nearest_contracts() {
+    let from = Point::new(373.833, 266.5);
+    let to = Point::new(424.167, 288.833);
+    let mut outward = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle)).with_box_snap(BoxSnap::Outward);
+    outward.drag(to, from, Modifiers::NONE);
+    assert_eq!(outward.committed_box(), Some(Rect::new(373.0, 266.0, 425.0, 289.0)), "reversed drag still contains the measured box");
+
+    let mut fractional = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle)).with_box_snap(BoxSnap::Fractional);
+    fractional.drag(from, to, Modifiers::NONE);
+    assert_eq!(fractional.committed_box(), Some(Rect::new(from.x, from.y, to.x, to.y)), "off-grid mode retains fractions");
+
+    let mut nearest = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
+    nearest.drag(from, to, Modifiers::NONE);
+    assert_eq!(nearest.committed_box(), Some(Rect::new(374.0, 267.0, 424.0, 289.0)), "default preserves independent origin and size rounding");
+}
 
 /// A ⇧ Line drag snaps onto the axis within 30° of it, keeping the offset along it and at least a pixel long, and
 /// onto the diagonal at the shorter offset past that; the drag's last proposal is the line it commits.

@@ -186,15 +186,36 @@ pub struct BoxRule {
     pub ratio: Option<(f64, f64)>,
 }
 
-/// The box a drag from `start` to `end` draws under `rule`, in whole pixels, or `None` when a side is under
-/// [`MIN_SIDE`].
+/// How a shape-tool box is aligned to whole pixels.
+///
+/// The default preserves the existing independent rounding of its origin and size. Hosts can
+/// choose outward edges for pixel-grid drawing or preserve fractional edges when pixel snapping
+/// is disabled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BoxSnap {
+    /// Round the top left and size independently to the nearest pixel (the existing behavior).
+    #[default]
+    Nearest,
+    /// Expand the box to the first and last whole-pixel edges that contain it.
+    Outward,
+    /// Keep the box's exact fractional edges.
+    Fractional,
+}
+
+/// The box a drag from `start` to `end` draws under `rule`, or `None` when a side is under [`MIN_SIDE`].
 ///
 /// - `fixed` (both sides finite and above 0): that size at the release; `square` and `ratio` do not apply.
 /// - `square`: both sides take the drag's shorter extent, each keeping its direction.
 /// - `ratio` (both parts finite and above 0): the largest box of that ratio inside the (squared) drag.
 /// - `from_centre`: `start` is the centre; the box is twice the extent.
-/// - The top left and the size round to whole pixels, as PhotoCraft rounds `[x, y, w, h]`.
+/// - The default [`BoxSnap::Nearest`] rounds the top left and size independently, as PhotoCraft rounds `[x, y, w, h]`.
 pub fn box_drag(start: Point, end: Point, rule: BoxRule) -> Option<Rect> {
+    box_drag_with_snap(start, end, rule, BoxSnap::Nearest)
+}
+
+/// [`box_drag`] with a host-selected pixel alignment policy.
+pub fn box_drag_with_snap(start: Point, end: Point, rule: BoxRule, snap: BoxSnap) -> Option<Rect> {
     // pc: crates/ui-egui/src/tools/vector_ui/shapes.rs `drag_box` (⇧: `m = w.abs().min(h.abs())` with the
     // signs kept, #13222; ⌥: origin `start - (w, h)`, size doubled; the Rectangle gear's Fixed Size and
     // Proportional, #13343), `shape_geometry` (`[x0.min(x0 + w).round(), …, w.abs().round(), …]`;
@@ -214,7 +235,15 @@ pub fn box_drag(start: Point, end: Point, rule: BoxRule) -> Option<Rect> {
         }
         if rule.from_centre { (start.x - w, start.y - h, w * 2.0, h * 2.0) } else { (start.x, start.y, w, h) }
     };
-    let (x, y, w, h) = (x0.min(x0 + w).round(), y0.min(y0 + h).round(), w.abs().round(), h.abs().round());
+    let (left, top, right, bottom) = (x0.min(x0 + w), y0.min(y0 + h), x0.max(x0 + w), y0.max(y0 + h));
+    let (x, y, w, h) = match snap {
+        BoxSnap::Nearest => (left.round(), top.round(), w.abs().round(), h.abs().round()),
+        BoxSnap::Outward => {
+            let (x, y, right, bottom) = (left.floor(), top.floor(), right.ceil(), bottom.ceil());
+            (x, y, right - x, bottom - y)
+        }
+        BoxSnap::Fractional => (left, top, right - left, bottom - top),
+    };
     (w >= MIN_SIDE && h >= MIN_SIDE).then(|| Rect::new(x, y, x + w, y + h))
 }
 

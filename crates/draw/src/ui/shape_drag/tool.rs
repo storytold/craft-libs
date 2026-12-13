@@ -15,7 +15,7 @@ use kurbo::{Point, Vec2};
 
 use super::words::ShapeDragWords;
 use super::{BoxConstraint, ShapeDragEvent, ShapeDragOptions, ShapeDragRules, ShapeFrame, ShapeKind};
-use crate::geometry::shape::{BoxRule, MIN_SIDE, RadialFrame, SIDES, ShapeGeometry, box_drag, equilateral_in, line_drag};
+use crate::geometry::shape::{BoxRule, BoxSnap, MIN_SIDE, RadialFrame, SIDES, ShapeGeometry, box_drag_with_snap, equilateral_in, line_drag};
 use crate::ui::shape::VectorMode;
 
 /// The flattening tolerance of the outline being drawn, in screen points.
@@ -59,6 +59,8 @@ pub struct ShapeDragTool {
     rules: ShapeDragRules,
     /// What the press and the pointer snap to.
     snap: SnapKinds,
+    /// Pixel alignment for rectangular shape boxes; default keeps the historic nearest behavior.
+    box_snap: BoxSnap,
     preview: bool,
     path_options: Option<PathOptionsSettings>,
     events: Vec<ShapeDragEvent>,
@@ -73,6 +75,7 @@ impl Default for ShapeDragTool {
             options: ShapeDragOptions::default(),
             rules: ShapeDragRules::default(),
             snap: SnapKinds::ALL,
+            box_snap: BoxSnap::Nearest,
             preview: true,
             path_options: None,
             events: Vec::new(),
@@ -135,6 +138,13 @@ impl ShapeDragTool {
     /// [`PHOTOSHOP_SNAP`](Self::PHOTOSHOP_SNAP) for Photoshop's.
     pub fn snapping(&mut self, kinds: SnapKinds) -> &mut Self {
         self.snap = kinds;
+        self
+    }
+
+    /// Pixel alignment for rectangular shape boxes. Lines and radial-frame shapes keep their
+    /// existing point snapping. The default is [`BoxSnap::Nearest`].
+    pub fn box_snap(&mut self, snap: BoxSnap) -> &mut Self {
+        self.box_snap = snap;
         self
     }
 
@@ -213,7 +223,7 @@ impl ShapeDragTool {
             fixed: (c.constraint == BoxConstraint::FixedSize).then(|| pair(c.fixed)).flatten(),
             ratio: (c.constraint == BoxConstraint::Proportional).then(|| pair(c.ratio)).flatten(),
         };
-        let rect = box_drag(drag.start, drag.at, rule)?;
+        let rect = box_drag_with_snap(drag.start, drag.at, rule, drag.box_snap)?;
         Some(match o.kind {
             ShapeKind::Rectangle if o.corner_radius > 0.0 => ShapeGeometry::Rect { rect, radii },
             ShapeKind::Rectangle => ShapeGeometry::Rect { rect, radii: [0.0; 4] },
@@ -234,7 +244,8 @@ impl ShapeDragTool {
             self.drag = Some(drag);
             return;
         };
-        let at = cx.snap_to(space.view.to_doc(pos), self.snap);
+        let point = space.view.to_doc(pos);
+        let at = if drag.box_snap == BoxSnap::Nearest { cx.snap_to(point, self.snap) } else { cx.snap_to_without_pixel_rounding(point, self.snap) };
         if !at.is_finite() {
             self.drag = Some(drag);
             return;
@@ -299,7 +310,9 @@ impl CanvasTool for ShapeDragTool {
         // `shape_dialog::is_click` opens the dialog).
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let options = self.options;
-        let origin = cx.snap_to(space.view.to_doc(pointer.pos), self.snap);
+        let box_snap = if options.kind == ShapeKind::Line || self.radial(options.kind) { BoxSnap::Nearest } else { self.box_snap };
+        let point = space.view.to_doc(pointer.pos);
+        let origin = if box_snap == BoxSnap::Nearest { cx.snap_to(point, self.snap) } else { cx.snap_to_without_pixel_rounding(point, self.snap) };
         // pc: crates/ui-egui/src/dialogs/shape_dialog.rs `is_tool_click` (#13340).
         let click_slop = if options.kind == ShapeKind::Rectangle && options.mode == VectorMode::Shape { 1.0 } else { cx.slop };
         self.next = self.next.next();
@@ -307,6 +320,7 @@ impl CanvasTool for ShapeDragTool {
             id: self.next,
             label: Arc::from(cx.words::<ShapeDragWords>().draw.as_str()),
             options,
+            box_snap,
             press: pointer.pos,
             click_slop,
             origin,
