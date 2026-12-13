@@ -562,3 +562,50 @@ pub(crate) fn register_hover_keys(ctx: &Context, id: Id, keys: HoverKeys) {
         }
     });
 }
+
+#[cfg(feature = "suite")]
+pub(crate) mod hold_mnemonic_tests {
+    use super::{MenuKey, take_menu_keys};
+    use crate::runtime::focus;
+    use craft_host::target::Os;
+    use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use crate::runtime::frame::take_output;
+    use crate::testing::focus::key_release;
+    use crate::testing::input::key_press;
+    use crate::testing::{Frames, trial};
+    use std::cell::RefCell;
+
+    #[trial]
+    fn eligible_alt_letter_hold_reaches_the_dispatcher_before_a_menu_mnemonic() {
+        const HELD: &str = "holdMnemonicTrial.command";
+        const DELAY: f64 = 0.3;
+        let alt = egui::Modifiers { alt: true, ..egui::Modifiers::NONE };
+        let chord = Binding::parse("Hold Alt+K").expect("the trial's chord parses");
+        let defs = vec![CommandDef::new(HELD, "Hold", Scope::app()).with_default(chord)];
+        let catalog = AppCatalog::new(defs, 1).expect("the trial's catalog is valid");
+        let input = CommandInput::new().catalog(catalog).holds(Some(DELAY));
+
+        for os in [Os::Windows, Os::Linux] {
+            let mut frames = Frames::new();
+            crate::testing::windows::set_os(&frames.ctx, os);
+            frames.commands(input.clone());
+            let seen = RefCell::new(Vec::new());
+            let bar = egui::Id::unique("holdMnemonicTrial.menu");
+            let mut show = |ui: &mut egui::Ui| {
+                focus::register_menu_bar(ui.ctx(), bar, false, false);
+                seen.borrow_mut().extend(take_menu_keys(ui.ctx()));
+            };
+            frames.idle(3, &mut show);
+            frames.frame(vec![egui::Event::ModifiersChanged(alt), key_press(egui::Key::K, alt)], &mut show);
+            assert!(take_output(&frames.ctx).fired.is_empty(), "{os:?}: a short press cannot fire the hold");
+            frames.advance(DELAY * 2.0);
+            frames.idle(2, &mut show);
+            let fired = take_output(&frames.ctx).fired;
+            assert_eq!(fired.iter().map(|event| event.command.id.as_str()).collect::<Vec<_>>(), [HELD], "{os:?}: the menu bar must yield to the hold");
+            assert!(!seen.borrow().contains(&MenuKey::Letter('K')), "{os:?}: the held letter must not open a menu");
+            frames.frame(vec![key_release(egui::Key::K, alt), egui::Event::ModifiersChanged(egui::Modifiers::NONE)], &mut show);
+            frames.frame(vec![egui::Event::ModifiersChanged(alt), key_press(egui::Key::F, alt)], &mut show);
+            assert!(seen.borrow().contains(&MenuKey::Letter('F')), "{os:?}: an unbound Alt letter must still reach the menu bar");
+        }
+    }
+}
