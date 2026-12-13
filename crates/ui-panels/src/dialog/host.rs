@@ -92,11 +92,23 @@ pub trait StackDialog: Any + Send {
     /// Answers OK as a click on the default button would, without drawing: runs what OK runs
     /// (storing remembered values) and returns the answer. `None` when OK is disabled, the answer
     /// is one the dialog offers no enabled button for (a prompt's choice), or the dialog has no
-    /// programmatic OK (the default). A dialog that holds its OK files the answer as its button
-    /// does and returns `None` ([`held_state`](StackDialog::held_state) is then `Waiting`); once the app
-    /// accepted the held OK, it returns the held answer. Used by [`DialogHost::confirm`].
+    /// programmatic OK (the default). A dialog that holds its OK files the answer as its button does and returns
+    /// `None` ([`held_state`](StackDialog::held_state) is then `Waiting`). If [`confirms_accepted`](Self::confirms_accepted)
+    /// is true, confirm returns the held answer once the app accepts it. [`DialogHost::confirm`] calls this method.
     fn confirm(&mut self, _ctx: &Context) -> Option<Self::Result> {
         None
+    }
+
+    /// Confirms from the host's UI scope, with [`DialogHost::key_env`] values for this dialog's
+    /// [`look_key`](Self::look_key), when the host finishes a hidden dialog with an accepted answer.
+    fn confirm_in(&mut self, ui: &Ui) -> Option<Self::Result> {
+        self.confirm(ui.ctx())
+    }
+
+    /// Whether [`confirm_in`](Self::confirm_in) can finish the accepted answer without showing the dialog.
+    /// The default leaves accepted answers for [`show`](Self::show).
+    fn confirms_accepted(&self) -> bool {
+        false
     }
 
     /// Where the dialog's held OK stands; `None` (the default) for a dialog whose OK holds nothing now.
@@ -275,6 +287,8 @@ trait AnyStackDialog: Send {
     fn look_key(&self) -> Option<String>;
     fn instance(&self) -> Option<DialogId>;
     fn confirm_erased(&mut self, ctx: &Context) -> Option<Box<dyn Any + Send>>;
+    fn confirm_in_erased(&mut self, ui: &Ui) -> Option<Box<dyn Any + Send>>;
+    fn confirms_accepted(&self) -> bool;
     fn held_state(&self) -> Option<HeldOk>;
     fn canvas(&self) -> Option<egui::Id>;
     fn json_fields(&self) -> Option<Value>;
@@ -325,6 +339,14 @@ impl<D: StackDialog> AnyStackDialog for D {
 
     fn confirm_erased(&mut self, ctx: &Context) -> Option<Box<dyn Any + Send>> {
         self.confirm(ctx).map(|result| Box::new(DialogResult::Ok(result)) as Box<dyn Any + Send>)
+    }
+
+    fn confirm_in_erased(&mut self, ui: &Ui) -> Option<Box<dyn Any + Send>> {
+        self.confirm_in(ui).map(|result| Box::new(DialogResult::Ok(result)) as Box<dyn Any + Send>)
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        StackDialog::confirms_accepted(self)
     }
 
     fn held_state(&self) -> Option<HeldOk> {
@@ -508,6 +530,25 @@ pub struct OpenDialog {
     pub fields: Option<Value>,
 }
 
+/// One open dialog's opening, without its fields ([`DialogHost::openings`]): tells apart dialogs that share an id.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Opening {
+    /// The id the `_by_id` calls take.
+    pub id: DialogId,
+    /// The number of this opening, distinct for every open on the host ([`open_serial`](DialogHost::open_serial) gives
+    /// it for the newest opening of an id).
+    pub serial: u64,
+    /// The serial of the opening it was opened from; `None` for a dialog that is not a child, or whose parent has not
+    /// opened yet.
+    pub parent_serial: Option<u64>,
+    /// [`StackDialog::held_state`] of this opening.
+    pub held: Option<HeldOk>,
+    /// Whether this opening has an accepted answer and the next host pass can finish it.
+    /// The host shows the first opening of an id and uses confirm for hidden openings that support it.
+    pub finishes_accepted: bool,
+}
+
 /// A finished dialog's answer, with the key the dialog had.
 struct StoredResult {
     type_id: TypeId,
@@ -628,6 +669,7 @@ impl DialogHost {
             self.cancel_by_id(&ctx, id);
         }
         self.open_next_queued();
+        self.finish_hidden_accepted(ui);
         let ids: Vec<DialogId> = self.stack.ids().collect();
         // The ids still to show, bottom first, and the ids shown so far, in the order they took their places. A dialog
         // that closes during the run can move an id above the ones after it (the next open dialog of an id whose first
@@ -684,6 +726,51 @@ impl DialogHost {
         let dialog = self.open.remove(at);
         self.sync_stack();
         (dialog, shown)
+    }
+
+    /// Closes hidden dialogs with their accepted answers. [`run`](DialogHost::run) shows only the first dialog of an
+    /// id. A hidden dialog waits for an ancestor that can finish its accepted answer to close and cancel it.
+    /// Confirmation inherits the same keyed values as showing the dialog. If a dialog returns no answer, the host
+    /// leaves it open and tries the other openings.
+    fn finish_hidden_accepted(&mut self, ui: &mut Ui) {
+        let mut unfinished = Vec::new();
+        while let Some(at) = (0..self.open.len()).find(|&at| {
+            let dialog = &self.open[at];
+            self.finishes_accepted(at)
+                && !unfinished.contains(&dialog.serial)
+                && self.position_by_id(dialog.id()) != Some(at)
+                && !self.finishing_ancestor(at)
+        }) {
+            let dialog = &mut self.open[at];
+            let values = dialog.look_key().and_then(|key| self.key_values.iter().find(|(at, _)| *at == key)).map(|(_, values)| values.clone());
+            let result = match values {
+                Some(values) => crate::runtime::env::with_env(ui, |overrides| overrides.values = values, |ui| dialog.confirm_in_erased(ui)),
+                None => dialog.confirm_in_erased(ui),
+            };
+            let Some(result) = result else {
+                unfinished.push(self.open[at].serial);
+                continue;
+            };
+            // A hidden dialog shows no layers of its own to end.
+            let (mut dialog, _) = self.remove_at(at);
+            self.store_result(&mut dialog, result);
+            self.cancel_orphans(Some(ui.ctx()));
+        }
+    }
+
+    fn finishes_accepted(&self, at: usize) -> bool {
+        let dialog = &self.open[at];
+        dialog.held_state() == Some(HeldOk::Accepted) && (dialog.confirms_accepted() || self.position_by_id(dialog.id()) == Some(at))
+    }
+
+    /// Whether an ancestor can finish its accepted answer. The walk checks at most one step per open dialog.
+    fn finishing_ancestor(&self, at: usize) -> bool {
+        let parent = |at: usize| {
+            let (_, serial) = self.open[at].parent?;
+            let serial = serial?;
+            self.open.iter().position(|dialog| dialog.serial == serial)
+        };
+        std::iter::successors(parent(at), |&at| parent(at)).take(self.open.len()).any(|at| self.finishes_accepted(at))
     }
 
     /// Builds the stack in opening order. Each id has one entry with the parent of its first open dialog.
@@ -854,6 +941,22 @@ impl DialogHost {
         self.open
             .iter()
             .map(|dialog| OpenDialog { id: dialog.id(), parent: dialog.parent_id(), key: dialog.key(), fields: dialog.json_fields() })
+            .collect()
+    }
+
+    /// The open dialogs' openings in opening order (the top one last), each with its serial, the serial of the opening
+    /// it was opened from, its held OK state, and whether it can finish its accepted answer on the next pass.
+    pub fn openings(&self) -> Vec<Opening> {
+        self.open
+            .iter()
+            .enumerate()
+            .map(|(at, dialog)| Opening {
+                id: dialog.id(),
+                serial: dialog.serial,
+                parent_serial: dialog.parent.and_then(|(_, serial)| serial),
+                held: dialog.held_state(),
+                finishes_accepted: self.finishes_accepted(at),
+            })
             .collect()
     }
 

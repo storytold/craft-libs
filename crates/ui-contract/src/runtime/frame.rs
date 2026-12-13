@@ -868,13 +868,14 @@ fn effective_mode(ctx: &Context) -> Mode {
 
 /// The input hook: egui runs it before it pushes the viewport, so every step reads only `RawInput` and
 /// records keyed by `input.viewport_id`.
-pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
+pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted): (windows::LiftedButtons, bool)) {
     let viewport = input.viewport_id;
     // H0a: the next injected step joins the input and passes the stages below like real input.
     let injected = crate::runtime::egui::injected::input_hook(ctx, input);
     // H0c: the legacy pinch fold, the text cap and the Control-click mapping, on injected and real input alike, before
     // the one-press rule sees a mapped press and before the IME and key stages read the text.
     raw_input::prepare(ctx, input);
+    windows::finish_lifted_input(ctx, input, lifted, admitted);
     // H0b: the OS colour scheme egui's integration reports reaches the system reader.
     crate::runtime::env::system::input_hook(ctx, &input.events);
     // H0d: match egui's font coverage transfer function to the pass's resolved theme mode before egui runs
@@ -1018,6 +1019,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     if let Some(paint_frame_layers) = painter {
         paint_frame_layers(&ctx);
     }
+    windows::keep_lifted_ghost(&ctx);
     // The layers are ordered for the pass now, a dialog that first showed in it included.
     crate::runtime::egui::access::hide_behind_modal(&ctx, &written);
     focus::end(&ctx);
