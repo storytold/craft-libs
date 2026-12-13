@@ -1076,7 +1076,7 @@ pub(crate) mod tests {
     #[trial]
     fn accessible_rows_reuse_geometry_until_text_layout_or_origin_changes() {
         let ctx = Context::default();
-        let _ = ctx.run_pass(Default::default(), |ctx| {
+        let mut output = ctx.run_pass(Default::default(), |ctx| {
             let full = "First line\nمرحبا";
             let galley = |width| ctx.fonts_mut(|fonts| fonts.layout(full.to_owned(), egui::FontId::default(), egui::Color32::WHITE, width));
             let layout = TextLayout::new(galley(f32::INFINITY), false, full.to_owned());
@@ -1097,5 +1097,6 @@ pub(crate) mod tests {
             let replaced = TextLayout::new(layout.galley.clone(), true, "Changed source".to_owned());
             assert_eq!(Rows::keep(&mut cached, &replaced, Pos2::ZERO).reported_text(), "Changed source");
         });
+        output.textures_delta.clear();
     }
 }
