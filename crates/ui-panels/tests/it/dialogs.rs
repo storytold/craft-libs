@@ -141,6 +141,113 @@ fn closing_one_of_two_dialogs_that_share_an_id_leaves_the_other_open() {
     }
 }
 
+/// Two dialogs of different types share an id and each reports its own parent. Canceling the parent closes its child
+/// and leaves the other dialog open in either opening order, including when the child replaces a dialog of its type.
+#[trial]
+fn a_child_that_shares_an_id_with_another_dialog_closes_on_parent_cancel() {
+    let mut frames = Frames::new();
+    for way in 0..3 {
+        let mut host = DialogHost::new();
+        let parent = host.open(Probe::<3>::new("parent"));
+        let id = dialog_id("shared");
+        match way {
+            0 => {
+                host.open(Probe::<1>::new("shared"));
+                host.open_child(Probe::<2>::new("shared"), parent);
+            }
+            1 => {
+                host.open_child(Probe::<2>::new("shared"), parent);
+                host.open(Probe::<1>::new("shared"));
+            }
+            _ => {
+                host.open(Probe::<2>::new("shared"));
+                host.open(Probe::<1>::new("shared"));
+                host.open_child(Probe::<2>::new("shared"), parent);
+                assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel), "the replaced dialog's Cancel");
+            }
+        }
+        run(&mut host, &mut frames);
+        let parents: Vec<_> = host.open_dialogs().iter().filter(|open| open.id == id).map(|open| open.parent).collect();
+        assert_eq!(parents.len(), 2, "way {way}");
+        assert!(parents.contains(&None) && parents.contains(&Some(parent)), "each dialog reports its own parent (way {way})");
+
+        assert!(host.cancel::<Probe<3>>(&frames.ctx));
+        assert!(!host.is_open::<Probe<2>>(), "the child closes with its parent (way {way})");
+        assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel), "way {way}");
+        assert!(host.is_open::<Probe<1>>() && host.stack().contains(id), "the other dialog of the id stays open (way {way})");
+        assert!(!host.stack().has_child(parent), "way {way}");
+        assert!(host.cancel_by_id(&frames.ctx, id), "way {way}");
+        assert!(host.is_empty() && host.stack().is_empty(), "way {way}");
+    }
+}
+
+/// The stack lists the first dialog of the shared id followed by the parent and reports no child for the parent.
+/// The parent's OK closes the hidden child and leaves the first dialog open.
+#[trial]
+fn a_child_hidden_by_a_dialog_of_its_id_closes_on_its_parents_ok() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("shared"));
+    let parent = host.open(Probe::<3>::new("parent"));
+    host.open_child(Probe::<2>::new("shared"), parent);
+    run(&mut host, &mut frames);
+    assert_eq!(host.stack().ids().collect::<Vec<_>>(), [id, parent]);
+    assert!(!host.stack().has_child(parent));
+    assert!(host.confirm_by_id(&frames.ctx, parent));
+    assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel));
+    assert!(host.is_open::<Probe<1>>() && !host.is_open::<Probe<2>>());
+}
+
+/// When the first dialog of the shared id closes, the child shows on top of its parent. The stack and the list of
+/// open dialogs both report the child's parent.
+#[trial]
+fn a_child_shows_over_its_parent_when_the_first_dialog_of_its_id_closes() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    host.open(Probe::<1>::new("shared"));
+    let parent = host.open(Probe::<3>::new("parent"));
+    let id = host.open_child(Probe::<2>::new("shared"), parent);
+    run(&mut host, &mut frames);
+    assert!(host.cancel::<Probe<1>>(&frames.ctx));
+    assert_eq!(host.stack().ids().collect::<Vec<_>>(), [parent, id]);
+    assert_eq!(host.stack().parent(id), Some(parent));
+    assert_eq!(host.open_dialogs().iter().find(|open| open.id == id).and_then(|open| open.parent), Some(parent));
+    run(&mut host, &mut frames);
+    assert!(host.get::<Probe<2>>().unwrap().top, "the child shows on top");
+}
+
+/// The stack reports no child when a dialog opens a child of its own id. The parent's OK closes both dialogs.
+#[trial]
+fn a_parents_ok_closes_its_child_with_the_same_id() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("shared"));
+    host.open_child(Probe::<2>::new("shared"), id);
+    run(&mut host, &mut frames);
+    assert!(!host.stack().has_child(id));
+    assert!(host.confirm::<Probe<1>>(&frames.ctx));
+    assert!(host.is_empty() && host.stack().is_empty());
+    assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel));
+}
+
+/// Children that open before their parent keep their opening order on the stack. Canceling the parent closes both
+/// children.
+#[trial]
+fn children_that_open_before_their_parent_keep_their_order_and_close_with_it() {
+    let frames = Frames::new();
+    let mut host = DialogHost::new();
+    let child = host.open_child(Probe::<2>::new("child"), dialog_id("parent"));
+    let sibling = host.open_child(Probe::<1>::new("sibling"), dialog_id("parent"));
+    let parent = host.open(Probe::<3>::new("parent"));
+    assert_eq!(host.stack().ids().collect::<Vec<_>>(), [child, sibling, parent]);
+    assert_eq!(host.stack().parent(child), Some(parent));
+    assert_eq!(host.stack().parent(sibling), Some(parent));
+    assert!(host.cancel::<Probe<3>>(&frames.ctx));
+    assert!(host.is_empty() && host.stack().is_empty());
+    assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel));
+    assert_eq!(host.take::<Probe<1>>(), Some(DialogResult::Cancel));
+}
+
 /// A dialog holding requests for its app, which never finishes by itself.
 struct Emitter {
     actions: Vec<serde_json::Value>,
