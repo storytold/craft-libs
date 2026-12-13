@@ -60,10 +60,23 @@ fn color_balance_text_and_sample_hit_areas_select_tones_and_arrows_still_work() 
     let highlights = f.by_label("Highlights").unwrap();
     f.click_at(egui::pos2(highlights.rect.left() + highlights.rect.height() * 1.5, highlights.rect.center().y)).settle();
     assert_eq!(f.tree().toggled_of(f.by_label("Highlights").unwrap().node), Some(craft_behavior::Mixed::Same(true)));
-    // Label/sample activation chooses a tone; establish keyboard focus by its actual indicator.
+    // Pointer activation chooses the tone; it is not a request for keyboard focus.
     let indicator = f.by_label("Highlights").unwrap();
     f.click(&indicator).settle();
-    assert_eq!(f.tree().focused_key(), indicator.node, "the real radio indicator owns focus before navigation");
+    assert_eq!(f.tree().toggled_of(indicator.node), Some(craft_behavior::Mixed::Same(true)), "the indicator selects its tone");
+    // Use the documented native Tab path, not a synthetic request_focus: a stacked SliderField
+    // visits its editable field then its slider, and the preceding RadioGroup is one Tab stop.
+    let numeric = self::field(&f, "Cyan · Red");
+    f.click(&numeric).settle();
+    assert_eq!(f.tree().focused_key(), numeric.node, "the real editable field owns focus");
+    f.key(Key::Tab, Modifiers::NONE).settle();
+    let slider =
+        f.by_role(Role::SLIDER).into_iter().find(|target| name(f.tree(), target.node) == Some("Cyan · Red")).expect("the first row's slider");
+    assert_eq!(f.tree().focused_key(), slider.node, "Tab reaches the slider from its field");
+    f.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert_eq!(f.tree().focused_key(), numeric.node, "Shift+Tab returns to its numeric field");
+    f.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert_eq!(f.tree().focused_key(), indicator.node, "normal reverse Tab enters the selected tone group");
     f.key(Key::ArrowLeft, Modifiers::NONE).settle();
     let midtones = f.by_label("Midtones").unwrap();
     assert_eq!(f.tree().focused_key(), midtones.node, "the grouped arrow moves real focus before selection");
