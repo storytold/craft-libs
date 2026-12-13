@@ -1093,7 +1093,7 @@ fn interlaced_sps(profile: u8) -> Vec<u8> {
     w.write_ue(0); // pic_order_cnt_type
     w.write_ue(0); // log2_max_pic_order_cnt_lsb - 4
     w.write_ue(4); // max_num_ref_frames
-    w.write_bit(false); // gaps
+    w.write_bit(true); // gaps_in_frame_num_value_allowed_flag
     w.write_ue(MB_W as u32 - 1);
     w.write_ue(FRAME_MB_H as u32 / 2 - 1); // pic_height_in_map_units_minus1 (field rows)
     w.write_bit(false); // frame_mbs_only_flag
@@ -1254,6 +1254,47 @@ fn a_lone_field_is_output_with_its_lines_repeated() {
             &[PictureStructure::TopField, PictureStructure::Frame],
             None,
         );
+    }
+}
+
+/// Missing frames are inferred only where frame_num jumps (8.2.5.2), never between the two fields of a
+/// frame, which share their frame_num: in a stream that allows gaps every field pair stays whole. In
+/// decoding order: a reference pair, a frame predicted from it, a non-reference pair, then with
+/// frame_num 2 to 4 missing before it a non-reference pair (its second field follows the last missing
+/// frame, 7.4.3), a reference pair and a frame predicted from that pair.
+#[test]
+fn field_pairs_stay_whole_where_frame_num_gaps_are_allowed() {
+    use PictureStructure::{FieldPair, Frame};
+    for cabac in [false, true] {
+        let mut seed = 29;
+        let mut pcm = || pcm_field(&mut seed);
+        let fields: Vec<[Vec<Option<Vec<u8>>>; 2]> = (0..4).map(|_| [pcm(), pcm()]).collect();
+        let mut pics = Vec::new();
+        let pair = |i: usize, frame_num, ref_idc, poc_lsb| {
+            [false, true].map(|bottom| Pic {
+                idr: i == 0 && !bottom,
+                frame_num,
+                ref_idc,
+                field: Some(bottom),
+                poc_lsb: Some(poc_lsb + u32::from(bottom)),
+                mbs: fields[i][usize::from(bottom)].clone(),
+                ..Default::default()
+            })
+        };
+        let skipped =
+            |frame_num, poc_lsb| Pic { frame_num, ref_idc: 2, poc_lsb: Some(poc_lsb), mbs: vec![None; MB_W * FRAME_MB_H], ..Default::default() };
+        pics.extend(pair(0, 0, 2, 0));
+        pics.push(skipped(1, 2));
+        pics.extend(pair(1, 2, 0, 4));
+        pics.extend(pair(2, 5, 0, 6));
+        pics.extend(pair(3, 5, 2, 8));
+        pics.push(skipped(6, 10));
+        let woven = |i: usize| {
+            let [t, b] = &fields[i];
+            weave(&render_pcm(t, MB_W, FRAME_MB_H / 2), &render_pcm(b, MB_W, FRAME_MB_H / 2))
+        };
+        let expected = [0, 0, 1, 2, 3, 3].map(woven);
+        check_interlaced(cabac, &pics, &expected, &[FieldPair, Frame, FieldPair, FieldPair, FieldPair, Frame], Some("synth_field_pairs_gap"));
     }
 }
 
