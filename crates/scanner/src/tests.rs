@@ -729,6 +729,53 @@ fn a_larger_count_only_the_background_status_read_heard_is_said_when_fewer_pages
 }
 
 #[test]
+fn a_cancel_before_the_release_keeps_the_shortfall_said_with_it() {
+    let polled = std::sync::Arc::new(Gate::default());
+    let (paging, answered, pages) = (AtomicBool::new(false), AtomicBool::new(false), std::sync::atomic::AtomicUsize::new(0));
+    let cancel_now = std::sync::Arc::new(AtomicBool::new(false));
+    // As in the test above: only the background status read hears the job scan two images, and one one-page PDF
+    // arrives. The caller cancels as the next request finds no document, before the job is released.
+    let (gate, cancelling) = (polled.clone(), cancel_now.clone());
+    let (scanner, server) = answering_concurrently(
+        move |line| {
+            let empty = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes();
+            let reply = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
+            let job = |state: &str| reply(&format!("<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri>{state}</JobInfo></ScannerStatus>"));
+            if line.starts_with("POST") {
+                b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            } else if line.contains("NextDocument") {
+                if pages.fetch_add(1, Ordering::AcqRel) > 0 {
+                    cancelling.store(true, Ordering::Release);
+                    return empty("404 Not Found");
+                }
+                paging.store(true, Ordering::Release);
+                assert!(gate.wait(Duration::from_secs(5)), "the background status read never came");
+                b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A".to_vec()
+            } else if line.contains("ScannerStatus") {
+                if !paging.load(Ordering::Acquire) {
+                    return job("<JobState>Processing</JobState>");
+                }
+                if answered.swap(true, Ordering::AcqRel) {
+                    return job("<JobState>Completed</JobState>");
+                }
+                gate.open();
+                job("<JobState>Processing</JobState><ImagesCompleted>2</ImagesCompleted>")
+            } else {
+                empty("204 No Content")
+            }
+        },
+        Duration::from_secs(4),
+    );
+    let scanner = scanner.with_pdf_inspector(|doc| Ok((doc, 1)));
+    let cancel = || cancel_now.load(Ordering::Acquire);
+    let scan = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), cancel, |_| {}).expect("the PDF is kept");
+    server.join().unwrap();
+    assert_eq!(scan.documents, [b"%PDF-A"]);
+    let warning = scan.warning.expect("the shortfall and the cancel are said");
+    assert!(warning.contains("reported 2 scanned images") && warning.contains("cancelled"), "{warning}");
+}
+
+#[test]
 fn a_cancel_heard_once_after_a_feeder_refusal_both_stops_the_glass_and_is_said() {
     let posts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = posts.clone();
@@ -765,14 +812,21 @@ fn a_cancel_heard_once_after_a_feeder_refusal_both_stops_the_glass_and_is_said()
     assert_eq!(posts.load(Ordering::Acquire), 1, "a glass job followed a cancel");
 }
 
-#[test]
-fn a_cancel_only_a_background_check_heard_is_still_the_scans_outcome() {
+/// The background check that hears the caller's cancel in [`cancel_heard_only_by`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hearer {
+    ReleaseMonitor,
+    StatusWorker,
+}
+
+/// A scan whose caller's cancel check answers yes once, and only on `hearer`'s thread. That waits until the status
+/// worker has reported the job's image count, since it is the only check that reports one, so its thread is known.
+/// The first page request is held until the yes is given; the page then arrives, the next request finds no document,
+/// and the job has finished.
+fn cancel_heard_only_by(hearer: Hearer) -> Result<Acquisition, ScanError> {
     let heard = std::sync::Arc::new(Gate::default());
-    let (paging, pages) = (std::sync::Arc::new(AtomicBool::new(false)), std::sync::atomic::AtomicUsize::new(0));
-    // The first page request is held until the caller's cancel check has answered yes, which it does once, and only to
-    // a check made off the calling thread once the job is running: the release monitor's or the status reads'. The
-    // page then arrives, the next request finds no document, and the job finished.
-    let (gate, started) = (heard.clone(), paging.clone());
+    let pages = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (gate, served) = (heard.clone(), pages.clone());
     let (scanner, server) = answering_concurrently(
         move |line| {
             let empty = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes();
@@ -780,36 +834,67 @@ fn a_cancel_only_a_background_check_heard_is_still_the_scans_outcome() {
             if line.starts_with("POST") {
                 b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
             } else if line.contains("NextDocument") {
-                if pages.fetch_add(1, Ordering::AcqRel) > 0 {
+                if served.fetch_add(1, Ordering::AcqRel) > 0 {
                     return empty("404 Not Found");
                 }
-                started.store(true, Ordering::Release);
-                assert!(gate.wait(Duration::from_secs(5)), "no background check heard the cancel");
+                assert!(gate.wait(Duration::from_secs(5)), "the background check never heard the cancel");
                 b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A".to_vec()
             } else if line.contains("ScannerStatus") {
-                reply("<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>")
+                let state = if served.load(Ordering::Acquire) > 1 { "Completed" } else { "Processing" };
+                reply(&format!(
+                    "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>{state}</JobState>\
+                     <ImagesCompleted>1</ImagesCompleted></JobInfo></ScannerStatus>"
+                ))
             } else {
                 empty("204 No Content")
             }
         },
-        Duration::from_secs(4),
+        Duration::from_secs(5),
     );
     let caller = std::thread::current().id();
+    let worker = std::sync::Mutex::new(None::<std::thread::ThreadId>);
     let consumed = AtomicBool::new(false);
     let cancel = || {
-        let yes = paging.load(Ordering::Acquire) && std::thread::current().id() != caller && !consumed.swap(true, Ordering::AcqRel);
+        let here = std::thread::current().id();
+        let Some(status_worker) = *worker.lock().unwrap() else { return false };
+        let ours = match hearer {
+            Hearer::StatusWorker => here == status_worker,
+            Hearer::ReleaseMonitor => here != status_worker && here != caller,
+        };
+        let yes = ours && !consumed.swap(true, Ordering::AcqRel);
         if yes {
             heard.open();
         }
         yes
     };
-    let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), cancel, |_| {});
+    let progress = |event: ScanEvent| {
+        if let ScanEvent::ImagesScanned(_) = event {
+            worker.lock().unwrap().get_or_insert(std::thread::current().id());
+        }
+    };
+    let result = scanner.acquire_with_progress(&Capabilities::parse(&caps()).unwrap(), duplex(), cancel, progress);
     server.join().unwrap();
-    let said = match &result {
+    result
+}
+
+/// Whether a scan's outcome reports a cancel: as its error, or, with the pages kept, in its warning.
+fn says_cancelled(result: &Result<Acquisition, ScanError>) -> bool {
+    match result {
         Err(error) => error.kind() == ErrorKind::Cancelled,
         Ok(scan) => scan.warning.as_deref().is_some_and(|w| w.contains("cancelled")),
-    };
-    assert!(said, "a cancel a background check heard went unsaid: {result:?}");
+    }
+}
+
+#[test]
+fn a_cancel_only_the_release_monitor_heard_is_still_the_scans_outcome() {
+    let result = cancel_heard_only_by(Hearer::ReleaseMonitor);
+    assert!(says_cancelled(&result), "a cancel the release monitor heard went unsaid: {result:?}");
+}
+
+#[test]
+fn a_cancel_only_the_status_worker_heard_is_still_the_scans_outcome() {
+    let result = cancel_heard_only_by(Hearer::StatusWorker);
+    assert!(says_cancelled(&result), "a cancel the status worker heard went unsaid: {result:?}");
 }
 
 #[test]

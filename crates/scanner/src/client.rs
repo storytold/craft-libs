@@ -168,12 +168,14 @@ pub struct Acquisition {
     /// The source the pages came from: for an automatic source, the feeder (one side or both) or the glass it
     /// turned to.
     pub source: Source,
+    /// What the transfer's status reads heard, kept however it ended, for the count check once every read is in.
+    heard: Heard,
 }
 
 impl Default for Acquisition {
     /// Nothing scanned yet, from the glass.
     fn default() -> Self {
-        Self { documents: Vec::new(), warning: None, deskew: Deskew::default(), source: Source::Glass }
+        Self { documents: Vec::new(), warning: None, deskew: Deskew::default(), source: Source::Glass, heard: Heard::default() }
     }
 }
 
@@ -566,9 +568,10 @@ impl Scanner {
                 }
             });
             let polled = polled_images.into_inner();
-            // Every status read is in: what the transfer and the background reads heard is checked against what arrived.
-            let result = result.and_then(|heard| transfer.earlier_count(heard, polled, &mut output));
             let result = if cancelled() { Err(ScanError::cancelled()) } else { result };
+            // Every status read is in: what the transfer and the background reads heard is checked against what arrived,
+            // however the transfer ended. A shortfall is kept with its error, a cancel included.
+            let result = transfer.counted(result, polled, &mut output);
             // A job the background reads saw scan an image found paper, however empty the tray reads at the end: it is
             // not an empty feeder, and no glass job follows it. That it sent no document is said only when none arrived.
             let result = match (result, polled) {
@@ -714,7 +717,7 @@ impl Scanner {
         cancelled: &impl Fn() -> bool,
         progress: &impl Fn(ScanEvent),
         limits: TransferLimits,
-    ) -> Result<Heard, ScanError> {
+    ) -> Result<(), ScanError> {
         let next = format!("{}/NextDocument", job.endpoint.as_str());
         let mut received_bytes = 0u64;
         let mut stored_bytes = 0u64;
@@ -756,11 +759,9 @@ impl Scanner {
             if let Some(end) = retry_until
                 && Instant::now() >= edge(end)
             {
-                return self.final_check(job, feeder, end, (verified_pages, output.documents.len()), scanned.get()).map(|finished| Heard {
-                    scanned: scanned.get(),
-                    finished,
-                    pages: verified_pages,
-                });
+                let finished = self.final_check(job, feeder, end, (verified_pages, output.documents.len()), scanned.get())?;
+                output.heard.finished = finished;
+                return Ok(());
             }
             let timeout = retry_until.map_or(limits.headers, |end| edge(end).saturating_duration_since(Instant::now()));
             let request = self
@@ -813,6 +814,7 @@ impl Scanner {
                 Ok(response) => response,
                 Err(ureq::Error::Timeout(_)) if !cancelled() => {
                     let Some(state) = read_status_in(retry_until) else { continue };
+                    output.heard.scanned = scanned.get();
                     if let Some(error) = state.problem {
                         return Err(error);
                     }
@@ -820,7 +822,8 @@ impl Scanner {
                         if self.countable(verified_pages)
                             && state.images.is_some_and(|n| count(n, verified_pages, output.documents.len(), self.image_count) == Count::Complete)
                         {
-                            return Ok(Heard { scanned: scanned.get(), finished: state.images, pages: verified_pages });
+                            output.heard.finished = state.images;
+                            return Ok(());
                         }
                         return Err("The scanner finished, but the last document request timed out. Verify the received pages.".into());
                     }
@@ -879,6 +882,7 @@ impl Scanner {
                         let (checked, pages) = inspect(pdf)?;
                         pdf = checked;
                         verified_pages = verified_pages.saturating_add(pages);
+                        output.heard.pages = verified_pages;
                     }
                     if pdf.len() as u64 > limits.job_bytes - stored_bytes {
                         return Err(ScanError::new(ErrorKind::Limit, "The inspected PDF exceeds the remaining job size limit."));
@@ -898,6 +902,7 @@ impl Scanner {
                 }
                 status @ (404 | 410 | 503) => {
                     let Some(state) = read_status_in(retry_until) else { continue };
+                    output.heard.scanned = scanned.get();
                     if let Some(error) = state.problem {
                         return Err(error);
                     }
@@ -930,7 +935,8 @@ impl Scanner {
                                 }
                             }
                         }
-                        return Ok(Heard { scanned: scanned.get(), finished: state.images, pages: verified_pages });
+                        output.heard.finished = state.images.filter(|_| state.completed);
+                        return Ok(());
                     }
                     // A finished job that counted images but sent none lost them: the tray being empty now does not
                     // mean it found no paper, so this is no reason to turn to the glass.
@@ -977,6 +983,7 @@ impl Scanner {
                 // Any image a status read counted is evidence the job found paper, so the answer is no empty feeder.
                 status if retry_until.is_some() => match read_status_in(retry_until) {
                     Some(state) => {
+                        output.heard.scanned = scanned.get();
                         let error = explained(status, Some(State { images: state.images.max(Some(scanned.get()).filter(|n| *n > 0)), ..state }));
                         return Err(answered(status, error, output.documents.len()));
                     }
@@ -1042,13 +1049,39 @@ impl Scanner {
         Err("The scanner did not finish the active transfer in time.".into())
     }
 
-    /// A transfer that ended well, checked against the most images any status read heard while the job ran (`heard`,
-    /// and `polled` from the background reads): the least the job scanned. That count never confirms a job, but one
-    /// larger than what arrived, and than the finished job's own count, shows a page or document may be missing: the
-    /// PDFs are kept, with that said. With the unit unknown, a count that only one reading leaves short is a warning.
+    /// A transfer's `result`, however it ended, with what arrived checked against the most images any status read heard
+    /// while the job ran (the transfer's own, and `polled` from the background reads): see [`Self::earlier_count`].
+    /// A shortfall is said with the transfer's error, before a cancel and after any other error.
+    fn counted(&self, result: Result<(), ScanError>, polled: u32, output: &mut Acquisition) -> Result<(), ScanError> {
+        match (result, self.earlier_count(output.heard, polled, output)) {
+            (result, Ok(())) => result,
+            (Ok(()), short) => short,
+            (Err(error), Err(short)) if error.kind() == ErrorKind::Cancelled => {
+                Err(ScanError::new(ErrorKind::Cancelled, crate::error::joined(short.message(), error.message())))
+            }
+            (Err(error), Err(short)) => Err(ScanError::new(error.kind(), crate::error::joined(error.message(), short.message()))),
+        }
+    }
+
+    /// What arrived, checked against the least the job scanned: the most images any status read heard while it ran
+    /// (`heard`, and `polled` from the background reads). That count never confirms a job, but one larger than what
+    /// arrived, and than the finished job's own count, shows a page or document may be missing: the PDFs are kept, with
+    /// that said. With the unit unknown, a count that only one reading leaves short is a warning, as is one larger than
+    /// the documents received when no inspector counted their pages.
     fn earlier_count(&self, heard: Heard, polled: u32, output: &mut Acquisition) -> Result<(), ScanError> {
         let (earlier, documents, pages) = (heard.scanned.max(polled), output.documents.len(), heard.pages);
-        if documents == 0 || !self.countable(pages) || earlier <= heard.finished.unwrap_or(0) {
+        if documents == 0 || earlier <= heard.finished.unwrap_or(0) {
+            return Ok(());
+        }
+        if !self.countable(pages) {
+            if self.image_count == ImageCount::Unknown && earlier as usize > documents {
+                let note = format!(
+                    "While the job ran, the scanner reported {earlier} scanned images, and {documents} PDF documents arrived. The \
+                     scanner does not say whether it counts pages or documents, and the pages were not counted, so it could not be \
+                     confirmed that every document arrived."
+                );
+                output.warning = Some(output.warning.take().map_or_else(|| note.clone(), |w| format!("{w} {note}")));
+            }
             return Ok(());
         }
         match short(earlier, pages, documents, self.image_count) {
@@ -1996,9 +2029,10 @@ mod transfer_tests {
     }
 
     /// A transfer whose scanner is busy at first and says `earlier` images are scanned so far; `pdfs` PDFs then arrive
-    /// (each of `pages` pages to the inspector, when there is one), and the next request ends the job: a 404 (`gone`)
-    /// or no reply in time (`wait`). The finished job's status gives `finished` as its count. The transfer's result is
-    /// then checked against the earlier count, as `acquire` does once every status read is in.
+    /// (each of `pages` pages to the inspector, when there is one), and the next request ends the job: a 404 (`gone`),
+    /// no reply in time (`wait`), an HTTP 500 (`fail`), or a 404 to a glass scan whose last status gives no job state
+    /// (`glass`). The last status gives `finished` as its count. The transfer's result is then checked against the earlier
+    /// count, as `acquire` does once every status read is in.
     fn heard_then_finished(
         earlier: u32,
         pdfs: usize,
@@ -2043,11 +2077,13 @@ mod transfer_tests {
                     "busy" => "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
                     "processing" => job(&format!("<JobState>Processing</JobState><ImagesCompleted>{earlier}</ImagesCompleted>")),
                     "page" => "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A".to_owned(),
-                    "gone" => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                    "gone" | "glass" => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                    "fail" => "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
                     "wait" => {
                         held = Some(s);
                         continue;
                     }
+                    _ if end == "glass" => job(&count),
                     _ => job(&format!("<JobState>Completed</JobState>{count}")),
                 };
                 s.write_all(reply.as_bytes()).unwrap();
@@ -2058,9 +2094,9 @@ mod transfer_tests {
         // Every request has this long for its reply's headers: long enough for the scripted replies on a busy machine,
         // so only a held request times out.
         let limits = TransferLimits { headers: Duration::from_secs(1), ..TransferLimits::default() };
-        let result = scan.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, limits);
+        let result = scan.receive_with_limits(&job, end != "glass", &mut output, &|| false, &|_| {}, limits);
         worker.join().unwrap();
-        let result = result.and_then(|heard| scan.earlier_count(heard, 0, &mut output));
+        let result = scan.counted(result, 0, &mut output);
         assert_eq!(output.documents.len(), pdfs, "a received PDF was dropped");
         (result, output)
     }
@@ -2103,6 +2139,34 @@ mod transfer_tests {
         // A scanner known to count pages is accounted for by the two pages.
         let (pages, output) = heard_then_finished(2, 1, "gone", None, ImageCount::Pages, Some(2));
         assert!(pages.is_ok() && output.warning.is_none(), "{pages:?}, {:?}", output.warning);
+    }
+
+    #[test]
+    fn a_shortfall_is_said_with_the_error_of_a_transfer_that_failed() {
+        // Three documents counted so far, one PDF arrived, and the next request failed: both the failure and the
+        // possible shortfall are said.
+        let (failed, _) = heard_then_finished(3, 1, "fail", None, ImageCount::Documents, None);
+        let message = failed.as_ref().err().map(ScanError::message).unwrap_or_default();
+        assert!(message.contains("HTTP 500") && message.contains("reported 3 scanned documents"), "{failed:?}");
+    }
+
+    #[test]
+    fn only_a_finished_jobs_count_can_account_for_an_earlier_one() {
+        // A glass scan whose last status counts three images but does not say the job finished, after one PDF: that
+        // count confirms nothing, so the three are a possible shortfall.
+        let (short, _) = heard_then_finished(1, 1, "glass", Some(3), ImageCount::Documents, None);
+        assert!(short.as_ref().is_err_and(|e| e.message().contains("reported 3 scanned documents")), "{short:?}");
+    }
+
+    #[test]
+    fn an_earlier_count_above_the_documents_is_a_warning_when_neither_unit_nor_pages_are_known() {
+        // No inspector and the unit unknown: three images counted so far and one counted at the end, after one PDF.
+        let (unsure, output) = heard_then_finished(3, 1, "gone", Some(1), ImageCount::Unknown, None);
+        let warning = output.warning.unwrap_or_default();
+        assert!(unsure.is_ok() && warning.contains("could not be confirmed"), "the uncertainty went unsaid: {unsure:?}, {warning}");
+        // A count no larger than the documents received says nothing.
+        let (clean, output) = heard_then_finished(1, 1, "gone", Some(1), ImageCount::Unknown, None);
+        assert!(clean.is_ok() && output.warning.is_none(), "{clean:?}, {:?}", output.warning);
     }
 
     #[test]

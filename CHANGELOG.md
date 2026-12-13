@@ -677,8 +677,9 @@ Breaking (migrate as shown):
   while a finished job is being released keeps the pages, says so in `warning`, and rests the scanner, also after a
   failed transfer, whose error stays in the message. A retry window's last status read that confirms the feeder
   empty, with nothing scanned or sent, also lets an automatic scan take the glass, unless the read is ready only
-  after the window ends. A TWAIN feeder that reports no paper loaded is taken at its word only when it says it can detect paper;
-  otherwise the scan starts, and the driver's own no-paper answer still turns an automatic scan to the glass.
+  after the window ends. A TWAIN feeder that reports no paper loaded is taken at its word only when it says it can
+  detect paper; otherwise the scan starts, and the driver's own no-paper answer still turns an automatic scan to the
+  glass.
 - A setting a driver accepts but changes is refused: a TWAIN or SANE resolution that reads back different, a SANE
   scan size the driver rounds below the paper, a TWAIN scan area moved off the page's top left, a Windows driver
   that crops pages automatically and cannot stop. A TWAIN driver that shows its own window names the pages by the
@@ -691,8 +692,10 @@ Breaking (migrate as shown):
   rather than replacing it. A count of documents is checked with or without a PDF inspector. Only the finished job's
   own count confirms what arrived; a count read while the job was still processing does not. A count heard while
   the job ran, by the background status reads too, that is larger than what arrived and than the finished job's own
-  count says that pages may be missing, however the transfer ended; more PDFs than it counted is no shortfall, and
-  with the unit unknown a count that only one reading leaves short is a warning.
+  count says that pages may be missing, however the transfer ended, and with a failed transfer's error or a cancel
+  rather than in place of it. Only a job reported complete gives that finished count. More PDFs than it counted is no
+  shortfall; with the unit unknown, a count that only one reading leaves short, or that is above the documents
+  received when no PDF inspector counted their pages, is a warning.
 - `Capabilities::resolutions_complete` says whether `resolutions` is the whole offer. An automatic source compares
   every resolution range of the glass with the feeder's, within a bounded amount of work. Past that bound the list
   may be missing values, and this returns `false` instead of the list silently coming back short. A resolution list
@@ -710,8 +713,9 @@ Breaking (migrate as shown):
 - `TwainJob::acquire` runs the scan on a thread of its own, so the calling thread's own window messages stay in its
   queue. It runs `report` and checks `cancelled` on the calling thread as before. `TwainScan::dpi` is the
   resolution the driver reports for the delivered page after sending it, or the one the page's bitmap records. It
-  is 0 when the driver showed its own window and said neither, rather than the resolution asked for. A `report` that panics stops the scan and its panic reaches the
-  caller, and a scan thread the system will not start is an error, not a panic.
+  is 0 when the driver showed its own window and said neither, rather than the resolution asked for. A `report` that
+  panics stops the scan and its panic reaches the caller, and a scan thread the system will not start is an error,
+  not a panic.
 - `WindowsScanner::prepare` is refused as `Busy` while a job holds the same device. A Windows job whose stop
   Windows does not confirm keeps the device until Windows reports the job done. If Windows cannot report that, the
   job is watched on a thread that initializes the Windows Runtime, for as long as Windows says it runs; one whose
@@ -727,8 +731,9 @@ Breaking (migrate as shown):
   hard links has its completed pages read before it is stopped, and the pages finished during a stop are counted
   against the completed total, so an unfinished file is not taken for one. They are kept even when a page could not
   be read before the stop, whose reason stays in `warning`; a completed file that cannot be read no longer keeps the
-  files after it from being read, and still counts when the files the stop completed are chosen. A warning that joins two messages, on Windows or
-  Linux, shows one period between them.
+  files after it from being read, and still counts when the files the stop completed are chosen. One the driver held
+  through the stop is read after it, in its place. A warning that joins two messages, on Windows or Linux, shows one
+  period between them.
 - A SANE driver that cannot open a device another program took fails as `Busy`. Resolution axes that share a
   grid but none of its offered values still offer resolutions both accept. A read-only deskew option is never sent,
   but is read back, so a driver that keeps straightening on reports `Deskew::StillOn`, and one that reads on when

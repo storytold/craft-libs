@@ -354,11 +354,7 @@ impl WindowsScanner {
                 ImageScannerScanSource::Flatbed
             } else {
                 let feeder = self.device.FeederConfiguration()?;
-                if feeder.CanScanDuplex()? {
-                    feeder.SetDuplex(s.source == Source::Duplex)?;
-                } else if s.source == Source::Duplex {
-                    return Err(refused("The Windows driver cannot scan both sides of the page."));
-                }
+                feeder_sides(s.source, || feeder.CanScanDuplex(), |both| feeder.SetDuplex(both))?;
                 feeder.SetMaxNumberOfPages(0)?;
                 ImageScannerScanSource::Feeder
             };
@@ -409,6 +405,23 @@ impl WindowsScanner {
             self.configure(settings.with_source(source))?;
         }
         Ok(WindowsJob { scanner: self.clone(), settings })
+    }
+}
+
+/// Set the feeder to scan one side or both, as `source` asks: `can_duplex` says whether it can scan both and `set`
+/// sets it. A feeder that cannot scan both sides is refused for a two-sided scan, rather than left to scan the fronts
+/// alone with nothing said; a one-sided scan needs no switch it lacks.
+fn feeder_sides(
+    source: Source,
+    can_duplex: impl FnOnce() -> windows::core::Result<bool>,
+    set: impl FnOnce(bool) -> windows::core::Result<()>,
+) -> windows::core::Result<()> {
+    if can_duplex()? {
+        set(source == Source::Duplex)
+    } else if source == Source::Duplex {
+        Err(refused("The Windows driver cannot scan both sides of the page."))
+    } else {
+        Ok(())
     }
 }
 
@@ -584,7 +597,7 @@ impl HeldFiles {
         if completed as usize <= self.names.len() {
             return Ok(());
         }
-        for path in completed_after(spool, &self.names, completed)? {
+        for path in completed_after(spool, &self.names, &self.names, completed)? {
             let name = path.file_name().ok_or("A completed scan file has no name.")?.to_owned();
             fs::hard_link(&path, self.root.join(&name)).map_err(|e| e.to_string())?;
             self.names.push(name);
@@ -599,10 +612,16 @@ impl HeldFiles {
 }
 
 /// The completed files in the spool beyond those already kept (`kept`, saved or held): `completed` counts every
-/// completed file, kept ones the driver has since removed from the spool included, so only the rest of the total is
-/// looked for among the files still there.
-fn completed_after(spool: &Path, kept: &[std::ffi::OsString], completed: u32) -> Result<Vec<std::path::PathBuf>, String> {
-    let gone = kept.iter().filter(|name| fs::symlink_metadata(spool.join(name)).is_err()).count();
+/// completed file, ones the driver has since removed from the spool included, so only the rest of the total is looked
+/// for among the files still there. `counted` names the files already known to be completed, kept or not, whose
+/// removal is counted.
+fn completed_after(
+    spool: &Path,
+    counted: &[std::ffi::OsString],
+    kept: &[std::ffi::OsString],
+    completed: u32,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let gone = counted.iter().filter(|name| fs::symlink_metadata(spool.join(name)).is_err()).count();
     let still_in_spool = completed.saturating_sub(u32::try_from(gone).unwrap_or(u32::MAX));
     let paths = completed_paths(spool, still_in_spool)?;
     Ok(paths.into_iter().filter(|path| path.file_name().is_none_or(|name| !kept.iter().any(|k| k == name))).collect())
@@ -772,7 +791,17 @@ fn lost(
         None => {
             // The pages read before the stop keep their place; those the device finished during it follow, even when
             // the read before the stop failed. Its reason is kept, and a different one from the later read is added.
-            let after = completed_after(root, &listed, completed()).map_err(ScanError::from).and_then(|more| read_each(more, root, &mut scan));
+            // Every file listed before the stop counts toward the completed total, but only those saved are left out
+            // of the files read after it: one that could not be read then, as the driver still held it, is tried again.
+            let saved: Vec<std::ffi::OsString> = scan.files.iter().map(|(name, _)| name.into()).collect();
+            let after = completed_after(root, &listed, &saved, completed()).map_err(ScanError::from).and_then(|more| {
+                let order: Vec<std::ffi::OsString> =
+                    listed.iter().cloned().chain(more.iter().filter_map(|path| path.file_name().map(std::ffi::OsStr::to_os_string))).collect();
+                let result = read_each(more, root, &mut scan);
+                // A file read again after the stop goes back to its place in the driver's order.
+                scan.files.sort_by_key(|(name, _)| order.iter().position(|known| known.as_os_str() == std::ffi::OsStr::new(name)));
+                result
+            });
             let recovery = match (read_first, after) {
                 (Ok(()), after) => after,
                 (Err(first), Ok(())) => Err(first),
@@ -2064,6 +2093,31 @@ mod tests {
     }
 
     #[test]
+    fn a_completed_file_the_stop_lets_go_of_is_read_after_it_in_its_place() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let offline = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // The driver still holds the first completed page open, shared with nobody, so it cannot be read before the
+        // stop; the second reads. The stop lets go of the first and the device completes a third page.
+        spool_file(&root, "page-1.png", &[1, 2, 3], 0, 0);
+        spool_file(&root, "page-2.png", &[4, 5, 6], 0, 1);
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(root.join("page-1.png")).unwrap();
+        let no_links = |_: &Path, _: u32| Err::<HeldFiles, _>("hard links are not supported".to_owned());
+        let completed = std::cell::Cell::new(2);
+        let (spool, total) = (&root, &completed);
+        let stop = move || {
+            drop(held);
+            spool_file(spool, "page-3.png", &[7, 8, 9], 0, 2);
+            total.set(3);
+            true
+        };
+        let kept = lost(feeder_scan(), &root, no_links, || completed.get(), &offline, stop, |_| {}).expect("the completed pages are kept");
+        let names: Vec<_> = kept.files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["page-1.png", "page-2.png", "page-3.png"], "a page that became readable after the stop was dropped, or is out of place");
+    }
+
+    #[test]
     fn a_completed_file_that_cannot_be_read_does_not_keep_the_files_after_it_from_being_recovered() {
         let offline = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
         let dir = tempfile::tempdir().unwrap();
@@ -2084,6 +2138,27 @@ mod tests {
         assert_eq!(names, ["page-2.png", "page-3.png"], "a page after the unreadable one was dropped");
         let warning = kept.warning.unwrap_or_default();
         assert!(warning.contains("data limit"), "the unreadable page's failure is not said: {warning}");
+    }
+
+    #[test]
+    fn a_two_sided_scan_is_refused_on_a_feeder_that_scans_one_side() {
+        let sides = |source: Source, can: bool| {
+            let set = std::cell::Cell::new(None);
+            let result = feeder_sides(
+                source,
+                || Ok(can),
+                |both| {
+                    set.set(Some(both));
+                    Ok(())
+                },
+            );
+            (result, set.get())
+        };
+        let (refused_both, set) = sides(Source::Duplex, false);
+        assert!(refused_both.is_err() && set.is_none(), "a one-sided feeder was left to scan the fronts alone");
+        assert_eq!(sides(Source::Feeder, false), (Ok(()), None), "a one-sided scan needs no switch");
+        assert_eq!(sides(Source::Duplex, true), (Ok(()), Some(true)));
+        assert_eq!(sides(Source::Feeder, true), (Ok(()), Some(false)));
     }
 
     #[test]
