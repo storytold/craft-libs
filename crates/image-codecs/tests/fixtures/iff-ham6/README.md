@@ -85,10 +85,10 @@ The check used `ffmpeg -v error -i <input> -f rawvideo -pix_fmt rgb24` (or `rgba
 `-frames:v 1 -y <output>` as a separate process, without linking, bundling, or
 reading its implementation source. Fixture and expected-output hashes are in
 the manifest. Regenerating in a separate directory reproduced the manifest and
-all ten binary files exactly. These synthetic results are separate from the
-[historical-file and normal desktop File > Open verification](VERIFICATION.md).
-That record covers three original DigiPaint 3 images, provenance and rights,
-exact RGB comparisons, the release baseline, and the preview's limitations.
+all ten binary files exactly. The [verification record](VERIFICATION.md) records
+a fresh generated-fixture check on 2026-12-12 and withdraws the earlier historical/native acceptance claim
+because its archive inputs do not meet the repository sample policy. Eligible
+historical and native desktop verification remain separate outstanding tasks.
 No physical Amiga has been tested.
 
 ## Why these tests exist

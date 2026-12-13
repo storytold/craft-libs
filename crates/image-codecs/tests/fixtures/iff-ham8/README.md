@@ -63,4 +63,5 @@ retained low bits and palette-0 row initialization, with zero RGB differences
 across all four fixtures and three additional calibration/reset runs. No decoder
 or expected-color change was needed. This is emulation, not physical hardware;
 the display reference does not validate alpha. See [verification](VERIFICATION.md)
-for the method, historical results and remaining limits.
+for the generated-fixture method, the withdrawal of ineligible historical
+acceptance evidence, and remaining limits.
