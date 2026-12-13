@@ -119,12 +119,14 @@ enum StoryTip {
     Pixel,
 }
 
-/// The brush the story keeps: its resize gesture, whether a stroke is being painted, and where the pointer is.
+/// The brush the story keeps: its resize gesture, whether a stroke is being painted, where the pointer is, and whether
+/// the last cursor hid the pointer (the tip cell shows only then, as in an app; a small tip draws the cell itself).
 #[derive(Default)]
 struct StoryBrush {
     resize: BrushResize,
     painting: bool,
     pointer: Option<Point>,
+    hidden: std::cell::Cell<bool>,
 }
 
 /// The cursor preferences the story sets.
@@ -239,7 +241,9 @@ impl CanvasTool for BrushPass<'_> {
         if self.look.second_ring {
             cursor = cursor.inner_ring(falloff(*self.dimensions).core());
         }
-        cursor.cursor(cx, &self.look.options, &space.view)
+        let cursor = cursor.cursor(cx, &self.look.options, &space.view);
+        self.brush.hidden.set(cursor == Cursor::Painted(PaintedCursor::Hidden));
+        cursor
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
@@ -285,7 +289,9 @@ fn brush(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         let edge = falloff(*dimensions);
         if let Some(preview) = brush.resize.preview(&edge) {
             let _ = preview.show_at(ui, at);
-        } else if let Some(cell) = BrushCursor::new(&tip_of(look.tip, *dimensions, brush.pointer).0).tip_cell().filter(|_| brush.pointer.is_some()) {
+        } else if let Some(cell) =
+            BrushCursor::new(&tip_of(look.tip, *dimensions, brush.pointer).0).tip_cell().filter(|_| brush.pointer.is_some() && brush.hidden.get())
+        {
             let _ = cell.show_at(ui, at);
         }
     };

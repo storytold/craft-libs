@@ -37,6 +37,9 @@ pub const DEFAULT_LIMIT: u64 = 500;
 /// The place of a control a target names: its rect in screen points, or the error why it has none.
 pub type ControlMap<'a> = &'a dyn Fn(&Target) -> Result<Rect, String>;
 
+/// The place of a node of the access tree: its rect in screen points, or the error why it has none ([`node_rect`]).
+pub type NodeMap<'a> = &'a dyn Fn(&NodeTarget) -> Result<Rect, String>;
+
 /// A control named by `{name, role?, within?, index?}`.
 ///
 /// A name match ignores surrounding white space and one trailing `:`; `role` is an AccessKit role name, compared
@@ -68,19 +71,25 @@ pub enum NodeTarget {
     Id(u64),
     /// The node's label, matched case-insensitively.
     Label(String),
+    /// The node's automation key: an `id` that is not a decimal number. It matches exactly one node.
+    Key(String),
 }
 
 impl NodeTarget {
     /// The node `params` name (`id` or `label`), or none when they name none. `id` is the id `ui.inspect` lists, a
-    /// decimal string or a number; `label` is a string; naming both is an error. Other fields are the caller's to
-    /// check; a `null` field is absent.
+    /// decimal string or a number, or else a string that is the node's automation key (its `key` in `ui.inspect`);
+    /// `label` is a string; naming both is an error. Other fields are the caller's to check; a `null` field is absent.
     pub fn from_params(params: &Value) -> Result<Option<NodeTarget>, String> {
         let field = |key: &str| params.get(key).filter(|value| !value.is_null());
         match (field("id"), field("label")) {
             (Some(_), Some(_)) => Err("`id` and `label` exclude each other".into()),
+            (Some(Value::String(text)), None) => match text.parse() {
+                Ok(raw) => Ok(Some(NodeTarget::Id(raw))),
+                Err(_) if text.trim().is_empty() => Err("id must not be empty".into()),
+                Err(_) => Ok(Some(NodeTarget::Key(text.clone()))),
+            },
             (Some(id), None) => {
-                let raw = id.as_u64().or_else(|| id.as_str().and_then(|text| text.parse().ok()));
-                raw.map(|raw| Some(NodeTarget::Id(raw))).ok_or_else(|| "id must be a widget id from ui.inspect".into())
+                id.as_u64().map(|raw| Some(NodeTarget::Id(raw))).ok_or_else(|| "id must be a widget id from ui.inspect or an automation key".into())
             }
             (None, Some(Value::String(label))) => Ok(Some(NodeTarget::Label(label.clone()))),
             (None, Some(_)) => Err("label must be a string".into()),
@@ -126,19 +135,14 @@ pub fn inject_focus(host: &WindowHost, viewport: ViewportId, target: &NodeTarget
 }
 
 /// The one reported, enabled node of `tree` that declares `action` and that `target` names; an error names none,
-/// several, disabled or undeclared. An id must be a reported node; a label matches the reported, enabled nodes that
-/// declare `action` and whose label equals it, ignoring case, and exactly one must match.
+/// several, disabled or undeclared. A click by key also resolves to a disabled node, which refuses the press. An id must be a reported node; a key must be the automation key of exactly one
+/// reported node; a label matches the reported, enabled nodes that declare `action` and whose label equals it,
+/// ignoring case, and exactly one must match.
 pub fn resolve(tree: &AccessTree, target: &NodeTarget, action: Declared) -> Result<NodeKey, String> {
     let reported = tree.keys();
     let label_of = |key: NodeKey| tree.name_of(key).unwrap_or("unlabelled").to_owned();
     let key = match target {
-        NodeTarget::Id(raw) => {
-            let key = NodeKey::from_raw(*raw);
-            if !reported.contains(&key) {
-                return Err(format!("no widget with id {raw} on screen (run ui.inspect again)"));
-            }
-            key
-        }
+        NodeTarget::Id(_) | NodeTarget::Key(_) => named(tree, target)?,
         NodeTarget::Label(label) => {
             let wanted = label.to_lowercase();
             let named: Vec<NodeKey> =
@@ -155,7 +159,15 @@ pub fn resolve(tree: &AccessTree, target: &NodeTarget, action: Declared) -> Resu
             }
         }
     };
-    if tree.is_disabled_key(key) {
+    // A click on the one widget a key names is delivered even while it is disabled, and the widget refuses the press,
+    // as a user's click on it is; `ui.inspect` reports it disabled. A disabled node declares no action, so its click
+    // is not checked against the actions it declares.
+    let disabled = tree.is_disabled_key(key);
+    let delivered = disabled && matches!(target, NodeTarget::Key(_)) && matches!(action, Declared::Click);
+    if delivered {
+        return Ok(key);
+    }
+    if disabled {
         return Err(format!("widget {} ({}) is disabled", key.raw(), label_of(key)));
     }
     if !tree.declares_key(key, action) {
@@ -164,30 +176,46 @@ pub fn resolve(tree: &AccessTree, target: &NodeTarget, action: Declared) -> Resu
     Ok(key)
 }
 
-/// The rect of the one reported node `target` names in `viewport`'s kept tree, for a request that points at the node
-/// instead of acting on it (`ui.move {label}`): an id must be a reported node; a label matches the reported nodes
-/// whose label equals it, ignoring case, and exactly one must match. A node with no area is [`NO_PLACE`].
+/// The node of `reported` that `target` names by its id or by its automation key, which must be exactly one
+/// reported node's; a label names a node only together with an action ([`resolve`]) or a place ([`node_rect`]).
+fn named(tree: &AccessTree, target: &NodeTarget) -> Result<NodeKey, String> {
+    let reported = tree.keys();
+    match target {
+        NodeTarget::Id(raw) => {
+            let key = NodeKey::from_raw(*raw);
+            if reported.contains(&key) { Ok(key) } else { Err(format!("no widget with id {raw} on screen (run ui.inspect again)")) }
+        }
+        NodeTarget::Key(wanted) => {
+            let keyed: Vec<NodeKey> = tree.find_key(wanted).into_iter().filter(|key| reported.contains(key)).collect();
+            match keyed.as_slice() {
+                [one] => Ok(*one),
+                [] => Err(format!("no widget keyed {wanted:?} on screen (try ui.inspect)")),
+                many => Err(format!("{} widgets are keyed {wanted:?}; name one by id", many.len())),
+            }
+        }
+        NodeTarget::Label(label) => Err(format!("the label {label:?} names no node without an action or a place")),
+    }
+}
+
+/// The rect, in screen points, of the reported node `target` names in the tree the host kept for `viewport`: where a
+/// pointer request at a node goes. A place asks for no action, so any drawn node has one: an id must be a reported
+/// node, a key the automation key of exactly one, and a label the name, ignoring case, of exactly one. [`NO_TREE`]
+/// before the first kept tree, [`NO_PLACE`] for a node with no area.
 pub fn node_rect(host: &WindowHost, viewport: ViewportId, target: &NodeTarget) -> Result<Rect, String> {
     let tree = host.access_tree_view(viewport).ok_or_else(|| NO_TREE.to_owned())?;
     let reported = tree.keys();
     let key = match target {
-        NodeTarget::Id(raw) => {
-            let key = NodeKey::from_raw(*raw);
-            if !reported.contains(&key) {
-                return Err(format!("no widget with id {raw} on screen (run ui.inspect again)"));
-            }
-            key
-        }
         NodeTarget::Label(label) => {
             let wanted = label.to_lowercase();
-            let named: Vec<NodeKey> =
+            let labelled: Vec<NodeKey> =
                 reported.iter().copied().filter(|key| tree.name_of(*key).is_some_and(|name| name.to_lowercase() == wanted)).collect();
-            match named.as_slice() {
+            match labelled.as_slice() {
                 [one] => *one,
                 [] => return Err(format!("no widget labelled {label:?} on screen (try ui.inspect with query)")),
                 many => return Err(format!("{} widgets are labelled {label:?}; name one by id", many.len())),
             }
         }
+        _ => named(&tree, target)?,
     };
     tree.bounds_of(key).filter(|rect| rect.is_finite() && rect.width() > 0.0 && rect.height() > 0.0).ok_or_else(|| NO_PLACE.to_owned())
 }
@@ -281,12 +309,15 @@ impl Target {
     }
 }
 
-/// What `ui.find` answers for the control `key`: `{name, role, rect or null, enabled, focused, value?, numeric?,
-/// expanded?, selected?, toggled?}`, the rect in screen points.
+/// What `ui.find` answers for the control `key`: `{name, role, key?, rect or null, enabled, focused, value?,
+/// numeric?, expanded?, selected?, toggled?}`, the rect in screen points and `key` the node's automation key.
 pub fn describe(tree: &AccessTree, key: NodeKey) -> Value {
     let mut out = Map::new();
     out.insert("name".into(), json!(name(tree, key)));
     out.insert("role".into(), json!(role_name(tree, key)));
+    if let Some(automation_key) = tree.key_of(key) {
+        out.insert("key".into(), json!(automation_key));
+    }
     out.insert("rect".into(), json!(tree.bounds_of(key).map(|rect| [rect.left(), rect.top(), rect.width(), rect.height()])));
     out.insert("enabled".into(), json!(!tree.is_disabled_key(key)));
     out.insert("focused".into(), json!(tree.focused_key() == key));
@@ -330,14 +361,17 @@ fn find(params: &Value, host: &WindowHost, viewport: ViewportId) -> Result<Value
     Ok(describe(&tree, target.find(&tree)?))
 }
 
-/// One listed widget: `{id, role, depth, enabled, clickable, focusable}` and, where the node says, `label`, `value`,
-/// `description`, `rect` (`[x0, y0, x1, y1]` in points), `toggled` (`true`, `false` or `mixed`), `selected`, and
-/// `focused: true` for the focused node. The id is a decimal string: 64-bit ids do not survive JSON readers that use
-/// doubles.
+/// One listed widget: `{id, role, depth, enabled, clickable, focusable}` and, where the node says, `key` (its
+/// automation key, which `id` also takes), `label`, `value`, `description`, `rect` (`[x0, y0, x1, y1]` in points),
+/// `toggled` (`true`, `false` or `mixed`), `selected`, and `focused: true` for the focused node. The id is a decimal
+/// string: 64-bit ids do not survive JSON readers that use doubles.
 fn widget(tree: &AccessTree, key: NodeKey, depth: usize, focused: bool) -> Value {
     let mut w = Map::new();
     w.insert("id".into(), json!(key.raw().to_string()));
     w.insert("role".into(), json!(role_name(tree, key)));
+    if let Some(automation_key) = tree.key_of(key) {
+        w.insert("key".into(), json!(automation_key));
+    }
     w.insert("depth".into(), json!(depth));
     w.insert("enabled".into(), json!(!tree.is_disabled_key(key)));
     w.insert("clickable".into(), json!(tree.declares_key(key, Declared::Click)));

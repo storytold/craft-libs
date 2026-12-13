@@ -15,10 +15,12 @@ craft_ui::words! {
         no_matches: "preferences.noMatches" = "No matching settings";
         empty_page: "preferences.emptyPage" = "These settings aren't available yet.";
         apply: "preferences.apply" = "Apply";
+        help: "preferences.help" = "Help";
         previous: "preferences.previous" = "Previous";
         prev: "preferences.prev" = "Prev";
         next: "preferences.next" = "Next";
         reset_section: "preferences.resetSection" = "Reset Section";
+        reset_page: "preferences.resetPage" = "Reset…";
         hex_label: "preferences.hexLabel" = "Hex color";
         default_hint: "preferences.defaultHint" = "Default";
         cannot_ok: "preferences.cannotOk" = "These settings can't be applied yet.";

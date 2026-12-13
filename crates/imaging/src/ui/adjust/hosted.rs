@@ -406,6 +406,10 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
         Some(self.value.clone())
     }
 
+    fn confirms_accepted(&self) -> bool {
+        true
+    }
+
     fn held_state(&self) -> Option<HeldOk> {
         self.held.state()
     }

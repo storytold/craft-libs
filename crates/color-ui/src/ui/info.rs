@@ -1,16 +1,20 @@
 //! [`InfoPanel`]: a read-only readout grid of the colour, position and size under the pointer.
 
-use craft_behavior::ColumnWidth;
+use craft_behavior::{ColumnWidth, IconId};
 use craft_cms::convert::CmykConverter;
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
-use craft_ui::contract::{Gap, LabelKind, LabelScheme, Outcome as _, Pattern, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
-use craft_ui::display::{Divider, Elide, Text};
+use craft_ui::buttons::{IconButton, PopupMark};
+use craft_ui::contract::{
+    Entry, Gap, LabelKind, LabelScheme, Outcome as _, Pattern, PopupKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, Trigger,
+};
+use craft_ui::display::{Divider, Elide, Icon, Text};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout::{CellAlign, GridFit};
-use craft_ui::layout_components::{Grid, Stack};
+use craft_ui::layout_components::{Grid, Row, Stack};
+use craft_ui::menu::Menu;
 use craft_ui::notices::{Notice, NoticeLayout};
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, UnitKind};
 use egui::{Response, Ui};
 
 use super::SamplerReadout;
@@ -34,6 +38,8 @@ craft_ui::words! {
         m: "info.m" = "M";
         y: "info.y" = "Y";
         k: "info.k" = "K";
+        /// The position block's units menu.
+        ruler_units: "info.rulerUnits" = "Ruler Units";
         x: "info.x" = "X";
         pos_y: "info.posY" = "Y";
         w: "info.w" = "W";
@@ -46,8 +52,16 @@ craft_ui::words! {
         length1: "info.length1" = "L1";
         /// A protractor's second arm.
         length2: "info.length2" = "L2";
+        /// A move's horizontal offset.
+        delta_x: "info.deltaX" = "ΔX";
+        /// A move's vertical offset.
+        delta_y: "info.deltaY" = "ΔY";
+        /// A transform's horizontal skew.
+        skew: "info.skew" = "H";
         /// The document size template.
         document: template "info.document" = "Doc: {width} x {height}";
+        /// The document memory sizes template, flattened first and with layers second.
+        document_sizes: template "info.documentSizes" = "Doc: {flattened}/{layered}";
         no_document: "info.noDocument" = "No document";
     }
 }
@@ -102,7 +116,7 @@ pub struct InfoSamplerRows {
     pub colors: InfoColorRows,
 }
 
-/// The Ruler tool's measure, its values as the app formats them in the ruler's unit.
+/// A tool's measure, with its values formatted by the app.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum InfoMeasure {
@@ -124,6 +138,26 @@ pub enum InfoMeasure {
         /// The second arm's length.
         second: Label,
     },
+    /// An active move, shown in place of the CMYK readout.
+    #[non_exhaustive]
+    Move {
+        /// The horizontal and vertical offsets.
+        delta: [Label; 2],
+        /// The angle of the move.
+        angle: Label,
+        /// The distance moved.
+        length: Label,
+    },
+    /// An open transform box, shown in place of the CMYK readout.
+    #[non_exhaustive]
+    Transform {
+        /// The horizontal and vertical scale.
+        scale: [Label; 2],
+        /// The rotation angle.
+        angle: Label,
+        /// The horizontal skew.
+        skew: Label,
+    },
 }
 
 impl InfoMeasure {
@@ -135,6 +169,16 @@ impl InfoMeasure {
     /// A protractor's measure.
     pub fn protractor(angle: impl Into<Label>, first: impl Into<Label>, second: impl Into<Label>) -> Self {
         InfoMeasure::Protractor { angle: angle.into(), first: first.into(), second: second.into() }
+    }
+
+    /// A move's offsets, angle and distance.
+    pub fn move_drag(delta: [impl Into<Label>; 2], angle: impl Into<Label>, length: impl Into<Label>) -> Self {
+        InfoMeasure::Move { delta: delta.map(Into::into), angle: angle.into(), length: length.into() }
+    }
+
+    /// A transform box's scale, angle and skew.
+    pub fn transform(scale: [impl Into<Label>; 2], angle: impl Into<Label>, skew: impl Into<Label>) -> Self {
+        InfoMeasure::Transform { scale: scale.map(Into::into), angle: angle.into(), skew: skew.into() }
     }
 }
 
@@ -148,10 +192,12 @@ pub struct InfoReadings<'a> {
     pub position: Option<[Label; 2]>,
     /// The selection's extent.
     pub extent: Option<[Label; 2]>,
-    /// The Ruler tool's measure, while it has a ruler.
+    /// The current tool's measure.
     pub measure: Option<InfoMeasure>,
-    /// The document's size; `None` is the no-document state.
+    /// The document's dimensions; `None` is the no-document state.
     pub document: Option<[u32; 2]>,
+    /// The document's memory sizes to show in place of its dimensions, when a document is present.
+    pub document_sizes: Option<InfoDocumentSizes>,
     /// The colour samplers' readouts with their position labels.
     pub samplers: &'a [(SamplerReadout, [Label; 2])],
 }
@@ -183,17 +229,24 @@ impl<'a> InfoReadings<'a> {
         self
     }
 
-    /// Sets the Ruler tool's measure.
+    /// Sets the current tool's measure.
     #[must_use]
     pub fn measure(mut self, measure: Option<InfoMeasure>) -> Self {
         self.measure = measure;
         self
     }
 
-    /// Sets the document size.
+    /// Sets the document's dimensions and whether a document is present.
     #[must_use]
     pub fn document(mut self, document: Option<[u32; 2]>) -> Self {
         self.document = document;
+        self
+    }
+
+    /// Sets the optional memory sizes displayed in place of the dimensions.
+    #[must_use]
+    pub fn document_sizes(mut self, sizes: Option<InfoDocumentSizes>) -> Self {
+        self.document_sizes = sizes;
         self
     }
 
@@ -205,10 +258,26 @@ impl<'a> InfoReadings<'a> {
     }
 }
 
+/// The memory sizes of a flattened document and a document with layers, as formatted by the app.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InfoDocumentSizes {
+    flattened: Label,
+    layered: Label,
+}
+
+impl InfoDocumentSizes {
+    /// The app's formatted sizes, flattened first and with layers second.
+    pub fn new(flattened: impl Into<Label>, layered: impl Into<Label>) -> Self {
+        InfoDocumentSizes { flattened: flattened.into(), layered: layered.into() }
+    }
+}
+
 /// A read-only panel of labelled blocks. By default the colour readouts show RGB beside CMYK
 /// (in percent), the Ruler tool's measure (the angle A beside the length L, or a protractor's arms L1 and L2 stacked
-/// beside it), X/Y beside W/H, the document size, then a position block and a colour block per sampler; a dash for a
-/// missing value; `document: None` shows "No document" as a centred notice in place of the blocks.
+/// beside it), X/Y beside W/H, the document's dimensions or memory sizes, then a position block and a colour block per
+/// sampler; a dash for a missing value. A move's offsets or a transform's scale, angle and skew take the CMYK half's
+/// place, and the RGB half keeps its names without values; `document: None` shows "No document" as a centred notice in
+/// place of the blocks.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern)]
 pub struct InfoPanel<'a> {
@@ -244,6 +313,26 @@ fn half(ui: &mut Ui, cells: &[Cell]) {
                 Text::new(value.clone()).show(ui);
             });
         }
+    });
+}
+
+/// The colour block during a move or a transform: RGB labels alone, and two sets of values beside their icons.
+fn move_block(ui: &mut Ui, left: &[Cell], rows: [(&'static str, &[Cell]); 2]) {
+    use craft_behavior::IconId;
+    use craft_ui::display::Icon;
+    use craft_ui::layout_components::Row;
+
+    let labels: Vec<_> = left.iter().map(|(name, _)| (name.clone(), Some(Label::Empty))).collect();
+    let _ = Grid::new(&HALVES).fit(GridFit::Fixed).cells(CellAlign::Top).show(ui, |ui, _| {
+        half(ui, &labels);
+        let _ = Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+            for (icon, cells) in rows {
+                let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                    Icon::new(IconId::new(icon).into()).show(ui);
+                    half(ui, cells);
+                });
+            }
+        });
     });
 }
 
@@ -284,6 +373,37 @@ fn color_rows(ui: &mut Ui, colors: &InfoColorRows) {
     }
 }
 
+/// The position and extent block with a units menu beside X/Y and a decorative icon beside W/H.
+fn position_with_units(ui: &mut Ui, [left, right]: &Block, label: &Label, units: &[UnitKind], current: UnitKind) -> Option<UnitKind> {
+    let numbers = Env::of(ui).units();
+    let opener = Grid::new(&HALVES)
+        .fit(GridFit::Fixed)
+        .cells(CellAlign::Top)
+        .show(ui, |ui, _| {
+            let position = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                let opener = IconButton::new(IconId::new("sampler"))
+                    .label(label.clone())
+                    .popup(PopupKind::Menu)
+                    .popup_mark(PopupMark::Menu)
+                    .choice(numbers.name(current))
+                    .show(ui);
+                half(ui, left);
+                opener.response
+            });
+            let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                Icon::new(IconId::new("marquee_rect").into()).show(ui);
+                half(ui, right);
+            });
+            position.inner
+        })
+        .inner
+        .flatten()?;
+    // An ampersand in a translated unit name is text, not a menu mnemonic.
+    let entries: Vec<_> =
+        units.iter().map(|&unit| Entry::new(unit, numbers.name(unit).as_str().replace('&', "&&")).checked(unit == current)).collect();
+    Menu::new(label.clone()).values().opened_by(&opener, Trigger::Press).pick(ui, &entries).picked
+}
+
 impl<'a> InfoPanel<'a> {
     /// A panel named `label` over `readings`.
     pub fn new(label: impl Into<Label>, readings: &'a InfoReadings<'a>) -> Self {
@@ -291,7 +411,8 @@ impl<'a> InfoPanel<'a> {
     }
 
     /// Supplies both the pointer and the entire sampler list in display order. An empty slice hides legacy samplers. All other readings
-    /// (including the no-document notice) continue to come from the panel's `InfoReadings`.
+    /// (including the no-document notice) continue to come from the panel's `InfoReadings`. Move and Transform temporarily
+    /// replace the pointer colours with their measurements, leaving the supplied sampler rows visible.
     pub fn color_rows(mut self, pointer: &'a InfoColorRows, samplers: &'a [InfoSamplerRows]) -> Self {
         self.custom = Some((pointer, samplers));
         self
@@ -299,21 +420,48 @@ impl<'a> InfoPanel<'a> {
 
     /// Draws the selected or default colours alongside the ruler, geometry and document readings.
     pub fn show(self, ui: &mut Ui) -> Response {
+        self.show_grid(ui, None).0
+    }
+
+    /// Draws the grid with a ruler-unit menu in the caller's order and reports any unit picked on this pass.
+    /// The caller owns and applies the choice. With no document or no choices, the menu and both icons are omitted.
+    pub fn show_with_ruler_units(self, ui: &mut Ui, units: &[UnitKind], current: UnitKind) -> (Response, Option<UnitKind>) {
+        self.show_grid(ui, (!units.is_empty()).then_some((units, current)))
+    }
+
+    /// Tool gestures replace the pointer block only. The position menu and numbered sampler rows remain independent.
+    fn show_grid(self, ui: &mut Ui, ruler_units: Option<(&[UnitKind], UnitKind)>) -> (Response, Option<UnitKind>) {
         let InfoPanel { label, readings, custom } = self;
         let words = Env::of(ui).words::<InfoWords>();
         let Some([width, height]) = readings.document else {
-            return Notice::new(Tone::Neutral, words.no_document.clone()).layout(NoticeLayout::Centred).show(ui).response().clone();
+            return (Notice::new(Tone::Neutral, words.no_document.clone()).layout(NoticeLayout::Centred).show(ui).response().clone(), None);
         };
         let name = |label: &Label| -> Label { label.clone() };
         let rgb_names = [name(&words.r), name(&words.g), name(&words.b)];
         let cmyk_names = [name(&words.c), name(&words.m), name(&words.y), name(&words.k)];
-        Stack::new()
+        let mut picked = None;
+        let response = Stack::new()
             .label(label)
             .show(ui, |ui, _| {
                 let color = readings.color;
                 let rgb = rgb_names.iter().enumerate().map(|(at, name)| (name.clone(), number(color.map(|color| color.rgb[at])))).collect();
                 let cmyk = cmyk_names.iter().enumerate().map(|(at, name)| (name.clone(), percent(color.map(|color| color.cmyk[at])))).collect();
-                let mut blocks = vec![[rgb, cmyk]];
+                let colors: Block = [rgb, cmyk];
+                let mut blocks = if let Some(InfoMeasure::Move { delta, angle, length }) = &readings.measure {
+                    let offsets = [(name(&words.delta_x), Some(delta[0].clone())), (name(&words.delta_y), Some(delta[1].clone()))];
+                    let measure = [(name(&words.angle), Some(angle.clone())), (name(&words.length), Some(length.clone()))];
+                    move_block(ui, &colors[0], [("move", &offsets), ("gradient_angle", &measure)]);
+                    Divider::horizontal().show(ui);
+                    Vec::new()
+                } else if let Some(InfoMeasure::Transform { scale, angle, skew }) = &readings.measure {
+                    let scale = [(name(&words.w), Some(scale[0].clone())), (name(&words.h), Some(scale[1].clone()))];
+                    let turn = [(name(&words.angle), Some(angle.clone())), (name(&words.skew), Some(skew.clone()))];
+                    move_block(ui, &colors[0], [("scale_horizontal", &scale), ("rotate_cw", &turn)]);
+                    Divider::horizontal().show(ui);
+                    Vec::new()
+                } else {
+                    vec![colors]
+                };
                 // A tool may draw its own leading block. Only a queued colour block accepts the override.
                 let mut pointer_rows = blocks.first().and(custom).map(|(pointer, _)| pointer);
                 match &readings.measure {
@@ -326,7 +474,7 @@ impl<'a> InfoPanel<'a> {
                             vec![(name(&words.length1), Some(first.clone())), (name(&words.length2), Some(second.clone()))],
                         ]);
                     }
-                    None => {}
+                    Some(InfoMeasure::Move { .. } | InfoMeasure::Transform { .. }) | None => {}
                 }
                 let (position, extent) = (readings.position.as_ref(), readings.extent.as_ref());
                 let axes = [(name(&words.x), name(&words.w)), (name(&words.pos_y), name(&words.h))];
@@ -335,6 +483,7 @@ impl<'a> InfoPanel<'a> {
                     at.push((position_name, position.map(|at| at[axis].clone())));
                     size.push((extent_name, extent.map(|size| size[axis].clone())));
                 }
+                let position_block = blocks.len();
                 blocks.push([at, size]);
                 for (at, readings) in blocks.iter().enumerate() {
                     if at > 0 {
@@ -342,11 +491,18 @@ impl<'a> InfoPanel<'a> {
                     }
                     if let Some(pointer) = pointer_rows.take() {
                         color_rows(ui, pointer);
+                    } else if at == position_block
+                        && let Some((units, current)) = ruler_units
+                    {
+                        picked = position_with_units(ui, readings, &words.ruler_units, units, current);
                     } else {
                         block(ui, readings);
                     }
                 }
-                let size = words.document.fill(&[("width", &width.to_string()), ("height", &height.to_string())]);
+                let size = match &readings.document_sizes {
+                    Some(sizes) => words.document_sizes.fill(&[("flattened", sizes.flattened.as_str()), ("layered", sizes.layered.as_str())]),
+                    None => words.document.fill(&[("width", &width.to_string()), ("height", &height.to_string())]),
+                };
                 Divider::horizontal().show(ui);
                 Text::new(Label::from(size)).show(ui);
                 let mut sampler = |number, position: &[Label; 2], colors: &InfoColorRows| {
@@ -371,6 +527,7 @@ impl<'a> InfoPanel<'a> {
                     }
                 }
             })
-            .output
+            .output;
+        (response, picked)
     }
 }

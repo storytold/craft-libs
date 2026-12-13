@@ -319,6 +319,8 @@ pub struct MxfFile {
     pub material_package_name: Option<String>,
     pub product_name: Option<String>,
     pub company_name: Option<String>,
+    /// The version the writing product gives itself in the identification set (its version string).
+    pub product_version: Option<String>,
     /// Index of the partition whose header metadata was used.
     pub metadata_partition: usize,
     /// Problems recovered from (truncation, unresolved references…).
@@ -922,6 +924,7 @@ pub fn open(src: &(impl ByteSource + ?Sized)) -> Result<MxfFile> {
     let ident = md.of_kind(st::IDENTIFICATION).last();
     let product_name = ident.and_then(|i| i.string(tag::PRODUCT_NAME));
     let company_name = ident.and_then(|i| i.string(tag::COMPANY_NAME));
+    let product_version = ident.and_then(|i| i.string(tag::VERSION_STRING));
     let (refs, timecode, material_name) = resolve_tracks(&md, &mut warnings);
     if refs.is_empty() {
         return Err(Error::Invalid("no essence tracks in the header metadata".into()));
@@ -1024,6 +1027,7 @@ pub fn open(src: &(impl ByteSource + ?Sized)) -> Result<MxfFile> {
         material_package_name: material_name,
         product_name,
         company_name,
+        product_version,
         metadata_partition: *meta_partition,
         warnings,
         file_size: src.len(),
@@ -1547,6 +1551,7 @@ mod aes3_read_tests {
             material_package_name: None,
             product_name: None,
             company_name: None,
+            product_version: None,
             metadata_partition: 0,
             warnings: Vec::new(),
             file_size: data.len() as u64,
