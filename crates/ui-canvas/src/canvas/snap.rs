@@ -92,11 +92,10 @@ impl Snap {
     }
 
     fn apply_target(&self, along: Axis, position: f64, mods: Mods, kinds: craft_behavior::geometry::SnapKinds) -> f64 {
-        let snapped = match self.reach(mods, false) {
+        match self.reach(mods, false) {
             Some(tolerance) => self.targets.nearest_of(along, position, tolerance, kinds).map_or(position, |target| target.position),
             None => position,
-        };
-        snapped
+        }
     }
 
     /// `point` snapped on both axes to the targets of `gesture.kinds`, with the lines to draw; the input and no lines

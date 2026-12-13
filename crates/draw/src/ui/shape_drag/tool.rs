@@ -92,6 +92,8 @@ struct Drag {
     label: Arc<str>,
     /// The options of the press: a drag keeps its kind and values.
     options: ShapeDragOptions,
+    /// Pixel alignment chosen for the press; changing tool options mid-drag does not change it.
+    box_snap: BoxSnap,
     /// The press on screen, for the press slop.
     press: egui::Pos2,
     /// How far the pointer may move from the press, in screen points, before the drag begins.
