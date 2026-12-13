@@ -1,18 +1,21 @@
 //! Channel Mixer: its value and editor.
 
+use craft_behavior::IconId;
+use craft_theme::Srgba;
 use craft_theme::variant::Tone;
-use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, EditResponse, Entry, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
-use craft_ui::display::Text;
-use craft_ui::form::{Field, Help};
+use craft_ui::choice::{Checkbox, RadioGroup, Swatch, SwatchShape};
+use craft_ui::contract::{Bind, EditResponse, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
+use craft_ui::display::{Divider, Icon, Text};
+use craft_ui::form::Field;
+use craft_ui::layout_components::Row;
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::style::TypeRole;
 use egui::Ui;
 
-use super::Tables;
 use crate::ui::adjust::sliders::{Run, editor_group, lifted, read, words};
 use crate::ui::adjust::style::{mix, tones};
-use crate::ui::adjust::{AdjustContext, AdjustField, AdjustTrack, AdjustWords};
+use crate::ui::adjust::{AdjustContext, AdjustField, AdjustTrack};
 
 /// A Channel Mixer value: per output channel the Red, Green, Blue and Constant percentages.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -74,11 +77,16 @@ impl ChannelMixer {
     }
 }
 
-/// The Total readout as text: whole percent, with a sign for zero and up.
-fn total_text(units: &Units, words: &AdjustWords, total: f64) -> String {
+/// Whole percent without a positive sign. Negative totals retain their existing unit formatting.
+fn total_text(units: &Units, total: f64) -> String {
     let whole = total.round();
-    let text = units.text(UnitKind::Percent, whole, 0..=0);
-    if whole < 0.0 { text } else { words.plus.fill(&[("n", &text)]) }
+    if whole < 0.0 {
+        units.text(UnitKind::Percent, whole, 0..=0)
+    } else {
+        let number = units.number_ungrouped(whole, 0..=0);
+        let (before, after) = units.affixes(UnitKind::Percent);
+        format!("{} {number} {}", before.trim(), after.trim()).trim().to_owned()
+    }
 }
 
 /// Whether the Total is over what the channels can show.
@@ -94,8 +102,7 @@ struct MixerMemory {
     began: Option<ChannelMixer>,
 }
 
-/// Channel Mixer: the Output Channel select, the three source rows of that output, the Total readout, Constant and
-/// Monochrome.
+/// Channel Mixer: output swatches, Monochrome, the three source rows, Total and Constant.
 ///
 /// - The output channel is view state of the editor. With Monochrome on the one output is Gray, and turning it off
 ///   removes the Gray row.
@@ -144,41 +151,60 @@ impl<'a> ChannelMixerEditor<'a> {
                 .enumerate()
                 .map(|(i, (key, name))| {
                     AdjustField::new(key, (*name).clone(), -200.0..=200.0, identity[i])
-                        .unit_kind(UnitKind::Percent)
+                        .step(1.0)
                         .track(AdjustTrack::Colors(vec![tones::BLACK, mix::SOURCES[i]]))
                 })
                 .collect();
-            let entries: Vec<Entry<usize>> = if mono {
-                vec![Entry::new(0, words.gray.clone())]
-            } else {
-                sources.iter().enumerate().map(|(i, (_, name))| Entry::new(i, (*name).clone())).collect()
-            };
             let mut run = Run::start(&mut value, context, now, memory.began);
+            let mut picked = None;
+            Field::new(words.output_channel.clone()).id_salt("output").show(ui, |ui, _| {
+                picked = RadioGroup::new(words.output_channel.clone(), Bind::given(out))
+                    .show(ui, |ui, _| {
+                        Row::new().show(ui, |ui, _| {
+                            if mono {
+                                Swatch::new(words.gray.clone(), Srgba::from(tones::GRAY.0)).shape(SwatchShape::Round).member(0usize).show(ui);
+                            } else {
+                                for (i, (_, name)) in sources.iter().enumerate() {
+                                    Swatch::new((*name).clone(), Srgba::from(mix::SOURCES[i].0)).shape(SwatchShape::Round).member(i).show(ui);
+                                }
+                            }
+                        });
+                    })
+                    .value()
+                    .copied();
+            });
+            let monochrome = Checkbox::new(Bind::given(mono)).label(words.monochrome.clone()).show(ui);
+            run.push(cx, monochrome, |now, on| ChannelMixer { gray: on.then_some(ChannelMixer::MONOCHROME_START), ..*now });
             let set = move |now: &ChannelMixer, i: usize, x: f64| {
                 let mut row = now.shown_row(out);
                 row[i] = x;
                 now.with_row(out, row)
             };
-            let tables = Tables { name: words.output_channel.clone(), entries: &entries, picked: out, fields: &fields, values: &row[..3] };
-            let picked = tables.show(ui, cx, &mut run, set);
+            for (i, field) in fields.iter().enumerate() {
+                run.slider_row(ui, cx, field, row[i], move |now, x| set(now, i, x));
+            }
             let total = ChannelMixer::total(row);
             let warn = total_warns(total);
-            let text = total_text(&units, &words, total);
-            let mut readout = Field::new(words.total.clone()).id_salt("total");
+            let text = total_text(&units, total);
+            let mut readout = Field::new(words.total.clone()).id_salt("total").value(text.clone());
             if warn {
-                readout = readout.help(Help::Status(Tone::Warn, Label::from(words.total_over.fill(&[("value", &text)]))));
+                readout = readout.tooltip(words.total_over.fill(&[("value", &text)]));
             }
             readout.show(ui, |ui, _| {
-                let mut shown = Text::new(text.clone()).role(TypeRole::Mono);
-                if warn {
-                    shown = shown.tone(Tone::Warn);
-                }
-                shown.show(ui);
+                Row::new().show(ui, |ui, _| {
+                    if warn {
+                        Icon::new(IconSpec::svg(IconId::new("warning"))).label(words.total_over.fill(&[("value", &text)])).tone(Tone::Warn).show(ui);
+                    }
+                    let mut shown = Text::new(text.clone()).role(TypeRole::Mono);
+                    if warn {
+                        shown = shown.tone(Tone::Warn);
+                    }
+                    shown.show(ui);
+                });
             });
-            let constant = AdjustField::new("constant", words.constant.clone(), -200.0..=200.0, 0.0).unit_kind(UnitKind::Percent);
+            Divider::horizontal().show(ui);
+            let constant = AdjustField::new("constant", words.constant.clone(), -200.0..=200.0, 0.0).step(1.0);
             run.slider_row(ui, cx, &constant, row[3], move |now: &ChannelMixer, x| set(now, 3, x));
-            let monochrome = Checkbox::new(Bind::given(mono)).label(words.monochrome.clone()).show(ui);
-            run.push(cx, monochrome, |now, on| ChannelMixer { gray: on.then_some(ChannelMixer::MONOCHROME_START), ..*now });
             let memory = cx.memory::<MixerMemory>();
             memory.began = run.began();
             memory.output = picked.unwrap_or(out);
