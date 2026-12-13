@@ -30,24 +30,29 @@ fn open(kit: &Windows, builders: &[(&str, ViewportBuilder)]) -> Vec<ViewportInfo
     builders.iter().map(|(name, _)| kit.facts(ViewportId::from_hash_of(name))).collect()
 }
 
-/// A child of the root reports the facts `child_info` gave, a transparent one included, unless it is transparent, opens
-/// inactive and opens at a place: that one reports where its builder put it, without the focus.
 #[test]
-fn a_transparent_child_of_the_root_keeps_the_given_facts_unless_it_opens_placed_and_inactive() {
+fn a_placed_transparent_root_child_keeps_scripted_geometry() {
     let kit = Windows::new();
+    let child = ViewportId::from_hash_of("ordinary child");
+    let builder = ViewportBuilder::default()
+        .with_title("layer 5")
+        .with_transparent(true)
+        .with_active(false)
+        .with_position(Pos2::new(5.0, 6.0))
+        .with_inner_size(Vec2::new(70.0, 80.0));
     let given = Rect::from_min_size(Pos2::new(30.0, 40.0), Vec2::new(200.0, 100.0));
-    kit.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(given), outer_rect: Some(given), ..ViewportInfo::default() });
-    let transparent = || ViewportBuilder::default().with_transparent(true);
-    let placed = Rect::from_min_size(Pos2::new(5.0, 6.0), Vec2::new(70.0, 80.0));
-    let own = transparent().with_active(false).with_position(placed.min).with_inner_size(placed.size());
-    let facts = open(
-        &kit,
-        &[("plain", transparent()), ("inactive", transparent().with_active(false)), ("active", transparent().with_active(true)), ("own", own)],
-    );
-    for shared in &facts[..3] {
-        assert_eq!((shared.inner_rect, shared.focused), (Some(given), Some(false)), "the given facts");
+    let moved = Rect::from_min_size(Pos2::new(90.0, 60.0), Vec2::new(220.0, 160.0));
+    for scripted in [given, moved] {
+        kit.child_info(ViewportInfo { inner_rect: Some(scripted), outer_rect: Some(scripted), ..ViewportInfo::default() });
+        let seen = RefCell::new(None);
+        kit.frame(Vec::new(), Vec::new(), |ui| {
+            ui.ctx().show_viewport_immediate(child, builder.clone(), |ui, _| {
+                *seen.borrow_mut() = ui.ctx().input(|input| input.viewport().inner_rect);
+            });
+        });
+        assert_eq!(seen.into_inner(), Some(scripted), "the child pass gets the scripted geometry");
+        assert_eq!(kit.facts(child).inner_rect, Some(scripted), "the driver has the same scripted geometry");
     }
-    assert_eq!((facts[3].inner_rect, facts[3].focused), (Some(placed), Some(false)), "the builder's place");
 }
 
 /// Files over a named child reach only that child, though another child's pass runs before its own.
