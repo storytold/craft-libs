@@ -60,6 +60,10 @@ fn color_balance_text_and_sample_hit_areas_select_tones_and_arrows_still_work() 
     let highlights = f.by_label("Highlights").unwrap();
     f.click_at(egui::pos2(highlights.rect.left() + highlights.rect.height() * 1.5, highlights.rect.center().y)).settle();
     assert_eq!(f.tree().toggled_of(f.by_label("Highlights").unwrap().node), Some(craft_behavior::Mixed::Same(true)));
+    // Label/sample activation chooses a tone; establish keyboard focus by its actual indicator.
+    let indicator = f.by_label("Highlights").unwrap();
+    f.click(&indicator).settle();
+    assert_eq!(f.tree().focused_key(), indicator.node, "the real radio indicator owns focus before navigation");
     f.key(Key::ArrowLeft, Modifiers::NONE).settle();
     let midtones = f.by_label("Midtones").unwrap();
     assert_eq!(f.tree().focused_key(), midtones.node, "the grouped arrow moves real focus before selection");
@@ -69,27 +73,39 @@ fn color_balance_text_and_sample_hit_areas_select_tones_and_arrows_still_work() 
 
     // In addition to the original row-coordinate checks above, activate the actual painted sample.
     // This distinguishes hitting the white swatch from coincidentally hitting nearby label text.
+    let shapes = f.frame_shapes();
     let highlights = f.by_label("Highlights").unwrap();
-    let sample = f
-        .frame_shapes()
+    let text = f.texts().iter().find(|text| text.text == "Highlights").expect("the actually painted Highlights label").rect;
+    // AccessKit bounds describe the indicator, not its label's decorative sample. Find the sample
+    // in the painted gap between that indicator and its text, instead of guessing an x offset.
+    let between =
+        egui::Rect::from_min_max(egui::pos2(highlights.rect.right(), highlights.rect.top()), egui::pos2(text.left(), highlights.rect.bottom()));
+    let sample = shapes
         .into_iter()
         .find_map(|shape| match shape {
             egui::Shape::Rect(rect)
-                if rect.fill == egui::Color32::WHITE
-                    && rect.corner_radius == egui::CornerRadius::ZERO
-                    && highlights.rect.contains_rect(rect.rect) =>
+                if rect.fill == egui::Color32::WHITE && rect.corner_radius == egui::CornerRadius::ZERO && between.contains_rect(rect.rect) =>
             {
                 Some(rect.rect)
             }
             _ => None,
         })
-        .expect("the painted white tone sample inside the Highlights radio's accessible hit area");
+        .expect("the actual painted white sample between the Highlights indicator and text");
     f.click_at(sample.center()).settle();
     assert_eq!(
         f.tree().toggled_of(f.by_label("Highlights").unwrap().node),
         Some(craft_behavior::Mixed::Same(true)),
         "the sample itself selects its tone"
     );
+    let _ = f.frame_shapes();
+    let text = f.texts().iter().find(|text| text.text == "Shadows").expect("the actually painted Shadows label").rect;
+    f.click_at(text.center()).settle();
+    assert_eq!(
+        f.tree().toggled_of(f.by_label("Shadows").unwrap().node),
+        Some(craft_behavior::Mixed::Same(true)),
+        "the text label itself selects its tone"
+    );
+    assert_eq!(f.tree().value_of(self::field(&f, "Cyan · Red").node), Some("-9"));
 }
 
 #[trial]
