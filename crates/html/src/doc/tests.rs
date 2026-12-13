@@ -2498,3 +2498,47 @@ fn display_css_wide_keywords_resolve_inherit_and_revert() {
     let f = parse(r#"<table><tr><td><span style="display:inherit">one</span><span style="display:inherit">two</span></td></tr></table>"#);
     assert_eq!(cell_paras(&f)[0][0].iter().map(|p| p.text()).collect::<Vec<_>>(), vec!["onetwo"]);
 }
+
+#[test]
+fn block_inside_inline_container_stays_inline() {
+    for display in ["inline-block", "inline-flex", "inline-table", "table-cell", "inline-grid", "inline flow-root"] {
+        let html = format!(r#"<p>Hello <span style="display:{display}"><span style="display:block">badge</span></span> world</p>"#);
+        assert_eq!(plain_texts(&parse(&html)), vec!["Hello badge world"], "{display}");
+    }
+    let f = parse(r#"<table><tr><td><span style="display:block">one</span><span style="display:block">two</span></td></tr></table>"#);
+    assert_eq!(cell_paras(&f)[0][0].iter().map(|p| p.text()).collect::<Vec<_>>(), vec!["one", "two"]);
+}
+
+#[test]
+fn empty_block_anchor_carries_anchor_into_next_paragraph() {
+    let f = parse(r#"<h2><a id="x" style="display:block"></a>Title</h2>"#);
+    assert_eq!(f.blocks.len(), 1);
+    let FBlock::Para(p) = &f.blocks[0] else { panic!("expected para") };
+    assert_eq!(p.kind, Kind::Heading(2));
+    assert_eq!(p.text(), "Title");
+    assert!(p.inlines.contains(&Inline::Anchor("x".into())));
+
+    let f = parse(r#"<ul><li>Prev</li><li><a id="y" style="display:block"></a>Item</li></ul>"#);
+    assert_eq!(plain_texts(&f), vec!["Prev", "Item"]);
+    let FBlock::Para(p) = &f.blocks[1] else { panic!("expected para") };
+    assert!(p.inlines.contains(&Inline::Anchor("y".into())));
+}
+
+#[test]
+fn block_span_inherits_indents_and_unstated_margins_from_enclosing_para_or_heading() {
+    let f = parse(r#"<p style="margin-left:36pt;margin-top:12pt"><span style="display:block">Quoted</span></p>"#);
+    assert_eq!(plain_texts(&f), vec!["Quoted"]);
+    let FBlock::Para(p) = &f.blocks[0] else { panic!("expected para") };
+    assert_eq!(p.spacing.left, Some(36.0));
+    assert_eq!(p.spacing.before, Some(12.0));
+
+    let f = parse(r#"<p style="margin-left:36pt;margin-top:12pt"><span style="display:block;margin-top:4pt">Quoted</span></p>"#);
+    let FBlock::Para(p) = &f.blocks[0] else { panic!("expected para") };
+    assert_eq!(p.spacing.left, Some(36.0));
+    assert_eq!(p.spacing.before, Some(4.0));
+
+    let page_doc = import_page(r#"<h1><span style="display:block">Title</span></h1>"#, &|_| None);
+    let craft_wordmodel::Block::Para(p) = &*page_doc.body[0] else { panic!("expected para") };
+    assert_eq!(p.props.space_before_auto, Some(true));
+    assert_eq!(p.props.space_after_auto, Some(true));
+}

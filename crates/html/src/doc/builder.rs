@@ -32,6 +32,11 @@ struct El {
     kind: ElKind,
     /// Resolved CSS `display` has a block outer type (used by child `display: inherit`).
     display_block: bool,
+    /// Open inline-level container (`inline-block`, `inline-flex`, `inline-grid`, `inline-table`,
+    /// or non-cell `table-cell`) whose descendants stay inline.
+    inline_container: bool,
+    /// Inline element made `ElKind::Block` by CSS `display`, inheriting paragraph/heading spacing.
+    from_para_or_heading: bool,
     fmt: Fmt,
     /// Block or container background declared on this element (e.g. div, p, pre, table, cell),
     /// kept separate from character shading (`fmt.background`) so child elements can explicitly
@@ -184,6 +189,8 @@ pub(super) struct Builder<'r> {
     para_cont: bool,
     /// Pending page break from preceding elements with page-break-after or unconsumed break.
     pending_page_break: bool,
+    /// Anchors from empty block `<a>` elements, carried into the next paragraph.
+    pending_anchors: Vec<String>,
     /// Whether the current paragraph's first / last text was read with preserved white space
     /// (CSS `white-space: pre…`): those edge spaces are kept when the paragraph ends.
     pre_lead: Option<bool>,
@@ -239,14 +246,20 @@ pub(super) fn block_kind(n: &str) -> Option<ElKind> {
     })
 }
 
+#[derive(Clone, Copy, Default)]
+struct DisplayBox {
+    block: bool,
+    inline_container: bool,
+}
+
 #[derive(Clone, Copy)]
 enum DisplayVal {
-    Block(bool),
+    Box(DisplayBox),
     Revert,
     RevertLayer,
 }
 
-fn last_display(css: &str, parent_block: bool) -> (Option<DisplayVal>, Option<DisplayVal>) {
+fn last_display(css: &str, parent_box: DisplayBox) -> (Option<DisplayVal>, Option<DisplayVal>) {
     let (mut normal, mut important) = (None, None);
     for decl in css.split(';').take(MAX_DECLS) {
         let Some((k, raw_v)) = decl.split_once(':') else { continue };
@@ -254,7 +267,7 @@ fn last_display(css: &str, parent_block: bool) -> (Option<DisplayVal>, Option<Di
             continue;
         }
         let v = strip_important(raw_v);
-        let Some(parsed) = display_is_block(v, parent_block) else { continue };
+        let Some(parsed) = display_is_block(v, parent_box) else { continue };
         if v != raw_v.trim() {
             important = Some(parsed);
         } else {
@@ -264,52 +277,59 @@ fn last_display(css: &str, parent_block: bool) -> (Option<DisplayVal>, Option<Di
     (normal, important)
 }
 
-/// Whether the CSS makes the element a block-level box: the last `display` declaration with a
-/// value this knows (CSS drops one it doesn't) has a block outer type: `block`, `list-item`,
-/// `flex`, `grid`, `table`, `flow-root`, some vendor-prefixed forms, and the two-value forms
-/// (`block flow`, `flow-root list-item`, `block flex`, ...). `inline`, `inline-block`,
-/// `inline flow-root`, `none`, `contents`, `table-cell` and the like leave it inline. Only
-/// applied to elements that are inline by default: block elements keep their kind whatever
-/// their `display` says.
-fn generates_block_box(sheet_css: &str, inline_css: &str, parent_block: bool, default_block: bool) -> bool {
-    let (sheet_norm, sheet_imp) = last_display(sheet_css, parent_block);
-    let (inline_norm, inline_imp) = last_display(inline_css, parent_block);
+/// Resolves CSS `display` to a [`DisplayBox`]: whether the last known `display` declaration has a
+/// block outer type (`block`, `list-item`, `flex`, `grid`, `table`, `flow-root`, some
+/// vendor-prefixed forms, and the two-value forms) and whether it creates an inline-level
+/// container (`inline-block`, `inline-flex`, `inline-grid`, `inline-table`, `table-cell`) whose
+/// descendants stay inline. Only applied to elements that are inline by default: block elements
+/// keep their kind whatever their `display` says.
+fn generates_block_box(sheet_css: &str, inline_css: &str, parent_box: DisplayBox, default_block: bool) -> DisplayBox {
+    let default_box = DisplayBox { block: default_block, inline_container: false };
+    let (sheet_norm, sheet_imp) = last_display(sheet_css, parent_box);
+    let (inline_norm, inline_imp) = last_display(inline_css, parent_box);
     let resolve_sheet = || match sheet_imp.or(sheet_norm) {
-        Some(DisplayVal::Block(b)) => b,
-        _ => default_block,
+        Some(DisplayVal::Box(b)) => b,
+        _ => default_box,
     };
     match inline_imp {
-        Some(DisplayVal::Block(b)) => b,
-        Some(DisplayVal::Revert) => default_block,
+        Some(DisplayVal::Box(b)) => b,
+        Some(DisplayVal::Revert) => default_box,
         Some(DisplayVal::RevertLayer) => resolve_sheet(),
         None => match sheet_imp {
-            Some(DisplayVal::Block(b)) => b,
-            Some(DisplayVal::Revert | DisplayVal::RevertLayer) => default_block,
+            Some(DisplayVal::Box(b)) => b,
+            Some(DisplayVal::Revert | DisplayVal::RevertLayer) => default_box,
             None => match inline_norm {
-                Some(DisplayVal::Block(b)) => b,
-                Some(DisplayVal::Revert) => default_block,
+                Some(DisplayVal::Box(b)) => b,
+                Some(DisplayVal::Revert) => default_box,
                 Some(DisplayVal::RevertLayer) | None => resolve_sheet(),
             },
         },
     }
 }
 
-/// `Some(DisplayVal::Block(true))` for a `display` value that makes a block-level box,
-/// `Some(DisplayVal::Block(false))` for any other non-reverting valid value, `Revert`/`RevertLayer`
-/// for those keywords, `None` for an invalid value.
-fn display_is_block(value: &str, parent_block: bool) -> Option<DisplayVal> {
+/// `Some(DisplayVal::Box(...))` for a valid `display` value, `Revert`/`RevertLayer` for those
+/// keywords, `None` for an invalid value.
+fn display_is_block(value: &str, parent_box: DisplayBox) -> Option<DisplayVal> {
     let value = value.trim().to_ascii_lowercase();
     match value.as_str() {
-        "inherit" => return Some(DisplayVal::Block(parent_block)),
+        "inherit" => return Some(DisplayVal::Box(parent_box)),
         "revert" => return Some(DisplayVal::Revert),
         "revert-layer" => return Some(DisplayVal::RevertLayer),
         "block" | "list-item" | "flex" | "grid" | "table" | "flow" | "flow-root" | "-webkit-box" | "-webkit-flex" | "-moz-box" | "-ms-flexbox"
-        | "-ms-grid" => return Some(DisplayVal::Block(true)),
-        "inline"
-        | "inline-block"
+        | "-ms-grid" => return Some(DisplayVal::Box(DisplayBox { block: true, inline_container: false })),
+        "inline-block"
         | "inline-flex"
         | "inline-grid"
         | "inline-table"
+        | "table-cell"
+        | "-webkit-inline-box"
+        | "-moz-inline-box"
+        | "-webkit-inline-flex"
+        | "-ms-inline-flexbox"
+        | "-ms-inline-grid" => {
+            return Some(DisplayVal::Box(DisplayBox { block: false, inline_container: true }));
+        }
+        "inline"
         | "initial"
         | "unset"
         | "none"
@@ -321,18 +341,12 @@ fn display_is_block(value: &str, parent_block: bool) -> Option<DisplayVal> {
         | "ruby-base-container"
         | "ruby-text-container"
         | "table-row"
-        | "table-cell"
         | "table-caption"
         | "table-row-group"
         | "table-header-group"
         | "table-footer-group"
         | "table-column"
-        | "table-column-group"
-        | "-webkit-inline-box"
-        | "-moz-inline-box"
-        | "-webkit-inline-flex"
-        | "-ms-inline-flexbox"
-        | "-ms-inline-grid" => return Some(DisplayVal::Block(false)),
+        | "table-column-group" => return Some(DisplayVal::Box(DisplayBox { block: false, inline_container: false })),
         _ => {}
     }
     // Two or three values: an outer type (`block`, `inline`, `run-in`) and an inner one
@@ -354,10 +368,12 @@ fn display_is_block(value: &str, parent_block: bool) -> Option<DisplayVal> {
     if list_item && inner.is_some_and(|i| !matches!(i, "flow" | "flow-root")) {
         return None;
     }
-    Some(DisplayVal::Block(match outer {
+    let block = match outer {
         Some(o) => o == "block",
         None => inner != Some("ruby"),
-    }))
+    };
+    let inline_container = outer == Some("inline") && matches!(inner, Some("flow-root" | "flex" | "grid" | "table"));
+    Some(DisplayVal::Box(DisplayBox { block, inline_container }))
 }
 
 /// Closes an open `p` (HTML's "close a p element" on block starts).
@@ -738,6 +754,7 @@ impl<'r> Builder<'r> {
             para: None,
             para_cont: false,
             pending_page_break: false,
+            pending_anchors: Vec::new(),
             pre_lead: None,
             pre_tail: false,
             meta: Meta::default(),
@@ -856,6 +873,9 @@ impl<'r> Builder<'r> {
                 .find_map(|e| e.block_background);
             if let Some(bg) = block_shading {
                 p.extra.get_or_insert_with(Default::default).shading = Some(bg);
+            }
+            for id in self.pending_anchors.drain(..) {
+                p.inlines.push(Inline::Anchor(id));
             }
             self.para = Some(p);
         }
@@ -1067,11 +1087,40 @@ impl<'r> Builder<'r> {
         if e.page_break_after || e.page_break {
             self.pending_page_break = true;
         }
+        if e.name == "a"
+            && e.kind != ElKind::Inline
+            && let Some(p) = &self.para
+            && p.kind != Kind::Code
+            && p.inlines.iter().all(|i| match i {
+                Inline::Anchor(_) => true,
+                Inline::Text(t, _) => t.trim().is_empty(),
+                _ => false,
+            })
+            && let Some(p) = self.para.take()
+        {
+            self.pre_lead = None;
+            self.pre_tail = false;
+            self.pending_page_break |= p.page_break;
+            if !std::mem::take(&mut self.para_cont)
+                && let Some(li) =
+                    self.stack.iter_mut().rev().take_while(|el| !matches!(el.kind, ElKind::Cell | ElKind::Table)).find(|el| el.kind == ElKind::Li)
+            {
+                li.used = false;
+            }
+            for inline in p.inlines {
+                if let Inline::Anchor(id) = inline {
+                    self.pending_anchors.push(id);
+                }
+            }
+        }
         if e.kind != ElKind::Inline {
             self.flush();
         }
         match e.kind {
             ElKind::Cell => {
+                if !self.pending_anchors.is_empty() {
+                    self.start_para();
+                }
                 self.flush();
                 let blocks = if self.containers.len() > 1 { self.containers.pop().unwrap_or_default() } else { Vec::new() };
                 let mut cell = self.cells.pop().unwrap_or_default();
@@ -1435,15 +1484,17 @@ impl<'r> Builder<'r> {
             return;
         }
         let (mut sheet_css, inline_css) = self.css_parts(name, attrs);
-        let parent_block = self.stack.last().is_some_and(|e| e.display_block);
+        let parent_box =
+            self.stack.last().map_or(DisplayBox::default(), |e| DisplayBox { block: e.display_block, inline_container: e.inline_container });
         let mut kind = block_kind(name).unwrap_or(ElKind::Inline);
         let default_block =
             matches!(kind, ElKind::Block | ElKind::Heading(_) | ElKind::Quote | ElKind::Pre | ElKind::List(_) | ElKind::Li | ElKind::Table)
                 && !matches!(name, "caption" | "thead" | "tbody" | "tfoot");
-        let display_block = generates_block_box(&sheet_css, &inline_css, parent_block, default_block);
+        let display = generates_block_box(&sheet_css, &inline_css, parent_box, default_block);
         sheet_css.push_str(&inline_css);
         let css = important_last(&sheet_css);
-        if kind == ElKind::Inline && display_block {
+        let in_inline_container = self.stack.iter().rev().take_while(|e| !matches!(e.kind, ElKind::Cell | ElKind::Table)).any(|e| e.inline_container);
+        if kind == ElKind::Inline && display.block && !in_inline_container {
             // An inline element CSS makes a block (`<span style="display:block">`) starts and
             // ends its own paragraph, as a `div` does; it keeps its inline formatting.
             kind = ElKind::Block;
@@ -1546,14 +1597,32 @@ impl<'r> Builder<'r> {
             }
             _ => {}
         }
+        let css_block = block_kind(name).is_none() && kind == ElKind::Block;
         // The page's own margins (`body`, `html`) aren't its paragraphs'.
-        let spacing =
+        let mut spacing =
             if (kind != ElKind::Inline || self.page) && !matches!(name, "body" | "html") { block_spacing(&css) } else { Spacing::default() };
-        let auto_margins = self.page && (name == "p" || matches!(kind, ElKind::Heading(_)));
+        let mut auto_margins = self.page && (name == "p" || matches!(kind, ElKind::Heading(_)));
+        let mut from_para_or_heading = false;
+        if css_block
+            && let Some(enc) =
+                self.stack.iter().rev().take_while(|e| !matches!(e.kind, ElKind::Cell | ElKind::Table)).find(|e| e.kind != ElKind::Inline)
+            && (enc.name == "p" || matches!(enc.kind, ElKind::Heading(_)) || enc.from_para_or_heading)
+        {
+            spacing.before = spacing.before.or(enc.spacing.before);
+            spacing.after = spacing.after.or(enc.spacing.after);
+            spacing.line = spacing.line.or(enc.spacing.line);
+            spacing.left = spacing.left.or(enc.spacing.left);
+            spacing.right = spacing.right.or(enc.spacing.right);
+            spacing.first = spacing.first.or(enc.spacing.first);
+            auto_margins = enc.auto_margins;
+            from_para_or_heading = true;
+        }
         self.stack.push(El {
             name: name.to_string(),
             kind,
-            display_block,
+            display_block: display.block,
+            inline_container: display.inline_container && kind != ElKind::Cell,
+            from_para_or_heading,
             fmt,
             block_background,
             spacing,
@@ -1605,6 +1674,9 @@ impl<'r> Builder<'r> {
 
     pub(super) fn finish(mut self) -> Flow {
         self.pop_to(0);
+        if !self.pending_anchors.is_empty() {
+            self.start_para();
+        }
         self.flush();
         // Unclosed cells: fold remaining containers into the body.
         while self.containers.len() > 1 {
