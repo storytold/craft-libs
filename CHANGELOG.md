@@ -155,6 +155,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A maximize asked for while a macOS window enters fullscreen is kept when it leaves fullscreen
   ([winit#70](https://github.com/storytold/winit/pull/70)).
 
+### craft-ipc: large replies arrive whole on macOS
+
+- On macOS and the BSDs the server puts each accepted local socket in blocking mode, so a reply or a bulk frame larger
+  than the socket's buffer (8,192 bytes on macOS) arrives whole. Before, it was cut off there and the connection closed.
+  The optional loopback TCP port has the same fix, also on Windows.
+- A connection that waits for input no longer keeps its thread busy on those systems.
+
 ### craft-pathops adds checked Boolean operations
 
 - `try_boolean_checked` returns an error when winding checks cannot verify the result or precision cleanup removes a contour.
