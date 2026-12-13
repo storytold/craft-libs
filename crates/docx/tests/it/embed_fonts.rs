@@ -159,6 +159,19 @@ fn faces_rejected_by_the_slot_limit_do_not_consume_the_byte_budget() {
 }
 
 #[test]
+fn a_face_in_an_entry_that_has_a_signature_is_written_after_it() {
+    let mut d = doc("A");
+    // CT_Font's order puts w:sig before the embed elements.
+    let table = r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="A"><w:panose1 w:val="020B0604020202020204"/><w:charset w:val="00"/><w:family w:val="swiss"/><w:pitch w:val="variable"/><w:sig w:usb0="E0002EFF" w:usb1="C000785B" w:usb2="00000009" w:usb3="00000000" w:csb0="000001FF" w:csb1="00000000"/></w:font></w:fonts>"#;
+    d.passthrough.insert("word/fontTable.xml".into(), Arc::new(table.as_bytes().to_vec()));
+    assert_eq!(craft_docx::embed_fonts(&mut d, &[FontToEmbed { name: "A".into(), faces: vec![(FontFace::Regular, vec![3; 64])] }]), 1);
+    let written = text(&unzip(&craft_docx::write(&d).unwrap()), "word/fontTable.xml");
+    let sig = written.find("<w:sig").expect("the signature stays");
+    let face = written.find("<w:embedRegular").expect("the face is written");
+    assert!(sig < face, "the face follows the signature: {written}");
+}
+
+#[test]
 fn retained_font_bytes_count_toward_the_document_budget_but_replacements_get_credit() {
     let mut d = doc("A");
     let table = format!(
