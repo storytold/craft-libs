@@ -5306,7 +5306,10 @@ fn a_closing_x11_lift_lets_the_pointer_through() {
             });
         })
     };
-    let open = (0..20).map(|_| frame(true)).last().unwrap();
+    for _ in 0..19 {
+        frame(true);
+    }
+    let open = frame(true);
     let (window, builder) = MenuUnderPalette::lifted(&open).expect("the open popup has a lift");
     assert_eq!(builder.mouse_passthrough, Some(false));
     let closing = (0..6)
