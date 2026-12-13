@@ -282,10 +282,6 @@ struct Drag {
     now: Option<TransitionEdit>,
 }
 
-fn span_rect(info: &TransitionInfo, row: Rect, axis: &TimeAxis) -> Rect {
-    Rect::from_min_max(pos2(axis.x_of(info.span.start, row.left()), row.top()), pos2(axis.x_of(info.span.end(), row.left()), row.bottom()))
-}
-
 /// How far from the cut the trim zones reach, as a share of the room between the cut and the end zone: the rest slides
 /// the transition.
 const CUT_REACH: f32 = 0.75;
@@ -332,6 +328,10 @@ pub(super) fn cut_cursor(zone: PartKey, tool: TimelineTool) -> CursorIcon {
     } else {
         CursorIcon::ResizeHorizontal
     }
+}
+
+fn span_rect(info: &TransitionInfo, row: Rect, axis: &TimeAxis) -> Rect {
+    Rect::from_min_max(pos2(axis.x_of(info.span.start, row.left()), row.top()), pos2(axis.x_of(info.span.end(), row.left()), row.bottom()))
 }
 
 fn dragged(info: &TransitionInfo, drag: &Drag, x: f32, axis: &TimeAxis, snap: Option<&SnapTargets>, tolerance: f32) -> TransitionEdit {
