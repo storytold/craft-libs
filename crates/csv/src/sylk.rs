@@ -233,7 +233,11 @@ fn parse_value(arg: &str) -> Value {
     if arg.starts_with('#') {
         return Value::Error(arg.to_string());
     }
-    match arg.trim().parse::<f64>() {
+    let value = arg.trim();
+    // Unquoted numbers can use a decimal comma. Keep the usual numeric grammar
+    // and reject mixed or repeated separators by normalizing at most one comma.
+    let number = if value.contains(',') { value.replacen(',', ".", 1).parse::<f64>() } else { value.parse::<f64>() };
+    match number {
         Ok(n) if n.is_finite() => Value::Number(n),
         _ => Value::Text(arg.to_string()),
     }
