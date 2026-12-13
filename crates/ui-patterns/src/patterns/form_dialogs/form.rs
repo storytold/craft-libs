@@ -638,7 +638,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                             && !crate::runtime::measure::active(ui.ctx())
                             && !ui.is_sizing_pass()
                         {
-                            let owner = ui.make_persistent_id("preview-access-key");
+                            let owner = cx.key("preview-access-key");
                             let chord = Chord::new(Mods::ALT, letter.1);
                             crate::runtime::keys::capture(ui.ctx(), owner, chord);
                             if crate::runtime::keys::take_claimed(ui.ctx(), owner, chord) {
