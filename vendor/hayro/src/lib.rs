@@ -256,6 +256,29 @@ pub fn render_into<'a>(
         render_mode: RenderMode::OptimizeSpeed,
     };
 
+    // PdfCraft patch (#7097): the full scaled page's visible device box in this render's
+    // coordinates, so `snap_hairline` keeps strokes on the page's outer edges visible without
+    // treating a tile seam as a page edge.
+    let (page_width, page_height) = page.render_dimensions();
+    // The page's last whole pixel, from the page and scale only, so a tile of any width shares
+    // the full render's edge. A fractional last pixel is left out: whole-page canvases are
+    // `floor` (`render_size`) or pdfcraft-render's `ceil` with a 0.01 px tolerance wide, and
+    // only a whole pixel exists in both, so an edge hairline snapped onto it stays visible.
+    // The scaled size is taken exactly as `render_size` takes it (an `f32` product, floored),
+    // so the edge never lies past the canvas `render_size` allocates.
+    let full_side = |pt: f32, scale: f32| {
+        let scaled = f64::from(pt * scale);
+        if !scaled.is_finite() || scaled <= 0.0 { 0.0 } else { scaled.floor() }
+    };
+    let x0 = -f64::from(render_settings.x_offset);
+    let y0 = -f64::from(render_settings.y_offset);
+    let snap_bounds = Rect::new(
+        x0,
+        y0,
+        x0 + full_side(page_width, x_scale),
+        y0 + full_side(page_height, y_scale),
+    );
+
     let mut device = Renderer::new(
         pix_width,
         pix_height,
@@ -263,6 +286,7 @@ pub fn render_into<'a>(
         cache,
         render_settings.color_replacement,
         interpreter_settings.preview,
+        snap_bounds,
     );
 
     if let Some(max) = render_settings.max_coverage {
@@ -963,5 +987,105 @@ mod type3_one_bit_minification_tests {
         );
         let p = render_type3_glyph(&img);
         assert!(!has_ink_in_glyph_box(&p), "non-1-bit Type 3 glyph should keep Low sampling");
+    }
+}
+
+/// PdfCraft patch (#7097): equivalent automatic and explicit viewport dimensions share the
+/// same snapping extent on a fractional-sized page.
+#[cfg(test)]
+mod hairline_viewport_tests {
+    use super::{InterpreterSettings, Pdf, RenderCache, RenderSettings, render};
+    use vello_cpu::color::palette::css::WHITE;
+
+    fn fractional_page_hairline_pdf() -> Vec<u8> {
+        page_hairline_pdf("130.25", "130")
+    }
+
+    fn page_hairline_pdf(page_width: &str, line_x: &str) -> Vec<u8> {
+        let body = format!("0 w 0 0 0 RG {line_x} 5 m {line_x} 35 l S");
+        let body = body.as_bytes();
+        let objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width} 40] /Contents 4 0 R >>")
+                .into_bytes(),
+            [format!("<< /Length {} >>\nstream\n", body.len()).as_bytes(), body, b"\nendstream"].concat(),
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::with_capacity(objs.len());
+        for (i, obj) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(obj);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+
+    #[test]
+    fn hairline_snapping_matches_for_equivalent_auto_and_explicit_viewports() {
+        let pdf = Pdf::new(fractional_page_hairline_pdf()).unwrap();
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let cache = RenderCache::new();
+        let interpreter = InterpreterSettings::default();
+        let auto = render(page, &cache, &interpreter, &RenderSettings { bg_color: WHITE, ..RenderSettings::default() });
+        let explicit = render(
+            page,
+            &cache,
+            &interpreter,
+            &RenderSettings { width: Some(130), height: Some(40), bg_color: WHITE, ..RenderSettings::default() },
+        );
+        assert_eq!(auto.data_as_u8_slice(), explicit.data_as_u8_slice());
+        let px = explicit.sample(129, 20);
+        assert_ne!([px.r, px.g, px.b, px.a], [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_tile_narrower_than_the_page_inks_the_page_edge_hairline_like_the_full_render() {
+        let pdf = Pdf::new(fractional_page_hairline_pdf()).unwrap();
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let cache = RenderCache::new();
+        let interpreter = InterpreterSettings::default();
+        let full = render(page, &cache, &interpreter, &RenderSettings { bg_color: WHITE, ..RenderSettings::default() });
+        let tile = render(
+            page,
+            &cache,
+            &interpreter,
+            &RenderSettings {
+                width: Some(80),
+                height: Some(40),
+                x_offset: 50.0,
+                bg_color: WHITE,
+                ..RenderSettings::default()
+            },
+        );
+        for y in 0..40 {
+            for x in 0..80 {
+                let (a, b) = (full.sample(x + 50, y), tile.sample(x, y));
+                assert_eq!([a.r, a.g, a.b, a.a], [b.r, b.g, b.b, b.a], "tile pixel ({x}, {y})");
+            }
+        }
+        let px = tile.sample(79, 20);
+        assert_ne!([px.r, px.g, px.b, px.a], [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_page_just_short_of_a_whole_pixel_keeps_its_edge_hairline_on_the_canvas() {
+        // 130.995 px wide: the canvas is 130 px, and a hairline whose centre lies in the last
+        // partial pixel must not snap onto a column past the canvas.
+        let pdf = Pdf::new(page_hairline_pdf("130.995", "130.2")).unwrap();
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let cache = RenderCache::new();
+        let interpreter = InterpreterSettings::default();
+        let full = render(page, &cache, &interpreter, &RenderSettings { bg_color: WHITE, ..RenderSettings::default() });
+        assert_eq!(full.width(), 130);
+        let px = full.sample(129, 20);
+        assert_ne!([px.r, px.g, px.b, px.a], [255, 255, 255, 255]);
     }
 }
