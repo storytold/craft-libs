@@ -1742,15 +1742,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // The held keys are taken out of memory once for all the rows, and only the rows the layout asks for are hashed.
         let source = &*self.source;
         let restored = source.indexed_auto_rows()
-            && layout.measured_indexed(&mut || {
-                rows::measured_heights(ctx, id, |height| {
-                    let mut heights = Vec::new();
-                    super::members::indexed_item_hashes(ctx, id, source, |at, hash| {
-                        if let Some(height) = height(rows::measured_id(id, hash)) {
-                            heights.push((at, height));
-                        }
-                    });
-                    heights
+            && source.revision().is_some_and(|revision| {
+                layout.measured_indexed(&mut || {
+                    rows::measured_heights(ctx, id, |height| {
+                        super::members::indexed_item_heights(ctx, id, source, revision, |hash| height(rows::measured_id(id, hash)))
+                    })
                 })
             });
         super::members::with_item_hashes(ctx, id, |hash| {

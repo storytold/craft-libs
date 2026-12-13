@@ -111,7 +111,8 @@ pub trait ItemSource<K>: DisplayOrder<K> {
     }
 
     /// Every row is auto-height, every key is unique, and `index_of` looks up a key without
-    /// scanning the source. A span layout can restore measurements by their known keys.
+    /// scanning the source. A span layout can restore measurements by their known keys when
+    /// the source also reports its display order's `revision`.
     fn indexed_auto_rows(&self) -> bool {
         false
     }

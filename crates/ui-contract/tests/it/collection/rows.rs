@@ -641,6 +641,7 @@ fn indexed_auto_rows_keep_their_heights_through_reordering_without_scanning_the_
         positions: HashMap<usize, usize>,
         key_reads: &'a Cell<usize>,
         size_reads: &'a Cell<usize>,
+        revision: u64,
     }
 
     impl DisplayOrder<usize> for IndexedRows<'_> {
@@ -656,6 +657,10 @@ fn indexed_auto_rows_keep_their_heights_through_reordering_without_scanning_the_
         fn index_of(&self, key: &usize) -> Option<usize> {
             self.positions.get(key).copied()
         }
+
+        fn revision(&self) -> Option<u64> {
+            Some(self.revision)
+        }
     }
 
     impl ItemSource<usize> for IndexedRows<'_> {
@@ -670,13 +675,14 @@ fn indexed_auto_rows_keep_their_heights_through_reordering_without_scanning_the_
     }
 
     let (key_reads, size_reads) = (Cell::new(0), Cell::new(0));
+    let revision = Cell::new(0);
     let keys = RefCell::new((0..2_000).collect::<Vec<_>>());
     let log = Log::new();
     let mut frames = Frames::new();
     let mut show = |ui: &mut Ui| {
         let keys = keys.borrow();
         let positions = keys.iter().copied().enumerate().map(|(at, key)| (key, at)).collect();
-        let source = IndexedRows { keys: &keys, positions, key_reads: &key_reads, size_reads: &size_reads };
+        let source = IndexedRows { keys: &keys, positions, key_reads: &key_reads, size_reads: &size_reads, revision: revision.get() };
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
             let list = Probe::new(SelectMode::Single).auto().id_salt("indexed-rows");
             log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log).tall_when(*key == 1)));
@@ -686,15 +692,19 @@ fn indexed_auto_rows_keep_their_heights_through_reordering_without_scanning_the_
     assert_eq!(log.rect(1).height(), ROW_H * TALL);
     assert_eq!(log.rect(2).min.y, log.rect(1).max.y);
     assert_eq!(size_reads.get(), 0, "indexed rows already declare that their heights are measured");
+    key_reads.set(0);
+    frames.idle(2, &mut show);
     assert!(key_reads.get() < keys.borrow().len(), "measuring the viewport does not walk the full source");
 
     keys.borrow_mut().swap(1, 2);
+    revision.set(1);
     frames.idle(2, &mut show);
     assert_eq!(log.rect(2).min.y, log.rect(0).max.y);
     assert_eq!(log.rect(1).min.y, log.rect(2).max.y);
     assert_eq!(log.rect(1).height(), ROW_H * TALL);
 
     keys.borrow_mut().remove(2);
+    revision.set(2);
     frames.idle(2, &mut show);
     assert_eq!(log.rect(3).min.y, log.rect(2).max.y, "the removed height no longer affects the following row");
 }
