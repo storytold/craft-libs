@@ -138,7 +138,8 @@ impl Lazy {
                     let rect = view_rect(ui, &env, available, Vec2::new(width, centered.height));
                     let x = egui::Rangef::new(rect.left() + centered.x.min, rect.left() + centered.x.max);
                     let bounds = Rect::from_x_y_ranges(x, rect.y_range());
-                    down_by(ui, bounds, (height - centered.height) / 2.0).intersects(view.rect)
+                    let clip = Rect::from_x_y_ranges(ui.clip_rect().x_range(), view.rect.y_range());
+                    down_by(ui, bounds, (height - centered.height) / 2.0).intersects(view.rect.intersect(clip))
                 })
             };
             match lazy::decide(&ctx, id, &view, at, sizing, estimate, wrapping_line_visible) {
