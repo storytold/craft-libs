@@ -40,9 +40,8 @@ thread_local! {
     /// The window facts of each child that has its own ([`has_own_facts`]): it opens where its builder puts it and
     /// follows its own commands.
     static OWN_INFO: RefCell<Vec<(ViewportId, ViewportInfo)>> = const { RefCell::new(Vec::new()) };
-    /// The step in which each window above the ordinary ones last came to the front of them, and the steps so far. The
-    /// commands of one pass's output are one step, as their order between windows is not defined.
-    static FRONT: RefCell<(u64, Vec<(ViewportId, u64)>)> = const { RefCell::new((0, Vec::new())) };
+    /// The actual visibility and level of the open windows, with the last step that raised each one.
+    static STACK: RefCell<WindowStack> = const { RefCell::new(WindowStack { step: 0, windows: Vec::new() }) };
     /// The child [`Windows::focus`] focused, whose window alone of the children reports focus; `None` until it is called.
     static FOCUSED: Cell<Option<ViewportId>> = const { Cell::new(None) };
     /// The window system refuses these children and counts each attempt to open them.
@@ -74,6 +73,24 @@ thread_local! {
     static BUILDERS: RefCell<Vec<(ViewportId, ViewportBuilder)>> = const { RefCell::new(Vec::new()) };
     /// The textures the shared renderer has allocated.
     static TEXTURES: RefCell<HashSet<TextureId>> = RefCell::new(HashSet::new());
+}
+
+#[derive(Default)]
+struct WindowStack {
+    step: u64,
+    windows: Vec<(ViewportId, StackWindow)>,
+}
+
+struct StackWindow {
+    visible: bool,
+    level: egui::WindowLevel,
+    raised: Option<u64>,
+}
+
+impl StackWindow {
+    fn record_raise(&mut self, step: u64) {
+        self.raised = (self.visible && self.level == egui::WindowLevel::AlwaysOnTop).then_some(step);
+    }
 }
 
 /// Paints `viewport`'s texture changes into the shared store, in order.
@@ -145,22 +162,32 @@ fn os_applies(id: ViewportId, command: &ViewportCommand) {
     });
 }
 
-/// The window system's answer to a step of `commands` on the windows above the ordinary ones: one that is shown or
-/// comes to their level comes to the front, and one that leaves the level is behind them.
+/// Records the window as opened by its first builder, including one that starts hidden.
+fn os_opens(id: ViewportId, builder: &ViewportBuilder) {
+    STACK.with(|stack| {
+        let mut stack = stack.borrow_mut();
+        stack.step += 1;
+        let mut window =
+            StackWindow { visible: builder.visible.unwrap_or(true), level: builder.window_level.unwrap_or(egui::WindowLevel::Normal), raised: None };
+        window.record_raise(stack.step);
+        stack.windows.push((id, window));
+    });
+}
+
+/// A window comes to the front when shown at the topmost level or raised to it while visible. All commands in one
+/// pass's output have the same step because their order between windows is undefined.
 fn os_stacks<'a>(commands: impl IntoIterator<Item = (ViewportId, &'a ViewportCommand)>) {
-    FRONT.with(|front| {
-        let (step, raised) = &mut *front.borrow_mut();
+    STACK.with(|stack| {
+        let WindowStack { step, windows } = &mut *stack.borrow_mut();
         *step += 1;
         for (id, command) in commands {
-            let comes = match command {
-                ViewportCommand::Visible(shown) => *shown,
-                ViewportCommand::WindowLevel(level) => *level == egui::WindowLevel::AlwaysOnTop,
+            let Some((_, window)) = windows.iter_mut().find(|(held, _)| *held == id) else { continue };
+            match command {
+                ViewportCommand::Visible(shown) => window.visible = *shown,
+                ViewportCommand::WindowLevel(level) => window.level = *level,
                 _ => continue,
-            };
-            raised.retain(|(held, _)| *held != id);
-            if comes {
-                raised.push((id, *step));
             }
+            window.record_raise(*step);
         }
     });
 }
@@ -210,9 +237,7 @@ fn patch_window(ids: egui::ViewportIdPair, builder: ViewportBuilder) {
         match kept.iter_mut().find(|(held, _)| *held == id) {
             Some((_, window)) => window.patch(builder).0,
             None => {
-                if builder.visible != Some(false) {
-                    os_stacks(builder.window_level.map(ViewportCommand::WindowLevel).iter().map(|level| (id, level)));
-                }
+                os_opens(id, &builder);
                 if has_own_facts(ids, &builder) {
                     let rect = Rect::from_min_size(builder.position.unwrap_or(Pos2::ZERO), builder.inner_size.unwrap_or(CHILD_SIZE));
                     let scale = CHILD_INFO.with(|info| info.borrow().native_pixels_per_point);
@@ -468,7 +493,8 @@ impl Windows {
         CHILDREN.with(|children| children.borrow_mut().clear());
         FOCUSED.with(|focused| focused.set(None));
         CLOSES.with(|closes| closes.borrow_mut().clear());
-        FRONT.with(|front| *front.borrow_mut() = Default::default());
+        STACK.with(|stack| *stack.borrow_mut() = WindowStack::default());
+        os_opens(ViewportId::ROOT, &ViewportBuilder::default());
         REFUSED.with(|refused| refused.borrow_mut().clear());
         COMMANDS.with(|kept| kept.borrow_mut().clear());
         BUILDERS.with(|kept| kept.borrow_mut().clear());
@@ -506,7 +532,8 @@ impl Windows {
     /// Whether `window`, one that stands above the ordinary windows, came to the front of those after `other` did. Two
     /// that came in one pass's output have no order, so neither is in front.
     pub fn in_front(&self, window: ViewportId, other: ViewportId) -> bool {
-        let came = |id: ViewportId| FRONT.with(|front| front.borrow().1.iter().find(|(held, _)| *held == id).map(|(_, step)| *step));
+        let came =
+            |id: ViewportId| STACK.with(|stack| stack.borrow().windows.iter().find(|(held, _)| *held == id).and_then(|(_, window)| window.raised));
         came(window) > came(other)
     }
 
@@ -669,7 +696,7 @@ impl Windows {
         CHILDREN.with(|children| children.borrow_mut().retain(shown));
         OWN_INFO.with(|own| own.borrow_mut().retain(|(id, _)| shown(id)));
         BUILDERS.with(|kept| kept.borrow_mut().retain(|(id, _)| shown(id)));
-        FRONT.with(|front| front.borrow_mut().1.retain(|(id, _)| shown(id)));
+        STACK.with(|stack| stack.borrow_mut().windows.retain(|(id, _)| shown(id)));
         paint_textures(ViewportId::ROOT, &mut output.textures_delta);
         keep_commands(&output);
         keep_tree(&mut output, ViewportId::ROOT);

@@ -57,10 +57,10 @@ struct Bar {
 }
 
 fn palette_shown(out: &Out, previous: Option<bool>) -> bool {
-    let palette = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("palette")).expect("the palette is open").0;
-    let mut shown = previous.unwrap_or(true);
+    let (palette, builder) = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("palette")).expect("the palette is open");
+    let mut shown = previous.unwrap_or_else(|| builder.visible.unwrap_or(true));
     for (id, command) in &out.commands {
-        if let (true, ViewportCommand::Visible(on)) = (*id == palette, command) {
+        if let (true, ViewportCommand::Visible(on)) = (id == palette, command) {
             shown = *on;
         }
     }
