@@ -11,7 +11,7 @@ pub(crate) mod trials;
 use crate::canvas::canvas_space;
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role};
 use crate::primitives::textures::{Revision, TextureStore, TextureStoreOptions, UNTINTED};
-use crate::primitives::{ContentPainterCx, Dashes, PaintShape, dashed, outline_with};
+use crate::primitives::{ContentPainterCx, Dashes, DataWidth, PaintShape, dashed, outline_with};
 use crate::runtime::env::Label;
 use crate::runtime::memory::Remember as _;
 use crate::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
@@ -177,6 +177,9 @@ pub enum HoverShape {
     Rect(Rect),
     /// An object's outline: the line along the path.
     Path(BezPath),
+    /// An outline the host keeps while the pointer remains over the same object. Reusing the allocation with a
+    /// data colour lets the control keep the stroked mesh while the view and style also hold.
+    SharedPath(Arc<BezPath>),
     /// An object's coverage: a tint of the outline colour at the fill alpha times the coverage, with a one-texel edge
     /// at the edge alpha.
     Mask(HoverMask),
@@ -440,10 +443,31 @@ pub struct HoverOutline {
     edge_width: Option<f32>,
 }
 
+#[derive(Clone)]
+struct HoverPathMeshKey {
+    path: Arc<BezPath>,
+    view: CanvasView,
+    color: DataColor,
+    width: f32,
+}
+
+impl PartialEq for HoverPathMeshKey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.path, &other.path) && self.view == other.view && self.color == other.color && self.width == other.width
+    }
+}
+
 impl HoverOutline {
     /// The outline of `shape`, named `label`.
     pub fn new(label: impl Into<Label>, shape: Option<HoverShape>) -> Self {
         HoverOutline { common: Common::new(), shape, color: None, tint_opacity: None, edge_width: None }.label(label)
+    }
+
+    fn paint_path(&self, painter: &ContentPainterCx<'_>, style: &OutlineStyle, view: &CanvasView, path: &BezPath) {
+        for (points, closed) in path_runs(view, path) {
+            let (points, closed) = line_run(points, closed);
+            stroke_run(painter, style, points, closed, self.color, style.medium);
+        }
     }
 }
 
@@ -470,21 +494,32 @@ impl Component for HoverOutline {
         let view = space.view;
         let painter = ui.content_painter(cx);
         let style = &cx.style;
-        match shape {
-            HoverShape::Rect(rect) => {
+        match (shape, self.color, cx.resolved.enabled) {
+            (HoverShape::Rect(rect), _, _) => {
                 // The line sits outside the rectangle: grown by half its width.
                 let (half_y, half_x) = (view.doc_len(style.medium / 2.0), f64::from(style.medium / 2.0) / view.zoom_x());
                 let rect = rect.abs();
                 let grown = Rect::new(rect.x0 - half_x, rect.y0 - half_y, rect.x1 + half_x, rect.y1 + half_y);
                 stroke_run(&painter, style, view.quad(grown).to_vec(), true, self.color, style.medium);
             }
-            HoverShape::Path(path) => {
-                for (points, closed) in path_runs(&view, path) {
-                    let (points, closed) = line_run(points, closed);
-                    stroke_run(&painter, style, points, closed, self.color, style.medium);
-                }
+            (HoverShape::SharedPath(path), Some(color), true) => {
+                let key = HoverPathMeshKey { path: Arc::clone(path), view, color, width: style.medium };
+                painter.with_draw(|draw| {
+                    draw.kept_mesh(cx.id, &key, |mesh| {
+                        for (points, closed) in path_runs(&view, path) {
+                            if !points.iter().all(|point| point.is_finite()) {
+                                continue;
+                            }
+                            let (points, closed) = line_run(points, closed);
+                            let shape = if closed { PaintShape::Polygon(points) } else { PaintShape::Path(points) };
+                            mesh.stroke(&shape, DataWidth::points(style.medium), color);
+                        }
+                    });
+                });
             }
-            HoverShape::Mask(mask) => {
+            (HoverShape::Path(path), _, _) => self.paint_path(&painter, style, &view, path),
+            (HoverShape::SharedPath(path), _, _) => self.paint_path(&painter, style, &view, path),
+            (HoverShape::Mask(mask), _, _) => {
                 let look = MaskLook::of(mask, self.tint_opacity, self.edge_width);
                 paint_mask(&painter, cx.id, &view, mask, self.color.map_or(style.line.egui(), |color| color.0), &look);
             }
