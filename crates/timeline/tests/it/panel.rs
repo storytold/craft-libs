@@ -1348,6 +1348,28 @@ fn an_apps_transition_painter_replaces_the_panels_box() {
     assert!((cut_off.span.width() - place.span.width()).abs() < 0.5, "and keeps its whole span");
 }
 
+/// A host can apply roll updates to its model while the pointer is still held.
+#[trial]
+fn a_transition_roll_preview_tracks_the_pointer_after_host_feedback() {
+    let mut panel = panel();
+    let places = Places::default();
+    panel.set(|sequence| {
+        sequence.transitions = vec![craft_timeline::ui::TransitionInfo::new(1, span(4.0, 8.0), secs(6.0))];
+        sequence.places = Some(places.clone());
+    });
+    let grip = keyed_target(&panel.fixture, "timeline.transition.1.cut").rect.center();
+    let zoom = panel.sequence.borrow().view.points_per_second;
+    let by = Vec2::new(zoom as f32, 0.0);
+    panel.fixture.drag_hold_at(grip, by);
+    let (_, preview) = places.borrow().last().unwrap().clone();
+    assert!(preview.cut > secs(6.9) && preview.cut < secs(7.1));
+    panel.set(|sequence| sequence.transitions[0] = preview.clone());
+    let (place, shown) = places.borrow().last().unwrap().clone();
+    assert_eq!((shown.cut, shown.span), (preview.cut, preview.span));
+    assert!((place.cut - (grip.x + by.x)).abs() < 1.0);
+    panel.fixture.release_at(grip + by);
+}
+
 /// A held move reports an update when it changes, not in every frame it rests: a host that redraws on each update
 /// would run every frame of a still drag twice. It reports again once the pointer moves on.
 #[trial]

@@ -533,8 +533,8 @@ impl<'a> TransitionSpans<'a> {
                 match &drag.now {
                     Some(TransitionEdit::Span { span, .. }) => shown.span = *span,
                     Some(TransitionEdit::Roll { delta, .. }) => {
-                        shown.span = TimeRange::new(info.span.start + *delta, info.span.duration);
-                        shown.cut = info.cut + *delta;
+                        shown.span = TimeRange::new(drag.span.start + *delta, drag.span.duration);
+                        shown.cut = drag.cut + *delta;
                     }
                     _ => {}
                 }
