@@ -816,7 +816,7 @@ fn read_offered(
     limit: u64,
     pick: impl FnOnce(&[String]) -> Option<String>,
 ) -> Result<Option<Vec<u8>>, ClipboardError> {
-    read_offered_with(state, offered, self::offered, pick, |state, wayland, target| {
+    read_offered_with(state, offered, content_offered, pick, |state, wayland, target| {
         if wayland {
             wayland_read(state, target, limit)
         } else {
@@ -880,6 +880,15 @@ fn offered_for(state: &mut State, asker: Asker) -> Offered {
 
 pub(super) fn offered(state: &mut State) -> Offered {
     offered_for(state, Asker::User)
+}
+
+/// [`offered`] for a content read: on X11 the targets are listed within the read's remaining
+/// budget, and not at all once its deadline has passed.
+fn content_offered(state: &mut State) -> Offered {
+    if let Some((backend, formats)) = resolve_wayland(state) {
+        return Offered { formats, data_device: backend.is_data_device(), wayland: true };
+    }
+    Offered { formats: state.content_targets().0, data_device: false, wayland: false }
 }
 
 /// [`offered`] for the paste probe, which retries a failed X11 connection after the growing wait.
