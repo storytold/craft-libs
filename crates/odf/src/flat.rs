@@ -336,7 +336,7 @@ pub fn from_package(package: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
     let mut read = |name: &str| String::from_utf8_lossy(&bytes_of(name).unwrap_or_default()).into_owned();
     let (content, styles, meta, settings) = (read("content.xml"), read("styles.xml"), read("meta.xml"), read("settings.xml"));
     let mut namespace_budget = limits.max_total;
-    let document = flat_document(&mime, &content, &styles, &meta, &settings, &mut namespace_budget)?;
+    let document = flat_document(&mime, &content, &styles, &meta, &settings, None, &mut namespace_budget)?;
     let flat = inline_assets(&document, &mut bytes_of, &manifest, &mut namespace_budget)?;
     Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{flat}\n").into_bytes())
 }
@@ -391,7 +391,7 @@ fn asset_body(
     match name {
         "draw:image" if picture => {}
         "draw:object-ole" if target.starts_with("./Object ") => {}
-        "draw:object" if target.starts_with("./Object ") => return object_body(path, bytes_of, manifest, namespace_budget),
+        "draw:object" if target.starts_with("./Object ") => return object_body(path, bytes_of, manifest, reader.namespace(""), namespace_budget),
         _ => return Ok(None),
     }
     let Some(data) = bytes_of(path) else { return Ok(None) };
@@ -403,6 +403,7 @@ fn object_body(
     dir: &str,
     bytes_of: &mut impl FnMut(&str) -> Option<Vec<u8>>,
     manifest: &crate::Manifest,
+    outer_default: Option<&str>,
     namespace_budget: &mut u64,
 ) -> Result<Option<String>, Error> {
     let mut read = |name: &str| Some(String::from_utf8_lossy(&bytes_of(&format!("{dir}/{name}"))?).into_owned());
@@ -412,8 +413,16 @@ fn object_body(
     if matches!(first_start(&mut reader), Ok(Some(Event::Start { name, .. })) if reader.element(&name) == Some("document-content")) {
         let mime = manifest.media_type(&format!("{dir}/")).unwrap_or(crate::mime::GRAPHICS);
         let (styles, meta, settings) = (read("styles.xml"), read("meta.xml"), read("settings.xml"));
-        flat_document(mime, &content, &styles.unwrap_or_default(), &meta.unwrap_or_default(), &settings.unwrap_or_default(), namespace_budget)
-            .map(Some)
+        flat_document(
+            mime,
+            &content,
+            &styles.unwrap_or_default(),
+            &meta.unwrap_or_default(),
+            &settings.unwrap_or_default(),
+            outer_default,
+            namespace_budget,
+        )
+        .map(Some)
     } else {
         Ok(Some(content.split_once("?>").map_or(content.as_str(), |(_, math)| math).trim().to_string()))
     }
@@ -467,6 +476,14 @@ fn write_namespace(out: &mut String, prefix: &str, uri: &str) {
     }
 }
 
+fn write_relocated_namespace(out: &mut String, prefix: &str, uri: &str, namespace_budget: &mut u64) -> Result<(), Error> {
+    let before = out.len();
+    write_namespace(out, prefix, uri);
+    *namespace_budget =
+        namespace_budget.checked_sub((out.len() - before) as u64).ok_or(Error::Flat("too many bytes in relocated namespace declarations"))?;
+    Ok(())
+}
+
 /// Move a fragment into the flat document, keeping any inherited bindings that would change.
 fn append_scoped(
     out: &mut String,
@@ -496,12 +513,8 @@ fn append_scoped(
                 out.push_str(through_name);
                 for &(prefix, uri) in &bindings {
                     if !reader.bindings().contains_key(prefix) {
-                        let before = out.len();
-                        write_namespace(out, prefix, uri);
                         // A binding on a removed wrapper can be repeated on many children.
-                        *namespace_budget = namespace_budget
-                            .checked_sub((out.len() - before) as u64)
-                            .ok_or(Error::Flat("too many bytes in relocated namespace declarations"))?;
+                        write_relocated_namespace(out, prefix, uri, namespace_budget)?;
                     }
                 }
                 copied = name_end;
@@ -513,7 +526,15 @@ fn append_scoped(
 }
 
 /// A sub-document's parts as one `office:document` of media type `mime`.
-fn flat_document(mime: &str, content: &str, styles: &str, meta: &str, settings: &str, namespace_budget: &mut u64) -> Result<String, Error> {
+fn flat_document(
+    mime: &str,
+    content: &str,
+    styles: &str,
+    meta: &str,
+    settings: &str,
+    outer_default: Option<&str>,
+    namespace_budget: &mut u64,
+) -> Result<String, Error> {
     let content = export_parts(content, "document-content");
     let styles = export_parts(styles, "document-styles");
     let meta = export_parts(meta, "document-meta");
@@ -525,6 +546,11 @@ fn flat_document(mime: &str, content: &str, styles: &str, meta: &str, settings: 
         }
     }
     let mut out = String::from("<office:document");
+    // A standalone package has no default binding unless it declares one. Inlining its
+    // document under an existing default must keep its unqualified elements unqualified.
+    if !namespaces.contains_key("") && outer_default.is_some_and(|uri| !uri.is_empty()) {
+        write_relocated_namespace(&mut out, "", "", namespace_budget)?;
+    }
     for (prefix, uri) in &namespaces {
         write_namespace(&mut out, prefix, uri);
     }
@@ -691,6 +717,17 @@ fn relocated_namespaces_respect_the_output_budget() {
         append_scoped(&mut out, "<p:first/><p:second/>", &source, &BTreeMap::new(), &mut budget),
         Err(Error::Flat("too many bytes in relocated namespace declarations"))
     );
+
+    let content = format!("<o:document-content xmlns:o='{}'><o:body/></o:document-content>", office::URI);
+    let mut budget = " xmlns=\"\"".len() as u64 - 1;
+    assert_eq!(
+        flat_document(crate::mime::CHART, &content, "", "", "", Some(office::URI), &mut budget),
+        Err(Error::Flat("too many bytes in relocated namespace declarations"))
+    );
+    budget += 1;
+    let flattened = flat_document(crate::mime::CHART, &content, "", "", "", Some(office::URI), &mut budget).unwrap();
+    assert!(flattened.starts_with("<office:document xmlns=\"\" "));
+    assert_eq!(budget, 0);
 }
 
 #[cfg(test)]

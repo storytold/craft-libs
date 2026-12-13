@@ -407,6 +407,51 @@ fn flat_round_trip_keeps_aliased_office_parts_and_inline_assets() {
 }
 
 #[test]
+fn flat_round_trip_preserves_embedded_default_namespace_scope() {
+    let office = crate::office::URI;
+    let draw = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
+    let text = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+    let xlink = crate::office::XLINK_URI;
+    let foreign = "urn:fixture:foreign";
+    let embedded_default = "urn:fixture:embedded-default";
+    let content = format!(
+        r#"<document-content xmlns="{office}" xmlns:draw="{draw}" xmlns:text="{text}" xmlns:link="{xlink}">
+            <body><text><text:p><draw:frame><draw:object link:href="./Object Alias"/></draw:frame></text:p></text></body>
+        </document-content>"#
+    );
+    let namespaces = [("office", office), ("draw", draw), ("text", text), ("foreign", foreign), ("embedded", embedded_default)];
+    let canonical = craft_xml::Canonical::new(&namespaces);
+    let parse = |bytes: &[u8]| craft_xml::Options::canonical(&canonical).strict().parse(bytes).unwrap();
+    let declared_default = format!(r#" xmlns="{embedded_default}""#);
+    for (decl, marker) in [("", "extension-marker"), (declared_default.as_str(), "embedded:extension-marker")] {
+        let embedded = format!(
+            r#"<o:document-content xmlns:o="{office}" xmlns:f="{foreign}"{decl}>
+                <o:body><o:chart><extension-marker><f:detail data="A &amp; B"/></extension-marker></o:chart></o:body>
+            </o:document-content>"#
+        );
+        let mut package = PackageWriter::new(mime::TEXT);
+        package.stored("content.xml", "text/xml", content.as_bytes());
+        package.folder("Object Alias/", mime::CHART);
+        package.stored("Object Alias/content.xml", "text/xml", embedded.as_bytes());
+        let flat = flat::from_package(&package.finish().unwrap(), &Limits::DEFAULT).unwrap();
+        let root = parse(&flat);
+        let text = root.child("office:body").unwrap().child("office:text").unwrap();
+        let object = text.child("text:p").unwrap().child("draw:frame").unwrap().child("draw:object").unwrap();
+        let assert_marker = |document: &craft_xml::El| {
+            let chart = document.child("office:body").unwrap().child("office:chart").unwrap();
+            assert_eq!(chart.child(marker).unwrap().child("foreign:detail").unwrap().attr("data"), Some("A & B"));
+            assert!(chart.child("office:extension-marker").is_none());
+        };
+        assert_marker(object.child("office:document").unwrap());
+
+        let split = flat::split(&flat, &Limits::DEFAULT).unwrap();
+        assert_eq!(split.folders, [("Object flat1/".to_string(), mime::CHART.to_string())]);
+        let (_, bytes) = split.files.iter().find(|(name, _)| name == "Object flat1/content.xml").unwrap();
+        assert_marker(&parse(bytes));
+    }
+}
+
+#[test]
 fn flat_export_preserves_inherited_scopes_when_merging_package_parts() {
     let office = crate::office::URI;
     let content = format!(
