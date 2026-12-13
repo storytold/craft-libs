@@ -88,15 +88,14 @@ fn direct(c: &mut CharProps, lang: Option<&String>, m: &CharProps) {
     // A run that says it isn't complex script (`w:cs w:val="0"`) was drawn in its ordinary
     // formatting whatever its complex-script values say: those are written as the ordinary ones.
     let off = m.cs == Some(false);
-    if let Some(f) = &m.font {
-        if off || m.font_cs.is_none() {
-            c.font_cs = Some(f.clone());
-        }
-    } else if (off && m.font_cs.is_some()) || (m.font_cs.is_none() && m.font_cs_theme.is_none()) {
-        // Nothing names an ordinary font: it was drawn in the body font, not the complex-script
-        // one it inherits, nor, where nothing names that either, the one Word's run defaults give
-        // a `w:rtl` run.
-        c.font_cs = Some(craft_wordmodel::styles::BODY_FONT.to_string());
+    if off || m.font_cs.is_none() {
+        // It was drawn in its ordinary font, or the body font where nothing names one: not in the
+        // complex-script font it inherits, nor in a complex-script theme slot, which isn't drawn
+        // from (`font_cs` is), nor in what Word's run defaults give a `w:rtl` run. The run's own
+        // slot goes, since Word reads it over the font named beside it; an inherited one gives
+        // way to the named font.
+        c.font_cs = Some(m.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string()));
+        c.font_cs_theme = None;
     }
     if off || m.size_cs.is_none() {
         c.size_cs = Some(m.size.unwrap_or(craft_wordmodel::props::DEFAULT_FONT_SIZE));

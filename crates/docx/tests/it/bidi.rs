@@ -415,6 +415,43 @@ fn hebrew_with_no_font_named_anywhere_keeps_its_body_font_after_a_save() {
     assert!(xml.contains(&format!(r#"w:cs="{}""#, craft_wordmodel::styles::BODY_FONT)), "the right-to-left piece names the body font: {xml}");
     assert_eq!(drawn(&craft_docx::read(&bytes).unwrap()), want, "saved and read back");
 }
+
+/// A complex-script theme slot (`w:cstheme`) on the run or inherited, with no complex-script font
+/// named: WordCraft draws Hebrew outside a `w:cs` run in the run's ordinary font, or its body font
+/// where nothing names one, never in the slot's. The right-to-left piece a save writes names that
+/// font and no slot of its own, which Word would read over it (measured in Word for Windows: a
+/// run's `w:cs` wins over an inherited `w:cstheme`, not over its own).
+#[test]
+fn hebrew_beside_a_complex_script_theme_slot_keeps_its_font_after_a_save() {
+    use craft_wordmodel::props::ThemeFont;
+    let body_font = craft_wordmodel::styles::BODY_FONT;
+    for cs in [None, Some(false)] {
+        for (font, want) in [(Some("Georgia"), "Georgia"), (None, body_font)] {
+            for own in [false, true] {
+                let case = format!("w:cs {cs:?}, ordinary font {font:?}, the slot {}", if own { "on the run" } else { "inherited" });
+                let slot = Some(ThemeFont::MinorBidi);
+                let mut d = Document::new();
+                std::sync::Arc::make_mut(&mut d.styles).default_chr =
+                    CharProps { font: font.map(str::to_string), size: Some(12.0), font_cs_theme: slot.filter(|_| !own), ..Default::default() };
+                let props = CharProps { cs, font_cs_theme: slot.filter(|_| own), ..Default::default() };
+                d.body = vec![para_block(Paragraph::with_text("שלום עולם", props))];
+                let drawn = |d: &Document| {
+                    let p = paras(d)[0];
+                    let rc = d.styles.resolve_char(p.props.style.as_deref(), &p.runs[0].props);
+                    if rc.uses_complex('ש') { rc.font_cs } else { rc.font }
+                };
+                assert_eq!(drawn(&d), want, "{case}: in WordCraft");
+                let bytes = craft_docx::write(&d).unwrap();
+                let xml = document_xml(&bytes);
+                assert!(xml.contains("<w:rtl/>") && xml.contains(&format!(r#"w:cs="{want}""#)), "{case}: {xml}");
+                let run = xml.split("<w:r>").nth(1).and_then(|r| r.split("</w:r>").next()).unwrap();
+                assert!(!run.contains("w:cstheme"), "{case}: the slot would win in Word: {run}");
+                assert_eq!(drawn(&craft_docx::read(&bytes).unwrap()), want, "{case}: saved and read back");
+            }
+        }
+    }
+}
+
 /// A table whose grid holds more columns than a file can (63): the file gets the first 63, and a
 /// cell's table style parts are those of the written grid, so Hebrew in its last column keeps the
 /// Last Column part's size (30 pt over the whole table's 10 pt) after a save.
