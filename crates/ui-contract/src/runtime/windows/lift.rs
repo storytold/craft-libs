@@ -145,6 +145,21 @@ impl Lifts {
         }
         true
     }
+
+    /// Windows can deliver the first wheel to a lift before it reports a pointer move.
+    /// Locate that wheel over the lift in the owner's coordinates, where the menu reads it.
+    fn place_wheel(&mut self, owner: ViewportId, window: ViewportId, at: Pos2, frame: u64) {
+        if self.pointer.contains(&(owner, window)) {
+            return;
+        }
+        let Some(lift) = self.shown.iter_mut().find(|lift| lift.window == window && lift.live(frame) && lift.rect.contains(at)) else {
+            return;
+        };
+        lift.at = at;
+        let moved = Event::PointerMoved(at);
+        self.follow_pointer(owner, window, &moved);
+        self.events.push((owner, moved));
+    }
 }
 
 /// Drops every lifted-layer entry of an owner that is no longer open. A newly opened owner may not be reported yet,
@@ -514,9 +529,16 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
         let dropped = std::mem::take(&mut input.dropped_files);
         // The OS can drag files without pointer events, so its desktop pointer supplies their place when available.
         let position = super::system_pointer(ctx).and_then(|at| WindowHost::of(ctx).desktop_in(owner, at));
+        let windows = os_of(ctx) == Os::Windows;
         let sent = shared(ctx, |shared| {
             let queued = shared.lifts.events.len();
             for event in events {
+                if windows
+                    && let Event::MouseWheel { .. } = event
+                    && let Some(at) = position
+                {
+                    shared.lifts.place_wheel(owner, viewport, at, frame);
+                }
                 shared.lifts.send(viewport, owner, event, keys);
             }
             let mut files_changed = false;

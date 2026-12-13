@@ -4142,6 +4142,44 @@ fn a_click_on_a_root_menu_above_a_palette_runs_its_row() {
     assert_eq!(bed.closed.borrow().first(), Some(&CloseReason::Outside), "a press in the palette closes the menu");
 }
 
+/// The first wheel event in a lifted menu can arrive before the lift reports mouse movement.
+#[trial]
+fn a_wheel_reaching_a_lift_before_its_mouse_move_uses_the_menu_pointer() {
+    let system = Arc::new(FakeSystem::new());
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let bed = MenuUnderPalette::in_windows(Windows::with(InstallSpec::new(shell, system.clone())));
+    bed.open.set(true);
+    bed.frame(vec![]);
+    bed.frame(vec![]);
+    let window = bed.window();
+
+    let old = Pos2::new(450.0, 350.0);
+    bed.frame(vec![moved(old)]);
+    assert_eq!(bed.pointer.get(), Some(old), "the last window motion was outside the menu");
+    let menu = bed.row.borrow().rect.center();
+    let desktop = menu + MenuUnderPalette::ORIGIN;
+    system.set_pointer(Some([desktop.x, desktop.y]));
+    bed.windows.send(window, vec![wheel(-30.0)]);
+    bed.frame(vec![]);
+    bed.frame(vec![]);
+    let events = bed.events.borrow();
+    let wheel_at = events.iter().position(|event| matches!(event, Event::MouseWheel { .. })).expect("the owner receives the wheel");
+    let last_move = events[..wheel_at].iter().rev().find_map(|event| match event {
+        Event::PointerMoved(at) => Some(*at),
+        _ => None,
+    });
+    assert_eq!(last_move, Some(menu), "the wheel must act at the lifted menu even without a preceding move from the lift");
+    drop(events);
+
+    bed.events.borrow_mut().clear();
+    bed.windows.send(window, vec![wheel(-30.0)]);
+    bed.frame(vec![]);
+    bed.frame(vec![]);
+    let events = bed.events.borrow();
+    assert_eq!(events.iter().filter(|event| matches!(event, Event::MouseWheel { .. })).count(), 1, "the next wheel reaches the owner once");
+    assert!(!events.iter().any(|event| matches!(event, Event::PointerMoved(_))), "the known lift pointer needs no extra movement");
+}
+
 /// A menu row that accepts files at the pointer's place in the owner's points.
 struct MenuFiles(Rect);
 
