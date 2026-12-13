@@ -1690,3 +1690,100 @@ fn a_turnover_cut_past_its_files_declared_length_is_refused() {
     let error = turnover::read(&outside, None).err().expect("a cut two seconds into a one-second file");
     assert!(error.to_string().contains("exceeds file length"), "{error}");
 }
+
+fn sound_component(class: store::Auid, length: i64) -> Obj {
+    Obj::new(class)
+        .with(pid::DATA_DEFINITION, Value::Weak(path::DATA_DEFS.to_vec(), pid::IDENTIFICATION, ddef::SOUND.to_vec()))
+        .data_prop(pid::LENGTH, length.to_le_bytes().to_vec())
+}
+fn audio_group(op: store::Auid, length: i64, inputs: Vec<Obj>) -> Obj {
+    sound_component(cls::OPERATION_GROUP, length)
+        .with(pid::OPERATION, Value::Weak(path::OPERATION_DEFS.to_vec(), pid::IDENTIFICATION, op.to_vec()))
+        .with(pid::INPUT_SEGMENTS, Value::StrongVec(inputs))
+}
+
+#[test]
+fn turnover_cuts_at_asymmetric_dissolve_and_keeps_selected_silence() {
+    use turnover::Ratio;
+    let mut root = store::read(&audio_turnover_with(|i, name| vec![clip(FrameRate::FPS_24, i, 0, 12, name)], None)).unwrap();
+    let track = turnover_track(&mut root);
+    let src = track.objs(pid::COMPONENTS)[0].clone();
+    let n = src.i64(pid::LENGTH).unwrap();
+    let transition = sound_component(cls::TRANSITION, n / 2)
+        .data_prop(pid::CUT_POINT, (n / 6).to_le_bytes().to_vec())
+        .with(pid::OPERATION_GROUP, Value::Strong(Box::new(audio_group(def::MONO_AUDIO_DISSOLVE, n / 2, vec![]))));
+    let mute = sound_component(cls::SELECTOR, n).with(pid::SELECTED, Value::Strong(Box::new(sound_component(cls::FILLER, n))));
+    let seq = sound_component(cls::SEQUENCE, 5 * n / 2)
+        .with(pid::COMPONENTS, Value::StrongVec(vec![audio_group(def::MONO_AUDIO_GAIN, n, vec![src.clone()]), transition, src, mute]));
+    *track = audio_group(def::MONO_AUDIO_PAN, 5 * n / 2, vec![seq]);
+    let result = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    let t = &result.tracks[0];
+    assert_eq!(t.cuts.len(), 2);
+    assert_eq!(t.cuts[0].end, Ratio(1, 3));
+    assert_eq!(t.cuts[1].start, t.cuts[0].end);
+    assert_eq!(t.cuts[1].offset, Ratio(1, 12));
+    assert_eq!(t.cuts[1].end, Ratio(3, 4));
+    assert_eq!(t.duration, Ratio(5, 4));
+    for warning in ["bypassed", "hard cuts", "selected silence"] {
+        assert!(result.warnings.iter().any(|s| s.contains(warning)));
+    }
+}
+
+#[test]
+fn turnover_preserves_channel_order_and_refuses_ambiguous_inputs() {
+    let mut root = turnover_root();
+    let comp = turnover_mobs(&mut root).iter().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let pair: Vec<_> = comp
+        .objs(pid::SLOTS)
+        .iter()
+        .filter_map(|s| s.strong(pid::SEGMENT))
+        .flat_map(|s| s.objs(pid::COMPONENTS))
+        .filter(|x| x.class == cls::SOURCE_CLIP)
+        .cloned()
+        .collect();
+    let n = pair[0].i64(pid::LENGTH).unwrap();
+    let track = turnover_track(&mut root);
+    objs_mut(track, pid::COMPONENTS)[0] = audio_group(def::CHANNEL_COMBINER, n, pair);
+    let result = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    assert_eq!(result.tracks.len(), 3);
+    for (i, t) in result.tracks[..2].iter().enumerate() {
+        assert_eq!(result.sources[t.cuts[0].source].reference.file_package_umid, turnover_audio_id(i as u8 + 1).1);
+    }
+    let comp = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let seq = objs_mut(comp, pid::SLOTS)
+        .iter_mut()
+        .map(|s| strong_mut(s, pid::SEGMENT))
+        .find(|s| s.objs(pid::COMPONENTS).iter().any(|x| x.class == cls::OPERATION_GROUP))
+        .unwrap();
+    let op = &mut objs_mut(seq, pid::COMPONENTS)[0];
+    objs_mut(op, pid::INPUT_SEGMENTS)[1].set(pid::LENGTH, Value::Data((n + 1).to_le_bytes().to_vec()));
+    assert!(turnover_error(&root).contains("channel combination"));
+}
+
+#[test]
+fn turnover_follows_a_single_composition_source_but_rejects_extra_recordings() {
+    let mut root = turnover_root();
+    let mobs = turnover_mobs(&mut root);
+    let main = mobs.iter().find(|m| m.class == cls::COMPOSITION_MOB).unwrap().mob_id(pid::MOB_ID).unwrap();
+    let master = mobs.iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap();
+    master.class = cls::COMPOSITION_MOB;
+    let seg = strong_mut(&mut objs_mut(master, pid::SLOTS)[0], pid::SEGMENT);
+    *seg = audio_group(def::MONO_AUDIO_PAN, seg.i64(pid::LENGTH).unwrap(), vec![seg.clone()]);
+    let seq = turnover_track(&mut root);
+    let n = seq.i64(pid::LENGTH).unwrap();
+    let clip = seq.objs(pid::COMPONENTS)[0].clone();
+    let scope = sound_component(cls::SCOPE_REFERENCE, n)
+        .data_prop(pid::RELATIVE_SLOT, 1u32.to_le_bytes().to_vec())
+        .data_prop(pid::RELATIVE_SCOPE, 1u32.to_le_bytes().to_vec());
+    let insert =
+        |input| audio_group(def::MULTIBAND_EQ, n, vec![sound_component(cls::SEQUENCE, n).with(pid::COMPONENTS, Value::StrongVec(vec![input]))]);
+    let dry = seq.clone();
+    *seq = audio_group(def::TRACK_EFFECTS, n, vec![dry.clone(), insert(scope)]);
+    let read = |root: &Obj| turnover::read(&store::write(root, craft_cfb::Version::V4).unwrap(), Some(&turnover::urn(main)));
+    let result = read(&root).unwrap();
+    assert_eq!(result.sources.len(), 2);
+    let main = turnover_mobs(&mut root).iter_mut().find(|m| m.mob_id(pid::MOB_ID) == Some(main)).unwrap();
+    let seg = objs_mut(main, pid::SLOTS).iter_mut().map(|s| strong_mut(s, pid::SEGMENT)).find(|s| s.class == cls::OPERATION_GROUP).unwrap();
+    *seg = audio_group(def::TRACK_EFFECTS, n, vec![dry, insert(clip)]);
+    assert!(read(&root).err().unwrap().to_string().contains("OperationGroup"));
+}
