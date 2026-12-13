@@ -1396,15 +1396,17 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
         }
         self.step_moves(cx, fine_shows);
-        if let Some(wheel) = cx.take_wheel() {
+        // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
+        // Elsewhere part notches add up across the gesture's shares, and point scroll counts in notches.
+        let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
+        let wheel = if wheel_rule == WheelRule::Scaled { cx.take_value_wheel() } else { cx.take_wheel() };
+        if let Some(wheel) = wheel {
             let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
             let origin = if self.round_trip_f32 { from } else { 0.0 };
             let steps = ValueSteps::new(from - origin, rule.low - origin, rule.high - origin, rule.step, rule.step * LARGE_STEPS)
                 .fine(rule.step / LARGE_STEPS);
             // A notch that changes the value proposes it; the runtime's zero-scroll end share changes none and ends
             // the run.
-            // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
-            let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
             let rtl = cx.env.direction().is_rtl();
             // A stepper runs once per notch, each notch by the modifiers' scale as an arrow key's step is (Alt's tenth
             // only where the decimals show it), so a share of several notches or a Shift notch on a ladder goes as far

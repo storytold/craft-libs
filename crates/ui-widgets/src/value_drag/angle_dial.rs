@@ -437,7 +437,7 @@ impl Component for AngleDial<'_> {
                 now = Some(next);
             }
         }
-        if let Some(wheel) = cx.take_wheel()
+        if let Some(wheel) = cx.take_value_wheel()
             && !running
             && let Some(next) = self.wheeled(now, &wheel)
         {

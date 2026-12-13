@@ -595,7 +595,7 @@ impl Component for Slider<'_> {
         // beside its open proposal.
         // The press check reads the gesture slot, which holds for the whole press whatever this pass's press phase is.
         let pressing = cx.gesture().is_some() && !cx.in_wheel_run();
-        let wheel = cx.take_wheel().filter(|_| !pressing);
+        let wheel = cx.take_value_wheel().filter(|_| !pressing);
         let set_value = cx.intents().take_set_value().filter(|_| !pressing);
         while let Some((mv, mods)) = cx.intents().take_move() {
             if pressing {

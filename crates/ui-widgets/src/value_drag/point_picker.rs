@@ -631,7 +631,7 @@ impl Component for PointPicker<'_> {
             cx.set(now);
         }
         if self.wheel_steps
-            && let Some(wheel) = cx.take_wheel()
+            && let Some(wheel) = cx.take_value_wheel()
             && !running
             && let Some((axis, next)) = self.wheeled(&wheel, self.placed(&now))
         {

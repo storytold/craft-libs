@@ -71,6 +71,11 @@ pub trait Pointer {
     fn activated_member(&self) -> Option<Id>;
     /// This pass's wheel share, once, with the pointer it came at (`Wheel::at`) in this component's egui layer space (8.3).
     fn take_wheel(&mut self) -> Option<Wheel>;
+    /// [`take_wheel`](Self::take_wheel) for a value control that steps once per notch: part notches carry across the
+    /// shares of a gesture ([`WheelCarry`](craft_behavior::nav::WheelCarry)), so the share comes with `lines` set to the
+    /// whole notches it completes, and without scroll when it completes none. Point and page scroll count in the
+    /// control's notch.
+    fn take_value_wheel(&mut self) -> Option<Wheel>;
     /// This pass's tap, once, when it lies in this component's rect and this component (an arena root with its members)
     /// wins a press there.
     fn take_multi_tap(&mut self) -> Option<MultiTap>;
@@ -175,6 +180,11 @@ impl Pointer for CxCore<'_> {
             wheel.at = Some(map.to_layer(at));
         }
         Some(wheel)
+    }
+
+    fn take_value_wheel(&mut self) -> Option<Wheel> {
+        let wheel = self.take_wheel()?;
+        Some(wheel::carry(&self.ctx, self.id, wheel))
     }
 
     fn take_multi_tap(&mut self) -> Option<MultiTap> {
@@ -306,6 +316,10 @@ impl<C: Component> Pointer for Cx<'_, C> {
 
     fn take_wheel(&mut self) -> Option<Wheel> {
         self.core.take_wheel()
+    }
+
+    fn take_value_wheel(&mut self) -> Option<Wheel> {
+        self.core.take_value_wheel()
     }
 
     fn take_multi_tap(&mut self) -> Option<MultiTap> {
