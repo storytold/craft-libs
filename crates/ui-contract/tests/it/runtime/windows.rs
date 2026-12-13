@@ -5036,19 +5036,28 @@ fn a_layer_over_a_root_menu_above_a_palette_shows_above_it() {
             }
         })
     };
-    // Whether each layer's window lets the pointer through, in the order the windows ran their passes.
-    let layers = |out: &Out| -> Vec<bool> {
+    // Each layer's window and whether it lets the pointer through, in pass order.
+    let layers = |out: &Out| -> Vec<(ViewportId, bool)> {
         let builder = |window: ViewportId| out.builders.iter().find(|(id, _)| *id == window).map(|(_, builder)| builder);
-        let layer = |builder: &&ViewportBuilder| builder.title.as_deref() != Some("tool");
         let passes = out.trees.iter().map(|(window, _)| *window).filter(|window| *window != ViewportId::ROOT);
-        passes.filter_map(builder).filter(layer).map(|builder| builder.mouse_passthrough == Some(true)).collect()
+        passes
+            .filter_map(|window| {
+                let builder = builder(window)?;
+                (builder.title.as_deref() != Some("tool")).then_some((window, builder.mouse_passthrough == Some(true)))
+            })
+            .collect()
     };
     for _ in 0..4 {
         assert!(layers(&frame(false)).is_empty(), "the main window's tooltip stays in it");
     }
-    // The windows stack in the order they open, so the menu's opens first, also where both open in one frame.
-    let opened = (0..4).map(|_| layers(&frame(true))).find(|shown| !shown.is_empty());
-    assert_eq!(opened.as_deref(), Some([false, true].as_slice()), "the menu takes the pointer and the tooltip above it lets it through");
+    let opened = (0..4).map(|_| layers(&frame(true))).find(|shown| !shown.is_empty()).expect("both layers open their windows");
+    let [(menu, false), (tooltip, true)] = opened[..] else {
+        panic!("the menu opens before the tooltip and only the tooltip lets the pointer through: {opened:?}")
+    };
+    for _ in 0..4 {
+        frame(true);
+    }
+    assert!(windows.in_front(tooltip, menu), "the tooltip's window stacks above the menu's window");
 }
 
 /// A menu opened from another one that alone lies under a palette stays above it when the palette moves over both: the

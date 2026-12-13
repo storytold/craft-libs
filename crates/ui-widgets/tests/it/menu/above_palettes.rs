@@ -216,15 +216,38 @@ fn a_menu_above_a_palette_fades_out_in_the_main_window_alone_on_windows() {
         let title = Bar::at(&bar.frame(vec![]), ViewportId::ROOT, "File").expect("the bar shows File");
         bar.run(vec![moved(title)], 1, "over File");
         bar.run(vec![press(title)], 1, "File pressed");
-        let lifts = |events: Vec<Event>, when: &str| {
-            let first = bar.run(events, 1, when);
-            std::iter::once(first).chain((0..40).map(|_| bar.run(vec![], 1, when))).map(|out| Bar::lifted(&out).len()).collect::<Vec<_>>()
+        let row_alpha = |out: &Out, window: ViewportId| {
+            let (_, shapes) = out.shapes.iter().rev().find(|(id, _)| *id == window)?;
+            shapes.iter().find_map(|shape| {
+                let egui::Shape::Text(text) = shape else { return None };
+                if text.galley.text() != "Save" {
+                    return None;
+                }
+                let vertex = text.galley.rows.iter().flat_map(|row| &row.row.visuals.mesh.vertices).map(|vertex| vertex.color).next();
+                let ink = text.override_text_color.or(vertex.filter(|color| *color != egui::Color32::PLACEHOLDER)).unwrap_or(text.fallback_color);
+                Some(text.opacity_factor * f32::from(ink.a()))
+            })
         };
-        let opening = lifts(vec![release(title)], "File opens");
-        assert_eq!(opening.last(), Some(&1), "{os:?}: the open menu shows above the palette");
-        let closing = lifts(vec![key_press(Key::Escape, Modifiers::NONE)], "File closes");
-        assert_eq!(closing.last(), Some(&0), "{os:?}: the closed menu shows in no window");
-        closing.iter().sum::<usize>()
+        let frames = |events: Vec<Event>, when: &str| {
+            let first = bar.run(events, 1, when);
+            std::iter::once(first)
+                .chain((0..40).map(|_| bar.run(vec![], 1, when)))
+                .map(|out| {
+                    let lifts = Bar::lifted(&out);
+                    (lifts.len(), row_alpha(&out, ViewportId::ROOT), lifts.into_iter().find_map(|window| row_alpha(&out, window)))
+                })
+                .collect::<Vec<_>>()
+        };
+        let opening = frames(vec![release(title)], "File opens");
+        let Some(&(1, _, Some(open_alpha))) = opening.last() else { panic!("{os:?}: the open menu paints its row above the palette") };
+        let closing = frames(vec![key_press(Key::Escape, Modifiers::NONE)], "File closes");
+        assert_eq!(closing.last(), Some(&(0, None, None)), "{os:?}: the closed menu has neither a window nor a painted row");
+        if os == Os::Windows {
+            let fading_in_owner =
+                closing.iter().any(|(lifts, opacity, _)| *lifts == 0 && opacity.is_some_and(|alpha| alpha > 0.0 && alpha < open_alpha));
+            assert!(fading_in_owner, "the menu still paints with intermediate opacity in its owner after the lift closes: {closing:?}");
+        }
+        closing.iter().map(|(lifts, _, _)| lifts).sum::<usize>()
     });
     // The frame that reads Escape still shows the open menu.
     assert!(windows <= 2 && linux > 4, "the window shows for {windows} frames after Escape on Windows, {linux} elsewhere");
