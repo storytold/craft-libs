@@ -123,6 +123,7 @@ fn the_window_raised_last_is_in_front() {
     let normal = |window| set_level(window, WindowLevel::Normal);
     let topmost = |window| set_level(window, WindowLevel::AlwaysOnTop);
     assert_eq!(raise(&[]), (false, true), "b opened last");
+    assert!(!kit.in_front(b, ViewportId::from_hash_of("absent")), "an absent window has no stack order");
     assert_eq!(raise(&[topmost(a)]), (false, true), "repeating the current level keeps the order");
     assert_eq!(raise(&[(a, ViewportCommand::Visible(true))]), (false, true), "repeating current visibility keeps the order");
     assert_eq!(raise(&[normal(a), topmost(a)]), (true, false), "a left and rejoined the level");
@@ -134,10 +135,20 @@ fn the_window_raised_last_is_in_front() {
 fn showing_a_normal_window_leaves_it_behind_a_topmost_window() {
     let kit = Windows::new();
     let (palette, child) = (ViewportId::from_hash_of("palette"), ViewportId::from_hash_of("child"));
-    for visible in [false, true] {
-        open(&kit, &[("palette", ViewportBuilder::default().with_always_on_top()), ("child", ViewportBuilder::default().with_visible(visible))]);
-        assert!(kit.in_front(palette, child), "the normal child stays behind the palette when it becomes visible");
-    }
+    let frame = |command: Option<ViewportCommand>| {
+        kit.frame(Vec::new(), Vec::new(), |ui| {
+            ui.ctx().show_viewport_immediate(palette, ViewportBuilder::default().with_always_on_top(), |_, _| {});
+            ui.ctx().show_viewport_immediate(child, ViewportBuilder::default().with_visible(false), |_, _| {});
+            if let Some(command) = command.clone() {
+                ui.ctx().send_viewport_cmd_to(child, command);
+            }
+        });
+    };
+    frame(None);
+    frame(Some(ViewportCommand::Visible(true)));
+    assert!(kit.in_front(palette, child), "the visible normal child stays behind the palette");
+    frame(Some(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop)));
+    assert!(kit.in_front(child, palette), "the child was already visible when it rose to the palette's level");
 }
 
 #[test]

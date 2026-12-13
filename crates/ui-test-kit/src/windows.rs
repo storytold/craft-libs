@@ -386,7 +386,8 @@ fn flatten(shape: &egui::Shape, clip_rect: Rect, transform: egui::emath::TSTrans
         }),
         shape => {
             if let egui::Shape::Text(text) = shape {
-                texts.push(PaintedText { text: text.galley.text().to_owned(), clip_rect });
+                let visible_bounds = clip_rect.intersect(transform * text.visual_bounding_rect());
+                texts.push(PaintedText { text: text.galley.text().to_owned(), clip_rect, visible_bounds });
             }
             into.push(shape.clone());
         }
@@ -440,6 +441,8 @@ pub struct PaintedText {
     pub text: String,
     /// Its clip rectangle in the window's points.
     pub clip_rect: Rect,
+    /// The bounds of the text's paint that intersect its clip, in window points.
+    pub visible_bounds: Rect,
 }
 
 /// What a frame sent out.
@@ -541,8 +544,8 @@ impl Windows {
     /// that came in one pass's output have no order, so neither is in front.
     pub fn in_front(&self, window: ViewportId, other: ViewportId) -> bool {
         let came =
-            |id: ViewportId| STACK.with(|stack| stack.borrow().windows.iter().find(|(held, _)| *held == id).and_then(|(_, window)| window.raised));
-        came(window) > came(other)
+            |id: ViewportId| STACK.with(|stack| stack.borrow().windows.iter().find(|(held, _)| *held == id).map(|(_, window)| window.raised));
+        came(window).zip(came(other)).is_some_and(|(window, other)| window > other)
     }
 
     /// Focuses the child `viewport`'s window and unfocuses every other child's, overriding the focus in

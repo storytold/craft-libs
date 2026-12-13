@@ -1786,24 +1786,29 @@ fn a_palette_stands_behind_a_dialogs_own_window_once_the_app_is_idle() {
                 opens = opens.or(own.map(|(_, builder)| builder.visible));
                 told.extend(out.commands.iter().filter_map(|(id, command)| {
                     let name = if *id == tool { "palette" } else { own.filter(|(own, _)| own == id).map(|_| "dialog")? };
-                    matches!(command, ViewportCommand::WindowLevel(_) | ViewportCommand::Visible(_)).then(|| (name, command.clone()))
+                    matches!(command, ViewportCommand::WindowLevel(_) | ViewportCommand::Visible(_)).then(|| (index, name, command.clone()))
                 }));
-                if !out.root_repaint.is_zero() {
-                    break;
+                if out.root_repaint > std::time::Duration::from_nanos(1) {
+                    return (opens, told);
                 }
             }
-            (opens, told)
+            panic!("{before:?}: the window levels did not settle after 60 frames: {told:?}");
         };
         let level = ViewportCommand::WindowLevel;
         let (on_top, normal) = (egui::WindowLevel::AlwaysOnTop, egui::WindowLevel::Normal);
         let (opens, told) = settle(true);
         assert_eq!(opens, Some(Some(false)), "{before:?}: the dialog's window opens hidden while the palette stands above it");
         assert_eq!(
-            told,
+            told.iter().map(|(_, window, command)| (*window, command.clone())).collect::<Vec<_>>(),
             [("palette", level(normal)), ("dialog", ViewportCommand::Visible(true)), ("dialog", level(on_top)), ("dialog", level(normal))],
             "{before:?}: the palette leaves its level, then the dialog's window shows and comes in front of it"
         );
-        assert_eq!(settle(false).1, [("palette", level(on_top))], "{before:?}: the palette stands above again once the dialog closed");
+        assert!(told[0].0 < told[1].0, "{before:?}: the palette is lowered in a completed frame before the dialog is shown: {told:?}");
+        assert_eq!(
+            settle(false).1.into_iter().map(|(_, window, command)| (window, command)).collect::<Vec<_>>(),
+            [("palette", level(on_top))],
+            "{before:?}: the palette stands above again once the dialog closed"
+        );
     }
 }
 
@@ -5228,16 +5233,21 @@ fn a_windows_popup_with_an_open_fade_stays_visible_until_its_lift_opens() {
     assert!(closing_opacity.iter().copied().any(fading), "the popup is still partially visible as it closes: {closing_opacity:?}");
 
     let mut frames = Vec::new();
+    let paints_row = |out: &Out, viewport| {
+        out.texts.iter().filter(|(window, _)| *window == viewport).flat_map(|(_, texts)| texts).any(|text| {
+            text.text == "Fading row" && text.visible_bounds.is_positive()
+        })
+    };
     for _ in 0..20 {
         let out = frame(true);
         shown = MenuUnderPalette::palette_shown(&out, shown);
-        let owner_paints = texts_of(&out, ViewportId::ROOT).iter().any(|(label, _)| label == "Fading row");
+        let owner_paints = paints_row(&out, ViewportId::ROOT);
         let lifted_paints = MenuUnderPalette::lifted(&out).is_some_and(|(window, builder)| {
             let visible = out.commands.iter().rev().find_map(|(id, command)| match (window == *id, command) {
                 (true, ViewportCommand::Visible(visible)) => Some(*visible),
                 _ => None,
             });
-            visible.or(builder.visible).unwrap_or(true) && texts_of(&out, window).iter().any(|(label, _)| label == "Fading row")
+            visible.or(builder.visible).unwrap_or(true) && paints_row(&out, window)
         });
         frames.push((shown, lifted_paints, owner_paints, opacity.get()));
     }
