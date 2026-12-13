@@ -245,10 +245,25 @@ pub struct DataBinding {
     pub prefix_mappings: String,
 }
 
+/// A digest of what a data-bound control showed when its file was opened, so a later save can
+/// tell an edit from a value that was never refreshed. Not saved, and never makes two controls
+/// differ.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OpenedDigest(pub Option<u64>);
+
+impl PartialEq for OpenedDigest {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// A content control's properties (`w:sdtPr`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ContentControl {
+    /// The content when the file was opened (set by the reader for data-bound controls).
+    #[serde(skip)]
+    pub opened: OpenedDigest,
     /// `w:id` (unique in the document).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<i64>,

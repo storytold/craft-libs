@@ -707,11 +707,51 @@ fn tracked_revisions_are_preserved_on_read_and_excluded_on_writeback() {
     let saved = craft_docx::write(&doc).unwrap();
     assert_eq!(text(&unzip(&saved), "customXml/item1.xml"), xml);
 
-    // 3. Write when visible text changed via tracked revision: writes visible text only.
-    let xml_old = r#"<r><title>Bound sample</title></r>"#;
-    let doc_edited = craft_docx::read(&zip(&bound_pkg(body, xml_old))).unwrap();
-    let saved_edited = craft_docx::write(&doc_edited).unwrap();
-    assert_eq!(text(&unzip(&saved_edited), "customXml/item1.xml"), "<r><title>Bound updated</title></r>");
+    // 3. The store changed elsewhere and the control (holding tracked changes, so not refreshed
+    // on open) was not edited: saving keeps the store's newer value.
+    let xml_newer = r#"<r><title>Newer value</title></r>"#;
+    let mut doc_unedited = craft_docx::read(&zip(&bound_pkg(body, xml_newer))).unwrap();
+    doc_unedited.para_mut(StoryRef::Body, &Path::top(0)).unwrap().insert_text(0, "Unrelated edit. ", &Default::default()).unwrap();
+    let saved_unedited = craft_docx::write(&doc_unedited).unwrap();
+    assert_eq!(text(&unzip(&saved_unedited), "customXml/item1.xml"), xml_newer);
+}
+
+#[test]
+fn many_controls_bound_to_one_large_value_stay_within_the_inserted_text_cap() {
+    // One ~900 KiB node bound to many empty controls must not be copied into each of them.
+    let value = "x".repeat(900 * 1024);
+    let n = 16;
+    let body: String = (0..n)
+        .map(|i| {
+            format!(
+                r#"<w:p><w:sdt><w:sdtPr><w:id w:val="{id}"/><w:dataBinding w:xpath="/r/big" w:storeItemID="{{22222222-2222-2222-2222-222222222222}}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>cached</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+                id = i + 1
+            )
+        })
+        .collect();
+    let xml = format!("<r><big>{value}</big></r>");
+    let doc = craft_docx::read(&zip(&bound_pkg(&body, &xml))).unwrap();
+    let texts: Vec<String> = doc.control_ranges(StoryRef::Body).iter().map(|r| doc.control_text(r)).collect();
+    assert_eq!(texts.len(), n);
+    let total: usize = texts.iter().map(String::len).sum();
+    assert!(total < n * value.len(), "inserted text is capped across controls, got {total} bytes");
+    assert!(texts.contains(&value), "controls are refreshed while the budget lasts");
+    assert!(texts.iter().any(|t| t == "cached"), "controls past the budget keep their cached text");
+    assert!(texts.iter().all(|t| t == "cached" || *t == value), "a control gets the whole value or none of it");
+}
+
+#[test]
+fn edit_around_a_comment_or_bookmark_marker_is_written_to_the_store() {
+    let body = r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/r/title" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:bookmarkStart w:id="7" w:name="mark"/><w:r><w:t>old</w:t></w:r><w:bookmarkEnd w:id="7"/></w:sdtContent></w:sdt></w:p>"#;
+    let xml = r#"<r><title>old</title></r>"#;
+    let mut doc = craft_docx::read(&zip(&bound_pkg(body, xml))).unwrap();
+    let r = doc.control_ranges(StoryRef::Body)[0].clone();
+    let end = r.end.clone();
+    // Type after the existing text, inside the control, keeping the bookmark markers.
+    let at = craft_wordmodel::Pos { off: end.off - craft_wordmodel::para::OBJ.len_utf8(), ..end };
+    doc.insert_text(&at, " new", &Default::default()).unwrap();
+    let saved = craft_docx::write(&doc).unwrap();
+    assert_eq!(text(&unzip(&saved), "customXml/item1.xml"), "<r><title>old new</title></r>");
 }
 
 #[test]

@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use chrono::Datelike;
 use craft_wordmodel::control::{ControlKind, ControlRange, DataBinding};
-use craft_wordmodel::para::OBJ;
+use craft_wordmodel::para::{InlineObject, OBJ};
 use craft_wordmodel::props::CharProps;
 use craft_wordmodel::{Document, StoryRef};
 use quick_xml::events::Event;
@@ -31,6 +31,8 @@ const MAX_STEP_PREDICATES: usize = 16;
 const MAX_XML_ELEMENTS: usize = 1_000_000;
 const MAX_PACKAGE_WORK: usize = 4_000_000;
 const MAX_BINDING_VALUE: usize = 1024 * 1024;
+/// Total text a package may have inserted into its controls on open, over every control.
+const MAX_INSERTED_TEXT: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum XmlEncoding {
@@ -819,8 +821,13 @@ fn locate_nodes(xml: &str, queries: &[(&XPath, &PrefixMap)], budget: &mut usize)
     r.config_mut().check_end_names = true;
     let mut states: Vec<QueryState<'_>> = queries.iter().map(|&(xp, pm)| QueryState::new(xp, pm)).collect();
     let mut elements = 0usize;
+    // Queries still looking for their node: finished ones leave the per-event loops.
+    let mut live: Vec<usize> = (0..states.len()).collect();
 
     loop {
+        if live.is_empty() {
+            break;
+        }
         let before = usize::try_from(r.buffer_position()).unwrap_or(usize::MAX);
         let Ok((res, ev)) = r.read_resolved_event() else {
             return (0..queries.len()).map(|_| None).collect();
@@ -832,39 +839,37 @@ fn locate_nodes(xml: &str, queries: &[(&XPath, &PrefixMap)], budget: &mut usize)
         };
         let owned_ev = ev.into_owned();
         let after = usize::try_from(r.buffer_position()).unwrap_or(usize::MAX);
+        if matches!(owned_ev, Event::Eof) {
+            break;
+        }
+        // Every event kind (text, comment, end, ...) costs one unit plus one per live query.
+        let cost = 1 + live.len();
+        if *budget < cost {
+            *budget = 0;
+            break;
+        }
+        *budget -= cost;
         match owned_ev {
-            Event::Eof => break,
             Event::Start(ref e) | Event::Empty(ref e) => {
                 elements += 1;
-                let pending = states.iter().filter(|s| !s.done).count();
-                let cost = 1 + pending;
-                if elements > MAX_XML_ELEMENTS || *budget < cost {
+                if elements > MAX_XML_ELEMENTS {
                     *budget = 0;
-                    break;
-                }
-                *budget -= cost;
-                if pending == 0 {
                     break;
                 }
                 let is_empty = matches!(owned_ev, Event::Empty(_));
                 let resolver = r.resolver();
-                for s in &mut states {
-                    s.on_start(xml, resolver, e, actual_ns.as_deref(), (before, after), is_empty);
-                }
-                if states.iter().all(|s| s.done) {
-                    break;
+                for &i in &live {
+                    states[i].on_start(xml, resolver, e, actual_ns.as_deref(), (before, after), is_empty);
                 }
             }
             Event::End(_) => {
-                for s in &mut states {
-                    s.on_end(before);
-                }
-                if states.iter().all(|s| s.done) {
-                    break;
+                for &i in &live {
+                    states[i].on_end(before);
                 }
             }
             Event::Comment(_) | Event::PI(_) => {
-                for s in &mut states {
+                for &i in &live {
+                    let s = &mut states[i];
                     if let Some(act) = s.active.as_mut()
                         && s.stack.len() == act.depth
                     {
@@ -874,7 +879,8 @@ fn locate_nodes(xml: &str, queries: &[(&XPath, &PrefixMap)], budget: &mut usize)
             }
             Event::Text(ref t) => {
                 let decoded = t.decode();
-                for s in &mut states {
+                for &i in &live {
+                    let s = &mut states[i];
                     if let Some(act) = s.active.as_mut()
                         && s.stack.len() == act.depth
                     {
@@ -892,7 +898,8 @@ fn locate_nodes(xml: &str, queries: &[(&XPath, &PrefixMap)], budget: &mut usize)
             }
             Event::CData(ref t) => {
                 let decoded = std::str::from_utf8(t.as_ref());
-                for s in &mut states {
+                for &i in &live {
+                    let s = &mut states[i];
                     if let Some(act) = s.active.as_mut()
                         && s.stack.len() == act.depth
                     {
@@ -910,7 +917,8 @@ fn locate_nodes(xml: &str, queries: &[(&XPath, &PrefixMap)], budget: &mut usize)
             }
             Event::GeneralRef(ref g) => {
                 let resolved = resolve_general_ref(g);
-                for s in &mut states {
+                for &i in &live {
+                    let s = &mut states[i];
                     if let Some(act) = s.active.as_mut()
                         && s.stack.len() == act.depth
                     {
@@ -924,6 +932,7 @@ fn locate_nodes(xml: &str, queries: &[(&XPath, &PrefixMap)], budget: &mut usize)
             }
             _ => {}
         }
+        live.retain(|&i| !states[i].done);
     }
     states.into_iter().map(|s| s.result).collect()
 }
@@ -1407,10 +1416,23 @@ fn visible_control_text(doc: &Document, r: &ControlRange) -> String {
     out
 }
 
+/// Delete the content of a control. Content inside one paragraph and free of objects (so free of
+/// control markers) is deleted in place; `Document::delete_range` rescans every control of the
+/// story to find the markers to keep, which makes refreshing a large form quadratic.
+fn delete_control_content(doc: &mut Document, start: &craft_wordmodel::Pos, end: &craft_wordmodel::Pos) -> bool {
+    if start.story == end.story && start.path == end.path && end.off >= start.off {
+        let plain = doc.para(start.story, &start.path).is_some_and(|p| p.text.get(start.off..end.off).is_some_and(|t| !t.contains(OBJ)));
+        if plain {
+            return doc.para_mut(start.story, &start.path).is_ok_and(|p| p.delete(start.off, end.off).is_ok());
+        }
+    }
+    doc.delete_range(start, end).is_ok()
+}
+
 fn replace_range_text(doc: &mut Document, r: &ControlRange, text: &str, props: &CharProps) -> bool {
     let start = r.content_start();
     let end = r.end.clone();
-    if doc.delete_range(&start, &end).is_err() {
+    if !delete_control_content(doc, &start, &end) {
         return false;
     }
     if text.is_empty() {
@@ -1456,7 +1478,18 @@ fn parse_checkbox_bool(s: &str) -> Option<bool> {
     }
 }
 
-fn apply_date_on_read(doc: &mut Document, r: &ControlRange, raw_val: &str) {
+/// Charge `len` inserted bytes to the package-wide budget. When they don't fit, the budget is
+/// emptied (the caller stops refreshing) and `false` is returned.
+fn charge_inserted(budget: &mut usize, len: usize) -> bool {
+    if len > *budget {
+        *budget = 0;
+        return false;
+    }
+    *budget -= len;
+    true
+}
+
+fn apply_date_on_read(doc: &mut Document, r: &ControlRange, raw_val: &str, text_budget: &mut usize) {
     let ControlKind::Date { full_date, format, lid, calendar, store_as } = &r.control.kind else { return };
     let val = normalize_bound_text(raw_val);
     if store_as.is_empty() || store_as == "text" {
@@ -1466,7 +1499,7 @@ fn apply_date_on_read(doc: &mut Document, r: &ControlRange, raw_val: &str) {
         if !r.control.showing_placeholder && doc.control_text(r) == val {
             return;
         }
-        if !range_has_non_text_objects(doc, r) {
+        if !range_has_non_text_objects(doc, r) && charge_inserted(text_budget, val.len()) {
             let props = content_props_for_replace(doc, r);
             if replace_range_text(doc, r, &val, &props)
                 && let Some(ctl) = doc.control_mut(&r.start)
@@ -1516,8 +1549,10 @@ fn apply_date_on_read(doc: &mut Document, r: &ControlRange, raw_val: &str) {
                 &fallback_iso
             }
         };
-        let props = content_props_for_replace(doc, r);
-        let _ = replace_range_text(doc, r, next_text, &props);
+        if charge_inserted(text_budget, next_text.len()) {
+            let props = content_props_for_replace(doc, r);
+            let _ = replace_range_text(doc, r, next_text, &props);
+        }
     }
     if !blocked
         && (normalized_full != *full_date || r.control.showing_placeholder)
@@ -1569,8 +1604,13 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
         }
     }
 
-    for ranges in story_ranges {
+    let mut text_budget = MAX_INSERTED_TEXT;
+    'refresh: for ranges in story_ranges {
         for r in ranges.into_iter().rev() {
+            // Out of budget: the remaining controls keep their cached content.
+            if text_budget == 0 {
+                break 'refresh;
+            }
             let Some(db) = r.control.data_binding.clone() else { continue };
             let Some(part) = stores.get(&normalize_store_id(&db.store_item_id)) else { continue };
             let key = (part.clone(), db.xpath.clone(), db.prefix_mappings.clone());
@@ -1589,6 +1629,9 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
                         continue;
                     }
                     if !r.control.showing_placeholder && doc.control_text(&r) == val {
+                        continue;
+                    }
+                    if !charge_inserted(&mut text_budget, val.len()) {
                         continue;
                     }
                     let props = content_props_for_replace(doc, &r);
@@ -1627,7 +1670,7 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
                     let matched = items.iter().find(|i| i.value() == val).or_else(|| items.iter().find(|i| i.display == val));
                     let shown = matched.map(|i| i.display.clone()).unwrap_or_else(|| val.clone());
                     let text_differs = r.control.showing_placeholder || doc.control_text(&r) != shown;
-                    if text_differs && !range_has_non_text_objects(doc, &r) {
+                    if text_differs && !range_has_non_text_objects(doc, &r) && charge_inserted(&mut text_budget, shown.len()) {
                         let props = content_props_for_replace(doc, &r);
                         let _ = replace_range_text(doc, &r, &shown, &props);
                     }
@@ -1640,7 +1683,7 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
                         ctl.showing_placeholder = val.is_empty();
                     }
                 }
-                ControlKind::Date { .. } => apply_date_on_read(doc, &r, &raw_val),
+                ControlKind::Date { .. } => apply_date_on_read(doc, &r, &raw_val, &mut text_budget),
                 ControlKind::RichText
                 | ControlKind::Picture
                 | ControlKind::Gallery { .. }
@@ -1649,13 +1692,93 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
             }
         }
     }
+
+    record_opened_values(doc, &all_stories, &stores);
+}
+
+/// Remember what each bound control shows now (after the refresh), so a save writes back only
+/// controls whose content changed since open and never overwrites a newer store value with a
+/// stale cached one.
+fn record_opened_values(doc: &mut Document, all_stories: &[StoryRef], stores: &HashMap<String, String>) {
+    for &story in all_stories {
+        for r in doc.control_ranges(story) {
+            let Some(db) = r.control.data_binding.as_ref() else { continue };
+            if !stores.contains_key(&normalize_store_id(&db.store_item_id)) {
+                continue;
+            }
+            let digest = control_digest(doc, &r);
+            if let Some(ctl) = doc.control_mut(&r.start) {
+                ctl.opened.0 = Some(digest);
+            }
+        }
+    }
+}
+
+/// A digest of what a control shows (its content and whether that is the placeholder).
+fn control_digest(doc: &Document, r: &ControlRange) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    r.control.showing_placeholder.hash(&mut h);
+    visible_control_text(doc, r).hash(&mut h);
+    h.finish()
+}
+
+/// Whether the content has not changed since the file was opened, for control kinds whose edit
+/// shows in their text.
+fn unchanged_since_open(doc: &Document, r: &ControlRange) -> bool {
+    let text_edit_shows = match &r.control.kind {
+        ControlKind::Text { .. } | ControlKind::ComboBox { .. } | ControlKind::DropDown { .. } => true,
+        ControlKind::Date { store_as, .. } => store_as.is_empty() || store_as == "text",
+        _ => false,
+    };
+    text_edit_shows && r.control.opened.0 == Some(control_digest(doc, r))
+}
+
+/// Whether the content holds an object that is not text and is not a zero-text range marker
+/// (comment, bookmark). Markers add no text, so an edit around them can still be written back.
+fn range_has_content_objects(doc: &Document, r: &ControlRange) -> bool {
+    let a = r.content_start();
+    for path in doc.paths_between(&a, &r.end) {
+        let Some(p) = doc.para(a.story, &path) else { return true };
+        let from = if path == a.path { a.off } else { 0 };
+        let to = if path == r.end.path { r.end.off } else { p.len() };
+        let mut idx = p.text.get(..from).map_or(0, |t| t.chars().filter(|c| *c == OBJ).count());
+        for c in p.text.get(from..to.max(from)).unwrap_or("").chars() {
+            if c != OBJ {
+                continue;
+            }
+            let marker = matches!(
+                p.objects.get(idx),
+                Some(
+                    InlineObject::BookmarkStart { .. }
+                        | InlineObject::BookmarkEnd { .. }
+                        | InlineObject::CommentStart { .. }
+                        | InlineObject::CommentEnd { .. }
+                )
+            );
+            if !marker {
+                return true;
+            }
+            idx += 1;
+        }
+    }
+    false
+}
+
+/// [`range_has_content_objects`], logging when it stops an edit from being written to the store.
+fn blocks_writeback(doc: &Document, r: &ControlRange) -> bool {
+    let blocked = range_has_content_objects(doc, r);
+    if blocked && let Some(db) = r.control.data_binding.as_ref() {
+        log::warn!("customXml: control bound to {:?} holds non-text objects; its edit is not written to the store", db.xpath);
+    }
+    blocked
 }
 
 fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> Option<String> {
     let projected = normalize_bound_text(current_xml);
     match &r.control.kind {
         ControlKind::Text { .. } => {
-            if range_has_non_text_objects(doc, r) {
+            if blocks_writeback(doc, r) {
                 return None;
             }
             let desired = if r.control.showing_placeholder { String::new() } else { visible_control_text(doc, r) };
@@ -1674,7 +1797,7 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
             }
         }
         ControlKind::ComboBox { items, last_value } | ControlKind::DropDown { items, last_value } => {
-            if range_has_non_text_objects(doc, r) {
+            if blocks_writeback(doc, r) {
                 return None;
             }
             if r.control.showing_placeholder {
@@ -1702,7 +1825,7 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
         }
         ControlKind::Date { full_date, store_as, .. } => {
             if store_as.is_empty() || store_as == "text" {
-                if range_has_non_text_objects(doc, r) {
+                if blocks_writeback(doc, r) {
                     return None;
                 }
                 let desired = if r.control.showing_placeholder { String::new() } else { visible_control_text(doc, r) };
@@ -1716,7 +1839,7 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
                     }
                     if !full_date.is_empty() {
                         (*full_date != orig_full).then(|| format_full(full_date))
-                    } else if !range_has_non_text_objects(doc, r) {
+                    } else if !blocks_writeback(doc, r) {
                         let desired = visible_control_text(doc, r);
                         let _ = parse_stored_date(store_as, &desired)?;
                         let lexical = desired.trim().to_string();
@@ -1728,7 +1851,7 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
                     None
                 } else if !full_date.is_empty() {
                     Some(format_full(full_date))
-                } else if !range_has_non_text_objects(doc, r) {
+                } else if !blocks_writeback(doc, r) {
                     let desired = visible_control_text(doc, r);
                     parse_stored_date(store_as, &desired).map(|_| desired.trim().to_string())
                 } else {
@@ -1795,6 +1918,9 @@ pub(crate) fn sync_on_write(doc: &Document, stories: &[StoryRef], embeds: &mut E
         let Some(part) = stores.get(&normalize_store_id(&db.store_item_id)) else { continue };
         let key = (part.clone(), db.xpath.clone(), db.prefix_mappings.clone());
         let Some(orig) = originals.get(&key) else { continue };
+        if unchanged_since_open(doc, r) {
+            continue;
+        }
         if let Some(desired) = control_bound_value(doc, r, orig) {
             updates.entry(part.clone()).or_default().push((db.clone(), desired));
         }
