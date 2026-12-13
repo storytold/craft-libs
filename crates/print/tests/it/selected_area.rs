@@ -1,0 +1,141 @@
+//! Opt-in print crop markers; synthetic pictures only, no printer discovery or jobs.
+use craft_print::ui::{PrintCrop, PrintDialog, PrintSheet, Printer, Settings};
+use craft_ui::contract::Bind;
+use craft_ui::patterns::form_dialogs::DialogFields;
+use craft_ui::primitives::TextureCache;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Rect, Shape, Vec2, pos2, vec2};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+const IMAGE: Rect = Rect::from_min_max(Pos2::new(40.0, 60.0), Pos2::new(240.0, 260.0));
+fn initial() -> Rect {
+    Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.75))
+}
+type Crop = Rc<Cell<Rect>>;
+fn rig(enabled: bool) -> (Fixture, Crop, Rc<RefCell<Vec<Rect>>>, Rc<Cell<usize>>, Rc<Cell<Option<egui::TextureId>>>) {
+    let crop = Rc::new(Cell::new(initial()));
+    let current = crop.clone();
+    let updates = Rc::new(RefCell::new(Vec::new()));
+    let seen = updates.clone();
+    let moves = Rc::new(Cell::new(0));
+    let moved = moves.clone();
+    let texture = Rc::new(Cell::new(None));
+    let tex = texture.clone();
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::new();
+    let printers = vec![Printer::new("Synthetic")];
+    let mut fixture = Fixture::new(move |ui| {
+        let id = TextureCache::texture(ui.ctx(), "crop-fixture", || ColorImage::filled([20, 20], Color32::from_rgb(80, 140, 200)));
+        tex.set(Some(id));
+        let mut sheet = PrintSheet::new(vec2(300.0, 400.0), IMAGE, egui::load::SizedTexture::new(id, vec2(20.0, 20.0)), "Synthetic".into());
+        if enabled {
+            sheet = sheet.crop(PrintCrop::new(current.get(), vec2(1.0 / 600.0, 1.0 / 400.0)).unwrap());
+        }
+        let out = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields)).sheet(&sheet).ready(true).show(ui);
+        moved.set(moved.get() + out.moved.len());
+        for rect in out.cropped {
+            current.set(rect);
+            seen.borrow_mut().push(rect);
+        }
+    });
+    fixture.room(vec2(1200.0, 900.0)).settle();
+    (fixture, crop, updates, moves, texture)
+}
+
+#[trial]
+fn default_sheet_has_no_crop_parts_and_still_moves_the_image() {
+    let (mut f, _, crops, moves, _) = rig(false);
+    for name in ["Crop left edge", "Crop right edge", "Crop top edge", "Crop bottom edge"] {
+        assert!(f.by_label(name).is_none());
+    }
+    let image = f.by_label("Image box").unwrap();
+    f.drag(&image, vec2(20.0, 10.0)).settle();
+    assert!(moves.get() > 0);
+    assert!(crops.borrow().is_empty());
+}
+
+#[trial]
+fn markers_crop_without_moving_the_image_and_clamp_before_crossing() {
+    let (mut f, crop, updates, moves, _) = rig(true);
+    let left = f.by_label("Crop left edge").expect("opt-in crop declares the left marker");
+    let right = f.by_label("Crop right edge").unwrap();
+    let top = f.by_label("Crop top edge").unwrap();
+    let bottom = f.by_label("Crop bottom edge").unwrap();
+    assert!((left.center().y - right.center().y).abs() < 0.01);
+    assert!((top.center().x - bottom.center().x).abs() < 0.01);
+    let image = f.by_label("Image box").unwrap();
+    let before = crop.get();
+    f.drag(&left, vec2(image.rect.width() * 0.1, 0.0)).settle();
+    assert!(crop.get().left() > before.left());
+    assert_eq!(crop.get().right(), before.right());
+    assert_eq!(crop.get().min.y, before.min.y);
+    assert_eq!(crop.get().max.y, before.max.y);
+    assert_eq!(moves.get(), 0);
+    assert!(!updates.borrow().is_empty());
+    let left = f.by_label("Crop left edge").unwrap();
+    f.drag(&left, vec2(image.rect.width() * 2.0, 0.0)).settle();
+    assert!(crop.get().width() > 0.0 && crop.get().width() <= 1.0 / 600.0 + 1e-6);
+    assert_eq!(moves.get(), 0);
+    let top = f.by_label("Crop top edge").unwrap();
+    f.drag(&top, vec2(0.0, -image.rect.height() * 2.0)).settle();
+    assert_eq!(crop.get().top(), 0.0);
+}
+
+#[trial]
+fn crop_clips_texture_uvs_and_dims_paper_outside_the_area() {
+    let (mut f, _, _, _, texture) = rig(true);
+    f.settle();
+    let shapes = f.frame_shapes();
+    let id = texture.get().unwrap();
+    let image = shapes
+        .iter()
+        .find_map(|s| match s {
+            Shape::Mesh(m) if m.texture_id == id => Some(m),
+            _ => None,
+        })
+        .unwrap();
+    let mut uv = Rect::NOTHING;
+    for vertex in &image.vertices {
+        uv.extend_with(vertex.uv);
+    }
+    assert!((uv.min - initial().min).length() < 1e-5 && (uv.max - initial().max).length() < 1e-5);
+    assert!(
+        shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == Color32::WHITE
+        && (rect.rect.min - image.calc_bounds().min).length() < 0.05
+        && (rect.rect.max - image.calc_bounds().max).length() < 0.05)),
+        "only the cropped image area stays paper-white"
+    );
+    assert!(
+        shapes.iter().any(|s| matches!(s,Shape::Rect(r) if r.fill!=Color32::WHITE && r.rect.contains(image.calc_bounds().center()))),
+        "the paper is dimmed behind the clipped bright area"
+    );
+    let triangles = shapes.iter().filter(|s| matches!(s,Shape::Mesh(m) if m.texture_id!=id && m.vertices.len()==3)).count();
+    assert!(triangles >= 4, "four triangular markers are painted");
+}
+
+#[trial]
+fn cancelling_a_crop_drag_restores_the_opening_rectangle() {
+    let (mut f, crop, _, moves, _) = rig(true);
+    let before = crop.get();
+    let left = f.by_label("Crop left edge").unwrap();
+    let image = f.by_label("Image box").unwrap();
+    f.drag_hold_at(left.center(), vec2(image.rect.width() * 0.1, 0.0)).settle();
+    assert_ne!(crop.get(), before);
+    f.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(crop.get(), before);
+    assert_eq!(moves.get(), 0);
+}
+
+#[trial]
+fn invalid_crop_geometry_is_refused_before_creating_parts() {
+    for rect in [
+        Rect::NOTHING,
+        Rect::from_min_max(pos2(-0.1, 0.0), pos2(0.5, 0.5)),
+        Rect::from_min_max(pos2(0.1, 0.1), pos2(f32::NAN, 0.5)),
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.1, 1.0)),
+    ] {
+        assert!(PrintCrop::new(rect, Vec2::splat(0.01)).is_none());
+    }
+    assert!(PrintCrop::new(initial(), Vec2::ZERO).is_none());
+}

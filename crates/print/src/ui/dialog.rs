@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use craft_behavior::{CursorIcon, EditEvent, EditEvents, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value, keyed};
+use craft_behavior::{
+    CursorIcon, EditEvent, EditEvents, HitLevel, HitPriority, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value, keyed,
+};
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
@@ -50,6 +52,10 @@ craft_ui::words! {
         preview: "printDialog.preview" = "Print preview image";
         printer_setup: "printDialog.printerSetup" = "Printer Setup";
         image_box: "printDialog.imageBox" = "Image box";
+        crop_left: "printDialog.cropLeft" = "Crop left edge";
+        crop_right: "printDialog.cropRight" = "Crop right edge";
+        crop_top: "printDialog.cropTop" = "Crop top edge";
+        crop_bottom: "printDialog.cropBottom" = "Crop bottom edge";
         sections: "printDialog.sections" = "Sections";
         preset: "printDialog.preset" = "Print Preset";
         custom: "printDialog.custom" = "[Custom]";
@@ -163,6 +169,37 @@ impl SheetPage {
     }
 }
 
+/// An opt-in crop of an image sheet, in normalized image coordinates (top-left origin).
+/// The minimum span is supplied by the host, for example one document pixel on each axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrintCrop {
+    rect: Rect,
+    minimum: Vec2,
+}
+
+impl PrintCrop {
+    /// Validates the crop before it can create hit areas: nonfinite, empty or out-of-image geometry is refused.
+    pub fn new(rect: Rect, minimum: Vec2) -> Option<Self> {
+        (rect.is_finite()
+            && minimum.is_finite()
+            && minimum.x > 0.0
+            && minimum.y > 0.0
+            && rect.min.x >= 0.0
+            && rect.min.y >= 0.0
+            && rect.max.x <= 1.0
+            && rect.max.y <= 1.0
+            && rect.is_positive()
+            && minimum.x <= 1.0
+            && minimum.y <= 1.0)
+            .then_some(Self { rect, minimum: minimum.min(rect.size()) })
+    }
+
+    /// The normalized image crop.
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+}
+
 /// What the app's layout says for this pass, in points.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -181,6 +218,8 @@ pub struct PrintSheet {
     pub outlines: Vec<egui::Rect>,
     /// What the sheet shows on the paper.
     pub content: SheetContent,
+    /// An image-only crop; absent preserves the ordinary preview and its input parts.
+    pub crop: Option<PrintCrop>,
     /// The borders drawn around the pages, in paper points.
     pub borders: Vec<egui::Rect>,
     /// The cut lines, in paper points.
@@ -217,10 +256,18 @@ impl PrintSheet {
             count: 1,
             outlines: Vec::new(),
             content,
+            crop: None,
             borders: Vec::new(),
             cuts: Vec::new(),
             notes: Vec::new(),
         }
+    }
+
+    /// Enables crop markers and dimming for an image sheet. Other sheet kinds do not crop.
+    #[must_use]
+    pub fn crop(mut self, crop: PrintCrop) -> Self {
+        self.crop = Some(crop);
+        self
     }
 
     /// The image box of an `Image` sheet; none for pages or a message.
@@ -447,6 +494,8 @@ pub(super) struct PrintPreviewStyle {
     stand_in: StyleColor,
     /// A stand-in's number and the message shown instead of a sheet.
     ink: StyleColor,
+    /// The crop triangle half-size, from the small icon token.
+    handle: f32,
 }
 
 /// What a grayscale job's pictures are multiplied by: the light grey of production's preview. The vertex colour only
@@ -507,11 +556,38 @@ pub(super) struct PrintPreview<'a> {
     /// width, so the paper stands about as tall as the settings beside it.
     #[prop(vis = "pub(super)")]
     wide: bool,
+    cropped: Option<Rect>,
+}
+
+const CROP_EDGES: [PartKey; 4] = [PartKey::new("crop-left"), PartKey::new("crop-right"), PartKey::new("crop-top"), PartKey::new("crop-bottom")];
+
+fn crop_on_image(image: Rect, crop: PrintCrop) -> Rect {
+    Rect::from_min_max(image.min + image.size() * crop.rect.min.to_vec2(), image.min + image.size() * crop.rect.max.to_vec2())
+}
+
+fn crop_markers(image: Rect, paper: Rect, crop: PrintCrop) -> [Pos2; 4] {
+    let rect = crop_on_image(image, crop);
+    [pos2(rect.left(), paper.top()), pos2(rect.right(), paper.top()), pos2(paper.left(), rect.top()), pos2(paper.left(), rect.bottom())]
+}
+
+fn crop_to_pointer(mut crop: PrintCrop, edge: usize, image: Rect, at: Pos2) -> Option<Rect> {
+    if !at.is_finite() || !image.is_positive() {
+        return None;
+    }
+    let at = (at - image.min) / image.size();
+    match edge {
+        0 => crop.rect.min.x = at.x.clamp(0.0, (crop.rect.max.x - crop.minimum.x).max(0.0)),
+        1 => crop.rect.max.x = at.x.clamp((crop.rect.min.x + crop.minimum.x).min(1.0), 1.0),
+        2 => crop.rect.min.y = at.y.clamp(0.0, (crop.rect.max.y - crop.minimum.y).max(0.0)),
+        3 => crop.rect.max.y = at.y.clamp((crop.rect.min.y + crop.minimum.y).min(1.0), 1.0),
+        _ => return None,
+    }
+    crop.rect.is_positive().then_some(crop.rect)
 }
 
 impl<'a> PrintPreview<'a> {
     pub(super) fn new(label: impl Into<Label>, sheet: &'a PrintSheet, position: Bind<'a, Pos2>) -> Self {
-        PrintPreview { common: Common::new(), sheet, position, grayscale: false, wide: false }.label(label)
+        PrintPreview { common: Common::new(), sheet, position, grayscale: false, wide: false, cropped: None }.label(label)
     }
 
     /// The colour the pictures are multiplied by.
@@ -546,7 +622,12 @@ impl Component for PrintPreview<'_> {
 
     fn style(cx: &StyleCx<'_>, _: PrintPreviewStyleKey) -> PrintPreviewStyle {
         let tokens = cx.tokens;
-        PrintPreviewStyle { metrics: Metrics::new(), stand_in: cx.color(tokens.color.surface.sunken), ink: cx.color(tokens.color.text.muted) }
+        PrintPreviewStyle {
+            metrics: Metrics::new(),
+            stand_in: cx.color(tokens.color.surface.sunken),
+            ink: cx.color(tokens.color.text.muted),
+            handle: tokens.size.icon.sm / 2.0,
+        }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -577,6 +658,16 @@ impl Component for PrintPreview<'_> {
         let Some(place) = self.place(rect) else { return };
         let part = cx.part(IMAGE, place.rect(image)).sense(Sense::DRAG).pointer_only("the Position and Size rows place the image");
         part.cursor(CursorIcon::Move);
+        if let Some(crop) = self.sheet.crop {
+            let paper = place.rect(Rect::from_min_size(Pos2::ZERO, self.sheet.paper));
+            for (i, (key, at)) in CROP_EDGES.into_iter().zip(crop_markers(place.rect(image), paper, crop)).enumerate() {
+                cx.part(key, Rect::from_center_size(at, Vec2::splat(cx.style.handle * 2.0)))
+                    .sense(Sense::DRAG)
+                    .priority(HitPriority::new(HitLevel::Handle, 0))
+                    .cursor(if i < 2 { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical })
+                    .pointer_only("the host exposes the selected area through its command parameters");
+            }
+        }
     }
 
     /// Every phase of a press carries the press point and the gesture keeps the position it began from, so the drag
@@ -584,6 +675,29 @@ impl Component for PrintPreview<'_> {
     /// reports `click: false` within the slop too.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(place) = self.place(cx.rect) else { return };
+        if let (Some(crop), Some(image)) = (self.sheet.crop, self.sheet.image_box()) {
+            for (edge, key) in CROP_EDGES.into_iter().enumerate() {
+                let Some(result) = cx.part_if_declared(key) else { continue };
+                let phase = result.press.phase;
+                let passed_slop = result.press.passed_slop();
+                match phase {
+                    PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
+                        *cx.press_slot::<[f32; 4]>() = Some([crop.rect.min.x, crop.rect.min.y, crop.rect.max.x, crop.rect.max.y]);
+                        self.cropped = crop_to_pointer(crop, edge, place.rect(image), pos);
+                    }
+                    PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, .. }
+                        if start.button == PointerButton::Primary && passed_slop =>
+                    {
+                        self.cropped = crop_to_pointer(crop, edge, place.rect(image), pos);
+                    }
+                    PressPhase::Cancel { start, .. } if start.button == PointerButton::Primary => {
+                        self.cropped = cx.press_slot::<[f32; 4]>().take().map(|[x0, y0, x1, y1]| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)));
+                    }
+                    _ => continue,
+                }
+                return;
+            }
+        }
         let Some(result) = cx.part_if_declared(IMAGE) else { return };
         let phase = result.press.phase;
         let moved = |cx: &Cx<'_, Self>, start: craft_behavior::PressStart, pos: Pos2| match cx.gesture_before()? {
@@ -623,6 +737,11 @@ impl Component for PrintPreview<'_> {
         let words = cx.words::<PrintDialogWords>();
         let node = access.node(IMAGE, Role::BUTTON);
         node.name = Name::Text(words.image_box.as_str().to_owned());
+        if self.sheet.crop.is_some() {
+            for (key, name) in CROP_EDGES.into_iter().zip([&words.crop_left, &words.crop_right, &words.crop_top, &words.crop_bottom]) {
+                access.node(key, Role::BUTTON).name = Name::Text(name.as_str().to_owned());
+            }
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -644,15 +763,25 @@ impl Component for PrintPreview<'_> {
             let painter = ui.content_painter(cx);
             painter.surface(cx.rect, SurfaceKind::Well, Corners::None);
             // Paper is white in every theme: the pages' own pictures are white pages, and the gaps between them are paper.
-            // design: allow[raw-colour/const](the colour of printed paper, not of the interface)
-            painter.data_shapes([Shape::rect_filled(paper, 0.0, Color32::WHITE)]);
+            let bright = self
+                .sheet
+                .crop
+                .and_then(|crop| self.sheet.image_box().map(|image| crop_on_image(place.rect(image), crop)))
+                .map_or(paper, |crop| crop.intersect(paper));
+            if self.sheet.crop.is_some() && self.sheet.image_box().is_some() {
+                painter.data_shapes([Shape::rect_filled(paper, 0.0, style.stand_in.egui())]);
+            }
+            if bright.is_positive() {
+                // design: allow[raw-colour/const](the colour of printed paper, not of the interface)
+                painter.data_shapes([Shape::rect_filled(bright, 0.0, Color32::WHITE)]);
+            }
         }
         // The box the marks stand around: the image box, or the pages' extent.
         let marked = match &sheet.content {
             SheetContent::Image { image, picture } => {
                 let position = cx.value().copied().unwrap_or(image.min);
                 let image = place.rect(Rect::from_min_size(position, image.size()));
-                let visible = image.intersect(paper);
+                let visible = image.intersect(paper).intersect(sheet.crop.map_or(image, |crop| crop_on_image(image, crop)));
                 if image.width() > 0.0 && image.height() > 0.0 && visible.width() > 0.0 && visible.height() > 0.0 {
                     let uv = Rect::from_min_max(
                         pos2((visible.min.x - image.min.x) / image.width(), (visible.min.y - image.min.y) / image.height()),
@@ -665,7 +794,7 @@ impl Component for PrintPreview<'_> {
                         tint,
                     ))]);
                 }
-                Some(image)
+                Some(sheet.crop.map_or(image, |crop| crop_on_image(image, crop)))
             }
             SheetContent::Pages(pages) => {
                 // A page placed past the paper's edge prints cut there, so the preview cuts it too.
@@ -701,6 +830,17 @@ impl Component for PrintPreview<'_> {
             outline(RuleKind::Grid, place.rect(*sheet_outline));
         }
         outline(RuleKind::Edge, paper);
+        if let (Some(crop), Some(image)) = (sheet.crop, sheet.image_box()) {
+            let half = style.handle;
+            for (i, at) in crop_markers(place.rect(image), paper, crop).into_iter().enumerate() {
+                let points = if i < 2 {
+                    [at + vec2(-half, -half), at + vec2(half, -half), at + vec2(0.0, half)]
+                } else {
+                    [at + vec2(-half, -half), at + vec2(-half, half), at + vec2(half, 0.0)]
+                };
+                painter.data_shapes([Shape::mesh(fill_polygon(&points, style.ink.egui(), 0.0))]);
+            }
+        }
         let Some(image) = marked else { return };
         if sheet.image_box().is_some() {
             outline(RuleKind::DropMark, image);
@@ -757,13 +897,14 @@ impl Component for PrintPreview<'_> {
                 [(size.x * scale).round() as u32, (size.y * scale).round() as u32]
             }),
         };
-        PrintPreviewOutput { edit: cx.edit_response(), paper_px }
+        PrintPreviewOutput { edit: cx.edit_response(), paper_px, cropped: self.cropped }
     }
 }
 
 /// What the preview reports.
 #[derive(Debug)]
 pub(super) struct PrintPreviewOutput {
+    cropped: Option<Rect>,
     /// The image box drag: `Begin` at the first move past the click slop, `Update` with the image box's position on the
     /// paper in paper points, `Commit` at the release.
     edit: EditResponse<Pos2>,
@@ -830,7 +971,7 @@ fn preview_room(
     sheet: Option<&PrintSheet>,
     message: Option<&Label>,
     index: &mut Bind<'_, usize>,
-    moved: &mut EditEvents<Pos2>,
+    (moved, cropped): (&mut EditEvents<Pos2>, &mut Vec<Rect>),
     stepped: &mut Option<usize>,
 ) {
     let Some(sheet) = sheet else {
@@ -842,6 +983,7 @@ fn preview_room(
     let position = sheet.image_box().map_or(Pos2::ZERO, |image| image.min);
     let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position)).show(ui);
     moved.extend(preview.edit.events);
+    cropped.extend(preview.cropped);
     Text::new(sheet.readout.clone()).show(ui);
     if sheet.count > 1 {
         step_row(ui, words, sheet.count, index, stepped);
@@ -1041,6 +1183,8 @@ pub struct PrintDialogOutput {
     pub finish: Option<PrintFinish>,
     /// The image box drag as the box's top-left corner on the paper, in paper points.
     pub moved: EditEvents<egui::Pos2>,
+    /// Crop proposals in normalized image coordinates, empty unless the sheet opted in.
+    pub cropped: Vec<Rect>,
     /// The panel's Refresh was pressed.
     pub refresh: bool,
     /// The panel's Properties… was pressed.
@@ -1170,6 +1314,7 @@ impl<'a> PrintDialog<'a> {
             form = form.opened(opened);
         }
         let mut moved = EditEvents::new();
+        let mut cropped = Vec::new();
         let mut refresh = false;
         let mut setup = false;
         let mut preset_events: Vec<NamedPresetEvent<String>> = Vec::new();
@@ -1181,6 +1326,7 @@ impl<'a> PrintDialog<'a> {
         let mut turned = None;
         let shown = form.show(ui, |ui, form, values| {
             moved = EditEvents::new();
+            cropped.clear();
             refresh = false;
             setup = false;
             preset_events.clear();
@@ -1248,7 +1394,7 @@ impl<'a> PrintDialog<'a> {
                         }
                     };
                     // The sheet preview, the pager under it in the `Document` layout, the readout and the notes.
-                    let mut sheet_column = |ui: &mut Ui, moved: &mut EditEvents<Pos2>| {
+                    let mut sheet_column = |ui: &mut Ui, moved: &mut EditEvents<Pos2>, cropped: &mut Vec<Rect>| {
                         let Some(sheet) = sheet else {
                             if let Some(message) = message.as_ref() {
                                 Text::new(message.clone()).show(ui);
@@ -1261,6 +1407,7 @@ impl<'a> PrintDialog<'a> {
                             .wide(layout == PrintLayout::Panes)
                             .show(ui);
                         moved.extend(preview.edit.events);
+                        cropped.extend(preview.cropped);
                         paper_px = preview.paper_px;
                         let mut step = None;
                         if let Some(pager) = preview_pager.as_ref().filter(|_| document) {
@@ -1280,9 +1427,9 @@ impl<'a> PrintDialog<'a> {
                             Row::new().show(ui, |ui, _| {
                                 Stack::new().show(ui, |ui, _| {
                                     if preview_pager.is_none() && sheet.is_some_and(|s| s.count > 1) {
-                                        preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, &mut moved, &mut stepped);
+                                        preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, (&mut moved, &mut cropped), &mut stepped);
                                     } else {
-                                        preview_step = sheet_column(ui, &mut moved);
+                                        preview_step = sheet_column(ui, &mut moved, &mut cropped);
                                     }
                                 });
                                 Stack::new().show(ui, |ui, _| printer_setup(ui, values, form.requests()));
@@ -1296,7 +1443,7 @@ impl<'a> PrintDialog<'a> {
                                     // The wide preview keeps its paper size, grayscale and notes with several sheets too; the
                                     // step row follows it.
                                     let preview = Stack::new().show(ui, |ui, _| {
-                                        preview_step = sheet_column(ui, &mut moved);
+                                        preview_step = sheet_column(ui, &mut moved, &mut cropped);
                                         if let Some(sheet) = sheet.filter(|sheet| preview_pager.is_none() && sheet.count > 1) {
                                             step_row(ui, &words, sheet.count, &mut index_bind, &mut stepped);
                                         }
@@ -1366,12 +1513,13 @@ impl<'a> PrintDialog<'a> {
                             ui.columns_const(|[left, right]| {
                                 let (options, preview) = if env.direction.is_rtl() { (right, left) } else { (left, right) };
                                 Stack::new().fill_width().scroll(Scroll::both()).show(options, |ui, _| printer_setup(ui, values, form.requests()));
-                                Stack::new().fill_width().show(preview, |ui, _| preview_step = sheet_column(ui, &mut moved));
+                                Stack::new().fill_width().show(preview, |ui, _| preview_step = sheet_column(ui, &mut moved, &mut cropped));
                             });
                         }
                         PrintLayout::Sections => {
-                            let mut preview =
-                                |ui: &mut Ui| preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, &mut moved, &mut stepped);
+                            let mut preview = |ui: &mut Ui| {
+                                preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, (&mut moved, &mut cropped), &mut stepped)
+                            };
                             Stack::new().show(ui, |ui, _| {
                                 FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
                                     if let Some(presets) = &presets {
@@ -1444,6 +1592,7 @@ impl<'a> PrintDialog<'a> {
             closed: shown.closed,
             finish,
             moved,
+            cropped,
             refresh,
             settings_clicked,
             requests: shown.requests,
@@ -1496,6 +1645,7 @@ pub struct HostedPrint {
     sections: Vec<PrintSection>,
     sheet: Option<PrintSheet>,
     moves: Vec<EditEvent<egui::Pos2>>,
+    crops: Vec<Rect>,
     refresh: bool,
     /// The panel's Properties… press, not taken yet.
     settings_clicked: bool,
@@ -1551,6 +1701,7 @@ impl HostedPrint {
             sections,
             sheet: None,
             moves: Vec::new(),
+            crops: Vec::new(),
             refresh: true,
             settings_clicked: false,
             page: None,
@@ -1721,6 +1872,11 @@ impl HostedPrint {
     /// The image box drags since the last call.
     pub fn take_moves(&mut self) -> EditEvents<egui::Pos2> {
         std::mem::take(&mut self.moves).into_iter().collect()
+    }
+
+    /// Takes crop proposals once; only an image sheet that opted in can produce them.
+    pub fn take_crops(&mut self) -> Vec<Rect> {
+        std::mem::take(&mut self.crops)
     }
 
     /// The sections' values, for the app to read and write.
@@ -1960,6 +2116,7 @@ impl StackDialog for HostedPrint {
             closed,
             finish,
             moved,
+            cropped,
             refresh,
             settings_clicked,
             paper_px,
@@ -1972,6 +2129,7 @@ impl StackDialog for HostedPrint {
             ..
         } = shown;
         self.moves.extend(moved);
+        self.crops.extend(cropped);
         if paper_px.is_some() {
             self.paper_px = paper_px;
         }
