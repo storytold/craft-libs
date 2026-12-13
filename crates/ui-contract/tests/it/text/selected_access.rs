@@ -535,6 +535,33 @@ fn a_rejected_replacement_keeps_the_mapping_of_an_earlier_committed_insertion() 
 }
 
 #[trial]
+fn a_replacement_commits_before_later_invalid_keyboard_input() {
+    let value = Rc::new(RefCell::new(String::from("1234")));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (held, seen) = (value.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = Field {
+            common: Common::new(),
+            value: Bind::bound(&mut *held.borrow_mut()),
+            options: TextOptions::default(),
+            codec: FieldCodec { numeric: true, ..FieldCodec::default() },
+            debug: None,
+        }
+        .label("Number")
+        .show(ui);
+        seen.set(out.response.id);
+    });
+    fixture.settle();
+    let id = id.get();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 0, 4)).settle();
+    let mut events = request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("99"));
+    events.push(Event::Text("x".into()));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "99", "the later invalid draft leaves the preceding valid replacement committed");
+}
+
+#[trial]
 fn an_editor_selection_after_an_edit_uses_the_updated_utf8_boundaries() {
     for ime in [false, true] {
         let value = Rc::new(RefCell::new(String::from("AB")));
@@ -2218,6 +2245,36 @@ fn an_ime_commit_applies_before_a_replacement_moves_focus_to_another_field() {
     assert_eq!(&*values[0].borrow(), "Bkaore");
     assert_eq!(&*values[1].borrow(), "XY");
     assert_eq!(fixture.tree().focused_key().raw(), second.accesskit_id().0);
+}
+
+#[trial]
+fn an_ime_commit_after_a_replacement_moves_with_the_focus() {
+    let values = [Rc::new(RefCell::new(String::from("Before"))), Rc::new(RefCell::new(String::new()))];
+    let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+    let (held, seen) = (values.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
+            let out = Field {
+                common: Common::new(),
+                value: Bind::bound(&mut *value.borrow_mut()),
+                options: TextOptions::default(),
+                codec: FieldCodec::default(),
+                debug: None,
+            }
+            .label(label)
+            .show(ui);
+            id.set(out.response.id);
+        }
+    });
+    fixture.settle();
+    let (first, second) = (ids[0].get(), ids[1].get());
+    fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+    let mut events = request(second.accesskit_id(), AccessAction::ReplaceSelectedText, text("XY"));
+    events.push(Event::Ime(egui::ImeEvent::Commit("ka".into())));
+    fixture.frame(events).settle();
+    assert_eq!(fixture.tree().focused_key().raw(), second.accesskit_id().0, "the replacement focuses the second field");
+    assert_eq!(&*values[0].borrow(), "Before", "the following commit leaves the first field alone");
+    assert_eq!(&*values[1].borrow(), "XYka", "the following commit reaches the newly focused field");
 }
 
 #[trial]

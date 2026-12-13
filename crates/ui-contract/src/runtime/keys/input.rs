@@ -597,10 +597,19 @@ impl Strip<'_> {
         }
     }
 
+    fn access_owner(ctx: &Context, request: &raw_input::Action) -> u64 {
+        request.1.as_ref().map_or_else(|| crate::runtime::access::text::owner_node(ctx, request.node()), |report| report.owner)
+    }
+
+    fn access_may_move_focus(ctx: &Context, viewport: ViewportId, request: &raw_input::Action) -> bool {
+        (request.edits_text() || request.selects_text())
+            && focus::record(ctx, viewport).focused.map(crate::runtime::egui::access::node_key) != Some(Self::access_owner(ctx, request))
+    }
+
     /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request or an AccessKit Focus
     /// request after key input, or a Tab or pane key after key input or a text-editing request. AccessKit requests to
-    /// another node after a text edit wait unless they only scroll. Key input after a text-editing or text-selection
-    /// request to a node other than the focused one waits too, so that it goes where that request moved the focus.
+    /// another node after a text edit wait unless they only scroll. Key input waits for a request that may move focus
+    /// or a text field replacement that must commit before the next draft. Editors apply replacements in input order.
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
         let typed = !batch.texts.is_empty()
             || !batch.presses.is_empty()
@@ -610,19 +619,18 @@ impl Strip<'_> {
             || !batch.releases.is_empty();
         let edited = batch.access.iter().any(|(request, _)| request.edits_text());
         let selected = batch.access.iter().any(|(request, _)| request.selects_text());
-        let owner = |request: &raw_input::Action| {
-            request.1.as_ref().map_or_else(|| crate::runtime::access::text::owner_node(ctx, request.node()), |report| report.owner)
-        };
-        let moves_focus = || {
-            let focused = focus::record(ctx, viewport).focused.map(crate::runtime::egui::access::node_key);
-            batch.access.iter().any(|(request, _)| (request.edits_text() || request.selects_text()) && focused != Some(owner(request)))
+        let owner = |request: &raw_input::Action| Self::access_owner(ctx, request);
+        let waits_for_access = || {
+            batch.access.iter().any(|(request, _)| {
+                (request.edits_text() && request.1.as_ref().is_none_or(|report| !report.editor))
+                    || Self::access_may_move_focus(ctx, viewport, request)
+            })
         };
         match event {
             KeyEvent::Press { key, input, .. } => {
-                ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_)))
-                    || ((edited || selected) && moves_focus())
+                ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_))) || waits_for_access()
             }
-            KeyEvent::Text(_) | KeyEvent::Clip { .. } => (edited || selected) && moves_focus(),
+            KeyEvent::Text(_) | KeyEvent::Clip { .. } => waits_for_access(),
             KeyEvent::Access(request) => {
                 (typed && (request.edits_text() || request.selects_text() || matches!(request.kind(), raw_input::ActionKind::Focus)))
                     || (request.edits_text()
@@ -641,6 +649,35 @@ impl Strip<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Holds a raw event or the extracted IME edits after an accessibility request that may move focus.
+    fn hold_later(
+        &self,
+        ctx: &Context,
+        viewport: ViewportId,
+        batch: &Batch,
+        event: &KeyEvent,
+        escape_after_release: bool,
+        split: &mut Option<crate::runtime::ime::InputSplit>,
+    ) -> bool {
+        use crate::runtime::ime::{self, InputSplit};
+
+        if split.is_some() {
+            return true;
+        }
+        if escape_after_release || self.ends_pass(ctx, viewport, batch, event) {
+            *split = Some(InputSplit::BeforeEvent(batch.place));
+            return true;
+        }
+        // The IME events have already been extracted from the raw stream. Let the request move focus before the
+        // old owner reads any IME text that arrived after it.
+        if matches!(event, KeyEvent::Access(request) if Self::access_may_move_focus(ctx, viewport, request))
+            && ime::queued_edits_after(ctx, viewport, batch.place)
+        {
+            *split = Some(InputSplit::AfterEvent(batch.place));
+        }
+        false
     }
 }
 
@@ -786,9 +823,13 @@ fn follow_alt_buttons(alt: &mut AltTrack, event: &egui::Event, ends_touch: bool)
 }
 
 /// The input hook's key steps (H3) on `events`, the input's events with their arrival times. Reads only `RawInput`
-/// and records keyed by `input.viewport_id`. Returns whether it removed an event, so the hook asks for a repaint, and
+/// and records keyed by `input.viewport_id`. Returns whether the pass held or removed input, so the hook asks for a repaint, and
 /// the events that wait for the next frame (`Strip::ends_pass`), in order.
-pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -> (bool, Vec<Arrived>, Option<usize>) {
+pub(crate) fn input_hook(
+    ctx: &Context,
+    input: &RawInput,
+    events: &mut Vec<Arrived>,
+) -> (bool, Vec<Arrived>, Option<crate::runtime::ime::InputSplit>) {
     let viewport = input.viewport_id;
     // Taken first, before any early return: the raw-input step set it in this hook call, and it must not reach a later
     // one.
@@ -969,8 +1010,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             let escape_after_release = released
                 && matches!(&read, KeyEvent::Press { key, input, .. } if matches!(strip.use_of(*key, input), PressUse::Escape)
                     || (primary_released && primary_drag_escape && *key == Key::Escape && input.mods.is_none()));
-            if !later.is_empty() || escape_after_release || strip.ends_pass(ctx, viewport, &batch, &read) {
-                split.get_or_insert(batch.place);
+            if strip.hold_later(ctx, viewport, &batch, &read, escape_after_release, &mut split) {
                 later.push(arrived.clone());
                 return false;
             }
@@ -1103,7 +1143,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             .collect();
         stage.batch = batch;
     });
-    (trimmed || events.len() != before, later, split)
+    (trimmed || events.len() != before || split.is_some(), later, split)
 }
 
 /// The chords the key stage takes as claimed (`PressUse::Claimed`).
