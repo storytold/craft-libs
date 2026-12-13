@@ -22,6 +22,8 @@
   "dark": {
     "accent.border": "#56a0ff6e",
     "accent.soft": "#1c2b47",
+    "accent.hover": "#2f6de0",
+    "accent.pressed": "#2455b8",
     "accent.solid": "#2a63d4",
     "accent.strong": "#2a63d4",
     "accent.text": "#56a0ff",
@@ -61,6 +63,8 @@
       },
       "dark": {
         "accent.soft": "#1c2b47",
+        "accent.hover": "#2f6de0",
+        "accent.pressed": "#2455b8",
         "accent.solid": "#2a63d4",
         "accent.strong": "#2a63d4",
         "accent.text": "#56a0ff",
@@ -84,7 +88,7 @@
         "status.info.bg": "#1c2b47",
         "status.info.border": "#56a0ff6e",
         "status.info.fg": "#56a0ff",
-        "status.info.on_neutral": "#56a0ff",
+        "status.info.on_neutral": "#6cacff",
         "status.info.solid": "#56a0ff",
         "status.info.solid_hover": "#6cacff",
         "status.info.solid_pressed": "#82b8ff",
