@@ -5,6 +5,7 @@ use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CollectionEvent, Props as _, Show as _};
 use craft_ui::notices::{Notice, NoticeAction, ToastStack};
+use craft_ui::runtime::commands::{AppCatalog, CommandDef, CommandInput, FireSource, Scope};
 use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::runtime::focus::{KeyUse, host_canvas};
 use craft_ui::runtime::frame::{ChromeToggle, take_output};
@@ -92,6 +93,31 @@ fn selectable_text_response_reports_its_clicks_and_modifiers() {
         Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE },
     ]);
     assert!(clicks.borrow().is_empty(), "a secondary click is no click");
+}
+
+/// A bound command gets the text click and its release modifiers once. The response does not report a click.
+#[trial]
+fn selectable_text_dispatches_its_bound_command() {
+    /// The app command bound to the text.
+    const OPEN: &str = "trial.open_from_text";
+    let clicked = Rc::new(Cell::new(false));
+    let seen = clicked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let response = SelectableText::new("Length", "234 pt").command(OPEN).show(ui);
+        seen.set(seen.get() || craft_ui::contract::clicked(&response) || SelectableText::click_mods(&response).is_some());
+    });
+    let catalog = AppCatalog::new(vec![CommandDef::new(OPEN, "Open from Text", Scope::app())], 1).expect("catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    let at = painted(&fixture, "234 pt").center();
+    fixture.frame_through(vec![Event::PointerMoved(at), primary(at, true, Modifiers::NONE)]);
+    fixture.frame_through(vec![primary(at, false, Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)]);
+
+    let output = take_output(fixture.ctx());
+    let fired: Vec<_> = output.fired.iter().filter(|fired| fired.command.id == OPEN).collect();
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].source, FireSource::Pointer);
+    assert_eq!(fired[0].mods, craft_keymap::Mods { shift: true, ..craft_keymap::Mods::NONE });
+    assert!(!clicked.get());
 }
 
 /// A press on the text held past egui's longest click and released where it went down is a click by the framework's

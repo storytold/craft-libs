@@ -564,6 +564,9 @@ pub trait Component: Meta + Sized {
         Flags::empty()
     }
 
+    /// The selection part whose primary click activates the component after paint.
+    const SELECTION_ACTIVATION: Option<craft_behavior::PartKey> = None;
+
     /// When a bound command fires; the default is a primary click or `Intent::Activate`.
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
         cx.activation().is_some()
