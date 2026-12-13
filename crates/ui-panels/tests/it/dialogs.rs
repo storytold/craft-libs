@@ -110,6 +110,37 @@ fn a_parent_with_an_open_child_refuses_confirm() {
     assert_eq!(host.take::<Probe<1>>(), Some(DialogResult::Ok(1)));
 }
 
+/// Two dialogs of different types open under one id: closing one leaves the other open, on the stack and answering
+/// by the id, whether the first was cancelled, confirmed, finished in a pass or replaced by another of its type.
+#[trial]
+fn closing_one_of_two_dialogs_that_share_an_id_leaves_the_other_open() {
+    let mut frames = Frames::new();
+    for way in 0..4 {
+        let mut host = DialogHost::new();
+        let id = host.open(Probe::<1>::new("shared"));
+        assert_eq!(host.open(Probe::<2>::new("shared")), id);
+        run(&mut host, &mut frames);
+        match way {
+            0 => assert!(host.cancel_by_id(&frames.ctx, id)),
+            1 => assert!(host.confirm_by_id(&frames.ctx, id)),
+            2 => {
+                host.get_mut::<Probe<1>>().unwrap().finish = Some(DialogResult::Cancel);
+                run(&mut host, &mut frames);
+            }
+            _ => {
+                host.open(Probe::<1>::new("shared"));
+                assert!(host.cancel::<Probe<1>>(&frames.ctx));
+            }
+        }
+        assert!(!host.is_open::<Probe<1>>(), "way {way}");
+        assert!(host.is_open::<Probe<2>>() && host.stack().contains(id), "the other dialog stays open (way {way})");
+        assert_eq!(host.take::<Probe<2>>(), None, "way {way}");
+        assert!(host.cancel_by_id(&frames.ctx, id), "the other dialog still answers by the id (way {way})");
+        assert!(host.is_empty() && host.stack().is_empty(), "way {way}");
+        assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel), "way {way}");
+    }
+}
+
 /// A dialog holding requests for its app, which never finishes by itself.
 struct Emitter {
     actions: Vec<serde_json::Value>,
@@ -307,6 +338,49 @@ fn a_dialog_that_closed_itself_shows_when_opened_again() {
         assert!(host.borrow().is_empty(), "open {round}: OK closes the dialog");
         assert_eq!(host.borrow_mut().take::<SelfClosing>(), Some(DialogResult::Ok(())), "open {round}: OK answers");
         assert!(fixture.by_label("Reopen probe").is_none(), "open {round}: the closed dialog is gone");
+    }
+}
+
+/// The host shows the first open dialog of an id. Another dialog of that id that closes, by a cancel or by a replacing
+/// open of its type, leaves the shown dialog's layers alone: the shown dialog stays on screen and keeps the focus.
+#[trial]
+fn closing_a_dialog_that_shares_the_shown_ones_id_keeps_its_focus() {
+    let (host, mut fixture) = unsaved_question(Os::Mac, CloseScope::Revert);
+    let id = host.borrow().open_dialogs()[0].id;
+    let revert = fixture.by_label("Revert").expect("Revert shows");
+    for _ in 0..6 {
+        if fixture.tree().focused_key() == revert.node {
+            break;
+        }
+        fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert_eq!(fixture.tree().focused_key(), revert.node, "Tab reaches Revert");
+    for replace in [false, true] {
+        host.borrow_mut().open(Shadow(id));
+        fixture.idle(4);
+        if replace {
+            host.borrow_mut().open(Shadow(id));
+        }
+        let ctx = fixture.ctx().clone();
+        assert!(host.borrow_mut().cancel::<Shadow>(&ctx));
+        fixture.idle(4);
+        assert!(host.borrow().is_open::<HostedUnsavedChangesDialog>(), "the shown dialog stays open (replace: {replace})");
+        assert_eq!(fixture.tree().focused_key(), revert.node, "Revert keeps the focus (replace: {replace})");
+    }
+}
+
+/// A dialog that shows nothing, under the id it is given.
+struct Shadow(DialogId);
+
+impl StackDialog for Shadow {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        self.0
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        None
     }
 }
 
