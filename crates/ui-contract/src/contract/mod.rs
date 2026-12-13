@@ -146,7 +146,7 @@ use run::ShowAt;
 use std::hash::Hash;
 use std::ops::Deref;
 
-pub use crate::runtime::drag::{DragPreview, DropMark, DropTarget, DropZone, OsFile, OsFiles, WindowDropTarget};
+pub use crate::runtime::drag::{DragPreview, DropMark, DropTarget, DropZone, NameBeside, OsFile, OsFiles, WindowDropTarget};
 pub(crate) use body::MOVE_BAND;
 pub use craft_behavior::ColumnKey;
 pub use craft_behavior::DropOperation;
@@ -488,6 +488,13 @@ pub trait Component: Meta + Sized {
     /// overrides it: a vertical rule fills its row's height.
     fn fills(&self) -> Option<craft_behavior::Axis> {
         self.common(Internal::new()).sizing_fill_axis()
+    }
+
+    /// The most height a leaf that fills its body's height takes, in points: the room over it stays empty after the
+    /// leaf's last sibling (a color ramp that grows with its panel up to a band's height). A leaf that measures taller
+    /// keeps its measure. No limit by default.
+    fn fill_most(&self, _style: &Self::Style) -> Option<f32> {
+        None
     }
 
     /// Whether the component's height follows the width it is given (a well held at an aspect): one that fills the

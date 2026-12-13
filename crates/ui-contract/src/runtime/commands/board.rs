@@ -3,7 +3,7 @@
 
 use super::{
     AppCatalog, CommandChain, CommandGate, CommandInput, CommandScope, CommandSet, CommandState, EditCommands, FirePhase, FireSource, Fired,
-    QuitCommand, ResolvedCommand, Scope, ToolWindowCommand, WindowShortcut, registry, yields_default,
+    GateDecision, QuitCommand, ResolvedCommand, Scope, ToolWindowCommand, WindowShortcut, registry, yields_default,
 };
 use crate::contract::Revision;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
@@ -148,7 +148,7 @@ pub(crate) struct Board {
     gate: Option<CommandGate>,
     /// The gate's answers under its current key, by command key (`CommandRef::key`). The gate is a `fn` of its props,
     /// so the board asks it once per command until the key moves, whichever readers, passes and frames resolve it.
-    gate_answers: HashMap<String, bool>,
+    gate_answers: HashMap<String, GateDecision>,
     /// Command ids by number, so a state lookup allocates nothing.
     numbers: HashMap<String, u32>,
     /// The app-scope states of the app's `Tracked<CommandStates>`, by command number, and the revision they are of.
@@ -329,7 +329,7 @@ struct ResolveKey {
     /// The state key read and its revision.
     state: Option<(StateKey, u64)>,
     /// The gate's key and its answer, with a gate.
-    gate: Option<(u128, bool)>,
+    gate: Option<(u128, GateDecision)>,
     /// The viewport's edits generation, when the resolution read the focused stop's edits.
     edits: Option<u64>,
     /// The vantage of a reader under a layer or inside a menu (`None` inside: no stop to return to).
@@ -483,7 +483,7 @@ fn holds(
     gens: Gens,
     view: ViewGens,
     revisions: &HashMap<StateKey, u64>,
-    gate: Option<(u128, bool)>,
+    gate: Option<(u128, GateDecision)>,
     vantage: Option<&Option<Vantage>>,
 ) -> bool {
     let same = key.shared == gens.shared
@@ -523,6 +523,8 @@ fn note_read(ctx: &Context, key: Option<BindKey>) {
 struct Vantage {
     /// A modal layer blocks a window.
     modal_open: bool,
+    /// A system dialog blocks the whole app, including command surfaces with no component chain.
+    external_modal: bool,
     /// A dialog owns the keys at the focus.
     dialog_keys: bool,
     /// The instances around the focus from the root of the modal layer the focus is in to the innermost: the instances
@@ -561,12 +563,12 @@ impl Board {
     }
 
     /// The gate's key and its answer for `command`, asking it once per command under each key.
-    fn gate_answer(&mut self, command: &CommandRef) -> Option<(u128, bool)> {
+    fn gate_answer(&mut self, command: &CommandRef) -> Option<(u128, GateDecision)> {
         let gate = self.gate.as_ref()?;
         let answer = match self.gate_answers.get(command.key_text().as_ref()) {
             Some(answer) => *answer,
             None => {
-                let answer = gate.allows(command);
+                let answer = gate.decision(command);
                 self.gate_answers.insert(command.key(), answer);
                 answer
             }
@@ -860,13 +862,14 @@ impl Board {
                 Some(_) => reached,
             };
         let live = app || instance.is_some_and(|id| self.is_live(ctx, id));
-        let refused = !(modal && live && !matches!(declaring, Some(Declaration::Focused { inactive: true })));
-        // A component whose chain does not pass through a modal root sits in the window behind the modal layer.
-        let behind_modal = from.modal_open
-            && !modal
-            && live
-            && flags.enabled
-            && matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at)));
+        let available = live && !matches!(declaring, Some(Declaration::Focused { inactive: true }));
+        let refused = from.external_modal || !modal || !available;
+        // A system dialog covers every command surface. Within the app, only a component outside the modal's chain
+        // sits behind that modal layer.
+        let behind_modal = flags.enabled
+            && available
+            && ((from.external_modal && modal)
+                || (from.modal_open && !modal && matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at)))));
         let chord = self.keymap.as_ref().and_then(|cache| cache.keymap.shown_chord(command));
         let chord_text = chord.and_then(|chord| self.keymap.as_ref()?.shown_text.get(&chord).cloned());
         let resolved = ResolvedCommand {
@@ -1638,7 +1641,15 @@ fn vantage_under(ctx: &Context, layer: Id, stop: Option<(focus::StopRec, Vec<Id>
         // Nothing to return to inside a modal: the modal's root takes the commands, as in `begin`.
         let chain = if chain.is_empty() && returns.is_none() { root.into_iter().collect() } else { chain };
         let inside_modal = Board::inside_modal_of(&chain, |id| Some(id) == root);
-        Vantage { modal_open, dialog_keys, inside_modal, focused: vec![(viewport, chain)], edits: Some(edits), inactive: Some(inactive) }
+        Vantage {
+            modal_open,
+            external_modal: board.here.external_modal,
+            dialog_keys,
+            inside_modal,
+            focused: vec![(viewport, chain)],
+            edits: Some(edits),
+            inactive: Some(inactive),
+        }
     })
 }
 
@@ -1658,10 +1669,10 @@ fn resolve_in(
         board.number(&command.id);
         let (mut resolved, state) = board.resolve(ctx, command, instance, reach, from.unwrap_or(&board.here), &mut reads);
         let gate = board.gate_answer(command);
-        if gate.is_some_and(|(_, allowed)| !allowed) {
+        if let Some((_, decision)) = gate.filter(|(_, decision)| *decision != GateDecision::Allow) {
+            resolved.behind_modal = decision == GateDecision::Modal && (resolved.enabled || resolved.behind_modal);
             resolved.enabled = false;
             resolved.refused = true;
-            resolved.behind_modal = false;
         }
         let view = board.view_gens(pass::current_viewport(ctx));
         let key = ResolveKey {
@@ -1894,7 +1905,7 @@ fn check_kept(ctx: &Context, viewport: ViewportId) {
         );
         let (cached, gate) = with(ctx, |board| (board.gate_answers.get(command.key_text().as_ref()).copied(), board.gate.clone()));
         if let (Some(cached), Some(gate)) = (cached, gate) {
-            assert!(cached == gate.allows(command), "the kept gate answer for {command} differs from the gate's");
+            assert!(cached == gate.decision(command), "the kept gate answer for {command} differs from the gate's");
         }
     }
     with(ctx, |board| {
@@ -2000,7 +2011,7 @@ pub(crate) fn fire_bound(ctx: &Context, command: &ResolvedCommand, mods: craft_k
 
 /// Queues `command` for its instance with `source`; false when disabled.
 pub(crate) fn fire_resolved(ctx: &Context, command: &ResolvedCommand, source: FireSource, mods: craft_keymap::Mods) -> bool {
-    if !command.enabled || !crate::runtime::measure::effect(ctx, "board::fire_resolved") {
+    if !command.enabled || frame::external_modal_open(ctx) || !crate::runtime::measure::effect(ctx, "board::fire_resolved") {
         return false;
     }
     queue(
@@ -2317,6 +2328,7 @@ pub(crate) fn begin(ctx: &Context) {
     let focused = focus::record(ctx, viewport).focused;
     let shortcuts = keys::take_shortcuts(ctx);
     let now = pass::now(ctx);
+    let external_modal = frame::external_modal_open(ctx);
     let held_open = sampler::held_canvas(ctx);
     // A shortcut pressed in a menu or on a menu bar matches where the focus returns to once the menus close.
     let returning = focused.filter(|_| !shortcuts.keys.is_empty()).and_then(|focused| Returning::of(ctx, focused));
@@ -2332,6 +2344,10 @@ pub(crate) fn begin(ctx: &Context) {
         None => None,
     };
     let taken = with(ctx, |board| {
+        if board.here.external_modal != external_modal {
+            board.here.external_modal = external_modal;
+            board.gens.shared += 1;
+        }
         if board.held_open != held_open {
             board.held_open = held_open;
             board.gens.shared += 1;

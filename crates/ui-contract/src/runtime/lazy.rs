@@ -26,6 +26,7 @@ use crate::runtime::replay::{self, Record};
 use crate::runtime::{Clip, Shift};
 use crate::style::EnvKey;
 use egui::emath::GuiRounding as _;
+use egui::epaint::text::FontCacheRevision;
 use egui::{Context, Id, IdMap, IdSet, Layout, RecordShift, Rect, Vec2};
 use smallvec::SmallVec;
 use std::any::{Any, TypeId};
@@ -182,7 +183,8 @@ impl Placed {
 /// What a child of a scroll area does this pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Decision {
-    Run,
+    /// A newly visible wrapped view also receives the footprint the sizing run planned for it.
+    Run(Option<Vec2>),
     /// Out of view: it takes this extent and does not run.
     Skip(Vec2),
 }
@@ -191,6 +193,50 @@ pub(crate) enum Decision {
 /// contexts in a pass (a capped body or a layer with a footer drafts it at its content height, then lays it out at its
 /// room); the others keep a context that returns after a change of key or room.
 const MEASURES: usize = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GridWidthTrack {
+    pub(crate) grid: Id,
+    pub(crate) column: usize,
+    pub(crate) columns: usize,
+    pub(crate) style: EnvKey,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum GridRun {
+    Width { track: GridWidthTrack, least: bool },
+    Layout(Id),
+}
+
+pub(crate) enum GridWidth {
+    Unknown,
+    Remembered(f32),
+    Refresh,
+}
+
+#[derive(Clone)]
+struct GridMinimum {
+    track: GridWidthTrack,
+    key: Key,
+    fonts: FontCacheRevision,
+    width: f32,
+    refresh: bool,
+}
+
+impl GridMinimum {
+    fn note_narrower(&mut self, run: GridRun, measured: Measured, previous: Option<Measured>) {
+        let same_place = match run {
+            GridRun::Width { track, .. } => track == self.track,
+            GridRun::Layout(grid) => grid == self.track.grid,
+        };
+        let width = measured.size.x + 0.5;
+        if same_place && self.key == measured.key && width < self.width && previous.is_none_or(|before| width < before.size.x) {
+            // A fitted layout can report a smaller width than its content's least. Ask the original track
+            // to measure again without replacing its least with a fitted width.
+            self.refresh = true;
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 struct Entry {
@@ -214,12 +260,16 @@ struct Entry {
     /// earlier pass does not hold. Each keeps what its run handed forward (`layout_memory::handing_forward`), which a
     /// replay hands forward again.
     measures: SmallVec<[(Measured, u64, Handed); MEASURES]>,
+    /// The minimum width a flexible Grid measured for this child in its original column.
+    grid_minimum: Option<GridMinimum>,
     /// What the child registered with the focus service in the last real run that showed it. Out of view the
     /// child registers it again in its place, so Tab and F6 reach its stops; it runs while one of them holds focus
     /// or a focus request asks to reveal one.
     focus: Arc<Transcript>,
     /// Whether this pass skips the child, under the pass number that decided it.
     decided: Option<(u64, bool)>,
+    /// Frame in which the view became visible and changed the footprint used for its wrapping line.
+    measure_wrap_in: Option<u64>,
     /// The last real run of a memoized view.
     settled: Option<Arc<Settled>>,
     /// The last measuring run of a measure-only child (`measured`).
@@ -233,11 +283,21 @@ struct Entry {
     touched: u64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CenteredChildren {
+    pub(crate) x: egui::Rangef,
+    pub(crate) height: f32,
+}
+
 /// What the direct children of a memoized view's content did in one run.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ContentFacts {
     /// Every direct child sat on the content's first line; true for content with no direct children.
     pub(crate) one_line: bool,
+    /// The cell contains only one direct child, which fills the grid row.
+    pub(crate) single_grid_fill: bool,
+    /// Bounds of the children centered on a wrapping line, relative to the content's left edge.
+    pub(crate) centered: Option<CenteredChildren>,
     /// The content's height at its direct children's own heights, when they took the height of the wrapping row's line
     /// the view goes on and all stayed on that line; `None` when they kept their own heights, whose height the extent
     /// is.
@@ -246,7 +306,7 @@ pub(crate) struct ContentFacts {
 
 impl Default for ContentFacts {
     fn default() -> Self {
-        Self { one_line: true, own_height: None }
+        Self { one_line: true, single_grid_fill: false, centered: None, own_height: None }
     }
 }
 
@@ -336,7 +396,9 @@ impl Place {
     fn interactive_rect(&self, rect: Rect) -> Rect {
         let Some(width) = self.flow.cell_width() else { return rect };
         let left = if self.layout.prefer_right_to_left() { self.room.right() - width } else { self.room.left() };
-        rect.union(Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(width, rect.height())))
+        let cell = Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(width, rect.height()));
+        let cell = self.flow.grid_row(self.room.top()).map_or(cell, |row| Rect::from_x_y_ranges(cell.x_range(), row).union(cell));
+        rect.union(cell)
     }
 
     /// How a run at this place that took `rect` replays at `now`, or `None` when it cannot. The room may have moved;
@@ -562,7 +624,7 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut Store, u64, u64) -> R) -> R {
 /// Runs `f` on the store as `with` does, for a write to the entry of the child `id`: inside a draft
 /// (`layout_memory::draft`) the entry as it was goes to the draft, so a measuring run taken back leaves the entry, its
 /// extents and this pass's decisions included, as it found it. It keeps the sizing measures the draft found
-/// (`Entry::measures`): they are facts of their inputs, not state of the pass.
+/// (`Entry::measures`) and Grid minimum widths: they are facts of their inputs, not state of the pass.
 fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) -> R {
     let drafting = layout_memory::drafting(ctx);
     let (out, before) = with(ctx, |store, pass_nr, frame| {
@@ -578,10 +640,19 @@ fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) ->
                     let now = store.entries.remove(&id);
                     let restored = match (before, now) {
                         (Some(entry), None) => Some(entry),
-                        (Some(entry), Some(now)) => Some(Entry { measures: now.measures, ..entry }),
-                        (None, Some(now)) if !now.measures.is_empty() => {
-                            Some(Entry { owner: now.owner, touched: now.touched, measures: now.measures, ..Entry::default() })
-                        }
+                        (Some(entry), Some(now)) => Some(Entry {
+                            measures: now.measures,
+                            grid_minimum: now.grid_minimum,
+                            measure_wrap_in: now.measure_wrap_in.or(entry.measure_wrap_in),
+                            ..entry
+                        }),
+                        (None, Some(now)) if !now.measures.is_empty() || now.grid_minimum.is_some() => Some(Entry {
+                            owner: now.owner,
+                            touched: now.touched,
+                            measures: now.measures,
+                            grid_minimum: now.grid_minimum,
+                            ..Entry::default()
+                        }),
                         (None, _) => None,
                     };
                     if let Some(entry) = restored {
@@ -597,43 +668,119 @@ fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) ->
 /// Decides whether the child `id`, whose content may take any of the places `at` gives in this run, runs this pass. It
 /// runs when its shown extent at one of those places meets the view, or when one of its stops holds focus or is the
 /// target of a focus request. Its shown extent is the one its last real run showed it at, else the one a measuring run
-/// found, else `estimate`. The first run of a pass decides; every later run of the pass gets the same answer, so a
-/// measuring run and the real run lay out the same children. The answer does not depend on which kind of run decides: a child whose real extent is
-/// more than its content's (a card its grid row stretches) meets the view by its shown extent in both.
-pub(crate) fn decide(ctx: &Context, id: Id, view: &View, at: impl FnOnce(Vec2) -> [Option<Rect>; 3], sizing: bool, estimate: Vec2) -> Decision {
+/// found, else `estimate`. The real run rechecks a top-aligned Grid cell when its row settles and lets a measured
+/// wrapping line bring a previously skipped child into view.
+pub(crate) fn decide(
+    ctx: &Context,
+    id: Id,
+    view: &View,
+    at: impl FnOnce(Vec2) -> [Option<Rect>; 3],
+    (sizing, recheck): (bool, bool),
+    estimate: Vec2,
+    wrapping_line_visible: impl FnOnce(Option<(f32, CenteredChildren)>) -> bool,
+) -> Decision {
     let targets = crate::runtime::focus::targets(ctx);
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(Some(view.owner), id, frame);
         let kind = usize::from(!sizing);
         // A skipped child takes this kind of run's extent in flow; one the other kind of run showed last takes that one.
         let size = entry.sizes[kind].or(entry.sizes[1 - kind]).map_or(estimate, |measured| measured.size);
-        let skip = match entry.decided {
-            Some((decided_in, skip)) if decided_in == pass_nr => skip,
-            _ => {
-                let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
-                let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
-                let skip = !focus && !at(shown).into_iter().flatten().any(|rect| rect.intersects(view.rect));
-                entry.decided = Some((pass_nr, skip));
-                skip
-            }
+        let cached = entry.decided.filter(|(decided_in, _)| *decided_in == pass_nr && !recheck).map(|(_, skip)| skip);
+        let skip = cached.unwrap_or_else(|| {
+            let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
+            let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
+            let remeasure = sizing && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1);
+            !remeasure && !focus && !at(shown).into_iter().flatten().any(|rect| rect.intersects(view.rect))
+        });
+        let centered = || {
+            last_measurement(entry, pass_nr)
+                .or(entry.sizes[0])
+                .and_then(|result| result.content_facts.centered.map(|centered| (result.size.x, centered)))
         };
-        if skip { Decision::Skip(size) } else { Decision::Run }
+        let promoted = skip && wrapping_line_visible(centered());
+        let skip = skip && !promoted;
+        if cached != Some(skip) {
+            entry.decided = Some((pass_nr, skip));
+        }
+        if skip {
+            Decision::Skip(size)
+        } else {
+            let footprint = || entry.sizes[0].or(entry.sizes[1]).map_or(size, |result| result.content_facts.line_extent(result.size));
+            Decision::Run(promoted.then(footprint))
+        }
     })
+}
+
+/// The previous minimum keeps an ordinary sweep short enough to ask for a least probe. Keep it as a
+/// hint if the same keyed child moves within its grid. The probe measures it again in the new track.
+pub(crate) fn grid_width(ctx: &Context, id: Id, key: Key, track: GridWidthTrack, least: bool) -> GridWidth {
+    let cached = with(ctx, |store, _, _| store.entries.get(&id)?.grid_minimum.as_ref().filter(|minimum| minimum.track.grid == track.grid).cloned());
+    let Some(minimum) = cached else { return GridWidth::Unknown };
+    if least
+        && (minimum.refresh
+            || minimum.track != track
+            || minimum.key != key
+            || minimum.fonts != ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used()))
+    {
+        if matches!(key, Key::Memo(..)) {
+            with(ctx, |store, _, _| {
+                if let Some(entry) = store.entries.get_mut(&id) {
+                    entry.measures.clear();
+                }
+            });
+        }
+        GridWidth::Refresh
+    } else {
+        GridWidth::Remembered(minimum.width)
+    }
+}
+
+/// The promoted view took a different footprint. Measure it on the wrapping row's replacement pass.
+pub(crate) fn remeasure_wrap(ctx: &Context, id: Id) {
+    write(ctx, id, |store, _, frame| {
+        if let Some(entry) = store.entries.get_mut(&id) {
+            entry.measure_wrap_in = Some(frame);
+        }
+    });
 }
 
 /// Records what a run that showed the child `id` found: what it measured in a run of this kind and, from a real run,
 /// what it registered with the focus service, and from a memoized view's sizing run what it handed forward. A sizing
 /// run also publishes its content facts for this pass's real run.
-pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (measured, handed): (Measured, Handed), registered: Option<Transcript>) {
+pub(crate) fn shown(
+    ctx: &Context,
+    owner: Option<Id>,
+    id: Id,
+    sizing: bool,
+    (measured, handed): (Measured, Handed),
+    registered: Option<Transcript>,
+    grid: Option<GridRun>,
+) {
+    let minimum = match grid {
+        Some(GridRun::Width { track, least: true }) => Some(GridMinimum {
+            track,
+            key: measured.key,
+            fonts: ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used()),
+            width: measured.size.x,
+            refresh: false,
+        }),
+        _ => None,
+    };
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(owner, id, frame);
-        entry.sizes[usize::from(!sizing)] = Some(measured);
+        let previous = entry.sizes[usize::from(!sizing)].replace(measured);
         if sizing {
+            entry.measure_wrap_in = None;
             entry.measuring_pass = pass_nr;
             entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
             if matches!(measured.key, Key::Memo(..)) {
                 entry.keep_measure(measured, handed, pass_nr);
             }
+        }
+        if let Some(minimum) = minimum {
+            entry.grid_minimum = Some(minimum);
+        } else if let Some((run, minimum)) = grid.zip(entry.grid_minimum.as_mut()) {
+            minimum.note_narrower(run, measured, previous);
         }
         if let Some(registered) = registered {
             entry.focus = Arc::new(registered);
@@ -647,6 +794,17 @@ pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (mea
 pub(crate) fn fills(ctx: &Context, id: Id, sizing: bool) -> Option<(craft_behavior::Axis, f32)> {
     let (own, other) = (usize::from(!sizing), usize::from(sizing));
     with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.sizes[own].or(entry.sizes[other])).and_then(|measured| measured.fills))
+}
+
+/// Whether the latest measure used these props and this room width.
+pub(crate) fn measured_at_width(ctx: &Context, id: Id, key: Key, width: f32) -> bool {
+    with(ctx, |store, pass, _| {
+        store
+            .entries
+            .get(&id)
+            .and_then(|entry| last_measurement(entry, pass).or(entry.sizes[0]))
+            .is_some_and(|measured| measured.key == key && measured.room.width() == width)
+    })
 }
 
 /// What the direct children of the memoized view `id`'s content did. A sizing run takes the last sizing run's facts,
@@ -669,11 +827,12 @@ pub(crate) fn content_facts(ctx: &Context, id: Id, sizing: bool) -> ContentFacts
 /// The extent the child `id` took in this pass's measuring run once it ran, else in the last real run that showed it,
 /// at whatever room it had; `None` before any run showed it.
 pub(crate) fn last_extent(ctx: &Context, id: Id) -> Option<Vec2> {
-    with(ctx, |store, pass_nr, _| {
-        let entry = store.entries.get(&id)?;
-        let measured = entry.sizes[0].filter(|_| entry.measuring_pass == pass_nr);
-        measured.or(entry.sizes[1]).map(|measured| measured.size)
-    })
+    with(ctx, |store, pass_nr, _| last_measurement(store.entries.get(&id)?, pass_nr).map(|measured| measured.size))
+}
+
+fn last_measurement(entry: &Entry, pass_nr: u64) -> Option<Measured> {
+    let measured = entry.sizes[0].filter(|_| entry.measuring_pass == pass_nr);
+    measured.or(entry.sizes[1])
 }
 
 /// The extent the child `id` took in its last sizing run, else its last real run; `None` before any run showed it.
@@ -775,6 +934,10 @@ pub(crate) fn settled(
         // Usually `None`: only the values written this frame.
         let edited = changes.edited_in(frame);
         let entry = store.touch(owner, id, frame);
+        if sizing.is_some() && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1) {
+            // Only a fresh measure can repair a wrapping footprint found wrong during the real run.
+            return None;
+        }
         let replays = match entry.replays.filter(|_| real) {
             Some((decided_in, replays)) if decided_in == pass_nr => replays,
             _ => {

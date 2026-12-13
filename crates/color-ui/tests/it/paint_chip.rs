@@ -51,6 +51,39 @@ fn a_wide_ring_chip_keeps_an_open_middle() {
     }
 }
 
+/// The ground that fills a ring chip's open middle ends at the outline round it on every side, at a scale where the
+/// chip's height and lines are not whole pixels: for No Color, filled as one color, and for a gradient, a ramp under
+/// the ground.
+#[trial]
+fn a_ring_chips_open_middle_meets_its_outline_at_a_fractional_scale() {
+    let gradient = GradientPreview::new(vec![(0.0, Srgba::rgb(0.2, 0.4, 0.8)), (1.0, Srgba::WHITE)]);
+    for (paint, scale) in [(Paint::None, 1.25), (Paint::Gradient(gradient.clone()), 1.25), (Paint::None, 1.5), (Paint::Gradient(gradient), 1.5)] {
+        let shown = paint.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PaintChip::new("Stroke", Bind::given(shown.clone()), Srgba::BLACK).chip_size(PaintChipSize::Compact).ring(true).show(ui);
+        });
+        fixture.pixels_per_point(scale).settle();
+        let center = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well").rect.center();
+        let rects: Vec<_> = flat(fixture.frame_shapes())
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) if rect.rect.center().distance(center) < 1.0 => Some(rect),
+                _ => None,
+            })
+            .collect();
+        let smallest = |of: &dyn Fn(&egui::epaint::RectShape) -> bool| {
+            rects.iter().filter(|rect| of(rect)).min_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).cloned()
+        };
+        let ground = smallest(&|rect| rect.fill.a() > 0).expect("the open middle's fill").rect;
+        let outline = smallest(&|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0).expect("the outline round the open middle");
+        let inside = outline.rect.shrink(outline.stroke.width);
+        let gaps = [inside.left() - ground.left(), inside.top() - ground.top(), ground.right() - inside.right(), ground.bottom() - inside.bottom()];
+        assert!(gaps.iter().all(|gap| gap.abs() < 0.01), "{paint:?} at {scale}: the fill {ground:?} and the outline's inside {inside:?}");
+        let on_grid = |v: f32| ((v * scale).round() - v * scale).abs() < 0.01;
+        assert!([outline.rect.min, outline.rect.max].iter().all(|at| on_grid(at.x) && on_grid(at.y)), "{paint:?} at {scale}: {:?}", outline.rect);
+    }
+}
+
 /// A click on the menu mark, past the well, opens the chip's popover, as a click on the well does.
 #[trial]
 fn a_click_on_the_menu_mark_opens_the_popover() {
