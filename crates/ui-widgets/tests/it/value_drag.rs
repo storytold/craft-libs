@@ -7,6 +7,8 @@ pub(crate) mod mark_labels;
 
 pub(crate) mod dials;
 
+pub(crate) mod skins;
+
 pub(crate) mod codec_override;
 
 pub(crate) mod custom_scale;

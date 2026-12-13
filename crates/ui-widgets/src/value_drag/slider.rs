@@ -15,6 +15,7 @@ use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook};
 use crate::text::NumberStepper;
 use crate::text::number::{MOST_WHEEL_NOTCHES, walk_notches};
+use crate::value_drag::skin::{ControlSkin, SkinCx, SkinState, SliderHandle, SliderTrack};
 use craft_behavior::intent::{MoveMods, NavMove};
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, step_value, wheel_notches};
 use craft_behavior::{Axis, Flow, HitLevel, HitPriority, Metrics, PartKey, PressPhase, Proposal, Sense, WheelPhase};
@@ -92,6 +93,7 @@ fn model_grid_landing(value: f64, step: f64, bounds: (f64, f64)) -> Option<f64> 
 
 /// A slider over `range`.
 #[derive(crate::contract::Component, crate::contract::Props)]
+#[component(content_painter)]
 pub struct Slider<'a> {
     #[common]
     common: Common,
@@ -406,6 +408,12 @@ impl Component for Slider<'_> {
         } else {
             let shape = cx.tokens.shape.knob;
             (track::knob(cx, shape), track::knob_size(cx, key.axis), shape)
+        };
+        // A skin that paints this slider sizes its thumb, so the thumb pressed is the thumb painted.
+        let over_picture = cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture;
+        let thumb = match cx.env::<ControlSkin>().painter(cx.contrast()) {
+            Some(painter) if !over_picture => painter.slider(key.thumb, key.axis, thumb, cx.tokens).unwrap_or(thumb),
+            _ => thumb,
         };
         let mut cap = knob.clone();
         cap.off.pressed.fill = cx.color(cx.tokens.color.accent.solid).egui();
@@ -762,7 +770,24 @@ impl Component for Slider<'_> {
         let draw = ui.draw();
         let at = along.at(scale.position(value.unwrap_or_else(|| scale.place(f64::NAN))));
         let centre = if self.axis == Axis::X { Pos2::new(at, along.area.center().y) } else { Pos2::new(along.area.center().x, at) };
-        if !faced {
+        let over_picture = ui.env.get::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture;
+        let skin =
+            ControlSkin::in_paint(ui).filter(|painter| !over_picture && painter.slider(self.thumb, self.axis, style.thumb, &ui.env.tokens).is_some());
+        // The skin's state: enabled, the pointer anywhere on the slider (a press there moves the thumb), a drag running.
+        let skin_state = || SkinState {
+            enabled: cx.resolved.enabled,
+            hovered: [Self::THUMB, TRACK].into_iter().any(|part| cx.hover_pos(part).is_some()),
+            held: cx.gesture().is_some(),
+        };
+        if let Some(painter) = skin.as_deref().filter(|_| !faced) {
+            let span = along.span();
+            let travel = match self.axis {
+                Axis::X => Rect::from_center_size(span.center(), Vec2::new(span.width(), style.thumb.y)),
+                _ => Rect::from_center_size(span.center(), Vec2::new(style.thumb.x, span.height())),
+            };
+            let track = SliderTrack { axis: self.axis, travel, at: value.map(|_| centre), state: skin_state() };
+            painter.paint_slider_track(&SkinCx::new(ui.content_painter(cx), &ui.env.tokens), &track);
+        } else if !faced {
             let reach = if self.axis == Axis::X { (centre.x - flow.start_x()).abs() } else { along.area.bottom() - centre.y };
             let fill = value.filter(|_| self.fill).map(|_| Fill { color: cx.resolve(&style.track.filled), from: 0.0, to: reach });
             track::paint(&draw, &style.track, along, cx.resolve(&style.track.unfilled), fill);
@@ -782,6 +807,13 @@ impl Component for Slider<'_> {
         });
         let state = cx.core.part_state_lit(Self::THUMB.into(), track::lit(running, hovered, 0));
         let (knob, ring) = (state.resolve(&style.knob), state.resolve(&style.ring.color));
+        if let Some(painter) = skin.as_deref() {
+            let rect = Rect::from_center_size(centre, style.thumb);
+            style.ring.paint_round(&draw, rect, knob.radius, ring);
+            let handle = SliderHandle { axis: self.axis, rect, state: skin_state() };
+            painter.paint_slider_thumb(&SkinCx::new(ui.content_painter(cx), &ui.env.tokens), &handle);
+            return;
+        }
         match self.thumb {
             SliderThumb::Round => {
                 let rect = Rect::from_center_size(centre, style.thumb);

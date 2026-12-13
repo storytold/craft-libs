@@ -4,6 +4,7 @@ use super::{AngleDial, AngleOrientation, DialDrag, DialLook, FACE};
 use crate::contract::{Props as _, Show as _, Validity};
 use crate::runtime::env::{Message, with_env};
 use crate::testing::{Drive, Grip, StoryData, StoryOutput, story};
+use crate::value_drag::ControlSkin;
 use craft_behavior::Mixed;
 use craft_theme::ControlSize;
 use egui::Ui;
@@ -52,6 +53,20 @@ fn angle_dial_ring(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             overrides.values.set(DialLook::Ring);
         },
         |ui| AngleDial::new(data.bind("angle", 0.0).reset(0.0)).label("Pan").range(-100.0..=100.0).drag(DialDrag::Relative).sweep(135.0).show(ui),
+    )
+    .into()
+}
+
+/// A pan dial in a scope whose `ControlSkin` is the console skin: a shaded knob with a ring and a pointer, inside an
+/// arc lit from its centre to the value. Keys, drags, the focus ring and the accessible value are the dial's own.
+#[story(AngleDial<'static>, covers = [], drive = Drive::Drag(Grip::new(FACE)), group = "Variants", title = "Console skin")]
+fn angle_dial_console(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ControlSkin::console());
+        },
+        |ui| AngleDial::new(data.bind("angle", -45.0).reset(0.0)).label("Pan").range(-100.0..=100.0).drag(DialDrag::Relative).sweep(135.0).show(ui),
     )
     .into()
 }

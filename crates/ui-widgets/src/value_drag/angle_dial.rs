@@ -11,6 +11,7 @@ use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::env::{EnvValue, UnitKind};
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceLook};
+use crate::value_drag::skin::{ControlSkin, DialFace, SkinCx, SkinState};
 use craft_behavior::geometry::crop::snap_angle;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, snap_to_step, step_value};
 use craft_behavior::{
@@ -130,6 +131,7 @@ pub struct AngleDialStyle {
 /// Shift while pointing snaps the direction to 45 degrees, as Photoshop's angle dial does, so Alt is the fine factor
 /// of the keys and the wheel (a tenth of a step); Shift on a key or a wheel notch takes the large step.
 #[derive(crate::contract::Component, crate::contract::Props)]
+#[component(content_painter)]
 pub struct AngleDial<'a> {
     #[common]
     common: Common,
@@ -218,6 +220,21 @@ impl<'a> AngleDial<'a> {
         let span = max - min;
         let wrapped = if self.wraps() && !(min..=max).contains(&target) { wrap_value(target, min, span) } else { target };
         self.snap(wrapped, if fine { self.step_size() / LARGE_STEPS } else { self.step_size() })
+    }
+
+    /// `value`'s share of the range, 0 at its start and 1 at its end; a range of one value is half way.
+    fn share(&self, value: f64) -> f64 {
+        let (min, max) = self.bounds();
+        if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.5 }
+    }
+
+    /// The needle's screen direction at `value`: along the sweep from 12 o'clock when the dial has one, else at the
+    /// angle in the dial's orientation.
+    fn direction(&self, value: f64) -> Vec2 {
+        match self.sweep {
+            Some(sweep) => AngleOrientation::Clockwise.direction((2.0 * self.share(value) - 1.0) * sweep),
+            None => self.orientation.direction(value),
+        }
     }
 
     fn pointing(&self, rect: Rect, dead_zone: f32) -> Pointing {
@@ -336,6 +353,9 @@ impl Component for AngleDial<'_> {
                 (surface, cx.accent_fill(), StrokeWidth::Thick, Some(muted.clone()), cx.tokens.size.handle.sm / 2.0)
             }
         };
+        // A skin that paints dials draws the face itself, so the dial draws none under it.
+        let skinned = cx.env::<ControlSkin>().painter(cx.contrast()).is_some_and(|painter| painter.dial());
+        let surface = if skinned { SurfaceLook::new(Stateful::new(cx.color(craft_theme::Rgba::TRANSPARENT))).radius(radius) } else { surface };
         AngleDialStyle {
             surface,
             metrics: Metrics::new().min_size(Vec2::splat(side)),
@@ -472,9 +492,23 @@ impl Component for AngleDial<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let (center, radius) = (cx.rect.center(), cx.rect.width().min(cx.rect.height()) / 2.0);
+        if let Some(painter) = ControlSkin::in_paint(ui).filter(|painter| painter.dial()) {
+            let share = self.sweep.and(cx.value().copied()).map(|value| self.share(value) as f32);
+            let face = DialFace {
+                rect: cx.rect,
+                center,
+                radius,
+                direction: cx.value().map(|value| self.direction(*value)),
+                share,
+                sweep: self.sweep.map(|sweep| sweep as f32),
+                state: SkinState { enabled: cx.resolved.enabled, hovered: cx.hover_pos(FACE).is_some(), held: cx.gesture().is_some() },
+            };
+            painter.paint_dial(&SkinCx::new(ui.content_painter(cx), &ui.env.tokens), &face);
+            return;
+        }
         let style = cx.style;
         let draw = ui.draw();
-        let (center, radius) = (cx.rect.center(), cx.rect.width().min(cx.rect.height()) / 2.0);
         let needle_radius = (radius - style.needle_inset).max(0.0);
         if let (Some(sweep), Some(arc)) = (self.sweep, &style.arc) {
             let points = (0..=48)
@@ -486,14 +520,7 @@ impl Component for AngleDial<'_> {
             draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, cx.resolve(arc));
         }
         if let Some(value) = cx.value() {
-            let direction = if let Some(sweep) = self.sweep {
-                let (min, max) = self.bounds();
-                let share = if max > min { ((*value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.5 };
-                AngleOrientation::Clockwise.direction((2.0 * share - 1.0) * sweep)
-            } else {
-                self.orientation.direction(*value)
-            };
-            let tip = center + direction * needle_radius;
+            let tip = center + self.direction(*value) * needle_radius;
             draw.stroke(&PaintShape::Path(vec![center, tip]), style.needle_width, cx.resolve(&style.needle));
         }
         if style.hub > 0.0 {
