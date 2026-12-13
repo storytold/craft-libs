@@ -569,7 +569,9 @@ pub struct BezierOverlay<'a> {
     /// The selected tool before modifier resolution, when it differs from `tool`. With Delete Anchor selected
     /// and command held, `PathMode::resolve` selects Direct for editing; this retains Delete Anchor's black arrow
     /// (or the precise crosshair) over Direct's parts. It changes no presses, selection or edits. Unset by default;
-    /// all other source/effective-tool combinations keep their existing cursors.
+    /// Convert Point opts into a caret only over shown points, with its arrow (plus under Alt) elsewhere.
+    /// Pair that hint with `AnchorTool::convert_point_hover_cursor(true)` for the off-overlay cursor.
+    /// Other source/effective-tool combinations keep their existing cursors.
     #[prop]
     cursor_tool: Option<PathTool>,
     /// Whose direction handles show.
@@ -1310,8 +1312,17 @@ impl<'a> BezierOverlay<'a> {
             && let Some(result) = cx.part_if_declared(MARQUEE)
         {
             let press = result.press;
-            if tools::cursor_tool(self.tool, self.cursor_tool, press.mods) == BezierTool::DeleteAnchor && cx.hover_pos(MARQUEE).is_some() {
-                cx.cursor(Cursor::Painted(cursor_of(PathTool::DeleteAnchor, press.mods, space.precise(), !paths.is_empty())), CursorPriority::Part);
+            if cx.hover_pos(MARQUEE).is_some() {
+                let cursor = if tools::cursor_tool(self.tool, self.cursor_tool, press.mods) == BezierTool::DeleteAnchor {
+                    Some(cursor_of(PathTool::DeleteAnchor, press.mods, space.precise(), !paths.is_empty()))
+                } else if self.cursor_tool == Some(PathTool::ConvertPoint) {
+                    Some(super::anchor_tool::convert_point_cursor(press.mods, space.precise(), false))
+                } else {
+                    None
+                };
+                if let Some(cursor) = cursor {
+                    cx.cursor(Cursor::Painted(cursor), CursorPriority::Part);
+                }
             }
             pressed |= press.phase.is_press();
             match press.phase {
@@ -1339,9 +1350,14 @@ impl<'a> BezierOverlay<'a> {
         if let Some((_, hit, mods)) = hovered {
             self.report.hover = Some(hit);
             self.hover_mark = tools::hover_mark(self.tool, hit, mods, self.selection);
-            if let Some(cursor) =
-                tools::hover_cursor(tools::cursor_tool(self.tool, self.cursor_tool, mods), hit, mods, space.precise(), self.selection)
-            {
+            if let Some(cursor) = tools::hover_cursor(
+                tools::cursor_tool(self.tool, self.cursor_tool, mods),
+                self.cursor_tool,
+                hit,
+                mods,
+                space.precise(),
+                self.selection,
+            ) {
                 cx.cursor(cursor, CursorPriority::Part);
             }
         }
