@@ -67,7 +67,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         let zoom = ctx.zoom_factor().max(f32::EPSILON);
         let to_current = owner.zoom.unwrap_or(zoom) / zoom;
         let owner_rect = owner.inner.or(owner.outer).map(|rect| Rect::from_min_max(rect.min * to_current, rect.max * to_current));
-        let display = super::host::monitor_of(ctx, &owner).map(|monitor| monitor.points_at(monitor.scale * zoom));
+        let display = super::host::monitor_of(ctx, &owner).map(|monitor| monitor.work_points_at(monitor.scale * zoom));
         dialog_position(owner_rect, display, size, pos)
     } else {
         pos.or(open.position)
@@ -534,14 +534,18 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
     }
 }
 
-/// On first open put an unplaced dialog on its owner's display and keep its saved spot on that display.
+/// On first open put an unplaced dialog on its owner's display (the part of it windows may use) and keep its saved
+/// spot on that display. A saved dialog that lies partly off the display, as when it reopens larger at a larger
+/// interface scale, moves just far enough to show the whole dialog, or its top-left corner when the dialog is larger
+/// than the display. A saved dialog that lies wholly off the display opens over its owner.
 pub(crate) fn dialog_position(owner: Option<Rect>, display: Option<Rect>, size: Option<Vec2>, saved: Option<Pos2>) -> Option<Pos2> {
     let (Some(owner), Some(size)) = (owner, size) else { return saved };
-    if saved.is_some_and(|p| display.is_none_or(|screen| screen.contains(p + size * 0.5))) {
-        return saved;
+    let on_display = |at: Pos2, screen: Rect| at.clamp(screen.min, screen.min.max(screen.max - size));
+    if let Some(p) = saved.filter(|p| display.is_none_or(|screen| Rect::from_min_size(*p, size).intersects(screen))) {
+        return Some(display.map_or(p, |screen| on_display(p, screen)));
     }
     let at = owner.center() - size * 0.5;
-    Some(display.map_or(at, |screen| at.clamp(screen.min, screen.min.max(screen.max - size))))
+    Some(display.map_or(at, |screen| on_display(at, screen)))
 }
 
 /// The X11 window type of a window of `kind`. A tiling window manager floats a utility or dialog window over the main
