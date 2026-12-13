@@ -312,7 +312,7 @@ impl Outcome for ParamDialogOutput {
 
 /// A dialog from a parameter list: one row per [`Param`], the Preview check box when it
 /// [`previews`](ParamDialog::previews), with a preview pane when the host gives a picture, and OK, Cancel, extra
-/// buttons and a footer note.
+/// buttons and optional footer content.
 ///
 /// - Keys: Tab walks the fields, Enter is OK unless a field owns it, Escape cancels. Holding Alt turns Cancel into
 ///   Reset, which restores the values from when the dialog opened, with `reset_to`'s over them, and keeps the dialog
@@ -326,7 +326,8 @@ impl Outcome for ParamDialogOutput {
 /// - Footer: extra buttons keep the dialog open and report `ParamDialogOutput::action`. An `Alternative` extra
 ///   without `stays_open(true)` closes instead and accepts with its id in `ParamResult::button`. A `Cancel` extra
 ///   closes and cancels the dialog, like Cancel, and reports no action. Custom row requests share the action channel.
-///   [`footer_note`](ParamDialog::footer_note) is a muted line at the start edge.
+///   [`footer_note`](ParamDialog::footer_note) is a muted line at the start edge. [`footer_extra`](ParamDialog::footer_extra)
+///   draws extra content after the Preview box and note, below the buttons in a side layout.
 /// - Tabs: with [`tabs`](ParamDialog::tabs) a `TabStrip` shows the tab titles and the shown tab's rows; the dialog's
 ///   own `params` are the shared rows, above the strip or under the tab's rows ([`SharedRows`]). Every tab's values
 ///   open, validate and answer together. The `tab` binding says which tab shows.
@@ -497,6 +498,7 @@ pub struct ParamDialog<'a> {
     /// A muted line at the footer's start edge, left of the buttons (a file size estimate, say).
     #[prop(into)]
     footer_note: Option<Label>,
+    footer_extra: Option<FooterExtraFn<'a>>,
     /// A section under the rows that only reads the values (a monitor note).
     #[prop(func = "Fn(&mut Ui, &DialogFields)")]
     below: Option<BelowRows<'a>>,
@@ -528,6 +530,7 @@ pub struct ParamDialog<'a> {
 /// What `ParamDialog::shaped` applies to the built [`Dialog`].
 struct Shaped<'a>(Box<dyn FnOnce(Dialog<'a>) -> Dialog<'a> + 'a>);
 
+type FooterExtraFn<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 type BelowRowsFn<'a> = Box<dyn Fn(&mut Ui, &DialogFields) + 'a>;
 
 /// The named presets a [`ParamDialog`] offers above its rows: the preset rows, the values each applies, and the names
@@ -613,6 +616,7 @@ impl<'a> ParamDialog<'a> {
             extra_buttons: Vec::new(),
             patterns: None,
             footer_note: None,
+            footer_extra: None,
             below: None,
             shaped: None,
             answers: Vec::new(),
@@ -629,6 +633,12 @@ impl<'a> ParamDialog<'a> {
     /// has no setter for (`Dialog::overlay`, say). It runs after the settings `ParamDialog` makes itself.
     pub fn shaped(mut self, shape: impl FnOnce(Dialog<'a>) -> Dialog<'a> + 'a) -> Self {
         self.shaped = Some(Shaped(Box::new(shape)));
+        self
+    }
+
+    /// Draws footer content after the Preview box and note. In a side layout the content is below the buttons.
+    pub fn footer_extra(mut self, extra: impl FnMut(&mut Ui) + 'a) -> Self {
+        self.footer_extra = Some(Box::new(extra));
         self
     }
 
@@ -767,6 +777,7 @@ impl<'a> ParamDialog<'a> {
             extra_buttons,
             patterns,
             footer_note,
+            mut footer_extra,
             below,
             shaped,
             answers,
@@ -858,9 +869,14 @@ impl<'a> ParamDialog<'a> {
         }
         let presets_label = Env::of(ui).words::<ParamDialogWords>().presets.clone();
         let mut preset_events = Vec::new();
-        if let Some(note) = footer_note {
+        if footer_note.is_some() || footer_extra.is_some() {
             form = form.footer_extra(move |ui| {
-                Text::new(note.clone()).shade(Shade::Muted).show(ui);
+                if let Some(note) = &footer_note {
+                    Text::new(note.clone()).shade(Shade::Muted).show(ui);
+                }
+                if let Some(extra) = &mut footer_extra {
+                    extra(ui);
+                }
             });
         }
         // `FormDialog` has one slot for `Dialog` settings: the read-only footer, then the title note, then the caller's
