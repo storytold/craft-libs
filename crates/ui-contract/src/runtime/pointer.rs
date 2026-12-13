@@ -875,8 +875,8 @@ pub(crate) fn cancel_open_press_of(ctx: &Context, viewport: ViewportId, owner: I
     cancel.is_some_and(|cancel| cancel(ctx, viewport, owner, reason))
 }
 
-/// Whether a press of the running viewport is open, in an arena or on a container's own surface: Escape cancels it
-/// before anything else.
+/// Whether a press of the running viewport is open, in an arena, on a container's own surface, or on a selection
+/// part: Escape cancels it before anything else. A released selection press awaiting delivery is already complete.
 pub(crate) fn press_captured(ctx: &Context) -> bool {
     press_captured_in(ctx, pass::current_viewport(ctx))
 }
@@ -885,7 +885,11 @@ pub(crate) fn press_captured(ctx: &Context) -> bool {
 /// before the viewport's pass runs.
 pub(crate) fn press_captured_in(ctx: &Context, viewport: ViewportId) -> bool {
     let (probe, surface) = PerViewport::<Memory>::with(ctx, viewport, |memory| (memory.press_probe, memory.surface_held));
-    surface.is_some() || probe.is_some_and(|probe| probe(ctx, viewport))
+    surface.is_some()
+        || probe.is_some_and(|probe| probe(ctx, viewport))
+        || PerViewport::<TextClicks>::with(ctx, viewport, |clicks| {
+            clicks.by_widget.values().any(|state| state.machine.start().is_some() && !state.machine.release_held())
+        })
 }
 
 /// Records that a container holds a press on its own surface in the running pass, so the press counts as captured
@@ -1918,7 +1922,7 @@ struct TextClick {
 
 /// Steps the widget's primary press once per pass. A release within slop can click at any duration. Extending the
 /// selection on a single or Shift press, or during any held press, cancels the click. The press also ends if activation
-/// becomes unavailable, the window loses focus, or the widget is absent for a pass.
+/// becomes unavailable, Escape cancels it, the window loses focus, or the widget is absent for a pass.
 /// The selections contain the caret and anchor character indices, in that order, before and after the widget runs.
 pub(crate) fn text_click(
     ctx: &Context,

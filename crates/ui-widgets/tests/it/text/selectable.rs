@@ -193,6 +193,60 @@ fn selectable_text_reports_no_click_for_a_selecting_or_cancelled_press() {
     assert_eq!(clicks.get(), 0, "a cancelled press is no click");
 }
 
+/// Escape cancels a held text press without a click or command, and a later press still activates.
+#[trial]
+fn selectable_text_escape_cancels_a_held_press() {
+    for bound in [false, true] {
+        const OPEN: &str = "trial.open_after_escape";
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let text = SelectableText::new("Length", "234 pt");
+            let response = if bound { text.command(OPEN).show(ui) } else { text.show(ui) };
+            if craft_ui::contract::clicked(&response) {
+                seen.set(seen.get() + 1);
+            }
+        });
+        let catalog = AppCatalog::new(vec![CommandDef::new(OPEN, "Open after Escape", Scope::app())], 1).expect("catalog");
+        fixture.commands(CommandInput::new().catalog(catalog)).settle();
+        let at = painted(&fixture, "234 pt").center();
+        fixture.frame_through(vec![Event::PointerMoved(at), primary(at, true, Modifiers::NONE)]);
+        fixture.key(Key::Escape, Modifiers::NONE);
+        fixture.frame_through(vec![primary(at, false, Modifiers::NONE)]);
+        assert_eq!(clicks.get(), 0, "Escape cancels the held text press");
+        assert!(take_output(fixture.ctx()).fired.is_empty(), "the canceled press fires no command");
+
+        fixture.advance(1.0);
+        fixture.click_at(at);
+        assert_eq!(clicks.get(), usize::from(!bound), "a fresh press can activate");
+        assert_eq!(take_output(fixture.ctx()).fired.len(), usize::from(bound));
+    }
+}
+
+/// A released text press awaiting delivery is complete, so Escape does not cancel its click.
+#[trial]
+fn selectable_text_escape_preserves_a_deferred_release() {
+    let clicks = Rc::new(Cell::new(0));
+    let seen = clicks.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let response = SelectableText::new("Length", "234 pt").show(ui);
+        if craft_ui::contract::clicked(&response) {
+            seen.set(seen.get() + 1);
+        }
+    });
+    fixture.settle();
+    let at = painted(&fixture, "234 pt").center();
+    fixture.frame_through(vec![Event::PointerMoved(at)]);
+    fixture.frame(vec![primary(at, true, Modifiers::NONE)]);
+    fixture.frame(vec![primary(at, false, Modifiers::NONE), primary(at, true, Modifiers::NONE), primary(at, false, Modifiers::NONE)]);
+    fixture.frame(Vec::new());
+    assert_eq!(craft_ui::runtime::pointer::frame(fixture.ctx()).release, Some(craft_behavior::PointerButton::Primary));
+    assert_eq!(clicks.get(), 1, "the second release waits for its next pass");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(clicks.get(), 2, "the completed press still clicks");
+}
+
 /// A long press that crosses a character boundary within click slop selects a character without activating.
 #[trial]
 fn selectable_text_suppresses_a_long_press_that_extends_selection() {
