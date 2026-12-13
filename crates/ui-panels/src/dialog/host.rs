@@ -461,6 +461,22 @@ struct OpenedDialog {
     serial: u64,
     /// The layer whose body was running when the dialog was opened.
     opener: Option<egui::Id>,
+    /// The dialog it was opened from ([`open_child`](DialogHost::open_child)), and the serial of that dialog's
+    /// opening, `None` until it opens: the dialog closes when that opening does, whichever other dialogs share either
+    /// id.
+    parent: Option<(DialogId, Option<u64>)>,
+}
+
+impl OpenedDialog {
+    /// The dialog it was opened from, for a child.
+    fn parent_id(&self) -> Option<DialogId> {
+        self.parent.map(|(parent, _)| parent)
+    }
+
+    /// Whether it was opened from an opening that is not among `open` (serials of the open dialogs).
+    fn orphaned(&self, open: &[u64]) -> bool {
+        self.parent.and_then(|(_, serial)| serial).is_some_and(|serial| !open.contains(&serial))
+    }
 }
 
 impl Deref for OpenedDialog {
@@ -650,19 +666,31 @@ impl DialogHost {
         }
     }
 
-    /// Takes the open dialog at `at` off the host, and its id and the dialogs opened over it off the stack;
-    /// [`cancel_orphans`](DialogHost::cancel_orphans) then closes the ones over it. The stack holds one entry per id,
-    /// so while another open dialog has the same id, the entry and the dialogs over it stay for that dialog. The flag
-    /// is `true` when the dialog was the first open dialog of its id, the one [`run`](DialogHost::run) shows: the
-    /// layers shown under the id are its own and end with it.
+    /// Takes the open dialog at `at` off the host and the stack; [`cancel_orphans`](DialogHost::cancel_orphans) then
+    /// closes the dialogs opened from it. The stack holds one entry per id, so while another open dialog has the same
+    /// id, the entry stays for that dialog. The flag is `true` when the dialog was the first open dialog of its id,
+    /// the one [`run`](DialogHost::run) shows: the layers shown under the id are its own and end with it.
     fn remove_at(&mut self, at: usize) -> (OpenedDialog, bool) {
-        let id = self.open[at].id();
-        let shown = self.position_by_id(id) == Some(at);
+        let shown = self.position_by_id(self.open[at].id()) == Some(at);
         let dialog = self.open.remove(at);
-        if !self.open.iter().any(|open| open.id() == id) {
-            self.stack.remove_tree(id);
-        }
+        self.sync_stack();
         (dialog, shown)
+    }
+
+    /// Builds the stack in opening order. Each id has one entry with the parent of its first open dialog.
+    fn sync_stack(&mut self) {
+        // Each id with the parent of its first open dialog, the one `run` shows.
+        let mut order: Vec<(DialogId, Option<DialogId>)> = Vec::new();
+        for dialog in &self.open {
+            if !order.iter().any(|(id, _)| *id == dialog.id()) {
+                order.push((dialog.id(), dialog.parent_id().filter(|parent| *parent != dialog.id())));
+            }
+        }
+        let mut stack = DialogStack::default();
+        for (id, parent) in order {
+            stack.push(id, parent);
+        }
+        self.stack = stack;
     }
 
     /// The result of the last `D` that finished or was cancelled, once. `None` when no result
@@ -816,7 +844,7 @@ impl DialogHost {
     pub fn open_dialogs(&self) -> Vec<OpenDialog> {
         self.open
             .iter()
-            .map(|dialog| OpenDialog { id: dialog.id(), parent: self.stack.parent(dialog.id()), key: dialog.key(), fields: dialog.json_fields() })
+            .map(|dialog| OpenDialog { id: dialog.id(), parent: dialog.parent_id(), key: dialog.key(), fields: dialog.json_fields() })
             .collect()
     }
 
@@ -991,27 +1019,51 @@ impl DialogHost {
         }
         let id = dialog.id();
         self.opens += 1;
-        self.stack.push(id, parent);
+        // The child belongs to the opening of `parent` that the by-id calls reach, the one `run` shows.
+        let parent = parent.map(|parent| (parent, self.position_by_id(parent).map(|at| self.open[at].serial)));
         let opener = if parent.is_none() { self.opening_from } else { None };
-        self.open.push(OpenedDialog { dialog, serial: self.opens, opener });
+        // A child opened before its parent was belongs to the parent's first opening.
+        for child in &mut self.open {
+            if child.parent == Some((id, None)) {
+                child.parent = Some((id, Some(self.opens)));
+            }
+        }
+        self.open.push(OpenedDialog { dialog, serial: self.opens, opener, parent });
+        self.sync_stack();
         id
     }
 
-    /// Closes the open dialogs the stack no longer holds (children of a dialog that closed), with
-    /// `Cancel`. Without a `Context` their [`StackDialog::cancelled`] waits for the next `run`.
+    /// Closes, with `Cancel`, the open dialogs whose parent closed, and the dialogs opened from those: each goes with
+    /// the opening it was opened from, whichever other dialogs share its id or its parent's. Only the first open
+    /// dialog of an id ends the layers shown under the id ([`remove_at`](DialogHost::remove_at)). Without a `Context`
+    /// their [`StackDialog::cancelled`] waits for the next `run`.
     fn cancel_orphans(&mut self, ctx: Option<&Context>) {
-        let (kept, orphans): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open).into_iter().partition(|dialog| self.stack.contains(dialog.id()));
-        self.open = kept;
-        for mut dialog in orphans {
+        let firsts: Vec<u64> = self.stack.ids().filter_map(|id| self.position_by_id(id)).map(|at| self.open[at].serial).collect();
+        let mut orphans = Vec::new();
+        loop {
+            let open: Vec<u64> = self.open.iter().map(|dialog| dialog.serial).collect();
+            let Some(at) = self.open.iter().position(|dialog| dialog.orphaned(&open)) else { break };
+            let dialog = self.open.remove(at);
+            let shown = firsts.contains(&dialog.serial);
+            orphans.push((dialog, shown));
+        }
+        if orphans.is_empty() {
+            return;
+        }
+        orphans.sort_by_key(|(dialog, _)| dialog.serial);
+        self.sync_stack();
+        for (mut dialog, shown) in orphans {
             let result = dialog.cancelled();
             self.store_result(&mut dialog, result);
             match ctx {
                 Some(ctx) => {
-                    crate::runtime::overlay::end_stack_dialog(ctx, dialog.id());
+                    if shown {
+                        crate::runtime::overlay::end_stack_dialog(ctx, dialog.id());
+                    }
                     dialog.release(ctx);
                     self.keep_actions(&mut *dialog);
                 }
-                None => self.replaced.push((dialog, true)),
+                None => self.replaced.push((dialog, shown)),
             }
         }
     }
