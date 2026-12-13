@@ -110,6 +110,7 @@ fn what_one_pass_cannot_develop_is_left_to_the_caller() {
         assert!(develop_single_pass(&r, gains, |rgb| rgb).unwrap().is_none(), "{what}");
     };
     refused("X-Trans", GAINS, &|r| r.cfa = Some(Cfa::xtrans()));
+    refused("adjacent greens", GAINS, &|r| r.cfa.as_mut().unwrap().pattern = vec![0, 1, 2, 1]);
     refused("monochrome", GAINS, &|r| r.cfa = None);
     refused("tiny", GAINS, &|r| (r.active_area, r.crop) = (Rect::new(0, 0, 3, 9), Rect::new(0, 0, 3, 9)));
     refused("OpcodeList3", GAINS, &|r| r.opcodes.list3 = vec![gain()]);
@@ -128,6 +129,14 @@ fn hostile_levels_and_samples_stay_finite() {
     let mut r = raw("RGGB");
     (r.black.repeat_rows, r.black.repeat_cols, r.bits) = (1 << 20, 1 << 20, u32::MAX);
     assert!(develop_single_pass(&r, GAINS, |rgb| rgb).unwrap().is_some());
+    r = raw("RGGB");
+    r.opcodes.list2 = vec![gain()];
+    let mut mosaic = Mosaic::new(&r, GAINS, r.cfa.as_ref().unwrap()).unwrap();
+    let Source::Normalized(n) = &mut mosaic.source else { panic!("expected the opcode path") };
+    n.data[0] = f32::NAN;
+    let mut row = vec![1.0; n.width];
+    mosaic.row(0, &mut row);
+    assert_eq!(row[0], 0.0);
     let extremes = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, f32::MIN, 0.0];
     r = raw("RGGB");
     r.data = RawData::F32(extremes.into_iter().cycle().take(53 * 149).collect());

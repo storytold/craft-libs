@@ -35,7 +35,7 @@ pub fn develop_single_pass<T: Copy + Default + Send>(
     pixel: impl Fn([f32; 3]) -> T + Sync + Send,
 ) -> Result<Option<Image<T>>> {
     raw.validate()?;
-    let Some(cfa) = raw.cfa.as_ref().filter(|c| raw.cpp == 1 && c.is_bayer()) else { return Ok(None) };
+    let Some(cfa) = raw.cfa.as_ref().filter(|c| raw.cpp == 1 && c.is_bayer() && (c.pattern[0] == 1) == (c.pattern[3] == 1)) else { return Ok(None) };
     let (w, h) = (raw.active_area.width, raw.active_area.height);
     let crop = raw.develop_crop(w, h);
     if w < 4
@@ -145,7 +145,8 @@ impl<'a> Mosaic<'a> {
 
     /// The lower bound only keeps a float raw's extremes from overflowing: noise is well within it.
     fn balanced(&self, v: f32, x: usize, y: usize) -> f32 {
-        (v * self.gains[y & 1][x & 1]).clamp(-1.0, 1.0)
+        // OpcodeList2 can produce NaN even from finite sensor samples.
+        if v.is_nan() { 0.0 } else { (v * self.gains[y & 1][x & 1]).clamp(-1.0, 1.0) }
     }
 
     /// Row `y` of the active area.
