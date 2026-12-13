@@ -1797,6 +1797,9 @@ fn deltas(panel: &Panel) -> Vec<Tick> {
         .collect()
 }
 
+/// Inside the trim handle but outside the central roll target when two clips meet.
+const TRIM_INSET: f32 = 5.0;
+
 /// Zoomed in so a frame is this many points wide.
 const FRAME_POINTS: f32 = 20.0;
 
@@ -1833,7 +1836,7 @@ fn zoomed_on_a_cut_at(points: f32) -> Panel {
 fn a_smooth_drag_follows_the_pointer_and_lands_on_a_frame() {
     for smooth in [false, true] {
         // A move's distance is whole frames; a trim's edge, dragged from its own time, ends on a frame.
-        for (seconds, inset, base) in [(6.5, 0.0, Tick::ZERO), (6.0, EDGE_INSET, secs(6.0))] {
+        for (seconds, inset, base) in [(6.5, 0.0, Tick::ZERO), (6.0, TRIM_INSET, secs(6.0))] {
             let mut panel = zoomed_on_a_cut();
             panel.set(|sequence| sequence.smooth = smooth);
             let from = panel.at(V1, seconds) + Vec2::new(inset, 0.0);
@@ -1862,7 +1865,7 @@ fn a_smooth_drag_lands_on_the_target_it_shows() {
     // A frame is wider than the snap reach, and the pointer ends past the middle of it.
     let (points, past) = (12.0, 0.6);
     for (tool, seconds, inset) in
-        [(TimelineTool::Selection, 7.0, 0.0), (TimelineTool::Selection, 6.0, EDGE_INSET), (TimelineTool::Rolling, 6.0, EDGE_INSET)]
+        [(TimelineTool::Selection, 7.0, 0.0), (TimelineTool::Selection, 6.0, TRIM_INSET), (TimelineTool::Rolling, 6.0, EDGE_INSET)]
     {
         let target = RATE.snap_nearest(secs(6.2));
         let mut panel = zoomed_on_a_cut_at(points);
@@ -1897,7 +1900,7 @@ fn a_smooth_drag_lands_on_the_target_it_shows() {
 fn a_smooth_drag_lands_on_a_frame_past_a_target_between_frames() {
     let points = 12.0;
     for (tool, seconds, inset) in
-        [(TimelineTool::Selection, 7.0, 0.0), (TimelineTool::Selection, 6.0, EDGE_INSET), (TimelineTool::Rolling, 6.0, EDGE_INSET)]
+        [(TimelineTool::Selection, 7.0, 0.0), (TimelineTool::Selection, 6.0, TRIM_INSET), (TimelineTool::Rolling, 6.0, EDGE_INSET)]
     {
         let target = RATE.snap_nearest(secs(6.2));
         // Half a frame past the target, and nearer to where the pointer ends.
@@ -1927,7 +1930,7 @@ fn a_smooth_drag_lands_on_a_frame_past_a_target_between_frames() {
 fn a_dragged_edge_leaves_its_cut_at_once() {
     let mut panel = zoomed_on_a_cut();
     panel.set(|sequence| (sequence.snap, sequence.smooth) = (true, true));
-    let edge = panel.at(V1, 6.0) + Vec2::new(EDGE_INSET, 0.0);
+    let edge = panel.at(V1, 6.0) + Vec2::new(TRIM_INSET, 0.0);
     panel.fixture.drag_hold_at(edge, Vec2::new(SNAPPED_TRAVEL, 0.0));
     panel.fixture.frame(vec![moved(edge + Vec2::new(SNAPPED_TRAVEL + 0.5, 0.0))]);
     panel.fixture.frame(Vec::new());
