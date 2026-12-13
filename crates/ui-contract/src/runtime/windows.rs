@@ -193,6 +193,11 @@ pub(crate) struct Record {
     buttons_down: Vec<egui::PointerButton>,
     /// The buttons whose releases the input hook added to the pass's events because the platform sent none.
     synthesized_releases: Vec<egui::PointerButton>,
+    /// The held keys the system reported down during their hold, each with the quiet frames in a row since in which it
+    /// reported the key up ([`lost_key_releases`]).
+    keys_seen_down: Vec<(egui::Key, u8)>,
+    /// The frame whose first pass last read the held keys, so a discard pass of the same frame counts no second frame.
+    keys_read_frame: Option<u64>,
     /// The touch contact egui turns into the pointer and its primary press, while it is down. The system's mouse
     /// button state does not show that press.
     touch: Option<egui::TouchId>,
@@ -412,6 +417,54 @@ pub(crate) fn let_go_at_touch_end(ctx: &Context, viewport: ViewportId, events: &
         let still_touching = follow_touch([&arrived.event], &mut contact);
         touching && !still_touching
     })
+}
+
+/// The quiet frames in a row in which the system must report a held key up before [`lost_key_releases`] lets it go. The
+/// second gives a release that is on its way time to arrive.
+const KEY_UP_FRAMES: u8 = 2;
+
+/// The wait in seconds before the next pass of a window that holds a key, so the key is read while the window is idle.
+const KEY_POLL_SECONDS: f64 = 0.1;
+
+/// H3a: the releases, for the next frame, of the keys `viewport` holds that the system reports up. The window does not
+/// always receive a key's release (on macOS an input method can take it), and a held Space would keep a temporary Hand
+/// tool. A key is let go after the system reported it down during its hold and then up in [`KEY_UP_FRAMES`] frames in a
+/// row that were `quiet`: no key event or focus change arrived in them and no event waits. Any other frame starts the
+/// count over, and so does one whose window input is dropped. Its release takes the path of a real one; a real one that
+/// still arrives after it finds no held key. Nothing is let go where the system does not tell or while injected input
+/// holds the key. Runs after the key stage and reads the keys it holds, once a frame: a discard pass of the same frame
+/// reads nothing.
+pub(crate) fn lost_key_releases(ctx: &Context, viewport: ViewportId, quiet: bool) -> Vec<raw_input::Arrived> {
+    let frame = pass::frame_nr(ctx, viewport);
+    if PerViewport::<Record>::with(ctx, viewport, |record| record.keys_read_frame.replace(frame) == Some(frame)) {
+        return Vec::new();
+    }
+    let before = PerViewport::<Record>::with(ctx, viewport, |record| std::mem::take(&mut record.keys_seen_down));
+    let Some(system) = shared(ctx, |shared| shared.system.clone()) else { return Vec::new() };
+    let quiet = quiet && crate::runtime::frame::window_input(ctx) == crate::runtime::frame::WindowInput::Live;
+    let mut seen_down = Vec::new();
+    let mut lost = Vec::new();
+    for (held, typed) in crate::runtime::keys::pressed_in(ctx, viewport) {
+        let (key, typed) = (held.to_egui(), typed.map(craft_keymap::Key::to_egui));
+        if injected::held_key(ctx, viewport, typed.unwrap_or(key)) {
+            continue;
+        }
+        let Some(down) = system.key_held(key.name()) else { continue };
+        let up_frames = match before.iter().find(|(seen, _)| *seen == key) {
+            _ if down => 0,
+            Some((_, up_frames)) if quiet => up_frames + 1,
+            Some(_) => 0,
+            // The system may report every key up when it does not let the app read them.
+            None => continue,
+        };
+        if up_frames < KEY_UP_FRAMES {
+            seen_down.push((key, up_frames));
+        } else {
+            lost.push(raw_input::key_release(ctx, viewport, key, typed));
+        }
+    }
+    PerViewport::<Record>::with(ctx, viewport, |record| record.keys_seen_down = seen_down);
+    lost
 }
 
 /// The system's bit of an egui pointer button.
@@ -643,6 +696,9 @@ pub(crate) fn begin(ctx: &Context) {
         crate::runtime::access::announce(ctx, title, crate::runtime::access::Politeness::Polite);
     }
     reshow_cursor(ctx, viewport);
+    if PerViewport::<Record>::with(ctx, viewport, |record| !record.keys_seen_down.is_empty()) {
+        repaint::request_after(ctx, viewport, KEY_POLL_SECONDS);
+    }
     let gained_focus = facts.focused && had_focus_before == Some(false);
     if (overlay::take_dropped_press(ctx, viewport) || gained_focus)
         && let Some(modal) = blocking_modal(ctx)
