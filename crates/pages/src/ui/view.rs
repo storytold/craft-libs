@@ -273,7 +273,8 @@ pub struct PlacedPage {
     pub scale: f64,
     /// The part of the page's height that shows (screen points from its top).
     pub band: (f32, f32),
-    /// What the page's picture shows this pass; `Missing` during the geometry-only pre-draw callback or on discarded passes.
+    /// What the page's picture shows this pass; `Missing` during the geometry-only pre-draw callback; on a discarded pass, what
+    /// the last pass that painted showed (`Missing` for a page it did not place).
     pub picture: TextureState,
     /// The source's document and page revision when `picture` is ready; `None` for a stand-in or an unknown stamp.
     pub picture_revision: Option<PageRevision>,
@@ -962,6 +963,9 @@ struct Memory {
     discrete_thumb: Option<ThumbPosition>,
     layout: Option<(LayoutKey, Arc<Placed>)>,
     offset: Option<(f64, f64)>,
+    /// Each placed page's picture state and revision from the last pass that painted, which a discarded pass hands
+    /// to `body` in place of asking the page store.
+    pictures: Vec<(usize, TextureState, Option<PageRevision>)>,
 }
 
 /// The mapping between the layout's screen points and the canvas view's document units: the view shows the shown
@@ -1354,12 +1358,22 @@ fn run_pass(
         let (pages, pasteboard, bar_moved, textures, resident) = if discarded {
             // A discarded pass never paints: skip picture requests, cache retention, and `PagePictures`,
             // while keeping pasteboard, scroll bars, `body`, and `Pending::finish` so the pass's input is not lost.
+            // `body` gets the picture states of the last pass that painted, so it does not see a settled or loading
+            // picture as missing; a page that pass did not place stays `Missing`.
             let pages: Vec<PlacedPage> = rows
                 .iter()
                 .map(|&page| {
                     let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
                     let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
-                    PlacedPage::new(page, rect, drawn.scale * ratio, band)
+                    let placed = PlacedPage::new(page, rect, drawn.scale * ratio, band);
+                    match mem.pictures.iter().find(|(p, _, _)| *p == page) {
+                        Some((_, picture, revision)) => {
+                            let mut placed = placed.showing(picture.clone());
+                            placed.picture_revision = *revision;
+                            placed
+                        }
+                        None => placed,
+                    }
                 })
                 .collect();
             let pasteboard = show_pasteboard(ui);
@@ -1390,6 +1404,7 @@ fn run_pass(
                     placed
                 })
                 .collect();
+            mem.pictures = pages.iter().map(|placed| (placed.page, placed.picture.clone(), placed.picture_revision)).collect();
             let near = near_pages(&drawn, state.continuous, &visible, count, &build.layout_options(&state), travel);
             let kept = keep.iter().copied().filter(|page| *page < count && !rows.contains(page) && !near.contains(page));
             for page in near.iter().copied().chain(kept) {

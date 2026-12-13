@@ -3175,8 +3175,11 @@ fn pre_draw_discard_skips_page_pictures_while_running_body() {
     let in_discarded_pass = Rc::new(Cell::new(false));
     let before_real_calls = Rc::new(Cell::new(0));
     let body_real_calls = Rc::new(Cell::new(0));
-    let discarded_once = Rc::new(Cell::new(false));
-    let saw_missing_picture = Rc::new(Cell::new(false));
+    let arm_discard = Rc::new(Cell::new(true));
+    let discards = Rc::new(Cell::new(0));
+    // The picture states `body` saw on the last pass that painted, and on the last discarded pass.
+    let painted_pictures: Rc<RefCell<Vec<TextureState>>> = Rc::default();
+    let discarded_pictures: Rc<RefCell<Option<Vec<TextureState>>>> = Rc::default();
     let pages = CountingPages {
         inner: DemoPages::new(2),
         renders: Rc::clone(&renders),
@@ -3186,11 +3189,13 @@ fn pre_draw_discard_skips_page_pictures_while_running_body() {
     let state = Rc::new(RefCell::new(PageViewState::default()));
     let mut fixture = Fixture::new({
         let state = Rc::clone(&state);
-        let discarded_once = Rc::clone(&discarded_once);
+        let arm_discard = Rc::clone(&arm_discard);
+        let discards = Rc::clone(&discards);
         let before_real_calls = Rc::clone(&before_real_calls);
         let body_real_calls = Rc::clone(&body_real_calls);
         let in_discarded_pass = Rc::clone(&in_discarded_pass);
-        let saw_missing_picture = Rc::clone(&saw_missing_picture);
+        let painted_pictures = Rc::clone(&painted_pictures);
+        let discarded_pictures = Rc::clone(&discarded_pictures);
         move |ui| {
             let mut now = state.borrow().clone();
             let mut hand = ();
@@ -3200,8 +3205,8 @@ fn pre_draw_discard_skips_page_pictures_while_running_body() {
                 |ui, body, _| {
                     if body.pass.is_some() {
                         before_real_calls.set(before_real_calls.get() + 1);
-                        if !discarded_once.get() {
-                            discarded_once.set(true);
+                        if arm_discard.replace(false) {
+                            discards.set(discards.get() + 1);
                             in_discarded_pass.set(true);
                             ui.ctx().request_discard("test pre-draw discard");
                         } else {
@@ -3213,8 +3218,11 @@ fn pre_draw_discard_skips_page_pictures_while_running_body() {
                 |ui, body, _| {
                     if body.pass.is_some() {
                         body_real_calls.set(body_real_calls.get() + 1);
+                        let pictures = body.pages.iter().map(|page| page.picture.clone()).collect();
                         if ui.ctx().will_discard() {
-                            saw_missing_picture.set(body.pages.iter().all(|page| matches!(page.picture, TextureState::Missing)));
+                            *discarded_pictures.borrow_mut() = Some(pictures);
+                        } else {
+                            *painted_pictures.borrow_mut() = pictures;
                         }
                     }
                 },
@@ -3224,11 +3232,23 @@ fn pre_draw_discard_skips_page_pictures_while_running_body() {
     });
     fixture.room(vec2(800.0, 600.0));
     fixture.settle();
-    assert!(discarded_once.get(), "discard must have been requested once");
+    assert_eq!(discards.get(), 1, "discard must have been requested once");
     assert_eq!(renders_in_discarded_pass.get(), 0, "PagePictures must not submit renders on the discarded pass");
     assert_eq!(body_real_calls.get(), before_real_calls.get(), "body callback must still run on discarded passes");
-    assert!(saw_missing_picture.get(), "discarded pass skips picture lookups while still passing placed page geometry");
+    assert!(discarded_pictures.borrow().as_ref().is_some_and(|pictures| !pictures.is_empty()), "discarded pass still passes placed page geometry");
     assert!(renders.get() > 0, "second non-discarded pass still renders visible pages");
+
+    // A discarded pass after pictures settled hands `body` the states the last painting pass showed, not `Missing`.
+    let painted = painted_pictures.borrow().clone();
+    assert!(!painted.is_empty() && painted.iter().all(|picture| matches!(picture, TextureState::Ready(_))), "visible pages settled");
+    let renders_before = renders.get();
+    arm_discard.set(true);
+    fixture.frame(vec![]);
+    fixture.settle();
+    assert_eq!(discards.get(), 2, "second discard was requested");
+    assert_eq!(renders_in_discarded_pass.get(), 0, "the second discarded pass submits no renders either");
+    assert_eq!(renders.get(), renders_before, "settled pages are not rendered again");
+    assert_eq!(discarded_pictures.borrow().as_ref(), Some(&painted), "a discarded pass shows body the last painted picture states");
 }
 
 #[trial]
