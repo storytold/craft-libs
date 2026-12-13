@@ -211,8 +211,7 @@ fn set_opacity(ctx: &Context, viewport: ViewportId, opacity: f32) -> bool {
     if os_of(ctx) == Os::Windows && shared(ctx, |shared| shared.tracked_move == Some(viewport)) {
         return false;
     }
-    let (before, yields) =
-        PerViewport::<Record>::with(ctx, viewport, |record| (record.opacity.replace(opacity), record.opacity_yields_to_popup));
+    let (before, yields) = PerViewport::<Record>::with(ctx, viewport, |record| (record.opacity.replace(opacity), record.opacity_yields_to_popup));
     if before != Some(opacity) {
         #[cfg(feature = "testing")]
         shared(ctx, |shared| shared.sent.push((viewport, WindowAction::SetOpacity(opacity))));

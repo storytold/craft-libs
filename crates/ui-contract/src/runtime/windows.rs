@@ -315,6 +315,13 @@ struct Geometry {
     fullscreen: bool,
 }
 
+impl Record {
+    /// A window that shows no pixels is out of desktop hit testing and the tool-window keyboard cycle.
+    fn is_hidden(&self) -> bool {
+        self.hidden || self.opacity_yields_to_popup
+    }
+}
+
 fn shared<R>(ctx: &Context, f: impl FnOnce(&mut Shared) -> R) -> R {
     pass_state::with::<Shared, _>(ctx, f)
 }
@@ -783,7 +790,7 @@ pub(crate) fn cycle_tool_window(ctx: &Context, current: ViewportId, forward: boo
         shared(ctx, |shared| shared.tool_windows.clone())
     };
     let (owner, tools) = tool_window_targets(current, &windows, |tool| {
-        PerViewport::<Record>::with(ctx, tool, |record| record.hidden) || overlay::modal_viewport(ctx, tool).is_some()
+        PerViewport::<Record>::with(ctx, tool, |record| record.is_hidden()) || overlay::modal_viewport(ctx, tool).is_some()
     });
     let blocked = |viewport| overlay::modal_viewport(ctx, viewport).is_some();
     if let Some(viewport) = tool_window_focus_target(owner, current, &tools, forward, blocked) {

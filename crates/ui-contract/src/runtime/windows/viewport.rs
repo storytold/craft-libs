@@ -291,9 +291,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
 /// Temporarily takes an existing Windows palette out of painting and hit-testing with zero opacity. Showing a
 /// hidden window would otherwise activate it and put it above the popup whose fade just ended.
 fn set_popup_opacity(ctx: &Context, viewport: ViewportId, yields: bool) -> bool {
-    let (was_transparent, hidden, opacity) = PerViewport::<Record>::with(ctx, viewport, |record| {
-        (record.opacity_yields_to_popup, record.hidden, record.opacity.unwrap_or(1.0))
-    });
+    let (was_transparent, hidden, opacity) =
+        PerViewport::<Record>::with(ctx, viewport, |record| (record.opacity_yields_to_popup, record.hidden, record.opacity.unwrap_or(1.0)));
     if !was_transparent && (!yields || hidden) {
         return false;
     }
@@ -314,7 +313,7 @@ const PALETTES_LOWER_WITHIN: u64 = 4;
 fn palette_on_top(ctx: &Context, viewport: ViewportId) -> bool {
     let on_top = |window: ViewportId| {
         PerViewport::<Record>::with_existing(ctx, window, |record| {
-            record.level == Some(WindowLevel::Palette) && !record.hidden && !record.lifted && record.stood_at == Some(egui::WindowLevel::AlwaysOnTop)
+            record.level == Some(WindowLevel::Palette) && !record.is_hidden() && !record.lifted && record.stood_at == Some(egui::WindowLevel::AlwaysOnTop)
         })
         .unwrap_or(false)
     };
