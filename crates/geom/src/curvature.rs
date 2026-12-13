@@ -158,8 +158,14 @@ fn length(v: Vec2) -> f64 {
 /// `v` scaled to length 1, with no overflow or underflow from squaring its coordinates. `v` must
 /// have a nonzero, finite length.
 fn unit(v: Vec2) -> Vec2 {
-    let v = v / v.x.abs().max(v.y.abs());
-    v / v.hypot()
+    let v = divide(v, v.x.abs().max(v.y.abs()));
+    divide(v, v.hypot())
+}
+
+/// `v` divided by `by` one coordinate at a time. `Vec2 / f64` multiplies by the reciprocal, which
+/// overflows when `by` is subnormal.
+fn divide(v: Vec2, by: f64) -> Vec2 {
+    Vec2::new(v.x / by, v.y / by)
 }
 
 /// The length of the control polygon of `c`, computed as [`length`] does.
@@ -272,7 +278,11 @@ fn stops_between(c: CubicBez, t0: f64, t1: f64, size: f64) -> bool {
     // The caller has a finite tooth with nonzero speed, so `size` is positive and finite.
     // Divide before forming coefficients or dot products to avoid overflow and underflow.
     // In these units the speed threshold is STOP_SHARE, independent of coordinate scale.
-    let d = kurbo::QuadBez::new((d.p0.to_vec2() / size).to_point(), (d.p1.to_vec2() / size).to_point(), (d.p2.to_vec2() / size).to_point());
+    let d = kurbo::QuadBez::new(
+        divide(d.p0.to_vec2(), size).to_point(),
+        divide(d.p1.to_vec2(), size).to_point(),
+        divide(d.p2.to_vec2(), size).to_point(),
+    );
     let slow = |t: f64| d.eval(t).to_vec2().hypot() <= STOP_SHARE;
     if slow(t0) || slow(t1) {
         return true;
@@ -390,10 +400,10 @@ pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize
             }
             let near_stop = speed / size <= STOP_SHARE;
             start |= near_stop;
-            let direction = v / speed;
+            let direction = divide(v, speed);
             // Scale both derivatives by speed before taking their cross product. This is
             // cross(v, a) / speed³ without overflowing the cross product or cubing speed.
-            let k = direction.cross(a / speed) / speed;
+            let k = direction.cross(divide(a, speed)) / speed;
             start |= match previous_t {
                 Some(t0) => stops_between(c, t0, t, size),
                 None => previous_direction.is_some_and(|previous| turns_back(previous, direction)),
@@ -767,7 +777,7 @@ mod tests {
     #[test]
     fn the_comb_closes_at_tiny_and_huge_scales() {
         // Handles this small sit on their anchors, so tiny paths are made of straight segments.
-        for s in [1.0, 1e-170, 1e155] {
+        for s in [1.0, 1e-170, 1e-310, 1e155] {
             for back in [false, true] {
                 let third = if back { Point::new(2.0 * s, 0.0) } else { Point::new(0.0, s) };
                 let sp = SubPath::new(vec![Anchor::corner(Point::ORIGIN), Anchor::corner(Point::new(s, 0.0)), Anchor::corner(third)], true);
@@ -797,7 +807,7 @@ mod tests {
     #[test]
     fn smooth_joins_are_independent_of_coordinate_scale() {
         let sp = SubPath::new(vec![Anchor::corner(Point::ORIGIN), Anchor::corner(Point::new(1.0, 0.0))], false);
-        for s in [1.0, 1e-170, 1e155] {
+        for s in [1.0, 1e-170, 1e-310, 1e155] {
             let ahead = Vec2::new(s, 0.0);
             assert!(smooth(&sp, 0, false, ahead, ahead), "straight on, size {s}");
             assert!(smooth(&sp, 0, false, ahead, Vec2::new(s, s * 1e-3)), "within the smooth turn, size {s}");
