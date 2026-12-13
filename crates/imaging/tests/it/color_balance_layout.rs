@@ -61,7 +61,35 @@ fn color_balance_text_and_sample_hit_areas_select_tones_and_arrows_still_work() 
     f.click_at(egui::pos2(highlights.rect.left() + highlights.rect.height() * 1.5, highlights.rect.center().y)).settle();
     assert_eq!(f.tree().toggled_of(f.by_label("Highlights").unwrap().node), Some(craft_behavior::Mixed::Same(true)));
     f.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    let midtones = f.by_label("Midtones").unwrap();
+    assert_eq!(f.tree().focused_key(), midtones.node, "the grouped arrow moves real focus before selection");
+    // RadioGroup's native contract is focus with arrows, select with Space/Enter.
+    f.key(Key::Space, Modifiers::NONE).settle();
     assert_eq!(f.tree().toggled_of(f.by_label("Midtones").unwrap().node), Some(craft_behavior::Mixed::Same(true)));
+
+    // In addition to the original row-coordinate checks above, activate the actual painted sample.
+    // This distinguishes hitting the white swatch from coincidentally hitting nearby label text.
+    let highlights = f.by_label("Highlights").unwrap();
+    let sample = f
+        .frame_shapes()
+        .into_iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Rect(rect)
+                if rect.fill == egui::Color32::WHITE
+                    && rect.corner_radius == egui::CornerRadius::ZERO
+                    && highlights.rect.contains_rect(rect.rect) =>
+            {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .expect("the painted white tone sample inside the Highlights radio's accessible hit area");
+    f.click_at(sample.center()).settle();
+    assert_eq!(
+        f.tree().toggled_of(f.by_label("Highlights").unwrap().node),
+        Some(craft_behavior::Mixed::Same(true)),
+        "the sample itself selects its tone"
+    );
 }
 
 #[trial]
