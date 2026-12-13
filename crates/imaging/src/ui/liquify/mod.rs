@@ -219,6 +219,7 @@ pub enum LiquifyEvent {
     /// Layers) and shows it through [`LiquifySource::backdrop`].
     BackdropWanted(Option<u64>),
     /// A multi-layer preview layer's visibility changed in the Properties panel.
+    #[non_exhaustive]
     AffectedLayerVisibility {
         /// The affected layer's identifier.
         layer: u64,
