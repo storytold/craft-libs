@@ -235,6 +235,7 @@ pub fn box_drag_with_snap(start: Point, end: Point, rule: BoxRule, snap: BoxSnap
         }
         if rule.from_centre { (start.x - w, start.y - h, w * 2.0, h * 2.0) } else { (start.x, start.y, w, h) }
     };
+    let square_after_snap = rule.square && rule.fixed.and_then(positive).is_none() && rule.ratio.and_then(positive).is_none();
     let (left, top, right, bottom) = (x0.min(x0 + w), y0.min(y0 + h), x0.max(x0 + w), y0.max(y0 + h));
     if snap == BoxSnap::Outward && (w == 0.0 || h == 0.0) {
         return None;
@@ -244,7 +245,7 @@ pub fn box_drag_with_snap(start: Point, end: Point, rule: BoxRule, snap: BoxSnap
         BoxSnap::Outward => {
             let (x, y, right, bottom) = (left.floor(), top.floor(), right.ceil(), bottom.ceil());
             let (w, h) = (right - x, bottom - y);
-            if rule.square {
+            if square_after_snap {
                 let side = w.max(h);
                 (x, y, side, side)
             } else {

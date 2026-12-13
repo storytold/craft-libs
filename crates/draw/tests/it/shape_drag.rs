@@ -194,6 +194,11 @@ fn shape_box_snap_modes_preserve_fractional_and_nearest_contracts() {
     let from = Point::new(373.833, 266.5);
     let to = Point::new(424.167, 288.833);
     let mut outward = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle)).with_box_snap(BoxSnap::Outward);
+    outward.fixture.fixture().window(egui::vec2(800.0, 600.0)).frame(Vec::new());
+    let room = outward.fixture.canvas().rect;
+    assert!(room.contains(outward.at(to)), "the reversed drag starts inside the canvas");
+    assert!(room.contains(outward.at(to + Vec2::new(40.0, 30.0))), "the helper's initial move stays inside the canvas");
+    assert!(room.contains(outward.at(from)), "the reversed drag ends inside the canvas");
     outward.drag(to, from, Modifiers::NONE);
     assert_eq!(outward.committed_box(), Some(Rect::new(373.0, 266.0, 425.0, 289.0)), "reversed drag still contains the measured box");
 
@@ -236,6 +241,23 @@ fn outward_shift_keeps_a_circle_square() {
     let rect = shapes.committed_box().expect("the shifted ellipse has a box");
     assert_eq!(rect.width(), rect.height(), "outward snapping keeps the square constraint");
     assert!(rect.x0 <= from.x && rect.x1 >= to.x && rect.y0 <= from.y && rect.y1 >= to.y, "the square still contains the measured box");
+}
+
+#[trial]
+fn outward_shift_does_not_override_fixed_or_proportional_constraints() {
+    let fixed = BoxRule { square: true, fixed: Some((20.0, 10.0)), ..BoxRule::default() };
+    assert_eq!(
+        box_drag_with_snap(Point::ZERO, Point::new(10.0, 20.0), fixed, BoxSnap::Outward),
+        Some(Rect::new(10.0, 20.0, 30.0, 30.0)),
+        "Shift does not turn a fixed 20×10 box into a square"
+    );
+
+    let proportional = BoxRule { square: true, ratio: Some((2.0, 1.0)), ..BoxRule::default() };
+    assert_eq!(
+        box_drag_with_snap(Point::ZERO, Point::new(20.0, 10.0), proportional, BoxSnap::Outward),
+        Some(Rect::new(0.0, 0.0, 10.0, 5.0)),
+        "outward snapping preserves the proportional result after the Shift constraint"
+    );
 }
 
 /// A ⇧ Line drag snaps onto the axis within 30° of it, keeping the offset along it and at least a pixel long, and
@@ -399,6 +421,9 @@ fn space_moves_an_outward_box_without_changing_its_snapped_size() {
     assert_eq!(moved.x0 - before.x0, moved.y0 - before.y0, "the whole-pixel box moves together");
 
     shapes.space(false);
+    shapes.move_to(to + Vec2::new(0.5, 0.5), Modifiers::NONE);
+    assert_eq!(shapes.proposed().map(|shape| shape.bounds()), Some(moved), "releasing Space at the same pointer preserves the moved box");
+
     let end = to + Vec2::new(30.0, 25.0);
     shapes.move_to(end, Modifiers::NONE);
     shapes.release(end, Modifiers::NONE);
