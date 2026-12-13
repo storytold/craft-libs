@@ -5891,8 +5891,9 @@ fn an_open_submenu_is_raised_after_its_menu_is_restacked() {
 
 #[trial]
 fn a_translucent_menu_does_not_open_an_opaque_lift_on_windows() {
-    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let shell = ShellInfo::default().os(Os::Windows).backend(Backend::X11).caps(Caps::native(Os::Windows));
     let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
     let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
     windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
     let palette = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
@@ -5917,6 +5918,15 @@ fn a_translucent_menu_does_not_open_an_opaque_lift_on_windows() {
         "the translucent popup stays in the window that can paint its background"
     );
     assert!(!open.iter().fold(true, |shown, out| MenuUnderPalette::palette_shown(out, shown)), "the overlapping palette yields to the inline menu");
+    let settled = open.last().expect("the open menu has drawn");
+    let owner_copies = settled
+        .texts
+        .iter()
+        .filter(|(window, _)| *window == ViewportId::ROOT)
+        .flat_map(|(_, texts)| texts)
+        .filter(|text| text.text == "Item" && text.visible_bounds.is_positive())
+        .count();
+    assert_eq!(owner_copies, 1, "the owner shows one visible menu item");
 }
 
 /// A menu and the submenu opened from it in a later frame both show above a palette that they cover. The palette stays

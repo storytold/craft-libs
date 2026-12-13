@@ -123,10 +123,14 @@ The shared snapshot adds immutable per-document ordinary decode limits, threaded
 initial xrefs, object streams, fallback and repair. Existing constructors retain their
 previous default. Known-size image budgets and streaming content budgets remain distinct.
 ContentReader now reports omitted or failed whole streams and incomplete Flate blocks as
-known incomplete content. The interpreter also reports failed or budget-reaching nested
-forms, patterns and Type 3 procedures. A stream exposes its immutable document limit so
-callers can use the same conservative completion check. This diagnostic does not cover
-structural repair or every omitted object and is not a rendering-completeness guarantee.
+known incomplete content. A content stream with no bytes (`/Length 0`) and only whitespace
+before a whole `endstream` token adds no content and is not reported, whatever its filters:
+an empty Flate stream has no final block, but no content is missing. A filtered stream whose
+decryption fails, or whose payload is recovered as empty under a larger or missing
+`/Length` or an unverified boundary, is still reported. The interpreter also reports failed
+or budget-reaching nested forms, patterns and Type 3 procedures. A stream exposes its
+immutable document limit so callers can use the same conservative completion check. This
+diagnostic does not cover structural repair or every omitted object and is not a rendering-completeness guarantee.
 The syntax manifest pins JBIG2 exactly to 0.3.0 so a newer registry release cannot bypass
 the transferred decoder patches.
 Synthetic unit tests cover these boundaries; two version tests and the introductory doctest
