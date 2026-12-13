@@ -735,6 +735,46 @@ fn a_custom_type_beside_an_image_type_is_read_under_the_custom_limit() {
     assert!(asked.iter().filter(|(mime, _)| mime == FRAGMENT).all(|&(_, limit)| limit <= 8), "{asked:?}");
 }
 
+// A deferred read of a custom run that reads nothing goes on to the runs after it, each under its own limit.
+#[test]
+fn a_deferred_custom_read_that_reads_nothing_falls_back_to_the_next_run() {
+    struct Vanishing;
+    impl ClipboardBackend for Vanishing {
+        fn write(&mut self, _flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+            Ok(0)
+        }
+        fn read(&mut self, mimes: &[&str], _limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+            Ok(mimes.contains(&TEXT).then(|| Flavor::text("hi")))
+        }
+        fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+            Ok(None)
+        }
+        fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+            Ok(None)
+        }
+        fn has(&mut self, _mimes: &[&str]) -> bool {
+            true
+        }
+        // The offer lists the custom type, but its owner sends nothing once the closure asks.
+        fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
+            if mimes.contains(&FRAGMENT) {
+                return Ok(Some(Box::new(|| Ok(None))));
+            }
+            Ok(self.read(mimes, limit)?.map(|flavor| Box::new(move || Ok(Some(flavor))) as TryLaterRead))
+        }
+        fn read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<LaterRead>, ClipboardError> {
+            let Some(make) = self.try_read_later(mimes, limit)? else { return Ok(None) };
+            Ok(Some(Box::new(move || make().ok().flatten())))
+        }
+    }
+    let mut clipboard = Clipboard::new(Vanishing);
+    let text = |flavor: Option<Flavor>| flavor.map(|flavor| flavor.data);
+    assert_eq!(text(clipboard.read_later(&[FRAGMENT, TEXT]).unwrap().unwrap()()), Some(b"hi".to_vec()));
+    assert_eq!(text(clipboard.try_read_later(&[FRAGMENT, TEXT]).unwrap().unwrap()().unwrap()), Some(b"hi".to_vec()));
+    let read = clipboard.try_read_later_with_text(&[FRAGMENT, TEXT]).unwrap().unwrap()().unwrap();
+    assert_eq!(text(read.map(|read| read.flavor)), Some(b"hi".to_vec()));
+}
+
 // What counts as custom: no type the crate reads itself, and no name a platform could not carry. A custom flavour has
 // its own limit, apart from the text and image ones.
 #[test]

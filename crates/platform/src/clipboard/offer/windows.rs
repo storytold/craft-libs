@@ -366,12 +366,21 @@ fn mime(format: u32, name: Option<&str>) -> Option<&'static str> {
 
 /// The registered and standard names of the formats on offer, and the MIME type of each format
 /// a read takes. No content is read.
-pub(super) fn formats(_state: &mut State) -> Vec<String> {
+///
+/// A format registered under a name given with [`State::name_custom`] (matched ignoring ASCII case, as
+/// [`State::custom_name`] matches) also reports its custom MIME type, so `formats` agrees with
+/// [`holds_encoded`]. Any other registered name is listed as it is: a custom type nobody named goes under its MIME
+/// type, so that name already is the type a read of it asks for.
+pub(super) fn formats(state: &mut State) -> Vec<String> {
     let Ok(_open) = open() else { return Vec::new() };
     let mut names = Vec::new();
     for format in EnumFormats::new().take(MAX_FORMATS) {
         let name = raw::format_name_big(format);
-        let mime = mime(format, name.as_deref());
+        let custom = name
+            .as_deref()
+            .and_then(|name| state.names.iter().find(|(_, registered)| registered.eq_ignore_ascii_case(name)))
+            .map(|(mime, _)| mime.as_str());
+        let mime = custom.or_else(|| mime(format, name.as_deref()));
         names.extend(name);
         if let Some(mime) = mime
             && !names.iter().any(|offered| offered == mime)

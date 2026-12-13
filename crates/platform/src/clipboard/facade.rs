@@ -129,17 +129,28 @@ impl Clipboard {
 
     /// As [`read`](Self::read), with its limits and gates, but the slow part of the read is the returned closure,
     /// which runs off the UI thread. A flavour over its limit, found only once the closure has made it, is `None`.
+    /// When a run's closure reads nothing, the closure goes on to the closures of the runs after it.
     pub fn read_later(&mut self, mimes: &[&str]) -> Result<Option<LaterRead>, ClipboardError> {
-        let mut found = None;
-        for run in runs(mimes) {
-            if let Some(make) = self.backend.read_later(run, read_limit(&self.limits, self.custom_bytes, run))? {
-                found = Some(make);
-                break;
-            }
+        let makes = self.acquire(mimes, |backend, run, limit| backend.read_later(run, limit))?;
+        if makes.is_empty() {
+            return Ok(None);
         }
-        let Some(make) = found else { return Ok(None) };
         let (limits, custom) = (self.limits, self.custom_bytes);
-        Ok(Some(Box::new(move || make().filter(|flavor| flavor.data.len() as u64 <= read_limit(&limits, custom, &[&*flavor.mime])))))
+        Ok(Some(Box::new(move || {
+            for make in makes {
+                let make = match make {
+                    Ok(make) => make,
+                    Err(error) => {
+                        log::warn!("clipboard read failed: {error}");
+                        continue;
+                    }
+                };
+                if let Some(flavor) = make() {
+                    return (flavor.data.len() as u64 <= read_limit(&limits, custom, &[&*flavor.mime])).then_some(flavor);
+                }
+            }
+            None
+        })))
     }
 
     /// As [`read_later`](Self::read_later), but the closure returns the read's error (a busy clipboard, an OS
@@ -147,22 +158,21 @@ impl Clipboard {
     /// [`ClipboardError::TooLarge`], as in [`read`](Self::read). On the system clipboard a bitmap the offer lists is
     /// decoded in the closure.
     pub fn try_read_later(&mut self, mimes: &[&str]) -> Result<Option<TryLaterRead>, ClipboardError> {
-        let mut found = None;
-        for run in runs(mimes) {
-            if let Some(make) = self.backend.try_read_later(run, read_limit(&self.limits, self.custom_bytes, run))? {
-                found = Some(make);
-                break;
-            }
+        let makes = self.acquire(mimes, |backend, run, limit| backend.try_read_later(run, limit))?;
+        if makes.is_empty() {
+            return Ok(None);
         }
-        let Some(make) = found else { return Ok(None) };
         let (limits, custom) = (self.limits, self.custom_bytes);
         Ok(Some(Box::new(move || {
-            let Some(flavor) = make()? else { return Ok(None) };
-            let cap = read_limit(&limits, custom, &[&*flavor.mime]);
-            if flavor.data.len() as u64 > cap {
-                return Err(ClipboardError::TooLarge { limit: cap });
+            for make in makes {
+                let Some(flavor) = make?()? else { continue };
+                let cap = read_limit(&limits, custom, &[&*flavor.mime]);
+                if flavor.data.len() as u64 > cap {
+                    return Err(ClipboardError::TooLarge { limit: cap });
+                }
+                return Ok(Some(flavor));
             }
-            Ok(Some(flavor))
+            Ok(None)
         })))
     }
 
@@ -170,23 +180,43 @@ impl Clipboard {
     /// An observation larger than [`ClipboardLimits::text_bytes`] is unavailable.
     pub fn try_read_later_with_text(&mut self, mimes: &[&str]) -> Result<Option<TryLaterReadWithText>, ClipboardError> {
         let (limits, custom) = (self.limits, self.custom_bytes);
-        let mut found = None;
+        let makes = self.acquire(mimes, |backend, run, limit| backend.try_read_later_with_text(run, limit, limits.text_bytes))?;
+        if makes.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(move || {
+            for make in makes {
+                let Some(mut read) = make?()? else { continue };
+                let cap = read_limit(&limits, custom, &[&*read.flavor.mime]);
+                if read.flavor.data.len() as u64 > cap {
+                    return Err(ClipboardError::TooLarge { limit: cap });
+                }
+                read.text = read.text.filter(|text| text.len() as u64 <= limits.text_bytes);
+                return Ok(Some(read));
+            }
+            Ok(None)
+        })))
+    }
+
+    /// The deferred reads of `mimes`, one per run ([`runs`]) the backend gave one for, each acquired under its run's
+    /// own limit, in order. A deferred read may still read nothing, so the runs after the first that gives one are
+    /// acquired too, for the closure to fall back on. An acquisition error before any run gives a read is the
+    /// call's error; one after it is kept in its place, for the closure to return if it gets that far.
+    fn acquire<T>(
+        &mut self,
+        mimes: &[&str],
+        mut get: impl FnMut(&mut dyn ClipboardBackend, &[&str], u64) -> Result<Option<T>, ClipboardError>,
+    ) -> Result<Vec<Result<T, ClipboardError>>, ClipboardError> {
+        let mut makes = Vec::new();
         for run in runs(mimes) {
-            if let Some(make) = self.backend.try_read_later_with_text(run, read_limit(&limits, custom, run), limits.text_bytes)? {
-                found = Some(make);
-                break;
+            match get(&mut *self.backend, run, read_limit(&self.limits, self.custom_bytes, run)) {
+                Ok(Some(make)) => makes.push(Ok(make)),
+                Ok(None) => {}
+                Err(error) if makes.is_empty() => return Err(error),
+                Err(error) => makes.push(Err(error)),
             }
         }
-        let Some(make) = found else { return Ok(None) };
-        Ok(Some(Box::new(move || {
-            let Some(mut read) = make()? else { return Ok(None) };
-            let cap = read_limit(&limits, custom, &[&*read.flavor.mime]);
-            if read.flavor.data.len() as u64 > cap {
-                return Err(ClipboardError::TooLarge { limit: cap });
-            }
-            read.text = read.text.filter(|text| text.len() as u64 <= limits.text_bytes);
-            Ok(Some(read))
-        })))
+        Ok(makes)
     }
 
     /// Whether the clipboard can be read at any time; `false` where it can be read only inside a paste event (the
