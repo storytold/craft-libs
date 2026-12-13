@@ -327,7 +327,8 @@ fn segment(l: &mut Lex, c: u8, base: Vec2, p: &mut BezPath, state: &mut PathStat
                 from: state.current,
                 to: e,
                 radii: Vec2::new(rx, ry),
-                x_rotation: rot.rem_euclid(360.0).to_radians(),
+                // A signed turn preserves tiny negative rotations.
+                x_rotation: (rot % 360.0).to_radians(),
                 large_arc: large,
                 sweep,
             };
@@ -355,9 +356,9 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
 
     // Exact quarter turns keep an axis-aligned chord on its axis even when the other radius is tiny.
     let (sin, cos) = match arc.x_rotation {
-        FRAC_PI_2 => (1.0, 0.0),
-        PI => (0.0, -1.0),
-        angle if angle == 3.0 * FRAC_PI_2 => (-1.0, 0.0),
+        angle if angle == FRAC_PI_2 || angle == -3.0 * FRAC_PI_2 => (1.0, 0.0),
+        angle if angle.abs() == PI => (0.0, -1.0),
+        angle if angle == -FRAC_PI_2 || angle == 3.0 * FRAC_PI_2 => (-1.0, 0.0),
         angle => angle.sin_cos(),
     };
     let half_chord = arc.from.to_vec2() * 0.5 - arc.to.to_vec2() * 0.5;
