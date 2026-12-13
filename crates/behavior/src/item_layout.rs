@@ -556,12 +556,20 @@ pub struct TileLayout {
     pub width: f32,
     /// A column count the user set, which replaces the count the width allows.
     pub fixed_columns: Option<usize>,
+    /// The number of tiles the content keeps height for, when there are fewer.
+    pub room_for: usize,
 }
 
 impl TileLayout {
     /// One tile of `tile` per entry of `source`, `gap` apart, wrapping at `width`.
     pub fn new<K>(source: &dyn DisplayOrder<K>, width: f32, tile: Vec2, gap: f32) -> Self {
-        Self { tile, gap, count: source.len(), width, fixed_columns: None }
+        Self { tile, gap, count: source.len(), width, fixed_columns: None, room_for: 0 }
+    }
+
+    /// Keeps the content as tall as the rows of `tiles` tiles, so it does not grow while a shorter list fills up.
+    pub fn room_for(mut self, tiles: usize) -> Self {
+        self.room_for = tiles;
+        self
     }
 
     /// Exactly `columns` tiles per row, whatever the width (a user setting; at least one).
@@ -589,7 +597,7 @@ impl TileLayout {
 
 impl ItemLayout for TileLayout {
     fn content_size(&self) -> ScrollPos {
-        let rows = self.rows() as f64;
+        let rows = self.count.max(self.room_for).div_ceil(self.columns()) as f64;
         let height = if rows == 0.0 { 0.0 } else { rows * f64::from(self.pitch().y) - f64::from(self.gap) };
         ScrollPos { x: f64::from(self.width), y: height }
     }

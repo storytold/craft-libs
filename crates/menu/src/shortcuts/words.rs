@@ -141,6 +141,8 @@ craft_ui::words! {
         // Sets.
         set: "keyboardShortcuts.set" = "Set:";
         modified: "keyboardShortcuts.modified" = "(modified)";
+        set_modified: template "keyboardShortcuts.setModified" = "{set} (modified)";
+        set_copy: template "keyboardShortcuts.setCopy" = "{set} Copy";
         new_set_more: "keyboardShortcuts.newSetMore" = "New Set…";
         rename_more: "keyboardShortcuts.renameMore" = "Rename…";
         delete: "keyboardShortcuts.delete" = "Delete";

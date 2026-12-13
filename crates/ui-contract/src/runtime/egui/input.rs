@@ -81,7 +81,6 @@ impl HeldInput {
     }
 
     /// Whether events wait for the next frame.
-    #[cfg(feature = "testing")]
     pub(crate) fn holds(&self) -> bool {
         !self.events.is_empty()
     }
@@ -427,7 +426,7 @@ pub(crate) struct PointerRelease {
     pub synthesized: bool,
 }
 
-const ALL_BUTTONS: [egui::PointerButton; 5] = [
+pub(crate) const ALL_BUTTONS: [egui::PointerButton; 5] = [
     egui::PointerButton::Primary,
     egui::PointerButton::Secondary,
     egui::PointerButton::Middle,
@@ -1031,6 +1030,18 @@ pub(crate) fn push_release(input: &mut RawInput, button: egui::PointerButton, po
     input.events.push(Event::PointerButton { pos, button, pressed: false, modifiers: egui::Modifiers::NONE });
 }
 
+/// Whether `event` changes which keys the window holds: a key event or a focus change.
+pub(crate) fn moves_keys(event: &Event) -> bool {
+    matches!(event, Event::Key { .. } | Event::WindowFocused(_))
+}
+
+/// The release of the key held as `physical` that types `typed`, with the modifiers held in `viewport`.
+pub(crate) fn key_release(ctx: &Context, viewport: ViewportId, physical: Key, typed: Option<Key>) -> Arrived {
+    let modifiers = ctx.input_for(viewport, |state| state.modifiers);
+    let event = Event::Key { key: typed.unwrap_or(physical), physical_key: Some(physical), pressed: false, repeat: false, modifiers };
+    Arrived { event, at: None, reported: None }
+}
+
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last
 /// position any pointer event named.
 pub(crate) fn follow_buttons(events: &[Event], down: &mut Vec<egui::PointerButton>, last: &mut Option<Pos2>) {
@@ -1276,9 +1287,9 @@ pub(crate) fn button_down(ctx: &Context) -> bool {
     ctx.input(|input| input.pointer.any_down())
 }
 
-/// Where the press that is held down began, while a button is down.
-pub(crate) fn held_press_origin(ctx: &Context) -> Option<Pos2> {
-    ctx.input(|input| if input.pointer.any_down() { input.pointer.press_origin() } else { None })
+/// Whether a pointer button went down in this pass and where the press held down began, while a button is down.
+pub(crate) fn held_press_read(ctx: &Context) -> (bool, Option<Pos2>) {
+    ctx.input(|input| (input.pointer.any_pressed(), if input.pointer.any_down() { input.pointer.press_origin() } else { None }))
 }
 
 /// A plain Left or Right arrow press reached egui this pass, with no modifier held.

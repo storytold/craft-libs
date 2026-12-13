@@ -118,6 +118,37 @@ fn a_keyed_title_names_the_title_that_opens_its_menu() {
     assert!(fixture.by_label("Cut").is_some() && fixture.by_label("New").is_none(), "the keyed title opened its own menu");
 }
 
+/// A move from the menu body directly onto another title switches on that very frame.
+#[trial]
+fn a_pointer_moves_from_an_open_menu_to_another_title_in_one_event() {
+    use craft_ui::testing::pointer;
+
+    let mut rig = rig(Direction::Ltr);
+    rig.fixture.os(Os::Windows).settle();
+    let file = rig.fixture.by_label("File").expect("the File title");
+    let edit = rig.fixture.by_label("Edit").expect("the Edit title");
+    rig.fixture.click(&file);
+    rig.fixture.settle();
+    let save = rig.fixture.by_label("Save").expect("the File menu's Save row");
+    rig.fixture.frame(vec![pointer::moved(save.center())]).settle();
+    assert!(rig.open("Save") && !rig.open("Cut"), "the pointer in File leaves File open");
+    rig.fixture.frame(vec![pointer::moved(edit.center())]);
+    assert!(rig.open("Cut") && !rig.open("Save"), "one move onto Edit switches from File to Edit");
+}
+
+/// A pointer left on Edit does not steal a menu opened with the keyboard.
+#[trial]
+fn a_stationary_pointer_does_not_switch_a_menu_opened_from_the_keyboard() {
+    use craft_ui::testing::pointer;
+
+    let mut rig = rig(Direction::Ltr);
+    rig.fixture.os(Os::Windows).settle();
+    let edit = rig.fixture.by_label("Edit").expect("the Edit title");
+    rig.fixture.frame(vec![pointer::moved(edit.center())]).settle();
+    rig.fixture.key(Key::F, Modifiers::ALT).settle();
+    assert!(rig.open("Save") && !rig.open("Cut"), "Alt+F leaves File open while the pointer rests on Edit");
+}
+
 /// A menu a title click opened takes the letter a row marks: the row runs and the run closes the menu.
 #[trial]
 fn a_letter_runs_the_row_it_marks_in_a_menu_a_title_click_opened() {
@@ -667,6 +698,109 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
         assert!(!fixture.texts().iter().any(|run| run.text == "Gaussian Blur"), "Escape finishes closing the submenu");
         assert!(fixture.by_label("Blur").is_some(), "Escape leaves the parent menu open");
     }
+}
+
+#[trial]
+fn leaving_a_submenu_fades_its_text_with_its_surface() {
+    use craft_behavior::MotionMode;
+    use craft_ui::display::Divider;
+    use craft_ui::menu::Menu;
+    use craft_ui::runtime::env::Scale;
+    use craft_ui::testing::pointer;
+    use egui::Shape;
+    use egui::epaint::{Mesh, TessellationOptions, Tessellator};
+
+    let mut mismatched = Vec::new();
+    let cases = [(MotionMode::Full, false), (MotionMode::Full, true), (MotionMode::Off, false), (MotionMode::Off, true)];
+    for (motion, from_child) in cases {
+        let mut fixture = Fixture::new(|ui| {
+            let titles = vec![MenuTitle::new("File", |ui| {
+                Menu::submenu_row(ui, "Open Recent", |ui, _| {
+                    MenuItem::new("Preferences review.pdf").show(ui);
+                    Divider::horizontal().show(ui);
+                    MenuItem::new("Clear Recent Files").show(ui);
+                });
+                MenuItem::new("Pin folder to Home…").show(ui);
+            })];
+            MenuBar::new("Main menu", titles).show(ui);
+        });
+        fixture.os(Os::Windows).room(egui::vec2(480.0, 320.0)).scale(Scale::new(1.25)).motion(motion).settle();
+        let file = fixture.by_label("File").expect("the File title");
+        fixture.click(&file).settle();
+        let recent = fixture.by_label("Open Recent").expect("the submenu row");
+        let pin = fixture.by_label("Pin folder to Home…").expect("the plain row below it");
+        fixture.frame(vec![pointer::moved(recent.center())]).advance(0.25).idle(1);
+        let report = fixture.by_label("Preferences review.pdf").expect("the submenu is open");
+        if from_child {
+            fixture.frame(vec![pointer::moved(report.center())]);
+        }
+        let open_shapes = fixture.frame_shapes();
+        let popup = open_shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(surface)
+                    if surface.rect.left() >= pin.rect.right()
+                        && surface.rect.contains(report.center())
+                        && surface.corner_radius != egui::CornerRadius::ZERO
+                        && surface.blur_width == 0.0 =>
+                {
+                    Some(surface.rect)
+                }
+                _ => None,
+            })
+            .expect("the open submenu paints its surface");
+        let paint = |shapes: &[Shape]| {
+            let surface = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Rect(surface)
+                        if surface.rect.left() >= pin.rect.right()
+                            && surface.rect.intersects(popup)
+                            && surface.corner_radius != egui::CornerRadius::ZERO
+                            && surface.blur_width == 0.0 =>
+                    {
+                        Some((surface.fill.a(), surface.rect))
+                    }
+                    _ => None,
+                })
+                .max_by_key(|(alpha, _)| *alpha)
+                .unwrap_or((0, egui::Rect::NOTHING));
+            let text = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Text(text) if text.galley.text() == "Preferences review.pdf" => {
+                        let mut mesh = Mesh::default();
+                        let mut tessellator = Tessellator::new(text.galley.pixels_per_point, TessellationOptions::default(), [1, 1], Vec::new());
+                        tessellator.tessellate_shape(shape.clone(), &mut mesh);
+                        mesh.vertices.iter().map(|vertex| vertex.color.a()).max()
+                    }
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0);
+            (f32::from(surface.0), f32::from(text), surface.1)
+        };
+        let (open_surface, open_text, open_rect) = paint(&open_shapes);
+        assert!(open_surface > 0.0 && open_text > 0.0, "the open submenu paints its contents and surface");
+
+        let mut shapes = fixture.frame_shapes_with(vec![pointer::moved(pin.center())]);
+        let mut faded = false;
+        for frame in 0..10 {
+            let (surface, text, rect) = paint(&shapes);
+            if (surface / open_surface - text / open_text).abs() > 0.04 {
+                mismatched.push((motion, from_child, frame, surface / open_surface, text / open_text));
+            }
+            if surface > 0.0 {
+                assert_eq!(rect, open_rect, "the submenu keeps its frame while fading");
+            }
+            faded |= surface > 0.0 && surface < open_surface;
+            fixture.advance(0.035);
+            shapes = fixture.frame_shapes();
+        }
+        assert_eq!(faded, motion == MotionMode::Full, "the submenu respects the motion preference");
+        assert_eq!(paint(&shapes), (0.0, 0.0, egui::Rect::NOTHING), "the submenu is gone after the transition");
+    }
+    assert!(mismatched.is_empty(), "submenu text and surface fade together (motion, from child, frame, surface, text): {mismatched:?}");
 }
 
 /// A menu bar in a memoized view underlines its mnemonics while Alt is held: the modifiers it paints by are a tracked

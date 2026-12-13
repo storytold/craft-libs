@@ -31,6 +31,15 @@ pub fn resolve_columns(columns: &[ColumnWidth], content: &[f32], room: f32, gap:
     widths
 }
 
+/// Whether a `Fill` column measured more than its share of what the fill columns took together, after keeping each
+/// column's declared least and sharing the rest by weight as the real run does.
+pub fn squeezes(columns: &[ColumnWidth], took: &[f32]) -> bool {
+    let mut shares: Vec<f32> = (0..columns.len()).map(|i| took.get(i).copied().unwrap_or(0.0)).collect();
+    keep_fill_least(columns, &mut shares, |i| columns[i].least());
+    // Half a point: less than a pixel shows at any scale the box runs.
+    columns.iter().zip(took).zip(shares).any(|((kind, took), share)| matches!(kind, ColumnWidth::Fill { .. }) && *took > share + 0.5)
+}
+
 /// What a `Grid` pass measured: the widest child per column and the tallest per row, and the least each column
 /// takes when the grid asked its columns for it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -114,9 +123,10 @@ impl GridCursor {
 
     /// A cursor for a measuring run under a body sized from its content: each `Fill` column of `columns` is placed
     /// as a `Content` column, taking the width its cells take, while the room of the cells after it stays what the
-    /// fill column leaves them. `last` gives the rows and the columns' least.
+    /// fill column leaves them. Each fill column keeps its declared least. `last` gives the rows and the columns' least.
     pub fn sized_by_content(flow: Flow, columns: &[ColumnWidth], gap: Vec2, last: &GridMeasure) -> Self {
-        let mut cursor = Self::new(flow, &as_content(columns), gap, &GridMeasure::new(Vec::new(), last.rows.clone()).with_least(last.least.clone()));
+        let least = columns.iter().enumerate().map(|(i, kind)| last.least.get(i).copied().unwrap_or(0.0).max(kind.least())).collect();
+        let mut cursor = Self::new(flow, &as_content(columns), gap, &GridMeasure::new(Vec::new(), last.rows.clone()).with_least(least));
         cursor.fills = columns.iter().map(|kind| matches!(kind, ColumnWidth::Fill { .. })).collect();
         cursor
     }
@@ -347,6 +357,34 @@ mod tests {
     fn row_widths(columns: &[ColumnWidth], last: &GridMeasure) -> Vec<f32> {
         let mut cursor = GridCursor::new(flow(false), columns, Vec2::ZERO, last);
         columns.iter().map(|_| cursor.cell(Vec2::new(10.0, 10.0)).width()).collect()
+    }
+
+    /// Keeping a declared least squeezes the other fill column even when their measured widths and weights match.
+    #[test]
+    fn a_declared_least_can_squeeze_an_equal_weight_fill_column() {
+        let took = [100.0, 100.0];
+        let balanced = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+        let columns = [ColumnWidth::fill_at_least(1.0, 150.0), ColumnWidth::fill(1.0)];
+        assert!(!squeezes(&balanced, &took), "equal shares hold the measured cells");
+        assert!(squeezes(&columns, &took), "keeping the first column's declared least narrows the second below its measured width");
+        assert!(!squeezes(&columns, &[columns[0].least(), took[1]]), "the declared least and the other cell fit together");
+    }
+
+    /// A content-sized cursor reserves declared and measured least widths before placing the next column.
+    #[test]
+    fn a_content_sized_fill_column_keeps_its_declared_least_beside_the_other_column() {
+        let columns = [ColumnWidth::fill_at_least(1.0, 150.0), ColumnWidth::fill(1.0)];
+        let size = Vec2::new(100.0, 10.0);
+        for last in [GridMeasure::default(), GridMeasure::default().with_least(vec![0.0, 110.0])] {
+            let flow = flow(false);
+            let mut cursor = GridCursor::sized_by_content(flow, &columns, Vec2::ZERO, &last);
+            let first = cursor.cell(size);
+            let second = cursor.cell(size);
+            assert!(first.width() >= columns[0].least(), "the first column keeps its declared least");
+            assert!(second.width() >= size.x.max(last.least.get(1).copied().unwrap_or(0.0)), "the second column keeps its cells' least");
+            assert!(first.right() <= second.left(), "the columns stand beside each other without overlapping");
+            assert!(flow.rect().contains_rect(first) && flow.rect().contains_rect(second), "both columns fit inside the grid");
+        }
     }
 
     #[test]

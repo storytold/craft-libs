@@ -1,11 +1,10 @@
 //! What the system clipboard offers and how it is written, per platform.
 //!
-//! arboard writes the bitmap, or the HTML with its text, or the text, on every desktop platform.
-//! What it can't hold goes beside it where the platform lets a second writer add formats: on
+//! Each platform publishes the primary bitmap, HTML with text, text, or file list.
+//! Extra formats go beside it where the platform supports a second writer: on
 //! Windows and macOS RTF, MathML, SVG, PDF (macOS only: Windows has no standard PDF format) and
 //! (beside a bitmap) PNG and HTML, after arboard's write; on Wayland everything in one offer. On
-//! X11 arboard owns the selection and serves only its own targets, so a copy there carries text
-//! and HTML, or the bitmap, alone. Reading another program's RTF, SVG and PDF works on all four
+//! X11 a native offer serves text and HTML, the bitmap as PNG, or a prepared file list. Reading another program's RTF, SVG and PDF works on all four
 //! (PDF except on Windows), and the PNG a write added beside its bitmap reads back on Windows,
 //! macOS and Wayland.
 
@@ -31,6 +30,7 @@ use std::borrow::Cow;
 
 use super::backend::{Decode, system_error};
 use super::convert::{parse_uri_list, rgba8_image};
+use super::facade::image_signature;
 use super::types::{ClipboardError, ClipboardImage, EMF, EPS, Flavor, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
 
 #[cfg(target_os = "linux")]
@@ -38,7 +38,7 @@ pub(super) type WaylandClient = std::sync::Arc<craft_wayland::clipboard::Wayland
 #[cfg(not(target_os = "linux"))]
 pub(super) type WaylandClient = ();
 
-/// The platform's offer state: the cached X11 `TARGETS` connection and the macOS change count recorded at a write.
+/// The platform's cached clipboard readers and ownership state.
 pub(super) struct Offer {
     state: platform::State,
 }
@@ -47,6 +47,25 @@ impl Offer {
     /// An offer with nothing cached.
     pub(super) fn new() -> Self {
         Self { state: platform::State::new() }
+    }
+
+    /// Marks this offer as running off the UI thread (for `try_read_later`), allowing longer
+    /// incremental X11 reads.
+    pub(super) fn set_deferred(&mut self, deferred: bool) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.state.set_deferred(deferred);
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        let _ = deferred;
+    }
+
+    pub(super) fn begin_read(&mut self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.state.begin_read();
+    }
+
+    pub(super) fn end_read(&mut self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.state.end_read();
     }
 
     pub(super) fn attach_wayland_display<D>(&mut self, display: std::sync::Arc<D>)
@@ -117,7 +136,7 @@ struct Plan<'a> {
     encoded: Vec<Encoded<'a>>,
 }
 
-/// Which of a plan's shapes a write takes: arboard holds a bitmap, rich text or a file list, one of them.
+/// Which of a plan's shapes a write takes: a bitmap, rich text or a file list, one of them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Primary {
     Picture,
@@ -171,8 +190,8 @@ impl<'a> Plan<'a> {
     }
 }
 
-/// arboard's part of a write: the bitmap, else the HTML with its text, else the text. Answers
-/// the index of the flavour it wrote and the shape it took.
+/// The primary bitmap, HTML with text, text, or file list written through the handle.
+/// Returns the index and kind of the content written.
 fn arboard_write(handle: &mut arboard::Clipboard, plan: &Plan<'_>) -> Result<(usize, Primary), ClipboardError> {
     match plan.primary().ok_or(ClipboardError::NoFormat)? {
         Primary::Picture => {
@@ -202,28 +221,46 @@ fn arboard_write(handle: &mut arboard::Clipboard, plan: &Plan<'_>) -> Result<(us
     }
 }
 
-/// Every flavour the platform can hold through `arboard`, tagged with `owner`; the index of the
-/// first one written. On Unix/Linux, `try_wayland_write` already attempted native Wayland before
-/// falling back here.
+/// What [`write`] or [`try_wayland_write`] put on the clipboard: the index of the first flavour
+/// written and, for a bitmap write, the [`image_signature`] of its pixels.
+pub(super) struct WrittenOffer {
+    pub(super) index: usize,
+    pub(super) image_signature: Option<u64>,
+}
+
+fn picture_signature(plan: &Plan<'_>) -> Option<u64> {
+    match plan.primary() {
+        Some(Primary::Picture) => plan.picture.as_ref().map(|picture| {
+            let pixels = &picture.pixels;
+            image_signature(pixels.width, pixels.height, &pixels.rgba)
+        }),
+        _ => None,
+    }
+}
+
+/// Writes the primary content and any additional formats this platform supports.
+/// On Unix, `try_wayland_write` already attempted native Wayland before this fallback.
 pub(super) fn write(
     handle: &mut arboard::Clipboard,
     offer: &mut Offer,
     flavors: &[Flavor],
     decode: Option<&Decode>,
     owner: &[u8],
-) -> Result<usize, ClipboardError> {
+) -> Result<WrittenOffer, ClipboardError> {
     if flavors.is_empty() {
         offer.state.forget();
         handle.clear().map_err(system_error)?;
-        return Ok(0);
+        return Ok(WrittenOffer { index: 0, image_signature: None });
     }
+    let plan = Plan::new(flavors, decode);
     #[cfg(all(unix, not(target_os = "macos")))]
-    {
+    let index = {
         let _ = owner;
-        platform::write_arboard(handle, &mut offer.state, &Plan::new(flavors, decode))
-    }
+        platform::write_arboard(handle, &mut offer.state, &plan)?
+    };
     #[cfg(not(all(unix, not(target_os = "macos"))))]
-    platform::write(handle, &mut offer.state, &Plan::new(flavors, decode), owner)
+    let index = platform::write(handle, &mut offer.state, &plan, owner)?;
+    Ok(WrittenOffer { index, image_signature: picture_signature(&plan) })
 }
 
 /// Whether the regular Wayland `wl_data_device` backend is active on this offer.
@@ -244,17 +281,20 @@ pub(super) fn try_wayland_write(
     flavors: &[Flavor],
     decode: Option<&Decode>,
     owner: &[u8],
-) -> Option<Result<usize, ClipboardError>> {
+) -> Option<Result<WrittenOffer, ClipboardError>> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         if flavors.is_empty() {
             if let Some(result) = platform::clear_wayland_data_device(&mut offer.state) {
                 offer.state.forget();
-                return Some(result.map(|()| 0));
+                return Some(result.map(|()| WrittenOffer { index: 0, image_signature: None }));
             }
             return None;
         }
-        platform::try_wayland_write(&mut offer.state, &Plan::new(flavors, decode), owner)
+        let plan = Plan::new(flavors, decode);
+        let signature = picture_signature(&plan);
+        platform::try_wayland_write(&mut offer.state, &plan, owner)
+            .map(|result| result.map(|index| WrittenOffer { index, image_signature: signature }))
     }
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     {

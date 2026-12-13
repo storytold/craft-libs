@@ -143,6 +143,37 @@ fn materialcraft_hover_and_pressed_accents_follow_its_teal() {
     }
 }
 
+/// VectorCraft's Classic themes select text in a field with a fill that stands out from the field (at least 1.5:1
+/// against it, where the shared derivation gives about 1.3:1) and keeps the selected text readable on it. Other apps
+/// keep the theme's own selection.
+#[test]
+fn vectorcraft_classic_text_selection_stands_out_from_the_field() {
+    for id in ["craft.artcraft", "craft.pro", "craft.pro-light-gray"] {
+        let theme = builtins().iter().find(|theme| theme.id.as_str() == id).unwrap();
+        let app = theme.apps.keys().find(|app| app.as_str() == "vectorcraft").unwrap();
+        let other = theme.apps.keys().find(|app| app.as_str() == "photocraft").unwrap();
+        let modes = match theme.variants {
+            Variants::Both => vec![Mode::Light, Mode::Dark],
+            Variants::LightOnly => vec![Mode::Light],
+            Variants::DarkOnly => vec![Mode::Dark],
+        };
+        for mode in modes {
+            for contrast in [Contrast::Standard, Contrast::High] {
+                let appearance = Appearance { mode, contrast, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+                let tokens = resolve(theme, appearance, Some(app)).tokens;
+                let field = tokens.color(ColorToken::SurfaceSunken);
+                let shown = over(tokens.color(ColorToken::StateTextSelection), field);
+                let apart = contrast_ratio(shown, field);
+                assert!(apart >= 1.5, "{id} {mode:?} {contrast:?}: the selection against the field: {apart:.2}, field={field:?}, shown={shown:?}");
+                let ink = contrast_ratio(tokens.color(ColorToken::StateTextSelectionInk), shown);
+                assert!(ink >= text_contrast_min(contrast), "{id} {mode:?} {contrast:?}: selected text: {ink:.2}");
+                let (plain, others) = (resolve(theme, appearance, None).tokens, resolve(theme, appearance, Some(other)).tokens);
+                assert_eq!(others.color(ColorToken::StateTextSelection), plain.color(ColorToken::StateTextSelection), "{id} {mode:?}");
+            }
+        }
+    }
+}
+
 /// FilmCraft's dark Studio draws its info tone in its own blue accent family, as its production event glyphs were, not
 /// in the theme's lavender info seed; its info ink stays readable on the panel and its solid carries text.
 #[test]

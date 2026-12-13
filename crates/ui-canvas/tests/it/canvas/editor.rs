@@ -238,6 +238,9 @@ fn inactive_edits_disable_cut_and_let_undo_and_redo_fall_through_to_app_state() 
     assert!(focus::has(fixture.ctx(), canvas_id), "the Undo button press keeps focus on the canvas");
 
     inactive.set(EditSet::NONE.with(EditCommand::Undo).with(EditCommand::Redo));
+    // The canvas shows the new option in the first frame; the Cut button, shown before it, reads the resolved command a
+    // frame later. Nothing asks for that frame (the option is not an input), so the test draws it.
+    fixture.frame(Vec::new());
     fixture.settle();
     assert!(resolve(fixture.ctx(), EditCommands::Cut).enabled, "removing Cut from inactive_edits enables Cut");
     assert!(!fixture.tree().is_disabled(cut_id), "the Cut button enables once Cut is active on the editor");

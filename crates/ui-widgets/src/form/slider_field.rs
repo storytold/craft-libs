@@ -103,8 +103,17 @@ pub struct SliderField<'a> {
     #[prop(quantity = "step")]
     step: Option<f64>,
     /// The decimal places retained and shown for typed values (at most 12), independently of the step; typing no longer snaps to it.
+    /// The slider's accessible value text shows them too, where the field's own look does.
     #[prop]
     typed_decimals: Option<usize>,
+    /// Typed numbers stay in the number field until it commits ([`NumberField::commit_typed`]), as they do while they
+    /// snap to the step. Off by default: a number with `typed_decimals` applies as it is typed.
+    #[prop]
+    commit_typed: bool,
+    /// The number field's keys, step buttons and wheel move by whole steps whatever `typed_decimals` it shows
+    /// ([`NumberField::whole_steps`]). Off by default: Alt steps a tenth where the decimals show it.
+    #[prop(flag)]
+    whole_steps: bool,
     /// Preserve finite f32 numbers in the numeric child instead of its decimal step grid.
     #[prop]
     round_trip_f32: bool,
@@ -146,7 +155,7 @@ pub struct SliderField<'a> {
     /// step stay in `lengths.stored`, and the number field shows and reads the value in `lengths.shown`, at that unit's
     /// own decimals. A set `step` is in `lengths.stored`: the field steps by it converted to `lengths.shown` and snaps
     /// typed values to it unless `typed_decimals` is set; without a `step` the field keeps the shown unit's own step.
-    /// `typed_decimals`, `field_decimals` and `unit_kind` then apply to the slider only. A `number_codec` reads and
+    /// `typed_decimals` then has no other effect, and `field_decimals` and `unit_kind` have none. A `number_codec` reads and
     /// writes the field's text in `lengths.shown`, and `scrub_step` is a rate in `lengths.shown`. A `key_policy`
     /// amount is in `lengths.stored`.
     #[prop]
@@ -205,6 +214,8 @@ pub struct SliderField<'a> {
     out_of_range: Option<RangeAlert>,
     /// The field refused a typed entry that is not a number this pass, which `finish` reports.
     rejected: bool,
+    /// The field's emptied entry of this pass, which `finish` reports.
+    emptied: Option<RangeAlert>,
 }
 
 /// What a slider field reports: the edit of its value and its field's range alert.
@@ -217,6 +228,9 @@ pub struct SliderFieldOutput {
     pub out_of_range: Option<RangeAlert>,
     /// Enter committed text in the field that is not a number, in that pass; the value stays.
     pub rejected: bool,
+    /// The field's text was emptied and committed (Enter, Tab, focus loss), in that pass; the value stays. The alert
+    /// words the field's range, with `typed` and `kept` the value kept.
+    pub emptied: Option<RangeAlert>,
 }
 
 impl Deref for SliderFieldOutput {
@@ -253,6 +267,8 @@ impl<'a> SliderField<'a> {
             number_codec: None,
             step: None,
             typed_decimals: None,
+            commit_typed: false,
+            whole_steps: false,
             round_trip_f32: false,
             wraps: false,
             field_decimals: FieldDecimals::Look,
@@ -281,6 +297,7 @@ impl<'a> SliderField<'a> {
             field_size: Vec2::ZERO,
             out_of_range: None,
             rejected: false,
+            emptied: None,
         }
         .label(label)
     }
@@ -321,6 +338,8 @@ impl<'a> SliderField<'a> {
             number_codec: self.number_codec.clone(),
             step: self.step,
             typed_decimals: self.typed_decimals,
+            commit_typed: self.commit_typed,
+            whole_steps: self.whole_steps,
             round_trip_f32: self.round_trip_f32,
             wraps: self.wraps,
             field_decimals: self.field_decimals,
@@ -368,6 +387,8 @@ struct Look {
     number_codec: Option<NumberCodec>,
     step: Option<f64>,
     typed_decimals: Option<usize>,
+    commit_typed: bool,
+    whole_steps: bool,
     round_trip_f32: bool,
     wraps: bool,
     field_decimals: FieldDecimals,
@@ -458,6 +479,13 @@ impl Look {
         // Exact-float fields retain their numeric step without imposing that grid on the SDR track.
         let slider = match self.set_step().filter(|_| !self.round_trip_f32) {
             Some(step) => slider.step(step),
+            None => slider,
+        };
+        // The slider reads the decimals the field shows. A field with a codec, fixed decimals, a length or exact floats
+        // does not show the typed ones, so its slider keeps the step's.
+        let shows_typed = self.number_codec.is_none() && self.field_decimals == FieldDecimals::Look && self.lengths.is_none() && !self.round_trip_f32;
+        let slider = match self.typed_decimals.filter(|_| shows_typed) {
+            Some(decimals) => slider.text_decimals(decimals.min(12)),
             None => slider,
         };
         let slider = match self.key_policy.filter(|policy| policy.is_valid()) {
@@ -552,6 +580,8 @@ impl Look {
             Some(codec) => field.codec(codec.clone()),
             None => field,
         };
+        let field = field.commit_typed(self.commit_typed);
+        let field = if self.whole_steps { field.whole_steps() } else { field };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };
@@ -715,6 +745,7 @@ impl Component for SliderField<'_> {
         };
         self.out_of_range = typed.out_of_range.clone();
         self.rejected = typed.rejected;
+        self.emptied = typed.emptied.clone();
         let start = *self.range.start();
         cx.adopt(&typed, &start, |value, mine| {
             if let Some(value) = value {
@@ -734,7 +765,7 @@ impl Component for SliderField<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> SliderFieldOutput {
-        SliderFieldOutput { edit: cx.edit_response(), out_of_range: self.out_of_range, rejected: self.rejected }
+        SliderFieldOutput { edit: cx.edit_response(), out_of_range: self.out_of_range, rejected: self.rejected, emptied: self.emptied }
     }
 }
 

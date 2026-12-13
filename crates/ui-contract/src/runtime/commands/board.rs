@@ -8,6 +8,7 @@ use super::{
 use crate::contract::Revision;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
 use crate::runtime::egui::{pass, repaint};
+use crate::runtime::env::Env;
 use crate::runtime::focus::EditSet;
 #[cfg(feature = "testing")]
 use crate::runtime::measure::Resolve;
@@ -2418,6 +2419,8 @@ pub(crate) fn begin(ctx: &Context) {
         check_kept(ctx, viewport);
     }
     let Some((keys, mut matcher)) = taken else { return };
+    let repeat_ids = frame::shortcut_repeat_ids(ctx, viewport);
+    let repeats = repeat_ids.as_deref().map_or_else(|| Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat), |ids| !ids.is_empty());
     let modal_at_start = overlay::any_open(ctx, overlay::OpenFilter::Modal);
     let key_fired = |hit: Hit, target: Option<Id>, time: f64, place: Option<usize>| Fired {
         command: hit.command,
@@ -2527,16 +2530,20 @@ pub(crate) fn begin(ctx: &Context) {
                 fired.extend(held.map(|held| release_fired(held, shortcut.input.mods, time, Some(shortcut.place))));
             }
             FirePhase::Repeat => {
-                // A held key's repeat (`RootEnv::shortcuts_repeat`) runs its chord's command again, on its own: it
-                // completes no double press and settles no wait, and the key a momentary or tool command holds stays
-                // held by its press. The key of a wait or of a hold binding repeats nothing, and a hold binding whose
-                // command is disabled is passed over here as it is at the press.
+                if !repeats {
+                    continue;
+                }
+                // An enabled repeat runs its chord's command again. It neither completes a double press nor settles a
+                // wait. A momentary or tool command keeps the key its press held. A waiting key or a key with an enabled
+                // hold binding does not repeat.
                 let typing = typing_at(shortcut);
                 let hold = hold_of(shortcut, typing).is_some_and(|hold| enabled(&hold.command));
                 if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) || hold {
                     continue;
                 }
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, true, &enabled)));
+                // A refused winner must not fall through to another binding.
+                let tap = tap.filter(|hit| repeat_ids.as_deref().is_none_or(|ids| ids.contains(&hit.command.id)));
                 if let Some(repeated) = tap.and_then(|tap| press(tap, None, time, Some(shortcut.place))) {
                     // A host that reads the keys nothing took (`keys::leftover_events`) leaves this repeat to the command. A
                     // repeat that fires nothing goes the way of its press: the command's while a fired press holds the
