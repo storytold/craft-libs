@@ -362,7 +362,8 @@ fn capabilities_at_the_xml_limit_are_read_and_one_byte_more_is_refused() {
         assert_eq!(xml.len() as u64, size);
         let (scanner, server) = serve(vec![Reply("GET", "/eSCL/ScannerCapabilities", 200, "", xml.into_bytes())]);
         let read = scanner.capabilities();
-        assert_eq!(read.is_ok(), size <= XML_LIMIT, "{size} bytes: {:?}", read.err());
+        // One byte over is the data limit, which the caller can tell from a broken reply.
+        assert_eq!(read.err().map(|e| e.kind()), (size > XML_LIMIT).then_some(ErrorKind::Limit), "{size} bytes");
         server.join().unwrap();
     }
 }
@@ -788,6 +789,60 @@ fn a_resting_scanner_is_not_asked_its_status_and_a_status_fault_starts_no_rest()
     drop(crate::guard::lease(&scanner.device_key()).unwrap());
     let refused = scanner.acquire(&caps, auto, || false, |_| {}).unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::Resting, "{refused}");
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "nothing was asked of the scanner");
+}
+
+#[test]
+fn a_feeder_job_that_scanned_a_page_it_never_sent_is_not_an_empty_feeder() {
+    // The tray read loaded and the scanner took the feeder job. It then reports one image scanned and the tray empty,
+    // but no document arrives: the page is missing, and no glass scan replaces it.
+    let finished = "<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri>\
+                    <JobState>Completed</JobState><ImagesCompleted>1</ImagesCompleted></JobInfo></ScannerStatus>";
+    let (scanner, server) = serve(vec![
+        status("ScannerAdfLoaded"),
+        create(),
+        Reply("GET", NEXT, 404, "", vec![]),
+        Reply("GET", "/eSCL/ScannerStatus", 200, "", finished.as_bytes().to_vec()),
+        Reply("DELETE", JOB, 204, "", vec![]),
+    ]);
+    let auto = Settings { source: Source::AutoDuplex, ..duplex() };
+    let missing = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, || false, |_| {}).unwrap_err();
+    assert_ne!(missing.kind(), ErrorKind::FeederEmpty, "{missing}");
+    assert!(missing.message().contains("1 scanned image"), "{missing}");
+    server.join().unwrap();
+}
+
+#[test]
+fn an_error_while_the_feeder_job_still_runs_is_not_an_empty_feeder() {
+    // The last sheet has left the tray, so it reads empty, but the job is still processing it when a document
+    // request fails: that is the transfer's error, not an empty feeder, and no glass scan follows.
+    let running = "<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri>\
+                   <JobState>Processing</JobState></JobInfo></ScannerStatus>";
+    let (scanner, server) = serve(vec![
+        status("ScannerAdfLoaded"),
+        create(),
+        Reply("GET", NEXT, 500, "", vec![]),
+        Reply("GET", "/eSCL/ScannerStatus", 200, "", running.as_bytes().to_vec()),
+        Reply("DELETE", JOB, 204, "", vec![]),
+    ]);
+    let auto = Settings { source: Source::AutoDuplex, ..duplex() };
+    let failed = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, || false, |_| {}).unwrap_err();
+    assert_ne!(failed.kind(), ErrorKind::FeederEmpty, "{failed}");
+    server.join().unwrap();
+}
+
+#[test]
+fn a_cancel_check_that_panics_before_any_job_starts_no_rest() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    let caps = Capabilities::parse(&caps()).unwrap();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        scanner.acquire(&caps, duplex(), || panic!("the host's cancel check failed"), |_| {})
+    }));
+    assert!(unwound.is_err(), "the callback's panic reaches the caller");
+    // Nothing reached the scanner, so it is free at once, not resting.
+    assert!(crate::guard::lease(&scanner.device_key()).is_ok());
     assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "nothing was asked of the scanner");
 }
 

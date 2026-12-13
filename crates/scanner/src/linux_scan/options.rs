@@ -161,6 +161,9 @@ const COMMON_DPI: [u32; 8] = [75, 100, 150, 200, 300, 400, 600, 1200];
 /// The most whole numbers of an inexactly printed range checked against its grid.
 const GRID_WALK: usize = 65_536;
 
+/// How many of a grid's first values are offered when none of its usual resolutions lie on it.
+const GRID_OFFER: usize = 16;
+
 enum Dpi {
     List(Vec<u32>),
     Range {
@@ -287,7 +290,7 @@ impl Dpi {
         // not lost.
         let mut offer: Vec<u32> = COMMON_DPI.iter().copied().chain(ends.map(|n| n as u32)).filter(|n| values.binary_search(n).is_ok()).collect();
         if offer.is_empty() {
-            offer = values.iter().copied().take(16).collect();
+            offer = values.iter().copied().take(GRID_OFFER).collect();
         }
         Some(Self::Grid { values, offer })
     }
@@ -328,9 +331,13 @@ impl Dpi {
     fn samples(self, mut preferred: Vec<u32>) -> Vec<u32> {
         match self {
             Self::List(values) => values,
-            // The scanner's current value is offered too when it lies on the grid.
+            // The scanner's current value is offered too when it lies on the grid. When another axis or source has
+            // removed every offered value, the grid's first values are offered, so a mode both accept is not lost.
             Self::Grid { values, mut offer } => {
                 offer.extend(preferred.into_iter().filter(|n| values.binary_search(n).is_ok()));
+                if offer.is_empty() {
+                    offer = values.iter().copied().take(GRID_OFFER).collect();
+                }
                 offer.sort_unstable();
                 offer.dedup();
                 offer
@@ -499,6 +506,17 @@ mod tests {
         assert!(opts.dpi().0.contains(&450));
         assert_eq!(opts.geometry().unwrap()[0].1, 216.);
         assert_eq!(Options("--resolution 300dpi [300] [read-only]").dpi(), (vec![300], vec![]));
+    }
+
+    #[test]
+    fn axes_that_share_a_grid_but_no_offered_value_keep_the_mode() {
+        // Both axes accept 203, 207, … 499 dpi, but none of the X grid's offered values lies on the Y steps.
+        let listing = "--resolution 199.5..500.5dpi (in steps of 0.5) [300]\n--y-resolution 199..503dpi (in steps of 4) [199]";
+        let (offered, flags) = Options(listing).dpi();
+        assert!(!offered.is_empty(), "a resolution both axes accept is offered");
+        assert!(offered.iter().all(|n| (200..=500).contains(n) && (n - 199) % 4 == 0), "{offered:?}");
+        assert_eq!(flags, ["--resolution", "--y-resolution"]);
+        assert!(Mode::from_options(Source::Glass, Colour::Gray, vec![], &Options(listing)).is_some());
     }
 
     #[test]

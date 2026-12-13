@@ -677,13 +677,63 @@ fn hand_over(
     folder: tempfile::TempDir,
     lease: &mut Option<guard::Lease>,
     schedule: impl FnOnce(Arc<std::sync::Mutex<Outstanding>>) -> bool,
-    watch: impl FnOnce(Arc<std::sync::Mutex<Outstanding>>),
+    watch: impl FnOnce(Arc<std::sync::Mutex<Outstanding>>) -> std::io::Result<()>,
 ) {
     let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder: Some(folder), lease: lease.take() }));
     if !schedule(pending.clone()) {
         scan.warn("Windows could not report when the job ends, so the scanner stays reserved until it is seen to stop.");
-        watch(pending);
+        if let Err(e) = watch(pending) {
+            scan.warn(&format!("Could not start watching the job ({e}); the next scan checks whether it has stopped."));
+        }
     }
+}
+
+/// How a job's status is read, from whichever thread looks in on it.
+type JobStatus = Arc<dyn Fn() -> windows::core::Result<AsyncStatus> + Send + Sync>;
+
+/// A job Windows did not confirm as stopped and no thread could be started to watch: it keeps its spool folder and the
+/// device's lease until a later scan sees it end, or its watch limit passes.
+struct Unwatched {
+    pending: Arc<std::sync::Mutex<Outstanding>>,
+    status: JobStatus,
+    deadline: Instant,
+}
+
+static UNWATCHED: std::sync::Mutex<Vec<Unwatched>> = std::sync::Mutex::new(Vec::new());
+
+/// Watch `pending`'s job on a thread `builder` makes, releasing it once `status` reports the job ended. If the system
+/// will not start the thread, the job is kept for [`look_in_on_unwatched`] instead, and the error says why.
+fn watch_on(
+    builder: std::thread::Builder,
+    pending: Arc<std::sync::Mutex<Outstanding>>,
+    status: JobStatus,
+    interval: Duration,
+) -> std::io::Result<()> {
+    let deadline = Instant::now() + WATCH_LIMIT;
+    let (watched, read) = (pending.clone(), status.clone());
+    // The thread reads the job's status, so it initializes the Windows Runtime first, for as long as it watches.
+    match builder.spawn(move || {
+        let _runtime = crate::winrt::WinRtThread::enter();
+        watch_until_done(watched, || read(), interval);
+    }) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Unwatched { pending, status, deadline });
+            Err(e)
+        }
+    }
+}
+
+/// Release each unwatched job that has ended or passed its watch limit; the rest keep the device.
+fn look_in_on_unwatched() {
+    let mut jobs = UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    jobs.retain(|job| {
+        let ended = Instant::now() >= job.deadline || matches!((job.status)(), Ok(s) if s != AsyncStatus::Started);
+        if ended {
+            job.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).release();
+        }
+        !ended
+    });
 }
 
 /// How long a watch waits for a job Windows could not report on: past it, the job is taken as lost, and the device is
@@ -703,6 +753,7 @@ fn watch_until_done(pending: Arc<std::sync::Mutex<Outstanding>>, status: impl Fn
 impl WindowsJob {
     pub fn acquire(self, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent)) -> Result<WindowsScan, ScanError> {
         retry_leftovers();
+        look_in_on_unwatched();
         let mut lease = Some(guard::lease(&self.scanner.key)?);
         // Windows says the feeder is empty only once asked to scan it.
         let result = crate::capabilities::feeder_then_glass(self.settings.source, |source| {
@@ -759,7 +810,8 @@ impl WindowsJob {
         // When completion cannot be arranged: a thread of its own watches the job and releases them once it ends.
         let watch = |pending: Arc<std::sync::Mutex<Outstanding>>| {
             let job = job.clone();
-            std::thread::spawn(move || watch_until_done(pending, || job.Status(), Duration::from_millis(500)));
+            let builder = std::thread::Builder::new().name("craft-scanner-watch".into());
+            watch_on(builder, pending, Arc::new(move || job.Status()), Duration::from_millis(500))
         };
         let mut arrived_before_cancel = None;
         let mut last = (0, 0);
@@ -1036,7 +1088,16 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let spool = folder.path().to_owned();
         let mut watched = None;
-        hand_over(&mut unscheduled, folder, &mut lease, |_| false, |pending| watched = Some(pending));
+        hand_over(
+            &mut unscheduled,
+            folder,
+            &mut lease,
+            |_| false,
+            |pending| {
+                watched = Some(pending);
+                Ok(())
+            },
+        );
         assert!(unscheduled.warning.is_some_and(|w| w.contains("reserved")));
         assert!(guard::lease(&other).is_err_and(|e| e.kind() == ErrorKind::Busy), "the job may still run");
         assert!(spool.is_dir());
@@ -1058,6 +1119,56 @@ mod tests {
         assert_eq!(states.get(), 3, "released only once the job was seen to end");
         assert!(!spool.exists());
         assert!(guard::lease(&other).is_err_and(|e| e.kind() == ErrorKind::Resting));
+    }
+
+    #[test]
+    fn the_watch_reads_the_job_status_on_a_thread_that_initialized_the_windows_runtime() {
+        let key = format!("windows-test-{}", line!());
+        let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder: None, lease: Some(guard::lease(&key).unwrap()) }));
+        let (seen, reads) = std::sync::mpsc::channel();
+        let status: JobStatus = Arc::new(move || {
+            let _ = seen.send(crate::winrt::joined_the_multithreaded_apartment());
+            Ok(AsyncStatus::Completed)
+        });
+        watch_on(std::thread::Builder::new(), pending, status, Duration::ZERO).unwrap();
+        let initialized = reads.recv_timeout(Duration::from_secs(10)).expect("the watch read the status");
+        assert!(initialized, "the watcher called the Windows Runtime without initializing it");
+    }
+
+    #[test]
+    fn a_watch_that_cannot_start_keeps_the_job_for_a_later_scan_to_release() {
+        let mut scan = WindowsScan {
+            files: vec![("page-1.png".into(), b"page".to_vec())],
+            pdf: false,
+            dpi: 300.0,
+            deskew: Deskew::Unavailable,
+            source: Source::Feeder,
+            warning: None,
+            failure: None,
+        };
+        let key = format!("windows-test-{}", line!());
+        let mut lease = Some(guard::lease(&key).unwrap());
+        let folder = tempfile::tempdir().unwrap();
+        let spool = folder.path().to_owned();
+        // The job runs until `done` is set. A stack no system can reserve makes the watcher's thread fail to start.
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let status: JobStatus = {
+            let done = done.clone();
+            Arc::new(move || Ok(if done.load(Ordering::Acquire) { AsyncStatus::Completed } else { AsyncStatus::Started }))
+        };
+        let refused = std::thread::Builder::new().stack_size(usize::MAX / 2);
+        hand_over(&mut scan, folder, &mut lease, |_| false, |pending| watch_on(refused, pending, status, Duration::ZERO));
+        // The scan still returns its page, and says the job was not watched; the job is not taken as stopped.
+        assert_eq!(scan.files.len(), 1);
+        assert!(scan.warning.as_deref().is_some_and(|w| w.contains("Could not start watching")), "{:?}", scan.warning);
+        assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Busy), "the job may still run");
+        look_in_on_unwatched();
+        assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Busy) && spool.is_dir(), "a running job keeps the device");
+        // A later scan sees the job ended, and releases the device and the spool.
+        done.store(true, Ordering::Release);
+        look_in_on_unwatched();
+        assert!(!spool.exists());
+        assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Resting));
     }
 
     #[test]

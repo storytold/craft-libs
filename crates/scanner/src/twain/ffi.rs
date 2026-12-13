@@ -502,6 +502,16 @@ fn teardown(at: &mut Pending, unsure: bool, mut send: impl FnMut(u16) -> Result<
     Ok(())
 }
 
+/// Disable an enabled Source: back to state 5 (`teardown`), then MSG_DISABLEDS, each sent through `send`. The doubt
+/// about what the Source started (`unsure`) is kept until it is disabled, so a try that fails leaves the next one to
+/// end and reset it again; a Source in state 5 refuses those as out of sequence and is still disabled.
+fn disable_with(at: &mut Pending, unsure: &mut bool, mut send: impl FnMut(u16) -> Result<i16, ScanError>) -> Result<(), ScanError> {
+    teardown(at, *unsure, &mut send)?;
+    send(MSG_DISABLEDS)?;
+    *unsure = false;
+    Ok(())
+}
+
 /// What one pass of the wait heard: the Source's notice from that pass, and whether the application asked to quit.
 /// A page ready (state 6) is recorded in `at` whatever else happened, so a wait the quit request ends still leaves
 /// the pages to be reset before the Source is disabled. The quit request (posted again for the application's own
@@ -821,20 +831,25 @@ impl Session {
 
     /// Disable the Source (back to state 4). A Source that refuses stays enabled, so closing the session tries again.
     pub(super) fn disable(&mut self) -> Result<(), ScanError> {
-        if self.enabled {
-            let mut at = self.pending;
-            let result = teardown(&mut at, self.unsure, |msg| self.pending_xfers(msg));
-            self.pending = at;
-            result?;
-            self.unsure = false;
+        if !self.enabled {
+            return Ok(());
         }
-        if self.enabled {
-            let mut ui = UserInterface { show_ui: 0, modal_ui: 0, parent: self.window.0.0 };
-            let rc = self.entry(true, DG_CONTROL, DAT_USERINTERFACE, MSG_DISABLEDS, (&raw mut ui).cast());
-            if rc != TWRC_SUCCESS {
-                return Err(self.failure(rc, true));
-            }
-            self.enabled = false;
+        let (mut at, mut unsure) = (self.pending, self.unsure);
+        let result =
+            disable_with(&mut at, &mut unsure, |msg| if msg == MSG_DISABLEDS { self.disable_source().map(|()| 0) } else { self.pending_xfers(msg) });
+        self.pending = at;
+        self.unsure = unsure;
+        result?;
+        self.enabled = false;
+        Ok(())
+    }
+
+    /// Send MSG_DISABLEDS (state 5 to 4).
+    fn disable_source(&mut self) -> Result<(), ScanError> {
+        let mut ui = UserInterface { show_ui: 0, modal_ui: 0, parent: self.window.0.0 };
+        let rc = self.entry(true, DG_CONTROL, DAT_USERINTERFACE, MSG_DISABLEDS, (&raw mut ui).cast());
+        if rc != TWRC_SUCCESS {
+            return Err(self.failure(rc, true));
         }
         Ok(())
     }
@@ -950,7 +965,7 @@ mod tests {
             // SAFETY: with no window, the message goes to this thread's own queue; it carries no pointers.
             unsafe { PostMessageW(None, WM_USER + 7, WPARAM(3), LPARAM(0)) }.unwrap();
             // The scan pumps its messages and hands the Source each one, as a wait does; the Source takes none.
-            let pumped = super::super::on_own_thread(&|| false, &|_| {}, |_, _| pump(|_| false));
+            let pumped = super::super::on_own_thread(&|| false, &|_| {}, |_, _| pump(|_| false)).unwrap();
             assert_eq!(pumped, Pumped::Empty);
             let kept = next_message().expect("the host's message is still waiting for its own loop");
             assert_eq!((kept.message, kept.wParam.0), (WM_USER + 7, 3));
@@ -1064,6 +1079,34 @@ mod tests {
             .is_ok()
         );
         assert!(sent.is_empty(), "{sent:?}");
+    }
+
+    #[test]
+    fn a_disable_that_fails_keeps_the_doubt_for_the_next_try() {
+        // The wait ended unheard and the Source had moved to state 6; its first reset failed, so it refuses to be
+        // disabled. The next try (closing the session) must reset it again, not go straight to MSG_DISABLEDS.
+        let (mut at, mut unsure, mut sent) = (Pending::default(), true, Vec::new());
+        let failed = disable_with(&mut at, &mut unsure, |msg| {
+            sent.push(msg);
+            Err("refused".into())
+        });
+        assert!(failed.is_err() && unsure, "the doubt is kept while the Source is still enabled");
+        sent.clear();
+        let disabled = disable_with(&mut at, &mut unsure, |msg| {
+            sent.push(msg);
+            if msg == MSG_ENDXFER { Err("out of sequence".into()) } else { Ok(0) }
+        });
+        assert!(disabled.is_ok(), "{disabled:?}");
+        assert_eq!(sent, [MSG_ENDXFER, MSG_RESET, MSG_DISABLEDS], "the retry resets the Source before disabling it");
+        assert!(!unsure, "a disabled Source holds nothing to doubt");
+        // A Source still in state 5 refuses both as out of sequence and is disabled at once.
+        let (mut unsure, mut sent) = (true, Vec::new());
+        let disabled = disable_with(&mut Pending::default(), &mut unsure, |msg| {
+            sent.push(msg);
+            if msg == MSG_DISABLEDS { Ok(0) } else { Err("out of sequence".into()) }
+        });
+        assert!(disabled.is_ok() && !unsure, "{disabled:?}");
+        assert_eq!(sent, [MSG_ENDXFER, MSG_RESET, MSG_DISABLEDS]);
     }
 
     #[test]

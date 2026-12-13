@@ -133,6 +133,19 @@ impl Drop for Hold {
 impl Lease {
     pub(crate) fn finished(mut self, clean: bool) {
         self.clean = clean;
+        self.unused = false;
+    }
+
+    /// Hold the device while no job has been sent yet: until [`Lease::sent`], the lease ends as [`Lease::unused`] on
+    /// every way out, a panic in a caller's callback included.
+    pub(crate) fn before_sending(mut self) -> Self {
+        self.unused = true;
+        self
+    }
+
+    /// A job is being sent: from here the lease ends as a job does.
+    pub(crate) fn sent(&mut self) {
+        self.unused = false;
     }
 
     /// End the lease without a job having been sent: no rest starts, and an earlier one is kept.

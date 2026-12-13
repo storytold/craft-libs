@@ -24,7 +24,8 @@ through the system's `scanimage`. Not available on wasm32.
 - `with_pdf_inspector` lets the caller check each delivered PDF before it counts as complete. Scanners count a
   finished job's images as pages or as documents. When `ScannerOptions::image_count` does not say which, a count
   that one reading confirms and the other leaves a document short keeps the PDFs, with a `warning` that the
-  scan could not be confirmed complete.
+  scan could not be confirmed complete. A count of pages needs the inspector's page counts; a count of
+  documents (`ImageCount::Documents`) is checked against the documents received, with or without it.
 - A feeder pulls sheets slightly crooked. A TWAIN feeder scan asks the driver to straighten its pages
   (`ICAP_AUTOMATICDESKEW`, counted only when the driver's setting reads back as on), and a SANE feeder scan
   turns on the driver's own on/off deskew option when it lists one. Every result's `deskew` says whether the

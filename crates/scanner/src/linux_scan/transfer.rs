@@ -206,7 +206,11 @@ fn collect(folder: &Path, last: usize, completed: usize, cancelled: &dyn Fn() ->
         }
     }
     if (stopped || cancelled()) && *kind != Some(ErrorKind::Cancelled) {
-        kind.get_or_insert(ErrorKind::Cancelled);
+        // An empty feeder is no reason left once the scan is cancelled: it would send an automatic scan on to the
+        // glass. A failure the scanner reported (a jam, an open cover) stays the reason.
+        if matches!(*kind, None | Some(ErrorKind::FeederEmpty)) {
+            *kind = Some(ErrorKind::Cancelled);
+        }
         result.warn("Scan cancelled.".into());
     }
 }
@@ -760,6 +764,20 @@ mod tests {
         collect(spool.path(), PAGE_LIMIT, 2, &|| false, &mut result, &mut kind);
         assert_eq!(result.files.len(), 3);
         assert!(result.warning.is_none() && kind.is_none());
+    }
+
+    #[test]
+    fn a_cancel_seen_in_collection_turns_an_empty_feeder_into_a_cancel() {
+        // The feeder exited empty (status 7) and supervision saw no cancel; the caller's one cancel arrives as the
+        // pages are collected. The scan is cancelled, so no glass scan follows; a jam stays the reason.
+        let spool = tempfile::tempdir().unwrap();
+        for (before, after) in [(ErrorKind::FeederEmpty, ErrorKind::Cancelled), (ErrorKind::PaperJam, ErrorKind::PaperJam)] {
+            let mut result = SaneScan { files: Vec::new(), dpi: 300.0, warning: None, deskew: Deskew::Unavailable, source: Source::Feeder };
+            let mut kind = Some(before);
+            collect(spool.path(), 1, 0, &|| true, &mut result, &mut kind);
+            assert_eq!(kind, Some(after), "{before:?}");
+            assert!(result.warning.as_deref().is_some_and(|w| w.contains("cancelled")), "{before:?}: {:?}", result.warning);
+        }
     }
 
     #[test]

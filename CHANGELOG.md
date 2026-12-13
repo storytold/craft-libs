@@ -646,8 +646,9 @@ Breaking (migrate as shown):
 - Classic TWAIN drivers on Windows (`twain`), written from the TWAIN 2.4 Specification: `installed`,
   `TwainScanner::open`, `prepare` and `TwainJob::acquire`, one BMP file per page. The TWAIN manager the user
   installed (`TWAINDSM.dll`) is loaded from the Windows system folder at run time; the crate ships none of it.
-  Its calls are the crate's only `unsafe` code, in `src/twain/ffi.rs`, so the crate copies the workspace lints
-  with `unsafe_code = "deny"` (AGENTS.md).
+  Its calls are in `src/twain/ffi.rs`, one of the crate's two `unsafe` modules; the other, `src/winrt.rs`,
+  initializes the Windows Runtime on the threads the crate starts. The crate copies the workspace lints with
+  `unsafe_code = "deny"` (AGENTS.md).
 - Every route fails with `ScanError` instead of a `String`. `ScanError::kind` names a cause the app can act on:
   an empty feeder, a jam, a double feed, an open cover, a busy or resting scanner, an offline or missing driver,
   an unsupported setting, a refused address or a reached limit. Its text is `ScanError::message`.
@@ -664,7 +665,9 @@ Breaking (migrate as shown):
 - An automatic eSCL scan whose feeder is emptied after the status read scans the glass under the same job lease.
   This covers both a feeder job the scanner refuses and one it takes and then finds empty before a first page,
   once that job's release is confirmed. A resting or busy scanner is not asked its status first, and a scan
-  cancelled before it starts asks nothing.
+  cancelled before it starts asks nothing. A feeder job that counted scanned images but sent none, or that fails
+  while still processing, is an error, not an empty feeder, so no glass job follows it. A SANE scan cancelled while
+  its pages are collected is a cancellation, not an empty feeder.
 - A setting a driver accepts but changes is refused: a TWAIN or SANE resolution that reads back different, a SANE
   scan size the driver rounds below the paper. A TWAIN driver that shows its own window names the pages by the
   source and straightening it reports once a page is ready; one that will not say its source is refused before
@@ -672,7 +675,8 @@ Breaking (migrate as shown):
 - An eSCL job whose release after a complete transfer is not confirmed says so in `warning`.
 - `ScannerOptions::image_count` (`ImageCount::Unknown`, `Pages` or `Documents`) says what a model's finished-job
   image count counts. With it unknown, a count that may mean every page or one document missing keeps the PDFs and
-  says in `warning` that the scan could not be confirmed complete.
+  says in `warning` that the scan could not be confirmed complete; a cancel at the end adds to that warning
+  rather than replacing it. A count of documents is checked with or without a PDF inspector.
 - `Capabilities::resolutions_complete` says whether `resolutions` is the whole offer. An automatic source compares
   every resolution range of the glass with the feeder's, within a bounded amount of work. Past that bound the list
   may be missing values, and this returns `false` instead of the list silently coming back short.
@@ -683,12 +687,15 @@ Breaking (migrate as shown):
 - `TwainJob::acquire` runs the scan on a thread of its own, so the calling thread's own window messages stay in its
   queue. It runs `report` and checks `cancelled` on the calling thread as before. `TwainScan::dpi` is the
   resolution the driver reports for the delivered page. It is 0 when the driver showed its own window and did not
-  say, rather than the resolution asked for.
+  say, rather than the resolution asked for. A `report` that panics stops the scan and its panic reaches the
+  caller, and a scan thread the system will not start is an error, not a panic.
 - `WindowsScanner::prepare` is refused as `Busy` while a job holds the same device. A Windows job whose stop
   Windows does not confirm keeps the device until Windows reports the job done. If Windows cannot report that, the
-  job is watched for up to ten minutes. A spool folder that cannot be removed when a job ends is removed by a later
-  scan.
-- A SANE driver that cannot open a device another program took fails as `Busy`.
+  job is watched for up to ten minutes, on a thread that initializes the Windows Runtime. If no such thread can
+  start, the scan still returns its pages and the next scan checks whether the job has stopped. A spool folder
+  that cannot be removed when a job ends is removed by a later scan.
+- A SANE driver that cannot open a device another program took fails as `Busy`. Resolution axes that share a
+  grid but none of its offered values still offer resolutions both accept.
 
 ## v0.1.0 — 2026-10-12
 

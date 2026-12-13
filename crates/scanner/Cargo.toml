@@ -9,10 +9,11 @@ rust-version.workspace = true
 
 # Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` can't be lifted for one
 # crate. A classic TWAIN driver is reached only through the TWAIN manager's DSM_Entry and the
-# Windows calls a TWAIN session needs, which are unsafe calls, so this crate copies the workspace
-# lints with `unsafe_code = "deny"` and allows it only on the functions in `src/twain/ffi.rs`
-# that make those calls (AGENTS.md). Keep these tables in step with `[workspace.lints]` in the
-# root Cargo.toml.
+# Windows calls a TWAIN session needs, and a thread this crate starts initializes the Windows
+# Runtime with RoInitialize/RoUninitialize; all are unsafe calls, so this crate copies the
+# workspace lints with `unsafe_code = "deny"` and allows it only on the functions in
+# `src/twain/ffi.rs` and `src/winrt.rs` that make those calls (AGENTS.md). Keep these tables in
+# step with `[workspace.lints]` in the root Cargo.toml.
 [lints.rust]
 unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures)"] }
@@ -45,9 +46,14 @@ windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_WinRT",
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-future = "0.3.2"
+
+# Tests read which apartment a thread is in.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62.2", features = ["Win32_System_Com"] }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 tempfile = "3.27.0"

@@ -906,12 +906,22 @@ impl<S: Close> Held<S> {
 ///
 /// Each event is handed over and waited for, so a cancel made in `report`, such as in the `Scanning` callback, is
 /// seen by `work` before its next step. If `report` or `cancelled` panics, the scan is told to stop, and the panic
-/// goes on once it has.
+/// goes on once it has. A thread the system will not start is an error, and `work` does not run.
 fn on_own_thread<T: Send>(
     cancelled: &dyn Fn() -> bool,
     report: &dyn Fn(ScanEvent),
     work: impl FnOnce(&dyn Fn() -> bool, &dyn Fn(ScanEvent)) -> T + Send,
-) -> T {
+) -> Result<T, ScanError> {
+    on_thread_from(std::thread::Builder::new().name("craft-scanner-twain".into()), cancelled, report, work)
+}
+
+/// [`on_own_thread`] on a thread that `builder` makes.
+fn on_thread_from<T: Send>(
+    builder: std::thread::Builder,
+    cancelled: &dyn Fn() -> bool,
+    report: &dyn Fn(ScanEvent),
+    work: impl FnOnce(&dyn Fn() -> bool, &dyn Fn(ScanEvent)) -> T + Send,
+) -> Result<T, ScanError> {
     /// Tells the scan to stop when the caller's side ends, its callbacks' panics included.
     struct StopOnDrop<'a>(&'a AtomicBool);
     impl Drop for StopOnDrop<'_> {
@@ -920,19 +930,23 @@ fn on_own_thread<T: Send>(
         }
     }
     let stop = AtomicBool::new(false);
-    let (events, received) = mpsc::channel::<ScanEvent>();
-    let (ack, acked) = mpsc::channel::<()>();
     std::thread::scope(|scope| {
+        // Made inside the scope, so a panic in `report` drops `ack` before the scope joins the worker, and a worker
+        // waiting for its acknowledgment is let go instead of holding the join forever.
+        let (events, received) = mpsc::channel::<ScanEvent>();
+        let (ack, acked) = mpsc::channel::<()>();
         let stopped = &stop;
-        let worker = scope.spawn(move || {
-            let cancelled = || stopped.load(Ordering::Acquire);
-            let report = |event| {
-                if events.send(event).is_ok() {
-                    let _ = acked.recv();
-                }
-            };
-            work(&cancelled, &report)
-        });
+        let worker = builder
+            .spawn_scoped(scope, move || {
+                let cancelled = || stopped.load(Ordering::Acquire);
+                let report = |event| {
+                    if events.send(event).is_ok() {
+                        let _ = acked.recv();
+                    }
+                };
+                work(&cancelled, &report)
+            })
+            .map_err(|e| ScanError::new(ErrorKind::Other, format!("Could not start the TWAIN scan's thread: {e}")))?;
         let _stop = StopOnDrop(stopped);
         loop {
             if cancelled() {
@@ -950,7 +964,7 @@ fn on_own_thread<T: Send>(
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
-        worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        Ok(worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     })
 }
 
@@ -981,7 +995,7 @@ impl TwainJob {
             let mut held = Held { session, lease: guard::lease(&self.scanner.key)? };
             let result = self.scan(&mut held.session, cancelled, report);
             held.finish(result)
-        })
+        })?
     }
 
     fn scan(&self, session: &mut Session, cancelled: &dyn Fn() -> bool, report: &dyn Fn(ScanEvent)) -> Result<TwainScan, ScanError> {

@@ -14,6 +14,8 @@ pub mod linux_scan;
 pub mod twain;
 #[cfg(windows)]
 pub mod windows_scan;
+#[cfg(windows)]
+mod winrt;
 
 pub use capabilities::{Capabilities, Colour, Deskew, Paper, Settings, Source};
 pub use client::{Acquisition, ImageCount, InspectPdf, ScanEvent, Scanner, ScannerOptions};

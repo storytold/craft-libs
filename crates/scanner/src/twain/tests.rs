@@ -519,9 +519,45 @@ fn a_scan_on_its_own_thread_sees_a_cancel_made_in_its_progress_report_before_its
             report(ScanEvent::Scanning);
             (before, cancelled())
         },
-    );
+    )
+    .unwrap();
     assert_eq!(steps, (false, true), "the cancel made while reporting is seen at once");
     assert_eq!(*seen.borrow(), [ScanEvent::ImagesScanned(1), ScanEvent::Scanning]);
+}
+
+#[test]
+fn a_progress_report_that_panics_stops_the_scan_and_returns_its_panic() {
+    // The caller's `Scanning` callback panics while the scan waits for its acknowledgment. The scan is let go and told
+    // to stop, and the panic reaches the caller instead of the call hanging.
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let unwound = std::panic::catch_unwind(|| {
+            on_own_thread(
+                &|| false,
+                &|event| assert!(!matches!(event, ScanEvent::Scanning), "the host's progress callback failed"),
+                |cancelled, report| {
+                    report(ScanEvent::Scanning);
+                    cancelled()
+                },
+            )
+        });
+        let _ = done.send(unwound.is_err());
+    });
+    let panicked = finished.recv_timeout(Duration::from_secs(10)).expect("the scan returned once its report panicked");
+    assert!(panicked, "the report's panic reaches the caller");
+}
+
+#[test]
+fn a_scan_thread_the_system_will_not_start_is_an_error_and_runs_nothing() {
+    // A stack no system can reserve makes the thread's creation fail, as running out of threads would.
+    let refused = std::thread::Builder::new().stack_size(usize::MAX / 2);
+    let ran = AtomicBool::new(false);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        on_thread_from(refused, &|| false, &|_| {}, |_, _| ran.store(true, Ordering::Release))
+    }));
+    let Ok(Err(error)) = unwound else { panic!("a refused thread must be the scan's error, not a panic or a scan") };
+    assert!(error.message().contains("thread"), "{error}");
+    assert!(!ran.load(Ordering::Acquire), "the scan's work ran without its thread");
 }
 
 #[test]
