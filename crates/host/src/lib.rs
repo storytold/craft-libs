@@ -311,6 +311,17 @@ mod tests {
 
     const APP: AppInfo = AppInfo { id: "test", name: "Test", version: "1.0" };
 
+    #[test]
+    fn scripted_non_save_picks_return_the_path_from_a_save_answer() {
+        let files = ScriptedFiles::held();
+        let path = std::path::PathBuf::from("/docs/chosen");
+        for request in [PickRequest::open("import"), PickRequest::open_many("import"), PickRequest::folder("import")] {
+            let id = files.pick(request);
+            assert_eq!(files.answer_next(Picked::Saved { path: path.clone(), file_type: Some(0) }), Ok(()));
+            assert_eq!(files.take_answer(id), Some(Picked::Paths(vec![path.clone()])));
+        }
+    }
+
     /// A write to a path set with `failing_writes` returns the refused-write error and keeps what the path held; every
     /// other path writes: a refusal that wrote anyway, or that refused every path, would test a failed save on the
     /// wrong path.

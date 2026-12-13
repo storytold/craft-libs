@@ -827,6 +827,8 @@ impl FilePanels {
                     matches!(&result, MessageResult::Ok) || matches!(&result, MessageResult::Custom(label) if *label == self.replace_words.replace);
                 if replace { Picked::Saved { path: question.settled, file_type: question.file_type } } else { Picked::Cancelled }
             }
+            // Only a forced answer gives an Open or Folder pick a Save answer, and the pick returns its path.
+            (Answer::Saved { path, .. }, _) if request.kind != PickKind::Save => Picked::Paths(vec![path]),
             (Answer::Saved { path, filter }, _) => {
                 // The name a second panel was opened with is the one its answer left alone or changed.
                 // The fallback chooser shows the request's name, so its answer is settled against that.
@@ -1398,6 +1400,43 @@ pub(crate) mod service_tests {
         assert!(matches!(picked, Picked::Failed(_)), "{picked:?}");
         assert_eq!(picked.first_path(), None);
         assert!(!unwritable.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A forced `Saved` answer writes the save's bytes without opening a panel or replace question.
+    // An Open or Folder pick gets the path from a forced `Saved` answer. A forced `Paths` answer
+    // to a save returns `Paths` and writes nothing.
+    #[trial]
+    fn a_forced_save_answer_writes_the_save_and_an_open_pick_gets_its_path() {
+        let dir = std::env::temp_dir().join(format!("craft-dialogs-forced-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let written = dir.join("Out.txt");
+        std::fs::write(&written, b"existing").expect("existing file");
+        let (service, mut panels, log) = service_with(vec![]);
+        let save_answer = Picked::Saved { path: written.clone(), file_type: None };
+
+        assert_eq!(service.answer_next(save_answer.clone()), Ok(()));
+        let saved = service.save(PickRequest::save("export"), b"replacement".to_vec());
+        panels.pump(NONE);
+        assert_eq!(answered(&service, saved), save_answer);
+        assert_eq!(std::fs::read(&written).expect("the save wrote the file"), b"replacement");
+        assert!(log.borrow().is_empty());
+
+        for request in [PickRequest::open("document"), PickRequest::folder("export")] {
+            assert_eq!(service.answer_next(save_answer.clone()), Ok(()));
+            let picked = service.pick(request);
+            panels.pump(NONE);
+            assert_eq!(answered(&service, picked), Picked::Paths(vec![written.clone()]));
+        }
+
+        let other = dir.join("Other");
+        let settled = other.with_extension("txt");
+        assert_eq!(service.answer_next(Picked::Paths(vec![other.clone()])), Ok(()));
+        let paths = service.save(PickRequest::save("export").suggested_extension("txt"), b"ignored".to_vec());
+        panels.pump(NONE);
+        assert_eq!(answered(&service, paths), Picked::Paths(vec![settled.clone()]));
+        assert!(!other.exists());
+        assert!(!settled.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
