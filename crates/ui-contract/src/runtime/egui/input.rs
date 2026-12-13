@@ -71,6 +71,11 @@ impl HeldInput {
         self.events = events;
     }
 
+    /// The modal holds the interactions a preceding frame deferred, but the app must still see releases.
+    pub(crate) fn keep_under_external_modal(&mut self) {
+        self.events.retain(|event| kept_under_external_modal(&event.event));
+    }
+
     /// Gives the events this frame's input hook held the frame's input time `now`, which the begin hook reads.
     pub(crate) fn stamp(&mut self, now: f64) {
         for arrived in &mut self.events {
@@ -114,6 +119,22 @@ impl HeldInput {
             })
             .collect()
     }
+}
+
+/// A system modal consumes interactions. Position updates and releases keep the old input state from getting stuck.
+pub(crate) fn kept_under_external_modal(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::PointerMoved(_)
+            | Event::PointerGone
+            | Event::PointerButton { pressed: false, .. }
+            | Event::Touch { phase: TouchPhase::End | TouchPhase::Cancel, .. }
+            | Event::Key { pressed: false, .. }
+            | Event::ModifiersChanged(_)
+            | Event::WindowFocused(_)
+            | Event::ImeResetCompleted { .. }
+            | Event::ImeResetRetired { .. }
+    )
 }
 
 /// H0: this pass carries at most one pointer press, as its last pointer event. Events after the first press
@@ -1235,9 +1256,15 @@ pub(crate) struct RawState {
 pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
     // This frame's `RootEnv`, which `set_input` stored before egui ran the input hook.
     let root = crate::runtime::frame::root_input(ctx);
+    let external_modal = crate::runtime::frame::external_modal_open(ctx);
     // Each pass's input folds its own steps: a later pass of the frame, whose input holds no events, reads none.
-    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| state.folded.clear());
-    if root.ctrl_wheel_pinch {
+    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
+        state.folded.clear();
+        if external_modal {
+            state.last_pinch = None;
+        }
+    });
+    if root.ctrl_wheel_pinch && !external_modal {
         fold_legacy_pinch(ctx, input);
     }
     let (pages, keys) = (root.alt_codes, root.alt_code_keys);
