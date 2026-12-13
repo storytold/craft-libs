@@ -117,6 +117,28 @@ fn lost(error: &io::Error) -> bool {
     error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error())
 }
 
+/// The query's answer once both pipes were read to their end and the driver's end (`seen`) is known; `None` while it
+/// still runs. Only a driver seen to succeed gives its output (`data`); one that failed gives the last line of its
+/// error output (`tail`). A driver the system reaped first (ECHILD) has ended, but whether it succeeded is lost, and its
+/// output does not say: one that could not open the device may print nothing at all. That is an error too.
+fn outcome(seen: io::Result<Option<ExitStatus>>, data: &[u8], tail: &[u8]) -> Option<Result<String, ScanError>> {
+    let status = match seen {
+        Err(e) if lost(&e) => {
+            return Some(Err(
+                "Could not confirm that the Linux scanner driver succeeded: the system ended it before its result could be read.".into()
+            ));
+        }
+        Err(e) => return Some(Err(e.to_string().into())),
+        Ok(seen) => seen?,
+    };
+    if status.success() {
+        return Some(Ok(String::from_utf8_lossy(data).into_owned()));
+    }
+    let reason = String::from_utf8_lossy(tail);
+    let last = reason.lines().rev().map(str::trim).find(|s| !s.is_empty()).unwrap_or("The driver could not inspect the device.");
+    Some(Err(format!("SANE: {last}").into()))
+}
+
 pub(super) const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Discovery and option inspection never feed paper. Drain both pipes while waiting for the driver.
@@ -164,30 +186,12 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
                 tail.drain(..(tail.len() + n).saturating_sub(8192));
                 tail.extend_from_slice(&buf[..n]);
             }
-            let status = if out_done && err_done {
-                match driver.exited() {
-                    // The system reaped the driver: it has ended, and both pipes were read to their end, so the
-                    // output is whole, though its exit status is lost.
-                    Err(e) if lost(&e) => {
-                        ended = true;
-                        return Ok(String::from_utf8_lossy(&data).into_owned());
-                    }
-                    seen => seen.map_err(|e| e.to_string())?,
-                }
-            } else {
-                None
-            };
-            if let Some(status) = status {
+            if out_done
+                && err_done
+                && let Some(answer) = outcome(driver.exited(), &data, &tail)
+            {
                 ended = true;
-                if status.success() {
-                    return Ok(String::from_utf8_lossy(&data).into_owned());
-                }
-                let reason = String::from_utf8_lossy(&tail);
-                return Err(format!(
-                    "SANE: {}",
-                    reason.lines().rev().map(str::trim).find(|s| !s.is_empty()).unwrap_or("The driver could not inspect the device.")
-                )
-                .into());
+                return answer;
             }
             if !advanced {
                 std::thread::sleep(Duration::from_millis(10));
@@ -243,6 +247,16 @@ pub(super) mod tests {
             driver.reap();
             assert!(!entry.exists(), "{script}: the driver was not reaped");
         }
+    }
+
+    #[test]
+    fn a_driver_whose_result_the_system_took_is_not_a_successful_query() {
+        let reaped = io::Error::from(rustix::io::Errno::CHILD);
+        let answer = outcome(Err(reaped), b"", b"scanimage: open of device failed");
+        assert!(answer.as_ref().is_some_and(Result::is_err), "a driver of unknown result was read as a successful query: {answer:?}");
+        // A driver seen to succeed gives its output; one still running gives nothing yet.
+        assert_eq!(outcome(Ok(Some(ExitStatus::from_raw(0))), b"listing", b"").and_then(Result::ok).as_deref(), Some("listing"));
+        assert!(outcome(Ok(None), b"", b"").is_none());
     }
 
     #[test]

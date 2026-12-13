@@ -223,16 +223,20 @@ impl Catalog {
                         entry.expires = entry.expires.min(grace);
                         entry.withdrawing = true;
                     }
-                } else if ips.contains_key(&ip)
+                } else if ips.get(&ip).is_some_and(|a| !a.withdrawing)
                     || ips.iter().filter(|(other, a)| !a.withdrawing && other.is_ipv4() == ip.is_ipv4()).count() < MOST_PER_FAMILY
                 {
-                    // Each family has its own quota, so a host's IPv6 addresses cannot keep out its first IPv4 one;
-                    // past the total, the address withdrawn longest makes room.
-                    if ips.len() >= MOST_ADDRESSES
-                        && !ips.contains_key(&ip)
-                        && let Some(old) = ips.iter().filter(|(_, a)| a.withdrawing).min_by_key(|(_, a)| a.expires).map(|(ip, _)| *ip)
-                    {
-                        ips.remove(&old);
+                    // Each family has its own quota of live addresses, so a host's IPv6 addresses cannot keep out its
+                    // first IPv4 one. Refreshing a live address leaves the count as it is; reviving a withdrawn one
+                    // adds to it. Past the total, the address withdrawn longest makes room, and with none to make room
+                    // a new address is not kept.
+                    if ips.len() >= MOST_ADDRESSES && !ips.contains_key(&ip) {
+                        match ips.iter().filter(|(_, a)| a.withdrawing).min_by_key(|(_, a)| a.expires).map(|(ip, _)| *ip) {
+                            Some(old) => {
+                                ips.remove(&old);
+                            }
+                            None => return,
+                        }
                     }
                     ips.insert(ip, Address { received: now, expires: until, withdrawing: false });
                 }
@@ -366,13 +370,14 @@ impl Catalog {
                 identities.entry((*link, service.instance.to_ascii_lowercase(), host)).or_default().insert(uuid);
             }
         }
-        // A scanner service known by its name (PTR) before its address (SRV) still claims its device: the printer's
-        // guessed scan path must not stand in for it meanwhile.
-        let scanners: BTreeSet<(u32, String)> = self
+        // The scanner services by link, name and host. A name is shared across service types by distinct devices, so a
+        // scanner claims a printer's device only on the same host; one known by its name (PTR) before its host (SRV)
+        // claims it until its host is known, so the printer's guessed scan path does not stand in for it meanwhile.
+        let scanners: BTreeSet<(u32, String, Option<String>)> = self
             .services
             .iter()
             .filter(|(_, s)| !s.instance.is_empty() && !matches!(s.kind.as_str(), "_ipp._tcp.local" | "_ipps._tcp.local"))
-            .map(|((link, _), s)| (*link, s.instance.to_ascii_lowercase()))
+            .map(|((link, _), s)| (*link, s.instance.to_ascii_lowercase(), s.target.as_ref().map(|(host, _)| host.to_ascii_lowercase())))
             .collect();
         for ((link, _), service) in &self.services {
             let Some((host, port)) = &service.target else { continue };
@@ -440,7 +445,8 @@ impl Catalog {
             }
             device.printer |= printer;
             if printer {
-                endpoints.has_scanner |= scanners.contains(&(*link, name));
+                endpoints.has_scanner |=
+                    scanners.contains(&(*link, name.clone(), None)) || scanners.contains(&(*link, name, Some(host.to_ascii_lowercase())));
                 endpoints.print_hint.push(addresses);
             } else {
                 endpoints.has_scanner = true;
@@ -589,10 +595,22 @@ pub fn add_queues<'a>(mut devices: Vec<Device>, queues: impl IntoIterator<Item =
     devices
 }
 
+/// Why discovery is not offered where no transport can check that a reply came from the local link.
+const UNCHECKED: &str = "Scanner discovery is not supported on this system: it cannot check that replies come from the local network.";
+
+/// Whether a browse may run: only where replies can be checked as on-link (`checks_on_link`), which RFC 6762 §11
+/// asks of unicast replies. Elsewhere it is refused as unsupported, not run on trust in private source addresses.
+fn on_link_checked(checks_on_link: bool) -> Result<(), crate::ScanError> {
+    if checks_on_link { Ok(()) } else { Err(crate::ScanError::new(crate::ErrorKind::Unsupported, UNCHECKED)) }
+}
+
 /// Publish resolved devices as replies arrive, including details sent in separate datagrams.
 pub fn browse(cancelled: impl Fn() -> bool, changed: impl FnMut(Vec<Device>)) -> Result<(), crate::ScanError> {
-    browse_with(transport::subnets_by_link(), &cancelled, changed, |packets, receive| transport::exchange(packets, &cancelled, receive))
-        .map_err(crate::ScanError::from)
+    on_link_checked(transport::CHECKS_ON_LINK)?;
+    browse_with(transport::subnets_by_link(), &cancelled, changed, |packets, routes, receive| {
+        transport::exchange(packets, &cancelled, routes, receive)
+    })
+    .map_err(crate::ScanError::from)
 }
 
 /// The most follow-up questions one browse round sends.
@@ -613,11 +631,13 @@ fn next_round(needed: Vec<(String, u16)>, asked: &mut BTreeSet<(String, u16)>) -
 }
 
 /// `routes` are the links' IPv4 subnets, which decide whether an address is routed through the link it was heard on.
+/// Each exchange gives them again as it found them, before its replies: a link that came up between rounds is then
+/// known when its records arrive.
 fn browse_with(
     routes: Vec<Subnet>,
     cancelled: &impl Fn() -> bool,
     mut changed: impl FnMut(Vec<Device>),
-    mut exchange: impl FnMut(&[Vec<u8>], &mut dyn FnMut(u32, &[u8])) -> Result<(), String>,
+    mut exchange: impl FnMut(&[Vec<u8>], &mut dyn FnMut(Vec<Subnet>), &mut dyn FnMut(u32, &[u8])) -> Result<transport::Sent, String>,
 ) -> Result<(), String> {
     let mut catalog = Catalog { routes, ..Catalog::default() };
     let mut last = Vec::new();
@@ -634,19 +654,25 @@ fn browse_with(
             }
             questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect();
         }
+        // Each TXT question by its place among the packets, so what the exchange sent can be told by link.
         let mut txt_asked = Vec::new();
-        let packets = questions
-            .into_iter()
-            .filter_map(|(s, k)| {
-                let packet = dns::question(&s, k)?;
+        let mut packets = Vec::new();
+        for (s, k) in questions {
+            if let Some(packet) = dns::question(&s, k) {
                 if k == TXT {
-                    txt_asked.push(s);
+                    txt_asked.push((packets.len(), s));
                 }
-                Some(packet)
-            })
-            .collect::<Vec<_>>();
-        result = exchange(&packets, &mut |link, packet| {
+                packets.push(packet);
+            }
+        }
+        let snapshot = std::cell::RefCell::new(None);
+        let exchanged = exchange(&packets, &mut |subnets| *snapshot.borrow_mut() = Some(subnets), &mut |link, packet| {
             let now = Instant::now();
+            // The exchange's own subnets, given before its replies, decide them; endpoints are judged again with them
+            // even if no record changes.
+            if let Some(subnets) = snapshot.borrow_mut().take() {
+                catalog.routes = subnets;
+            }
             catalog.expire(now);
             if let Some(records) = dns::records(packet) {
                 for record in records {
@@ -659,10 +685,20 @@ fn browse_with(
                 changed(current);
             }
         });
-        if result.is_err() {
-            break;
+        if let Some(subnets) = snapshot.into_inner() {
+            catalog.routes = subnets;
         }
-        catalog.txt_queried(&txt_asked);
+        let sent = match exchanged {
+            Ok(sent) => sent,
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        };
+        // A TXT question counts as asked only on the links it went out on.
+        let queried: Vec<(u32, String)> =
+            sent.iter().filter_map(|(link, place)| txt_asked.iter().find(|(at, _)| at == place).map(|(_, name)| (*link, name.clone()))).collect();
+        catalog.txt_queried(&queried);
         // Records can lapse while no packet arrives: expire them before deciding what is still missing.
         catalog.expire(Instant::now());
         questions = next_round(catalog.missing(), &mut asked);
@@ -678,10 +714,11 @@ fn browse_with(
 }
 
 impl Catalog {
-    /// The services named in `names` had their TXT question sent in an exchange that ran its full window.
-    fn txt_queried(&mut self, names: &[String]) {
-        for ((_, name), service) in &mut self.services {
-            if names.contains(name) {
+    /// The services named in `asked` had their TXT question sent, on the link given with each, in an exchange that
+    /// ran its full window. A service on another link was not asked by it.
+    fn txt_queried(&mut self, asked: &[(u32, String)]) {
+        for ((link, name), service) in &mut self.services {
+            if asked.iter().any(|(on, asked)| on == link && asked == name) {
                 service.txt_queried = true;
             }
         }

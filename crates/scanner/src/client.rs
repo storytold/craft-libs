@@ -490,6 +490,9 @@ impl Scanner {
             let mut output = Acquisition { deskew: Deskew::unavailable_for(feeder), source: settings.source, ..Acquisition::default() };
             let faulty = std::sync::atomic::AtomicBool::new(false);
             let accepting_status = std::sync::atomic::AtomicBool::new(true);
+            // The most images the background status reads said this job scanned: evidence the job found paper, which
+            // the transfer's own status reads may never see.
+            let polled_images = std::sync::atomic::AtomicU32::new(0);
             let (result, cleanup) = std::thread::scope(|scope| {
                 let (finished, stop) = mpsc::channel::<()>();
                 let (current, stopped) = (&job, &cancelled);
@@ -509,9 +512,9 @@ impl Scanner {
                 let status_interrupt = transfer.agent.clone();
                 let fault = &faulty;
                 let active = &accepting_status;
+                let polled = &polled_images;
                 // Both acquisition calls poll for feeder faults; only the image count is optional.
                 let status_worker = scope.spawn(move || {
-                    let mut last = 0;
                     while matches!(status_stop.recv_timeout(Duration::from_millis(850)), Err(RecvTimeoutError::Timeout)) && !stopped() {
                         if let Ok(xml) = self.xml_with_timeout("ScannerStatus", Duration::from_millis(1200)) {
                             let state = read_status(&xml, Some(current), feeder);
@@ -524,12 +527,10 @@ impl Scanner {
                                 return Some((message, release()));
                             }
                             if let Some(n) = state.images
-                                && n > last
+                                && n > polled.fetch_max(n, std::sync::atomic::Ordering::AcqRel)
+                                && let Some(report) = image_count
                             {
-                                last = n;
-                                if let Some(report) = image_count {
-                                    report(n);
-                                }
+                                report(n);
                             }
                         }
                     }
@@ -553,6 +554,15 @@ impl Scanner {
                 }
             });
             let result = if cancelled() { Err(ScanError::cancelled()) } else { result };
+            // A job the background reads saw scan an image found paper, however empty the tray reads at the end: it is
+            // not an empty feeder, and no glass job follows it.
+            let result = match (result, polled_images.into_inner()) {
+                (Err(error), scanned) if scanned > 0 && error.kind() == ErrorKind::FeederEmpty => {
+                    let plural = if scanned == 1 { "" } else { "s" };
+                    Err(format!("The scanner reported {scanned} scanned image{plural}, but sent no document.").into())
+                }
+                (result, _) => result,
+            };
             // A finished job is deleted too: some scanners refuse new jobs until the last one is cleared, and a job that
             // is already gone answers 404, which counts as released. A release the scanner did not confirm keeps the
             // pages but says so, and the scanner rests as after a failed job.
@@ -573,8 +583,15 @@ impl Scanner {
                 continue;
             }
             // A cancel that came while the job was being released still counts: the pages and any earlier warning
-            // are kept, the cancel is said, and the scanner rests as after any job that did not end cleanly.
-            let result = if result.is_ok() && cancelled() { Err(ScanError::cancelled()) } else { result };
+            // are kept, the cancel is said after the transfer's own error if it failed, and the scanner rests as after
+            // any job that did not end cleanly.
+            let result = match result {
+                Ok(()) if cancelled() => Err(ScanError::cancelled()),
+                Err(error) if error.kind() != ErrorKind::Cancelled && cancelled() => {
+                    Err(ScanError::new(ErrorKind::Cancelled, format!("{} {}", error.message(), ScanError::cancelled().message())))
+                }
+                result => result,
+            };
             lease.finished(result.is_ok() && released);
             return concluded(output, result, released, unsure);
         }
@@ -704,14 +721,13 @@ impl Scanner {
             (Instant::now() < edge(end)).then_some(state)
         };
         // The most images any status read said this job scanned. A later status that leaves the job out, or counts
-        // less, does not erase that evidence: the job found paper, whatever the tray reads afterwards.
+        // less, does not erase that evidence: the job found paper, whatever the tray reads afterwards. It is only
+        // evidence of paper: a count read while the job was still processing never confirms a finished job, which only
+        // the finished job's own count (`State::images`) does.
         let scanned = std::cell::Cell::new(0u32);
         let read_status_in = |retry_until: Option<Instant>| -> Option<State> {
-            let mut state = read_status(retry_until)?;
+            let state = read_status(retry_until)?;
             scanned.set(scanned.get().max(state.images.unwrap_or(0)));
-            if scanned.get() > 0 {
-                state.images = Some(scanned.get());
-            }
             Some(state)
         };
 
@@ -898,7 +914,7 @@ impl Scanner {
                     // mean it found no paper, so this is no reason to turn to the glass.
                     if !have_pages
                         && (state.completed || (state.empty && !state.processing))
-                        && let Some(scanned) = state.images.filter(|n| *n > 0)
+                        && let Some(scanned) = Some(scanned.get()).filter(|n| *n > 0)
                     {
                         let plural = if scanned == 1 { "" } else { "s" };
                         return Err(format!("The scanner reported {scanned} scanned image{plural}, but sent no document.").into());
@@ -936,8 +952,11 @@ impl Scanner {
                 }
                 // Inside a retry window the explanation gets only the window's time; when that is spent, the final
                 // check decides, as for any other answer at the window's edge.
+                // Any image a status read counted is evidence the job found paper, so the answer is no empty feeder.
                 status if retry_until.is_some() => match read_status_in(retry_until) {
-                    Some(state) => return Err(explained(status, Some(state))),
+                    Some(state) => {
+                        return Err(explained(status, Some(State { images: state.images.max(Some(scanned.get()).filter(|n| *n > 0)), ..state })));
+                    }
                     None => continue,
                 },
                 status => return Err(self.explain(status, Some(job), feeder)),
@@ -969,7 +988,11 @@ impl Scanner {
             agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver::default()),
             edge: Edge::default(),
         };
-        let state = if budget.is_zero() { State::default() } else { fresh.status_within(job, feeder, budget).unwrap_or_default() };
+        let state = if budget.is_zero() {
+            State::default()
+        } else {
+            in_time(fresh.status_within(job, feeder, budget).unwrap_or_default(), end, Instant::now())
+        };
         if let Some(error) = state.problem {
             return Err(error);
         }
@@ -996,6 +1019,12 @@ impl Scanner {
     fn explain(&self, status: u16, job: Option<&JobLocation>, feeder: bool) -> ScanError {
         explained(status, self.xml("ScannerStatus").ok().map(|xml| read_status(&xml, job, feeder)))
     }
+}
+
+/// The final status read's `state`, ready at `at`: one ready only after the window's `end` says nothing, as for any
+/// status read inside the window, however quickly its reply came.
+fn in_time(state: State, end: Instant, at: Instant) -> State {
+    if at < end { state } else { State::default() }
 }
 
 /// A scan's outcome once its job is released (`released` says whether the scanner confirmed it). A failed scan that
@@ -1815,6 +1844,68 @@ mod transfer_tests {
             assert_eq!(result.is_ok(), complete, "ImagesCompleted {images:?} in {unit:?}, inspected {inspect}: {result:?}");
             assert_eq!(output.documents, [b"%PDF-A"]);
         }
+    }
+
+    #[test]
+    fn a_count_read_while_processing_does_not_confirm_a_finished_job() {
+        // The scanner is busy at first and says it has scanned one image so far; one PDF then arrives, the next request
+        // times out, and the finished job's status gives no count. Only a finished job's count confirms what arrived,
+        // so the PDF is kept with the timeout's warning.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let options = ScannerOptions { image_count: ImageCount::Documents, ..ScannerOptions::default() };
+        let scan = Scanner::with_options(&listener.local_addr().unwrap().to_string(), &options).unwrap();
+        let job = scan.job_location("one").unwrap();
+        let worker = std::thread::spawn(move || {
+            let mut held = None;
+            for path in ["busy", "processing", "page", "wait", "finished"] {
+                let mut s = accept_request(&listener, path);
+                let mut reader = BufReader::new(&s);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let status = matches!(path, "processing" | "finished");
+                assert!(line.contains(if status { "/ScannerStatus " } else { "/NextDocument " }), "expected {path}, got {line}");
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let job = |state: &str| {
+                    let xml = format!("<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri>{state}</JobInfo></ScannerStatus>");
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}", xml.len())
+                };
+                match path {
+                    "busy" => s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap(),
+                    "processing" => s.write_all(job("<JobState>Processing</JobState><ImagesCompleted>1</ImagesCompleted>").as_bytes()).unwrap(),
+                    "page" => s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A").unwrap(),
+                    "wait" => held = Some(s),
+                    _ => s.write_all(job("<JobState>Completed</JobState>").as_bytes()).unwrap(),
+                }
+            }
+            drop(held);
+        });
+        let mut output = Acquisition::default();
+        let result = scan.receive_with_limits(
+            &job,
+            true,
+            &mut output,
+            &|| false,
+            &|_| {},
+            TransferLimits { headers: Duration::from_secs(1), ..TransferLimits::default() },
+        );
+        worker.join().unwrap();
+        assert!(result.as_ref().is_err_and(|e| e.message().contains("Verify the received pages")), "{result:?}");
+        assert_eq!(output.documents, [b"%PDF-A"]);
+    }
+
+    #[test]
+    fn a_final_status_ready_only_after_the_window_says_nothing() {
+        let empty = || State { empty: true, ..State::default() };
+        let end = Instant::now();
+        assert!(in_time(empty(), end, end - Duration::from_millis(1)).empty, "a status ready in time was not used");
+        // Received just before the end, ready just after it: an empty tray it reports could still lead to the glass.
+        assert!(!in_time(empty(), end, end).empty, "a status ready at the window's end was used");
+        assert!(!in_time(empty(), end, end + Duration::from_millis(1)).empty, "a late status was used");
     }
 
     #[test]

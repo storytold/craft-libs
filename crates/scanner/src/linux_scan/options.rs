@@ -65,13 +65,7 @@ impl<'a> Options<'a> {
     /// a value between the samples is still accepted), and the writable options that set the resolution. An
     /// explicit list of values has no range.
     pub fn resolutions(&self) -> (Vec<u32>, Vec<DpiRange>, Vec<&'static str>) {
-        // Some drivers bind `--resolution` to the X axis and keep an independent `--y-resolution`: set both,
-        // so the scan is square at the chosen value instead of keeping the driver's Y default.
-        let keys: &[&'static str] = match (self.value("--resolution").is_some(), self.value("--y-resolution").is_some()) {
-            (true, true) => &["--resolution", "--y-resolution"],
-            (true, false) => &["--resolution"],
-            (false, _) => &["--x-resolution", "--y-resolution"],
-        };
+        let keys = self.dpi_keys();
         let mut domain = Dpi::Range { first: 1, last: i32::MAX as i128, step: 1 };
         let mut flags = Vec::new();
         let mut preferred = COMMON_DPI.to_vec();
@@ -109,6 +103,17 @@ impl<'a> Options<'a> {
             _ => Vec::new(),
         };
         (domain.samples(preferred), ranges, flags)
+    }
+
+    /// The options that hold the resolution. Some drivers bind `--resolution` to the X axis and keep an independent
+    /// `--y-resolution`: both are set, so the scan is square at the chosen value instead of keeping the driver's Y
+    /// default.
+    pub fn dpi_keys(&self) -> &'static [&'static str] {
+        match (self.value("--resolution").is_some(), self.value("--y-resolution").is_some()) {
+            (true, true) => &["--resolution", "--y-resolution"],
+            (true, false) => &["--resolution"],
+            (false, _) => &["--x-resolution", "--y-resolution"],
+        }
     }
 
     pub fn geometry(&self) -> Option<[(f64, f64); 2]> {
@@ -392,7 +397,11 @@ pub(super) fn colour(name: &str) -> Option<Colour> {
 pub(super) struct Mode {
     pub profile: Profile,
     pub args: Vec<String>,
+    /// The writable options that set the resolution.
     pub dpi_flags: Vec<&'static str>,
+    /// Every option that holds the resolution, writable or not: each is read back, so a resolution the device
+    /// changed itself since it was listed is refused, though it is never set.
+    pub dpi_readback: Vec<&'static str>,
     pub area: Option<[(f64, f64); 2]>,
     /// The driver's deskew option for these settings, if it has one: read back in every case.
     pub deskew: Option<String>,
@@ -414,6 +423,7 @@ impl Mode {
             profile: Profile { mode: source, min, max, colours: vec![colour], resolutions: resolutions.into(), ranges: ranges.into(), escl: None },
             args,
             dpi_flags,
+            dpi_readback: opts.dpi_keys().iter().copied().filter(|key| opts.value(key).is_some()).collect(),
             area,
             deskew: opts.deskew().map(str::to_owned),
             deskew_settable: opts.deskew().is_some_and(|key| opts.writable(key)),

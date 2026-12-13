@@ -344,12 +344,6 @@ impl SaneJob {
         let recover_spool = supervision.is_err();
         let (success, empty) = match supervision {
             Ok(status) => {
-                // The pipe reached its end after the driver exited. Only a clean, unstopped success leaves the group
-                // alone: after a failure or a stop, a helper may have closed its pipes and run on, so the driver's
-                // drop kills the group before it reaps the leader.
-                if status.success() && kind.is_none() {
-                    driver.drained();
-                }
                 // Status 7 means an empty feeder only when no page had begun; a page that began and then found no
                 // document is a feeder failure, so an automatic scan must not go on to the glass.
                 let empty = log.misfed.is_none() && (log.empty || status.code() == Some(7));
@@ -389,6 +383,12 @@ impl SaneJob {
         let secured = log.completed.max(counted);
         let last = if !recover_spool && (result.warning.is_some() || !success) { secured.min(limit) } else { limit };
         collect(folder.path(), last, secured, &cancelled, &mut result, &mut kind);
+        // The pipe reached its end after the driver exited. Only a clean success, with nothing stopped, cancelled or
+        // warned of by the time its pages are collected, leaves the group alone: otherwise a helper may have closed its
+        // pipes and run on, so the driver's drop kills the group before it reaps the leader, the pages kept.
+        if success && kind.is_none() && result.warning.is_none() {
+            driver.drained();
+        }
         if result.files.is_empty() {
             let message = result
                 .warning
@@ -786,6 +786,52 @@ mod tests {
         assert!(job.run(cmd, || false, |_| {}).is_err(), "a failed scan with no pages was returned");
         let pid = fs::read_to_string(&helper_pid).expect("the helper started").trim().to_owned();
         assert!(!super::super::process::tests::still_runs(&pid), "helper {pid} still runs after its driver failed");
+    }
+
+    #[test]
+    fn a_cancel_while_the_pages_are_collected_still_stops_a_helper_in_the_drivers_group() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let marks = tempfile::tempdir().unwrap();
+        let helper_pid = marks.path().join("helper.pid");
+        let stop = AtomicBool::new(false);
+        let mut cmd = std::process::Command::new("/bin/sh");
+        // The driver delivers a page, starts a helper in its group with its pipes closed, and exits cleanly. Its last
+        // progress line has no line end, so it is read only once supervision is over: the caller cancels on it, as the
+        // pages are collected.
+        cmd.env("HELPER_PID", &helper_pid).args([
+            "-c",
+            r#"
+            printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+            echo 'Scanned page 1. (scanner status = 0)' >&2
+            sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$HELPER_PID.part" && mv "$HELPER_PID.part" "$HELPER_PID"
+            printf 'Scanning page 2' >&2
+            exit 0
+        "#,
+        ]);
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            device: format!("sane-test-{}", line!()),
+        };
+        let scan = job
+            .acquire_with(
+                once(cmd),
+                || stop.load(Ordering::Acquire),
+                |event| {
+                    if matches!(event, ScanEvent::SanePage { page: 2, .. }) {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+            )
+            .expect("the completed page is kept");
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(scan.warning.as_deref(), Some("Scan cancelled."));
+        let pid = fs::read_to_string(&helper_pid).expect("the helper started").trim().to_owned();
+        assert!(!super::super::process::tests::still_runs(&pid), "helper {pid} still runs after a cancelled scan");
     }
 
     #[test]

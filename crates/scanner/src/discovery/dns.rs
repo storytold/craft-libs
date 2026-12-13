@@ -58,21 +58,28 @@ fn word(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
 }
 
+/// The most compression pointers one name follows: as many as it can have labels, each pointing back to the next.
+const MOST_POINTERS: usize = 128;
+
 /// Compression pointers refer to earlier labels. Preserve embedded dots in DNS-SD instance labels.
 fn name(bytes: &[u8], start: usize) -> Option<(String, usize)> {
     let mut at = start;
     let mut end = None;
     let mut text = String::new();
-    // Labels and their length bytes only: the terminating zero is not counted (RFC 6762 Appendix C).
+    // Labels and their length bytes only: the terminating zero is not counted (RFC 6762 Appendix C). That bounds the
+    // labels read (each takes two bytes at least); the pointers followed have a bound of their own, so a name that
+    // fits expanded is read whatever compresses it.
     let mut length = 0;
-    for _ in 0..128 {
+    let mut pointers = 0;
+    loop {
         let n = *bytes.get(at)?;
         if n == 0 {
             return Some((text, end.unwrap_or(at + 1)));
         }
         if n & 0xc0 == 0xc0 {
             let target = usize::from(word(bytes, at)? & 0x3fff);
-            if target >= at {
+            pointers += 1;
+            if target >= at || pointers > MOST_POINTERS {
                 return None;
             }
             end.get_or_insert(at + 2);
@@ -102,7 +109,6 @@ fn name(bytes: &[u8], start: usize) -> Option<(String, usize)> {
             at = next;
         }
     }
-    None
 }
 
 /// DNS-SD TXT data as keys and values. Empty data reads as one empty string, so as no keys (RFC 6763 §6.1); a field

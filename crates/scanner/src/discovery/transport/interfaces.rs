@@ -8,6 +8,7 @@ use nix::ifaddrs::getifaddrs;
 use nix::net::if_::{InterfaceFlags, if_nametoindex};
 use nix::sys::socket::{AddressFamily, ControlMessageOwned, MsgFlags, SockFlag, SockType, SockaddrIn, bind, recvmsg, setsockopt, socket, sockopt};
 
+use super::Sent;
 use super::onlink::{GROUP, Subnet, accepted};
 
 /// Room for the packet-information control messages, aligned for `cmsghdr`.
@@ -122,50 +123,63 @@ fn routes(candidates: impl IntoIterator<Item = Ipv4Addr>, mut join: impl FnMut(&
     routes
 }
 
+/// Send the questions on every multicast interface and hand on the replies. `routes` gets the links' subnets as this
+/// exchange found them, before any reply.
 pub(in crate::discovery) fn exchange(
     questions: &[Vec<u8>],
     cancelled: &impl Fn() -> bool,
+    routes: impl FnOnce(Vec<Subnet>),
     mut receive: impl FnMut(u32, &[u8]),
-) -> Result<(), String> {
+) -> Result<Sent, String> {
     let socket = listener().map_err(|e| e.to_string())?;
     let flags = InterfaceFlags::IFF_UP | InterfaceFlags::IFF_MULTICAST;
     let candidates = getifaddrs()
         .map_err(|e| e.to_string())?
         .filter(|adapter| adapter.flags.contains(flags) && !adapter.flags.contains(InterfaceFlags::IFF_LOOPBACK))
-        .filter_map(|adapter| adapter.address.and_then(|a| a.as_sockaddr_in().map(SockaddrIn::ip)))
+        .filter_map(|adapter| {
+            let ip = adapter.address.and_then(|a| a.as_sockaddr_in().map(SockaddrIn::ip))?;
+            Some((ip, if_nametoindex(adapter.interface_name.as_str()).ok()?))
+        })
         .collect::<Vec<_>>();
-    let routes = routes(candidates, |ip| socket.join_multicast_v4(&GROUP, ip).is_ok());
+    // The link each interface address belongs to, as replies name it, so what was sent can be told by link.
+    let link_of = |ip: &Ipv4Addr| candidates.iter().find(|(known, _)| known == ip).map_or(0, |(_, link)| *link);
+    let joined = self::routes(candidates.iter().map(|(ip, _)| *ip), |ip| socket.join_multicast_v4(&GROUP, ip).is_ok());
     // Interfaces that could not join need a socket off the mDNS port, whose queries are answered by unicast. The
     // shared listener is one when it already fell back to a port the system picked.
     let shared_on_mdns = socket.local_addr().map_err(|e| e.to_string())?.port() == MDNS_PORT;
     let unicast =
-        (shared_on_mdns && !routes.unicast.is_empty()).then(|| listener_on(0).and_then(|s| s.set_nonblocking(true).map(|()| s)).ok()).flatten();
+        (shared_on_mdns && !joined.unicast.is_empty()).then(|| listener_on(0).and_then(|s| s.set_nonblocking(true).map(|()| s)).ok()).flatten();
     let send = || {
-        let mut sent = false;
-        let ways = routes.shared.iter().map(|ip| (&socket, ip)).chain(routes.unicast.iter().filter_map(|ip| {
+        let mut sent = Sent::new();
+        let ways = joined.shared.iter().map(|ip| (&socket, ip)).chain(joined.unicast.iter().filter_map(|ip| {
             let from = if shared_on_mdns { unicast.as_ref()? } else { &socket };
             Some((from, ip))
         }));
         for (from, ip) in ways {
             if rustix::net::sockopt::set_ip_multicast_if(from, ip).is_ok() {
-                for question in questions {
-                    sent |= from.send_to(question, (GROUP, MDNS_PORT)).is_ok();
+                for (place, question) in questions.iter().enumerate() {
+                    if from.send_to(question, (GROUP, MDNS_PORT)).is_ok() {
+                        sent.insert((link_of(ip), place));
+                    }
                 }
             }
         }
         sent
     };
     let subnets = subnets().map_err(|e| e.to_string())?;
-    if !send() {
+    routes(subnets.clone());
+    let mut sent = send();
+    if sent.is_empty() {
         return Err("No active multicast interface could browse for scanners.".into());
     }
     let start = Instant::now();
+    let deadline = start + Duration::from_millis(1700);
     let mut repeated = false;
     let mut bytes = [0; 9000];
     let mut control = Control([0; 128]);
-    while !cancelled() && start.elapsed() < Duration::from_millis(1700) {
+    while !cancelled() && Instant::now() < deadline {
         if !repeated && start.elapsed() >= Duration::from_secs(1) {
-            send();
+            sent.extend(send());
             repeated = true;
         }
         match packet(&socket, &mut bytes, &mut control.0, MDNS_PORT) {
@@ -177,14 +191,35 @@ pub(in crate::discovery) fn exchange(
         }
         // Unicast replies on the interfaces that could not join; this socket does not block.
         if let Some(unicast) = &unicast {
-            while let Ok(reply) = packet(unicast, &mut bytes, &mut control.0, MDNS_PORT) {
-                if let Some(reply) = reply.filter(|r| accepted(r.source, r.destination, r.link, &subnets)) {
-                    receive(reply.link, &bytes[..reply.len]);
-                }
-            }
+            drain(unicast, (&mut bytes, &mut control.0), MDNS_PORT, &subnets, (cancelled, deadline), &mut receive);
         }
     }
-    Ok(())
+    Ok(sent)
+}
+
+/// The most datagrams one pass reads from the off-port socket, so a socket kept busy cannot hold up the shared
+/// socket's reads or the repeated query.
+const MOST_PER_PASS: usize = 32;
+
+/// Read what waits on the non-blocking off-port `socket`, giving `receive` each accepted reply: at most
+/// [`MOST_PER_PASS`] datagrams, none once the browse is cancelled or past its `deadline`. Returns how many were read.
+fn drain(
+    socket: &UdpSocket,
+    (bytes, control): (&mut [u8], &mut [u8]),
+    peer_port: u16,
+    subnets: &[Subnet],
+    (cancelled, deadline): (&impl Fn() -> bool, Instant),
+    receive: &mut impl FnMut(u32, &[u8]),
+) -> usize {
+    let mut read = 0;
+    while read < MOST_PER_PASS && !cancelled() && Instant::now() < deadline {
+        let Ok(reply) = packet(socket, bytes, control, peer_port) else { break };
+        read += 1;
+        if let Some(reply) = reply.filter(|r| accepted(r.source, r.destination, r.link, subnets)) {
+            receive(reply.link, &bytes[..reply.len]);
+        }
+    }
+    read
 }
 
 #[cfg(test)]
@@ -238,5 +273,34 @@ mod tests {
         assert_eq!((reply.source, reply.destination, reply.len), (Ipv4Addr::new(127, 0, 0, 2), Ipv4Addr::LOCALHOST, 12));
         assert_eq!(reply.link, if_nametoindex("lo").unwrap());
         assert!(accepted(reply.source, reply.destination, reply.link, &subnets().unwrap()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_busy_off_port_socket_is_read_in_short_passes_that_stop_for_cancel_and_the_deadline() {
+        let receiver = listener_on(0).unwrap();
+        receiver.set_nonblocking(true).unwrap();
+        let port = receiver.local_addr().unwrap().port();
+        // Datagrams from a port that is not the responder's: each is read and ignored, as a busy link's traffic is.
+        let stranger = UdpSocket::bind((Ipv4Addr::new(127, 0, 0, 3), 0)).unwrap();
+        for _ in 0..3 * MOST_PER_PASS {
+            stranger.send_to(&[0x84; 12], (Ipv4Addr::LOCALHOST, port)).unwrap();
+        }
+        let (mut bytes, mut control) = ([0; 64], Control([0; 128]));
+        let later = Instant::now() + Duration::from_secs(60);
+        let mut pass = |cancelled: &dyn Fn() -> bool, deadline: Instant| {
+            drain(&receiver, (&mut bytes, &mut control.0), 9, &[], (&|| cancelled(), deadline), &mut |_, _| panic!("not a reply"))
+        };
+        assert_eq!(pass(&|| true, later), 0, "a cancelled browse read on");
+        assert_eq!(pass(&|| false, Instant::now()), 0, "a browse past its deadline read on");
+        let asked = std::cell::Cell::new(0);
+        let cancelled_after_five = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 5
+        };
+        assert_eq!(pass(&cancelled_after_five, later), 5, "a cancel during the pass did not stop it");
+        let read = pass(&|| false, later);
+        assert!(read > 5 && read < 3 * MOST_PER_PASS - 5, "one pass read {read} datagrams: it is not capped");
+        assert!(packet(&receiver, &mut bytes, &mut control.0, 9).is_ok(), "the capped pass left nothing for the next one");
     }
 }

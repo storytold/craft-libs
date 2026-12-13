@@ -439,7 +439,7 @@ struct Script {
 
 /// [`super::run`] for a driver whose settings need no reading back.
 fn run(d: &mut impl Driver, cancelled: &dyn Fn() -> bool, report: &dyn Fn(ScanEvent)) -> Result<TwainScan, ScanError> {
-    super::run(d, cancelled, report, &mut |_| Ok(()))
+    super::run(d, cancelled, report, &mut |_| Ok(()), &std::cell::Cell::new(false))
 }
 
 impl Driver for Script {
@@ -537,6 +537,18 @@ fn a_page_with_its_bmp_header_fits_both_the_page_limit_and_what_is_left_of_the_s
         assert!(budget == 0 || total + file <= MAX_SCAN_BYTES, "after {total} bytes, a page of {budget} DIB bytes passes the scan limit");
     }
     assert!(page_budget(0) > 0, "a scan starts with room for a page");
+}
+
+#[test]
+fn no_transfer_is_asked_for_when_not_even_the_smallest_page_fits() {
+    // The smallest page this reads is room's floor: one that fits is transferred, and with less left none is asked for.
+    let smallest = dib(1, 1, 24);
+    assert!(dib_len(&smallest, smallest.len()).is_ok(), "the smallest page is readable");
+    let header = bmp(&smallest).unwrap().len() - smallest.len();
+    let just_fits = MAX_SCAN_BYTES - header - smallest.len();
+    assert!(room(just_fits).is_some_and(|budget| budget >= smallest.len()));
+    // Eight bytes left: the Source would feed a sheet whose page could not be kept.
+    assert_eq!(room(MAX_SCAN_BYTES - header - 8), None, "a transfer was asked for with room for no page");
 }
 
 #[test]
@@ -686,6 +698,17 @@ fn no_paper_found_during_a_page_transfer_is_a_feeder_failure_not_an_empty_feeder
 }
 
 #[test]
+fn an_explicit_feeder_scan_that_finds_no_paper_during_its_transfer_says_the_feeder_is_empty() {
+    let transfers = vec![Err(ScanError::new(ErrorKind::FeederEmpty, "There is no paper to scan."))];
+    let script = Script { notices: [Notice::Ready].into(), transfers: transfers.into(), ..Script::default() };
+    let mut desk = Desk { caps: sheet_feeder(), script };
+    let feeder = Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter);
+    let error = scan_with(&mut desk, feeder, &|| false, &|_| {}).err().expect("no page");
+    assert_eq!(error.kind(), ErrorKind::FeederEmpty, "the caller lost the documented reason: {error}");
+    assert_eq!(desk.script.log.iter().filter(|s| **s == "enable").count(), 1, "one scan only");
+}
+
+#[test]
 fn a_source_that_will_not_disable_gets_no_glass_scan_and_keeps_its_pages() {
     let desk = |transfers: Vec<Result<Transfer, ScanError>>| {
         let mut caps = sheet_feeder();
@@ -810,8 +833,11 @@ fn a_feeder_that_cannot_detect_paper_is_tried_even_when_it_reports_none_loaded()
         if let Some(detectable) = detectable {
             driver.values.insert(CAP_PAPERDETECTABLE, Container::One(detectable));
         }
-        let configured = configure(&mut driver, letter);
-        assert_eq!(configured.is_err_and(|e| e.kind() == ErrorKind::FeederEmpty), empty, "paper detectable: {detectable:?}");
+        // Configured in full, or refused only as an empty feeder: no other error passes for either.
+        match configure(&mut driver, letter) {
+            Ok(_) => assert!(!empty, "a feeder that can detect paper and reports none was configured"),
+            Err(e) => assert!(empty && e.kind() == ErrorKind::FeederEmpty, "paper detectable: {detectable:?}: {e}"),
+        }
     }
     // An automatic scan scans such a feeder, and turns to the glass only when the driver itself finds no paper.
     for (no_paper, took) in [(false, Source::Feeder), (true, Source::Glass)] {

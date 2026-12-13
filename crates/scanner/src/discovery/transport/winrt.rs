@@ -14,6 +14,7 @@ use windows::Networking::{HostName, HostNameType};
 use windows::Storage::Streams::DataWriter;
 use windows::core::{GUID, HSTRING, Ref};
 
+use super::Sent;
 use super::onlink::{self, Subnet};
 
 /// The interface type of a loopback adapter (IANA ifType 24, softwareLoopback).
@@ -33,10 +34,11 @@ struct Datagram {
     bytes: Vec<u8>,
 }
 
-/// A socket on one adapter, and whether it asks for unicast replies.
+/// A socket on one adapter, its link number, and whether it asks for unicast replies.
 struct Link {
     socket: DatagramSocket,
     writer: DataWriter,
+    number: u32,
     unicast: bool,
 }
 
@@ -46,20 +48,30 @@ impl Drop for Link {
     }
 }
 
-pub(in super::super) fn exchange(questions: &[Vec<u8>], cancelled: &impl Fn() -> bool, receive: impl FnMut(u32, &[u8])) -> Result<(), String> {
+/// Send the questions on every active adapter and hand on the replies. `routes` gets the links' subnets as this
+/// exchange found them, before any reply.
+pub(in super::super) fn exchange(
+    questions: &[Vec<u8>],
+    cancelled: &impl Fn() -> bool,
+    routes: impl FnOnce(Vec<Subnet>),
+    receive: impl FnMut(u32, &[u8]),
+) -> Result<Sent, String> {
     // Bounded, so a flood of datagrams cannot grow memory while the browse runs to its deadline: past the bound, the
     // sockets drop what arrives until discovery catches up.
     let (sender, replies) = mpsc::sync_channel(QUEUED);
     let (links, subnets) = open(&sender).map_err(|e| format!("Windows could not browse network devices: {}", e.message()))?;
     drop(sender);
+    routes(subnets.clone());
     if links.is_empty() {
         return Err("No active multicast interface.".into());
     }
     let send = || {
-        let mut sent = false;
+        let mut sent = Sent::new();
         for link in &links {
-            for question in questions {
-                sent |= post(link, question).is_ok();
+            for (place, question) in questions.iter().enumerate() {
+                if post(link, question).is_ok() {
+                    sent.insert((link.number, place));
+                }
             }
         }
         sent
@@ -220,25 +232,26 @@ fn bind(
     )?;
     let stream = socket.GetOutputStreamAsync(group, &HSTRING::from("5353"))?.join()?;
     let writer = DataWriter::CreateDataWriter(&stream)?;
-    Ok(Link { socket, writer, unicast })
+    Ok(Link { socket, writer, number: link, unicast })
 }
 
 /// Sends the questions now and again a second later, and hands on the replies discovery may read: mDNS responses
 /// from port 5353 that come from the link they arrived on, for 1.7 seconds however many arrive. `receive` also gets
-/// an empty datagram every 120 ms, so discovery can act on time passing while the network is quiet.
+/// an empty datagram every 120 ms, so discovery can act on time passing while the network is quiet. `send` says
+/// what each send got out; the questions sent in either are the exchange's answer.
 fn collect(
     replies: &Receiver<Datagram>,
-    mut send: impl FnMut() -> bool,
+    mut send: impl FnMut() -> Sent,
     subnets: &[Subnet],
     cancelled: &impl Fn() -> bool,
     mut receive: impl FnMut(u32, &[u8]),
-) -> Result<(), String> {
+) -> Result<Sent, String> {
     let start = Instant::now();
-    let mut sent = false;
+    let mut sent = Sent::new();
     let (mut next_send, mut next_beat) = (Duration::ZERO, Duration::ZERO);
     while !cancelled() && start.elapsed() < Duration::from_millis(1700) {
         if start.elapsed() >= next_send && next_send < Duration::from_millis(1500) {
-            sent |= send();
+            sent.extend(send());
             next_send += Duration::from_secs(1);
         }
         match replies.recv_timeout(Duration::from_millis(40)) {
@@ -262,10 +275,10 @@ fn collect(
             next_beat += Duration::from_millis(120);
         }
     }
-    if !sent && !cancelled() {
+    if sent.is_empty() && !cancelled() {
         return Err("Could not send scanner discovery queries on any interface.".into());
     }
-    Ok(())
+    Ok(sent)
 }
 
 #[cfg(test)]
@@ -307,7 +320,7 @@ mod tests {
         }
         drop(sender);
         let mut received = Vec::<u8>::new();
-        collect(&replies, || true, &[home], &|| false, |_, packet| received.extend(packet.first())).unwrap();
+        collect(&replies, || Sent::from([(1, 0)]), &[home], &|| false, |_, packet| received.extend(packet.first())).unwrap();
         // The group reply and the on-link unicast reply; not the routed one, one from another link's subnet, one
         // from another port, or a question.
         assert_eq!(received, [1, 2]);
@@ -323,7 +336,7 @@ mod tests {
         sender.send(reply(1, [224, 0, 0, 251], [192, 168, 1, 78], 9)).unwrap();
         drop(sender);
         let mut received = Vec::<u8>::new();
-        collect(&replies, || true, &[home], &|| false, |_, packet| received.extend(packet.first())).unwrap();
+        collect(&replies, || Sent::from([(1, 0)]), &[home], &|| false, |_, packet| received.extend(packet.first())).unwrap();
         assert_eq!(received.last(), Some(&9), "the scanner's reply after 300 others still reaches discovery");
     }
 
@@ -336,7 +349,7 @@ mod tests {
             &replies,
             || {
                 sends.set(sends.get() + 1);
-                true
+                Sent::from([(1, 0)])
             },
             &[],
             &|| false,
@@ -352,10 +365,34 @@ mod tests {
             asked.get() > 3
         };
         let beats = Cell::new(0);
-        collect(&replies, || true, &[], &cancelled, |_, _| beats.set(beats.get() + 1)).unwrap();
+        collect(&replies, || Sent::from([(1, 0)]), &[], &cancelled, |_, _| beats.set(beats.get() + 1)).unwrap();
         assert_eq!(asked.get(), 4, "the browse stops on the first time cancel says yes");
         assert!(beats.get() < 15, "cancel ends the browse before its full time");
-        assert!(collect(&replies, || false, &[], &|| false, |_, _| {}).is_err(), "no question left this computer");
+        assert!(collect(&replies, Sent::new, &[], &|| false, |_, _| {}).is_err(), "no question left this computer");
+    }
+
+    #[test]
+    fn a_reply_after_a_failed_repeat_send_is_still_heard() {
+        let (sender, replies) = mpsc::channel();
+        let home = Subnet { link: 1, address: Ipv4Addr::new(192, 168, 1, 20), prefix: 24 };
+        let sends = Cell::new(0);
+        let mut sender = Some(sender);
+        // The first send goes out; the repeat fails, and only then does the reply to the first arrive.
+        let send = || {
+            sends.set(sends.get() + 1);
+            if sends.get() == 1 {
+                return Sent::from([(1, 0)]);
+            }
+            if let Some(sender) = sender.take() {
+                sender.send(reply(1, [224, 0, 0, 251], [192, 168, 1, 77], 7)).unwrap();
+            }
+            Sent::new()
+        };
+        let mut heard = Vec::<u8>::new();
+        let result = collect(&replies, send, &[home], &|| false, |_, packet| heard.extend(packet.first()));
+        assert_eq!(result.ok(), Some(Sent::from([(1, 0)])), "a failed repeat ended the browse or hid the first send");
+        assert_eq!(sends.get(), 2, "the questions were not repeated");
+        assert_eq!(heard, [7], "the reply that came after the failed repeat was dropped");
     }
 
     #[test]

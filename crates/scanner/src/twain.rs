@@ -698,6 +698,16 @@ fn page_budget(total: usize) -> usize {
     MAX_PAGE_BYTES.min(MAX_SCAN_BYTES.saturating_sub(total)).saturating_sub(BMP_FILE_HEADER)
 }
 
+/// The smallest page [`dib_len`] reads: a 40-byte header and one row of four bytes (a pixel at 16, 24 or 32 bits,
+/// which need no palette).
+const SMALLEST_DIB: usize = 44;
+
+/// The DIB bytes the next page may have after `total` bytes of files, or `None` when not even the smallest page fits:
+/// then no transfer is asked for, as the Source would feed and scan a sheet whose page could not be kept.
+fn room(total: usize) -> Option<usize> {
+    Some(page_budget(total)).filter(|budget| *budget >= SMALLEST_DIB)
+}
+
 fn transfer_all(d: &mut impl Driver, scan: &mut TwainScan, cancelled: &dyn Fn() -> bool, report: &dyn Fn(ScanEvent)) {
     let mut total = 0usize;
     loop {
@@ -705,7 +715,11 @@ fn transfer_all(d: &mut impl Driver, scan: &mut TwainScan, cancelled: &dyn Fn() 
             let _ = d.discard();
             return scan.fail(&ScanError::cancelled());
         }
-        match d.transfer(page_budget(total)) {
+        let Some(budget) = room(total) else {
+            let _ = d.discard();
+            return scan.fail(&ScanError::new(ErrorKind::Limit, "The scan reached the page or data limit."));
+        };
+        match d.transfer(budget) {
             Ok(Transfer::Page { dib, dpi }) => match bmp(&dib) {
                 Some(file) => {
                     // The page's whole file counts, its BMP file header included.
@@ -726,9 +740,8 @@ fn transfer_all(d: &mut impl Driver, scan: &mut TwainScan, cancelled: &dyn Fn() 
                 return end_and_drop(d);
             }
             Err(e) => {
-                // A Source that said a page was ready and then has no paper (TWCC_NOMEDIA) failed while feeding: that
-                // is no empty feeder an automatic scan would answer with the glass.
-                let e = if e.kind() == ErrorKind::FeederEmpty { ScanError::new(ErrorKind::Other, e.message()) } else { e };
+                // The driver's own reason is kept, an empty feeder (TWCC_NOMEDIA) included; whether an automatic scan
+                // may still turn to the glass is decided apart from it (`scan_with`).
                 scan.fail(&e);
                 return end_and_drop(d);
             }
@@ -752,12 +765,13 @@ fn transfer_all(d: &mut impl Driver, scan: &mut TwainScan, cancelled: &dyn Fn() 
 /// Run an enabled scan to its end: every page the driver sends, until it has none left, the caller cancels, or it
 /// fails. Pages already received are kept with a warning; a scan with no page is an error. When the driver showed its
 /// own window, `ready` runs once a page is ready (state 6), before any transfer; its error ends the scan with the
-/// pages still waiting discarded.
+/// pages still waiting discarded. `began` is set once a transfer is asked for.
 fn run<D: Driver>(
     d: &mut D,
     cancelled: &dyn Fn() -> bool,
     report: &dyn Fn(ScanEvent),
     ready: &mut dyn FnMut(&mut D) -> Result<(), ScanError>,
+    began: &std::cell::Cell<bool>,
 ) -> Result<TwainScan, ScanError> {
     // A Source enabled without its window may start acquiring at once (TWAIN 2.4 chapter 3), so a scan cancelled
     // already, as in the app's `Scanning` callback, does not enable it.
@@ -773,13 +787,19 @@ fn run<D: Driver>(
     // With the driver's own window hidden, the scan ends when no page is left (TW_PENDINGXFERS.Count 0).
     match d.wait(Instant::now() + PAGE_WAIT, cancelled) {
         Notice::Ready if shown => match ready(d) {
-            Ok(()) => transfer_all(d, &mut scan, cancelled, report),
+            Ok(()) => {
+                began.set(true);
+                transfer_all(d, &mut scan, cancelled, report);
+            }
             Err(e) => {
                 scan.fail(&e);
                 let _ = d.discard();
             }
         },
-        Notice::Ready => transfer_all(d, &mut scan, cancelled, report),
+        Notice::Ready => {
+            began.set(true);
+            transfer_all(d, &mut scan, cancelled, report);
+        }
         Notice::Close => {}
         Notice::Cancelled => scan.fail(&ScanError::cancelled()),
         Notice::TimedOut => scan.warn("The scanner did not send a page in time."),
@@ -808,6 +828,7 @@ fn scan_with(
     cancelled: &dyn Fn() -> bool,
     report: &dyn Fn(ScanEvent),
 ) -> Result<TwainScan, ScanError> {
+    let automatic = settings.source.feeder_part().is_some();
     crate::capabilities::feeder_then_glass(settings.source, |source| {
         let asked = settings.with_source(source);
         let deskew = configure(d, asked)?;
@@ -815,9 +836,22 @@ fn scan_with(
         // The person may change the source or straightening in the driver's own window: then what the driver reports
         // once a page is ready names the pages, not what was asked.
         let mut effective = None;
-        let mut scan = run(d, cancelled, report, &mut |d| {
-            effective = Some(effective_settings(d, asked)?);
-            Ok(())
+        let began = std::cell::Cell::new(false);
+        let scan = run(
+            d,
+            cancelled,
+            report,
+            &mut |d| {
+                effective = Some(effective_settings(d, asked)?);
+                Ok(())
+            },
+            &began,
+        );
+        // An automatic scan turns to the glass only for a feeder found empty before a page was ready. One that has
+        // no paper once its transfer began (TWCC_NOMEDIA) failed while feeding: that ends the automatic scan, while an
+        // explicit feeder scan keeps the driver's own reason.
+        let mut scan = scan.map_err(|e| {
+            if automatic && began.get() && e.kind() == ErrorKind::FeederEmpty { ScanError::new(ErrorKind::Other, e.message()) } else { e }
         })?;
         (scan.source, scan.deskew) = effective.unwrap_or((source, deskew));
         Ok(scan)

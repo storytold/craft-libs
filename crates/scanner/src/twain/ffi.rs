@@ -739,8 +739,14 @@ impl Session {
                 .or_else(|| cancelled().then_some(Notice::Cancelled))
                 .or_else(|| (Instant::now() >= deadline).then_some(Notice::TimedOut));
             if let Some(notice) = notice {
-                // Ended without hearing from the Source: it may move to state 6 at any moment from here.
-                self.unsure = matches!(notice, Notice::Cancelled | Notice::TimedOut);
+                // Ended without hearing a page was ready: the Source may move to state 6 at any moment from here. A close
+                // request with no page recorded is no proof it is still in state 5: a manager that keeps one notice per
+                // Source may have let it take the place of the ready notice.
+                self.unsure = match notice {
+                    Notice::Ready => false,
+                    Notice::Close => self.pending == Pending::default(),
+                    Notice::Cancelled | Notice::TimedOut => true,
+                };
                 return notice;
             }
             // Messages still waiting are handled at once; an empty queue is checked again shortly.
@@ -1032,7 +1038,8 @@ mod tests {
         let mut at = Pending::default();
         assert_eq!(heard(Pumped::Empty, &[MSG_XFERREADY, MSG_CLOSEDSREQ], &mut at), Some(Notice::Close));
         assert_eq!(disable(&mut at), [MSG_RESET, MSG_DISABLEDS]);
-        // A close request with no page ready (state 5) disables at once.
+        // With nothing recorded and no doubt (a Source known to be in state 5), it is disabled at once. A close request
+        // the wait heard with no page recorded leaves that doubt (`a_close_request_with_no_page_recorded_...`).
         let mut at = Pending::default();
         assert_eq!(heard(Pumped::Empty, &[MSG_CLOSEDSREQ], &mut at), Some(Notice::Close));
         assert_eq!(disable(&mut at), [MSG_DISABLEDS]);
@@ -1155,12 +1162,24 @@ mod tests {
         answers_before: bool,
         page_per_metre: i32,
         transferred: bool,
+        /// The notice the Source leaves for the message loop.
+        notice: u16,
+        /// The DAT_PENDINGXFERS and MSG_DISABLEDS messages the application sent, in order.
+        sent: Vec<u16>,
     }
 
     impl Fake {
         /// A fake DSM with nothing unusual about it.
-        const PLAIN: Self =
-            Self { callback: None, delivering: false, refuses_close: false, answers_before: false, page_per_metre: 0, transferred: false };
+        const PLAIN: Self = Self {
+            callback: None,
+            delivering: false,
+            refuses_close: false,
+            answers_before: false,
+            page_per_metre: 0,
+            transferred: false,
+            notice: MSG_XFERREADY,
+            sent: Vec::new(),
+        };
     }
 
     static FAKE: std::sync::Mutex<Fake> = std::sync::Mutex::new(Fake::PLAIN);
@@ -1201,8 +1220,9 @@ mod tests {
         }
     }
 
-    /// A DSM with one Source, "fake", which has one page ready as soon as it is enabled. A registered callback hears
-    /// it on the Source's thread, with the DSM still delivering it; without one, the notice waits in the message loop.
+    /// A DSM with one Source, "fake", which has one page ready (or the notice `Fake::notice` names) as soon as it is
+    /// enabled. A registered callback hears it on the Source's thread, with the DSM still delivering it; without one,
+    /// the notice waits in the message loop.
     #[allow(unsafe_code)]
     unsafe extern "system" fn fake_dsm(_: *mut Identity, _: *mut Identity, _: u32, dat: u16, msg: u16, data: *mut c_void) -> u16 {
         let mut fake = FAKE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1241,7 +1261,7 @@ mod tests {
                     return TWRC_NOTDSEVENT;
                 }
                 // SAFETY: as above; the Source leaves its notice in TWMessage.
-                unsafe { (*event).message = MSG_XFERREADY };
+                unsafe { (*event).message = fake.notice };
                 TWRC_DSEVENT
             }
             (DAT_IMAGENATIVEXFER, MSG_GET) if fake.delivering => TWRC_FAILURE,
@@ -1272,7 +1292,12 @@ mod tests {
                 TWRC_SUCCESS
             }
             (DAT_IMAGEINFO, _) => TWRC_FAILURE,
+            (DAT_USERINTERFACE, MSG_DISABLEDS) => {
+                fake.sent.push(msg);
+                TWRC_SUCCESS
+            }
             (DAT_PENDINGXFERS, _) => {
+                fake.sent.push(msg);
                 // SAFETY: the session passes a TW_PENDINGXFERS; no page is left.
                 unsafe { data.cast::<PendingXfers>().write_unaligned(PendingXfers { count: 0, eoj: 0 }) };
                 TWRC_SUCCESS
@@ -1295,6 +1320,24 @@ mod tests {
         })
         .join()
         .expect("the scan thread");
+    }
+
+    #[test]
+    fn a_close_request_with_no_page_recorded_still_ends_and_resets_before_disabling() {
+        // The Source's only notice is a close request: its ready notice may have been lost to it, so the Source may be
+        // in state 6. It is ended and reset before it is disabled; a Source still in state 5 would refuse both.
+        let _fake = take_fake(Fake { notice: MSG_CLOSEDSREQ, ..Fake::PLAIN });
+        std::thread::spawn(|| {
+            let mut session = fake_session();
+            session.open_source("fake").expect("the Source opens");
+            assert_eq!(session.enable().ok(), Some(false));
+            assert_eq!(session.wait(Instant::now() + Duration::from_secs(10), &|| false), Notice::Close);
+            session.disable().expect("the Source is disabled");
+        })
+        .join()
+        .expect("the scan thread");
+        let sent = std::mem::take(&mut FAKE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).sent);
+        assert_eq!(sent, [MSG_ENDXFER, MSG_RESET, MSG_DISABLEDS], "a Source that may hold pages was disabled from state 6");
     }
 
     #[test]

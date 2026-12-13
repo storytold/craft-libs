@@ -172,17 +172,37 @@ fn format_for<E>(colour: Colour, mut attempt: impl FnMut(ImageScannerFormat) -> 
     fault.map_or(Ok(None), Err)
 }
 
+/// One format's attempt for [`format_for`]: the format, if the source supports it (`supports`), then the colour, if
+/// it goes with that format (`colours`), each set as it is found supported (`set`, `set_colour`). A support query
+/// that fails is a driver fault, such as a busy scanner, kept as the attempt's error, not taken for a format or colour
+/// the source lacks.
+fn attempt_format<E>(
+    format: ImageScannerFormat,
+    supports: impl FnOnce(ImageScannerFormat) -> Result<bool, E>,
+    set: impl FnOnce(ImageScannerFormat) -> Result<(), E>,
+    colours: impl FnOnce() -> Result<bool, E>,
+    set_colour: impl FnOnce() -> Result<(), E>,
+) -> Result<bool, E> {
+    if !supports(format)? {
+        return Ok(false);
+    }
+    set(format)?;
+    if !colours()? {
+        return Ok(false);
+    }
+    set_colour()?;
+    Ok(true)
+}
+
 fn set_format_and_colour(cfg: &IImageScannerSourceConfiguration, colour: Colour) -> windows::core::Result<Option<ImageScannerFormat>> {
     format_for(colour, |fmt| {
-        if !cfg.IsFormatSupported(fmt).unwrap_or(false) {
-            return Ok(false);
-        }
-        cfg.SetFormat(fmt)?;
-        if !cfg.IsColorModeSupported(color(colour)).unwrap_or(false) {
-            return Ok(false);
-        }
-        cfg.SetColorMode(color(colour))?;
-        Ok(true)
+        attempt_format(
+            fmt,
+            |fmt| cfg.IsFormatSupported(fmt),
+            |fmt| cfg.SetFormat(fmt),
+            || cfg.IsColorModeSupported(color(colour)),
+            || cfg.SetColorMode(color(colour)),
+        )
     })
 }
 
@@ -557,17 +577,17 @@ fn stop_keeping_completed<T>(
 }
 
 impl HeldFiles {
-    /// Hold too the completed files not held yet: those the device finished while it was being stopped.
+    /// Hold too the completed files not held yet: those the device finished while it was being stopped. `completed`
+    /// counts every completed file, held ones the driver has since removed from the spool included, so only the rest
+    /// of the total is looked for among the files still there.
     fn hold_more(&mut self, spool: &Path, completed: u32) -> Result<(), String> {
         if completed as usize <= self.names.len() {
             return Ok(());
         }
-        for path in completed_paths(spool, completed)? {
+        for path in completed_after(spool, &self.names, completed)? {
             let name = path.file_name().ok_or("A completed scan file has no name.")?.to_owned();
-            if !self.names.contains(&name) {
-                fs::hard_link(&path, self.root.join(&name)).map_err(|e| e.to_string())?;
-                self.names.push(name);
-            }
+            fs::hard_link(&path, self.root.join(&name)).map_err(|e| e.to_string())?;
+            self.names.push(name);
         }
         Ok(())
     }
@@ -576,6 +596,16 @@ impl HeldFiles {
     fn read(self, scan: &mut WindowsScan) -> Result<(), ScanError> {
         read_files(self.names.iter().map(|name| Ok(self.root.join(name))), &self.root, scan)
     }
+}
+
+/// The completed files in the spool beyond those already kept (`kept`, saved or held): `completed` counts every
+/// completed file, kept ones the driver has since removed from the spool included, so only the rest of the total is
+/// looked for among the files still there.
+fn completed_after(spool: &Path, kept: &[std::ffi::OsString], completed: u32) -> Result<Vec<std::path::PathBuf>, String> {
+    let gone = kept.iter().filter(|name| fs::symlink_metadata(spool.join(name)).is_err()).count();
+    let still_in_spool = completed.saturating_sub(u32::try_from(gone).unwrap_or(u32::MAX));
+    let paths = completed_paths(spool, still_in_spool)?;
+    Ok(paths.into_iter().filter(|path| path.file_name().is_none_or(|name| !kept.iter().any(|k| k == name))).collect())
 }
 
 fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, String>>, root: &Path, scan: &mut WindowsScan) -> Result<(), ScanError> {
@@ -690,21 +720,28 @@ impl WindowsScan {
 
 /// Windows lost track of a running job (its status call failed). `stop` stops the device first, so it does not go on
 /// scanning for nobody; the pages it completed are then kept, with the reason as the warning, as after any other
-/// failure once pages have arrived. The completed files are held before the stop, and `completed` is read again
-/// after it, so a file the device finished meanwhile is kept too.
+/// failure once pages have arrived. The completed files are held before the stop (`hold`), or read before it where
+/// links cannot be made, and `completed` is read again after it, so a file the device finished meanwhile is kept too.
 /// `stop` says whether Windows confirmed the stop; if not, the scan says so and `unconfirmed` hands the spool and the
 /// device to the job's completion, as after a cancel whose stop was not confirmed.
 fn lost(
     mut scan: WindowsScan,
     root: &Path,
+    hold: impl FnOnce(&Path, u32) -> Result<HeldFiles, String>,
     completed: impl Fn() -> u32,
     error: &windows::core::Error,
     stop: impl FnOnce() -> bool,
     unconfirmed: impl FnOnce(&mut WindowsScan),
 ) -> Result<WindowsScan, ScanError> {
     // The completed files are held before the stop, as the driver may remove its files once cancelled; where links
-    // cannot be made, they are read from the spool after it.
-    let held = hold_completed(root, completed()).ok();
+    // cannot be made, they are read before it, as on the ordinary stop (`stop_keeping_completed`).
+    let (held, read_first) = match hold(root, completed()) {
+        Ok(held) => (Some(held), Ok(())),
+        Err(_) => (
+            None,
+            completed_paths(root, completed()).map_err(ScanError::from).and_then(|paths| read_files(paths.into_iter().map(Ok), root, &mut scan)),
+        ),
+    };
     let confirmed = stop();
     let reason = describe(error);
     let error = ScanError::new(reason.kind(), format!("Windows could not start or follow the scan: {reason}"));
@@ -714,13 +751,35 @@ fn lost(
             let recovery = held.read(&mut scan).and_then(|()| more.map_err(ScanError::from));
             scan.failed_with(&error, recovery);
         }
-        None => scan.keep_completed(root, completed(), &error),
+        None => {
+            // The pages read before the stop keep their place; those the device finished during it follow.
+            let saved: Vec<std::ffi::OsString> = scan.files.iter().map(|(name, _)| name.into()).collect();
+            let recovery = read_first.and_then(|()| {
+                let more = completed_after(root, &saved, completed()).map_err(ScanError::from)?;
+                read_files(saved.iter().map(|name| Ok(root.join(name))).chain(more.into_iter().map(Ok)), root, &mut scan)
+            });
+            scan.failed_with(&error, recovery);
+        }
     }
     if !confirmed {
         scan.warn("Windows did not confirm that the scanner stopped in time.");
         unconfirmed(&mut scan);
     }
     scan.finish()
+}
+
+/// Why a running job is being stopped: the file or data limit (`over_limit`), two minutes without progress
+/// (`stalled`) unless the caller also cancelled, else the caller's cancel. With it, whether a final list holding only
+/// the files already delivered may still clear it (the job finished on its own as it was stopped): only a cancel may.
+/// A limit or an inactivity stop is the library's own, and the caller is told of it whatever the list says.
+fn stop_reason(over_limit: bool, stalled: bool, cancelled: bool) -> (ScanError, bool) {
+    if over_limit {
+        (ScanError::new(ErrorKind::Limit, "The scan reached the file or data limit."), false)
+    } else if stalled && !cancelled {
+        (ScanError::new(ErrorKind::Other, "The scanner sent nothing for two minutes, so the scan was stopped."), false)
+    } else {
+        (ScanError::cancelled(), true)
+    }
 }
 
 fn wait_for_stop(deadline: Instant, mut status: impl FnMut() -> windows::core::Result<AsyncStatus>) -> Option<AsyncStatus> {
@@ -1100,6 +1159,7 @@ impl WindowsJob {
                     return lost(
                         scan,
                         &root,
+                        hold_completed,
                         || files.load(Ordering::Acquire),
                         &e,
                         || {
@@ -1115,9 +1175,10 @@ impl WindowsJob {
             }
             if cancelled() || over_limit || stalled {
                 let completed = files.load(Ordering::Acquire);
+                let (reason, undoable) = stop_reason(over_limit, stalled, cancelled());
                 // Equal creation timestamps can make the provisional order ambiguous.
                 // The final list supplies that order; retain the filenames for comparison.
-                let names = (!over_limit && completed > 0)
+                let names = (undoable && completed > 0)
                     .then(|| {
                         fs::read_dir(&root)
                             .ok()
@@ -1129,13 +1190,7 @@ impl WindowsJob {
                 // and keeps their bytes if the driver removes its files once cancelled. Where links cannot be made,
                 // the files are read first, as the driver may remove them.
                 let (cancel, saved) = stop_keeping_completed(&root, completed, &mut scan, hold_completed, || job.Cancel());
-                scan.fail(&if over_limit {
-                    ScanError::new(ErrorKind::Limit, "The scan reached the file or data limit.")
-                } else if stalled && !cancelled() {
-                    ScanError::new(ErrorKind::Other, "The scanner sent nothing for two minutes, so the scan was stopped.")
-                } else {
-                    ScanError::cancelled()
-                });
+                scan.fail(&reason);
                 if let Err(e) = saved {
                     scan.warn(e.message());
                 } else {
@@ -1201,6 +1256,34 @@ impl WindowsJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_cancel_can_be_cleared_by_a_final_list_of_the_files_already_delivered() {
+        let (cancel, undoable) = stop_reason(false, false, true);
+        assert!(cancel.kind() == ErrorKind::Cancelled && undoable);
+        // The caller cancelled during a stall: still the caller's cancel.
+        assert!(stop_reason(false, true, true).1);
+        let (stall, undoable) = stop_reason(false, true, false);
+        assert!(stall.message().contains("two minutes"), "{stall}");
+        assert!(!undoable, "an inactivity stop was cleared by the final list");
+        let (limit, undoable) = stop_reason(true, false, true);
+        assert!(limit.kind() == ErrorKind::Limit && !undoable);
+    }
+
+    #[test]
+    fn a_support_query_that_fails_is_the_drivers_fault_not_a_format_it_lacks() {
+        // The scanner is busy when asked whether it takes PNG and takes nothing else: the answer is its fault.
+        let busy_on_png = |fmt| if fmt == ImageScannerFormat::Png { Err("busy") } else { Ok(false) };
+        let answer = format_for(Colour::Gray, |fmt| attempt_format(fmt, busy_on_png, |_| Ok(()), || Ok(true), || Ok(())));
+        assert_eq!(answer, Err("busy"), "a failed query was taken for an unsupported format");
+        // A format that then takes still wins.
+        let jpeg_takes = |fmt| if fmt == ImageScannerFormat::Png { Err("busy") } else { Ok(fmt == ImageScannerFormat::Jpeg) };
+        let answer = format_for(Colour::Gray, |fmt| attempt_format(fmt, jpeg_takes, |_| Ok(()), || Ok(true), || Ok(())));
+        assert_eq!(answer, Ok(Some(ImageScannerFormat::Jpeg)));
+        // The colour query too.
+        let answer = format_for(Colour::Gray, |fmt| attempt_format(fmt, |_| Ok(true), |_| Ok(()), || Err("busy"), || Ok(())));
+        assert_eq!(answer, Err("busy"), "a failed colour query was taken for an unsupported colour");
+    }
+
     #[test]
     fn a_cancel_while_the_scanner_opens_is_a_cancellation_not_a_timeout() {
         let now = Instant::now();
@@ -1750,6 +1833,7 @@ mod tests {
         let kept = lost(
             scan(),
             &root,
+            hold_completed,
             || 1,
             &offline,
             || {
@@ -1780,15 +1864,15 @@ mod tests {
             completed.set(2);
             true
         };
-        let kept = lost(scan(), &root, || completed.get(), &offline, finishing, |_| {}).expect("the completed pages are kept");
+        let kept = lost(scan(), &root, hold_completed, || completed.get(), &offline, finishing, |_| {}).expect("the completed pages are kept");
         assert_eq!(kept.files.len(), 2, "the page finished during the stop was dropped");
         // With no page completed, the reason is the scan's error.
         let empty = tempfile::tempdir().unwrap();
-        let error = lost(scan(), &empty.path().canonicalize().unwrap(), || 0, &offline, || true, |_| {}).err().expect("no page");
+        let error = lost(scan(), &empty.path().canonicalize().unwrap(), hold_completed, || 0, &offline, || true, |_| {}).err().expect("no page");
         assert_eq!(error.kind(), ErrorKind::Offline);
         // A stop Windows does not confirm is said, and the spool goes to the job's completion instead of being removed.
         let mut handed_over = false;
-        let kept = lost(scan(), &root, || 1, &offline, || false, |_| handed_over = true).expect("the completed page is kept");
+        let kept = lost(scan(), &root, hold_completed, || 1, &offline, || false, |_| handed_over = true).expect("the completed page is kept");
         assert!(handed_over, "the spool would be removed while the driver may still write to it");
         assert!(kept.warning.is_some_and(|w| w.contains("did not confirm")));
     }
@@ -1852,8 +1936,39 @@ mod tests {
             fs::remove_file(root.join("page-1.png")).unwrap();
             true
         };
-        let kept = lost(scan, &root, || 1, &offline, removing, |_| {}).expect("the page completed before the stop is kept");
+        let kept = lost(scan, &root, hold_completed, || 1, &offline, removing, |_| {}).expect("the page completed before the stop is kept");
         assert_eq!(kept.files, [("page-1.png".to_owned(), vec![1, 2, 3])]);
+    }
+
+    #[test]
+    fn a_lost_job_where_links_cannot_be_made_reads_its_pages_before_the_stop_removes_them() {
+        let offline = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::write(root.join("page-1.png"), [1, 2, 3]).unwrap();
+        let scan = WindowsScan {
+            files: Vec::new(),
+            pdf: false,
+            dpi: 300.0,
+            deskew: Deskew::Unavailable,
+            source: Source::Feeder,
+            warning: None,
+            failure: None,
+        };
+        // A volume without hard links, and a driver that removes its completed file once stopped while the device
+        // completes a second page.
+        let no_links = |_: &Path, _: u32| Err::<HeldFiles, _>("hard links are not supported".to_owned());
+        let completed = std::cell::Cell::new(1);
+        let stop = || {
+            fs::remove_file(root.join("page-1.png")).unwrap();
+            fs::write(root.join("page-2.png"), [4, 5, 6]).unwrap();
+            completed.set(2);
+            true
+        };
+        let kept = lost(scan, &root, no_links, || completed.get(), &offline, stop, |_| {}).expect("the completed pages are kept");
+        let names: Vec<_> = kept.files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["page-1.png", "page-2.png"], "a page went with the driver's file, or the later one was dropped");
+        assert_eq!(kept.files[0].1, [1, 2, 3]);
     }
 
     #[test]
@@ -1927,6 +2042,47 @@ mod tests {
         };
         held.read(&mut scan).expect("the held bytes are read");
         assert_eq!(scan.files, [("page-1.png".to_owned(), vec![1, 2, 3])]);
+    }
+
+    #[test]
+    fn files_held_after_a_stop_count_toward_its_completed_total_whether_or_not_the_driver_removed_them() {
+        use std::os::windows::fs::FileTimesExt;
+
+        for removed in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            if !hard_links_supported(&root) {
+                return;
+            }
+            fs::write(root.join("a.png"), [1]).unwrap();
+            let mut held = hold_completed(&root, 1).expect("the completed file is held");
+            if removed {
+                fs::remove_file(root.join("a.png")).unwrap();
+            }
+            // While the device stops, b completes and c is still being written: two files completed in all.
+            fs::write(root.join("b.png"), [2]).unwrap();
+            fs::write(root.join("c.png"), [3]).unwrap();
+            let b = fs::metadata(root.join("b.png")).unwrap().created().unwrap();
+            fs::File::options()
+                .write(true)
+                .open(root.join("c.png"))
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_created(b + Duration::from_secs(5)))
+                .unwrap();
+            held.hold_more(&root, 2).expect("the file completed during the stop is held");
+            let mut scan = WindowsScan {
+                files: Vec::new(),
+                pdf: false,
+                dpi: 300.0,
+                deskew: Deskew::Unavailable,
+                source: Source::Feeder,
+                warning: None,
+                failure: None,
+            };
+            held.read(&mut scan).expect("the held bytes are read");
+            let names: Vec<_> = scan.files.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, ["a.png", "b.png"], "a removed from the spool: {removed}");
+        }
     }
 
     #[test]

@@ -258,8 +258,9 @@ impl SaneScanner {
                     Ok(listing) => listing,
                     Err(error) => return Ok(Err(error)),
                 };
-                // A resolution from a range printed inexactly is a candidate: the driver must keep it as asked.
-                for flag in &m.dpi_flags {
+                // A resolution from a range printed inexactly is a candidate: the driver must keep it as asked. One the
+                // device sets itself is read back too: it may have changed since it was listed.
+                for flag in &m.dpi_readback {
                     let Some(got) = options::effective_dpi(&listing, flag) else { continue };
                     if (got - f64::from(settings.dpi)).abs() > options::printed_error(got) {
                         return Ok(Err(ScanError::new(
@@ -331,6 +332,9 @@ impl SaneScanner {
                                 // Sent, but the driver reads its straightening back off: it did not take it.
                                 (true, Some(_)) if straightening == Some(false) => Deskew::Unavailable,
                                 (true, Some(_)) => Deskew::Accepted,
+                                // Nothing could be sent, but the driver's own straightening reads on: the pages are
+                                // straightened as asked.
+                                (true, None) if straightening == Some(true) => Deskew::Accepted,
                                 (true, None) => Deskew::Unavailable,
                             },
                             dpi: settings.dpi,
@@ -604,6 +608,32 @@ mod geometry_tests {
     }
 
     #[test]
+    fn a_resolution_the_device_sets_itself_is_never_set_but_a_change_since_listing_is_refused() {
+        let (scanner, _) = SaneScanner::open_with(
+            "test",
+            "Test scanner",
+            || false,
+            |_, _| Ok("--source Flatbed [Flatbed]\n--mode Gray [Gray]\n--resolution 100|300|600dpi [300] [hardware]\n".into()),
+        )
+        .expect("a glass");
+        // By the time the job is prepared, the device reads `now`.
+        let prepare = |now: &'static str| {
+            let validate = move |args: &[String], _: &dyn Fn() -> bool| {
+                assert!(!args.iter().any(|a| a.starts_with("--resolution")), "a hardware resolution was set: {args:?}");
+                Ok(if args.iter().any(|a| a == "--all-options") {
+                    format!("--resolution 100|300|600dpi [{now}] [hardware]\n")
+                } else {
+                    String::new()
+                })
+            };
+            scanner.prepare_with(Settings::new(Source::Glass, 300, Colour::Gray, crate::Paper::Full), || false, Instant::now, validate)
+        };
+        assert!(prepare("300").is_ok());
+        let refused = prepare("600").err().expect("a resolution the device changed was kept as 300 dpi");
+        assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
+    }
+
+    #[test]
     fn a_job_whose_settings_cannot_be_read_back_is_not_prepared() {
         // The driver takes the settings in the check run, but cannot be opened again to read them back.
         let scanner = desk_with("");
@@ -668,6 +698,10 @@ mod geometry_tests {
         assert!(!job.args.iter().any(|a| a.contains("deskew")), "a read-only option was sent: {:?}", job.args);
         assert_eq!(job.deskew, Deskew::StillOn, "the driver keeps straightening on and the caller is not told");
         assert_eq!(prepare("no", as_fed).deskew, Deskew::NotAsked);
+        // Straightening asked: a read-only option that reads on straightens the pages; one that reads off does not.
+        let straightened = Settings::new(Source::Feeder, 300, Colour::Gray, crate::Paper::Full).with_straightening(true);
+        assert_eq!(prepare("yes", straightened).deskew, Deskew::Accepted, "pages the driver straightens were said to arrive as fed");
+        assert_eq!(prepare("no", straightened).deskew, Deskew::Unavailable);
     }
 
     #[test]

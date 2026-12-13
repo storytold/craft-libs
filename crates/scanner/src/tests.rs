@@ -548,6 +548,78 @@ fn a_feeder_job_the_scanner_accepted_without_confirming_is_not_followed_by_a_gla
 }
 
 #[test]
+fn an_image_only_the_background_status_read_saw_keeps_an_empty_tray_from_turning_to_the_glass() {
+    let posts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = posts.clone();
+    let statuses = std::sync::atomic::AtomicUsize::new(0);
+    // Paper is loaded when asked. The first page request is slow, so the background status read comes first and hears
+    // the job scan an image; the page then fails, and every later status says the tray is empty and leaves the job out.
+    let (scanner, server) = answering(
+        move |line| {
+            let reply = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
+            if line.starts_with("POST") {
+                counted.fetch_add(1, Ordering::AcqRel);
+                b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            } else if line.contains("NextDocument") {
+                std::thread::sleep(Duration::from_millis(1100));
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            } else if line.contains("ScannerStatus") {
+                reply(match statuses.fetch_add(1, Ordering::AcqRel) {
+                    0 => "<ScannerStatus><AdfState>ScannerAdfLoaded</AdfState></ScannerStatus>",
+                    1 => {
+                        "<ScannerStatus><AdfState>ScannerAdfLoaded</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri>\
+                          <JobState>Processing</JobState><ImagesCompleted>1</ImagesCompleted></JobInfo></ScannerStatus>"
+                    }
+                    _ => "<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState></ScannerStatus>",
+                })
+            } else {
+                b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            }
+        },
+        Duration::from_secs(5),
+    );
+    let auto = Settings { source: Source::AutoDuplex, ..duplex() };
+    let error = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, || false, |_| {}).expect_err("no document arrived");
+    assert_ne!(error.kind(), ErrorKind::FeederEmpty, "a job that scanned an image found paper: {error}");
+    assert!(error.message().contains("1 scanned image"), "{error}");
+    server.join().unwrap();
+    assert_eq!(posts.load(Ordering::Acquire), 1, "a glass job followed a feeder job that found paper");
+}
+
+#[test]
+fn a_cancel_during_the_release_of_a_failed_transfer_is_said_with_its_error() {
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let during_release = cancel.clone();
+    let pages = std::sync::atomic::AtomicUsize::new(0);
+    // One PDF arrives, the next page request fails, and the caller cancels while the job is being released.
+    let (scanner, server) = answering(
+        move |line| {
+            let empty = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes();
+            if line.starts_with("POST") {
+                b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            } else if line.contains("NextDocument") {
+                if pages.fetch_add(1, Ordering::AcqRel) == 0 {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A".to_vec()
+                } else {
+                    empty("500 Internal Server Error")
+                }
+            } else if line.starts_with("DELETE") {
+                during_release.store(true, Ordering::Release);
+                empty("204 No Content")
+            } else {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n<ScannerStatus/>".to_vec()
+            }
+        },
+        Duration::from_secs(3),
+    );
+    let scan = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || cancel.load(Ordering::Acquire), |_| {}).expect("the PDF is kept");
+    server.join().unwrap();
+    assert_eq!(scan.documents, [b"%PDF-A"]);
+    let warning = scan.warning.unwrap_or_default();
+    assert!(warning.contains("HTTP 500") && warning.contains("Scan cancelled."), "the transfer error or the cancel was not said: {warning}");
+}
+
+#[test]
 fn a_failed_job_keeps_the_device_until_its_release_is_done() {
     let key = format!("escl-test-{}", line!());
     let during_release = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -717,6 +789,28 @@ fn a_range_list_profiles_share_is_expanded_once_and_equal_ranges_in_other_lists_
 }
 
 #[test]
+fn a_resolution_domain_referenced_many_times_is_looked_through_once() {
+    let profile = |mode, resolutions: &std::sync::Arc<[u32]>| crate::capabilities::Profile {
+        mode,
+        min: (1, 1),
+        max: (2550, 4200),
+        colours: vec![Colour::Gray],
+        resolutions: resolutions.clone(),
+        ranges: std::sync::Arc::default(),
+        escl: None,
+    };
+    // The glass takes 100 and 300; the feeder 1,024 values from 300, in one list that 1,024 of its profiles share.
+    let glass: std::sync::Arc<[u32]> = [100, 300].into();
+    let shared: std::sync::Arc<[u32]> = (300..1324).collect::<Vec<u32>>().into();
+    let mut profiles = vec![profile(Source::Glass, &glass)];
+    profiles.extend((0..1024).map(|_| profile(Source::Duplex, &shared)));
+    let caps = Capabilities { model: "Office scanner".into(), profiles };
+    // Looking 100 up once in each copy of the list would spend 1,024 × 1,024 checks before 300 is reached.
+    let (common, whole) = caps.common_resolutions_within(Source::Duplex, Colour::Gray, 1 << 20);
+    assert!(whole && common.contains(&300), "a value both sources take was lost to a repeated reference: {common:?}");
+}
+
+#[test]
 fn finding_which_offered_resolutions_both_sources_take_stops_within_its_budget() {
     let range = |min: u32, max: u32, step: u32| {
         let axes = ["X", "Y"]
@@ -736,6 +830,19 @@ fn finding_which_offered_resolutions_both_sources_take_stops_within_its_budget()
     assert!(whole, "with room to look, the comparison is whole");
     let (_, whole) = caps.common_resolutions_within(Source::Duplex, Colour::Gray, 100);
     assert!(!whole, "a comparison cut short by its budget was reported as whole");
+    // The budget is one for the whole comparison, not one per value: with both sources at [100, 300], looking up 100
+    // spends both units of a budget of 2, and 300 is not looked up.
+    let profile = |mode| crate::capabilities::Profile {
+        mode,
+        min: (1, 1),
+        max: (2550, 4200),
+        colours: vec![Colour::Gray],
+        resolutions: [100, 300].into(),
+        ranges: std::sync::Arc::default(),
+        escl: None,
+    };
+    let caps = Capabilities { model: "Office scanner".into(), profiles: vec![profile(Source::Glass), profile(Source::Duplex)] };
+    assert_eq!(caps.common_resolutions_within(Source::Duplex, Colour::Gray, 2), (vec![100], false), "the budget was renewed for each value");
 }
 
 #[test]

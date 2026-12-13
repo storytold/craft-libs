@@ -15,6 +15,10 @@ fn answer(owner: &str, ty: u16, value: &[u8]) -> Vec<u8> {
     bytes.extend(value);
     bytes
 }
+/// What an exchange reports when every question went out on `link`.
+fn sent_on(link: u32, questions: &[Vec<u8>]) -> transport::Sent {
+    (0..questions.len()).map(|place| (link, place)).collect()
+}
 fn feed(c: &mut Catalog, packet: Vec<u8>) {
     for r in dns::records(&packet).unwrap() {
         c.update(1, r, Instant::now());
@@ -261,13 +265,13 @@ fn fourth_browse_round_requests_the_missing_address() {
         Vec::new(),
         &|| false,
         |devices| rows = devices,
-        |questions, receive| {
+        |questions, _, receive| {
             if round == 3 {
                 assert!(questions.contains(&dns::question("unit.local", A).unwrap()));
             }
             receive(1, &messages[round]);
             round += 1;
-            Ok(())
+            Ok(sent_on(1, questions))
         },
     )
     .unwrap();
@@ -292,7 +296,7 @@ fn a_scanner_whose_txt_was_never_asked_is_not_offered_with_a_guessed_path() {
         Vec::new(),
         &|| false,
         |devices| rows = devices,
-        |_, receive| {
+        |questions, _, receive| {
             let messages = match round {
                 0 => found("Office", "office.local", [192, 168, 1, 3]).to_vec(),
                 3 => found("New", "new.local", [192, 168, 1, 4]).to_vec(),
@@ -302,7 +306,7 @@ fn a_scanner_whose_txt_was_never_asked_is_not_offered_with_a_guessed_path() {
                 receive(1, message);
             }
             round += 1;
-            Ok(())
+            Ok(sent_on(1, questions))
         },
     )
     .unwrap();
@@ -313,10 +317,78 @@ fn a_scanner_whose_txt_was_never_asked_is_not_offered_with_a_guessed_path() {
         "an unanswered TXT question gives the usual path: {:?}",
         office.addresses
     );
+    // The late scanner is listed, waiting for its TXT: listed, but with no path.
+    let late = rows.iter().find(|d| d.name == "New").expect("the scanner that answered last is listed");
+    assert!(late.addresses.is_empty(), "a scanner never asked for its TXT got a guessed path: {late:?}");
+}
+
+#[test]
+fn a_txt_question_counts_as_unanswered_only_on_the_link_it_was_sent_on() {
+    let ty = SERVICES[0];
+    let full = format!("Office.{ty}");
+    let mut srv = vec![0, 0, 0, 0, 0, 80];
+    srv.extend(wire_name("office.local"));
+    // The scanner answers on link 2 without its TXT. Every later question goes out on `sending` only.
+    let browse = |sending: u32| {
+        let mut rows = Vec::new();
+        let mut round = 0;
+        browse_with(
+            Vec::new(),
+            &|| false,
+            |devices| rows = devices,
+            |questions, _, receive| {
+                if round == 0 {
+                    for message in [answer(ty, PTR, &wire_name(&full)), answer(&full, SRV, &srv), answer("office.local", A, &[192, 168, 1, 3])] {
+                        receive(2, &message);
+                    }
+                }
+                round += 1;
+                Ok(sent_on(if round == 1 { 2 } else { sending }, questions))
+            },
+        )
+        .unwrap();
+        rows
+    };
+    let unasked = browse(1);
     assert!(
-        rows.iter().filter(|d| d.name == "New").all(|d| d.addresses.is_empty()),
-        "a scanner never asked for its TXT got a guessed path: {rows:?}"
+        unasked.iter().filter(|d| d.name == "Office").all(|d| d.addresses.is_empty()),
+        "a TXT question sent on another link let the scanner be offered with a guessed path: {unasked:?}"
     );
+    let asked = browse(2);
+    assert!(asked.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.3/eSCL")), "{asked:?}");
+}
+
+#[test]
+fn a_link_that_comes_up_between_rounds_is_known_when_its_replies_arrive() {
+    let ty = SERVICES[0];
+    let full = format!("Office.{ty}");
+    let mut srv = vec![0, 0, 0, 0, 0, 80];
+    srv.extend(wire_name("office.local"));
+    let wifi = Subnet { link: 1, address: Ipv4Addr::new(10, 0, 0, 5), prefix: 24 };
+    let ethernet = Subnet { link: 2, address: Ipv4Addr::new(192, 168, 1, 20), prefix: 24 };
+    let mut rows = Vec::new();
+    let mut round = 0;
+    // The browse starts with the Wi-Fi link only; Ethernet is up by the time the exchange runs, which hears the
+    // scanner on it.
+    browse_with(
+        vec![wifi],
+        &|| false,
+        |devices| rows = devices,
+        |questions, routes, receive| {
+            round += 1;
+            if round == 1 {
+                routes(vec![wifi, ethernet]);
+                for message in [answer(ty, PTR, &wire_name(&full)), answer(&full, TXT, b"\x07rs=eSCL"), answer(&full, SRV, &srv)] {
+                    receive(2, &message);
+                }
+                receive(2, &answer("office.local", A, &[192, 168, 1, 3]));
+            }
+            Ok(sent_on(2, questions))
+        },
+    )
+    .unwrap();
+    let office = rows.iter().find(|d| d.name == "Office").expect("Office is listed");
+    assert!(office.addresses.iter().any(|a| a == "http://192.168.1.3/eSCL"), "the new link's scanner was judged by the old subnets: {office:?}");
 }
 
 #[test]
@@ -337,7 +409,7 @@ fn hosts_that_never_answer_cannot_keep_a_later_scanner_from_being_asked_for_its_
         Vec::new(),
         &|| false,
         |_| {},
-        |questions, receive| {
+        |questions, _, receive| {
             assert!(questions.len() <= 64, "{} questions in one round", questions.len());
             rounds.push(questions.contains(&wanted));
             if rounds.len() == 1 {
@@ -345,7 +417,7 @@ fn hosts_that_never_answer_cannot_keep_a_later_scanner_from_being_asked_for_its_
                     receive(1, message);
                 }
             }
-            Ok(())
+            Ok(sent_on(1, questions))
         },
     )
     .unwrap();
@@ -405,6 +477,35 @@ fn a_name_of_255_bytes_before_its_terminating_zero_is_read_and_asked_and_one_mor
 }
 
 #[test]
+fn a_long_name_compressed_through_earlier_names_is_read_whole() {
+    // Three names the reply gives first, as the owners of records outside the internet class (ignored):
+    // `local` at 12, `a.local` at 29 and `a.a.local` at 43, each but the first compressed through the one before.
+    let mut reply = vec![0, 0, 0x84, 0, 0, 0, 0, 4, 0, 0, 0, 0];
+    let ignored = [0, 16, 0, 2, 0, 0, 0, 120, 0, 0];
+    reply.extend(b"\x05local\x00");
+    reply.extend(ignored);
+    reply.extend([1, b'a', 0xc0, 12]);
+    reply.extend(ignored);
+    reply.extend([1, b'a', 0xc0, 29]);
+    reply.extend(ignored);
+    // The SRV record, owned by `Desk.local`: 122 one-letter labels, then `a.a.local` by pointer. Expanded, 254 bytes
+    // before the zero; read, 128 labels and pointers.
+    reply.extend([4, b'D', b'e', b's', b'k', 0xc0, 12]);
+    let mut srv = vec![0, 0, 0, 0, 0, 80];
+    for _ in 0..122 {
+        srv.extend([1, b'a']);
+    }
+    srv.extend([0xc0, 43]);
+    reply.extend(SRV.to_be_bytes());
+    reply.extend([0, 1, 0, 0, 0, 120]);
+    reply.extend((srv.len() as u16).to_be_bytes());
+    reply.extend(srv);
+    let records = dns::records(&reply).expect("the reply reads");
+    let host = format!("{}local", "a.".repeat(124));
+    assert_eq!(records.iter().map(|r| &r.data).collect::<Vec<_>>(), [&Data::Service { host, port: 80 }], "the compressed target was lost");
+}
+
+#[test]
 fn an_unreadable_pointer_or_service_target_does_not_discard_the_rest_of_the_reply() {
     let svc = SERVICES[0];
     let full = format!("Desk.{svc}");
@@ -445,7 +546,7 @@ fn a_pending_scanner_txt_cannot_be_selected_through_a_guessed_print_path() {
     c.settled = true;
     assert!(!c.devices()[0].can_scan(), "a scanner whose TXT was never asked is offered with a guessed path");
     // Its TXT question went unanswered for a whole window: the usual path is taken.
-    let asked: Vec<_> = c.missing().into_iter().filter(|(_, kind)| *kind == TXT).map(|(name, _)| name).collect();
+    let asked: Vec<_> = c.missing().into_iter().filter(|(_, kind)| *kind == TXT).map(|(name, _)| (1, name)).collect();
     c.txt_queried(&asked);
     assert_eq!(c.devices()[0].addresses, ["http://desk.local:8080/eSCL"]);
     // Settled, with the printer saying it scans, the print hint may be offered; but the scanner's TXT has expired,
@@ -486,6 +587,57 @@ fn a_scanner_known_only_by_its_name_keeps_the_printers_guessed_path_from_standin
     feed(&mut c, answer("desk.local", A, &[192, 168, 1, 9]));
     c.settled = true;
     assert!(c.devices()[0].can_scan(), "the print hint was lost");
+}
+
+#[test]
+fn a_withdrawn_address_heard_again_counts_against_its_familys_quota() {
+    let mut c = Catalog::default();
+    let v6 = |i: u16| IpAddr::from(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, i));
+    let heard = |c: &mut Catalog, ip: IpAddr, ttl: u32| {
+        c.update(1, Record { name: "desk.local".into(), data: Data::Address(ip), ttl, cache_flush: false }, Instant::now());
+    };
+    for i in 1..=16 {
+        heard(&mut c, v6(i), 120);
+    }
+    // One says goodbye, a new one takes its place while it is withdrawn, then the first is heard again.
+    heard(&mut c, v6(1), 0);
+    heard(&mut c, v6(17), 120);
+    heard(&mut c, v6(1), 120);
+    let ips = &c.hosts[&(1, "desk.local".to_owned())];
+    let live = |ipv4: bool| ips.iter().filter(|(ip, a)| !a.withdrawing && ip.is_ipv4() == ipv4).count();
+    assert!(live(false) <= MOST_PER_FAMILY, "{} live IPv6 addresses", live(false));
+    // The other family still has its whole quota, and the total stays within its limit.
+    for i in 1..=16u8 {
+        heard(&mut c, IpAddr::from([192, 168, 1, i]), 120);
+    }
+    let ips = &c.hosts[&(1, "desk.local".to_owned())];
+    assert!(ips.len() <= MOST_ADDRESSES, "{} addresses kept", ips.len());
+    assert_eq!(ips.keys().filter(|ip| ip.is_ipv4()).count(), MOST_PER_FAMILY);
+}
+
+#[test]
+fn a_scanner_on_another_host_does_not_take_the_scan_path_of_a_printer_with_its_name() {
+    // A printer that says it scans, and a scanner of the same instance name on another host: two devices.
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[2], "Office", "printer.local", 631, &["scan=T"]);
+    feed(&mut c, answer("printer.local", A, &[192, 168, 1, 9]));
+    add_service(&mut c, SERVICES[0], "Office", "scanner.local", 80, &[]);
+    feed(&mut c, answer("scanner.local", A, &[192, 168, 1, 10]));
+    c.settled = true;
+    let devices = c.devices();
+    assert!(
+        devices.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.9/eSCL")),
+        "the printer's scan path was dropped for a scanner on another host: {devices:?}"
+    );
+    assert!(devices.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.10/eSCL")), "{devices:?}");
+}
+
+#[test]
+fn a_browse_that_cannot_check_replies_are_on_link_is_refused_as_unsupported() {
+    let refused = on_link_checked(false).expect_err("a browse that cannot check its replies ran");
+    assert_eq!(refused.kind(), crate::ErrorKind::Unsupported, "{refused}");
+    // The transports this crate has check every reply.
+    assert!(transport::CHECKS_ON_LINK && on_link_checked(transport::CHECKS_ON_LINK).is_ok());
 }
 
 #[test]
@@ -597,7 +749,7 @@ fn an_address_that_lapses_between_rounds_is_asked_for_again() {
         Vec::new(),
         &|| false,
         |_| {},
-        |questions, receive| {
+        |questions, _, receive| {
             rounds.push(questions.contains(&dns::question("unit.local", A).unwrap()));
             if rounds.len() == 1 {
                 for message in [answer(ty, PTR, &wire_name(&full)), answer(&full, TXT, b"\x07rs=eSCL"), answer(&full, SRV, &srv), address.clone()] {
@@ -606,7 +758,7 @@ fn an_address_that_lapses_between_rounds_is_asked_for_again() {
                 // The address's one-second lifetime ends before the next round is planned.
                 std::thread::sleep(Duration::from_millis(1100));
             }
-            Ok(())
+            Ok(sent_on(1, questions))
         },
     )
     .unwrap();

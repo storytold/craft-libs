@@ -535,7 +535,15 @@ impl Capabilities {
         let mut values = Vec::new();
         let mut complete = true;
         'values: for (from, to) in [(Source::Glass, feeder), (feeder, Source::Glass)] {
-            let domain: Vec<&Profile> = self.profiles.iter().filter(|p| p.mode == to && p.colours.contains(&colour)).collect();
+            // Profiles that share one advertised setting share its lists: each domain is looked through once, so
+            // repeating a reference to it cannot spend the budget a value that domain takes needs.
+            let mut lists = HashSet::new();
+            let domain: Vec<&Profile> = self
+                .profiles
+                .iter()
+                .filter(|p| p.mode == to && p.colours.contains(&colour))
+                .filter(|p| lists.insert((Arc::as_ptr(&p.resolutions).cast::<u32>(), Arc::as_ptr(&p.ranges).cast::<DpiRange>())))
+                .collect();
             for dpi in self.resolutions(from, colour) {
                 for p in &domain {
                     let cost = p.resolutions.len() + p.ranges.len();
