@@ -489,13 +489,20 @@ fn resized_turned(b: &CropBox, hx: i8, hy: i8, d: Vec2, hold: AspectHold, alt: b
     CropBox { rect: Rect::new(nc.x - hw, nc.y - hh, nc.x + hw, nc.y + hh), angle: b.angle }
 }
 
-/// A new frame drawn from `anchor` to `cur`: ⇧ square, ⌥ from the centre, `ratio` held.
+/// A new frame drawn from `anchor` to `cur`: ⇧ square, ⌥ from the centre, `ratio` held. With a ratio
+/// the larger drag extent wins, so the frame covers the drag (the marquee's [`Constraint::Ratio`]
+/// fits inside it instead).
 pub fn drawn(anchor: Point, cur: Point, ratio: Option<f64>, mods: Mods) -> Rect {
-    let constraint = match ratio.filter(|k| k.is_finite() && *k > 0.0) {
-        Some(k) => Constraint::Ratio(k, 1.0),
-        None => Constraint::Free,
+    let (a, b) = match ratio.filter(|k| k.is_finite() && *k > 0.0) {
+        Some(k) => {
+            let (dx, dy) = (cur.x - anchor.x, cur.y - anchor.y);
+            let sign = |d: f64| if d < 0.0 { -1.0 } else { 1.0 };
+            let n = (dx.abs() / k).max(dy.abs());
+            let e = Point::new(anchor.x + sign(dx) * n * k, anchor.y + sign(dy) * n);
+            Constraint::Free.corners(anchor, e, false, mods.alt)
+        }
+        None => Constraint::Free.corners(anchor, cur, mods.shift, mods.alt),
     };
-    let (a, b) = constraint.corners(anchor, cur, mods.shift, mods.alt);
     Rect::from_points(a, b).abs()
 }
 

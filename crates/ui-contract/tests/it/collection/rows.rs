@@ -3,13 +3,13 @@
 
 use super::kit::{Count, Dismissed, List, ROW_H, RowOut, Words};
 use craft_behavior::{
-    CancelReason, CellAt, CellRange, CellSelection, ColumnKey, EditEvent, EditEvents, GestureId, ItemSource, Mixed, PartKey, ScrollPos, Selection,
-    SelectionModel as _, Sense, SheetLayout, SpanLayout, keyed,
+    CancelReason, CellAt, CellRange, CellSelection, ColumnKey, EditEvent, EditEvents, GestureId, ItemSource, Mixed, PartKey, PressPhase, ScrollPos,
+    Selection, SelectionModel as _, Sense, SheetLayout, SpanLayout, keyed,
 };
 use craft_keymap::Mods;
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, EditResponse, Focus as _,
-    MeasureCx, PartsCx, Props as _, Role, SelectMode, ShowCollection as _, cancel_rename, request_rename,
+    MeasureCx, PartsCx, Pointer as _, Props as _, Role, SelectMode, ShowCollection as _, cancel_rename, request_rename,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
@@ -37,6 +37,7 @@ struct Log {
     rects: RefCell<Vec<(usize, Rect)>>,
     events: RefCell<Vec<CollectionEvent<usize, Dismissed>>>,
     id: Cell<Option<Id>>,
+    part_phases: RefCell<Vec<PressPhase>>,
 }
 
 impl Log {
@@ -71,12 +72,13 @@ struct ProbeRow {
     key: usize,
     children: bool,
     tall: bool,
+    drag_part: bool,
     log: &'static Log,
 }
 
 impl ProbeRow {
     fn new(key: usize, log: &'static Log) -> Self {
-        ProbeRow { common: Common::new(), key, children: false, tall: false, log }
+        ProbeRow { common: Common::new(), key, children: false, tall: false, drag_part: false, log }
     }
 
     fn children(mut self) -> Self {
@@ -86,6 +88,11 @@ impl ProbeRow {
 
     fn tall_when(mut self, tall: bool) -> Self {
         self.tall = tall;
+        self
+    }
+
+    fn drag_part(mut self) -> Self {
+        self.drag_part = true;
         self
     }
 }
@@ -104,6 +111,9 @@ impl Component for ProbeRow {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        if self.drag_part {
+            cx.part(CHILD_A, rect).sense(Sense::CLICK | Sense::DRAG).focusable();
+        }
         if self.children {
             let half = Vec2::new(rect.width() / 2.0, rect.height());
             cx.part(CHILD_A, Rect::from_min_size(rect.min, half)).sense(Sense::CLICK).focusable();
@@ -112,6 +122,9 @@ impl Component for ProbeRow {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.drag_part {
+            self.log.part_phases.borrow_mut().push(cx.part(CHILD_A).press.phase);
+        }
         self.log.rects.borrow_mut().push((self.key, cx.rect));
         if cx.is_focused() {
             self.log.focus.borrow_mut().push((self.key, cx.active_part().map_or("row", |part| part.key.name())));
@@ -121,6 +134,37 @@ impl Component for ProbeRow {
     fn finish(self, cx: Cx<'_, Self>) -> RowOut {
         RowOut { response: cx.response.clone(), event: None }
     }
+}
+
+#[trial]
+fn a_collection_part_keeps_its_drag_outside_the_row() {
+    let (log, source) = (Log::new(), Count(2));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).id_salt("drag-part-list");
+            log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log).drag_part()));
+        });
+    };
+    frames.idle(3, &mut show);
+    let start = log.rect(0).center();
+    let outside = start + Vec2::new(0.0, ROW_H * 2.5);
+    frames.frame(vec![pointer::moved(start)], &mut show);
+    frames.frame(vec![pointer::press(start)], &mut show);
+    frames.frame(vec![pointer::moved(outside)], &mut show);
+    let further = outside + Vec2::new(0.0, 10.0);
+    log.part_phases.borrow_mut().clear();
+    frames.frame(vec![pointer::moved(further)], &mut show);
+    assert!(
+        log.part_phases.borrow().iter().any(|phase| matches!(phase, PressPhase::Drag { pos, .. } if *pos == further)),
+        "the original part receives the drag outside its row"
+    );
+    log.part_phases.borrow_mut().clear();
+    frames.frame(vec![pointer::release(further)], &mut show);
+    assert!(
+        log.part_phases.borrow().iter().any(|phase| matches!(phase, PressPhase::Release { pos, .. } if *pos == further)),
+        "the original part receives the release outside its row"
+    );
 }
 
 /// What the stub rename editor reports for a typed Enter: the key, the text typed, the modifiers held with it, and how
@@ -296,6 +340,8 @@ struct Sheet<'a> {
     props: ContainerProps,
     items: CollectionProps,
     selection: Option<Bind<'a, CellSelection<usize>>>,
+    scroll: Option<Bind<'a, ScrollPos>>,
+    frozen_rows: u32,
 }
 
 const COLUMNS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
@@ -307,11 +353,20 @@ impl<'a> Sheet<'a> {
             props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill),
             items: CollectionProps::new().select(SelectMode::Cells),
             selection: None,
+            scroll: None,
+            frozen_rows: 0,
         }
     }
 
     fn selection(mut self, selection: Bind<'a, CellSelection<usize>>) -> Self {
         self.selection = Some(selection);
+        self
+    }
+
+    /// The first `count` rows stay in view while the others scroll by `scroll`.
+    fn frozen_rows(mut self, count: u32, scroll: Bind<'a, ScrollPos>) -> Self {
+        self.frozen_rows = count;
+        self.scroll = Some(scroll);
         self
     }
 }
@@ -323,6 +378,10 @@ impl Component for Sheet<'_> {
 
     fn style(_: &StyleCx<'_>, _: SheetStyleKey) -> PlainStyle {
         PlainStyle::default()
+    }
+
+    fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>> {
+        self.scroll.as_mut().map(Bind::reborrow)
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
@@ -347,8 +406,37 @@ impl Collection for Sheet<'_> {
 
     fn item_layout(&self, source: &dyn ItemSource<usize>, _: f32, _: &StyleCx<'_>) -> SheetLayout {
         let columns = COLUMNS.iter().map(|key| (ColumnKey::new(key), CELL_W)).collect();
-        SheetLayout::new(source, ROW_H, columns).frozen(1)
+        SheetLayout::new(source, ROW_H, columns).frozen(1).frozen_rows(self.frozen_rows)
     }
+}
+
+/// A section row scrolled under two frozen rows is not painted there, and the bounds the platform gets for its heading
+/// stay below the frozen rows' band, as an ordinary scrolled row's do.
+#[trial]
+fn a_section_row_scrolled_under_frozen_rows_has_no_bounds_over_them() {
+    let log = Log::new();
+    let mut words = Words::flat(&["Row"; 40]);
+    words.words[4] = "Group";
+    words.sections.push(4);
+    let scroll = Cell::new(ScrollPos { x: 0.0, y: f64::from(2.5 * ROW_H) });
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = scroll.get();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let sheet = Sheet::new().frozen_rows(2, Bind::bound(&mut held)).id_salt("frozen");
+            log.take(sheet.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+        scroll.set(held);
+    };
+    frames.idle(3, &mut show);
+    let band = log.rect(1).max.y;
+    let next = log.rect(5);
+    assert!(next.min.y < band + ROW_H, "the trial scrolls the section row into the frozen rows' band: band ends at {band}, next row {next:?}");
+    let tree = frames.platform_tree();
+    let heading =
+        tree.with_role(Role::HEADING).into_iter().find(|key| tree.name_of(*key) == Some("Group")).unwrap_or_else(|| panic!("the section's heading"));
+    let bounds = tree.bounds_of(heading).unwrap_or_else(|| panic!("the platform gets the bounds of the heading's shown part"));
+    assert!(bounds.min.y >= band - SAME, "the section heading's bounds {bounds:?} stay below the frozen rows' band, which ends at {band}");
 }
 
 fn press(frames: &mut Frames, key: Key, mods: Modifiers, show: &mut impl FnMut(&mut Ui)) {
@@ -660,6 +748,50 @@ fn rows_in_view_stay_when_a_row_above_them_changes_height() {
     let next = frames.frame(vec![], &mut show);
     assert!(grown > idle, "the frame the row grew in ran the pass again at the anchored offset");
     assert_eq!(next, idle, "an idle frame after it runs no extra pass");
+}
+
+/// Rows whose keys are a list the trial edits.
+struct Keys(RefCell<Vec<usize>>);
+
+impl craft_behavior::DisplayOrder<usize> for Keys {
+    fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        self.0.borrow()[at]
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        self.0.borrow().iter().position(|held| held == key)
+    }
+}
+
+impl ItemSource<usize> for Keys {}
+
+/// A list at its top shows a row inserted before its first row (`ScrollAnchor::Start`): the scroll anchor, which names
+/// the first row in view, does not push the new row out above the view. Scrolled down, the rows in view stay put
+/// (`rows_in_view_stay_when_a_row_above_them_changes_height`).
+#[trial]
+fn a_list_at_its_top_shows_a_row_inserted_before_its_first() {
+    let (log, source) = (Log::new(), Keys(RefCell::new((1..=60).collect())));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).id_salt("list");
+            log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    frames.idle(3, &mut show);
+    let view = Rect::from_min_size(ORIGIN, VIEW);
+    let top = log.rect(1);
+    assert!(view.contains_rect(top), "the first row shows: {top:?} in {view:?}");
+    source.0.borrow_mut().insert(0, 0);
+    log.rects.borrow_mut().clear();
+    frames.idle(3, &mut show);
+    let inserted = log.rect(0);
+    assert!((inserted.min.y - top.min.y).abs() <= SAME, "the inserted row takes the top: {inserted:?}, the first row was at {top:?}");
+    assert!(log.rect(1).min.y > inserted.min.y, "the old first row follows it");
 }
 
 /// A field hosted in a row asks its scroll owner, the collection, to reveal row 25, out of view: the collection takes

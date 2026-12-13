@@ -454,10 +454,14 @@ fn same_script(a: &str, b: &str) -> bool {
 }
 
 /// The installed packs to read for `locales`, in that order, then any other pack of their
-/// primary languages (`pt` → `pt-br`, `pt-pt`), keeping those that `has` the data.
-fn packs_for(locales: &[String], has: impl Fn(&Holds) -> bool) -> Vec<PathBuf> {
+/// primary languages (`pt` → `pt-br`, `pt-pt`), keeping those that `has` the data. With
+/// `editions_apart`, liturgical Latin and plain Latin never serve each other (their hyphenation
+/// differs); spelling still falls back from one to the other.
+fn packs_for(locales: &[String], has: impl Fn(&Holds) -> bool, editions_apart: bool) -> Vec<PathBuf> {
     let scan = scan();
-    let usable = || scan.packs.iter().filter(|(_, h)| has(h));
+    // Liturgical Latin is an edition, not a regional fallback for ordinary Latin.
+    let liturgical = locales.iter().any(|l| l == crate::lang::LITURGICAL_LATIN);
+    let usable = || scan.packs.iter().filter(|(p, h)| has(h) && (!editions_apart || (p.locale == crate::lang::LITURGICAL_LATIN) == liturgical));
     let mut out: Vec<PathBuf> = Vec::new();
     for l in locales {
         if let Some((p, _)) = usable().find(|(p, _)| pack_region(&p.locale) == l) {
@@ -485,7 +489,7 @@ pub(crate) fn spelling_dirs(names: &[&str]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     if read().dir.is_none() {
         return (Vec::new(), Vec::new());
     }
-    let all = packs_for(&locales_for(names), |h| h.spelling);
+    let all = packs_for(&locales_for(names), |h| h.spelling, false);
     let region = region_locales(names);
     let scan = scan();
     let in_region = |path: &PathBuf| scan.packs.iter().any(|(p, _)| &p.path == path && region.iter().any(|r| r == pack_region(&p.locale)));
@@ -566,7 +570,7 @@ pub(crate) fn hyphenation(lang: ProofLang) -> Option<Arc<Patterns>> {
     };
     let mut errors = Vec::new();
     let mut found = None;
-    for dir in packs_for(&hyphenation_locales(lang), |h| h.hyphenation) {
+    for dir in packs_for(&hyphenation_locales(lang), |h| h.hyphenation, true) {
         match load_patterns(&dir.join(HYPHENATION)) {
             Ok(p) => {
                 found = Some(Arc::new(p));

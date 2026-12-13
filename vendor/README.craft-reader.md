@@ -104,6 +104,13 @@ the page and interpreted by a device while it draws a form draws that form; befo
 the form was skipped. A form that draws itself through a soft mask, tiling pattern or Type 3
 glyph set inside it is still skipped. Tests: `self_draw_tests.rs` in hayro-interpret.
 
+A craft-libs patch, labeled `Craft patch (re start)` in code comments (craft-libs #4614), sets
+the current point and the subpath's start to `re`'s corner (x, y), as ISO 32000-2 Table 59
+defines `re` as `x y m`, three `l` and `h`. Patch 61 starts a segment after a closed subpath
+from the current point, which `re` left where the last `m` or `l` put it, or at the origin, so
+a line drawn straight after a rectangle ran from there. Tests: `path_tests.rs` in
+hayro-interpret.
+
 The output-intent conversion of patch 36 goes through a `color::CmykConversion` trait, so
 that callers can convert with their own color management. `CmykSimulation::new` keeps
 #2770's moxcms conversion as the default, and `CmykSimulation::with_conversion` takes a
@@ -355,6 +362,16 @@ and the digest that tells its profile from a document profile is still a hash of
 decoded profile bytes. PdfCraft's two raster tests are adapted in `tests/upstream_raster.rs`
 (`icc_profile_cache`).
 
+The same kind of collision for inline images, local to this repository and marked
+`PdfCraft patch` at `impl CacheKey for ImageXObject`: an image's key was its stream
+dictionary's bytes, which tell image XObjects apart by `/Length` and object, but an inline
+image has neither of its own, so inline images of the same size and encoding (the bitmap
+glyphs of a Type 3 font, as PScript5 with Ghostscript writes them) shared one key, and a device
+that reuses images by key drew them all with the first one's samples. An inline image's key
+now also hashes its raw samples; an image XObject's key is unchanged. Tests:
+`inline_images::{inline_images_with_equal_dictionaries_are_told_apart_by_their_samples,
+an_image_xobject_drawn_twice_keeps_one_key}` in `crates/pdf/tests/interpretation.rs`.
+
 From [PdfCraft #3327](https://github.com/storytold/pdfcraft/pull/3327) (merged as
 b84121e978e13168caeaf86a63824111f16cdb99), hayro-interpret (35), marked `PdfCraft patch (35)` in
 the source: `path_as_rect` takes a five-element path as a rectangle only when its four points are
@@ -436,6 +453,16 @@ displaced, a later header replaces a stand-in), the object is read back behind t
 and enumeration yields one object per location and number. Tests:
 `xref::tests::a_rebuilt_table_finds_an_object_whose_header_names_another_generation` and
 `a_rebuilt_tables_generation_0_stand_in_is_not_a_second_object`.
+Cross-reference offsets past 2 GiB (`xref.rs`): the offset after the last `startxref`, and a trailer's
+`/Prev` (also when it is a reference to an object that holds the offset), were read as `i32`, so in a
+file larger than 2147483647 bytes an offset past that was refused, the file was taken for damaged and
+its table was rebuilt by scanning all of it (about three minutes for a 2.6 GiB file). They are read as
+`usize` (`/Prev` and a hybrid file's `/XRefStm` as `i64` first, then `usize`). Tests:
+`xref::tests::find_last_xref_reads_an_offset_past_2_gib`,
+`xref::tests::prev_reads_an_offset_past_2_gib`,
+`xref::tests::prev_as_reference_to_an_object_holding_an_offset_past_2_gib_reads_that_offset`,
+`xref::tests::xref_stm_reads_an_offset_past_2_gib` and
+`xref::tests::xref_stm_that_is_negative_is_out_of_range`.
 Streams without a readable `endstream`, ported from PdfCraft
 [bfaa20db](https://github.com/storytold/pdfcraft/commit/bfaa20db2) and
 [9e29af78](https://github.com/storytold/pdfcraft/commit/9e29af784) (hayro-syntax patch 36, in

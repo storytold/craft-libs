@@ -195,13 +195,15 @@ impl Row<'_, '_> {
         };
         if self.fields {
             FieldGroup::new(label(self.words.stop_fields.as_str())).show(ui, |ui, _| self.rows(ui, cx, now, marker, &mut report));
-        } else if let StopRef::Color(i) = marker {
+        } else if let StopRef::Color(i) = marker
+            && self.color_popover
+        {
             if self.requested.is_some() {
                 cx.memory::<PopoverOpen>().0 = true;
             }
             self.popover(ui, cx, now, i, anchor, &mut report);
         }
-        if !matches!(marker, StopRef::Color(_)) {
+        if !self.color_popover || !matches!(marker, StopRef::Color(_)) {
             cx.memory::<PopoverOpen>().0 = false;
         }
         report

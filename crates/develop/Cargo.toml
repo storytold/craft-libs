@@ -13,8 +13,8 @@ workspace = true
 [dependencies]
 craft-color = { workspace = true }
 craft-color-transform = { workspace = true }
+craft-crop-geom = { workspace = true }
 craft-develop-model = { workspace = true }
-craft-geom = { workspace = true }
 craft-raw = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

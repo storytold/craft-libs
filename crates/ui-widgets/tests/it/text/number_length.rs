@@ -64,6 +64,19 @@ fn a_length_field_types_and_steps_in_the_shown_unit() {
     assert!((stepped - tenth_up).abs() < SAME, "an arrow moves a tenth of an inch: {stepped} against {tenth_up}");
 }
 
+/// Left and Right, with or without Shift, move the caret in a length field and leave the length alone.
+#[trial]
+fn horizontal_arrows_leave_a_length() {
+    let points = LengthUnits::new(UnitKind::Points, UnitKind::Points, START);
+    let kept = in_lengths(points, 2360.0, |frames, show| {
+        // Presses that stepped the value would leave it eleven steps down and one up.
+        for (key, modifiers) in [(Key::ArrowLeft, Modifiers::NONE), (Key::ArrowLeft, Modifiers::SHIFT), (Key::ArrowRight, Modifiers::NONE)] {
+            frames.frame(vec![key_press(key, modifiers)], &mut *show);
+        }
+    });
+    assert_eq!(kept, 2360.0, "the arrows moved the caret only");
+}
+
 /// A Feet & Inches length is written, typed and stepped as feet, as a Feet length is, and only its name tells the two
 /// apart.
 #[trial]

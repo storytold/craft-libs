@@ -7,7 +7,8 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 description = "Pure-Rust ICC v2/v4 colour management: profile parsing and writing, transforms, rendering intents, black point compensation"
-# The FOGRA39 measurement data and the tests that read it stay in the repository.
+# The FOGRA39 measurement data and the tests that read it stay in the repository. The FOGRA51 and
+# FOGRA52 data in `data/` ships, since `measured` embeds it.
 exclude = ["tests/data", "tests/fogra39.rs"]
 
 [lints]
@@ -15,6 +16,7 @@ workspace = true
 
 [dependencies]
 md5 = { workspace = true }
+serde = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = { workspace = true }
@@ -22,3 +24,8 @@ rayon = { workspace = true }
 [dev-dependencies]
 craft-testkit = { workspace = true }
 moxcms = "0.8"
+serde_json = { workspace = true }
+sha2 = { version = "0.10", default-features = false, features = ["std"] }
+
+[features]
+serde = ["dep:serde"]

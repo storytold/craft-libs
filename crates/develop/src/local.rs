@@ -1172,8 +1172,8 @@ mod tests {
 
     #[test]
     fn a_hidden_or_empty_mask_does_not_request_the_tone_base() {
+        use craft_crop_geom::Point;
         use craft_develop_model::{Mask, MaskComponent, MaskOp, MaskShape};
-        use craft_geom::Point;
         let shape = MaskShape::Linear { start: Point::new(0.0, 0.0), end: Point::new(1.0, 0.0) };
         let component = MaskComponent { name: None, op: MaskOp::Add, invert: false, shape };
         let mut s = DevelopSettings::default();
