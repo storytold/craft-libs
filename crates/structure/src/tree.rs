@@ -29,6 +29,11 @@ impl Tree {
     /// Project the container a document has at join. The root order names every
     /// child, group nodes included; call [`fill_group`](Tree::fill_group) for
     /// each group, outermost first.
+    ///
+    /// This starts with no dissolved ids. A document that has already ungrouped
+    /// (or dissolved) anything must project those tombstones too, through
+    /// [`with_retired`](Tree::with_retired), or a joining replica would accept a
+    /// retired id that the others refuse.
     pub fn new(root: Vec<Node>) -> Result<Self, Conflict> {
         let mut seen = BTreeSet::new();
         let mut declared = BTreeSet::new();
@@ -43,6 +48,24 @@ impl Tree {
         Ok(Self { root, groups: BTreeMap::new(), declared, retired: BTreeSet::new() })
     }
 
+    /// Project the container a document has at join together with the group ids
+    /// it has already dissolved. A dissolved id is single-use
+    /// ([`Conflict::GroupIdRetired`]): a rebuild that dropped the tombstones
+    /// would accept a retired id on one replica and refuse it on another.
+    ///
+    /// An id that the root still names as a group cannot be retired; that is a
+    /// document that resurrected it.
+    pub fn with_retired(root: Vec<Node>, retired: impl IntoIterator<Item = GroupId>) -> Result<Self, Conflict> {
+        let mut tree = Self::new(root)?;
+        for group in retired {
+            if tree.declared.contains(&group) {
+                return Err(Conflict::GroupIdRetired(group));
+            }
+            tree.retired.insert(group);
+        }
+        Ok(tree)
+    }
+
     /// The root container, back to front.
     pub fn root(&self) -> &[Node] {
         &self.root
@@ -51,6 +74,17 @@ impl Tree {
     /// A group's children, back to front, or `None` while it is not filled.
     pub fn children(&self, group: &GroupId) -> Option<&[Node]> {
         self.groups.get(group).map(Vec::as_slice)
+    }
+
+    /// True when the id was dissolved and stays a tombstone.
+    pub fn is_retired(&self, group: &GroupId) -> bool {
+        self.retired.contains(group)
+    }
+
+    /// The dissolved ids this tree carries. Persist them with the document and
+    /// pass them back to [`with_retired`](Tree::with_retired) at join.
+    pub fn retired(&self) -> &BTreeSet<GroupId> {
+        &self.retired
     }
 
     /// Where a node currently sits: its container (`None` is the root) and its
@@ -151,9 +185,7 @@ impl Tree {
             }
             ZOrder::Back | ZOrder::Front => {}
         }
-        if self.take(node).is_none() {
-            return Err(Conflict::UnknownNode(node.clone()));
-        }
+        let source = self.take(node).ok_or_else(|| Conflict::UnknownNode(node.clone()))?.0;
         let index = {
             let children = self.container(&to.parent)?;
             match &to.order {
@@ -167,7 +199,12 @@ impl Tree {
                 }
             }
         };
-        self.insert_at(&to.parent, index, node.clone())
+        self.insert_at(&to.parent, index, node.clone())?;
+        // A move that took the last child out of its group leaves no empty
+        // group behind: it dissolves the same way `Ungroup` does, so every
+        // replica can project the result with `fill_group`.
+        self.dissolve_empty(source);
+        Ok(())
     }
 
     fn group(&mut self, group: &GroupId, members: &[Node]) -> Result<(), Conflict> {
@@ -253,6 +290,27 @@ impl Tree {
             }
         }
         None
+    }
+
+    /// Dissolve every group up a vacated container chain that no longer holds a
+    /// child, exactly as [`ungroup`](Tree::ungroup) would: the group node leaves
+    /// its parent and the id is retired. The resolver therefore never holds an
+    /// empty live group, and a join projection always sees the same tombstones.
+    fn dissolve_empty(&mut self, parent: Option<GroupId>) {
+        let mut cursor = parent;
+        while let Some(group) = cursor {
+            let empty = match self.groups.get(&group) {
+                Some(children) => children.is_empty(),
+                None => break,
+            };
+            if !empty {
+                break;
+            }
+            self.groups.remove(&group);
+            cursor = self.take(&Node::Group(group.clone())).and_then(|(parent, _)| parent);
+            self.declared.remove(&group);
+            self.retired.insert(group);
+        }
     }
 
     fn insert_at(&mut self, parent: &Option<GroupId>, index: usize, node: Node) -> Result<(), Conflict> {

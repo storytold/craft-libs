@@ -39,11 +39,14 @@
 //!    splices the children back into the group's slot.
 //! 4. **A group id is single-use.** A dissolved id stays a tombstone: it is
 //!    never reused for a new group and never resurrects. A replayed later
-//!    command naming it is refused.
-//! 5. **A set is atomic.** A change set applies every operation or none, and a
-//!    refusal names the failing position. Deletion is the app's own structural
-//!    command: it removes the node before later sets are applied, and a later
-//!    reference is [`Conflict::UnknownNode`], never a resurrection.
+//!    command naming it is refused, and a join projection carries the
+//!    tombstones through [`Tree::with_retired`], so the rule survives a
+//!    rebuild.
+//! 5. **A group is never empty.** A move that takes a group's last child out
+//!    dissolves the group exactly as [`StructureOp::Ungroup`] would, retiring
+//!    its id, so every replica can project the result.
+//! 6. **A set is atomic.** A change set applies every operation or none, and a
+//!    refusal names the failing position.
 //!
 //! Applying the same relay order from any replica that saw the same prefix
 //! produces the same tree. The resolver is pure and has no clock.

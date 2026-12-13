@@ -84,6 +84,73 @@ fn ungroup_splices_children_in_place_and_retires_the_id() {
 }
 
 #[test]
+fn moving_the_last_child_out_dissolves_the_group_and_retires_it() {
+    let mut tree = grouped();
+    apply(&mut tree, vec![StructureOp::Move { node: object("C"), to: Place { parent: None, order: ZOrder::Front } }]);
+
+    // C was G's only child: the move dissolves G the way Ungroup would, so no
+    // empty live group is left behind.
+    assert_eq!(names(tree.root()), ["A", "B", "C"]);
+    assert_eq!(tree.children(&group("G")), None);
+    assert!(tree.is_retired(&group("G")));
+
+    // A joining replica projects the same root with the tombstone and refuses
+    // the retired id; the projection can never fill an empty group.
+    let joined = Tree::with_retired(tree.root().to_vec(), tree.retired().iter().cloned()).expect("join");
+    assert_eq!(joined, tree);
+    assert_eq!(joined.children(&group("G")), None);
+    let mut fill = joined.clone();
+    assert_eq!(fill.fill_group(&group("G"), vec![object("A")]), Err(Conflict::GroupIdRetired(group("G"))));
+
+    let mut joined = joined;
+    let refused = joined.apply(&set(vec![StructureOp::Group { group: group("G"), members: vec![object("A")] }])).expect_err("retired");
+    assert_eq!(refused, Refused { index: 0, conflict: Conflict::GroupIdRetired(group("G")) });
+}
+
+#[test]
+fn dissolving_an_empty_group_cascades_up_the_parent_chain() {
+    let mut tree = Tree::new(vec![object("A"), group_node("Outer")]).expect("tree");
+    tree.fill_group(&group("Outer"), vec![group_node("Inner")]).expect("fill Outer");
+    tree.fill_group(&group("Inner"), vec![object("B")]).expect("fill Inner");
+
+    apply(&mut tree, vec![StructureOp::Move { node: object("B"), to: Place { parent: None, order: ZOrder::Front } }]);
+
+    // Emptying Inner dissolves it; that removed Outer's only child, so Outer
+    // dissolves too.
+    assert_eq!(names(tree.root()), ["A", "B"]);
+    assert!(tree.is_retired(&group("Inner")));
+    assert!(tree.is_retired(&group("Outer")));
+    assert_eq!(Tree::with_retired(tree.root().to_vec(), tree.retired().iter().cloned()).expect("join"), tree);
+}
+
+#[test]
+fn a_join_projection_carries_retired_ids_and_still_mints_fresh_ones() {
+    let mut tree = Tree::new(vec![object("A"), group_node("G")]).expect("tree");
+    tree.fill_group(&group("G"), vec![object("B")]).expect("fill G");
+    apply(&mut tree, vec![StructureOp::Ungroup { group: group("G") }]);
+
+    // The document keeps only the root and its tombstones; the join path must
+    // hand both back to the resolver.
+    let mut joined = Tree::with_retired(tree.root().to_vec(), [group("G")]).expect("join");
+    assert_eq!(joined, tree);
+    assert_eq!(
+        joined.apply(&set(vec![StructureOp::Group { group: group("G"), members: vec![object("A")] }])),
+        Err(Refused { index: 0, conflict: Conflict::GroupIdRetired(group("G")) })
+    );
+
+    // A fresh id is unaffected by the history.
+    apply(&mut joined, vec![StructureOp::Group { group: group("H"), members: vec![object("A"), object("B")] }]);
+    assert_eq!(names(joined.root()), ["H"]);
+    assert_eq!(names(joined.children(&group("H")).expect("H")), ["A", "B"]);
+}
+
+#[test]
+fn a_projection_cannot_resurrect_a_retired_id() {
+    let err = Tree::with_retired(vec![group_node("G")], [group("G")]).expect_err("a declared id cannot be retired");
+    assert_eq!(err, Conflict::GroupIdRetired(group("G")));
+}
+
+#[test]
 fn every_replica_that_saw_the_same_prefix_converges_on_the_same_order() {
     let ops = vec![
         StructureOp::Move { node: object("C"), to: Place { parent: None, order: ZOrder::Back } },

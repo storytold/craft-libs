@@ -43,10 +43,12 @@ replaces the earlier one as a whole.
 3. **A group is one node substitution.** `Group` takes the topmost member's slot and keeps the
    members' relative paint order. `Ungroup` splices the children back into the group's slot.
 4. **A group id is single-use.** A dissolved id stays a tombstone (`Conflict::GroupIdRetired`): it
-   is never reused for a new group and never resurrects.
-5. **A set is atomic.** A change set applies every operation or none. Deletion is the app's own
-   structural command: it removes the node before later sets are applied, and a later reference is
-   `Conflict::UnknownNode`, never a resurrection.
+   is never reused for a new group and never resurrects. A join projection must carry the
+   tombstones (`Tree::with_retired`), or one replica would accept an id another refuses.
+5. **A group is never empty.** A move that takes a group's last child out dissolves the group
+   exactly as `Ungroup` would and retires its id, so a joining replica can project the result.
+6. **A set is atomic.** A change set applies every operation or none; a refusal names the failing
+   position and leaves the tree untouched.
 
 Applying the same relay order from any replica that saw the same prefix produces the same tree.
 The resolver has no clock, no replica id and no hash-map order in its output.
@@ -55,6 +57,7 @@ The resolver has no clock, no replica id and no hash-map order in its output.
 
 - The document model and the `.pptx`/drawing writer: an app projects its own model into `Tree` and
   writes the file itself.
-- Insert and delete: they are other structured operations; this crate only places existing nodes.
+- Insert and delete: this crate has no such operation; it only moves, groups and ungroups existing
+  nodes. An app that deletes a node does so in its own model before it hands later sets to `Tree`.
 - Wire encoding: the change set is carried as opaque bytes in the session payload. A later
   increment can name the encoding without changing these types.
