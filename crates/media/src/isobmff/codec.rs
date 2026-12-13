@@ -514,4 +514,101 @@ mod tests {
         assert_eq!(read(&[b"vendor.curve", b"vendor.curve"]), None);
         assert_eq!(read(&[b"vendor.curve", b""]), None);
     }
+
+    /// An `st3d` payload: the FullBox header (`version`, `flags`) and the `stereo_mode` byte.
+    fn st3d(version: u8, flags: [u8; 3], stereo_mode: u8) -> Vec<u8> {
+        vec![version, flags[0], flags[1], flags[2], stereo_mode]
+    }
+
+    /// An `avc1` entry with the given `st3d` payloads between its `avcC` and a `pasp`, where the
+    /// Spherical Video V2 RFC places the box, as read.
+    fn read_avc_with_st3d(st3d_payloads: &[&[u8]]) -> SampleEntry {
+        let avc = avc_config().to_bytes();
+        let mut children: Vec<(&[u8; 4], &[u8])> = vec![(b"avcC", &avc)];
+        children.extend(st3d_payloads.iter().map(|p| (b"st3d", *p)));
+        children.push((b"pasp", &[0, 0, 0, 1, 0, 0, 0, 1]));
+        read_entry(&visual_entry(b"avc1", &children), b"vide", false)
+    }
+
+    /// The stereo mode the `st3d` payloads give; the rest of the entry is read either way.
+    fn stereo_mode_of(st3d_payloads: &[&[u8]]) -> Option<u8> {
+        let e = read_avc_with_st3d(st3d_payloads);
+        assert_eq!(e.codec, CodecConfig::Avc(avc_config()));
+        let v = e.video.unwrap();
+        assert_eq!(v.pixel_aspect, Some((1, 1)));
+        v.stereo_mode
+    }
+
+    /// The Spherical Video V2 RFC defines `stereo_mode` 0 (monoscopic), 1 (top-bottom), 2
+    /// (left-right), 3 (stereo-custom) and 4 (right-left), and reserves the rest: every value is
+    /// kept as the box holds it, and the box changes nothing else in the entry.
+    #[test]
+    fn st3d_stereo_mode_is_kept_as_read() {
+        let without = read_avc_with_st3d(&[]);
+        assert_eq!(without.video.as_ref().unwrap().stereo_mode, None);
+        for mode in 0..=u8::MAX {
+            let mut e = read_avc_with_st3d(&[&st3d(0, [0; 3], mode)]);
+            assert_eq!(e.video.as_mut().unwrap().stereo_mode.take(), Some(mode));
+            assert_eq!(e, without, "st3d {mode}");
+        }
+    }
+
+    /// ISO/IEC 14496-12 4.2.2: a reader of a FullBox version keeps parsing it whatever its flags,
+    /// and skips the bytes it does not recognize at the end of the box.
+    #[test]
+    fn st3d_flags_and_trailing_bytes_leave_its_stereo_mode_readable() {
+        for flags in [[0, 0, 1], [0xFF; 3]] {
+            assert_eq!(stereo_mode_of(&[&st3d(0, flags, 4)]), Some(4), "flags {flags:?}");
+        }
+        let longer = [st3d(0, [0; 3], 1), vec![0xAB; 7]].concat();
+        assert_eq!(stereo_mode_of(&[&longer]), Some(1));
+    }
+
+    /// An `st3d` box of a version other than 0 (ignored, ISO/IEC 14496-12 4.2.2), one too short to
+    /// hold `stereo_mode`, or two of them (the RFC allows zero or one) read as no stereo mode.
+    /// The entry is otherwise read as it would be without them; nothing fails or panics.
+    #[test]
+    fn malformed_or_duplicate_st3d_boxes_read_as_none() {
+        let good = st3d(0, [0; 3], 2);
+        assert_eq!(stereo_mode_of(&[&good]), Some(2));
+        for version in [1, 0xFF] {
+            assert_eq!(stereo_mode_of(&[&st3d(version, [0; 3], 2)]), None, "version {version}");
+        }
+        for len in 0..good.len() {
+            assert_eq!(stereo_mode_of(&[&good[..len]]), None, "{len}-byte payload");
+        }
+        assert_eq!(stereo_mode_of(&[&good, &good]), None);
+        assert_eq!(stereo_mode_of(&[&good, &st3d(0, [0; 3], 1)]), None);
+        assert_eq!(stereo_mode_of(&[&good[..4], &good]), None);
+        assert_eq!(stereo_mode_of(&[&good, &good[..4]]), None);
+        assert_eq!(stereo_mode_of(&[&st3d(1, [0; 3], 2), &good]), None);
+    }
+
+    /// Read → write → read keeps `st3d` byte for byte, as a version 0, flags 0 box after the codec
+    /// configuration and before the optional boxes, where the RFC places it; with a Dolby Vision
+    /// configuration it follows that box.
+    #[test]
+    fn st3d_round_trips_before_the_descriptive_boxes() {
+        let avc = avc_config().to_bytes();
+        for mode in [0, 1, 2, 3, 4, 0xFF] {
+            let payload = st3d(0, [0; 3], mode);
+            let bytes = visual_entry(b"avc1", &[(b"avcC", &avc), (b"st3d", &payload), (b"pasp", &[0, 0, 0, 1, 0, 0, 0, 1])]);
+            for qt in [false, true] {
+                let mut out = BoxBuf::new();
+                read_entry(&bytes, b"vide", qt).write(&mut out, qt).unwrap();
+                assert_eq!(out.buf, bytes, "st3d {mode} (qt {qt})");
+            }
+        }
+        let mut e = SampleEntry::hevc(hevc_config(), 64, 64);
+        let v = e.video.as_mut().unwrap();
+        v.stereo_mode = Some(4);
+        v.dolby_vision = DolbyVisionConfig::new(8, 4, true, false, true, 4).ok();
+        v.gamma = Some(0x0002_0000);
+        v.color = Some(ColorInfo::Nclx { primaries: 9, transfer: 18, matrix: 9, full_range: false });
+        v.pixel_aspect = Some((1, 1));
+        let mut b = BoxBuf::new();
+        e.write(&mut b, false).unwrap();
+        assert_eq!(child_kinds(&b.buf), [*b"hvcC", *b"dvvC", *b"st3d", *b"gama", *b"colr", *b"pasp"].map(FourCc));
+        assert_eq!(roundtrip(&e, false, b"vide"), e);
+    }
 }
