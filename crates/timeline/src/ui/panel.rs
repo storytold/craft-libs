@@ -3,7 +3,7 @@
 //! Every change the user makes comes out as a [`TimelineEdit`].
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -605,6 +605,13 @@ fn empty_room(pane: Rect, shown: &[ShownRow<TrackId>], left: f32, right: f32) ->
         .max_by(|a, b| a.height().total_cmp(&b.height()))
 }
 
+/// Keep the original target order for ties, even when a ripple preview moves a clip out of view.
+#[derive(Clone, Debug, Default)]
+struct RestingClips {
+    targets: SnapTargets,
+    ids: HashSet<ClipId>,
+}
+
 /// What the panel keeps between passes, in its root container's slot.
 #[derive(Clone, Debug, Default)]
 struct Memory {
@@ -621,7 +628,7 @@ struct Memory {
     /// The clip gestures the panel took over from a track's row, until the row ends them on its side.
     taken: Vec<GestureId>,
     /// Where the clips in view stood when that gesture began.
-    rest: Option<HashMap<ClipId, TimeRange>>,
+    rest: Option<RestingClips>,
     /// The header button whose entry menu is open: its track, its id and the rect of the click that opened it.
     action_menu: Option<(TrackId, ActionId, Rect)>,
     /// Whether that menu shows.
@@ -648,7 +655,12 @@ impl Memory {
         if self.moving.is_none() {
             self.rest = None;
         } else if self.rest.is_none() {
-            self.rest = Some(clips.iter().flatten().map(|clip| (clip.id, clip.range)).collect());
+            let mut rest = RestingClips::default();
+            for clip in clips.iter().flatten() {
+                rest.ids.insert(clip.id);
+                rest.targets.owned(clip.id, clip.range);
+            }
+            self.rest = Some(rest);
         }
     }
 }
@@ -1258,10 +1270,10 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let clip_lines = index_clip_lines(clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))));
             // Clip edges keep their clip, so a drag skips the edges of what it moves. While a clip gesture runs the model
             // lists the clips where the gesture shows them, which are no targets for it: `rest` is where they stood.
-            let targets_from = |rest: &HashMap<ClipId, TimeRange>| {
-                let mut targets = SnapTargets::new();
-                for clip in clips.iter().flatten() {
-                    targets.owned(clip.id, rest.get(&clip.id).copied().unwrap_or(clip.range));
+            let targets_from = |rest: &RestingClips| {
+                let mut targets = rest.targets.clone();
+                for clip in clips.iter().flatten().filter(|clip| !rest.ids.contains(&clip.id)) {
+                    targets.owned(clip.id, clip.range);
                 }
                 targets.push(playhead);
                 targets.extend(markers.iter().map(|marker| marker.start));
@@ -1269,7 +1281,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 targets.ranges(work_area);
                 targets
             };
-            let targets = snap.then(|| targets_from(&HashMap::new()));
+            let targets = snap.then(|| targets_from(&RestingClips::default()));
             let no_targets = SnapTargets::new();
             let of_side = |side: Side| -> Vec<usize> { (0..tracks.len()).filter(|&i| Side::of(tracks[i].kind) == side).collect() };
             let panes = [(Side::Caption, of_side(Side::Caption)), (Side::Upper, of_side(Side::Upper)), (Side::Lower, of_side(Side::Lower))];

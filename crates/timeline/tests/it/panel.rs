@@ -1816,6 +1816,26 @@ fn a_dragged_edge_leaves_its_cut_at_once() {
     assert!(shown.is_some_and(|delta| delta > Tick::ZERO), "the edge follows the pointer: {shown:?}");
 }
 
+/// A host can omit a ripple follower once its preview is outside the visible interval.
+#[trial]
+fn a_ripple_drag_keeps_the_original_target_of_a_culled_follower() {
+    let points = 12.0;
+    let target = RATE.snap_nearest(secs(6.2));
+    let mut panel = zoomed_on_a_cut_at(points);
+    panel.set(|sequence| {
+        (sequence.snap, sequence.smooth, sequence.tool) = (true, true, TimelineTool::Ripple);
+        sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0)), (ClipId(3), V1, TimeRange::from_bounds(target, secs(9.0)))];
+    });
+    let edge = panel.at(V1, 6.0) - Vec2::new(EDGE_INSET, 0.0);
+    panel.fixture.drag_hold_at(edge, Vec2::new(points * 2.0, 0.0));
+    panel.set(|sequence| sequence.clips.truncate(1));
+    let by = Vec2::new(panel.at(V1, target.seconds()).x - panel.at(V1, 6.0).x + 0.6 * points, 0.0);
+    panel.fixture.frame(vec![moved(edge + by)]);
+    panel.fixture.frame(Vec::new());
+    assert_eq!(deltas(&panel).last().copied(), Some(target - secs(6.0)));
+    panel.fixture.release_at(edge + by);
+}
+
 /// The clips a drag's preview moves are no snap targets for it: their edges would hold the drag where it last was.
 #[trial]
 fn a_drag_does_not_snap_to_where_its_own_preview_put_a_clip() {
