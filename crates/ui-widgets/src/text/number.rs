@@ -241,6 +241,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The change per point of scrub, in shown units. An omitted, non-positive or non-finite rate uses the field step.
     #[prop(quantity = "step")]
     scrub_step: Option<f64>,
+    /// The decimal precision of a scrub, in the shown unit, when the field needs different precision
+    /// for its displayed text. The default uses the display and step precision.
+    #[prop]
+    scrub_decimals: Option<usize>,
     /// Where an arrow press, a Page key and a wheel notch go from the current value, for values on a ladder (the zoom
     /// ladder); the step is ignored for them. The range still holds the result.
     #[prop(func = "Fn(f64, i32, f64) -> f64")]
@@ -466,6 +470,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             range: None,
             step: None,
             scrub_step: None,
+            scrub_decimals: None,
             stepper: None,
             scalar_access_step: 0.0,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
@@ -1313,7 +1318,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // moves by a share of it. A field that commits fewer decimals (`commit_decimals`, `whole_only`) scrubs to those,
         // so a host that keeps only them writes back the scrub's own value and the drag runs on: a half-point move on
         // a whole-number field gives 12, not an 11.5 that the host's 12 would read as an outside change.
-        let decimals = self.decimals().max(decimals_for_step(rule.step));
+        let decimals = self.scrub_decimals.unwrap_or_else(|| self.decimals().max(decimals_for_step(rule.step)));
         let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
         let scale = self.scale;
         let shown_rule = rule.clone();
