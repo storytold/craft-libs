@@ -205,17 +205,16 @@ impl State {
                 && let Some(entry) = self.alternatives.remove(idx)
             {
                 self.alternatives.push_back(entry);
-                &mut self.alternatives.back_mut().expect("just pushed").1
-            } else {
-                &mut self.alternatives[idx].1
             }
+            let last = self.alternatives.len().saturating_sub(1);
+            &mut self.alternatives[last].1
         } else {
             if self.alternatives.len() >= MAX_ALTERNATIVE_READERS {
                 self.alternatives.pop_front();
             }
-            self.alternatives
-                .push_back((target.to_owned(), Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content")));
-            &mut self.alternatives.back_mut().expect("just pushed").1
+            self.alternatives.push_back((target.to_owned(), Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content")));
+            let last = self.alternatives.len().saturating_sub(1);
+            &mut self.alternatives[last].1
         };
         x11::read_until(cache, target, limit, end)
     }
