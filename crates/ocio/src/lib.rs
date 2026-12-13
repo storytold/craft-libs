@@ -650,6 +650,15 @@ impl RangeXf {
         }
     }
 
+    /// Whether the inverse is defined: false for both pairs with equal output values (a constant
+    /// mapping), whose inverse would have to divide by the empty output range.
+    fn invertible(&self) -> bool {
+        match (self.min_in, self.max_in, self.min_out, self.max_out) {
+            (Some(_), Some(_), Some(b0), Some(b1)) => (b1 - b0).abs() > 1e-12,
+            _ => true,
+        }
+    }
+
     /// (scale, offset, low, high) of the forward (or inverse) range: `v · scale + offset`
     /// clamped to `low..=high` (±∞ = unbounded). Both pairs map the input range onto the
     /// output range; one pair only shifts (and clamps on that side).
@@ -1003,6 +1012,8 @@ impl<F: FileTransform> Xf<F> {
                     cdl.apply(c, *clamp)
                 }
             }
+            // Like a singular matrix: an inverse that does not exist passes colours through.
+            Xf::Range(r) if inverse && !r.invertible() => c,
             Xf::Range(r) => r.apply(c, inverse),
             Xf::Curve(tf) => {
                 if inverse {
@@ -1036,6 +1047,7 @@ impl<F: FileTransform> Xf<F> {
             Xf::Matrix { m, .. } if inverse && mat3_inverse(m).is_none() => {
                 out.push("inverse of a singular RGB matrix".into());
             }
+            Xf::Range(r) if inverse && !r.invertible() => out.push("inverse of a constant RangeTransform".into()),
             Xf::File { src, xf: None, .. } => out.push(format!("FileTransform (missing `{src}`)")),
             _ => {}
         }

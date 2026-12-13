@@ -401,6 +401,38 @@ fn paired_range_bounds_clamp_and_remap() {
     }
 }
 
+const CONSTANT_RANGE: &str = "min_in_value: 0, max_in_value: 1, min_out_value: 0.5, max_out_value: 0.5";
+
+#[test]
+fn constant_range_maps_forward_but_has_no_inverse() {
+    let forward = range_path(CONSTANT_RANGE);
+    assert!(forward.unsupported_list().is_empty());
+    assert_eq!(forward.apply([-0.5, 0.25, 1.5], false), [0.5; 3]);
+
+    let authored = range_path(&format!("{CONSTANT_RANGE}, direction: inverse"));
+    assert!(!authored.unsupported_list().is_empty());
+    assert_eq!(authored.apply([0.5, 0.25, 0.75], false), [0.5, 0.25, 0.75]);
+
+    let text = format!("colorspaces: [{{name: lin}}, {{name: test, from_reference: !<RangeTransform> {{{CONSTANT_RANGE}}}}}]");
+    let cfg = Config::<NoFiles>::parse(&text, Path::new(".")).unwrap();
+    let (lin, test) = (cfg.space("lin").unwrap(), cfg.space("test").unwrap());
+    let into = cfg.path(lin, test);
+    assert!(into.unsupported_list().is_empty());
+    assert_eq!(into.apply([-0.5, 0.25, 1.5], false), [0.5; 3]);
+    let back = cfg.path(test, lin);
+    assert!(!back.unsupported_list().is_empty());
+    assert_eq!(back.apply([0.5, 0.25, 0.75], false), [0.5, 0.25, 0.75]);
+}
+
+#[test]
+fn remap_range_still_inverts() {
+    let text = "colorspaces: [{name: lin}, {name: test, from_reference: !<RangeTransform> {min_in_value: 0, max_in_value: 1, min_out_value: 1, max_out_value: 3}}]";
+    let cfg = Config::<NoFiles>::parse(text, Path::new(".")).unwrap();
+    let back = cfg.path(cfg.space("test").unwrap(), cfg.space("lin").unwrap());
+    assert!(back.unsupported_list().is_empty());
+    assert_eq!(back.apply([1.0, 2.0, 3.0], false), [0.0, 0.5, 1.0]);
+}
+
 fn transform_path(xf: &str) -> Xf {
     let text = format!("colorspaces: [{{name: lin}}, {{name: test, to_reference: {xf}}}]");
     let cfg = Config::<NoFiles>::parse(&text, Path::new(".")).unwrap();
