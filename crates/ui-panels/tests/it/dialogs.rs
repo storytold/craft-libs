@@ -2502,6 +2502,52 @@ fn a_flat_header_sets_the_close_square_in_the_corner() {
     assert!(flat_body.top() - flat_dialog.top() <= body.top() - dialog.top() + 0.5, "the body stays put: {flat_body:?} against {body:?}");
 }
 
+/// A resizable flat dialog: the top grips must not lie over the clear header band, or they steal
+/// the press from the close square standing in the top corner (and resize where the title strip
+/// should move the dialog).
+#[trial]
+fn a_resizable_flat_dialog_keeps_the_top_of_its_close_square_pressable() {
+    let open = Rc::new(Cell::new(true));
+    let shown = Rc::clone(&open);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        if now {
+            Dialog::new("Options").opened(Bind::bound(&mut now)).resizable(true).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(
+                ui,
+                |ui, _| {
+                    Text::new("Body").show(ui);
+                },
+            );
+        }
+        shown.set(now);
+    });
+    fixture.root_value(craft_ui::dialog::DialogHeaderLook::Flat);
+    fixture.settle();
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog is shown").rect;
+    let close = fixture.by_label("Close").expect("the close square").rect;
+    // A drag starting in the top corner of the square takes the square's press, not a resize grip
+    // lying over it: no resize cursor there, and the dialog does not resize from it. The release
+    // lands below the square, so the click itself does not answer.
+    let corner = egui::pos2(close.right() - 2.0, close.top() + 2.0);
+    fixture.drag_hold_at(corner, egui::vec2(0.0, 12.0));
+    let cursor = fixture.cursor_icon();
+    assert!(
+        !matches!(cursor, egui::CursorIcon::ResizeNorth | egui::CursorIcon::ResizeNorthEast | egui::CursorIcon::ResizeNorthWest),
+        "no resize cursor over the close square: {cursor:?}"
+    );
+    fixture.release_at(egui::pos2(corner.x, close.bottom() + 20.0)).idle(3);
+    let after = fixture.by_role(Role::DIALOG).first().expect("the dialog is still shown").rect;
+    assert!((after.height() - dialog.height()).abs() < 1.0, "dragging from the square's top corner does not resize it: {dialog:?} -> {after:?}");
+    assert!(open.get(), "the drag released outside the square does not close it");
+    // The side grip still resizes: reopen, drag the right edge out, and the dialog widens.
+    open.set(true);
+    fixture.settle();
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog shows again").rect;
+    fixture.drag_at(egui::pos2(dialog.right() - 1.0, dialog.center().y), egui::vec2(30.0, 0.0)).settle();
+    let widened = fixture.by_role(Role::DIALOG).first().expect("the dialog is shown").rect;
+    assert!(widened.width() > dialog.width() + 1.0, "the right edge still resizes it: {dialog:?} -> {widened:?}");
+}
+
 /// The rects of a Save / Don't Save / Cancel dialog's buttons on Linux and the dialog's, with the app's
 /// `DialogFooterLook` when `look` names one, and the variants its buttons show.
 fn start_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, [Rect; 3], Vec<craft_theme::Variant>) {
