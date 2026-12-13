@@ -467,7 +467,6 @@ impl<'a> Menu<'a> {
         mnemonic: Option<char>,
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
     ) -> MenuItemOutput {
-        let wraps = Env::of(ui).get::<MenuWraps>().0;
         let mut head = MenuItem::submenu(label.clone()).enabled(enabled);
         if let Some(key) = key {
             head = head.automation_key(key);
@@ -476,6 +475,17 @@ impl<'a> Menu<'a> {
             head = head.mnemonic(letter);
         }
         let head = head.show(ui);
+        Self::show_submenu_for(ui, label, head, body)
+    }
+
+    /// Opens a submenu from its drawn head, retaining that row's sizing, bindings and keyboard behavior.
+    pub fn show_submenu_for(
+        ui: &mut Ui,
+        label: impl Into<Label>,
+        head: MenuItemOutput,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
+    ) -> MenuItemOutput {
+        let wraps = Env::of(ui).get::<MenuWraps>().0;
         let mut open = head.submenu_open;
         let show = |ui: &mut Ui| {
             Menu::submenu(label, &head.response)

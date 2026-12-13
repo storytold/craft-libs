@@ -566,9 +566,11 @@ impl BodyHooks<'_> {
         let pad = self.pads(&props, tokens);
         let band = top_band(&props, ui.ctx(), id, tokens);
         let inner = self.inner_rect(&props, tokens, content, band);
-        let regions = self
-            .regions(&props, inner, pad, self.room_size(rect, inner), rtl, self.measured_sizes(), !ui.is_sizing_pass())
-            .below(content.min.y + band);
+        let regions = self.regions(&props, inner, pad, self.room_size(rect, inner), rtl, self.measured_sizes(), !ui.is_sizing_pass()).below(
+            &props,
+            content.min.y,
+            band,
+        );
         let mut slots =
             header.map_or_else(PartSlots::default, |(header, parts)| self.header_line(regions.header, pad_of(tokens, header.inset), parts, rtl).1);
         slots.footer = (self.footer_band > 0.0).then_some(regions.parts_footer);
@@ -585,8 +587,11 @@ impl BodyHooks<'_> {
         let band = top_band(&props, &ctx, here.id, tokens);
         let inner = self.inner_rect(&props, tokens, here.content_rect, band);
         let room = self.room_size(rect, inner);
-        let regions =
-            self.regions(&props, inner, pad, room, rtl, self.measured_sizes(), !here.ui.is_sizing_pass()).below(here.content_rect.min.y + band);
+        let regions = self.regions(&props, inner, pad, room, rtl, self.measured_sizes(), !here.ui.is_sizing_pass()).below(
+            &props,
+            here.content_rect.min.y,
+            band,
+        );
         let scroll = scroll_of(&props);
         if self.open && scroll.is_some() {
             let at = regions.body;
@@ -1477,7 +1482,7 @@ impl BodyHooks<'_> {
         {
             crate::layout::report_held(&ctx, column, id, crate::layout::HeldKind::Column, self.room.x);
         }
-        let regions = self.regions(props, inner, pad, room, rtl, self.measured_sizes(), real).below(core.content_rect.min.y + band);
+        let regions = self.regions(props, inner, pad, room, rtl, self.measured_sizes(), real).below(props, core.content_rect.min.y, band);
         let surface_slot = SurfaceSlot::reserve(ui, matches!(props.mount, Mount::Layer(_)));
         let band_slot = ui.painter().add(Shape::Noop);
         let window = window_instance(props, id).filter(|window| *window != id);
@@ -2258,10 +2263,10 @@ impl BodyHooks<'_> {
         if let Some(kind) = props.surface {
             plan.surface_slot.paint(&env.tokens, kind, plan.rect, env.direction);
         }
-        if let Some(fill) = props.header.and_then(|header| header.fill) {
+        if let Some(fill) = props.header.and_then(|header| header.fill).and_then(|fill| band_color(&env.tokens, fill)) {
             let style = surface_style(&env.tokens, props.surface.unwrap_or(SurfaceKind::Panel));
             let radius = CornerRadius { sw: 0, se: 0, ..style.radius };
-            ui.painter().set(plan.band_slot, Shape::rect_filled(plan.regions.header, radius, band_color(&env.tokens, fill)));
+            ui.painter().set(plan.band_slot, Shape::rect_filled(plan.regions.header, radius, fill));
         }
         paint_rules(ui, env, &plan.regions);
         paint_edge_rule(ui, props, env, plan.rect);

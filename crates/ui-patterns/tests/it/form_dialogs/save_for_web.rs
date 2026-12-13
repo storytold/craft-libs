@@ -5,8 +5,8 @@ use craft_theme::Srgba;
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    Animation, ColorTableEdit, ColorTableEvent, HostedSaveForWeb, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions, TableMarks,
-    WebFormat, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
+    Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions,
+    TableMarks, WebFormat, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
@@ -301,6 +301,56 @@ fn a_host_that_reports_no_web_shift_state_keeps_both_web_actions() {
     assert_eq!(table_events(&host), [(ColorTableEdit::Unshift, vec![[255, 0, 0]])], "Unshift sends the whole selection");
 }
 
+/// With `table_files`, the table menu's Save Color Table… and Load Color Table… file their events, with or without a
+/// selection.
+#[trial]
+fn the_table_menu_files_save_and_load_color_table_for_a_host_that_offers_them() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).table_files();
+    let (host, mut fixture) = open(web);
+    show_palette(&host, &mut fixture);
+    for selection in [serde_json::json!([]), serde_json::json!(["#ff0000", "#0000ff"])] {
+        select_table_colors(&host, &mut fixture, selection);
+        for (label, edit) in [("Save Color Table…", ColorTableEdit::Save), ("Load Color Table…", ColorTableEdit::Load)] {
+            let menu = fixture.by_label("Color Table Menu").expect("the table menu button");
+            fixture.click(&menu).settle();
+            let item = fixture.by_label(label).unwrap_or_else(|| panic!("the menu lists {label}"));
+            fixture.click(&item).settle();
+            assert_eq!(table_events(&host), [(edit, Vec::new())], "{label} files its event independently of the selection");
+        }
+    }
+}
+
+/// A host that does not offer `table_files` has no Save Color Table… or Load Color Table… in the table menu.
+#[trial]
+fn the_table_menu_has_no_table_files_unless_the_host_offers_them() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8));
+    let (host, mut fixture) = open(web);
+    show_palette(&host, &mut fixture);
+    let menu = fixture.by_label("Color Table Menu").expect("the table menu button");
+    fixture.click(&menu).settle();
+    assert!(fixture.by_label("Order: Hue").is_some(), "the menu is open");
+    assert!(fixture.by_label("Save Color Table…").is_none());
+    assert!(fixture.by_label("Load Color Table…").is_none());
+}
+
+/// A missing or failed encode supplies no table to save or replace, even for a host that offers file actions.
+#[trial]
+fn table_file_actions_are_absent_without_a_usable_palette() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).table_files();
+    let (host, mut fixture) = open(web);
+    select_optimized_pane(&mut fixture);
+    assert!(fixture.by_label("Color Table Menu").is_none(), "no menu before the encode answers");
+    let wanted = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").wanted_variants();
+    let revision = wanted.first().map_or(1, |want| want.request.revision);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_variant(WebVariant::failed(0, revision, "Encoding failed"));
+    fixture.settle();
+    assert!(fixture.by_label("Restore Generated Table").is_some(), "the failure offers recovery");
+    assert!(fixture.by_label("Color Table Menu").is_none(), "no menu for a failed encode");
+    assert!(fixture.by_label("Save Color Table…").is_none());
+    assert!(fixture.by_label("Load Color Table…").is_none());
+    assert!(table_events(&host).is_empty(), "no file action was requested");
+}
+
 #[trial]
 fn unshift_on_a_mixed_selection_leaves_the_colors_that_are_not_web_shifted() {
     let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8));
@@ -411,6 +461,43 @@ fn slices_and_palette_edits_follow_the_settings() {
     fixture.settle();
     let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the path finishes the dialog");
     assert_eq!(result.options.slices, WebSlices::Selected(vec![1, 2]), "Save answers the selected slices");
+}
+
+/// GIF and PNG-8 with Transparency show the Transparency Dither list, and its amount only for Diffusion; settings saved
+/// before the list existed read as no transparency dither at 100 %.
+#[trial]
+fn the_transparency_dither_rows_follow_the_format_and_the_method() {
+    let mut start = gif(8);
+    start.dither = Dither::None;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(start));
+    assert_eq!((current(&host).transparency_dither, current(&host).transparency_dither_amount), (Dither::None, 100), "no dither by default");
+    assert!(fixture.by_label("Transparency Dither").is_some(), "GIF with Transparency shows the list");
+    assert!(fixture.by_label("Transparency Amount").is_none(), "no amount without Diffusion");
+
+    let select = fixture.by_label("Transparency Dither").expect("the Transparency Dither list");
+    fixture.click(&select).settle();
+    let entry = fixture.by_label("Diffusion").expect("the Diffusion entry");
+    fixture.click(&entry).settle();
+    assert_eq!(current(&host).transparency_dither, Dither::Diffusion, "the pick is the setting");
+    assert!(fixture.by_label("Transparency Amount").is_some(), "Diffusion shows its amount");
+
+    let transparency = fixture.by_label("Transparency").expect("the Transparency check box");
+    fixture.click(&transparency).settle();
+    assert!(!current(&host).transparency, "Transparency is off");
+    assert!(fixture.by_label("Transparency Dither").is_none(), "without Transparency the list is hidden");
+    assert!(fixture.by_label("Transparency Amount").is_none(), "and so is the amount");
+
+    let mut png = SaveForWebOptions::default();
+    png.format = WebFormat::Png24;
+    png.transparency_dither = Dither::Diffusion;
+    let (_host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(png));
+    assert!(fixture.by_label("Transparency Dither").is_none(), "PNG-24 has no transparency dither");
+
+    let mut saved = serde_json::to_value(SaveForWebOptions::default()).expect("the options serialize");
+    let object = saved.as_object_mut().expect("an object");
+    assert_eq!((object.remove("transparencyDither"), object.remove("transparencyDitherAmount")), (Some("none".into()), Some(100.into())));
+    let read: SaveForWebOptions = serde_json::from_value(saved).expect("older settings read");
+    assert_eq!((read.transparency_dither, read.transparency_dither_amount), (Dither::None, 100), "older settings take the defaults");
 }
 
 #[trial]

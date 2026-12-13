@@ -52,6 +52,9 @@ pub struct PointerFrame {
     pub release: Option<PointerButton>,
     /// Every button release of the pass, in order, with the latched modifiers added.
     pub(crate) releases: Vec<input::PointerRelease>,
+    /// The modifiers of each button's latest release, in this pass or an earlier one: a press reports its release a
+    /// pass late when the button came up in the pass that started its drag.
+    pub(crate) release_mods: ReleaseMods,
     /// The modifiers held, with the ones the app latches for the user (a Modifier Keys panel) added: the app holds
     /// them down for every press and drag. Key chords read the keyboard's own modifiers instead.
     pub mods: Mods,
@@ -86,6 +89,25 @@ pub struct PointerFrame {
     pub slop: f32,
     /// The least hit size across for this pointer kind.
     pub target: f32,
+}
+
+/// The modifiers each button's latest release carried, with the latched ones added.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReleaseMods(SmallVec<[(PointerButton, Mods); 3]>);
+
+impl ReleaseMods {
+    /// Keeps the modifiers `mods` of a release of `button` in place of its earlier one's.
+    fn keep(&mut self, button: PointerButton, mods: Mods) {
+        match self.0.iter_mut().find(|(kept, _)| *kept == button) {
+            Some((_, kept)) => *kept = mods,
+            None => self.0.push((button, mods)),
+        }
+    }
+
+    /// The modifiers of the latest release of `button`, `None` when it never came up in the viewport.
+    pub(crate) fn of(&self, button: PointerButton) -> Option<Mods> {
+        self.0.iter().find(|(kept, _)| *kept == button).map(|(_, mods)| *mods)
+    }
 }
 
 /// egui's click and drag widgets for the latest press.
@@ -127,6 +149,8 @@ pub(crate) struct Memory {
     last_press: Option<(Pos2, f64, u32, Mods)>,
     /// The primary down modifiers, kept past slop and deferred release phases for recorded hit qualifiers.
     primary_press_mods: Option<Mods>,
+    /// The modifiers of each button's latest release, kept for a press that reports its release in a later pass.
+    release_mods: ReleaseMods,
     /// A button is down since `last_press`.
     held: bool,
     /// Where the press of the held button went down, kept past slop until its release: the start `held_press_in`
@@ -387,6 +411,9 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     // modifiers from its own (event-free) input and counts no press twice.
     let mods = with_latched(read.mods, latched);
     let press_mods = read.press_mods.map(|mods| with_latched(mods, latched));
+    for released in &mut read.releases {
+        released.mods = with_latched(released.mods, latched);
+    }
     // A drag that started in another window reaches this one through the desktop pointer (8.4), never at the place
     // this window saw the pointer last: the source window holds the pointer, and the window may have had no exit.
     if drag::runs_elsewhere(ctx, viewport) {
@@ -398,7 +425,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     let egui_press_layer = egui_origin.and_then(|origin| ctx.layer_id_at(origin));
     let other_pressed =
         read.events.iter().any(|event| matches!(event, PointerEvent::Pressed { button: PointerButton::Middle | PointerButton::Secondary, .. }));
-    let (events, targets, touched, moved) = PerViewport::<Memory>::with(ctx, viewport, |memory| {
+    let (events, targets, touched, moved, release_mods) = PerViewport::<Memory>::with(ctx, viewport, |memory| {
         match egui_origin {
             Some(origin) => {
                 if any_pressed || memory.egui_held_press.map(|(at, _)| at) != Some(origin) {
@@ -453,7 +480,11 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         if read.primary_pressed || other_pressed {
             memory.press_targets = PressTargets { click: hits.0, drag: hits.1 };
         }
-        (events, memory.press_targets, memory.taps.feed(&read.touches, read.time), moved)
+        for released in &read.releases {
+            // A release the input hook added carries no modifiers of its own: it ends the press with the held ones.
+            memory.release_mods.keep(released.button, if released.synthesized { mods } else { released.mods });
+        }
+        (events, memory.press_targets, memory.taps.feed(&read.touches, read.time), moved, memory.release_mods.clone())
     });
     // Where a modal holds the wheel off the canvas, a tap is not reported and a touch under way is dropped, by the
     // wheel's own rule.
@@ -467,9 +498,6 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     });
     let press = press.or_else(|| read.other_press.map(|(button, at)| PressStart::new(at, button, read.time, 1)));
     let (scroll, wheel_zoom) = (wheel.map_or(Vec2::ZERO, |read| read.scroll), read.zoom);
-    for released in &mut read.releases {
-        released.mods = with_latched(released.mods, latched);
-    }
     let frame = PointerFrame {
         pos: read.pos,
         delta: read.delta,
@@ -478,6 +506,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         press_mods,
         release: read.release,
         releases: read.releases,
+        release_mods,
         mods,
         pick_mods: read.released_at.map_or(mods, |(_, released)| with_latched(released, latched)),
         click_mods: read.click_mods.map_or(mods, |released| with_latched(released, latched)),
@@ -751,6 +780,7 @@ pub(crate) fn frame_raw(ctx: &Context) -> PointerFrame {
         press_mods: None,
         release: None,
         releases: Vec::new(),
+        release_mods: ReleaseMods::default(),
         mods: Mods::NONE,
         pick_mods: Mods::NONE,
         click_mods: Mods::NONE,
