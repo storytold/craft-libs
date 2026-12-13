@@ -294,7 +294,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
                 opacity: layer.fade * overlay.opacity,
                 fading: layer.fade < 1.0,
                 tooltip: overlay.rank == Rank::Tooltip,
-                takes_pointer: overlay.takes_pointer(),
+                takes_pointer: spec.interactable,
             },
         );
     }

@@ -217,7 +217,9 @@ fn set_opacity(ctx: &Context, viewport: ViewportId, opacity: f32) -> bool {
         shared(ctx, |shared| shared.sent.push((viewport, WindowAction::SetOpacity(opacity))));
     }
     let faded = yields || opacity < 1.0 || before.is_some_and(|before| before < 1.0);
-    faded && native_of(ctx, viewport).is_some_and(|native| native.set_opacity(if yields { 0.0 } else { opacity }))
+    let effective_opacity = if yields { 0.0 } else { opacity };
+    let applied = faded && native_of(ctx, viewport).is_some_and(|native| native.set_opacity(effective_opacity));
+    applied && effective_opacity == opacity
 }
 
 /// The OS window of `viewport`, found once its window exists: by its title among the thread's windows, when exactly

@@ -4,7 +4,8 @@
 use super::memory::Service;
 use super::pass;
 use crate::runtime::drag::OsFile;
-use egui::{Context, DroppedFileHandle, ViewportId};
+use crate::runtime::frame::PerViewport;
+use egui::{Context, DroppedFileHandle, Pos2, ViewportId};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -15,8 +16,18 @@ pub(crate) struct Seen {
     /// The files dropped on the window this pass. Their media type is empty: egui reports it only while the files hover,
     /// and the drag step carries it over. A file without a path carries its bytes.
     pub dropped: Vec<OsFile>,
+    /// Where a lifted window received these files in the owner's points.
+    pub dropped_at: Option<Pos2>,
     /// Files dropped on the window are still being read: the drop happened, and its files arrive whole in a later pass.
     pub reading: bool,
+}
+
+#[derive(Default)]
+struct LiftedDrop(Option<Pos2>);
+
+/// Retain a lifted drop's position alongside the files forwarded to the owner's input.
+pub(crate) fn note_lifted_drop(ctx: &Context, owner: ViewportId, at: Pos2) {
+    PerViewport::<LiftedDrop>::with(ctx, owner, |drop| drop.0 = Some(at));
 }
 
 /// The dropped files of each viewport whose bytes are read after the drop: the web reads a pathless file only
@@ -72,6 +83,7 @@ fn take_read(ctx: &Context, viewport: ViewportId) -> (Vec<OsFile>, bool) {
 /// second pass of the frame sees none, and the inbox is drained by the pass that finds its drop complete.
 pub(crate) fn seen(ctx: &Context) -> Seen {
     let viewport = pass::current_viewport(ctx);
+    let lifted_drop = PerViewport::<LiftedDrop>::with_existing(ctx, viewport, |drop| drop.0.take()).flatten();
     #[cfg(target_arch = "wasm32")]
     let by_reference = Service::<Inbox>::run(ctx, |inbox| inbox.1);
     let (hovered, dropped) = ctx.input(|input| {
@@ -117,7 +129,8 @@ pub(crate) fn seen(ctx: &Context) -> Seen {
     if !at_hand.is_empty() {
         crate::runtime::focus::commit_focused(ctx);
     }
-    Seen { hovered, dropped: at_hand, reading }
+    let dropped_at = if at_hand.is_empty() { None } else { lifted_drop };
+    Seen { hovered, dropped: at_hand, dropped_at, reading }
 }
 
 /// `file` as the drop delivers it at once: its path when that is absolute, or else its bytes. A browser hands a file

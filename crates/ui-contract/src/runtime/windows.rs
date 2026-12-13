@@ -419,7 +419,7 @@ pub(crate) fn set_input(ctx: &Context) {
         discard |= ime::take_discard(ctx, viewport);
     }
     shared(ctx, |shared| {
-        shared.system_pointer = pointer.map(|sample| Pos2::from(sample.points) / zoom);
+        shared.system_pointer = pointer.and_then(|sample| sample.points.map(|points| Pos2::from(points) / zoom));
         shared.system_pointer_pixels = pointer.and_then(|sample| sample.pixels.map(Pos2::from));
         shared.system_buttons = buttons;
         shared.system_command = command;

@@ -8,7 +8,7 @@ use super::native::{WindowAction, act};
 use super::shell::{base_shell, os_of};
 use super::viewport::{ViewportOpen, show_viewport, take_close_request};
 use super::{FOCUS_HANDOFF_WAIT, Record, WindowHost, WindowLevel, WindowSpec, app_away, is_document, opens_over, shared};
-use crate::runtime::egui::{areas, input as raw_input, pass, viewports};
+use crate::runtime::egui::{areas, files, input as raw_input, pass, viewports};
 use crate::runtime::frame::{PerViewport, WindowInput, window_input};
 use crate::runtime::memory::sub;
 use crate::runtime::{cursor, overlay};
@@ -57,8 +57,8 @@ struct Lift {
     at: Pos2,
     /// The files hovering over this window, repeated in every input of the owner until they leave.
     hovered_files: Vec<egui::HoveredFile>,
-    /// The files dropped here, waiting for the owner's next input.
-    dropped_files: Vec<egui::DroppedFileHandle>,
+    /// The files dropped here and their position in the owner's points, waiting for its next input.
+    dropped_files: Option<(Pos2, Vec<egui::DroppedFileHandle>)>,
 }
 
 impl Lift {
@@ -127,7 +127,7 @@ impl Lifts {
         self.pointer.retain(|(of, _)| *of != owner);
         for lift in self.shown.iter_mut().filter(|lift| lift.owner == owner) {
             lift.hovered_files.clear();
-            lift.dropped_files.clear();
+            lift.dropped_files = None;
         }
     }
 
@@ -451,7 +451,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
                     down: Vec::new(),
                     at,
                     hovered_files: Vec::new(),
-                    dropped_files: Vec::new(),
+                    dropped_files: None,
                 });
                 Some((true, false))
             }
@@ -586,7 +586,11 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
                     file_pointer = Some(Event::PointerMoved(at));
                 }
                 lift.hovered_files = hovered;
-                lift.dropped_files.extend(dropped);
+                if !dropped.is_empty() {
+                    let queued = lift.dropped_files.get_or_insert_with(|| (lift.at, Vec::new()));
+                    queued.0 = lift.at;
+                    queued.1.extend(dropped);
+                }
             }
             if let Some(event) = file_pointer {
                 shared.lifts.follow_pointer(owner, viewport, &event);
@@ -605,7 +609,8 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
     let palettes = palettes_beside(ctx, viewport);
     let place = PerViewport::<Record>::with(ctx, viewport, |record| record.facts)
         .and_then(|facts| facts.inner.map(|inner| (inner.min.to_vec2(), desktop_scale_of(ctx, &facts))));
-    let (windows, queued, needs_input) = shared(ctx, |shared| {
+    let own_drop = !input.dropped_files.is_empty();
+    let (windows, queued, needs_input, drop_at) = shared(ctx, |shared| {
         let lifts = &mut shared.lifts;
         let mut queued = if dropping {
             lifts.discard_input(viewport, &input.events);
@@ -637,11 +642,15 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
         if pointer_gone {
             queued.push(Event::PointerGone);
         }
+        let mut drop_at = None;
         for lift in lifts.shown.iter_mut().filter(|lift| lift.owner == viewport) {
             if lift.live(frame) {
                 input.hovered_files.extend(lift.hovered_files.iter().cloned());
             }
-            input.dropped_files.append(&mut lift.dropped_files);
+            if let Some((at, dropped)) = lift.dropped_files.take() {
+                drop_at = Some(at);
+                input.dropped_files.extend(dropped);
+            }
         }
         lifts.shown.retain(|lift| lift.owner != viewport || lift.live(frame));
         let own = || lifts.shown.iter().filter(|lift| lift.owner == viewport);
@@ -652,8 +661,11 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
         if windows.is_empty() {
             lifts.pointer.retain(|(of, _)| *of != viewport);
         }
-        (windows, queued, needs_input)
+        (windows, queued, needs_input, drop_at)
     });
+    if !own_drop && let Some(at) = drop_at {
+        files::note_lifted_drop(ctx, viewport, at);
+    }
     if needs_input {
         // The next input ends a press or clears the pointer when its lifted window closed.
         raw_input::request_repaint_of(ctx, viewport);
@@ -726,7 +738,7 @@ pub(crate) mod trials {
             down: Vec::new(),
             at: Pos2::ZERO,
             hovered_files: Vec::new(),
-            dropped_files: Vec::new(),
+            dropped_files: None,
         }
     }
 

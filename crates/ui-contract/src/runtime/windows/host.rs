@@ -597,6 +597,11 @@ impl WindowHost {
         self.desktop_in(viewport, desktop)
     }
 
+    /// Whether the system sampled the pointer, including when only its physical pixels are available.
+    pub(crate) fn has_system_pointer(&self) -> bool {
+        shared(&self.ctx, |shared| shared.system_pointer.is_some() || shared.system_pointer_pixels.is_some())
+    }
+
     /// The inner rect of `viewport`'s window on the desktop, as the window last reported it.
     fn inner_on_desktop(&self, viewport: ViewportId) -> Option<Rect> {
         PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts.and_then(|facts| facts.inner))

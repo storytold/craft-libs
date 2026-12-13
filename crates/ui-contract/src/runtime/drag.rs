@@ -648,7 +648,7 @@ fn os_files(ctx: &Context) {
     let hovering = !seen.hovered.is_empty();
     // A session whose window closed has no pass left to end it.
     let closed = source_viewport(ctx).is_some_and(|window| !pass::live_viewports(ctx).contains(&window));
-    let position = os_files_pointer(ctx, viewport, pointer::frame_raw(ctx).pos);
+    let position = seen.dropped_at.or_else(|| os_files_pointer(ctx, viewport, pointer::frame_raw(ctx).pos));
     let positioned = position.is_some();
     // A window target can take the drop immediately only if the pointer has not moved since resolution.
     let window_winner = PerViewport::<Targets>::with(ctx, viewport, |targets| targets.winner_window && targets.pointer == position);
@@ -776,7 +776,9 @@ pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
             (
                 session.os,
                 session.button,
-                session.dropped_at.filter(|_| session.dropped == Some(frame)),
+                session.dropped_at.filter(|_| {
+                    session.viewport == viewport && session.dropped.is_some_and(|drop| drop == frame || drop == frame.saturating_add(1))
+                }),
                 session.local_release.filter(|_| session.viewport == viewport),
                 session.foreign_release.filter(|_| session.viewport != viewport).map(|(desktop, _)| desktop),
             )
@@ -812,7 +814,8 @@ fn release_of(ctx: &Context, raw: &pointer::PointerFrame, button: Option<Pointer
 /// pointer (`windows::note_source_pointer`) is from the pass before, for the other windows, so it never stands in for
 /// the pass's own.
 fn os_files_pointer(ctx: &Context, viewport: ViewportId, own: Option<Pos2>) -> Option<Pos2> {
-    if windows::system_pointer(ctx).is_some() { WindowHost::of(ctx).system_pointer_in(viewport) } else { own }
+    let host = WindowHost::of(ctx);
+    if host.has_system_pointer() { host.system_pointer_in(viewport) } else { own }
 }
 
 /// The running session's payload whose type is `payload` and the pointer in screen space. For files the OS drags, the

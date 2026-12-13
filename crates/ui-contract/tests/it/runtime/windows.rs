@@ -4252,7 +4252,8 @@ fn a_mixed_dpi_lift_uses_the_owners_coordinates_for_wheel_and_file_input() {
         assert_eq!(bed.windows.facts(window).native_pixels_per_point, Some(2.0));
         let row = bed.row.borrow().rect.center();
         let desktop = row + MenuUnderPalette::ORIGIN;
-        system.set_pointer_sample(DesktopPointer { points: [desktop.x / 2.0, desktop.y / 2.0], pixels: Some([desktop.x, desktop.y]) });
+        let points = (!files).then_some([desktop.x / 2.0, desktop.y / 2.0]);
+        system.set_pointer_sample(DesktopPointer { points, pixels: Some([desktop.x, desktop.y]) });
         if files {
             let hover = || vec![egui::HoveredFile { path: Some("image.png".into()), ..Default::default() }];
             for _ in 0..3 {

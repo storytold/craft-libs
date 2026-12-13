@@ -60,8 +60,8 @@ fn physical_buttons(physical: [bool; 5], swapped: bool) -> HeldButtons {
 /// One reading of the desktop pointer.
 #[derive(Clone, Copy, Debug)]
 pub struct DesktopPointer {
-    /// The platform's desktop points.
-    pub points: [f32; 2],
+    /// The platform's desktop points, when it can convert the sampled position.
+    pub points: Option<[f32; 2]>,
     /// Physical desktop pixels, when the platform reports them for the same reading.
     pub pixels: Option<[f32; 2]>,
 }
@@ -73,7 +73,7 @@ pub trait WindowSystem: Send + Sync {
 
     /// The pointer in desktop points, with the physical position when available.
     fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
-        self.desktop_pointer().map(|points| DesktopPointer { points, pixels: None })
+        self.desktop_pointer().map(|points| DesktopPointer { points: Some(points), pixels: None })
     }
 
     /// Every mouse button down now, or `None` where the platform does not tell. Read while the OS moves a window for a
@@ -147,7 +147,7 @@ impl WindowSystem for SystemWindows {
         }
         #[cfg(windows)]
         {
-            self.desktop_pointer_sample().map(|sample| sample.points)
+            self.desktop_pointer_sample().and_then(|sample| sample.points)
         }
         #[cfg(not(any(all(feature = "appkit", target_os = "macos"), windows)))]
         {
@@ -159,9 +159,9 @@ impl WindowSystem for SystemWindows {
     fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
         // Physical pixels whatever this thread's DPI awareness.
         let at = winsafe::GetPhysicalCursorPos().ok()?;
-        let scale = craft_win32::dpi_at(at)? as f32 / 96.0;
         let pixels = [at.x as f32, at.y as f32];
-        Some(DesktopPointer { points: pixels.map(|coordinate| coordinate / scale), pixels: Some(pixels) })
+        let points = craft_win32::dpi_at(at).map(|dpi| pixels.map(|coordinate| coordinate / (dpi as f32 / 96.0)));
+        Some(DesktopPointer { points, pixels: Some(pixels) })
     }
 
     /// AppKit's `pressedMouseButtons` has one bit per button in the order of [`HeldButtons`]'s constants. Windows tells
@@ -495,7 +495,7 @@ impl FakeSystem {
 
     /// Sets the desktop pointer.
     pub fn set_pointer(&self, pointer: Option<[f32; 2]>) {
-        self.with(|state| state.pointer = pointer.map(|points| DesktopPointer { points, pixels: None }));
+        self.with(|state| state.pointer = pointer.map(|points| DesktopPointer { points: Some(points), pixels: None }));
     }
 
     /// Sets the pointer's desktop points and physical pixels from the same reading.
@@ -537,7 +537,7 @@ impl FakeSystem {
 
 impl WindowSystem for FakeSystem {
     fn desktop_pointer(&self) -> Option<[f32; 2]> {
-        self.desktop_pointer_sample().map(|sample| sample.points)
+        self.desktop_pointer_sample().and_then(|sample| sample.points)
     }
 
     fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
@@ -560,7 +560,7 @@ impl WindowSystem for FakeSystem {
     fn warp_pointer(&self, to: [f32; 2]) -> bool {
         self.with(|state| {
             state.warps.push(to);
-            state.pointer = Some(DesktopPointer { points: to, pixels: None });
+            state.pointer = Some(DesktopPointer { points: Some(to), pixels: None });
         });
         true
     }

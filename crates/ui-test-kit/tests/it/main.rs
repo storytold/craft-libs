@@ -68,6 +68,7 @@ fn refusing_a_child_removes_its_saved_stacking_and_focus() {
             assert!(kit.in_front(child, ordinary));
             assert_eq!(kit.facts(child).focused, Some(true));
         }
+        kit.child_info(egui::ViewportInfo { focused: Some(true), ..Default::default() });
         kit.refuse(child);
         let out = kit.frame(Vec::new(), Vec::new(), |ui| {
             ui.ctx().show_viewport_immediate(ordinary, ViewportBuilder::default(), |_, _| {});
@@ -77,7 +78,8 @@ fn refusing_a_child_removes_its_saved_stacking_and_focus() {
         assert_eq!(kit.refused_attempts(child), 1);
         assert!(out.builders.iter().any(|(id, _)| *id == child), "the request remains in egui's output");
         assert!(!kit.in_front(child, ordinary), "the refused child has no stacking state");
-        assert_ne!(kit.facts(child).focused, Some(true), "the refused child holds no focus");
+        assert_eq!(kit.facts(child).focused, Some(false), "the refused child holds no focus");
+        assert_eq!(kit.facts(ordinary).focused, Some(true), "the other child keeps its scripted focus");
     }
 }
 

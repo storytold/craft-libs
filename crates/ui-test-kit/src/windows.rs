@@ -121,7 +121,9 @@ const FRAME_SECONDS: f64 = 1.0 / 60.0;
 /// The window facts the child `id` reports: its own or the shared ones, with the focus [`Windows::focus`] gave.
 fn facts_of(id: ViewportId) -> ViewportInfo {
     let mut info = with_facts(id, |info| info.clone());
-    if let Some(focused) = FOCUSED.with(Cell::get) {
+    if REFUSED.with(|refused| refused.borrow().iter().any(|(window, _)| *window == id)) {
+        info.focused = Some(false);
+    } else if let Some(focused) = FOCUSED.with(Cell::get) {
         info.focused = Some(focused == id);
     }
     info
