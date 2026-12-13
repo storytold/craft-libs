@@ -1212,7 +1212,7 @@ impl HeaderText<'_> {
             field: None,
             remove: None,
         }
-            .label(text)
+        .label(text)
     }
 
     /// The label on one line, cut with an ellipsis when its column is narrower than the text.
