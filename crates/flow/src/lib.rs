@@ -175,6 +175,31 @@ mod tests {
     }
 
     #[test]
+    fn relative_table_weights_are_scale_invariant() {
+        let grid = |weights: [f32; 2], relative_widths| {
+            let table = FTable {
+                rows: vec![vec![Cell::default(), Cell::default()]],
+                widths: weights.to_vec(),
+                borderless: false,
+                extra: Some(Box::new(TableExtra { width: Some(400.0), relative_widths, ..Default::default() })),
+                kept: None,
+                wrap: None,
+            };
+            let doc = to_doc(&Flow { blocks: vec![FBlock::Table(table)], ..Default::default() });
+            let craft_wordmodel::Block::Table(table) = &*doc.body[0] else { panic!("expected a table") };
+            table.grid.clone()
+        };
+        let normal = grid([20.0, 40.0], true);
+        for weights in [[2000.0, 4000.0], [f32::MAX / 2.0, f32::MAX]] {
+            let scaled = grid(weights, true);
+            assert!((scaled[0] - normal[0]).abs() < 0.01 && (scaled[1] - normal[1]).abs() < 0.01);
+            assert!((scaled[0] * 2.0 - scaled[1]).abs() < 0.01);
+            assert!((scaled.iter().sum::<f32>() - 400.0).abs() < 0.01);
+        }
+        assert_eq!(grid([2000.0, 400.0], false), [1584.0, 400.0], "absolute widths still use the point cap");
+    }
+
+    #[test]
     fn covered_cells_inserted() {
         let mut t = FTable {
             rows: vec![vec![Cell { rowspan: 2, ..Default::default() }, Cell::default()], vec![Cell::default()]],

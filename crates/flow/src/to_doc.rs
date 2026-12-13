@@ -895,12 +895,28 @@ impl<'a> Builder<'a> {
         // table style of Word's kind: Table Grid's single spacing would change its text. An
         // extra saying only that it runs right to left (as RTF's) says nothing of that.
         let direction_only = |x: &TableExtra| *x == TableExtra { rtl: true, ..Default::default() };
-        if t.borderless || t.extra.as_deref().is_some_and(|x| !direction_only(x)) {
+        if t.borderless || t.extra.as_deref().is_some_and(|x| !x.grid_style && !direction_only(x)) {
             tb.props.style = None;
         }
-        if t.widths.len() == cols && t.widths.iter().all(|w| w.is_finite() && *w > 1.0) {
-            // Narrow columns stay as they are: raising them would widen the table past its source.
-            tb.grid = t.widths.iter().map(|w| w.min(1584.0)).collect();
+        let relative = t.extra.as_ref().is_some_and(|x| x.relative_widths);
+        if t.widths.len() == cols && t.widths.iter().all(|w| w.is_finite() && (*w > 1.0 || relative && *w > 0.0)) {
+            // Proportions (HTML's percentages) take the table's own width, its share of the text
+            // width, or the text width.
+            if let Some(x) = t.extra.as_ref().filter(|x| x.relative_widths) {
+                let target = x
+                    .width
+                    .filter(|w| w.is_finite() && *w > 0.0)
+                    .or_else(|| x.width_pct.filter(|p| p.is_finite() && *p > 0.0).map(|p| width * p.min(100.0) / 100.0))
+                    .unwrap_or(width)
+                    .min(1584.0);
+                // The inputs are weights, so capping them changes their ratios. Sum in f64
+                // so even a grid of finite f32 weights cannot overflow.
+                let total: f64 = t.widths.iter().map(|&weight| f64::from(weight)).sum();
+                tb.grid = t.widths.iter().map(|&weight| (f64::from(weight) / total * f64::from(target)) as f32).collect();
+            } else {
+                // Narrow columns stay as they are: raising them would widen the table past its source.
+                tb.grid = t.widths.iter().map(|w| w.min(1584.0)).collect();
+            }
         }
         tb.rows.clear();
         if let Some(x) = &t.extra {

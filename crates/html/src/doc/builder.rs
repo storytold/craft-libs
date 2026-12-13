@@ -1,4 +1,7 @@
-use super::css::{apply_style, css_len_pt, strip_important};
+use super::css::{
+    apply_style, cell_padding, css_len_pt, css_number, next_css_block, split_css_declarations, strip_important, trim_css_whitespace,
+    without_css_comments,
+};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
@@ -50,6 +53,7 @@ struct El {
     used: bool,
 }
 
+#[derive(Default)]
 struct TableB {
     rows: Vec<Vec<Cell>>,
     row: Option<Vec<Cell>>,
@@ -60,13 +64,41 @@ struct TableB {
     col_widths: Vec<Option<f32>>,
     /// Pending `<colgroup>`: `(span, width, has_child_cols)`.
     pending_colgroup: Option<(usize, Option<f32>, bool)>,
+    /// Its CSS `width` or `width` attribute.
+    width: Option<Size>,
+    /// Each row's height, points (its own `height`, or its tallest cell's): at least that.
+    heights: Vec<Option<f32>>,
+    /// The height of the row being read.
+    height: Option<f32>,
+    /// Each row's cells' percentage widths, one per cell (`None`: it gives none).
+    pcts: Vec<Vec<Option<f32>>>,
+    /// Those of the row being read.
+    pct_row: Vec<Option<f32>>,
 }
 
 impl TableB {
-    fn finish_row_group(&mut self) {
-        if let Some(row) = self.row.take() {
-            self.rows.push(row);
+    /// The row being read is complete: it goes into `rows`, with its height and percentages.
+    fn end_row(&mut self) {
+        if let Some(r) = self.row.take() {
+            self.rows.push(r);
+            let height = self.height.take();
+            let percentages = std::mem::take(&mut self.pct_row);
+            if self.rows.len() <= craft_wordmodel::table::MAX_ROWS {
+                self.heights.push(height);
+                self.pcts.push(percentages);
+            }
         }
+    }
+
+    /// Row height `h` (points) for the row being read: the tallest one stated.
+    fn grow(&mut self, h: Option<f32>) {
+        if let Some(h) = h {
+            self.height = Some(self.height.map_or(h, |o| o.max(h)));
+        }
+    }
+
+    fn finish_row_group(&mut self) {
+        self.end_row();
         let end = self.rows.len().min(craft_wordmodel::table::MAX_ROWS);
         if let Some(rows) = self.rows.get_mut(self.group_start..end) {
             let mut remaining = 0u32;
@@ -95,6 +127,46 @@ impl TableB {
             }
         }
     }
+}
+
+/// A length HTML gives a table, a row or a cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Size {
+    Pt(f32),
+    /// Percent of the room it is in.
+    Pct(f32),
+}
+
+/// Element `prop` (`width`, `height`) as its CSS states it, else as its attribute of that name
+/// does (a number is pixels, `%` a percentage). Lengths stay within 22 inches, percentages
+/// within 100. A CSS `auto` clears the stated size; other keywords are ignored.
+fn size(css: &[String], attrs: &[(String, String)], prop: &str) -> Option<Size> {
+    let pct = |v: &str| {
+        v.strip_suffix('%').and_then(|n| n.trim().parse::<f32>().ok()).filter(|p| p.is_finite() && *p > 0.0).map(|p| Size::Pct(p.min(100.0)))
+    };
+    let pt = |v: f32| (v.is_finite() && v > 0.0 && v <= 1584.0).then_some(Size::Pt(v));
+    let from_css = decls(css)
+        .filter(|(k, _)| k == prop)
+        .filter_map(|(_, value)| {
+            if value.eq_ignore_ascii_case("auto") {
+                return Some(None);
+            }
+            if let Some(number) = value.strip_suffix('%') {
+                css_number(number)?;
+                return pct(value).map(Some);
+            }
+            // The generic length converter accepts loosely spaced values. A CSS declaration
+            // must have a complete number immediately followed by its unit.
+            let value = value.to_ascii_lowercase();
+            let number = ["pt", "px", "rem", "em", "in", "cm", "mm"].into_iter().find_map(|unit| value.strip_suffix(unit)).unwrap_or(&value);
+            css_number(number)?;
+            css_len_pt(&value).and_then(pt).map(Some)
+        })
+        .last();
+    from_css.unwrap_or_else(|| {
+        let v = attr(attrs, prop)?.trim();
+        pct(v).or_else(|| v.trim_end_matches("px").trim().parse::<f32>().ok().and_then(|px| pt(px * 0.75)))
+    })
 }
 
 struct ElementStyle {
@@ -133,7 +205,7 @@ fn apply_font_attributes(attrs: &[(String, String)], fmt: &mut Fmt) {
 }
 
 /// Whether an element's `border` attribute or its CSS declares a visible border.
-fn declares_border(attrs: &[(String, String)], css: &str, is_table: bool) -> bool {
+fn declares_border(attrs: &[(String, String)], css: &[String], is_table: bool) -> bool {
     if is_table && attr(attrs, "border").is_some_and(|b| b.trim().parse::<u32>().map(|n| n > 0).unwrap_or(b.trim().is_empty())) {
         return true;
     }
@@ -159,10 +231,10 @@ fn declares_border(attrs: &[(String, String)], css: &str, is_table: bool) -> boo
 
 /// A declaration block's declarations, at most [`MAX_DECLS`]: (property in lower case, value
 /// without `!important`).
-pub(super) fn decls(css: &str) -> impl Iterator<Item = (String, &str)> {
-    css.split(';').take(MAX_DECLS).filter_map(|d| {
+pub(super) fn decls(css: &[String]) -> impl Iterator<Item = (String, &str)> {
+    css.iter().take(MAX_DECLS).filter_map(|d| {
         let (k, v) = d.split_once(':')?;
-        Some((k.trim().to_ascii_lowercase(), strip_important(v)))
+        Some((trim_css_whitespace(k).to_ascii_lowercase(), strip_important(v)))
     })
 }
 
@@ -175,6 +247,8 @@ pub(super) struct Builder<'r> {
     images: ImageLoader<'r>,
     containers: Vec<Vec<FBlock>>,
     cells: Vec<Cell>,
+    /// Percentage width of each open cell, parallel to the cell stack.
+    cell_pcts: Vec<Option<f32>>,
     tables: Vec<TableB>,
     stack: Vec<El>,
     para: Option<Para>,
@@ -282,7 +356,7 @@ fn closes_p(n: &str) -> bool {
 /// and left / right indents, `text-indent` as the first-line indent, `line-height` as line
 /// spacing (a number or percentage: a multiple; a length: exactly). `auto` and values that don't
 /// parse state nothing.
-fn block_spacing(css: &str) -> Spacing {
+fn block_spacing(css: &[String]) -> Spacing {
     let mut sp = Spacing::default();
     // A length with a unit, or 0: a bare number, a percentage or a keyword states nothing.
     let len = |v: &str| match v.trim() {
@@ -384,42 +458,21 @@ impl Sheet {
 /// Read the rules of a style sheet into `out`. At-rules (`@media`, `@page`…) and rules whose
 /// selectors aren't simple (descendants, pseudo-classes, attributes…) are skipped.
 pub(super) fn parse_sheet(css: &str, out: &mut Sheet) {
-    // Comments go, as do the `<!-- -->` old pages hide their styles in.
-    let mut text = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some(i) = rest.find("/*") {
-        text.push_str(rest.get(..i).unwrap_or(""));
-        rest = rest.get(i + 2..).and_then(|r| r.find("*/").and_then(|j| r.get(j + 2..))).unwrap_or("");
-    }
-    text.push_str(rest);
-    let text = text.replace("<!--", " ").replace("-->", " ");
+    // Keep comment boundaries within declarations and the old HTML style wrappers out.
+    let text = without_css_comments(css, true).replace("<!--", " ").replace("-->", " ");
     let mut rest = text.as_str();
-    while let Some(open) = rest.find('{') {
+    while let Some((open, block_end, has_nested_block)) = next_css_block(rest) {
         // A statement at-rule before it (`@charset "x";`, `@import url(a);`) isn't a selector.
         let selectors = rest.get(..open).unwrap_or("").rsplit(';').next().unwrap_or("").trim();
         let body = rest.get(open + 1..).unwrap_or("");
         // The block's end, counting nested braces (an at-rule's own rules).
-        let mut depth = 1usize;
-        let mut end = body.len();
-        for (i, c) in body.char_indices() {
-            match c {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = i;
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
+        let end = block_end.map_or(body.len(), |end| end - open - 1);
         let decls = body.get(..end).unwrap_or("");
-        rest = body.get(end + 1..).unwrap_or("");
-        if selectors.starts_with('@') || decls.contains('{') || decls.len() > MAX_RULE_CSS {
+        rest = if block_end.is_some() { body.get(end + 1..).unwrap_or("") } else { "" };
+        if selectors.starts_with('@') || has_nested_block || decls.len() > MAX_RULE_CSS {
             continue;
         }
-        let (count, decls) = (decls.split(';').count(), Arc::<str>::from(decls));
+        let (count, decls) = (split_css_declarations(decls).count(), Arc::<str>::from(decls));
         for sel in selectors.split(',') {
             if out.rules.len() >= MAX_RULES {
                 return;
@@ -459,13 +512,13 @@ fn simple_selector(sel: &str) -> Option<(Option<String>, Vec<String>)> {
 impl Builder<'_> {
     /// An element's CSS: the declarations of the style sheet rules it matches, in cascade order,
     /// then its `style` attribute (later declarations win).
-    fn css_of(&mut self, name: &str, attrs: &[(String, String)]) -> String {
+    fn css_of(&mut self, name: &str, attrs: &[(String, String)]) -> Vec<String> {
         // The `style` attribute's first declarations always fit in what is read of the result.
-        let inline: Vec<&str> = attr(attrs, "style").unwrap_or("").split(';').take(INLINE_DECLS).collect();
-        let inline = inline.join(";");
+        let css = without_css_comments(attr(attrs, "style").unwrap_or(""), false);
+        let inline = split_css_declarations(&css).take(INLINE_DECLS);
         let sheet = &self.sheet;
         if sheet.rules.is_empty() || self.css_work == 0 {
-            return important_last(&inline);
+            return important_last(inline);
         }
         let mut classes: Vec<&str> = attr(attrs, "class").map(|c| c.split_whitespace().take(MAX_CLASSES).collect()).unwrap_or_default();
         classes.sort_unstable();
@@ -482,34 +535,36 @@ impl Builder<'_> {
             .map(|(i, r)| (r.specificity, i))
             .collect();
         hits.sort_unstable();
-        let mut css = String::new();
+        let mut declarations = Vec::new();
+        let mut bytes = 0;
         let mut count = 0;
         for (_, i) in hits {
             let Some(r) = sheet.rules.get(i) else { continue };
-            if css.len() + r.decls.len() > MAX_RULE_CSS || count + r.count > MAX_DECLS - INLINE_DECLS {
+            if bytes + r.decls.len() > MAX_RULE_CSS || count + r.count > MAX_DECLS - INLINE_DECLS {
                 break;
             }
-            css.push_str(&r.decls);
-            css.push(';');
+            declarations.extend(split_css_declarations(&r.decls));
+            bytes += r.decls.len() + 1;
             count += r.count;
         }
         // A page whose rules cost too much to apply reads on without them.
-        self.css_work = self.css_work.saturating_sub(candidates.len() + css.len());
-        css.push_str(&inline);
-        important_last(&css)
+        self.css_work = self.css_work.saturating_sub(candidates.len() + bytes);
+        important_last(declarations.into_iter().chain(inline))
     }
 }
 
 /// `css`'s declarations in order, the `!important` ones after the others: they win over normal
 /// ones wherever they come from (CSS Cascade 5 §6.4), an inline one over the sheet's.
-fn important_last(css: &str) -> String {
-    let (important, normal): (Vec<&str>, Vec<&str>) = css.split(';').filter(|d| !d.trim().is_empty()).partition(|d| strip_important(d) != d.trim());
-    normal.into_iter().chain(important).collect::<Vec<_>>().join(";")
+fn important_last<'a>(declarations: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let (important, mut normal): (Vec<String>, Vec<String>) =
+        declarations.filter(|d| !trim_css_whitespace(d).is_empty()).map(str::to_owned).partition(|d| strip_important(d) != trim_css_whitespace(d));
+    normal.extend(important);
+    normal
 }
 
 /// The borders a cell's CSS gives it (`border`, `border-top`…: style, width and colour in any
 /// order; `windowtext` is the automatic colour). `None` when it states none.
-fn cell_borders(css: &str) -> Option<craft_wordmodel::props::Borders> {
+fn cell_borders(css: &[String]) -> Option<craft_wordmodel::props::Borders> {
     use craft_wordmodel::props::{Border, BorderStyle, Borders};
     let mut b = Borders::default();
     let mut any = false;
@@ -562,9 +617,9 @@ fn cell_borders(css: &str) -> Option<craft_wordmodel::props::Borders> {
 /// Most columns given widths in one table.
 const MAX_TABLE_COLS: usize = 63;
 
-/// A cell's width, points: its CSS `width`, else its `width` attribute (pixels); percentages
+/// An explicit column or column group width in points. Percentages
 /// and widths that don't parse give none.
-fn cell_width(css: &str, attrs: &[(String, String)]) -> Option<f32> {
+fn column_width(css: &[String], attrs: &[(String, String)]) -> Option<f32> {
     let from_css = decls(css).filter(|(k, v)| k == "width" && !v.ends_with('%')).filter_map(|(_, v)| css_len_pt(v));
     let from_attr = || {
         attr(attrs, "width")
@@ -574,6 +629,45 @@ fn cell_width(css: &str, attrs: &[(String, String)]) -> Option<f32> {
             .map(|px| px * 0.75)
     };
     from_css.last().or_else(from_attr).filter(|w| w.is_finite() && *w > 1.0 && *w <= 1584.0)
+}
+
+/// The sizes an HTML table states (storytold/wordcraft#6925), as `ft`'s [`model::TableExtra`]:
+/// its width (points, or its percentage of the text width), each row's height (at least: a CSS
+/// or attribute height is a minimum), and its columns' percentage widths, from the first row that
+/// gives every column one, when no column has a width in points (they are then proportions,
+/// scaled to the table's width). A table that states none of them has none, and reads as before.
+/// It keeps the default table style: its borders come from it.
+fn table_sizes(ft: &mut FTable, width: Option<Size>, heights: Vec<Option<f32>>, pcts: &[Vec<Option<f32>>]) -> Option<model::TableExtra> {
+    let cols = ft.cols();
+    let mut relative = false;
+    // A cell with a width in points, even in a row that doesn't give every column one, rules the
+    // percentages out.
+    let points = ft.rows.iter().flatten().any(|c| c.width.is_some());
+    if ft.widths.is_empty()
+        && !points
+        && (1..=MAX_TABLE_COLS).contains(&cols)
+        && let Some(row) = pcts.iter().find(|p| p.len() == cols && p.iter().all(Option::is_some))
+    {
+        ft.widths = row.iter().flatten().copied().collect();
+        relative = true;
+    }
+    let (mut width, mut width_pct) = match width {
+        Some(Size::Pt(w)) => (Some(w), None),
+        Some(Size::Pct(p)) => (None, Some(p)),
+        None => (None, None),
+    };
+    // Cells sharing out a table of no stated width: it is as wide as their shares add up to.
+    if relative && width.is_none() && width_pct.is_none() {
+        width_pct = Some(ft.widths.iter().sum::<f32>().min(100.0));
+    }
+    if width.is_some_and(|w| !w.is_finite()) {
+        width = None;
+    }
+    let heights: Vec<Option<(f32, bool)>> = heights.into_iter().map(|h| h.map(|h| (h, false))).collect();
+    if width.is_none() && width_pct.is_none() && !relative && heights.iter().all(Option::is_none) {
+        return None;
+    }
+    Some(model::TableExtra { width, width_pct, heights, grid_style: true, relative_widths: relative, ..Default::default() })
 }
 
 fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -586,6 +680,7 @@ impl<'r> Builder<'r> {
             images,
             containers: vec![Vec::new()],
             cells: Vec::new(),
+            cell_pcts: Vec::new(),
             tables: Vec::new(),
             stack: Vec::new(),
             para: None,
@@ -928,17 +1023,17 @@ impl<'r> Builder<'r> {
                 self.flush();
                 let blocks = if self.containers.len() > 1 { self.containers.pop().unwrap_or_default() } else { Vec::new() };
                 let mut cell = self.cells.pop().unwrap_or_default();
+                let pct = self.cell_pcts.pop().flatten();
                 cell.blocks = blocks;
                 if let Some(t) = self.tables.last_mut() {
                     t.row.get_or_insert_with(Vec::new).push(cell);
+                    t.pct_row.push(pct);
                 }
             }
             ElKind::Tr => {
                 if let Some(t) = self.tables.last_mut() {
                     t.commit_pending_colgroup();
-                    if let Some(r) = t.row.take() {
-                        t.rows.push(r);
-                    }
+                    t.end_row();
                 }
             }
             ElKind::Table => {
@@ -951,9 +1046,20 @@ impl<'r> Builder<'r> {
                     let rows: Vec<_> = t.rows.into_iter().take(craft_wordmodel::table::MAX_ROWS).collect();
                     let mut ft = FTable { rows, widths: Vec::new(), borderless, extra: None, kept: None, wrap: None };
                     let col_widths = &t.col_widths;
+                    let mut heights = Vec::new();
+                    let mut pcts = Vec::new();
                     if !ft.rows.is_empty() {
                         ft.insert_covered();
-                        ft.rows.retain(|r| !r.is_empty());
+                        let mut sizes = t.heights.into_iter().zip(t.pcts);
+                        ft.rows.retain(|row| {
+                            let (height, percentages) = sizes.next().unwrap_or_default();
+                            if row.is_empty() {
+                                return false;
+                            }
+                            heights.push(height);
+                            pcts.push(percentages);
+                            true
+                        });
                     }
                     if !ft.rows.is_empty() {
                         if col_widths.iter().any(Option::is_some) && ft.cols() <= MAX_TABLE_COLS {
@@ -981,6 +1087,7 @@ impl<'r> Builder<'r> {
                         } else if ft.cols() <= MAX_TABLE_COLS {
                             ft.widths_from_cells();
                         }
+                        ft.extra = table_sizes(&mut ft, t.width, heights, &pcts).map(Box::new);
                         self.container().push(FBlock::Table(ft));
                     }
                 }
@@ -1125,7 +1232,7 @@ impl<'r> Builder<'r> {
             "col" => {
                 let css = self.css_of(name, attrs);
                 let span = attr(attrs, "span").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, MAX_TABLE_COLS);
-                let w = cell_width(&css, attrs);
+                let w = column_width(&css, attrs);
                 if let Some(t) = self.tables.last_mut() {
                     let group_w = if let Some((_, group_w, has_child_cols)) = &mut t.pending_colgroup {
                         *has_child_cols = true;
@@ -1144,7 +1251,7 @@ impl<'r> Builder<'r> {
             "colgroup" => {
                 let css = self.css_of(name, attrs);
                 let span = attr(attrs, "span").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, MAX_TABLE_COLS);
-                let w = cell_width(&css, attrs);
+                let w = column_width(&css, attrs);
                 if let Some(t) = self.tables.last_mut() {
                     t.commit_pending_colgroup();
                     t.pending_colgroup = Some((span, w, false));
@@ -1156,7 +1263,8 @@ impl<'r> Builder<'r> {
                 let mut width = dim("width");
                 let mut height = dim("height");
                 if let Some(style) = attr(attrs, "style") {
-                    for decl in style.split(';') {
+                    let style = without_css_comments(style, false);
+                    for decl in split_css_declarations(&style) {
                         if let Some((key, value)) = decl.split_once(':') {
                             match key.trim().to_ascii_lowercase().as_str() {
                                 "width" => width = css_len_pt(value).or(width),
@@ -1182,7 +1290,7 @@ impl<'r> Builder<'r> {
     }
 
     /// `css`: the element's declarations in cascade order ([`Builder::css_of`]).
-    fn element_style(&self, name: &str, attrs: &[(String, String)], kind: ElKind, css: &str) -> ElementStyle {
+    fn element_style(&self, name: &str, attrs: &[(String, String)], kind: ElKind, css: &[String]) -> ElementStyle {
         let mut fmt = self.fmt();
         let mut align = None;
         let mut preserve = self.preserve();
@@ -1294,20 +1402,18 @@ impl<'r> Builder<'r> {
         let css = self.css_of(name, attrs);
         let ElementStyle { mut fmt, block_background, align, preserve, page_break, page_break_after } = self.element_style(name, attrs, kind, &css);
         match kind {
-            ElKind::Table => self.tables.push(TableB {
-                rows: Vec::new(),
-                row: None,
-                group_start: 0,
-                bordered: declares_border(attrs, &css, true),
-                col_widths: Vec::new(),
-                pending_colgroup: None,
-            }),
+            ElKind::Table => {
+                self.tables.push(TableB { bordered: declares_border(attrs, &css, true), width: size(&css, attrs, "width"), ..Default::default() })
+            }
             ElKind::Tr => {
                 if let Some(t) = self.tables.last_mut() {
                     t.commit_pending_colgroup();
-                    if let Some(r) = t.row.take() {
-                        t.rows.push(r);
-                    }
+                    t.end_row();
+                    t.height = None;
+                    t.grow(match size(&css, attrs, "height") {
+                        Some(Size::Pt(h)) => Some(h),
+                        _ => None,
+                    });
                     t.row = Some(Vec::new());
                 }
             }
@@ -1320,13 +1426,27 @@ impl<'r> Builder<'r> {
                 }
                 if tb && let Some(t) = self.tables.last_mut() {
                     // A cell without a row: start one.
-                    if let Some(r) = t.row.take() {
-                        t.rows.push(r);
-                    }
+                    t.end_row();
                     t.row = Some(Vec::new());
                 }
                 let num = |k: &str| attr(attrs, k).and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.clamp(1, 63));
                 let colspan = num("colspan").unwrap_or(1);
+                // A cell's height is its row's at least. Its width, in points or as its column's
+                // share, is read once, so its attribute never overrides a CSS percentage.
+                let (cell_height, cell_size) = (size(&css, attrs, "height"), if colspan == 1 { size(&css, attrs, "width") } else { None });
+                let cell_points = match cell_size {
+                    Some(Size::Pt(w)) if w > 1.0 => Some(w),
+                    _ => None,
+                };
+                if let Some(t) = self.tables.last_mut()
+                    && let Some(Size::Pt(h)) = cell_height
+                {
+                    t.grow(Some(h));
+                }
+                self.cell_pcts.push(match cell_size {
+                    Some(Size::Pct(p)) => Some(p),
+                    _ => None,
+                });
                 let shading = block_background.or_else(|| {
                     for e in self.stack.iter().rev() {
                         if !self.page && matches!(e.name.as_str(), "body" | "html") {
@@ -1369,10 +1489,10 @@ impl<'r> Builder<'r> {
                     shading,
                     borders: cell_borders(&css),
                     valign,
-                    margins: None,
+                    margins: cell_padding(&css),
                     direction: Default::default(),
                     picture: None,
-                    width: if colspan == 1 { cell_width(&css, attrs) } else { None },
+                    width: cell_points,
                     vmerge_restart: is_mso_vmerge_restart,
                     synthetic_covered: false,
                 });

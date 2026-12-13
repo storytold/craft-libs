@@ -763,6 +763,189 @@ fn cells_give_their_columns_widths() {
 }
 
 #[test]
+fn page_import_preserves_explicit_cell_padding_and_widths() {
+    use craft_wordmodel::Block;
+
+    // Original HTML covering physical padding and the existing declaration cascade.
+    let doc = import_page(
+        "<style>td.two { padding:1PT 4px; padding-left:5pt!important }</style>
+         <table><tr>
+         <td style='width:110pt; padding:16pt'>Inset</td>
+         <td style='width:110pt; padding:0'>Flush</td>
+         <td style='width:110pt'>Default</td>
+         <th style='width:110pt; padding:1pt 2pt 3pt 4pt; padding-left:0; padding-right:8px; padding:1pt -2pt'>Edges</th>
+         </tr><tr>
+         <td class='two' style='padding-left:1pt'>Two values</td>
+         <td style='padding:1pt 2pt 3pt'>Three values</td>
+         <td style='padding-right:8px'>One edge</td>
+         <td style='padding:medium; padding:10%; padding:1em; padding-top:1 pt; padding-left:3; padding-right:-1pt;
+                    padding:1px 2px 3px 4px 5px'>Invalid</td>
+         </tr></table>",
+        &|_| None,
+    );
+    let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
+    assert_eq!(table.grid, [110.0; 4]);
+    let widths = table.rows.iter().flat_map(|row| &row.cells).map(|cell| cell.props.width).collect::<Vec<_>>();
+    assert_eq!(widths, [Some(110.0); 8]);
+    let margins = table.rows.iter().flat_map(|row| &row.cells).map(|cell| cell.props.margins).collect::<Vec<_>>();
+    assert_eq!(
+        margins,
+        [
+            Some([16.0; 4]),
+            Some([0.0; 4]),
+            None,
+            Some([1.0, 0.0, 3.0, 6.0]),
+            Some([1.0, 5.0, 1.0, 3.0]),
+            Some([1.0, 2.0, 3.0, 2.0]),
+            Some([0.0, 0.0, 0.0, 6.0]),
+            None,
+        ],
+    );
+}
+
+#[test]
+fn table_cell_padding_respects_comment_and_length_token_boundaries() {
+    use craft_wordmodel::Block;
+
+    let doc = import_page(
+        "<style>
+          td/**/.from-sheet {padding:16pt/**/8pt; padding-left:4px!/**/important; padding-right:1/**/pt}
+          t/**/d.from-sheet {padding-right:99pt!important}
+         </style>
+         <table><tr>
+         <td style='padding:16pt /* inset; still in the comment */'>Trailing</td>
+         <td class='from-sheet' style='padding-left:1pt'>Sheet</td>
+         <td style='padding:16pt; padding:1&nbsp;pt; padding-right:1/**/pt; padding-left:&nbsp;0'>Invalid boundaries</td>
+         <td style='padding:1pt/**/2pt 3pt/**/4pt; padding-left:0'>Shorthand</td>
+         <td style='padding:+.5in 1e1px 2.54cm 25.4mm; padding-top:1.pt'>Numbers</td>
+         </tr></table>",
+        &|_| None,
+    );
+    let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
+    let margins: Vec<_> = table.rows[0].cells.iter().map(|cell| cell.props.margins).collect();
+    assert_eq!(margins, [Some([16.0; 4]), Some([16.0, 3.0, 16.0, 8.0]), Some([16.0; 4]), Some([1.0, 0.0, 3.0, 2.0]), Some([36.0, 72.0, 72.0, 7.5])],);
+}
+
+#[test]
+fn quoted_css_semicolons_do_not_override_cell_padding() {
+    use craft_wordmodel::Block;
+
+    let doc = import_page(
+        r#"<style>
+             td.sheet {padding:16pt; font-family:"/*;padding:0;*/"}
+             td.important {padding-left:7pt!important}
+           </style>
+           <table><tr>
+             <td class="sheet">Stylesheet</td>
+             <td style='padding:16pt; font-family:"/*;padding:0;*/"'>Inline</td>
+             <td class="important" style='padding:16pt; font-family:"a\";padding-left:0!important;z"; padding-right:5pt'>Escaped</td>
+             <td style='padding:16pt; background:url(art;variant.png); padding-bottom:8pt'>Function</td>
+           </tr></table>"#,
+        &|_| None,
+    );
+    let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
+    let margins: Vec<_> = table.rows[0].cells.iter().map(|cell| cell.props.margins).collect();
+    assert_eq!(margins, [Some([16.0; 4]), Some([16.0; 4]), Some([16.0, 7.0, 16.0, 5.0]), Some([16.0, 16.0, 8.0, 16.0])]);
+}
+
+#[test]
+fn stylesheet_braces_inside_css_strings_and_urls_do_not_end_the_rule() {
+    use craft_wordmodel::Block;
+
+    let doc = import_page(
+        r#"<style>
+             td.quoted-left {font-family:"a{b"; color:red; padding:16pt}
+             td.quoted-right {font-family:"a}b"; color:blue; padding:14pt}
+             td.url-left {background-image:url(icon{set}.png); color:purple; padding:12pt}
+             td.url-right {background-image:url(icon}set.png); color:orange; padding:10pt}
+             @media screen { td.nested {padding:99pt} }
+             td.plain {color:green; padding:4pt}
+           </style>
+           <table><tr>
+             <td class="quoted-left">Quoted left</td>
+             <td class="quoted-right">Quoted right</td>
+             <td class="url-left">URL left</td>
+             <td class="url-right">URL right</td>
+             <td class="nested">Nested</td>
+             <td class="plain">Plain</td>
+           </tr></table>"#,
+        &|_| None,
+    );
+    let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
+    let margins: Vec<_> = table.rows[0].cells.iter().map(|cell| cell.props.margins).collect();
+    assert_eq!(margins, [Some([16.0; 4]), Some([14.0; 4]), Some([12.0; 4]), Some([10.0; 4]), None, Some([4.0; 4])]);
+}
+
+#[test]
+fn independent_css_sources_keep_their_declaration_boundaries() {
+    use craft_wordmodel::Block;
+
+    let html = r#"<style>td { padding-left:7pt !important }</style>
+        <style>td.edge { font-family:"unfinished</style>
+        <table><tr><td class="edge" style="padding:16pt">Cell</td></tr></table>"#;
+    let doc = import_page(html, &|_| None);
+    let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
+    assert_eq!(table.rows[0].cells[0].props.margins, Some([16.0, 7.0, 16.0, 16.0]));
+}
+
+#[test]
+fn bad_css_strings_stop_at_newlines_but_escaped_continuations_keep_their_semicolons() {
+    use craft_wordmodel::Block;
+
+    for newline in ["\n", "\r", "\r\n", "\x0c"] {
+        let html = format!(
+            "<table><tr><td style='font-family:\"unfinished{newline};padding:16pt'>Bad string</td>\
+             <td style='padding:16pt;font-family:\"a\\{newline};padding-left:0!important;z\";padding-right:5pt'>Continuation</td></tr></table>"
+        );
+        let doc = import_page(&html, &|_| None);
+        let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
+        let margins: Vec<_> = table.rows[0].cells.iter().map(|cell| cell.props.margins).collect();
+        assert_eq!(margins, [Some([16.0; 4]), Some([16.0, 16.0, 16.0, 5.0])], "{newline:?}");
+    }
+}
+
+#[test]
+fn image_style_comments_do_not_hide_later_dimensions() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let html = format!(r#"<p><img src="data:image/png;base64,{PNG}" height="100" style='width:120pt; /* ( */; width:60pt'></p>"#);
+    let doc = import_page(&html, &|_| None);
+    let para = doc.body[0].as_para().unwrap();
+    let [craft_wordmodel::para::InlineObject::Image { w, h, .. }] = para.objects.as_slice() else { panic!("expected one imported image") };
+    assert_eq!((*w, *h), (60.0, 75.0));
+}
+
+#[test]
+fn only_real_css_separators_count_toward_declaration_limits() {
+    use craft_wordmodel::Block;
+
+    let quoted = ";".repeat(512);
+    let full_inline = "color:red;".repeat(64);
+    let html = format!(
+        r#"<style>td.sheet {{font-family:"{quoted}"; padding:16pt}}</style>
+           <table><tr>
+             <td class="sheet">Stylesheet</td>
+             <td style='font-family:"{quoted}"; padding:16pt'>Inline</td>
+             <td style='{full_inline}padding:16pt'>Beyond the inline limit</td>
+           </tr></table>"#
+    );
+    let doc = import_page(&html, &|_| None);
+    let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
+    let margins: Vec<_> = table.rows[0].cells.iter().map(|cell| cell.props.margins).collect();
+    assert_eq!(margins, [Some([16.0; 4]), Some([16.0; 4]), None]);
+}
+
+#[test]
+fn css_comment_normalization_preserves_strings_urls_and_compound_selectors() {
+    let sheet = r#"td/**/.inset{font-family:"a/*b*/"; background:url(image/*name*/.png); padding:2pt/* ; } */ 4pt}"#;
+    let expected = r#"td.inset{font-family:"a/*b*/"; background:url(image/*name*/.png); padding:2pt  4pt}"#;
+    assert_eq!(super::css::without_css_comments(sheet, true), expected);
+
+    let inline = r#"background:URL("image/*name*/.png");font-family:'a\'/*b*/';padding:2pt/**/4pt"#;
+    let expected = r#"background:URL("image/*name*/.png");font-family:'a\'/*b*/';padding:2pt 4pt"#;
+    assert_eq!(super::css::without_css_comments(inline, false), expected);
+}
+
+#[test]
 fn col_elements_give_table_column_widths() {
     let f = parse("<table><colgroup><col width=100><col style='width: 150pt'></colgroup><tr><td>A</td><td>B</td></tr></table>");
     let FBlock::Table(t) = &f.blocks[0] else { panic!() };
@@ -2296,4 +2479,132 @@ fn the_fragment_leaves_code_and_table_cells_unspaced() {
     let fragment = export_fragment(&d);
     assert!(fragment.contains("One") && fragment.contains("code"), "{fragment}");
     assert!(!fragment.contains("margin-"), "{fragment}");
+}
+
+/// The tables of `html` as the document model has them.
+fn doc_tables(html: &str) -> Vec<craft_wordmodel::Table> {
+    let doc = craft_flow::to_doc(&parse(html));
+    doc.body
+        .iter()
+        .filter_map(|b| match &**b {
+            craft_wordmodel::Block::Table(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// storytold/wordcraft#6925: a table keeps the sizes its HTML states: its width in points or as a
+/// percentage of the text width, its cells' percentage widths as its columns' shares, and its
+/// rows' heights (CSS or attribute, on the row or a cell) as at least that tall. Its borders
+/// still come from Table Grid.
+#[test]
+fn tables_keep_their_widths_and_row_heights() {
+    use craft_wordmodel::props::HeightRule;
+    let tables = doc_tables(
+        "<p>A</p><table style='width:100%; border-collapse:collapse' border=1><tr><td style='width:30%'>30%</td><td style='width:70%'>70%</td></tr></table>\
+         <p>B</p><table style='width:400pt; border-collapse:collapse' border=1>\
+         <tr style='height:60pt'><td style='width:100pt; height:60pt'>css</td><td style='width:300pt'>B</td></tr>\
+         <tr height=80><td height=80>attribute</td><td>B</td></tr></table>",
+    );
+    let [a, b] = &tables[..] else { panic!("{}", tables.len()) };
+    assert_eq!((a.props.width_pct, a.props.style.as_deref()), (Some(100.0), Some("TableGrid")));
+    let share = a.grid[0] / (a.grid[0] + a.grid[1]);
+    assert!((share - 0.3).abs() < 0.001, "30 / 70: {:?}", a.grid);
+    let doc = craft_flow::to_doc(&parse("<p>x</p>"));
+    assert!((a.grid.iter().sum::<f32>() - doc.last_section.text_width()).abs() < 0.5, "the text width: {:?}", a.grid);
+    assert_eq!((b.props.width, b.grid.clone(), b.props.style.as_deref()), (Some(400.0), vec![100.0, 300.0], Some("TableGrid")));
+    let heights: Vec<(Option<f32>, HeightRule)> = b.rows.iter().map(|r| (r.props.height, r.props.height_rule)).collect();
+    assert_eq!(heights, [(Some(60.0), HeightRule::AtLeast), (Some(60.0), HeightRule::AtLeast)], "80 px is 60 pt");
+    // Cells sharing out a table of no stated width: their shares add up to its percentage.
+    let [c] = &doc_tables("<table><tr><td width='25%'>a<td width='25%'>b</table>")[..] else { panic!() };
+    assert_eq!(c.props.width_pct, Some(50.0));
+    // A table stating no size reads as before; hostile sizes state none.
+    let [d] = &doc_tables("<table border=1 width=abc><tr style='height:-5pt'><td style='width:999%'>a<td height=1e40>b</table>")[..] else {
+        panic!()
+    };
+    assert_eq!((d.props.width, d.rows[0].props.height, d.props.style.as_deref()), (None, None, Some("TableGrid")));
+    assert_eq!(d.props.width_pct, None, "one cell's share, with none from the other, sizes nothing");
+    let [e] = &doc_tables("<table><tr><td style='width:999%'>a</table>")[..] else { panic!() };
+    assert_eq!(e.props.width_pct, Some(100.0), "999% is at most 100%");
+}
+
+/// storytold/craft-libs#2038 review: a size keyword is no table size; a cell's width in points in
+/// any row rules its column percentages out; and a cell's CSS percentage isn't overridden by its
+/// `width` attribute.
+#[test]
+fn table_sizes_take_lengths_only_and_points_before_percentages() {
+    let [k] = &doc_tables("<table style='width:medium'><tr style='height:small'><td style='width:large'>a</table>")[..] else { panic!() };
+    assert_eq!((k.props.width, k.props.width_pct, k.rows[0].props.height), (None, None, None), "keywords state no size");
+    // A first row with a point width and an unsized cell, then a row of percentages.
+    let [p] = &doc_tables(
+        "<table style='width:400pt'><tr><td style='width:100pt'>a</td><td>b</td></tr><tr><td style='width:30%'>c</td><td style='width:70%'>d</td></tr></table>",
+    )[..] else {
+        panic!()
+    };
+    let share = p.grid.first().copied().unwrap_or(0.0) / p.grid.iter().sum::<f32>();
+    assert!((share - 0.3).abs() > 0.01, "a point width rules the percentages out: {:?}", p.grid);
+    // Attribute widths in pixels and CSS percentages on the same cells: the CSS wins.
+    let [c] =
+        &doc_tables("<table style='width:400pt'><tr><td width=100 style='width:30%'>a</td><td width=100 style='width:70%'>b</td></tr></table>")[..]
+    else {
+        panic!()
+    };
+    assert_eq!(c.props.width, Some(400.0));
+    let grid: Vec<f32> = c.grid.iter().map(|w| w.round()).collect();
+    assert_eq!(grid, [120.0, 280.0], "30 % and 70 % of 400 pt");
+}
+
+#[test]
+fn table_sizes_accept_positive_signs_and_auto_resets_the_cascade() {
+    let [signed, auto] = &doc_tables(
+        "<style>.auto {width:400pt}</style><table width=100 style='width:+400pt'>\
+         <tr height=50 style='height:+60pt'><td width=100 style='width:+30%'>a<td style='width:+70%'>b</table>\
+         <table class=auto width=100 style='width:auto'><tr height=80 style='height:50pt;height:auto'>\
+         <td width=100 style='width:90pt;width:auto'>a<td style='width:30%'>b</table>",
+    )[..] else {
+        panic!("expected both tables");
+    };
+    assert_eq!(signed.props.width, Some(400.0));
+    assert_eq!(signed.rows[0].props.height, Some(60.0));
+    assert_eq!(signed.grid, [120.0, 280.0]);
+    assert_eq!((auto.props.width, auto.props.width_pct, auto.rows[0].props.height), (None, None, None));
+}
+
+#[test]
+fn table_sizes_ignore_css_whitespace_between_numbers_and_units() {
+    let [length, percent, attr] = &doc_tables(
+        "<table style='width:400PT;width:1 pt'><tr style='height:40pt;height:2 px'><td>a</td></tr></table>
+         <table style='width:40%;width:10 %'><tr><td>b</td></tr></table>
+         <table width='100 px' style='width:1 pt'><tr><td>c</td></tr></table>",
+    )[..] else {
+        panic!("expected three tables");
+    };
+    assert_eq!(length.props.width, Some(400.0));
+    assert_eq!(length.rows[0].props.height, Some(40.0));
+    assert_eq!(percent.props.width_pct, Some(40.0));
+    assert_eq!(attr.props.width, Some(75.0), "the legacy HTML attribute fallback is unchanged");
+}
+
+#[test]
+fn colgroups_row_heights_and_padding_compose_in_page_and_clipboard_import() {
+    let html = r#"<style>td.has-padding { padding:8pt; font-family:"a;b" }</style>
+        <table border=1 width="800" style="width:400pt">
+          <colgroup span="1" style="width:120pt"></colgroup>
+          <colgroup style="width:280pt"><col></colgroup>
+          <tbody><tr style="height:22pt"></tr>
+                 <tr style="height:30pt"><td class="has-padding" style="width:70%;height:40pt">a</td>
+                                        <td style="width:30%">b</td></tr></tbody>
+        </table>"#;
+    let page = import_page(html, &|_| None);
+    let craft_wordmodel::Block::Table(page) = &*page.body[0] else { panic!("expected page table") };
+    let clipboard = doc_tables(html);
+    for table in [page, &clipboard[0]] {
+        assert_eq!(table.props.width, Some(400.0));
+        assert_eq!(table.props.style.as_deref(), Some("TableGrid"));
+        assert_eq!(table.grid, [120.0, 280.0], "explicit groups take precedence over cell shares");
+        assert_eq!(table.rows.len(), 1);
+        assert_eq!(table.rows[0].props.height, Some(40.0), "height follows the surviving row");
+        assert_eq!(table.rows[0].cells[0].props.margins, Some([8.0; 4]));
+        assert_eq!(table.rows[0].cells[1].props.margins, None);
+    }
 }
