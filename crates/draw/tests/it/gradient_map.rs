@@ -98,8 +98,14 @@ fn dialog_preview_center_and_keyboard_activate_editor_without_exposing_stops() {
     fixture.click(&strip).settle();
     assert_eq!(host.borrow().edit_requests, 1);
     assert!(craft_ui::runtime::overlay::open_popups(fixture.ctx()).is_empty());
-    fixture.key(Key::Enter, Modifiers::NONE).settle();
-    assert_eq!(host.borrow().edit_requests, 2, "the strip is a keyboard-operable editor button");
+    // Like the existing buttons, a pointer activation need not take keyboard focus.
+    // Test keyboard access independently and prove which control owns Enter.
+    let (mut keyboard, keyboard_host) = dialog_editor();
+    keyboard.key(Key::Tab, Modifiers::NONE).settle();
+    let focused = keyboard.focused_stop().map(|(id, _)| id).expect("Tab reaches a focus stop");
+    assert_eq!(keyboard.tree().name(focused), Some("Gradient stops"));
+    keyboard.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(keyboard_host.borrow().edit_requests, 1, "the focused strip is a keyboard-operable editor button");
 }
 
 #[trial]
