@@ -62,7 +62,9 @@ impl Drop for Chunk {
 }
 
 /// The opaque state of one text. An app never looks inside, which is what lets
-/// the engine be replaced without the app noticing.
+/// the engine be replaced without the app noticing. An engine gets the state in
+/// the canonical form — the operation log — and may keep any representation it
+/// likes beside it.
 #[derive(Clone)]
 pub struct TextState(Option<Arc<Chunk>>);
 
@@ -94,6 +96,28 @@ impl PartialEq for TextState {
 }
 
 impl Eq for TextState {}
+
+impl TextState {
+    /// Build a state from the operations an engine already holds, so a backend
+    /// outside this crate can own its storage and still cross the boundary. The
+    /// operations go through the same chunked append `RgaEngine` uses, so a
+    /// state built here is not a second representation.
+    pub fn from_ops(ops: impl IntoIterator<Item = TextOp>) -> Self {
+        let mut state = TextState(None);
+        for op in ops {
+            state = append(&state, stored(op));
+        }
+        state
+    }
+
+    /// The operations this state was built from, in stored order.
+    pub fn ops(&self) -> impl Iterator<Item = TextOp> + '_ {
+        self.operations().into_iter().map(|stored| match stored {
+            Stored::Insert { id, after, text } => TextOp::Insert { id, after, text },
+            Stored::Delete { id } => TextOp::Delete { id },
+        })
+    }
+}
 
 impl fmt::Debug for TextState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -158,17 +182,7 @@ impl TextEngine for RgaEngine {
     }
 
     fn apply(&self, state: &TextState, op: &TextOp) -> TextState {
-        let stored = stored(*op);
-        let head = match &state.0 {
-            Some(head) if head.items.len() < CHUNK => {
-                let mut items = head.items.clone();
-                items.push(stored);
-                Some(Arc::new(Chunk { items, older: head.older.clone(), len: head.len + 1 }))
-            }
-            Some(head) => Some(Arc::new(Chunk { items: vec![stored], older: Some(Arc::clone(head)), len: head.len + 1 })),
-            None => Some(Arc::new(Chunk { items: vec![stored], older: None, len: 1 })),
-        };
-        TextState(head)
+        append(state, stored(*op))
     }
 
     fn text(&self, state: &TextState) -> String {
@@ -188,6 +202,22 @@ impl TextEngine for RgaEngine {
         }
         render(&tree(&inserts), &inserts, &deleted)
     }
+}
+
+/// Append one stored operation to a state, reusing the partial tail chunk. This
+/// is the one place the chunked representation grows, shared by the reference
+/// engine and [`TextState::from_ops`].
+fn append(state: &TextState, operation: Stored) -> TextState {
+    let head = match &state.0 {
+        Some(head) if head.items.len() < CHUNK => {
+            let mut items = head.items.clone();
+            items.push(operation);
+            Some(Arc::new(Chunk { items, older: head.older.clone(), len: head.len + 1 }))
+        }
+        Some(head) => Some(Arc::new(Chunk { items: vec![operation], older: Some(Arc::clone(head)), len: head.len + 1 })),
+        None => Some(Arc::new(Chunk { items: vec![operation], older: None, len: 1 })),
+    };
+    TextState(head)
 }
 
 fn tree(inserts: &BTreeMap<ElementId, (Option<ElementId>, char)>) -> BTreeMap<Option<ElementId>, Vec<ElementId>> {
@@ -249,7 +279,9 @@ impl fmt::Display for OracleFailure {
 impl std::error::Error for OracleFailure {}
 
 /// Drive two engines with one randomly interleaved trace and require the same
-/// text on every replica and at every step. A library engine plugged in beside
+/// text on every replica and at every step. Each replica receives the round's
+/// operations in its own order, so an engine whose result depends on delivery
+/// order cannot pass on one shared schedule. A library engine plugged in beside
 /// [`RgaEngine`] has to survive the same trace.
 pub fn differential<A: TextEngine, B: TextEngine>(left: &A, right: &B, replicas: usize, rounds: usize, seed: u64) -> Result<(), OracleFailure> {
     let mut rng = Rng(seed | 1);
@@ -273,11 +305,12 @@ pub fn differential<A: TextEngine, B: TextEngine>(left: &A, right: &B, replicas:
             };
             batch.push(op);
         }
-        for at in (1..batch.len()).rev() {
-            batch.swap(at, (rng.next() as usize) % (at + 1));
-        }
-        for op in &batch {
-            for (left_state, right_state) in left_states.iter_mut().zip(right_states.iter_mut()) {
+        for (left_state, right_state) in left_states.iter_mut().zip(right_states.iter_mut()) {
+            let mut order = batch.clone();
+            for at in (1..order.len()).rev() {
+                order.swap(at, (rng.next() as usize) % (at + 1));
+            }
+            for op in &order {
                 *left_state = left.apply(left_state, op);
                 *right_state = right.apply(right_state, op);
             }
@@ -288,12 +321,16 @@ pub fn differential<A: TextEngine, B: TextEngine>(left: &A, right: &B, replicas:
                 return Err(OracleFailure { replica, step, left: a, right: b });
             }
         }
-    }
-    let expected = left.text(&left_states[0]);
-    for (replica, state) in left_states.iter().enumerate().skip(1) {
-        let got = left.text(state);
-        if got != expected {
-            return Err(OracleFailure { replica, step: rounds, left: expected, right: got });
+        // The documented promise is "at every step", so replicas are compared as soon as each has
+        // the round's operation set: a split that a later round happens to heal is still a split.
+        if let Some((first, rest)) = left_states.split_first() {
+            let expected = left.text(first);
+            for (replica, state) in rest.iter().enumerate() {
+                let got = left.text(state);
+                if got != expected {
+                    return Err(OracleFailure { replica: replica + 1, step, left: expected, right: got });
+                }
+            }
         }
     }
     Ok(())
