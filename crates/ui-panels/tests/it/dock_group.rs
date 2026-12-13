@@ -809,3 +809,40 @@ fn scrolled_group_targets_stay_inside_the_column_view() {
     fixture.room(Vec2::new(500.0, 400.0)).settle();
     assert_eq!(*answers.borrow(), vec![(false, None), (true, Some(1)), (false, None), (true, Some(2))]);
 }
+
+/// Adjoining icon columns share a union only over shared height, and a clip limits where a column counts.
+#[trial]
+fn adjoining_icon_columns_merge_only_with_shared_height_inside_the_clip() {
+    use craft_ui::docking::DockTargets;
+    use std::cell::RefCell;
+    let dock = egui::Id::unique("adjoining icon columns");
+    let unit = egui::Style::default().spacing.interact_size.x;
+    let rect = |left, top, right, bottom| Rect::from_min_max(Pos2::new(left * unit, top * unit), Pos2::new(right * unit, bottom * unit));
+    let (first, second, below, across) = (rect(1.0, 1.0, 2.0, 4.0), rect(2.0, 1.0, 3.0, 4.0), rect(1.0, 4.0, 2.0, 6.0), rect(8.0, 1.0, 9.0, 4.0));
+    let (clipped, clip, outside) = (rect(4.0, 0.0, 5.0, 6.0), rect(4.0, 2.0, 5.0, 3.0), rect(4.0, 4.0, 5.0, 5.0));
+    let probes = [
+        first.center(),
+        second.center(),
+        below.center(),
+        across.center(),
+        clip.center(),
+        Pos2::new(clipped.center().x, first.top()),
+        outside.center(),
+    ];
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&answers);
+    let mut fixture = Fixture::new(move |ui| {
+        *seen.borrow_mut() = probes.iter().map(|at| DockTargets::<usize>::icons_at(ui.ctx(), dock, *at)).collect();
+        for column in [first, second, below, across] {
+            DockTargets::<usize>::register_icons(ui.ctx(), dock, column);
+        }
+        DockTargets::<usize>::register_clip(ui.ctx(), dock, Some(clip));
+        for column in [clipped, outside] {
+            DockTargets::<usize>::register_icons(ui.ctx(), dock, column);
+        }
+        DockTargets::<usize>::register_clip(ui.ctx(), dock, None);
+    });
+    fixture.room(Vec2::new(unit * 10.0, unit * 8.0)).settle();
+    let joined = first.union(second);
+    assert_eq!(*answers.borrow(), vec![Some(joined), Some(joined), Some(below), Some(across), Some(clip), None, None]);
+}

@@ -141,6 +141,8 @@ craft_ui::words! {
         // Sets.
         set: "keyboardShortcuts.set" = "Set:";
         modified: "keyboardShortcuts.modified" = "(modified)";
+        set_modified: template "keyboardShortcuts.setModified" = "{set} (modified)";
+        set_copy: template "keyboardShortcuts.setCopy" = "{set} Copy";
         new_set_more: "keyboardShortcuts.newSetMore" = "New Set…";
         rename_more: "keyboardShortcuts.renameMore" = "Rename…";
         delete: "keyboardShortcuts.delete" = "Delete";
@@ -242,6 +244,7 @@ craft_ui::words! {
         count_unreadable: count "shortcuts.unreadable" = "{n} item could not be read" | "{n} items could not be read";
         count_approximate: count "shortcuts.approximate" = "{n} key read approximately" | "{n} keys read approximately";
         count_cut: count "shortcuts.cut" = "{n} entry cut at a limit" | "{n} entries cut at a limit";
+        count_suggestions_omitted: count "shortcuts.suggestionsOmitted" = "{n} entry beyond the suggestion limit" | "{n} entries beyond the suggestion limit";
         count_changed: count "shortcuts.changed" = "{n} command changed" | "{n} commands changed";
     }
 }

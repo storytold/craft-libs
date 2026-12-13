@@ -692,6 +692,6 @@ impl Worker {
 
 /// The font file inside a WOFF2 response, when it parses and has outlines.
 fn decode(woff2: &[u8]) -> Result<Vec<u8>, PreviewError> {
-    let font = wuff::decompress_woff2(woff2).map_err(|_| PreviewError::NotAFont)?;
+    let font = crate::decode_woff2(woff2).map_err(|_| PreviewError::NotAFont)?;
     if is_font(&font) { Ok(font) } else { Err(PreviewError::NotAFont) }
 }

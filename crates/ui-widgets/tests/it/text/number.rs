@@ -921,6 +921,249 @@ fn a_drag_along_a_restoring_whole_number_popup_slider_follows_the_pointer() {
     assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after the drag");
 }
 
+/// A restoring popup slider with a step whose stops lie on the commit decimals keeps snapping a drag to the step.
+#[trial]
+fn a_drag_along_a_restoring_popup_slider_with_a_step_lands_on_the_step() {
+    use craft_ui::contract::Role;
+    fn tens(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Opacity", data.bind("value", Some(10.0)))
+            .range(0.0..=100.0)
+            .commit_decimals(0)
+            .step(10.0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_step_drag", tens));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let from = egui::pos2(track.left() + track.width() * 0.23, track.center().y);
+    fixture.drag_hold_at(from, Vec2::new(track.width() * 0.5, 0.0));
+    fixture.settle();
+    let held: f64 = fixture.data().value("value", Some(10.0)).expect("a value");
+    assert!(held > 50.0 && (held / 10.0).fract() == 0.0, "the drag moved the value along the step's stops: {held}");
+}
+
+/// A restoring popup slider of whole numbers whose step has stops between whole numbers (2.5) keeps landing on whole
+/// numbers under a drag: a stop the field would round away would read as the host changing the value and end the drag
+/// after its first step.
+#[trial]
+fn a_drag_along_a_restoring_popup_slider_with_a_fractional_step_follows_the_pointer() {
+    use craft_ui::contract::Role;
+    fn stepped(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Spacing", data.bind("value", Some(10.0)))
+            .range(0.0..=100.0)
+            .step(2.5)
+            .commit_decimals(0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_fraction_step_drag", stepped));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let from = egui::pos2(track.left() + track.width() * 0.23, track.center().y);
+    fixture.drag_hold_at(from, Vec2::new(track.width() * 0.5, 0.0));
+    fixture.settle();
+    let held: f64 = fixture.data().value("value", Some(10.0)).expect("a value");
+    assert!(held > 60.0 && held.fract() == 0.0, "the drag carried the value past the track's middle, in whole numbers: {held}");
+}
+
+/// A restoring popup slider whose step has a stop off the commit decimals keeps the pointer on those decimals: with a
+/// step of zero (no stops) or an end off the whole numbers, a drag that sweeps towards the end and back still runs, in
+/// whole numbers, and ends where the pointer is.
+#[trial]
+fn a_restoring_popup_slider_with_a_step_off_the_commit_decimals_follows_the_pointer() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::pointer;
+    fn field(ui: &mut Ui, data: &mut craft_ui::testing::StoryData, step: f64, end: f64) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Opacity", data.bind("value", Some(10.0)))
+            .range(0.0..=100.0)
+            .commit_decimals(0)
+            .step(step)
+            .popup_slider(0.0..=end)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    type Show = fn(&mut Ui, &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput;
+    let cases: [(f64, f64, Show); 2] = [(0.0, 100.0, |ui, data| field(ui, data, 0.0, 100.0)), (10.0, 99.5, |ui, data| field(ui, data, 10.0, 99.5))];
+    for (step, end, show) in cases {
+        let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_off_grid_step", show));
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        fixture.click(&chevron).settle();
+        let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+        let at = |fraction: f32| egui::pos2(track.left() + track.width() * fraction, track.center().y);
+        fixture.drag_hold_at(at(0.23), at(0.85) - at(0.23));
+        // Through the last stops before the end, where a step's stop can lie off the whole numbers, and back.
+        for hundredth in 86..=93 {
+            fixture.frame(vec![pointer::moved(at(hundredth as f32 / 100.0))]);
+        }
+        fixture.frame(vec![pointer::moved(at(0.5))]);
+        fixture.settle();
+        let held: f64 = fixture.data().value("value", Some(10.0)).expect("a value");
+        assert!(
+            (30.0..70.0).contains(&held) && held.fract() == 0.0,
+            "step {step} to {end}: the drag still followed the pointer back to the middle, in whole numbers: {held}"
+        );
+    }
+}
+
+/// A restoring popup slider whose step is so large that the step snapping keeps a value near a stop as it is keeps
+/// the pointer on the commit decimals: a drag that grabs the thumb off a whole number, returns to where it started and
+/// moves on still runs.
+#[trial]
+fn a_restoring_popup_slider_with_a_huge_step_keeps_the_drag_on_the_commit_decimals() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::pointer;
+    fn field(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Offset", data.bind("value", Some(0.25)))
+            .range(-1e9..=1e9)
+            .commit_decimals(0)
+            .step(1e9)
+            .popup_slider(-1e9..=1e9)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_huge_step", field));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let thumb = track.center();
+    let away = Vec2::new(track.width() * 0.3, 0.0);
+    fixture.drag_hold_at(thumb, away);
+    fixture.frame(vec![pointer::moved(thumb)]);
+    fixture.frame(vec![pointer::moved(thumb)]);
+    fixture.frame(vec![pointer::moved(thumb + away)]);
+    fixture.settle();
+    let held: f64 = fixture.data().value("value", Some(0.25)).expect("a value");
+    assert!(held > 1.0 && held.fract() == 0.0, "the drag ran on past its origin, in whole numbers: {held}");
+}
+
+/// A restoring popup slider with a step keeps landing on the step's stops: the commit decimals' grid does not
+/// replace them.
+#[trial]
+fn a_restoring_stepped_popup_slider_lands_on_its_steps() {
+    use craft_ui::contract::Role;
+    fn stepped(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Spacing", data.bind("value", Some(50.0)))
+            .range(0.0..=100.0)
+            .step(5.0)
+            .commit_decimals(0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_stepped_drag", stepped));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let from = egui::pos2(track.center().x, track.center().y);
+    // Drags of several lengths, so some end between two steps.
+    let held: Vec<f64> = [0.07, 0.13, 0.19, 0.27, 0.33]
+        .iter()
+        .map(|share| {
+            let by = Vec2::new(-track.width() * share, 0.0);
+            fixture.drag_hold_at(from, by);
+            fixture.settle();
+            let held: f64 = fixture.data().value("value", Some(50.0)).expect("a value");
+            fixture.release_at(from + by);
+            fixture.settle();
+            held
+        })
+        .collect();
+    assert!(held.iter().all(|value| value % 5.0 == 0.0), "every drag lands on a step of 5: {held:?}");
+    assert!(held.windows(2).all(|pair| pair[1] < pair[0]), "longer drags land further down: {held:?}");
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after the drag");
+}
+
+/// A restoring popup slider whose step and range lie on the commit decimals keeps its stops on a large range too: the
+/// rounding of the farthest stop in the last place is not a distance from the decimals.
+#[trial]
+fn a_restoring_stepped_popup_slider_keeps_its_steps_on_a_large_range() {
+    use craft_ui::contract::Role;
+    fn stepped(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Size", data.bind("value", Some(10_000.0)))
+            .range(0.0..=20_000.0)
+            .step(1.0)
+            .commit_decimals(2)
+            .popup_slider(0.0..=20_000.0)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_large_range_drag", stepped));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let from = egui::pos2(track.center().x, track.center().y);
+    fixture.drag_hold_at(from, Vec2::new(track.width() * 0.2137, 0.0));
+    fixture.settle();
+    let held: f64 = fixture.data().value("value", Some(10_000.0)).expect("a value");
+    assert!(held > 10_000.0 && held.fract() == 0.0, "the drag landed on a whole-number stop of the step: {held}");
+}
+
+/// The rounding of a stop the slider computes is no distance from the decimals on a range of a billion, whether the
+/// range starts at zero or crosses it: exact stops stay the slider's.
+#[trial]
+fn a_restoring_stepped_popup_slider_keeps_its_steps_on_a_range_of_a_billion() {
+    use craft_ui::contract::Role;
+    fn from_zero(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Size", data.bind("value", Some(5e8)))
+            .range(0.0..=1e9)
+            .step(5.0)
+            .commit_decimals(0)
+            .popup_slider(0.0..=1e9)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    fn across_zero(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Size", data.bind("value", Some(0.0)))
+            .range(-1e9..=1e9)
+            .step(5.0)
+            .commit_decimals(0)
+            .popup_slider(-1e9..=1e9)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    for (name, first) in [("number_slider_billion_from_zero", 5e8), ("number_slider_billion_across_zero", 0.0)] {
+        let story = if first == 0.0 { across_zero } else { from_zero };
+        let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new(name, story));
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        fixture.click(&chevron).settle();
+        let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+        let from = egui::pos2(track.center().x, track.center().y);
+        let held: Vec<f64> = [0.07, 0.13, 0.19]
+            .iter()
+            .map(|share| {
+                let by = Vec2::new(track.width() * share, 0.0);
+                fixture.drag_hold_at(from, by);
+                fixture.settle();
+                let held: f64 = fixture.data().value("value", Some(first)).expect("a value");
+                fixture.release_at(from + by);
+                fixture.settle();
+                held
+            })
+            .collect();
+        assert!(held.iter().all(|value| value % 5.0 == 0.0), "{name}: every drag lands on a step of 5: {held:?}");
+    }
+}
+
 /// A glyph label inside the field is a scrub handle at the field's start: it lies before the text without
 /// overlapping it, and a drag on it scrubs the value, in edit too.
 #[trial]

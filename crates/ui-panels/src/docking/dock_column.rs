@@ -732,9 +732,16 @@ pub(super) fn register_edges<P: Clone + Send + Sync + PartialEq + Debug + 'stati
 }
 
 impl<P: Value + Debug + Hash + 'static> DockColumn<'_, P> {
-    /// Registers the drop bands of the column's two edges, for a dock column, and of the seams between its groups.
+    /// Registers the drop bands of the column's two edges, for a dock column, and of the seams between its groups. A
+    /// stepped column with an active tool-rail panel grid valid after resolution in a group that is not minimized
+    /// keeps a drag's name off its icons.
     fn register(&self, ctx: &Context, rect: Rect, rtl: bool, plan: &Plan, sizes: &DockSizes) {
         let Some(first) = self.anchor(0) else { return };
+        let rail = |panel: &P| (self.spec)(panel).grid.is_some_and(|grid| grid.is_rail() && grid.resolved(sizes).valid());
+        let mut shown = self.column.groups.iter().filter(|group| !group.minimized).filter_map(Group::active_panel);
+        if self.column.steps.is_some() && shown.any(rail) {
+            DockTargets::<P>::register_icons(ctx, self.dock, rect);
+        }
         if self.bar == ColumnBar::Own {
             register_edges(ctx, self.dock, first, rect, rtl, sizes);
         }

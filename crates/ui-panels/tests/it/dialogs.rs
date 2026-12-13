@@ -110,6 +110,207 @@ fn a_parent_with_an_open_child_refuses_confirm() {
     assert_eq!(host.take::<Probe<1>>(), Some(DialogResult::Ok(1)));
 }
 
+/// Two dialogs of different types open under one id: closing one leaves the other open, on the stack and answering
+/// by the id, whether the first was cancelled, confirmed, finished in a pass or replaced by another of its type.
+#[trial]
+fn closing_one_of_two_dialogs_that_share_an_id_leaves_the_other_open() {
+    let mut frames = Frames::new();
+    for way in 0..4 {
+        let mut host = DialogHost::new();
+        let id = host.open(Probe::<1>::new("shared"));
+        assert_eq!(host.open(Probe::<2>::new("shared")), id);
+        run(&mut host, &mut frames);
+        match way {
+            0 => assert!(host.cancel_by_id(&frames.ctx, id)),
+            1 => assert!(host.confirm_by_id(&frames.ctx, id)),
+            2 => {
+                host.get_mut::<Probe<1>>().unwrap().finish = Some(DialogResult::Cancel);
+                run(&mut host, &mut frames);
+            }
+            _ => {
+                host.open(Probe::<1>::new("shared"));
+                assert!(host.cancel::<Probe<1>>(&frames.ctx));
+            }
+        }
+        assert!(!host.is_open::<Probe<1>>(), "way {way}");
+        assert!(host.is_open::<Probe<2>>() && host.stack().contains(id), "the other dialog stays open (way {way})");
+        assert_eq!(host.take::<Probe<2>>(), None, "way {way}");
+        assert!(host.cancel_by_id(&frames.ctx, id), "the other dialog still answers by the id (way {way})");
+        assert!(host.is_empty() && host.stack().is_empty(), "way {way}");
+        assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel), "way {way}");
+    }
+}
+
+/// Two dialogs of different types share an id and each reports its own parent. Canceling the parent closes its child
+/// and leaves the other dialog open in either opening order, including when the child replaces a dialog of its type.
+#[trial]
+fn a_child_that_shares_an_id_with_another_dialog_closes_on_parent_cancel() {
+    let mut frames = Frames::new();
+    for way in 0..3 {
+        let mut host = DialogHost::new();
+        let parent = host.open(Probe::<3>::new("parent"));
+        let id = dialog_id("shared");
+        match way {
+            0 => {
+                host.open(Probe::<1>::new("shared"));
+                host.open_child(Probe::<2>::new("shared"), parent);
+            }
+            1 => {
+                host.open_child(Probe::<2>::new("shared"), parent);
+                host.open(Probe::<1>::new("shared"));
+            }
+            _ => {
+                host.open(Probe::<2>::new("shared"));
+                host.open(Probe::<1>::new("shared"));
+                host.open_child(Probe::<2>::new("shared"), parent);
+                assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel), "the replaced dialog's Cancel");
+            }
+        }
+        run(&mut host, &mut frames);
+        let parents: Vec<_> = host.open_dialogs().iter().filter(|open| open.id == id).map(|open| open.parent).collect();
+        assert_eq!(parents.len(), 2, "way {way}");
+        assert!(parents.contains(&None) && parents.contains(&Some(parent)), "each dialog reports its own parent (way {way})");
+
+        assert!(host.cancel::<Probe<3>>(&frames.ctx));
+        assert!(!host.is_open::<Probe<2>>(), "the child closes with its parent (way {way})");
+        assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel), "way {way}");
+        assert!(host.is_open::<Probe<1>>() && host.stack().contains(id), "the other dialog of the id stays open (way {way})");
+        assert!(!host.stack().has_child(parent), "way {way}");
+        assert!(host.cancel_by_id(&frames.ctx, id), "way {way}");
+        assert!(host.is_empty() && host.stack().is_empty(), "way {way}");
+    }
+}
+
+/// The stack lists the first dialog of the shared id followed by the parent and reports no child for the parent.
+/// The parent's OK closes the hidden child and leaves the first dialog open.
+#[trial]
+fn a_child_hidden_by_a_dialog_of_its_id_closes_on_its_parents_ok() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("shared"));
+    let parent = host.open(Probe::<3>::new("parent"));
+    host.open_child(Probe::<2>::new("shared"), parent);
+    run(&mut host, &mut frames);
+    assert_eq!(host.stack().ids().collect::<Vec<_>>(), [id, parent]);
+    assert!(!host.stack().has_child(parent));
+    assert!(host.confirm_by_id(&frames.ctx, parent));
+    assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel));
+    assert!(host.is_open::<Probe<1>>() && !host.is_open::<Probe<2>>());
+}
+
+/// When the first dialog of the shared id closes, the child shows on top of its parent. The stack and the list of
+/// open dialogs both report the child's parent.
+#[trial]
+fn a_child_shows_over_its_parent_when_the_first_dialog_of_its_id_closes() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    host.open(Probe::<1>::new("shared"));
+    let parent = host.open(Probe::<3>::new("parent"));
+    let id = host.open_child(Probe::<2>::new("shared"), parent);
+    run(&mut host, &mut frames);
+    assert!(host.cancel::<Probe<1>>(&frames.ctx));
+    assert_eq!(host.stack().ids().collect::<Vec<_>>(), [parent, id]);
+    assert_eq!(host.stack().parent(id), Some(parent));
+    assert_eq!(host.open_dialogs().iter().find(|open| open.id == id).and_then(|open| open.parent), Some(parent));
+    run(&mut host, &mut frames);
+    assert!(host.get::<Probe<2>>().unwrap().top, "the child shows on top");
+}
+
+/// The stack reports no child when a dialog opens a child of its own id. The parent's OK closes both dialogs.
+#[trial]
+fn a_parents_ok_closes_its_child_with_the_same_id() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("shared"));
+    host.open_child(Probe::<2>::new("shared"), id);
+    run(&mut host, &mut frames);
+    assert!(!host.stack().has_child(id));
+    assert!(host.confirm::<Probe<1>>(&frames.ctx));
+    assert!(host.is_empty() && host.stack().is_empty());
+    assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel));
+}
+
+/// Children that open before their parent keep their opening order on the stack. Canceling the parent closes both
+/// children.
+#[trial]
+fn children_that_open_before_their_parent_keep_their_order_and_close_with_it() {
+    let frames = Frames::new();
+    let mut host = DialogHost::new();
+    let child = host.open_child(Probe::<2>::new("child"), dialog_id("parent"));
+    let sibling = host.open_child(Probe::<1>::new("sibling"), dialog_id("parent"));
+    let parent = host.open(Probe::<3>::new("parent"));
+    assert_eq!(host.stack().ids().collect::<Vec<_>>(), [child, sibling, parent]);
+    assert_eq!(host.stack().parent(child), Some(parent));
+    assert_eq!(host.stack().parent(sibling), Some(parent));
+    assert!(host.cancel::<Probe<3>>(&frames.ctx));
+    assert!(host.is_empty() && host.stack().is_empty());
+    assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel));
+    assert_eq!(host.take::<Probe<1>>(), Some(DialogResult::Cancel));
+}
+
+/// A modal dialog titled `title` under the id `key`. It closes on Escape. Once `finish` is set, it closes with Cancel
+/// in the next second pass of a frame.
+struct Modal<const N: usize> {
+    key: &'static str,
+    title: &'static str,
+    finish: bool,
+}
+
+impl<const N: usize> Modal<N> {
+    fn new(key: &'static str, title: &'static str) -> Self {
+        Self { key, title, finish: false }
+    }
+}
+
+impl<const N: usize> StackDialog for Modal<N> {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id(self.key)
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let shown = Dialog::new(self.title).buttons([FooterButton::new("Cancel", DialogRole::Cancel)]).show(ui, |_, _| {});
+        if self.finish && ui.ctx().current_pass_index() > 0 {
+            self.finish = false;
+            return Some(DialogResult::Cancel);
+        }
+        shown.output.closed.map(|_| DialogResult::Cancel)
+    }
+}
+
+/// A parent that finishes in a frame's last pass takes the first dialog of a shared id with it, and the next dialog of
+/// that id moves above a modal opened before it. The dialogs of that pass stack in the stack's new order, so an Escape
+/// in the next frame reaches the dialog on top of the stack.
+#[trial]
+fn a_dialog_moved_up_the_stack_in_a_pass_takes_the_next_escape() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let rerun = Rc::new(Cell::new(false));
+    let (shown, again) = (Rc::clone(&host), Rc::clone(&rerun));
+    let mut fixture = Fixture::new(move |ui| {
+        shown.borrow_mut().run(ui);
+        if again.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the parent finishes in the second pass");
+        }
+    });
+    let parent = host.borrow_mut().open(Modal::<1>::new("parent", "Parent"));
+    let id = host.borrow_mut().open_child(Modal::<2>::new("shared", "Child"), parent);
+    let modal = host.borrow_mut().open(Modal::<3>::new("modal", "Between"));
+    host.borrow_mut().open(Modal::<4>::new("shared", "Moved up"));
+    fixture.idle(6);
+    assert!(host.borrow().stack().is_top(modal));
+    host.borrow_mut().get_mut::<Modal<1>>().expect("the parent is open").finish = true;
+    rerun.set(true);
+    fixture.frame(Vec::new());
+    rerun.set(false);
+    assert_eq!(fixture.passes(), 2, "the parent finishes in the frame's last pass");
+    assert!(!host.borrow().is_open::<Modal<1>>() && !host.borrow().is_open::<Modal<2>>(), "the parent and its child close");
+    assert_eq!(host.borrow().stack().ids().collect::<Vec<_>>(), [modal, id]);
+    fixture.key(egui::Key::Escape, Modifiers::NONE);
+    assert!(host.borrow().is_open::<Modal<3>>(), "the modal under the moved dialog stays open");
+    assert_eq!(host.borrow_mut().take::<Modal<4>>(), Some(DialogResult::Cancel), "the dialog on top of the stack takes the Escape");
+}
+
 /// A dialog holding requests for its app, which never finishes by itself.
 struct Emitter {
     actions: Vec<serde_json::Value>,
@@ -307,6 +508,49 @@ fn a_dialog_that_closed_itself_shows_when_opened_again() {
         assert!(host.borrow().is_empty(), "open {round}: OK closes the dialog");
         assert_eq!(host.borrow_mut().take::<SelfClosing>(), Some(DialogResult::Ok(())), "open {round}: OK answers");
         assert!(fixture.by_label("Reopen probe").is_none(), "open {round}: the closed dialog is gone");
+    }
+}
+
+/// The host shows the first open dialog of an id. Another dialog of that id that closes, by a cancel or by a replacing
+/// open of its type, leaves the shown dialog's layers alone: the shown dialog stays on screen and keeps the focus.
+#[trial]
+fn closing_a_dialog_that_shares_the_shown_ones_id_keeps_its_focus() {
+    let (host, mut fixture) = unsaved_question(Os::Mac, CloseScope::Revert);
+    let id = host.borrow().open_dialogs()[0].id;
+    let revert = fixture.by_label("Revert").expect("Revert shows");
+    for _ in 0..6 {
+        if fixture.tree().focused_key() == revert.node {
+            break;
+        }
+        fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert_eq!(fixture.tree().focused_key(), revert.node, "Tab reaches Revert");
+    for replace in [false, true] {
+        host.borrow_mut().open(Shadow(id));
+        fixture.idle(4);
+        if replace {
+            host.borrow_mut().open(Shadow(id));
+        }
+        let ctx = fixture.ctx().clone();
+        assert!(host.borrow_mut().cancel::<Shadow>(&ctx));
+        fixture.idle(4);
+        assert!(host.borrow().is_open::<HostedUnsavedChangesDialog>(), "the shown dialog stays open (replace: {replace})");
+        assert_eq!(fixture.tree().focused_key(), revert.node, "Revert keeps the focus (replace: {replace})");
+    }
+}
+
+/// A dialog that shows nothing, under the id it is given.
+struct Shadow(DialogId);
+
+impl StackDialog for Shadow {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        self.0
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        None
     }
 }
 
@@ -547,6 +791,29 @@ fn a_startup_modal_waits_for_the_open_dialogs_and_opens_in_stage_order() {
     host.borrow_mut().get_mut::<Probe<3>>().expect("open").finish = Some(DialogResult::Ok(3));
     fixture.idle(3);
     assert!(host.borrow().is_open::<Probe<4>>(), "the update opens after the warning");
+}
+
+/// A modeless dialog does not hold back the startup queue: a queued modal opens beside it, and one queued behind a
+/// modal opens when that modal closes while the modeless dialog stays open.
+#[trial]
+fn a_startup_modal_opens_beside_a_modeless_dialog() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    host.borrow_mut().open(Tool { modeless: true });
+    host.borrow_mut().enqueue(StartupStage::Warning, Probe::<3>::new("warning"));
+    fixture.idle(3);
+    {
+        let host = host.borrow();
+        assert!(host.is_open::<Tool>() && host.is_open::<Probe<3>>(), "the warning opens beside the modeless dialog");
+    }
+
+    host.borrow_mut().enqueue(StartupStage::Update, Probe::<4>::new("update"));
+    fixture.idle(3);
+    assert!(!host.borrow().is_open::<Probe<4>>(), "the update waits while the warning is open");
+    host.borrow_mut().get_mut::<Probe<3>>().expect("open").finish = Some(DialogResult::Ok(3));
+    fixture.idle(3);
+    let host = host.borrow();
+    assert!(host.is_open::<Tool>() && host.is_open::<Probe<4>>(), "the update opens once the warning closes");
 }
 
 /// The platform's chords answer Don't Save on the unsaved-changes question and the app sees no press: Cmd+D on
@@ -2326,6 +2593,89 @@ fn a_hosts_key_env_reaches_the_dialogs_of_that_key() {
     let variants: Vec<craft_theme::Variant> =
         fixture.styles_of(std::any::type_name::<craft_ui::buttons::Button<'static>>()).iter().map(|style| style.variant).collect();
     assert!(variants.contains(&craft_theme::Variant::PRIMARY), "the keyed dialog's Save is accented: {variants:?}");
+}
+
+/// An accepted opening that reads its environment during hidden confirmation, returning no answer until ready.
+struct ConfirmEnv<const N: usize> {
+    look: Option<&'static str>,
+    ready: Arc<AtomicBool>,
+}
+
+impl<const N: usize> StackDialog for ConfirmEnv<N> {
+    type Result = craft_ui::sections::DialogFooterLook;
+
+    fn id(&self) -> DialogId {
+        dialog_id("confirm-env")
+    }
+
+    fn look_key(&self) -> Option<&str> {
+        self.look
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        panic!("the earlier opening hides this dialog");
+    }
+
+    fn held_state(&self) -> Option<craft_ui::dialog::HeldOk> {
+        Some(craft_ui::dialog::HeldOk::Accepted)
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
+    }
+
+    fn confirm_in(&mut self, ui: &Ui) -> Option<Self::Result> {
+        self.ready.load(Ordering::Relaxed).then(|| craft_ui::runtime::env::Env::of(ui).get::<Self::Result>())
+    }
+}
+
+/// Hidden confirmation uses the look key, even when the dialog has no command key. Missing keys inherit the caller.
+#[trial]
+fn hidden_confirmation_inherits_its_key_env() {
+    use craft_ui::sections::DialogFooterLook;
+
+    for (look, expected) in [(Some("keyed"), DialogFooterLook::End), (Some("other"), DialogFooterLook::Start), (None, DialogFooterLook::Start)] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = running(&host);
+        fixture.root_value(DialogFooterLook::Start);
+        host.borrow_mut().key_env("keyed", |values| {
+            values.set(DialogFooterLook::End);
+        });
+        host.borrow_mut().open(Probe::<1>::new("confirm-env"));
+        host.borrow_mut().open(ConfirmEnv::<1> { look, ready: Arc::new(AtomicBool::new(true)) });
+        fixture.idle(1);
+        assert_eq!(host.borrow_mut().take::<ConfirmEnv<1>>(), Some(DialogResult::Ok(expected)), "look key: {look:?}");
+        assert!(host.borrow().is_open::<Probe<1>>(), "the earlier opening stays open");
+    }
+}
+
+/// A confirmation without an answer keeps its opening, allows other openings to finish, and retries in its own env.
+#[trial]
+fn hidden_confirmation_keeps_its_key_env_when_retried() {
+    use craft_ui::sections::DialogFooterLook;
+
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    fixture.root_value(DialogFooterLook::Start);
+    host.borrow_mut().key_env("keyed", |values| {
+        values.set(DialogFooterLook::End);
+    });
+    host.borrow_mut().open(Probe::<1>::new("confirm-env"));
+    let ready = Arc::new(AtomicBool::new(false));
+    host.borrow_mut().open(ConfirmEnv::<1> { look: Some("keyed"), ready: ready.clone() });
+    host.borrow_mut().open(ConfirmEnv::<2> { look: None, ready: Arc::new(AtomicBool::new(true)) });
+    fixture.idle(1);
+    assert_eq!(
+        host.borrow_mut().take::<ConfirmEnv<2>>(),
+        Some(DialogResult::Ok(DialogFooterLook::Start)),
+        "the keyed values do not reach another opening"
+    );
+    assert!(host.borrow().is_open::<ConfirmEnv<1>>(), "the unanswered opening stays open");
+    assert_eq!(host.borrow_mut().take::<ConfirmEnv<1>>(), None, "no answer was stored for the unfinished opening");
+    ready.store(true, Ordering::Relaxed);
+    fixture.idle(1);
+    assert_eq!(host.borrow_mut().take::<ConfirmEnv<1>>(), Some(DialogResult::Ok(DialogFooterLook::End)), "the retry uses the same keyed values");
+    assert!(!host.borrow().is_open::<ConfirmEnv<1>>());
 }
 
 /// The Data Recovery question answers no command: the control channel lists it with no key, as before apps could set
