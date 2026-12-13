@@ -566,9 +566,10 @@ impl<'a> ValueLine<'a> {
                 cx.response.ctx.request_repaint();
             } else {
                 match press.phase {
-                    // A release within the click distance is still a click for the clip under the line.
+                    // A release within the click distance is still a click for the clip under the line, but one that moved
+                    // the level with Shift held does not toggle the clip in the selection.
                     PressPhase::Release { start, click: true, .. } if !adding || level_held => {
-                        events.passed = (!adding).then_some((press.mods, start.origin));
+                        events.passed = (!adding && !(level_held && press.mods.shift)).then_some((press.mods, start.origin));
                         events.edit = self.follow(cx, press.phase, axis, |grab| matches!(grab, Grab::Level { .. }));
                     }
                     PressPhase::Release { start, click: true, .. } => {

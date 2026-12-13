@@ -552,6 +552,24 @@ fn a_short_level_drag_commits_and_a_still_or_sideways_press_changes_nothing() {
     }
 }
 
+/// A level drag shorter than the click distance is still a click for the clip under the line, but with Shift held, where
+/// that click would toggle the clip in the selection, only a press that moved no level is one.
+#[trial]
+fn a_short_level_drag_with_shift_leaves_the_selection_alone() {
+    let (mut fixture, _, seen) = panel();
+    let from = Place::of(&fixture).at(4.0);
+    for (held, by, picks) in [(Modifiers::NONE, -3.0, true), (Modifiers::SHIFT, -3.0, false), (Modifiers::SHIFT, 0.0, true)] {
+        seen.borrow_mut().edits.clear();
+        fixture.hold(held);
+        fixture.drag_hold_at(from, vec2(0.0, by));
+        fixture.release_at(from + vec2(0.0, by));
+        fixture.hold(Modifiers::NONE);
+        fixture.settle();
+        let picked = seen.borrow().edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { .. }));
+        assert_eq!(picked, picks, "{held:?}, moved by {by}");
+    }
+}
+
 /// A level drag that runs when the tool changes to one that adds keys still ends as a level drag.
 #[trial]
 fn a_level_drag_ends_as_one_when_the_tool_changes_during_it() {
