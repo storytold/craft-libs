@@ -32,6 +32,11 @@ pub fn has_lift_state(ctx: &egui::Context, owner: egui::ViewportId) -> bool {
     crate::runtime::windows::has_lift_state(ctx, owner)
 }
 
+/// Whether `viewport` was opened to show a lifted layer of its opener.
+pub fn is_lifted(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    crate::runtime::windows::is_lifted(ctx, viewport)
+}
+
 /// Whether a pass of `viewport` looked for its OS window, which the routing of the window's messages on Windows needs.
 pub fn sought_native(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
     crate::runtime::windows::sought_native(ctx, viewport)

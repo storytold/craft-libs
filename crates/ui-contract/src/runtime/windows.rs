@@ -328,6 +328,12 @@ pub(crate) fn sought_native(ctx: &Context, viewport: ViewportId) -> bool {
     PerViewport::<Record>::with_existing(ctx, viewport, |record| record.native.is_some() || record.searched.is_some()).unwrap_or(false)
 }
 
+/// Whether the viewport shows a lifted layer of its opener.
+#[cfg(feature = "testing")]
+pub(crate) fn is_lifted(ctx: &Context, viewport: ViewportId) -> bool {
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| record.lifted).unwrap_or(false)
+}
+
 /// Whether the OS resizes `viewport`'s window from a frame of its own: it draws the frame (macOS `Inset`, a titled
 /// window under the app's bar) and the window is resizable. A window its caller sizes opens not resizable, so the OS
 /// leaves it to the app's grips.

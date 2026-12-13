@@ -13,7 +13,7 @@ use craft_ui::runtime::frame::{FrameInput, WindowInput, input_pending, set_input
 use craft_ui::testing::Frames;
 use craft_ui::testing::access::{AccessTree, tree_of};
 use craft_ui::testing::windows::FakeSystem;
-use craft_ui::testing::windows::{FullOutput, RawInput};
+use craft_ui::testing::windows::{FullOutput, RawInput, is_lifted};
 use egui::{
     Context, Event, HoveredFile, Modifiers, Pos2, Rect, TextureId, TexturesDelta, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
     ViewportInfo,
@@ -219,18 +219,15 @@ fn all_viewports() -> egui::ViewportIdMap<ViewportInfo> {
     all
 }
 
-/// Whether the child of `ids` has window facts of its own instead of those [`Windows::child_info`] gives: one opened
-/// from another child (a popup window), and a transparent one the root opens at a place and inactive, as the window that
-/// shows a layer of the root above the palettes.
-fn has_own_facts(ids: egui::ViewportIdPair, builder: &ViewportBuilder) -> bool {
-    let placed = builder.transparent == Some(true) && builder.active == Some(false) && builder.position.is_some();
-    ids.parent != ViewportId::ROOT || placed
+/// Nested children and windows showing a lifted layer have their own facts.
+fn has_own_facts(ctx: &Context, ids: egui::ViewportIdPair) -> bool {
+    ids.parent != ViewportId::ROOT || is_lifted(ctx, ids.this)
 }
 
 /// Patches the window of `ids.this` with `builder`, as an integration does before the child's pass: the fields that
 /// changed go to the window as commands. The first builder opens the window; one with its own facts ([`has_own_facts`])
 /// opens where the builder puts it, with focus unless the builder opens it inactive.
-fn patch_window(ids: egui::ViewportIdPair, builder: ViewportBuilder) {
+fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuilder) {
     let id = ids.this;
     let commands = BUILDERS.with(|kept| {
         let mut kept = kept.borrow_mut();
@@ -238,7 +235,7 @@ fn patch_window(ids: egui::ViewportIdPair, builder: ViewportBuilder) {
             Some((_, window)) => window.patch(builder).0,
             None => {
                 os_opens(id, &builder);
-                if has_own_facts(ids, &builder) {
+                if has_own_facts(ctx, ids) {
                     let rect = Rect::from_min_size(builder.position.unwrap_or(Pos2::ZERO), builder.inner_size.unwrap_or(CHILD_SIZE));
                     let scale = CHILD_INFO.with(|info| info.borrow().native_pixels_per_point);
                     let info = ViewportInfo {
@@ -303,7 +300,7 @@ fn render_child(ctx: &Context, viewport: egui::ImmediateViewport<'_>) {
     if refused {
         return;
     }
-    patch_window(viewport.ids, viewport.builder);
+    patch_window(ctx, viewport.ids, viewport.builder);
     let mut callback = viewport.viewport_ui_cb;
     let this = viewport.ids.this;
     let mut events: Vec<Event> = CHILD_EVENTS.with(|events| {
@@ -522,9 +519,8 @@ impl Windows {
         LISTED.with(|kept| *kept.borrow_mut() = info);
     }
 
-    /// The window facts `viewport` reports: its own for a child opened from another child and for a transparent one the
-    /// root opens at a place and inactive, else those [`child_info`](Self::child_info) gave, with the focus
-    /// [`focus`](Self::focus) gave.
+    /// The window facts `viewport` reports: its own for a nested child or a window showing a lifted layer, else those
+    /// [`child_info`](Self::child_info) gave, with the focus [`focus`](Self::focus) gave.
     pub fn facts(&self, viewport: ViewportId) -> ViewportInfo {
         facts_of(viewport)
     }
