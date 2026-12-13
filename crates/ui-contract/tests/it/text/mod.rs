@@ -6,6 +6,7 @@ pub(crate) mod editor;
 pub(crate) mod idle;
 pub(crate) mod input_cap;
 pub(crate) mod memo;
+pub(crate) mod refused_submit;
 pub(crate) mod resting;
 pub(crate) mod selected_access;
 pub(crate) mod sized;

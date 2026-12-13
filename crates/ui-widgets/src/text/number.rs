@@ -348,6 +348,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
     #[prop]
     numeric_only: bool,
+    /// Reject the other dot/comma separator instead of reading it as digit grouping. Off by default.
+    #[prop]
+    strict_decimal: bool,
     /// Show, step and scrub from the bounded number without changing the binding or the gesture's original stored value.
     /// Relative text input still starts from that stored value, before display clamping.
     #[prop]
@@ -495,6 +498,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             whole_only: false,
             refuse_typed_decimal: false,
             numeric_only: false,
+            strict_decimal: false,
             clamp_display: false,
             fixed_decimals: None,
             explicit_plus: false,
@@ -796,6 +800,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// reads every length spelling).
     fn number_codec(&self, units: &Units) -> NumberCodec {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
+        let codec = if self.strict_decimal { codec.strict_decimal(true) } else { codec };
         let codec = if self.numeric_only { codec.numeric_only() } else { codec };
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
@@ -1542,6 +1547,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let committed = text.and_then(|outcome| outcome.committed);
         let out_of_range = committed.and_then(|note| note.held).map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
         let edit = cx.edit_response();
+        // A deferred draft may never start a value gesture, so its cancelled Enter is reported
+        // by the text resolver rather than by an EditEvent::Cancel.
+        let refused = text.is_some_and(|outcome| outcome.refused_submit);
+        let invalid_entry = (rejected || refused).then(|| {
+            let kept = self.shown_number(cx.value()).unwrap_or(0.0);
+            self.range_alert(kept, Some(kept))
+        });
         let proposed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
         let live_out_of_range = (committed.is_none() && proposed && !self.stepped).then(|| self.live_alert(&cx)).flatten();
         let emptied = (text.is_some() && self.picked.is_none())
@@ -1557,6 +1569,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             emptied,
             cut: committed.is_some_and(|note| note.cut),
             rejected,
+            invalid_entry,
             link: cx.link_activated(),
         }
     }

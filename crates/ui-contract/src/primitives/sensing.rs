@@ -97,6 +97,9 @@ pub struct TextOutcome<V> {
     /// Enter tried to commit a draft that is not a value, in this pass; the draft stays. A separator or a step key
     /// that meets such a draft is not reported.
     pub rejected: bool,
+    /// Enter cancelled an invalid draft under `cancel_rejected_submit`, in this pass. Unlike
+    /// `rejected`, the draft was restored. Blur, Escape and a separator do not set this flag.
+    pub refused_submit: bool,
     /// An IME composition is under way.
     pub composing: bool,
     /// The completion candidates the list shows; empty while it is closed.
@@ -118,6 +121,7 @@ impl<V> TextOutcome<V> {
             invalid: false,
             committed: None,
             rejected: false,
+            refused_submit: false,
             composing: false,
             completions: Vec::new(),
             clicked: false,

@@ -844,6 +844,9 @@ pub struct CharacterControlsOutput {
     /// `Cancel` on Esc): the app merges its steps into one history step. A preset, toggle or select is a `Set`. The
     /// app applies them in order.
     pub edits: Vec<EditEvent<CharacterChange>>,
+    /// The size draft was refused in a decimal-comma locale. The value was restored unchanged;
+    /// the host may word the allowed range as an invalid-entry alert. Set only on the rejected commit.
+    pub size_invalid_entry: Option<craft_ui::text::RangeAlert>,
     /// What this pass did to the live preview of the selected text: the family under the pointer or the keyboard row
     /// of the open font list (only with `font-picker`).
     pub preview_family: Preview<String>,
@@ -1033,6 +1036,7 @@ impl<'a> CharacterControls<'a> {
         });
 
         let mut edits: Vec<EditEvent<CharacterChange>> = Vec::new();
+        let mut size_invalid_entry = None;
         let mut preview_family = Preview::Unchanged;
         let mut preview_style = None;
         let mut rested_family = None;
@@ -1125,7 +1129,8 @@ impl<'a> CharacterControls<'a> {
                             presets: &size_presets,
                             disabled: None,
                         };
-                        let (event, _) = lengths.row_keyed(ui, size, Some(keys::SIZE));
+                        let (event, invalid) = lengths.size_row(ui, size, keys::SIZE);
+                        size_invalid_entry = invalid;
                         edits.extend(number_change(event, CharacterChange::Size));
                     }
                     Cell::Leading => {
@@ -1346,7 +1351,16 @@ impl<'a> CharacterControls<'a> {
                 ));
             }
         });
-        CharacterControlsOutput { response: shown.output, edits, preview_family, preview_style, rested_family, requests, picker: picker_id }
+        CharacterControlsOutput {
+            response: shown.output,
+            edits,
+            size_invalid_entry,
+            preview_family,
+            preview_style,
+            rested_family,
+            requests,
+            picker: picker_id,
+        }
     }
 }
 

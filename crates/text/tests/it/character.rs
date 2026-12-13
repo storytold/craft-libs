@@ -473,3 +473,68 @@ fn a_well_named_a_glyph_shows_no_colour_and_still_files_its_request() {
         assert_eq!(asked[0].color.is_some(), glyph.is_none(), "a placeholder well's request carries no colour: {glyph:?}");
     }
 }
+
+/// Real Character size typing: rejected drafts restore the field once without any formatting edit.
+#[trial]
+fn character_invalid_entry_uses_the_decimal_comma_and_preserves_size() {
+    use craft_host::{AppInfo, Host};
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+    for (region, text, expected, invalid) in [
+        ("de", "abc", None, true),
+        ("de", "0.004", None, true),
+        ("de", "12.345", None, true),
+        ("de", "12,5", Some(12.5), false),
+        ("de", "10px", Some(10.0), false),
+        ("de", "1in", Some(72.0), false),
+        ("de", "1cm", Some(72.0 / 2.54), false),
+        ("en", "12.5", Some(12.5), false),
+        ("en", "abc", None, false),
+        ("en", "0", Some(0.1), false),
+        ("en", "2000", Some(1296.0), false),
+        ("de", "0", Some(0.1), false),
+    ] {
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let (sink, alerts) = (edits.clone(), reports.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { size: Some(30.0), ..Default::default() };
+            let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+            sink.borrow_mut().extend(out.edits);
+            alerts.borrow_mut().extend(out.size_invalid_entry);
+        });
+        let (i18n, problems) = craft_i18n::I18n::from_owned([], &[]);
+        assert!(problems.is_empty());
+        i18n.set_format(craft_i18n::Format::from_tag(region));
+        let host = Host::builder(AppInfo { id: "character-invalid-entry", name: "Character", version: "0" }).i18n(Arc::new(i18n)).build();
+        fixture.host(Arc::new(host)).room(vec2(420.0, 800.0)).settle();
+        let size = fixture.by_label("Font size").unwrap();
+        fixture.click(&size).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        for character in text.chars() {
+            fixture.type_text(&character.to_string()).settle();
+        }
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        let sizes: Vec<_> = edits
+            .borrow()
+            .iter()
+            .filter_map(|edit| match edit.value() {
+                Some(CharacterChange::Size(value)) => Some(*value),
+                _ => None,
+            })
+            .collect();
+        if let Some(expected) = expected {
+            assert!(sizes.iter().any(|value| (f64::from(*value) - expected).abs() < 0.01), "{region} {text}: {sizes:?}");
+        } else {
+            assert!(sizes.is_empty(), "{region} {text}: no formatting edit: {sizes:?}");
+        }
+        assert_eq!(reports.borrow().len(), usize::from(invalid), "{region} {text}: one report only");
+        if invalid {
+            assert_eq!(reports.borrow()[0].kept, 30.0);
+            assert_eq!(reports.borrow()[0].range, 0.1..=1296.0);
+            assert!(fixture.texts().iter().any(|run| run.text == "30"), "restored field");
+        }
+    }
+}

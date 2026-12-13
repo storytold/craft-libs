@@ -42,6 +42,7 @@ craft-font-manager = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
+craft-i18n.workspace = true
 unicode-segmentation = "1.13"
 craft-ui = { workspace = true, features = ["suite"] }
 

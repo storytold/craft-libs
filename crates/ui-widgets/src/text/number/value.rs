@@ -169,6 +169,9 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     pub cut: bool,
     /// Enter committed text that is not a number, in that pass; the value and the draft stay and the host may say so.
     pub rejected: bool,
+    /// A rejected Enter's allowed range in shown units. The commit applied no value; `typed` and
+    /// `kept` name the currently retained value. A host can word this as an invalid-entry alert.
+    pub invalid_entry: Option<RangeAlert>,
     /// The field's link label was clicked in this pass (`Cx::link_activated`); false unless its side label is a link.
     pub link: bool,
 }

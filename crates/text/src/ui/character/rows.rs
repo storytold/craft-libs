@@ -120,6 +120,24 @@ impl Lengths<'_> {
         key: Option<DocKey>,
         decimals: Option<usize>,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
+        self.row_keyed_report(ui, spec, key, decimals, false)
+    }
+
+    /// Decimal-comma Character size typing uses the locale separator and reports a refused commit.
+    pub(crate) fn size_row(&self, ui: &mut Ui, spec: LengthRow<'_>, key: DocKey) -> (EditEvents<Option<f64>>, Option<RangeAlert>) {
+        let strict = self.units.reader(None).decimal_separator() == ',';
+        let (events, _, invalid) = self.row_keyed_report(ui, spec, Some(key), None, strict);
+        (events, strict.then_some(invalid).flatten())
+    }
+
+    fn row_keyed_report(
+        &self,
+        ui: &mut Ui,
+        spec: LengthRow<'_>,
+        key: Option<DocKey>,
+        decimals: Option<usize>,
+        strict: bool,
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value))));
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -128,6 +146,8 @@ impl Lengths<'_> {
                 .scrub_by_label()
                 .mixed_word(true)
                 .sizing(Sizing::FillWidth);
+            // Defer this field's typing so even a valid prefix of a rejected draft changes no history.
+            let field = if strict { field.strict_decimal(true).commit_typed(true).cancel_rejected_submit() } else { field };
             let field = self.targeted(field);
             let field = match key {
                 Some(key) => field.doc_key(key),
@@ -138,12 +158,16 @@ impl Lengths<'_> {
                 None => field,
             };
             let out = disabled_for(field, &label, disabled.as_ref()).show(ui);
-            let alert = out.out_of_range.map(|mut alert| {
-                if let Some(decimals) = decimals {
-                    alert.decimals = decimals..=decimals;
-                }
-                alert
-            });
+            let alert = if strict {
+                out.invalid_entry
+            } else {
+                out.out_of_range.map(|mut alert| {
+                    if let Some(decimals) = decimals {
+                        alert.decimals = decimals..=decimals;
+                    }
+                    alert
+                })
+            };
             (out.edit.events, out.preset, alert)
         });
         field.inner.unwrap_or_default()
