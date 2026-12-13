@@ -130,10 +130,13 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
         self.model.rows[at].has_children
     }
 
-    /// A [`LayerKind::Layer`] row holds other rows, so it takes a drop into itself when it is empty too.
+    /// A container row holds other rows, so it takes a drop into itself when it is empty too: a
+    /// VectorCraft layer, a group folder, a frame or an artboard (photocraft#23921: an empty
+    /// PhotoCraft group took no centre drop, so a layer could not be dragged into it).
     fn allows_center_drop(&self, at: usize) -> bool {
         let row = &self.model.rows[at];
-        row.has_children || matches!(&row.key, LayerRowKey::Layer(id) if self.tree.info(id).kind == LayerKind::Layer)
+        row.has_children
+            || matches!(&row.key, LayerRowKey::Layer(id) if matches!(self.tree.info(id).kind, LayerKind::Layer | LayerKind::Group | LayerKind::Frame | LayerKind::Artboard))
     }
 
     fn open(&self, at: usize) -> bool {

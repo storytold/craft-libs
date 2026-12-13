@@ -258,7 +258,8 @@ fn sublayer_center_drops_include_empty_sublayers_and_keep_sibling_edges() {
         ("Empty sublayer", 0.1, layer, LayerPosition::Into),
         ("Empty sublayer", 0.9, group, LayerPosition::Before),
         ("Empty group", 0.1, group, LayerPosition::Before),
-        ("Empty group", 0.5, populated, LayerPosition::Before),
+        // An empty group takes a centre drop into itself, as an empty sublayer does.
+        ("Empty group", 0.5, group, LayerPosition::Into),
     ] {
         let to = at(&row(&fixture, name), share);
         assert_eq!(dropped(&mut fixture, &app, from, to), Some((vec![source], target, position, false)), "{name} at {share}");
