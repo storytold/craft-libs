@@ -2790,6 +2790,17 @@ pub(crate) mod raw_focus_tests {
         focus::with_viewport(&ctx, ViewportId::ROOT, |state| state.record.keys = Some(focus::KeyUse::of(crate::contract::Input::Editor)));
         assert!(!hold_runs_now(&ctx, ViewportId::ROOT, &Layout::default(), &chord_input(&chord)), "typing keeps its digits");
         focus::with_viewport(&ctx, ViewportId::ROOT, |state| state.record.keys = None);
+
+        // The panel remains live after its focused child disappears. Its stale chain must
+        // lose ownership before the next input hook, even before `begin` updates `here`.
+        focus::with_viewport(&ctx, ViewportId::ROOT, |state| state.record.focused = None);
+        with(&ctx, |board| board.here.focused = vec![(ViewportId::ROOT, vec![b])]);
+        let matches = || {
+            if hold { hold_runs_now(&ctx, ViewportId::ROOT, &Layout::default(), &chord_input(&chord)) } else { app_runs_now(&ctx, ViewportId::ROOT, &chord) }
+        };
+        assert!(!matches(), "an unfocused key belongs to the window, not the old panel, hold={hold}");
+        with(&ctx, |board| board.page_roots.insert(ViewportId::ROOT, b));
+        assert!(matches(), "unfocused keys reach an active page scope, hold={hold}");
         Ok(())
     }
 }
