@@ -425,6 +425,10 @@ pub fn decode_iff_indexed(bytes: &[u8], opts: &DecodeOptions) -> Result<IffIndex
 
 /// Reports whether a pre-BODY CRNG, DRNG or CCRT chunk is present.
 ///
+/// A BMHD chunk before BODY and exactly one BODY chunk are required, although
+/// the BODY payload may be empty. A palette-only FORM without BODY returns
+/// [`CodecError::Malformed`] rather than `false`.
+///
 /// This validates IFF container boundaries without decoding pixels or
 /// interpreting cycling payloads. `true` does not establish active or supported
 /// playback: inactive/default records and unsupported cycling models also count.
