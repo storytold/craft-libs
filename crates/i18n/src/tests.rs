@@ -139,6 +139,26 @@ fn system_tags_match_languages_in_order() {
 }
 
 #[test]
+fn withdrawn_language_codes_match_their_replacements() {
+    let i = all(&[("he", "", ""), ("yi", "", ""), ("id", "", "")]).0;
+    for (tag, want) in [
+        ("iw", Some("he")),
+        ("iw_IL.UTF-8", Some("he")),
+        ("iw-Hebr-IL", Some("he")),
+        ("ji", Some("yi")),
+        ("in-ID", Some("id")),
+        ("he-IL", Some("he")),
+        ("iwx", None),
+    ] {
+        assert_eq!(i.match_tag(tag).map(|l| i.code(l)), want, "{tag}");
+    }
+    let legacy = all(&[("iw", "", ""), ("he-il", "", "")]).0;
+    assert_eq!(legacy.match_tag("iw_IL").map(|l| legacy.code(l)), Some("iw"), "the code as written comes first");
+    assert_eq!(legacy.match_tag("iw-US").map(|l| legacy.code(l)), Some("iw"));
+    assert_eq!(legacy.match_tag("he-IL").map(|l| legacy.code(l)), Some("he-il"));
+}
+
+#[test]
 fn lookup_falls_back_to_english_and_context_never_borrows_the_plain_row() {
     let (i, _) = all(E);
     let fr = lang(&i, "fr");
