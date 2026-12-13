@@ -485,6 +485,11 @@ fn core_properties_survive_a_save() {
         ("2026-11-30", false),
         ("2026-11-30T25:00:00Z", false),
         ("2026-11-30T24:00:00.5Z", false),
+        ("2026-11-30T08:15:00+03:00", true),
+        ("2026-11-30T08:15:00.25", true),
+        ("2026-11-30T08:15:00garbage", false),
+        ("2026-11-30T24:00:00garbage", false),
+        ("2026-11-30T08:15:00+3:00", false),
     ] {
         let mut p = deck();
         p.props.last_printed = value.into();

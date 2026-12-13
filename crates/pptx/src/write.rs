@@ -523,25 +523,40 @@ fn valid_date(s: &str) -> bool {
 }
 
 /// Whether `s` is a whole `xsd:dateTime` (`cp:lastPrinted`): a date and a time, not a date
-/// alone, read after the XML whitespace around it as XML Schema collapses it. `24:00:00` ends the
-/// day, as XML Schema allows, with no fraction of a second other than zeros.
+/// alone, then an optional fraction of a second and an optional zone (`Z` or `+hh:mm`), and
+/// nothing else, read after the XML whitespace around it as XML Schema collapses it. `24:00:00`
+/// ends the day, as XML Schema allows, with no fraction of a second other than zeros.
 fn valid_date_time(s: &str) -> bool {
     let s = s.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
-    if s.as_bytes().get(10) != Some(&b'T') {
+    if s.as_bytes().get(10) != Some(&b'T') || s.get(19..).is_none() {
         return false;
     }
-    if s.get(11..19) != Some("24:00:00") {
-        return valid_date(s);
-    }
-    let mut zone = &s[19..];
-    if let Some(fraction) = zone.strip_prefix('.') {
+    let mut rest = &s[19..];
+    let mut fraction_zero = true;
+    if let Some(fraction) = rest.strip_prefix('.') {
         let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
-        if digits == 0 || fraction.bytes().take(digits).any(|b| b != b'0') {
+        if digits == 0 {
             return false;
         }
-        zone = &fraction[digits..];
+        fraction_zero = fraction.bytes().take(digits).all(|b| b == b'0');
+        rest = &fraction[digits..];
     }
-    valid_date(&format!("{}00:00:00{zone}", &s[..11]))
+    let zone_ok = match rest.as_bytes() {
+        [] | [b'Z'] => true,
+        [b'+' | b'-', h1, h2, b':', m1, m2] => {
+            [h1, h2, m1, m2].iter().all(|b| b.is_ascii_digit())
+                && rest[1..3].parse::<u32>().is_ok_and(|h| h <= 14)
+                && rest[4..6].parse::<u32>().is_ok_and(|m| m <= 59)
+        }
+        _ => false,
+    };
+    if !zone_ok {
+        return false;
+    }
+    match s.get(11..19) {
+        Some("24:00:00") => fraction_zero && valid_date(&format!("{}00:00:00", &s[..11])),
+        _ => valid_date(&s[..19]),
+    }
 }
 
 /// A copy of the presentation with every slide pointing at a layout that exists.
