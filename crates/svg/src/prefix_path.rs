@@ -558,6 +558,9 @@ mod shared_boundary_tests {
             ("M0 0 A1e-200 1e200 90 0 1 1 0 L1 1", Point::new(1.0, 0.0)),
             ("M0 0 A1e-200 1e200 180 0 1 0 1 L1 1", Point::new(0.0, 1.0)),
             ("M0 0 A1e-200 1e200 270 0 1 1 0 L1 1", Point::new(1.0, 0.0)),
+            ("M0 0 A1e-200 1e200 -90 0 1 1 0 L1 1", Point::new(1.0, 0.0)),
+            ("M0 0 A1e-200 1e200 -180 0 1 0 1 L1 1", Point::new(0.0, 1.0)),
+            ("M0 0 A1e-200 1e200 -270 0 1 1 0 L1 1", Point::new(1.0, 0.0)),
         ] {
             let (path, limited) = parse_path_data_bounded(source, 3);
             assert!(!limited, "a representable short arc should keep its continuation: {source}");
@@ -608,6 +611,17 @@ mod shared_boundary_tests {
         assert!(matches!(vertical.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(_, _, end)] if *end == Point::new(0.0, 1.0)));
         let width = vertical.bounding_box().width();
         assert!((width - 0.125).abs() < 1e-12, "quarter-turn rotation preserves the small bend, got {width}");
+    }
+
+    #[test]
+    fn a_tiny_negative_rotation_keeps_a_flat_ellipse_flat() {
+        use kurbo::Shape;
+
+        let (path, limited) = parse_path_data_bounded("M0 0 A1e20 1 -1e-20 1 1 1 0", 5);
+        assert!(!limited);
+        assert_eq!(path.elements().len(), 5, "the large arc spans four cubic pieces");
+        let height = path.bounding_box().height();
+        assert!((1.9..2.1).contains(&height), "the rotated ellipse is about two units high, got {height}");
     }
 
     #[test]
