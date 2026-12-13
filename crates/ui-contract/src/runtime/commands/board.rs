@@ -3,7 +3,7 @@
 
 use super::{
     AppCatalog, CommandChain, CommandGate, CommandInput, CommandScope, CommandSet, CommandState, EditCommands, FirePhase, FireSource, Fired,
-    QuitCommand, ResolvedCommand, Scope, ToolWindowCommand, WindowShortcut, registry, yields_default,
+    GateDecision, QuitCommand, ResolvedCommand, Scope, ToolWindowCommand, WindowShortcut, registry, yields_default,
 };
 use crate::contract::Revision;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
@@ -148,7 +148,7 @@ pub(crate) struct Board {
     gate: Option<CommandGate>,
     /// The gate's answers under its current key, by command key (`CommandRef::key`). The gate is a `fn` of its props,
     /// so the board asks it once per command until the key moves, whichever readers, passes and frames resolve it.
-    gate_answers: HashMap<String, bool>,
+    gate_answers: HashMap<String, GateDecision>,
     /// Command ids by number, so a state lookup allocates nothing.
     numbers: HashMap<String, u32>,
     /// The app-scope states of the app's `Tracked<CommandStates>`, by command number, and the revision they are of.
@@ -329,7 +329,7 @@ struct ResolveKey {
     /// The state key read and its revision.
     state: Option<(StateKey, u64)>,
     /// The gate's key and its answer, with a gate.
-    gate: Option<(u128, bool)>,
+    gate: Option<(u128, GateDecision)>,
     /// The viewport's edits generation, when the resolution read the focused stop's edits.
     edits: Option<u64>,
     /// The vantage of a reader under a layer or inside a menu (`None` inside: no stop to return to).
@@ -483,7 +483,7 @@ fn holds(
     gens: Gens,
     view: ViewGens,
     revisions: &HashMap<StateKey, u64>,
-    gate: Option<(u128, bool)>,
+    gate: Option<(u128, GateDecision)>,
     vantage: Option<&Option<Vantage>>,
 ) -> bool {
     let same = key.shared == gens.shared
@@ -561,12 +561,12 @@ impl Board {
     }
 
     /// The gate's key and its answer for `command`, asking it once per command under each key.
-    fn gate_answer(&mut self, command: &CommandRef) -> Option<(u128, bool)> {
+    fn gate_answer(&mut self, command: &CommandRef) -> Option<(u128, GateDecision)> {
         let gate = self.gate.as_ref()?;
         let answer = match self.gate_answers.get(command.key_text().as_ref()) {
             Some(answer) => *answer,
             None => {
-                let answer = gate.allows(command);
+                let answer = gate.decision(command);
                 self.gate_answers.insert(command.key(), answer);
                 answer
             }
@@ -1658,10 +1658,10 @@ fn resolve_in(
         board.number(&command.id);
         let (mut resolved, state) = board.resolve(ctx, command, instance, reach, from.unwrap_or(&board.here), &mut reads);
         let gate = board.gate_answer(command);
-        if gate.is_some_and(|(_, allowed)| !allowed) {
+        if let Some((_, decision)) = gate.filter(|(_, decision)| *decision != GateDecision::Allow) {
+            resolved.behind_modal = decision == GateDecision::Modal && (resolved.enabled || resolved.behind_modal);
             resolved.enabled = false;
             resolved.refused = true;
-            resolved.behind_modal = false;
         }
         let view = board.view_gens(pass::current_viewport(ctx));
         let key = ResolveKey {
@@ -1894,7 +1894,7 @@ fn check_kept(ctx: &Context, viewport: ViewportId) {
         );
         let (cached, gate) = with(ctx, |board| (board.gate_answers.get(command.key_text().as_ref()).copied(), board.gate.clone()));
         if let (Some(cached), Some(gate)) = (cached, gate) {
-            assert!(cached == gate.allows(command), "the kept gate answer for {command} differs from the gate's");
+            assert!(cached == gate.decision(command), "the kept gate answer for {command} differs from the gate's");
         }
     }
     with(ctx, |board| {

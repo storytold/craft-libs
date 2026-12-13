@@ -336,6 +336,43 @@ fn a_control_behind_a_modal_keeps_its_look_under_a_clear_backdrop() {
     assert_eq!(enabled(ModalBackdrop::Clear), (true, true), "under the clear backdrop the blocked control keeps its enabled look behind the modal");
 }
 
+/// An external modal surface can own input without changing the look of commands that were available beforehand.
+#[trial]
+fn a_modal_gate_blocks_commands_and_keeps_their_look_under_a_clear_backdrop() {
+    use craft_ui::contract::Tracked;
+    use craft_ui::runtime::commands::{self, CommandState, CommandStates, FireSource, GateDecision};
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::style::ModalBackdrop;
+
+    let mut frames = Frames::new();
+    let seen = RefCell::new(Seen::default());
+    let show = |ui: &mut Ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(ModalBackdrop::Clear);
+            },
+            |ui| {
+                Probe::new(&seen).command(Shown::Apply).show(ui);
+            },
+        );
+    };
+    let mut states = Tracked::new(CommandStates::new());
+    for (modal, available) in [(false, true), (true, true), (true, false), (false, true)] {
+        states.edit(|states| states.set(Shown::Apply, CommandState::new().enabled(available)));
+        let gate = CommandGate::with_decision(modal, |modal, _| if *modal { GateDecision::Modal } else { GateDecision::Allow });
+        frames.commands(CommandInput::new().states(&states).gate(gate));
+        frames.frame(vec![], show);
+        let command = commands::resolve(&frames.ctx, Shown::Apply);
+        assert_eq!(seen.borrow().enabled, available, "the control keeps its look with modal={modal}");
+        assert_eq!(command.shows_enabled(ModalBackdrop::Dim), available && !modal);
+        assert_eq!(command.enabled, available && !modal);
+        if modal {
+            assert!(!commands::fire(&frames.ctx, Shown::Apply, FireSource::Pointer), "the control cannot run while a modal has input");
+        }
+    }
+}
+
 /// The fills of the rects a modal layer's cover paints under `backdrop`, set around the modal as a dialog sets it: a
 /// shaded backdrop paints black at its own alpha whatever the theme's scrim, a clear one nothing.
 #[trial]
