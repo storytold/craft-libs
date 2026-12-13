@@ -33,6 +33,11 @@ impl ThumbAspect {
         Self((f32::from(wide) / f32::from(high.max(1))).max(f32::EPSILON))
     }
 
+    /// The width as a multiple of the height.
+    pub fn ratio(self) -> f32 {
+        self.0
+    }
+
     pub(crate) fn high(self, width: f32) -> f32 {
         width / self.0
     }
