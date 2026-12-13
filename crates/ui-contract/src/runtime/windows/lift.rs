@@ -110,7 +110,7 @@ impl LiftInput {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct HeldButton {
     native: PointerButton,
     delivered: PointerButton,
