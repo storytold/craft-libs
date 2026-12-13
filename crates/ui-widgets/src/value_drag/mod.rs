@@ -11,7 +11,7 @@ mod words;
 pub use crate::runtime::keys::{ScalarKeyPolicy, ScalarKeyTrigger};
 pub use angle_dial::{AngleDial, AngleDialStyle, AngleOrientation, DialDrag, DialLook, DialSize};
 pub use craft_behavior::{DragModifier, DragModifiers};
-pub use point_picker::{Backdrop, PointDrag, PointMark, PointPicker, PointPickerStyle, PointPickerWords, SamePoint};
+pub use point_picker::{Backdrop, PointDrag, PointMark, PointPicker, PointPickerLeast, PointPickerStyle, PointPickerWords, SamePoint};
 pub use range_slider::{RangeSlider, RangeSliderForm, RangeSliderStyle};
 pub use slider::{Slider, SliderStyle, SliderThumb, TrackPress};
 pub use thumb_row::{

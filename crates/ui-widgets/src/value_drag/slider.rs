@@ -7,15 +7,16 @@
 use super::track::{self, Along, Fill, MarkInk, MarkSpace, Marks, Press, Scale, SliderScale, ThumbRing, TrackFace, Travel};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
-    Remember as _, Role, Styled as _,
+    Props, Remember as _, Role, Styled as _, Validity,
 };
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook};
 use crate::text::NumberStepper;
+use crate::text::number::{MOST_WHEEL_NOTCHES, walk_notches};
 use craft_behavior::intent::{MoveMods, NavMove};
-use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_value};
+use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, step_value, wheel_notches};
 use craft_behavior::{Axis, Flow, HitLevel, HitPriority, Metrics, PartKey, PressPhase, Proposal, Sense, WheelPhase};
 use craft_theme::{KnobShape, Stateful};
 use egui::{Pos2, Rect, Vec2};
@@ -162,9 +163,11 @@ pub struct Slider<'a> {
     /// technology reads it, and so does a viewer that shows the value beside the slider.
     #[prop(into)]
     value_text: Option<Label>,
-    /// Paints the groove with `face`, a component shown as the look of the track (a colour gradient). The fill is not
-    /// drawn over it.
-    #[prop]
+    /// The most decimals the slider's own value text shows, trailing zeros dropped, in place of the step's: a slider
+    /// with a number field that keeps finer typed values reads the number the field shows.
+    #[prop(vis = "pub(crate)")]
+    text_decimals: Option<usize>,
+    /// The look of the groove ([`Slider::track_face`]).
     track_face: Option<TrackFace<'a>>,
     /// The kept part of the range, its ends drawn across the track ([`Slider::trim`]).
     trim: Option<(f64, f64)>,
@@ -239,6 +242,7 @@ impl<'a> Slider<'a> {
             pointer_modifiers: craft_behavior::DragModifiers::default(),
             pointer_model_step: None,
             value_text: None,
+            text_decimals: None,
             track_face: None,
             trim: None,
             short: false,
@@ -274,6 +278,14 @@ impl<'a> Slider<'a> {
     pub fn marks(mut self, marks: &[f64]) -> Self {
         self.marks.set(marks);
         self
+    }
+
+    /// Paints the groove with `face`, a component shown as the look of the track (a colour gradient). The fill is not
+    /// drawn over it. A face paints left to right in either direction, so the slider keeps its axis's left-to-right
+    /// order under a right-to-left interface ([`Props::ltr_axis`]) and its thumb stays over the colour of its value.
+    pub fn track_face(mut self, face: TrackFace<'a>) -> Self {
+        self.track_face = Some(face);
+        self.ltr_axis()
     }
 
     /// `count + 1` evenly spaced ticks under the track, none for 0. The thumb does not snap to them.
@@ -421,8 +433,9 @@ impl Component for Slider<'_> {
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         let labels = if self.axis == Axis::X { self.marks.least_width(&self.track_scale()) } else { 0.0 };
         let along = if cx.proposal == Proposal::Min { labels } else { cx.style.length.max(labels) };
-        let across =
-            cx.icon().max(if self.axis == Axis::X { cx.style.thumb.y } else { cx.style.thumb.x }) + self.marks.below(&cx.style.track, self.axis);
+        // Over its labels a slider keeps a control's height, so its groove lies on the line of a field beside it.
+        let least = if self.axis == Axis::X { cx.style.thumb.y.max(cx.style.metrics.min_size.y) } else { cx.style.thumb.x };
+        let across = cx.icon().max(least) + self.marks.below(&cx.style.track, self.axis);
         if self.axis == Axis::X { Vec2::new(along, across) } else { Vec2::new(across, along) }
     }
 
@@ -582,7 +595,12 @@ impl Component for Slider<'_> {
         // beside its open proposal.
         // The press check reads the gesture slot, which holds for the whole press whatever this pass's press phase is.
         let pressing = cx.gesture().is_some() && !cx.in_wheel_run();
-        let wheel = cx.take_wheel().filter(|_| !pressing);
+        let wheel = if pressing {
+            let _ = cx.take_wheel();
+            None
+        } else {
+            cx.take_value_wheel()
+        };
         let set_value = cx.intents().take_set_value().filter(|_| !pressing);
         while let Some((mv, mods)) = cx.intents().take_move() {
             if pressing {
@@ -619,10 +637,31 @@ impl Component for Slider<'_> {
             let next = if wheel.phase == WheelPhase::End {
                 None
             } else if let Some(stepper) = self.stepper.as_ref() {
-                match craft_behavior::wheel_step(&ladder_steps(), ValueAxes::Both, &wheel, rtl) {
-                    StepResult::Set(steps) => ladder_value(stepper, &scale, cx.value().copied(), steps),
-                    _ => None,
-                }
+                // The ladder steps once per notch, each by the modifiers' scale, at most `MOST_WHEEL_NOTCHES` in all.
+                wheel_notches(&ladder_steps(), ValueAxes::Both, &wheel, rtl, WheelRule::Scaled).and_then(|turn| {
+                    let steps = turn.scale * f64::from(turn.direction);
+                    let from = cx.value().copied();
+                    let check = self.value.reborrow();
+                    let checked = |value, last| {
+                        if last {
+                            value
+                        } else {
+                            match check.validity(&value) {
+                                Validity::Fix(fixed) => fixed,
+                                _ => value,
+                            }
+                        }
+                    };
+                    let first = ladder_value(stepper, &scale, from, steps)?;
+                    let at = checked(first, turn.count < 2.0);
+                    if from == Some(at) || at.is_nan() {
+                        return Some(first);
+                    }
+                    let rest = walk_notches(at, turn.count.min(MOST_WHEEL_NOTCHES) - 1.0, |at, last| {
+                        ladder_value(stepper, &scale, Some(at), steps).map(|value| (value, checked(value, last)))
+                    });
+                    Some(rest.unwrap_or(first))
+                })
             } else {
                 scale.wheeled(current(&*cx), bounds, &wheel, rtl, self.wheel_step)
             };
@@ -674,6 +713,11 @@ impl Component for Slider<'_> {
     fn word_value(&self, value: &f64, cx: &Cx<'_, Self>) -> Option<String> {
         let scale = self.track_scale();
         let units = cx.env.units();
+        if let Some(decimals) = self.text_decimals {
+            // Rounded as the number field's codec writes it, so a value on a rounding boundary reads the same in both.
+            let rounded = format!("{value:.decimals$}").parse().unwrap_or(*value);
+            return Some(units.number(rounded, 0..=decimals));
+        }
         let Some(stepper) = &self.stepper else { return Some(scale.text(&units, *value)) };
         let step = [1.0, -1.0]
             .into_iter()

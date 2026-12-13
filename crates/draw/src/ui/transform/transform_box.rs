@@ -9,8 +9,8 @@ use craft_behavior::geometry::quad::{self, BoxAllow, BoxDrag, BoxPart, BoxRules,
 use craft_behavior::geometry::{SNAP_PX, SnapKind, SnapKinds, SnapLine, SnapSuspend};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
-    Axis, CancelReason, CanvasView, Cursor, CursorIcon, CursorPriority, GesturePhase, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape,
-    PaintedCursor, PartKey, PartRef, PointerButton, PressPhase, Roving, Sense, resize_cursor,
+    Axis, CancelReason, CanvasView, Cursor, CursorBadge, CursorIcon, CursorPriority, GesturePhase, HitLevel, HitPriority, HitShape, Intent, Metrics,
+    NavShape, PaintedCursor, PartKey, PartRef, PointerButton, PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::Mods;
 use craft_ui::canvas::{CanvasSpace, GestureSnap, Snap, canvas_snap, canvas_space, readout};
@@ -254,6 +254,51 @@ pub enum HandlePlacement {
     Document,
     /// A handle past the view is pulled inside the view's edge, whole, for its hit, its focus ring and its paint.
     InView,
+}
+
+/// A zone outside a box measured on the screen from the box's upright bounds: the bounds of its screen corners grown
+/// by `points` on every side, a rectangle with square corners. A pointer is within it while it lies at most `points`
+/// outside the bounds along x and along y; a turned box is measured by these bounds, not by its outline. ⌘ (Ctrl off
+/// macOS) or Shift held reaches any distance ([`reaches_with`](Self::reaches_with)).
+///
+/// Free Transform shows its rotate pointer within such a zone ([`TransformBox::rotate_pointer_reach`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct BoundsReach {
+    /// How far outside the bounds the zone reaches, in screen points.
+    pub points: f32,
+}
+
+impl BoundsReach {
+    /// The zone reaching `points` screen points outside the box's upright bounds.
+    pub const fn new(points: f32) -> Self {
+        BoundsReach { points }
+    }
+
+    /// How far `pointer` lies outside the upright bounds of the box whose corners are `quad`, all on the screen: the
+    /// larger of its distances outside them along x and along y, 0 on or inside them. Infinite when a corner is not
+    /// finite.
+    pub fn distance(quad: &[Point; 4], pointer: Pos2) -> f64 {
+        if quad.iter().any(|corner| !corner.x.is_finite() || !corner.y.is_finite()) {
+            return f64::INFINITY;
+        }
+        let bounds = bounds_of(quad);
+        let (x, y) = (f64::from(pointer.x), f64::from(pointer.y));
+        let dx = (bounds.x0 - x).max(x - bounds.x1);
+        let dy = (bounds.y0 - y).max(y - bounds.y1);
+        dx.max(dy).max(0.0)
+    }
+
+    /// Whether `pointer` lies within this reach of the upright bounds of the box `quad`, both on the screen. A reach
+    /// that is negative or not a number holds nowhere.
+    pub fn reaches(self, quad: &[Point; 4], pointer: Pos2) -> bool {
+        Self::distance(quad, pointer) <= f64::from(self.points)
+    }
+
+    /// [`reaches`](Self::reaches), or anywhere while ⌘ (Ctrl off macOS) or Shift is held in `mods`.
+    pub fn reaches_with(self, quad: &[Point; 4], pointer: Pos2, mods: Mods) -> bool {
+        mods.cmd || mods.shift || self.reaches(quad, pointer)
+    }
 }
 
 /// What of the box takes the pointer and the keys ([`TransformOverlay::reach`](super::TransformOverlay::reach)).
@@ -632,6 +677,13 @@ pub struct TransformBox<'a> {
     /// Where a press outside rotates.
     #[prop]
     rotate_zone: RotateZone,
+    /// In [`RotateZone::Outside`], where the rotate pointer shows over the outside: within the reach of the box's
+    /// upright screen bounds, or anywhere with ⌘ (Ctrl off macOS) or Shift held ([`BoundsReach::reaches_with`]), and
+    /// the arrow beyond. Only the pointer changes: a press anywhere outside still turns the box, and with Alt held the
+    /// pointer is as without a reach. `None` (the default): the rotate pointer within the rotate reach of a corner,
+    /// the alias pointer further out.
+    #[prop]
+    rotate_pointer_reach: Option<BoundsReach>,
     /// Opt-in screen-space bands: inward edge, outward edge, corner square and outer rotation reach.
     control_bands: Option<[f32; 4]>,
     /// Whether a press inside moves the box. Off leaves it to the tool.
@@ -671,6 +723,11 @@ pub struct TransformBox<'a> {
     /// nothing.
     #[prop]
     reach: TransformReach,
+    /// Whether the reference point's pointer shows before a drag where an Alt press places the point and over the
+    /// shown point; off (the default) keeps the drag's pointers there. Crate-private: the public entry is
+    /// `TransformOverlay::reference_point_pointer`.
+    #[prop(vis = "pub(crate)")]
+    reference_point_pointer: bool,
     /// The frame and handle edges in the host's colour, else `overlay.line`.
     #[prop]
     color: Option<DataColor>,
@@ -712,6 +769,7 @@ impl<'a> TransformBox<'a> {
             rules: BoxRules::default(),
             reference_point: true,
             rotate_zone: RotateZone::Outside,
+            rotate_pointer_reach: None,
             control_bands: None,
             inside_moves: true,
             mods: None,
@@ -723,6 +781,7 @@ impl<'a> TransformBox<'a> {
             handle_side: None,
             line: None,
             reach: TransformReach::Box,
+            reference_point_pointer: false,
             color: None,
             session_commit: true,
             own_context_menu: false,
@@ -967,13 +1026,41 @@ impl<'a> TransformBox<'a> {
         }
     }
 
-    /// The pointer for `part` at `pointer`, `dragging` during its drag.
+    /// Whether a press on `part` at screen position `at`, with `mods` held, places the reference point there instead of
+    /// moving or turning the box: Alt inside the box, or outside it where the outside takes the press. The move reach
+    /// only moves. The knob and the rotate handle are handles, so an Alt press on one turns the box rather than moving
+    /// the reference point onto it. The press and the pointer both read this rule.
+    fn alt_places_pivot(&self, screen: &BoxState, part: BoxPart, mods: Mods, at: Pos2) -> bool {
+        mods.alt
+            && self.move_only().is_none()
+            && match part {
+                BoxPart::Inside => true,
+                BoxPart::Outside => {
+                    !matches!(self.rotate_zone, RotateZone::Knob | RotateZone::Handle) && self.rotate_zone.rotates_at(&screen.quad, at)
+                }
+                _ => false,
+            }
+    }
+
+    /// The pointer for `part` at `pointer`, `dragging` during its drag. With the
+    /// [reference point's pointer](Self::reference_point_pointer) on, before a drag, where a press would place the
+    /// reference point ([`alt_places_pivot`](Self::alt_places_pivot)) and over the shown reference point, it is the
+    /// system arrow with the target mark beside it.
     fn cursor(&self, look: &CursorLook<'_>, part: BoxPart, pointer: Pos2, mods: Mods, dragging: bool) -> Cursor {
+        if self.reference_point_pointer && !dragging && (part == BoxPart::Pivot || self.alt_places_pivot(look.screen, part, mods, pointer)) {
+            return PaintedCursor::badged(CursorIcon::Default, CursorBadge::Target).into();
+        }
         let Some(kind) = self.rules.drag_kind(part, mods) else { return CursorIcon::Default.into() };
         let (screen, view, style) = (look.screen, &look.space.view, look.style);
         let (corner, away) = nearest_corner(screen, pointer);
         let turn = || Cursor::from(PaintedCursor::turn(quad::bisector(screen, corner)));
         let along = |from: usize| vec2_of(screen.quad[(from + 1) % 4] - screen.quad[from % 4]);
+        // Whether the hovered outside lies within the rotate pointer's reach, where the box has one: not while a drag
+        // runs or Alt is held, which keep the pointer as without a reach.
+        let within_reach = self
+            .rotate_pointer_reach
+            .filter(|_| !dragging && !mods.alt && self.rotate_zone == RotateZone::Outside)
+            .map(|reach| reach.reaches_with(&screen.quad, pointer, mods));
         match (kind, part) {
             // The knob is a handle the pointer takes hold of and swings, not a stretch of the outside.
             (BoxDrag::Rotate, BoxPart::Outside) if self.rotate_zone == RotateZone::Knob => {
@@ -983,6 +1070,8 @@ impl<'a> TransformBox<'a> {
             (BoxDrag::Rotate, BoxPart::Outside) if self.rotate_zone == RotateZone::Handle => {
                 Cursor::from(PaintedCursor::turn(-outward_normals(&screen.quad.map(pos))[0]))
             }
+            (BoxDrag::Rotate, BoxPart::Outside) if within_reach == Some(true) => turn(),
+            (BoxDrag::Rotate, BoxPart::Outside) if within_reach == Some(false) => CursorIcon::Default.into(),
             (BoxDrag::Rotate, BoxPart::Outside) if !dragging && !self.rotate_zone.rotates_at(&screen.quad, pointer) => CursorIcon::Default.into(),
             (BoxDrag::Rotate, BoxPart::Outside) => {
                 if self.uses_control_bands() {
@@ -1117,9 +1206,7 @@ impl<'a> TransformBox<'a> {
                     let from = space.view.to_doc(start.origin);
                     // The move reach only moves: an Alt press there is a move too. The knob and the rotate handle are
                     // handles, so an Alt press on one turns the box rather than moving the reference point onto it.
-                    let knob = reference.key == KNOB;
-                    let away_from_handles = part == BoxPart::Inside || (part == BoxPart::Outside && self.rotate_zone != RotateZone::Handle && !knob);
-                    let moves_pivot = acting.alt && self.move_only().is_none() && away_from_handles;
+                    let moves_pivot = self.alt_places_pivot(&screen, part, acting, start.origin);
                     let follows = follows_in_slop(part);
                     let (part, begin) = if moves_pivot { (BoxPart::Pivot, BoxState::new(shown.quad, from)) } else { (part, *shown) };
                     held = Some(Grip {

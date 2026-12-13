@@ -37,7 +37,7 @@ use egui::{Pos2, Response, Ui};
 
 use super::{AreaMode, ColorWarning};
 pub(crate) use channel::channel_name;
-pub use channel::{ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, TrackRamp};
+pub use channel::{ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, InkDecimals, TrackRamp};
 pub(crate) use full::TWO_COLUMNS;
 pub use system_panel::{PanelSession, SystemPanel};
 pub use value::ColorConstraint;
@@ -194,6 +194,17 @@ craft_ui::words! {
         channels: "colorPicker.channels" = "Channels";
         /// Opens the system colour panel.
         choose_color: "colorPicker.chooseColor" = "Choose Color…";
+        /// A channel row's units cell's accessible name; `{channel}` is the row's name.
+        units: template "colorPicker.units" = "{channel} units";
+        /// A units cell's value while its row counts percents.
+        units_percent: "colorPicker.unitsPercent" = "Percent";
+        /// A units cell's value while its row counts degrees.
+        units_degrees: "colorPicker.unitsDegrees" = "Degrees";
+        /// A units cell's value while its row counts plain numbers; `{min}` and `{max}` are the ends of its range.
+        units_range: template "colorPicker.unitsRange" = "{min} to {max}";
+        /// The announcement after a units cell switched the units away from the focus; `{name}` is the cell's name and
+        /// `{units}` its new value.
+        units_changed: template "colorPicker.unitsChanged" = "{name}: {units}";
     }
 }
 

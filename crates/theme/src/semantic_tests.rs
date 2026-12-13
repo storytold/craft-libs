@@ -115,8 +115,8 @@ pub(super) fn over(fg: Rgba, bg: Rgba) -> Rgba {
     Rgba::rgb(ch(0), ch(1), ch(2))
 }
 
-const TEXT_BGS: [T; 7] =
-    [T::SurfaceBackground, T::SurfacePanel, T::SurfaceChrome, T::SurfaceRaised, T::SurfaceSunken, T::StateHover, T::StatePressed];
+const TEXT_BGS: [T; 8] =
+    [T::SurfaceBackground, T::SurfacePanel, T::SurfaceChrome, T::SurfaceRaised, T::SurfaceSunken, T::SurfaceTitle, T::StateHover, T::StatePressed];
 const CONTROL_BGS: [T; 3] = [T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken];
 
 /// The §3 pairs, written out independently of the pass's own table: (fg, bg, standard, high).
@@ -145,12 +145,17 @@ fn spec_pairs() -> Vec<(T, T, f64, f64)> {
     p
 }
 
+/// The colour `bg` presents: a translucent fill over `surface.panel`, as the contrast pass measures it.
+fn presented(t: &crate::Tokens, bg: T) -> Rgba {
+    over(t.color(bg), t.color(T::SurfacePanel))
+}
+
 fn assert_meets_spec(name: &str, r: &Resolved, contrast: Contrast) {
     let t = &r.tokens;
     let high = contrast == Contrast::High;
     for (fg, bg, std, hi) in spec_pairs() {
         let min = if high { hi } else { std };
-        let ratio = contrast_ratio(t.color(fg), t.color(bg));
+        let ratio = contrast_ratio(t.color(fg), presented(t, bg));
         assert!(ratio >= min, "{name} {contrast:?}: {} on {} is {ratio:.2}, needs {min}", fg.path(), bg.path());
     }
     let min = if high { 4.5 } else { 3.0 };
@@ -204,7 +209,7 @@ fn builtin_app_sections_meet_every_minimum() {
                             && r.warnings.iter().any(|warning| warning.fg == fg && warning.bg == bg)
                     };
                     let check = |fg, bg, minimum| {
-                        let ratio = contrast_ratio(t.color(fg), t.color(bg));
+                        let ratio = contrast_ratio(t.color(fg), presented(t, bg));
                         assert!(ratio >= minimum || preserved(fg, bg), "{name}: {fg:?} on {bg:?} is {ratio}, needs {minimum}");
                     };
                     for (fg, bg, standard, _) in spec_pairs() {

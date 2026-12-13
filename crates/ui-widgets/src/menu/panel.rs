@@ -22,6 +22,10 @@ pub enum GroupItem {
     CollapseToIcons,
     /// Auto-Collapse Iconic Panels.
     AutoCollapse,
+    /// Close, in a menu outside the group's command scope (a collapsed column's icon menu).
+    ClosePanel,
+    /// Close Tab Group, in a menu outside the group's command scope (a collapsed column's icon menu).
+    CloseGroup,
     /// Maximize Frame, or Restore Frame while the group's panel is the maximized one.
     Maximize,
 }
@@ -42,6 +46,10 @@ pub enum PanelRow {
     Submenu(Label, Vec<PanelRow>),
     /// A command row that runs its alternate's command while the alternate's modifiers are held, as the bar's rows do.
     Alternated(CommandRef, super::Alternate),
+    /// A command row that shows the caller's shortcut text in place of its command's chord: a row that runs one
+    /// command and shows the key of another that does the same, such as a dialog row showing the key of the command
+    /// it stands for.
+    Shortcut(CommandRef, Label),
     /// A separator.
     Separator,
     /// A row keyed `<menu key>.<part>` under the key of the menu that shows it ([`PanelRow::keyed`]).
@@ -135,6 +143,13 @@ impl PanelMenu {
                 let held = crate::runtime::pointer::frame(ui.ctx()).mods;
                 let shown = if alternate.selected_by(held) { &alternate.command } else { command };
                 let mut item = MenuItem::command(shown.clone()).id_salt(command.key());
+                if let Some(key) = key {
+                    item = item.automation_key(key);
+                }
+                item.show(ui);
+            }
+            PanelRow::Shortcut(command, keys) => {
+                let mut item = MenuItem::command(command.clone()).shortcut(keys.clone());
                 if let Some(key) = key {
                     item = item.automation_key(key);
                 }
