@@ -172,14 +172,39 @@ const MAX_SEGMENT_POINTS: f64 = 1000.0;
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum HoverShape {
-    /// A layer's or group's bounds: the line sits just outside the rectangle, so it never covers the layer's edge
-    /// pixels.
+    /// A layer's or group's bounds: by default the line sits just outside the rectangle, so it never covers the
+    /// layer's edge pixels; [`HoverRectLine::EdgePixels`] puts it on them instead.
     Rect(Rect),
     /// An object's outline: the line along the path.
     Path(BezPath),
     /// An object's coverage: a tint of the outline colour at the fill alpha times the coverage, with a one-texel edge
     /// at the edge alpha.
     Mask(HoverMask),
+}
+
+/// Where a [`HoverOutline`] draws the line of a [`HoverShape::Rect`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HoverRectLine {
+    /// The framework's hover line (halo and line, or a line in the host colour at the hover width), just outside the
+    /// rectangle: grown by half its width, so it never covers the shape's edge pixels.
+    #[default]
+    Outside,
+    /// One device pixel wide, with no halo, on the rectangle's own outermost pixel rows and columns: the rectangle
+    /// shrunk by half a device pixel, so the ink stops on the shape's edge. At 100% zoom a layer 200 by 150 at
+    /// (400, 300) is drawn on its pixel columns 400 and 599 and rows 300 and 449.
+    EdgePixels,
+}
+
+/// The document rect a [`HoverRectLine::EdgePixels`] line is stroked along, and its width in screen points (one
+/// device pixel at `pixels_per_point`): `bounds` shrunk by half that width on every side.
+fn edge_pixel_line(view: &CanvasView, bounds: Rect, pixels_per_point: f32) -> (Rect, f32) {
+    let width = 1.0 / pixels_per_point.max(f32::MIN_POSITIVE);
+    let (half_y, half_x) = (view.doc_len(width / 2.0), f64::from(width / 2.0) / view.zoom_x());
+    let bounds = bounds.abs();
+    // A rectangle thinner than one device pixel keeps its centre line rather than turning inside out.
+    let (half_x, half_y) = (half_x.min(bounds.width() / 2.0), half_y.min(bounds.height() / 2.0));
+    (Rect::new(bounds.x0 + half_x, bounds.y0 + half_y, bounds.x1 - half_x, bounds.y1 - half_y), width)
 }
 
 /// How a [`SelectionOutline`] strokes its shapes.
@@ -430,6 +455,10 @@ pub struct HoverOutline {
     /// The line and tint colour (a layer's colour); the overlay line colour by default.
     #[prop]
     color: Option<DataColor>,
+    /// Where the line of a `Rect` shape lies: outside the rectangle by default, or one device pixel wide on its edge
+    /// pixels. The `Path` and `Mask` shapes do not read it.
+    #[prop]
+    rect_line: HoverRectLine,
     /// The share of the tint's alpha a mask's coverage is multiplied by (0..=1, clamped); the
     /// framework's own fill alpha (0.42) by default.
     #[prop(quantity = "opacity share")]
@@ -443,7 +472,8 @@ pub struct HoverOutline {
 impl HoverOutline {
     /// The outline of `shape`, named `label`.
     pub fn new(label: impl Into<Label>, shape: Option<HoverShape>) -> Self {
-        HoverOutline { common: Common::new(), shape, color: None, tint_opacity: None, edge_width: None }.label(label)
+        HoverOutline { common: Common::new(), shape, color: None, rect_line: HoverRectLine::Outside, tint_opacity: None, edge_width: None }
+            .label(label)
     }
 }
 
@@ -471,6 +501,11 @@ impl Component for HoverOutline {
         let painter = ui.content_painter(cx);
         let style = &cx.style;
         match shape {
+            HoverShape::Rect(rect) if self.rect_line == HoverRectLine::EdgePixels => {
+                let (line, width) = edge_pixel_line(&view, *rect, cx.ctx.pixels_per_point());
+                let color = self.color.map_or(style.line.egui(), |color| color.0);
+                painter.painter.add(Shape::closed_line(view.quad(line).to_vec(), Stroke::new(width, color)));
+            }
             HoverShape::Rect(rect) => {
                 // The line sits outside the rectangle: grown by half its width.
                 let (half_y, half_x) = (view.doc_len(style.medium / 2.0), f64::from(style.medium / 2.0) / view.zoom_x());

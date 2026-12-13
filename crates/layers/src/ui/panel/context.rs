@@ -97,6 +97,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) held: craft_keymap::Mods,
     /// How the rows are drawn.
     pub(super) look: LayerRowLook,
+    /// The host's tint of the hovered and highlighted row; `None` keeps the theme's hover fill.
+    pub(super) hover_tint: Option<craft_ui::style::DataColor>,
     /// Delete and Backspace in the rows are reported.
     pub(super) deletable: bool,
     /// The rows take keyboard focus from a pointer press.
