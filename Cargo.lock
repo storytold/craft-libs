@@ -3252,6 +3252,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-insv"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+]
+
+[[package]]
 name = "craft-ipc"
 version = "0.1.0"
 dependencies = [

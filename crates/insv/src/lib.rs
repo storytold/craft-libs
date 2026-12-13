@@ -9,7 +9,7 @@
 //! fisheye: mirror parameter, focal lengths, principal point, distortion and
 //! the lens pose) that makes a seam-free stitch possible.
 //!
-//! This crate reads only the trailer; the MP4 part is `filmcraft-isobmff`'s
+//! This crate reads the trailer and projects decoded lenses. MP4 demuxing is `craft-media`'s
 //! job. The layout is observed from camera files and the published
 //! `insv-conversion` / `insvtools` descriptions of the header and frame chain;
 //! no Insta360 binary was disassembled (clean-room, AGENTS.md §2).
@@ -19,11 +19,12 @@
 //! limit, and the protobuf skips unknown fields within bounds. A file whose
 //! trailer does not parse is `Ok(None)` — the caller opens the MP4 part alone.
 //!
-//! Layer L0: no dependencies beyond `std`, no `unsafe`, builds for
+//! The parser uses only std. The stitcher uses Rayon. Target platforms include
 //! `wasm32-unknown-unknown`.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
+pub mod stitch;
 use std::io;
 use std::sync::Arc;
 
@@ -135,18 +136,18 @@ const MAX_FRAME: u64 = 1 << 30;
 
 /// Whether `src` ends with an INSV trailer header.
 pub fn sniff(src: &dyn ByteSource) -> bool {
-    trailer_head(src).is_some()
+    matches!(trailer_head(src), Ok(Some(_)))
 }
 
 /// The 72 trailer header bytes, when the file ends with a valid one.
-fn trailer_head(src: &dyn ByteSource) -> Option<[u8; HEADER_SIZE as usize]> {
+fn trailer_head(src: &dyn ByteSource) -> Result<Option<[u8; HEADER_SIZE as usize]>> {
     let len = src.len();
     if len < HEADER_SIZE {
-        return None;
+        return Ok(None);
     }
     let mut h = [0u8; HEADER_SIZE as usize];
-    src.read_at(len - HEADER_SIZE, &mut h).ok()?;
-    (h.get(40..72)? == SIGNATURE_BYTES).then_some(h)
+    src.read_at(len - HEADER_SIZE, &mut h)?;
+    Ok((&h[40..] == SIGNATURE_BYTES).then_some(h))
 }
 
 /// One fisheye lens of the factory calibration, in full-sensor pixels and
@@ -246,7 +247,7 @@ pub struct Meta {
 /// Read the INSV trailer of `src`. `Ok(None)` when the file has no trailer
 /// this parser understands (it is then just an MP4).
 pub fn parse(src: &dyn ByteSource) -> Result<Option<Meta>> {
-    let Some(h) = trailer_head(src) else {
+    let Some(h) = trailer_head(src)? else {
         return Ok(None);
     };
     let len = src.len();
@@ -286,7 +287,7 @@ fn info_payload(src: &dyn ByteSource, meta_pos: u64, len: u64) -> Result<Option<
         let (ver, typ) = (hdr[0], hdr[1]);
         let size = i32_at(&hdr, 2);
         let size = u64::try_from(size).unwrap_or(0);
-        if size == 0 || size > MAX_FRAME || cur < 6 + size + meta_pos {
+        if size == 0 || size > MAX_FRAME || cur - meta_pos < 6 + size {
             return index_payload(src, meta_pos);
         }
         let payload = cur - 6 - size;
@@ -313,7 +314,7 @@ fn index_payload(src: &dyn ByteSource, meta_pos: u64) -> Result<Option<Vec<u8>>>
         let mut hdr = [0u8; 6];
         src.read_at(cur - 6, &mut hdr)?;
         let size = u64::try_from(i32_at(&hdr, 2)).unwrap_or(0);
-        if size == 0 || size > MAX_FRAME || cur < 6 + size + meta_pos {
+        if size == 0 || size > MAX_FRAME || cur - meta_pos < 6 + size {
             return Ok(None);
         }
         let payload = cur - 6 - size;
@@ -325,7 +326,7 @@ fn index_payload(src: &dyn ByteSource, meta_pos: u64) -> Result<Option<Vec<u8>>>
                     let (Some(sz), Some(off)) = (usize::try_from(sz).ok(), u64::try_from(off).ok()) else {
                         continue;
                     };
-                    if sz > 0 && sz as u64 <= MAX_FRAME && meta_pos + off + sz as u64 <= src.len() {
+                    if sz > 0 && sz as u64 <= MAX_FRAME && off + sz as u64 <= src.len() - meta_pos - HEADER_SIZE {
                         return Ok(Some(read(src, meta_pos + off, sz as u64)?));
                     }
                 }
@@ -341,6 +342,9 @@ fn index_payload(src: &dyn ByteSource, meta_pos: u64) -> Result<Option<Vec<u8>>>
 }
 
 fn read(src: &dyn ByteSource, at: u64, len: u64) -> Result<Vec<u8>> {
+    if len > 4 * 1024 * 1024 {
+        return Err(Error::Invalid("oversized INSV index or INFO".into()));
+    }
     let len = usize::try_from(len).map_err(|_| Error::Invalid("frame too large".into()))?;
     let mut v = vec![0u8; len];
     src.read_at(at, &mut v)?;
@@ -395,6 +399,9 @@ fn varint(buf: &[u8], mut i: usize) -> Option<(u64, usize)> {
     loop {
         let &b = buf.get(i)?;
         i += 1;
+        if shift == 63 && b > 1 {
+            return None;
+        }
         v |= u64::from(b & 0x7f).checked_shl(shift).unwrap_or(0);
         if b & 0x80 == 0 {
             return Some((v, i));
@@ -420,7 +427,7 @@ fn pb_sub_string(buf: &[u8], want: u32) -> Option<String> {
 /// two ignored.
 fn parse_offset_v3(s: &str) -> Option<[Lens; 2]> {
     const TOKENS: usize = 19;
-    let parts: Vec<&str> = s.split('_').collect();
+    let parts: Vec<&str> = s.split('_').take(1 + 2 * TOKENS).collect();
     if parts.first()?.parse::<usize>().ok()? != 2 {
         return None;
     }
@@ -454,7 +461,8 @@ fn parse_offset_v3(s: &str) -> Option<[Lens; 2]> {
         // A usable MEI lens: a mirror beyond 1, positive finite focal lengths
         // and a principal point inside the sensor. Anything else is damaged
         // metadata and must not drive a stitch.
-        let ok = l.xi > 1.0
+        let ok = l.xi.is_finite()
+            && l.xi > 1.0
             && [l.fx, l.fy, l.cx, l.cy, l.yaw, l.pitch].iter().all(|v| v.is_finite())
             && [l.k1, l.k2, l.k3, l.p1, l.p2].iter().all(|v| v.is_finite())
             && l.fx > 0.0
@@ -551,6 +559,40 @@ mod tests {
         let meta_size = (b.len() - meta_start as usize + 72) as i32;
         b.extend_from_slice(&head(meta_size, 3));
         b
+    }
+
+    #[test]
+    fn projection_keeps_opposing_lenses_and_rejects_truncated_planes() {
+        let lenses = parse_offset_v3(X4_OFFSET).unwrap();
+        let map = stitch::Projection::new(lenses, 96).unwrap();
+        let (width, height) = stitch::Projection::dimensions(96).unwrap();
+        let front = vec![900u16; 96 * 96];
+        let rear = vec![120u16; 96 * 96];
+        let image = map.plane(&front, &rear, false).unwrap();
+        assert_eq!(image.len(), (width * height) as usize);
+        let equator = &image[image.len() / 2..][..width as usize];
+        assert_eq!(equator[0], rear[0]);
+        assert_eq!(equator[equator.len() / 2], front[0]);
+        assert!(equator.iter().any(|&x| rear[0] < x && x < front[0]));
+        assert!(map.plane(&front[1..], &rear, false).is_none());
+        let chroma = vec![128u8; 48 * 48];
+        assert_eq!(map.plane(&chroma, &chroma, true).unwrap(), vec![128; image.len() / 4]);
+    }
+
+    #[test]
+    fn never_allocates_an_oversized_index_or_hides_a_read_error() {
+        struct Broken;
+        impl ByteSource for Broken {
+            fn len(&self) -> u64 {
+                u64::MAX
+            }
+            fn read_at(&self, _: u64, _: &mut [u8]) -> io::Result<()> {
+                Err(io::ErrorKind::WouldBlock.into())
+            }
+        }
+        assert!(matches!(read(&Broken, 0, 1 << 30), Err(Error::Invalid(_))));
+        assert!(matches!(parse(&Broken), Err(Error::Io(_))));
+        assert!(varint(&[255, 255, 255, 255, 255, 255, 255, 255, 255, 2], 0).is_none());
     }
 
     #[test]
