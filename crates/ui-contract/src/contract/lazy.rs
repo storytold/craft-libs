@@ -481,7 +481,7 @@ fn wrapping_width(ui: &Ui, env: &Env) -> Option<f32> {
 /// top; and, where the row can wrap the view, the whole width of the next line, which new content can take. The facts
 /// are read here, before the decision, which calls the returned closure.
 fn visibility_rect(ui: &Ui, env: &Env, (id, key): (egui::Id, Key), available: Rect) -> impl Fn(Vec2) -> [Option<Rect>; 3] {
-    let memo = matches!(key, Key::Memo(_));
+    let memo = matches!(key, Key::Memo(..));
     let (width, row) = if memo { decided_extent(ui, env, id, key, available) } else { (None, None) };
     let rtl = ui.layout().prefer_right_to_left();
     let line = (memo && in_wrapping_row(ui, env)).then(|| (flow_region(ui, env), ui.min_rect().bottom() + ui.spacing().item_spacing.y));
