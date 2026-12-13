@@ -292,15 +292,46 @@ impl PreferencesDraft for Model {
     fn cancel(&mut self) {}
 }
 
+fn spacious_preferences() -> Fixture {
+    let mut state = PreferencesState::default();
+    let mut model = Model { side: "left".into() };
+    Fixture::new(move |ui| {
+        PreferencesPage::new(Bind::bound(&mut state)).spacious(true).show(ui, &mut model);
+    })
+}
+
+#[trial]
+fn spacious_search_keeps_focus_as_the_field_moves_in_and_out_of_the_column() {
+    let mut fixture = spacious_preferences();
+    let wide = Vec2::new(960.0, 640.0);
+    fixture.room(wide).settle();
+    let search = fixture.by_label("Search settings").expect("the search field");
+    fixture.click(&search).type_text("sna").settle();
+    fixture.room(Vec2::new(380.0, 640.0)).settle().type_text("px").settle();
+    assert!(fixture.by_label("Pages").is_none(), "continued typing in the narrow layout filters out every page");
+    fixture.room(wide).settle().key(Key::Backspace, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Snap").is_some(), "correcting the query in the wide layout brings Snap back");
+}
+
+#[trial]
+fn spacious_navigation_rows_fit_the_page_names_in_large_type() {
+    let line = 40.0;
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    let sizes = std::sync::Arc::make_mut(&mut root.sizes);
+    for (key, value) in [("typography.body.size", 32.0), ("typography.body.line_height", line), ("size.row.item", 24.0), ("size.bar.options", 28.0)] {
+        sizes.all.insert(key.into(), craft_theme::SizeValue::Number(value));
+    }
+    let mut fixture = spacious_preferences();
+    fixture.root(root).room(Vec2::new(960.0, 640.0)).settle();
+    let pages = fixture.by_role(Role::LIST_ITEM);
+    assert!(!pages.is_empty() && pages.iter().all(|page| page.rect.height() >= line), "each row must fit a full line of body text");
+}
+
 /// Filtering to no matches must not move the navigation's search out of its scope: typing and
 /// correcting the query without a second click should still bring the matching page back.
 #[trial]
 fn spacious_search_keeps_focus_when_the_last_page_disappears() {
-    let mut state = PreferencesState::default();
-    let mut model = Model { side: "left".into() };
-    let mut fixture = Fixture::new(move |ui| {
-        PreferencesPage::new(Bind::bound(&mut state)).spacious(true).show(ui, &mut model);
-    });
+    let mut fixture = spacious_preferences();
     fixture.room(egui::vec2(960.0, 640.0)).settle();
     let search = fixture.by_label("Search settings").expect("the search field");
     let list = fixture.by_label("Pages").expect("the page list");

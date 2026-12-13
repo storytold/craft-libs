@@ -358,6 +358,10 @@ fn show_body<H: PreferencesModel + ?Sized>(
             .keeps_on_escape()
             .placeholder(words.search_placeholder.clone())
             .drives(list_id);
+        if look.scroll_list {
+            // Resizing moves the field between the page and the navigation column.
+            field = field.id(list_id.with("search"));
+        }
         if look.spacious {
             field = field.sizing(Sizing::FillWidth);
         }
@@ -377,7 +381,9 @@ fn show_body<H: PreferencesModel + ?Sized>(
     }
     let size = if look.spacious {
         let tokens = &Env::of(ui).tokens;
-        SizeHint::Height(tokens.size.bar.options.max(tokens.size.row.item))
+        let body = &tokens.typography.body;
+        let height = tokens.size.bar.options.max(tokens.size.row.item);
+        SizeHint::Height(height.max(body.line_height).max(body.size))
     } else {
         SizeHint::Auto
     };
