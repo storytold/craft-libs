@@ -523,6 +523,8 @@ fn note_read(ctx: &Context, key: Option<BindKey>) {
 struct Vantage {
     /// A modal layer blocks a window.
     modal_open: bool,
+    /// A system dialog blocks the whole app, including command surfaces with no component chain.
+    external_modal: bool,
     /// A dialog owns the keys at the focus.
     dialog_keys: bool,
     /// The instances around the focus from the root of the modal layer the focus is in to the innermost: the instances
@@ -861,12 +863,13 @@ impl Board {
             };
         let live = app || instance.is_some_and(|id| self.is_live(ctx, id));
         let refused = !(modal && live && !matches!(declaring, Some(Declaration::Focused { inactive: true })));
-        // A component whose chain does not pass through a modal root sits in the window behind the modal layer.
+        // A system dialog covers every command surface. Within the app, only a component outside the modal's chain
+        // sits behind that modal layer.
         let behind_modal = from.modal_open
             && !modal
             && live
             && flags.enabled
-            && matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at)));
+            && (from.external_modal || matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at))));
         let chord = self.keymap.as_ref().and_then(|cache| cache.keymap.shown_chord(command));
         let chord_text = chord.and_then(|chord| self.keymap.as_ref()?.shown_text.get(&chord).cloned());
         let resolved = ResolvedCommand {
@@ -1550,15 +1553,17 @@ pub(crate) fn note_focus(ctx: &Context, id: Id, chain: &CommandChain) {
 }
 
 pub(crate) fn set_modal_open(ctx: &Context, open: bool, viewport: ViewportId, root: Option<Id>) {
+    let external_modal = frame::external_modal_open(ctx);
     with(ctx, |board| {
         let held = match root {
             Some(root) => board.modal_roots.insert(viewport, root),
             None => board.modal_roots.remove(&viewport),
         };
-        if board.here.modal_open != open || held != root {
+        if board.here.modal_open != open || board.here.external_modal != external_modal || held != root {
             board.gens.shared += 1;
         }
         board.here.modal_open = open;
+        board.here.external_modal = external_modal;
     });
 }
 
@@ -1638,7 +1643,15 @@ fn vantage_under(ctx: &Context, layer: Id, stop: Option<(focus::StopRec, Vec<Id>
         // Nothing to return to inside a modal: the modal's root takes the commands, as in `begin`.
         let chain = if chain.is_empty() && returns.is_none() { root.into_iter().collect() } else { chain };
         let inside_modal = Board::inside_modal_of(&chain, |id| Some(id) == root);
-        Vantage { modal_open, dialog_keys, inside_modal, focused: vec![(viewport, chain)], edits: Some(edits), inactive: Some(inactive) }
+        Vantage {
+            modal_open,
+            external_modal: board.here.external_modal,
+            dialog_keys,
+            inside_modal,
+            focused: vec![(viewport, chain)],
+            edits: Some(edits),
+            inactive: Some(inactive),
+        }
     })
 }
 

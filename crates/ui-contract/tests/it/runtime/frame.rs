@@ -399,7 +399,8 @@ fn a_control_behind_a_modal_keeps_its_look_under_a_clear_backdrop() {
 fn a_modal_gate_blocks_commands_and_keeps_their_look_under_a_clear_backdrop() {
     use craft_ui::contract::Tracked;
     use craft_ui::runtime::commands::{self, CommandState, CommandStates, FireSource, GateDecision};
-    use craft_ui::runtime::env::with_env;
+    use craft_ui::runtime::env::{RootEnv, with_env};
+    use craft_ui::runtime::frame::{FrameInput, set_input};
     use craft_ui::style::ModalBackdrop;
 
     let mut frames = Frames::new();
@@ -416,13 +417,19 @@ fn a_modal_gate_blocks_commands_and_keeps_their_look_under_a_clear_backdrop() {
         );
     };
     let mut states = Tracked::new(CommandStates::new());
-    for (modal, available) in [(false, true), (true, true), (true, false), (false, true)] {
+    for (external, modal, available) in
+        [(false, false, true), (false, true, true), (true, true, true), (true, true, false), (false, false, true)]
+    {
         states.edit(|states| states.set(Shown::Apply, CommandState::new().enabled(available)));
         let gate = CommandGate::with_decision(modal, |modal, _| if *modal { GateDecision::Modal } else { GateDecision::Allow });
-        frames.commands(CommandInput::new().states(&states).gate(gate));
-        frames.frame(vec![], show);
+        let input = FrameInput::new(RootEnv::default())
+            .external_modal(external)
+            .commands(CommandInput::new().states(&states).gate(gate));
+        set_input(&frames.ctx, input);
+        frames.frame_without_input(vec![], show);
         let command = commands::resolve(&frames.ctx, Shown::Apply);
         assert_eq!(seen.borrow().enabled, available, "the control keeps its look with modal={modal}");
+        assert_eq!(command.shows_enabled(ModalBackdrop::Clear), available, "a menu command keeps its look with external={external}");
         assert_eq!(command.shows_enabled(ModalBackdrop::Dim), available && !modal);
         assert_eq!(command.enabled, available && !modal);
         if modal {
