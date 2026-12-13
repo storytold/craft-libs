@@ -4,6 +4,19 @@ use super::{
     TextWarp, Wrap, WrapText, cap_alt, children_of_choice, int, measure, on_off_attr, own_fill, preset_kind, rt, shape_paint, u32_of,
 };
 
+/// A `srcRect` edge (`ST_Percentage`): integer thousandths of a percent (`25000` is a quarter), or
+/// the same value spelled with the percent sign (`25%`, `12.5%`) as Strict OOXML allows. The
+/// percent form is read in the integer units the caller scales (#8134).
+fn crop_edge(value: &str) -> Option<i64> {
+    let value = value.trim();
+    if let Some(percent) = value.strip_suffix('%') {
+        let units = percent.parse::<f64>().ok()? * 1000.0;
+        units.is_finite().then(|| units.round().clamp(i64::MIN as f64, i64::MAX as f64) as i64)
+    } else {
+        int(value)
+    }
+}
+
 impl Reader<'_> {
     // ---- drawings ----
 
@@ -331,7 +344,7 @@ impl Reader<'_> {
         let mut crop = [0.0f32; 4];
         if let Some(sr) = pic.find("a:srcRect") {
             for (i, n) in ["l", "t", "r", "b"].iter().enumerate() {
-                if let Some(v) = sr.attr(n).and_then(int)
+                if let Some(v) = sr.attr(n).and_then(crop_edge)
                     && let Some(slot) = crop.get_mut(i)
                 {
                     *slot = (v.clamp(0, 100_000) as f32 / 100_000.0).clamp(0.0, 1.0);
