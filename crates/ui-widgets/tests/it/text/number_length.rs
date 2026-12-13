@@ -165,3 +165,39 @@ fn a_lone_percentage_is_that_share_of_the_length_the_edit_began_on() {
     let committed = value.into_inner();
     assert!(half(committed), "50% is half the length the edit began on: {committed:?}");
 }
+
+/// A unit written in the text remains explicit when bare numbers use another unit, in every look.
+#[trial]
+fn length_suffixes_survive_a_different_bare_unit_in_every_look() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberLook;
+    use std::rc::Rc;
+
+    for look in [NumberLook::Centred, NumberLook::Inline, NumberLook::Plain] {
+        for (bare, text, expected) in [
+            (Some(UnitKind::Points), "1 pica", 12.0),
+            (Some(UnitKind::Points), "1pica", 12.0),
+            (Some(UnitKind::Points), "1", 1.0),
+            (None, "1", 12.0),
+            (Some(UnitKind::Points), "1 in", 72.0),
+            (Some(UnitKind::Points), "1 pt + 1 pica", 13.0),
+            (Some(UnitKind::Points), "1 bogus pica", START),
+            (Some(UnitKind::Points), "1 pica pica", START),
+            (Some(UnitKind::Pixels), "12", 6.0),
+        ] {
+            let value = Rc::new(Cell::new(Some(START)));
+            let v = value.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = v.get();
+                let picas = LengthUnits::new(UnitKind::Points, UnitKind::Picas, 144.0);
+                let lengths = bare.map_or(picas, |unit| picas.bare_in(unit));
+                NumberField::length("Width", Bind::bound(&mut now), lengths).show(ui);
+                v.set(now);
+            });
+            fixture.root_value(look);
+            fixture.settle();
+            fixture.key(Key::Tab, Modifiers::NONE).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+            assert!((value.get().unwrap_or_default() - expected).abs() < SAME, "{look:?}, {bare:?}, {text}: {:?}", value.get());
+        }
+    }
+}
