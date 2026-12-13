@@ -45,7 +45,7 @@ pub enum PresetEvent<K> {
     /// A group was opened or closed. The browser has already changed its state; the event lets a host with its own
     /// open state follow.
     Open(OpenChange<K>),
-    /// A rename was committed with a changed, non-empty name.
+    /// A rename was committed with a changed name; empty only when the browser explicitly opts in.
     #[non_exhaustive]
     Rename {
         /// The preset or group.
@@ -80,6 +80,15 @@ pub enum PresetEvent<K> {
     Footer(PresetFooterEvent<K>),
     /// An action row (`PresetBrowser::actions`) was clicked or took Enter: its index among the actions.
     Action(usize),
+    /// A press on a row's mark (`PresetBrowser::mark`): `on` is the state the toggle asks for. It does not select, pick or
+    /// activate.
+    #[non_exhaustive]
+    Mark {
+        /// The preset.
+        target: K,
+        /// The asked state.
+        on: bool,
+    },
     /// A row the host added to the context menu was chosen for `target`.
     #[non_exhaustive]
     Menu {

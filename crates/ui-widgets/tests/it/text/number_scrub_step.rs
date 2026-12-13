@@ -2,7 +2,7 @@
 
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::Field;
-use craft_ui::testing::pointer::{moved, wheel_lines};
+use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use egui::{Key, Modifiers, vec2};
@@ -50,6 +50,99 @@ fn a_separate_scrub_rate_keeps_fine_key_and_wheel_steps() {
     assert_eq!(value.get(), Some(80.02), "one wheel notch still adds one hundredth");
 }
 
+/// What one input gives on a field by 1 that holds 30.25 and shows two decimals, set up by `setup`.
+fn stepped_from_a_quarter(setup: fn(NumberField<'_>) -> NumberField<'_>, input: impl FnOnce(&mut Fixture, egui::Rect)) -> f64 {
+    let value = Rc::new(Cell::new(Some(30.25)));
+    let shown = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Ink").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let mut current = shown.get();
+            setup(NumberField::new("Ink", Bind::bound(&mut current)).step(1.0).max_decimals(2).range(0.0..=100.0).scrub_by_label()).show(ui);
+            shown.set(current);
+        });
+    });
+    fixture.settle();
+    let field = fixture.by_label("Ink").expect("the Ink number field").rect;
+    input(&mut fixture, field);
+    fixture.settle();
+    value.get().expect("a number")
+}
+
+/// With `whole_steps` a key and the wheel move as they do without Alt, and the wheel lands where the key does, by each
+/// step rule; without it Alt moves a tenth where the decimals show it. A label scrub has its Alt tenth either way.
+#[trial]
+fn whole_steps_give_alt_no_tenth_and_the_wheel_the_keys_landing() {
+    type Setup = fn(NumberField<'_>) -> NumberField<'_>;
+    let key = |setup: Setup, modifiers| {
+        stepped_from_a_quarter(setup, |fixture, field| {
+            fixture.click_at(field.center()).key(Key::ArrowUp, modifiers);
+        })
+    };
+    let turn = |setup: Setup, modifiers, lines| {
+        stepped_from_a_quarter(setup, |fixture, field| {
+            fixture.click_at(field.center()).frame(vec![moved(field.center())]);
+            // The notch reads its own event's modifiers, not the held ones.
+            let mut notch = wheel_lines(lines);
+            if let egui::Event::MouseWheel { modifiers: own, .. } = &mut notch {
+                *own = modifiers;
+            }
+            fixture.hold(modifiers).frame(vec![notch]);
+        })
+    };
+    let whole: [(&str, Setup, f64, f64); 3] = [
+        ("grid", |field| field.whole_steps(), 31.0, 33.0),
+        ("kept decimals", |field| field.whole_steps().step_keeps_decimals(), 31.25, 33.25),
+        ("exact", |field| field.whole_steps().round_trip_f32(true), 31.25, 33.25),
+    ];
+    for (name, setup, one, three) in whole {
+        for modifiers in [Modifiers::NONE, Modifiers::ALT] {
+            assert_eq!(key(setup, modifiers), one, "{name}: Up with {modifiers:?}");
+            assert_eq!(turn(setup, modifiers, 1.0), one, "{name}: one notch with {modifiers:?}");
+            assert_eq!(turn(setup, modifiers, 3.0), three, "{name}: three notches with {modifiers:?}");
+        }
+    }
+    assert_eq!(key(|field| field, Modifiers::ALT), 30.3, "Alt steps to the next tenth by default");
+    let fine = turn(|field| field, Modifiers::ALT, 1.0) - 30.25;
+    assert!(fine > 0.0 && fine < 1.0, "an Alt notch moves a share of the step by default: {fine}");
+    let scrub = |setup: Setup| {
+        stepped_from_a_quarter(setup, |fixture, field| {
+            let caption = fixture.texts().iter().find(|text| text.text == "Ink").expect("the caption").rect;
+            assert!(!field.intersects(caption), "the caption is a separate handle");
+            fixture.hold(Modifiers::ALT).drag_at(caption.center(), vec2(20.0, 0.0));
+        })
+    };
+    let moved = scrub(|field| field.whole_steps());
+    assert!(moved == scrub(|field| field) && (moved - 32.25).abs() < 1e-9, "an Alt scrub moves a tenth per point: {moved}");
+}
+
+/// A slider field passes `whole_steps` to its number field, a length one included.
+#[trial]
+fn a_slider_fields_whole_steps_reach_its_number_field() {
+    use craft_ui::form::SliderField;
+    use craft_ui::runtime::access::Role;
+    use craft_ui::runtime::env::{LengthUnits, UnitKind};
+    type Setup = fn(SliderField<'_>) -> SliderField<'_>;
+    let setups: [(&str, Setup, f64); 4] = [
+        ("whole", |field| field.whole_steps(), 31.0),
+        ("default", |field| field, 30.3),
+        ("whole length", |field| field.whole_steps().lengths(LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0)), 31.0),
+        ("default length", |field| field.lengths(LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0)), 30.3),
+    ];
+    for (name, setup, to) in setups {
+        let value = Rc::new(Cell::new(30.25));
+        let shown = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            setup(SliderField::new("Ink", Bind::bound(&mut current), 0.0..=100.0).step(1.0).typed_decimals(2)).show(ui);
+            shown.set(current);
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the number field");
+        fixture.click(&field).key(Key::ArrowUp, Modifiers::ALT).settle();
+        assert_eq!(value.get(), to, "{name}");
+    }
+}
+
 /// A field of `range`, `step` and `decimals` decimals, shown in its own `Field` so its caption scrubs it.
 fn caption_field(start: f64, range: std::ops::RangeInclusive<f64>, step: f64, decimals: usize) -> (Fixture, Rc<Cell<Option<f64>>>) {
     let value = Rc::new(Cell::new(Some(start)));
@@ -76,6 +169,37 @@ fn a_scrub_into_a_range_finer_than_the_precision_keeps_the_range_end() {
     let scrubbed = value.get().expect("the field holds a value");
     assert!(scrubbed > 0.0, "the drag moved the value to the end of the range: {scrubbed}");
     assert!(scrubbed <= 0.005, "a scrub stays in the field's range: {scrubbed}");
+}
+
+/// A whole-number field over a host that stores counts (a guide layout's columns) follows a drag in half-point steps,
+/// as a Retina pointer moves, both ways: the host's rounded write-back is the scrub's own value, not an outside change
+/// that ends the drag.
+#[trial]
+fn a_half_point_scrub_over_a_rounding_host_keeps_moving_both_ways() {
+    const FROM: u32 = 10;
+    let count = Rc::new(Cell::new(FROM));
+    let held = Rc::clone(&count);
+    let mut fixture = Fixture::new(move |ui| {
+        let field = NumberField::new("Columns", Bind::given(Some(f64::from(held.get())))).range(1.0..=1000.0).step(1.0).commit_decimals(0).show(ui);
+        if let Some(Some(value)) = field.value().copied() {
+            held.set(value.round() as u32);
+        }
+    });
+    fixture.settle();
+    let from = fixture.by_label("Columns").expect("the Columns number field").center();
+    fixture.frame(vec![moved(from)]).frame(vec![press(from)]);
+    let half_points = 60;
+    for step in 1..=half_points {
+        fixture.frame(vec![moved(from + vec2(step as f32 * 0.5, 0.0))]);
+    }
+    let peak = count.get();
+    for step in (0..half_points).rev() {
+        fixture.frame(vec![moved(from + vec2(step as f32 * 0.5, 0.0))]);
+    }
+    let back = count.get();
+    fixture.frame(vec![release(from)]).settle();
+    assert!(peak > FROM + 15, "30 points to the right keep raising the count: {FROM} to {peak}");
+    assert!(back < peak - 15, "the way back keeps lowering it: {peak} to {back}");
 }
 
 #[trial]

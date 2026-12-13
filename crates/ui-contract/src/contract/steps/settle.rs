@@ -36,7 +36,9 @@ fn settle_in(v: &mut dyn ValueSteps<'_>, in_flow: bool, overlays: bool) -> Value
         && in_flow
         && let Some(owner) = core.env.scroll_owner()
     {
-        pass_state::with::<Reveals, _>(&core.ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect) }));
+        pass_state::with::<Reveals, _>(&core.ctx, |reveals| {
+            reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: Some(core.response.layer_id) })
+        });
         repaint::request(&core.ctx);
     }
     edit

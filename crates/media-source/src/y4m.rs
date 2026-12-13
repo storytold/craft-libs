@@ -83,6 +83,7 @@ impl Y4mSource {
                 has_alpha: header.layout.alpha,
                 bitrate,
                 hdr: None,
+                dolby_vision: None,
             }),
             audio_streams: Vec::new(),
             container: "Y4M".into(),

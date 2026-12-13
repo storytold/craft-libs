@@ -22,7 +22,7 @@ use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{
     AccessAction, AccessData, CancelReason, CanvasView, CursorIcon, CursorPriority, HitLevel, HitPriority, HitShape, Metrics, NavMove, PartKey,
-    PressCancel, PressPhase, Proposal, Sense, ZoomScheme,
+    PressPhase, Proposal, Sense, ZoomScheme,
 };
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2};
@@ -426,7 +426,7 @@ impl Component for Navigator<'_> {
                 }
                 PressPhase::Cancel { reason, .. } => {
                     if !zooming {
-                        cx.cancel(if reason == PressCancel::Escape { CancelReason::Escape } else { CancelReason::Blur });
+                        cx.cancel(reason.into());
                     }
                     held.active = false;
                 }
@@ -486,7 +486,7 @@ impl Component for Navigator<'_> {
         {
             // A zoom that keeps the centre eases about it; the zoom rectangle moves the centre, so it eases freely.
             let anchor = (next.center == view.center).then_some((view.center, view.rect.center()));
-            zoom_motion::steer(&cx.core.ctx, canvas, Steer::Ease { from: view, anchor });
+            zoom_motion::steer(&cx.core.ctx, canvas, Steer::Ease { from: view, anchor, token: None, step: false });
         }
         cx.set(next);
     }

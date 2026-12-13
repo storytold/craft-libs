@@ -115,6 +115,22 @@ fn challenge_authentication_refuses_a_wrong_or_missing_proof() {
     }
 }
 
+// A missing token never causes this policy to create a file.
+#[trial]
+fn given_server_token_never_generates_or_writes() {
+    assert_eq!(given_server_token(Some(&TOKEN.to_uppercase()), None).unwrap(), TOKEN);
+    assert!(given_server_token(Some("bad"), None).is_err());
+    assert!(given_server_token(None, None).is_err());
+    let dir = scratch_dir("given-token");
+    let file = dir.join("token");
+    assert!(given_server_token(None, Some(&file)).is_err());
+    assert!(!file.exists());
+    let created = server_token(None, Some(&file)).unwrap();
+    assert_eq!(given_server_token(None, Some(&file)).unwrap(), created);
+    assert!(given_server_token(Some(TOKEN), Some(&file)).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // Tokens are 64 lower-case hex; a file token is trimmed; both supplied is a conflict.
 #[trial]
 fn server_token_sources_and_validation() {
@@ -220,5 +236,17 @@ fn a_token_file_create_that_runs_out_of_time_is_an_error() {
         Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the file already exists"))
     };
     assert_eq!(server_token_with(None, Some(&file), beaten).unwrap(), TOKEN);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[trial]
+fn a_token_file_failure_retains_its_io_kind_without_changing_the_public_error() {
+    let dir = scratch_dir("token-error-kind");
+    for kind in [std::io::ErrorKind::TimedOut, std::io::ErrorKind::PermissionDenied] {
+        let file = dir.join(format!("{kind:?}"));
+        let error = server_token_classified_with(None, Some(&file), |_, _| Err(std::io::Error::new(kind, "token create failed"))).unwrap_err();
+        assert_eq!(error.kind, Some(kind));
+        assert_eq!(error.error, AutomationError::Io("token create failed".into()));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
