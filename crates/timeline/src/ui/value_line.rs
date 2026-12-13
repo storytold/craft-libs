@@ -5,7 +5,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use craft_behavior::{
-    CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Mixed, PartKey, PartRef, PointerButton, PressPhase, Sense,
+    CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Mixed, PartKey, PartRef, PointerButton, PressCancel,
+    PressPhase, Sense,
 };
 use craft_ui::contract::{Access, Component, ContentPainter, Cx, Focus as _, Name, PaintUi, PartsCx, Pointer as _, Remember as _, Role, Styled as _};
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
@@ -164,6 +165,13 @@ struct LineDrag {
     rest: ValueLineEdit,
     /// The edit the drag has reached.
     now: ValueLineEdit,
+}
+
+/// Ends the drag of a line that runs in the lane, if one does: its owner and the `Cancel` that puts back the edit it
+/// began from.
+pub(super) fn cancel_drag<C: Component>(cx: &mut Cx<'_, C>, reason: PressCancel) -> Option<(LineOwner, EditEvent<ValueLineEdit>)> {
+    let drag = cx.press_slot::<LineDrag>().take()?;
+    Some((drag.owner, EditEvent::cancel(drag.id, reason.into(), Some(Mixed::Same(drag.rest)))))
 }
 
 impl Default for LineDrag {

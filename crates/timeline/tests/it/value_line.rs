@@ -558,3 +558,27 @@ fn a_level_drag_ends_as_one_when_the_tool_changes_during_it() {
     assert!(committed(&seen.borrow()).is_some(), "the level is committed");
     assert!(sets(&seen.borrow()).is_empty(), "and no key is added");
 }
+
+/// A tool that works no lines (Hand) ends a level drag that runs when it is picked: the level goes back, and a later
+/// click on the line doesn't go on with it.
+#[trial]
+fn a_level_drag_is_cancelled_when_the_tool_changes_to_one_that_works_no_lines() {
+    for by in [vec2(0.0, -3.0), vec2(0.0, -12.0)] {
+        let (mut fixture, _, seen) = panel();
+        let from = Place::of(&fixture).at(4.0);
+        fixture.drag_hold_at(from, by);
+        assert!(level(&seen.borrow()).is_some(), "premise: the drag by {by:?} runs");
+        seen.borrow_mut().edits.clear();
+        seen.borrow_mut().tool = TimelineTool::Hand;
+        fixture.settle();
+        fixture.release_at(from + by);
+        let cancels = line_events(&seen.borrow()).iter().filter(|(_, event)| matches!(event, EditEvent::Cancel { .. })).count();
+        assert_eq!(cancels, 1, "the drag by {by:?} is cancelled once");
+        assert!(committed(&seen.borrow()).is_none(), "and commits nothing");
+        seen.borrow_mut().edits.clear();
+        seen.borrow_mut().tool = TimelineTool::Selection;
+        fixture.settle();
+        fixture.click_at(from);
+        assert!(line_events(&seen.borrow()).is_empty(), "a still click after the drag by {by:?} changes no level");
+    }
+}

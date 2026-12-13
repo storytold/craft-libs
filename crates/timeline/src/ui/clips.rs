@@ -28,7 +28,7 @@ use craft_ui::style::{ComponentStyle, DataColor, Stateful, States, StyleColor, S
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
 use super::transition::{TransitionInfo, TransitionSpanEvents, TransitionSpans};
-use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook};
+use super::value_line::{self, ValueLine, ValueLineEdit, ValueLineLook};
 use super::view::{TimelineLook, TimelineWords, time_axis};
 use super::{TimeAxis, label_palette};
 use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_time_except};
@@ -1172,6 +1172,8 @@ impl<'a> ClipLane<'a> {
     /// under the line.
     fn run_lines<C: Component>(&self, cx: &mut Cx<'_, C>, axis: &TimeAxis, look: &ClipLook, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
         if !self.tool.works_lines() {
+            // The lines have no parts now, so the release of a drag that runs would not reach it.
+            events.line = value_line::cancel_drag(cx, PressCancel::Removed);
             return;
         }
         for (owner, info, band) in self.value_lines(geometry) {
