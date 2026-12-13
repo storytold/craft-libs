@@ -139,13 +139,9 @@ fn clip_is_edit(mods: Mods) -> bool {
 }
 
 impl Strip<'_> {
-    /// Whether the text the platform sends with the press `input` stands for is a shortcut's own and belongs to no
-    /// field: Alt is held and the keymap binds the press or a hold to an enabled command (S-L177). A platform
-    /// sends its key's text with an Alt shortcut (Alt+Q on Linux). A bound Alt chord whose command is disabled does
-    /// nothing, so its text is typed, as Word types Option+Shift+-'s em dash where Collapse does not apply. A plain key's
-    /// text is typing, which a focused field or list takes before any shortcut (`route::holds_press`), and Cmd and Ctrl
-    /// chords type nothing.
-    fn shortcut_text(&self, input: &KeyInput) -> bool {
+    /// Whether an Alt press matches an enabled shortcut, including a hold. The menu bar yields to it.
+    /// Text ownership is recorded separately, with top-row Alt-only digits limited to their matching digit off macOS.
+    fn alt_shortcut(&self, input: &KeyInput) -> bool {
         input.mods.alt && (self.layout.candidates(input).iter().any(|chord| (self.bound)(chord)) || (self.hold_bound)(self.layout, input))
     }
 
@@ -174,7 +170,7 @@ impl Strip<'_> {
                 let claims = batch.claimed.len();
                 let menu_keys = batch.menu.len();
                 // Text an input method commits for the press is typing, whatever the press's chord binds.
-                let shortcut_text = self.shortcut_text(&input) && !arrival.ime_next;
+                let shortcut_text = self.alt_shortcut(&input) && !arrival.ime_next;
                 let kept = self.press(batch, key, &input, repeat, at);
                 // The canvas's Space keeps its text from every field, as a claim does.
                 let canvas = batch.presses.get(pushed).is_some_and(|press| press.canvas);
@@ -183,11 +179,21 @@ impl Strip<'_> {
                 // Off macOS, Ctrl folds into `cmd`, so Windows AltGr and Ctrl+Alt carry `cmd` with `alt`.
                 let ctrl_alt = input.mods.alt && (input.mods.ctrl || (self.os != Os::Mac && input.mods.cmd));
                 let non_typing_cmd = (input.mods.cmd || input.mods.ctrl) && !ctrl_alt && !arrival.ime_next;
+                let claimed = batch.claimed.len() > claims || canvas || batch.menu.len() > menu_keys;
+                // The raw fold already takes a digit hold's own digit. Other text it leaves beside the press
+                // remains typing, including after a hold becomes disabled and a paired single binding stays enabled.
+                let digit_only = !claimed
+                    && shortcut_text
+                    && self.os != Os::Mac
+                    && input.mods == Mods::ALT
+                    && input.physical.is_some_and(Key::is_digit)
+                    && input.typed.is_some_and(Key::is_digit);
                 batch.last_press = (!non_typing_cmd).then_some(LastPress {
                     input,
                     pressed: (batch.presses.len() > pushed).then_some(pushed),
                     // A mnemonic's text (a plain letter on the focused bar) is no field's typing.
-                    claimed: batch.claimed.len() > claims || canvas || shortcut_text || batch.menu.len() > menu_keys,
+                    claimed: claimed || shortcut_text,
+                    digit_only,
                 });
                 // The release key is kept for withheld presses too: the held-over rule matches repeats by it.
                 if let Some(press) = batch.presses.get_mut(pushed) {
@@ -237,7 +243,7 @@ impl Strip<'_> {
                     if let Some(physical) = last.input.physical.filter(|_| !alt.right) {
                         batch.learned.push((physical, last.input.mods, text.clone()));
                     }
-                    claimed = last.claimed;
+                    claimed = last.claims_text(&text);
                     if let Some(press) = last.pressed.and_then(|at| batch.presses.get_mut(at)) {
                         press.text = Some(batch.texts.len());
                     }
@@ -343,7 +349,7 @@ impl Strip<'_> {
         let lone = last.is_none() && !arrival.press_next;
         let mods = match last {
             None if lone => alt.last.unwrap_or(Mods::NONE),
-            Some(last) if !last.claimed && last.input.mods.alt => last.input.mods,
+            Some(last) if !last.claims_text(text) && last.input.mods.alt => last.input.mods,
             _ => return false,
         };
         if mods.cmd || mods.ctrl {
@@ -424,7 +430,7 @@ impl Strip<'_> {
             && (!self.menu_bar_without_alt || on_bar)
             && self.os != Os::Mac
             && key.is_letter()
-            && ((mods == Mods::ALT && !self.shortcut_text(input) && !self.app_shortcut(input)) || on_bar);
+            && ((mods == Mods::ALT && !self.alt_shortcut(input) && !self.app_shortcut(input)) || on_bar);
         let edit = self.edit_chords.iter().find(|(command, chord)| (self.edits)(*command) && self.layout.matches(chord, input, self.os));
         let egui_edit =
             self.edit_chords.iter().any(|(command, chord)| self.egui_edits.contains(*command) && self.layout.matches(chord, input, self.os));

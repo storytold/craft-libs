@@ -340,8 +340,16 @@ struct LastPress {
     input: KeyInput,
     /// Its place in `Batch::presses`, when the strip recorded it there.
     pressed: Option<usize>,
-    /// A claim took it: its text is the claim's too, so it reaches no field.
+    /// A claim, shortcut or mnemonic owns the text of this press.
     claimed: bool,
+    /// A digit shortcut owns only its matching digit text. Explicit claims still own all their text.
+    digit_only: bool,
+}
+
+impl LastPress {
+    fn claims_text(&self, text: &str) -> bool {
+        self.claimed && (!self.digit_only || (text.len() == 1 && text.chars().next().and_then(Key::from_char) == self.input.typed))
+    }
 }
 
 /// An Escape press the strip took as a scope escape.
@@ -566,7 +574,8 @@ pub(crate) fn register_hover_keys(ctx: &Context, id: Id, keys: HoverKeys) {
 #[cfg(feature = "suite")]
 pub(crate) mod hold_mnemonic_tests {
     use super::{MenuKey, take_menu_keys};
-    use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use crate::contract::Tracked;
+    use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandState, CommandStates, Scope};
     use crate::runtime::focus;
     use crate::runtime::frame::take_output;
     use crate::testing::focus::key_release;
@@ -615,6 +624,15 @@ pub(crate) mod hold_mnemonic_tests {
             frames.frame(vec![key_release(egui::Key::K, alt), egui::Event::ModifiersChanged(egui::Modifiers::NONE)], &mut show);
             frames.frame(vec![egui::Event::ModifiersChanged(alt), key_press(egui::Key::F, alt)], &mut show);
             assert!(seen.borrow().contains(&MenuKey::Letter('F')), "{os:?}: an unbound Alt letter must still reach the menu bar");
+            frames.frame(vec![key_release(egui::Key::F, alt), egui::Event::ModifiersChanged(egui::Modifiers::NONE)], &mut show);
+            let mut states = Tracked::new(CommandStates::new());
+            states.set(HELD, CommandState::new().enabled(false));
+            frames.commands(input.clone().states(&states));
+            frames.frame(vec![egui::Event::ModifiersChanged(alt), key_press(egui::Key::K, alt)], &mut show);
+            frames.advance(DELAY * 2.0);
+            frames.idle(2, &mut show);
+            assert!(take_output(&frames.ctx).fired.is_empty(), "{os:?}: a disabled hold cannot fire");
+            assert!(seen.borrow().contains(&MenuKey::Letter('K')), "{os:?}: a disabled hold leaves the menu mnemonic available");
         }
         Ok(())
     }

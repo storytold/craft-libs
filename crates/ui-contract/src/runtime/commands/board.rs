@@ -1361,16 +1361,12 @@ pub(crate) fn holder(ctx: &Context, chord: &Chord) -> Option<CommandRef> {
 }
 
 /// Whether a press of `chord` in `viewport` can run something: a command the window's keymap binds it to in a scope
-/// around the focus of the viewport's last pass, matched as the key stage matches a press outside typing, is enabled as
-/// that pass resolved it for a surface with no component of its own (the state a menu row shows). A binding in a scope
-/// that is not around the focus (a typing scope with no editor shown) runs nothing. Notes no reader.
+/// around the viewport's recorded focus, matched as the key stage matches a press outside typing, is enabled with
+/// the current external modal flag. A binding in a scope that is not around the focus (a typing scope with no editor
+/// shown) runs nothing. Notes no reader.
 pub(crate) fn runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bool {
-    let keys = with(ctx, |board| {
-        let chain = board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default();
-        board.key_scopes(&chain)
-    });
-    let Some(keys) = keys else { return false };
-    let enabled = |command: &CommandRef| resolve_from(ctx, command, None).0.enabled;
+    let Some((keys, from)) = key_scopes_at_focus(ctx, viewport) else { return false };
+    let enabled = |command: &CommandRef| with(ctx, |board| keys.reaches(board, command)) && resolve_from(ctx, command, Some(&from)).0.enabled;
     keys.matching(false, |active, outer| !matches!(keys.keymap.lookup_where(chord, false, active, outer, &enabled), craft_keymap::Lookup::None))
 }
 
@@ -1419,6 +1415,7 @@ pub(crate) fn hold_runs_now(ctx: &Context, viewport: ViewportId, layout: &Layout
 }
 
 fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<(KeyScopes, Vantage)> {
+    let external_modal = frame::external_modal_open(ctx);
     let focused = focus::record(ctx, viewport).focused;
     let unfocused = focused.is_none().then(|| {
         let layer = with(ctx, |board| board.key_layers.get(&viewport).copied()).filter(|&layer| overlay::is_open(ctx, layer));
@@ -1448,6 +1445,7 @@ fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<(KeyScopes
         };
         let keys = board.key_scopes(&chain)?;
         let mut from = board.here.clone();
+        from.external_modal = external_modal;
         match from.focused.iter_mut().find(|(at, _)| *at == viewport) {
             Some((_, focused)) => focused.clone_from(&chain),
             None => from.focused.push((viewport, chain.clone())),
@@ -2760,23 +2758,29 @@ pub(crate) fn end(ctx: &Context) {
 pub(crate) mod raw_focus_tests {
     use super::{
         AppCatalog, Chord, CommandChain, CommandDef, CommandInput, CommandRef, CommandScope, CommandState, Context, Dispatch, Layout, ModalRule,
-        Trigger, ViewportId, app_runs_now, chord_input, focus, hold_runs_now, install, register_instance, set_input, with,
+        Trigger, ViewportId, app_runs_now, chord_input, focus, hold_runs_now, install, register_instance, runs_now, set_input, with,
     };
     use crate::testing::trial;
 
     #[trial]
     fn raw_hold_eligibility_uses_recorded_instance_state() {
-        let result = raw_shortcut_eligibility(true);
+        let result = raw_shortcut_eligibility(true, false);
         assert!(result.is_ok(), "{result:?}");
     }
 
     #[trial]
     fn raw_app_eligibility_uses_recorded_instance_state() {
-        let result = raw_shortcut_eligibility(false);
+        let result = raw_shortcut_eligibility(false, true);
         assert!(result.is_ok(), "{result:?}");
     }
 
-    fn raw_shortcut_eligibility(hold: bool) -> Result<(), String> {
+    #[trial]
+    fn raw_keymap_eligibility_uses_recorded_instance_state() {
+        let result = raw_shortcut_eligibility(false, false);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    fn raw_shortcut_eligibility(hold: bool, app: bool) -> Result<(), String> {
         use crate::runtime::egui::memory::unique;
 
         let command = CommandRef::new("rawFocus.command");
@@ -2787,10 +2791,11 @@ pub(crate) mod raw_focus_tests {
         let trigger = if hold { Trigger::hold(chord) } else { Trigger::single(chord) };
         let def = CommandDef::new(command.clone(), "Command", scope.scope().ok_or("invalid scope")?)
             .with_modal(ModalRule::Declared)
-            .with_dispatch(if hold { Dispatch::Keymap } else { Dispatch::App })
+            .with_dispatch(if app { Dispatch::App } else { Dispatch::Keymap })
             .with_default(craft_keymap::Binding::new(trigger));
         let catalog = AppCatalog::new(vec![def], 1).map_err(|error| format!("{error:?}"))?;
-        set_input(&ctx, &CommandInput::new().catalog(catalog).holds(Some(0.3)));
+        let commands = CommandInput::new().catalog(catalog).holds(Some(0.3));
+        set_input(&ctx, &commands);
         let [a, b] = [unique("disabled"), unique("enabled")];
         for (id, enabled) in [(a, false), (b, true)] {
             register_instance(&ctx, scope, id);
@@ -2808,10 +2813,28 @@ pub(crate) mod raw_focus_tests {
             });
             let actual = if hold {
                 hold_runs_now(&ctx, ViewportId::ROOT, &Layout::default(), &chord_input(&chord))
-            } else {
+            } else if app {
                 app_runs_now(&ctx, ViewportId::ROOT, &chord)
+            } else {
+                runs_now(&ctx, ViewportId::ROOT, &chord)
             };
             assert_eq!(actual, enabled, "eligibility follows the recorded instance, hold={hold}");
+        }
+        // The raw hook sees the new frame input before `begin` refreshes the board.
+        for (stale, open) in [(true, false), (false, true), (false, false)] {
+            crate::runtime::frame::set_input(
+                &ctx,
+                crate::runtime::frame::FrameInput::new(Default::default()).commands(commands.clone()).external_modal(open),
+            );
+            with(&ctx, |board| board.here.external_modal = stale);
+            let actual = if hold {
+                hold_runs_now(&ctx, ViewportId::ROOT, &Layout::default(), &chord_input(&chord))
+            } else if app {
+                app_runs_now(&ctx, ViewportId::ROOT, &chord)
+            } else {
+                runs_now(&ctx, ViewportId::ROOT, &chord)
+            };
+            assert_eq!(actual, !open, "the current external modal controls eligibility, hold={hold}");
         }
         focus::with_viewport(&ctx, ViewportId::ROOT, |state| state.record.keys = Some(focus::KeyUse::of(crate::contract::Input::Editor)));
         assert!(!hold_runs_now(&ctx, ViewportId::ROOT, &Layout::default(), &chord_input(&chord)), "typing keeps its digits");
@@ -2824,8 +2847,10 @@ pub(crate) mod raw_focus_tests {
         let matches = || {
             if hold {
                 hold_runs_now(&ctx, ViewportId::ROOT, &Layout::default(), &chord_input(&chord))
-            } else {
+            } else if app {
                 app_runs_now(&ctx, ViewportId::ROOT, &chord)
+            } else {
+                runs_now(&ctx, ViewportId::ROOT, &chord)
             }
         };
         assert!(!matches(), "an unfocused key belongs to the window, not the old panel, hold={hold}");
