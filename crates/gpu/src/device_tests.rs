@@ -2,7 +2,7 @@
 
 use crate::device::drm::{self, DisplayCard, display_cards_in};
 use crate::device::linux::{Asked, Candidate, Why, choose};
-use crate::device::windows::{Dx12Adapter, choose_backends, dx12_compiler};
+use crate::device::windows::{Dx12Adapter, choose_backends, dx12_compiler, power_preference};
 use egui_wgpu::wgpu::{Backends, DeviceType, Dx12Compiler, PowerPreference};
 use std::fs;
 use std::path::Path;
@@ -40,6 +40,17 @@ fn dx12_compiles_with_fxc_unless_asked() {
     assert!(matches!(dx12_compiler(None), Dx12Compiler::Fxc));
     assert!(matches!(dx12_compiler(Some("bogus")), Dx12Compiler::Fxc));
     assert!(matches!(dx12_compiler(Some("dxc")), Dx12Compiler::DynamicDxc { .. }));
+}
+
+/// On Windows, default to `PowerPreference::None` (DXGI primary-display / OS Graphics Settings)
+/// instead of `HighPerformance` so hybrid-GPU laptops don't wake the discrete GPU at idle, while
+/// still honoring `WGPU_POWER_PREF` when explicitly set.
+#[test]
+fn windows_power_preference_defaults_to_none_unless_asked() {
+    assert_eq!(power_preference(None), PowerPreference::None);
+    assert_eq!(power_preference(Some(PowerPreference::HighPerformance)), PowerPreference::HighPerformance);
+    assert_eq!(power_preference(Some(PowerPreference::LowPower)), PowerPreference::LowPower);
+    assert_eq!(power_preference(Some(PowerPreference::None)), PowerPreference::None);
 }
 
 const AMD: (u32, u32, &str) = (0x1002, 0x1638, "0000:05:00.0");
