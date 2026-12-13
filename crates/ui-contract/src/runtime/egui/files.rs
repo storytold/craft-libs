@@ -24,6 +24,7 @@ pub(crate) struct Seen {
 
 #[derive(Default)]
 struct LiftedDrop(Option<Pos2>);
+impl crate::runtime::frame::Stored for LiftedDrop {}
 
 /// Retain a lifted drop's position alongside the files forwarded to the owner's input.
 pub(crate) fn note_lifted_drop(ctx: &Context, owner: ViewportId, at: Pos2) {

@@ -653,11 +653,11 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) -> Li
         };
         let mut buttons = Vec::new();
         queued.retain(|input| {
-            let Some(button) = input.button() else { return true };
-            if button.2 && !lifts.shown.iter().any(|lift| lift.window == input.window && lift.live(frame)) {
+            let Some((window, button, pressed)) = input.button() else { return true };
+            if pressed && !lifts.shown.iter().any(|lift| lift.window == window && lift.live(frame)) {
                 return false;
             }
-            buttons.push(button);
+            buttons.push((window, button, pressed));
             true
         });
         let mut queued: Vec<_> = queued.into_iter().map(|input| input.event).collect();
