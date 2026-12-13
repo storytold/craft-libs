@@ -341,6 +341,49 @@ fn a_dialog_that_closed_itself_shows_when_opened_again() {
     }
 }
 
+/// The host shows the first open dialog of an id. Another dialog of that id that closes, by a cancel or by a replacing
+/// open of its type, leaves the shown dialog's layers alone: the shown dialog stays on screen and keeps the focus.
+#[trial]
+fn closing_a_dialog_that_shares_the_shown_ones_id_keeps_its_focus() {
+    let (host, mut fixture) = unsaved_question(Os::Mac, CloseScope::Revert);
+    let id = host.borrow().open_dialogs()[0].id;
+    let revert = fixture.by_label("Revert").expect("Revert shows");
+    for _ in 0..6 {
+        if fixture.tree().focused_key() == revert.node {
+            break;
+        }
+        fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert_eq!(fixture.tree().focused_key(), revert.node, "Tab reaches Revert");
+    for replace in [false, true] {
+        host.borrow_mut().open(Shadow(id));
+        fixture.idle(4);
+        if replace {
+            host.borrow_mut().open(Shadow(id));
+        }
+        let ctx = fixture.ctx().clone();
+        assert!(host.borrow_mut().cancel::<Shadow>(&ctx));
+        fixture.idle(4);
+        assert!(host.borrow().is_open::<HostedUnsavedChangesDialog>(), "the shown dialog stays open (replace: {replace})");
+        assert_eq!(fixture.tree().focused_key(), revert.node, "Revert keeps the focus (replace: {replace})");
+    }
+}
+
+/// A dialog that shows nothing, under the id it is given.
+struct Shadow(DialogId);
+
+impl StackDialog for Shadow {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        self.0
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        None
+    }
+}
+
 /// Automation answers the recovery prompt through its `choice` field: Discard is reachable, Recover is refused while
 /// the document is blocked, and a value that is no answer is refused.
 #[trial]
