@@ -11,6 +11,7 @@ use egui::epaint::{ColorMode, Mesh, TessellationOptions, Tessellator};
 use egui::{Color32, Pos2, Rect, Shape, vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 fn view() -> CanvasView {
     CanvasView::new(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0)), Point::new(200.0, 150.0), 1.0)
@@ -130,6 +131,46 @@ fn spiked_path() -> BezPath {
     path.line_to(SPIKED[2]);
     path.close_path();
     path
+}
+
+#[trial]
+fn a_shared_hover_path_reuses_its_mesh_until_the_path_view_or_colour_changes() {
+    let centre = Point::new(2000.0, 2000.0);
+    let path = craft_behavior::kurbo::Affine::translate((1800.0, 1850.0)) * spiked_path();
+    let state = Rc::new(RefCell::new((Arc::new(path), centre, RED)));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let (path, centre, color) = &*shown.borrow();
+        let view = CanvasView::new(ui.available_rect_before_wrap(), *centre, ZOOM);
+        let _ = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(view).show(ui, |ui, body| {
+            let _ = HoverOutline::new("Object", Some(HoverShape::SharedPath(Arc::clone(path)))).color(DataColor::new(*color)).show_at(ui, body.rect);
+        });
+    });
+    let mesh = |fixture: &mut Fixture, color| {
+        fixture
+            .frame_shapes()
+            .into_iter()
+            .find_map(|shape| match shape {
+                Shape::Mesh(mesh) if mesh.vertices.iter().any(|vertex| vertex.color == color) => Some(mesh),
+                _ => None,
+            })
+            .expect("the hover path paints its layer colour")
+    };
+    fixture.settle();
+    let first = mesh(&mut fixture, RED);
+    assert!(Arc::ptr_eq(&first, &mesh(&mut fixture, RED)), "the same hover and view share the mesh");
+
+    state.borrow_mut().0 = Arc::new(rect_path(Point::new(1980.0, 1990.0), 30.0, 20.0));
+    let reshaped = mesh(&mut fixture, RED);
+    assert_ne!(first.calc_bounds(), reshaped.calc_bounds(), "a new path moves the painted outline");
+
+    state.borrow_mut().1.x += 12.0;
+    let panned = mesh(&mut fixture, RED);
+    assert!(panned.calc_bounds().left() < reshaped.calc_bounds().left(), "panning moves the reused geometry to the new view");
+
+    state.borrow_mut().2 = Color32::BLUE;
+    let recolored = mesh(&mut fixture, Color32::BLUE);
+    assert_eq!(panned.calc_bounds(), recolored.calc_bounds(), "changing the layer colour keeps the outline geometry");
 }
 
 /// The shapes of one frame of `paint` on a canvas that shows the document unscaled.
