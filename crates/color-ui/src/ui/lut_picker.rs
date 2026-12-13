@@ -331,6 +331,8 @@ impl Component for LutPicker<'_> {
             match event.value() {
                 Some(Row::Load) => self.load_asked |= matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }),
                 Some(Row::Choice(_)) => adopted.push(event.clone()),
+                // Escape closing the list puts the value back: the preview it showed ends with it.
+                None if matches!(event, EditEvent::Cancel { .. }) => adopted.push(event.clone()),
                 None => {}
             }
         }
