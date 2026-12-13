@@ -327,6 +327,36 @@ fn a_start_that_hung_in_its_window_moves_on_from_its_mode() {
 
 #[cfg(all(windows, not(target_arch = "x86")))]
 #[test]
+fn begin_keeps_gl_private_until_the_recovery_probe_passes() {
+    let dir = temp_dir("gl-begin");
+    let path = dir.join(STATE_FILE);
+    write_atomic(&path, &state_json(Saved { mode: Mode::Dx12, failures: 1 })).expect("saved DX12 failure");
+    let dx = Start::begin_at(Some(&dir), false, None, NOW, 32, V);
+    assert_eq!(dx.mode(), Mode::Dx12);
+    let mut start = Start::begin_at(Some(&dir), false, None, NOW + DEATH_WINDOW.as_secs(), 33, V);
+    assert_eq!(start.mode(), Mode::Software, "a caller skipping choose may safely apply this mode");
+    let (seen, test) = counting(|_| Outcome::Passed(Report::default()));
+    assert_eq!(choose_with(&mut start, false, Path::new("app"), "GPU 1.0", test), Ok(()));
+    assert_eq!(*seen.borrow(), [Mode::OpenGl]);
+    assert_eq!(start.mode(), Mode::OpenGl);
+    start.confirm();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(all(windows, not(target_arch = "x86")))]
+#[test]
+fn skipping_the_probe_confirms_the_software_mode_that_actually_painted() {
+    let dir = temp_dir("gl-skipped");
+    let start = Start::begin_at(Some(&dir), false, Some(Mode::OpenGl), NOW, 34, V);
+    assert_eq!(start.mode(), Mode::Software);
+    start.confirm();
+    let saved = read_small(&dir.join(STATE_FILE)).and_then(|s| parse_state(&s));
+    assert_eq!(saved.map(|s| s.mode), Some(Mode::Software));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(all(windows, not(target_arch = "x86")))]
+#[test]
 fn a_window_retry_tracks_the_gl_hang_until_the_window_paints() {
     let dir = temp_dir("gl-retry");
     let mut start = Start::begin_at(Some(&dir), false, None, NOW, 31, V);
@@ -350,8 +380,10 @@ fn a_window_retry_tracks_the_gl_hang_until_the_window_paints() {
 fn opengl_without_a_data_folder_still_needs_a_passing_child() {
     let exe = Path::new("app");
     let mut forced = Start::begin_at(None, false, Some(Mode::OpenGl), NOW, 21, V);
+    assert_eq!(forced.mode(), Mode::Software);
     let (seen, test) = counting(|_| Outcome::NotRun("access denied".into()));
     assert!(choose_with(&mut forced, true, exe, "", test).is_err());
+    assert_eq!(forced.mode(), Mode::Software);
     assert_eq!(*seen.borrow(), [Mode::OpenGl]);
     assert_eq!(forced.failed()[0].0, Mode::OpenGl);
 
@@ -408,7 +440,11 @@ fn saved_software_survives_an_upgrade_until_reset_then_gl_wins_before_warp() {
     assert_eq!(choose_with(&mut reset, true, exe, "", test), Ok(()));
     assert_eq!(*seen.borrow(), [Mode::Default, Mode::Dx12, Mode::OpenGl]);
     reset.confirm();
-    let again = Start::begin_at(Some(&dir), false, None, NOW + 3, 23, V);
+    let mut again = Start::begin_at(Some(&dir), false, None, NOW + 3, 23, V);
+    assert_eq!(again.mode(), Mode::Software);
+    let (seen, test) = counting(|_| Outcome::Failed(Report::default()));
+    assert_eq!(choose_with(&mut again, false, exe, "", test), Ok(()));
+    assert!(seen.borrow().is_empty(), "reuse a matching successful GL probe");
     assert_eq!(again.mode(), Mode::OpenGl);
     again.finish();
     let _ = std::fs::remove_dir_all(&dir);

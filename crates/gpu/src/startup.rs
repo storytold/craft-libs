@@ -275,6 +275,9 @@ pub struct Start {
     /// Keep the launch profile for a later window-only failure after a successful probe.
     #[cfg(all(windows, not(target_arch = "x86")))]
     child_args: Option<Vec<OsString>>,
+    /// A saved or requested GL candidate is unsafe to expose before the probe succeeds.
+    #[cfg(all(windows, not(target_arch = "x86")))]
+    gl_verified: bool,
     /// [`STATE_FILE`]; `None` without a data folder or with `WGPU_BACKEND` set.
     state: Option<PathBuf>,
     /// This start's attempt file (with `state`).
@@ -310,6 +313,8 @@ impl Start {
                 explicit_backend,
                 #[cfg(all(windows, not(target_arch = "x86")))]
                 child_args: None,
+                #[cfg(all(windows, not(target_arch = "x86")))]
+                gl_verified: false,
                 state: None,
                 attempt: None,
                 mode: forced.unwrap_or(Mode::Default),
@@ -361,6 +366,8 @@ impl Start {
             explicit_backend,
             #[cfg(all(windows, not(target_arch = "x86")))]
             child_args: None,
+            #[cfg(all(windows, not(target_arch = "x86")))]
+            gl_verified: false,
             state: Some(state),
             attempt: None,
             mode: next.mode,
@@ -382,8 +389,13 @@ impl Start {
         self
     }
 
-    /// The mode selected for this launch.
+    /// The mode safe to apply to the window. Until [`probe::choose`] verifies a
+    /// Windows GL candidate, callers that skip probing get software instead.
     pub fn mode(&self) -> Mode {
+        #[cfg(all(windows, not(target_arch = "x86")))]
+        if self.mode == Mode::OpenGl && !self.gl_verified && !self.explicit_backend {
+            return Mode::Software;
+        }
         self.mode
     }
 
@@ -424,12 +436,13 @@ impl Start {
         error: &str,
         #[cfg(all(windows, not(target_arch = "x86")))] check_opengl: impl FnOnce(Option<&[OsString]>) -> Result<(), String>,
     ) -> bool {
-        self.failed.push((self.mode, error.to_string()));
+        let current = self.mode();
+        self.failed.push((current, error.to_string()));
         if cfg!(all(windows, not(target_arch = "x86"))) && self.explicit_backend {
             return false;
         }
         let tried: Vec<Mode> = self.failed.iter().map(|(m, _)| *m).collect();
-        let Some(next) = next_untried(LADDER, self.mode, &tried) else {
+        let Some(next) = next_untried(LADDER, current, &tried) else {
             return false;
         };
         // The headless probe can pass and the real surface still fail. Don't
@@ -443,11 +456,11 @@ impl Start {
             self.switch_to(next);
             return true;
         }
-        log::warn!("graphics mode {} failed to start; trying {}", self.mode.name(), next.name());
+        log::warn!("graphics mode {} failed to start; trying {}", current.name(), next.name());
         self.switch_to(next);
         #[cfg(all(windows, not(target_arch = "x86")))]
         if next == Mode::OpenGl {
-            probe::open_retry_record(self);
+            probe::accept_retry(self);
         }
         true
     }
@@ -485,7 +498,7 @@ impl Start {
         if self.reset.load(Ordering::Relaxed) {
             return;
         }
-        let ok = Saved { mode: self.mode, failures: 0 };
+        let ok = Saved { mode: self.mode(), failures: 0 };
         if read_small(state).and_then(|t| parse_state(&t)) != Some(ok) {
             self.save(state, ok);
         }
@@ -499,7 +512,7 @@ impl Start {
         }
         // Nor was it a hang.
         if let Some(dir) = self.folder() {
-            probe::close_record(dir, self.mode);
+            probe::close_record(dir, self.mode());
         }
     }
 
