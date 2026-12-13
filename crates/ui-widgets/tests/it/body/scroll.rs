@@ -4,9 +4,9 @@
 use craft_behavior::{ColumnWidth, PartKey};
 use craft_theme::Size;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, ContainerProps, MemoProps, MemoView, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft_ui::contract::{Bind, ContainerProps, MemoProps, MemoView, Props as _, RowAlign, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
 use craft_ui::display::Text;
-use craft_ui::layout_components::Grid;
+use craft_ui::layout_components::{Grid, Row};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusTarget, request};
@@ -376,33 +376,100 @@ fn a_visible_lazy_cell_can_make_a_grid_stack_during_the_width_probe() {
 /// row must preserve the stacked layout until the cell comes into view at its new position.
 #[trial]
 fn a_wide_lazy_cell_stays_reachable_after_its_grid_stacks() {
-    scrolling_a_grid_with_a_wide_lazy_cell(None);
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::None);
 }
 
 #[trial]
 fn changing_density_discards_a_hidden_grid_cells_old_width() {
-    scrolling_a_grid_with_a_wide_lazy_cell(Some(|frames| frames.root(RootEnv::new().density(Size::Comfortable))));
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::Style {
+        change: |frames| frames.root(RootEnv::new().density(Size::Comfortable)),
+        narrows: true,
+    });
 }
 
 #[trial]
 fn changing_fonts_discards_a_hidden_grid_cells_old_width() {
-    scrolling_a_grid_with_a_wide_lazy_cell(Some(|frames| {
-        let mut definitions = frames.ctx.fonts(|fonts| fonts.definitions().clone());
-        definitions.families.insert(egui::FontFamily::Name("grid width trial".into()), Vec::new());
-        frames.ctx.set_fonts(definitions);
-        // A direct egui change leaves the outer body's style key alone. Run its next
-        // sizing pass without clearing the lazy cell's retained width.
-        craft_ui::testing::forget_measurements(&frames.ctx);
-    }));
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::Style {
+        change: |frames| {
+            let mut definitions = frames.ctx.fonts(|fonts| fonts.definitions().clone());
+            definitions.families.insert(egui::FontFamily::Name("grid width trial".into()), Vec::new());
+            frames.ctx.set_fonts(definitions);
+            // A direct egui change leaves the outer body's style key alone. Run its next
+            // sizing pass without clearing the lazy cell's retained width.
+            craft_ui::testing::forget_measurements(&frames.ctx);
+        },
+        narrows: true,
+    });
 }
 
-fn scrolling_a_grid_with_a_wide_lazy_cell(change_style: Option<fn(&mut Frames)>) {
+#[trial]
+fn changing_density_keeps_a_grid_stacked_when_its_hidden_cell_is_still_wide() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::Style {
+        change: |frames| frames.root(RootEnv::new().density(Size::Comfortable)),
+        narrows: false,
+    });
+}
+
+#[trial]
+fn a_lazy_cell_that_narrows_in_its_stacked_row_lets_the_grid_unstack() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::NarrowInView);
+}
+
+/// A hidden child still reserves its known width for the wrapping text beside it in a SpaceBetween row.
+#[trial]
+fn space_between_sizing_reserves_the_width_of_its_hidden_lazy_child() {
+    let text = Cell::new(Rect::NOTHING);
+    let lazy_visible = Cell::new(false);
+    let paragraph = "topic ".repeat(19);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("spaced_lazy_row").show(ui, |ui, _| {
+                if !ui.is_sizing_pass() {
+                    lazy_visible.set(false);
+                }
+                Row::new().align(RowAlign::SpaceBetween).fill_width().show(ui, |ui, _| {
+                    let first = Text::new(paragraph.clone()).show(ui);
+                    if !ui.is_sizing_pass() {
+                        text.set(first.rect);
+                    }
+                    craft_ui::contract::Lazy::new("spaced", LINE.y).show(ui, |ui| {
+                        Block::new(Vec2::new(HUNDRED, LINE.y)).show(ui);
+                        if !ui.is_sizing_pass() {
+                            lazy_visible.set(true);
+                        }
+                    });
+                });
+                for _ in 0..4 {
+                    Block::new(Vec2::new(LINE.x, HUNDRED)).show(ui);
+                }
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.frame(vec![], &mut show);
+    let visible = text.get();
+    assert!(lazy_visible.get(), "the row first measures the lazy child in view");
+    wheel_at(&mut frames, ORIGIN + VIEW / 2.0, -BIG_STEP, &mut show);
+    assert!(!lazy_visible.get(), "scrolling carries the lazy child out of view");
+    craft_ui::testing::forget_measurements(&frames.ctx);
+    frames.frame(vec![], &mut show);
+    assert!(text.get().width() <= visible.width() + SAME, "the lazy child's width stays reserved: {visible:?} to {:?}", text.get());
+}
+
+enum WideCellChange {
+    None,
+    Style { change: fn(&mut Frames), narrows: bool },
+    NarrowInView,
+}
+
+fn scrolling_a_grid_with_a_wide_lazy_cell(change: WideCellChange) {
     const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content; 3];
     let first = Cell::new(Rect::NOTHING);
     let second = Cell::new(Rect::NOTHING);
     let wide = Cell::new(Rect::NOTHING);
     let view = Cell::new(Rect::NOTHING);
     let wide_width = Cell::new(VIEW.x * 0.7);
+    let narrow_seen = Cell::new(false);
     let mut show = |ui: &mut Ui| {
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
             Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("stacked_lazy_grid").show(ui, |ui, cx| {
@@ -417,6 +484,9 @@ fn scrolling_a_grid_with_a_wide_lazy_cell(change_style: Option<fn(&mut Frames)>)
                                 let rect = Block::new(Vec2::new(wide_width.get(), HUNDRED)).show(ui).rect;
                                 if !ui.is_sizing_pass() {
                                     wide.set(rect);
+                                    if rect.width() < VIEW.x * 0.7 {
+                                        narrow_seen.set(true);
+                                    }
                                 }
                             });
                         } else {
@@ -449,12 +519,19 @@ fn scrolling_a_grid_with_a_wide_lazy_cell(change_style: Option<fn(&mut Frames)>)
     assert!(stacked(), "the grid stays stacked after scrolling past the old row: {:?}, {:?}", first.get(), second.get());
     assert!(!wide.get().is_finite(), "the stacked row does not run while it is still below the viewport");
 
-    if let Some(change_style) = change_style {
-        wide_width.set(VIEW.x / 4.0);
-        change_style(&mut frames);
+    if let WideCellChange::Style { change, narrows } = change {
+        if narrows {
+            wide_width.set(VIEW.x / 4.0);
+        }
+        change(&mut frames);
         frames.frame(vec![], &mut show);
         let (a, b) = (first.get(), second.get());
-        assert!(a.is_finite() && b.is_finite() && b.left() >= a.right(), "the old width no longer keeps the grid stacked: {a:?} and {b:?}");
+        assert!(a.is_finite() && b.is_finite(), "both cells have positions: {a:?} and {b:?}");
+        if narrows {
+            assert!(b.left() >= a.right(), "the old width no longer keeps the grid stacked: {a:?} and {b:?}");
+        } else {
+            assert!(stacked(), "the hidden cell still needs the stacked layout: {a:?} and {b:?}");
+        }
         return;
     }
 
@@ -468,6 +545,15 @@ fn scrolling_a_grid_with_a_wide_lazy_cell(change_style: Option<fn(&mut Frames)>)
         }
     }
     assert!(reached, "the wide cell runs in its stacked row as it scrolls into view");
+    if matches!(change, WideCellChange::NarrowInView) {
+        wide_width.set(VIEW.x / 4.0);
+        frames.frame(vec![], &mut show);
+        assert!(narrow_seen.get(), "a visible pass sees the cell at its narrower width");
+        craft_ui::testing::forget_measurements(&frames.ctx);
+        frames.frame(vec![], &mut show);
+        let (a, b) = (first.get(), second.get());
+        assert!(a.is_finite() && b.is_finite() && b.left() >= a.right(), "the narrower cell allows the columns to fit side by side: {a:?}, {b:?}");
+    }
 }
 
 /// Regression: a Lazy card that fills its grid cell took the cell the row's kept measure gave it, so content that grew

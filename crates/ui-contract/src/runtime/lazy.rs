@@ -202,12 +202,46 @@ pub(crate) struct GridWidthTrack {
     pub(crate) style: EnvKey,
 }
 
+impl GridWidthTrack {
+    fn same_cell(self, other: Self) -> bool {
+        (self.grid, self.column, self.columns) == (other.grid, other.column, other.columns)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum GridRun {
+    Width { track: GridWidthTrack, least: bool },
+    Layout(Id),
+}
+
+pub(crate) enum GridWidth {
+    Unknown,
+    Remembered(f32),
+    Refresh,
+}
+
 #[derive(Clone)]
 struct GridMinimum {
     track: GridWidthTrack,
     key: Key,
     fonts: FontCacheRevision,
     width: f32,
+    refresh: bool,
+}
+
+impl GridMinimum {
+    fn note_narrower(&mut self, run: GridRun, measured: Measured, previous: Option<Measured>) {
+        let same_place = match run {
+            GridRun::Width { track, .. } => track == self.track,
+            GridRun::Layout(grid) => grid == self.track.grid,
+        };
+        let width = measured.size.x + 0.5;
+        if same_place && self.key == measured.key && width < self.width && previous.is_none_or(|before| width < before.size.x) {
+            // A fitted layout can report a smaller width than its content's least. Ask the original track
+            // to measure again without replacing its least with a fitted width.
+            self.refresh = true;
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -679,14 +713,31 @@ pub(crate) fn decide(
     })
 }
 
-/// The minimum width already measured for this content in the Grid's track under the same style and fonts.
-pub(crate) fn grid_minimum(ctx: &Context, id: Id, key: Key, track: GridWidthTrack) -> Option<f32> {
-    let minimum = with(ctx, |store, _, _| {
+/// The previous minimum keeps an ordinary sweep short enough to ask for a least probe. Only the probe
+/// can use it as a current constraint, and it measures the cell again when the inputs have changed.
+pub(crate) fn grid_width(ctx: &Context, id: Id, key: Key, track: GridWidthTrack, least: bool) -> GridWidth {
+    let cached = with(ctx, |store, _, _| {
         let minimum = store.entries.get(&id)?.grid_minimum.as_ref()?;
-        (minimum.key == key && minimum.track == track).then(|| minimum.clone())
-    })?;
-    let fonts = ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used());
-    (minimum.fonts == fonts).then_some(minimum.width)
+        minimum.track.same_cell(track).then(|| minimum.clone())
+    });
+    let Some(minimum) = cached else { return GridWidth::Unknown };
+    if least
+        && (minimum.refresh
+            || minimum.track != track
+            || minimum.key != key
+            || minimum.fonts != ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used()))
+    {
+        if matches!(key, Key::Memo(..)) {
+            with(ctx, |store, _, _| {
+                if let Some(entry) = store.entries.get_mut(&id) {
+                    entry.measures.clear();
+                }
+            });
+        }
+        GridWidth::Refresh
+    } else {
+        GridWidth::Remembered(minimum.width)
+    }
 }
 
 /// The promoted view took a different footprint. Measure it on the wrapping row's replacement pass.
@@ -708,12 +759,21 @@ pub(crate) fn shown(
     sizing: bool,
     (measured, handed): (Measured, Handed),
     registered: Option<Transcript>,
-    grid_track: Option<(GridWidthTrack, bool)>,
+    grid: Option<GridRun>,
 ) {
-    let grid_track = grid_track.map(|(track, minimum)| (track, minimum.then(|| ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used()))));
+    let minimum = match grid {
+        Some(GridRun::Width { track, least: true }) => Some(GridMinimum {
+            track,
+            key: measured.key,
+            fonts: ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used()),
+            width: measured.size.x,
+            refresh: false,
+        }),
+        _ => None,
+    };
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(owner, id, frame);
-        entry.sizes[usize::from(!sizing)] = Some(measured);
+        let previous = entry.sizes[usize::from(!sizing)].replace(measured);
         if sizing {
             entry.measure_wrap_in = None;
             entry.measuring_pass = pass_nr;
@@ -722,16 +782,10 @@ pub(crate) fn shown(
                 entry.keep_measure(measured, handed, pass_nr);
             }
         }
-        if let Some((track, fonts)) = grid_track {
-            if let Some(fonts) = fonts {
-                entry.grid_minimum = Some(GridMinimum { track, key: measured.key, fonts, width: measured.size.x });
-            } else if entry
-                .grid_minimum
-                .as_ref()
-                .is_some_and(|cached| cached.key == measured.key && cached.track == track && cached.width > measured.size.x)
-            {
-                entry.grid_minimum = None;
-            }
+        if let Some(minimum) = minimum {
+            entry.grid_minimum = Some(minimum);
+        } else if let Some((run, minimum)) = grid.zip(entry.grid_minimum.as_mut()) {
+            minimum.note_narrower(run, measured, previous);
         }
         if let Some(registered) = registered {
             entry.focus = Arc::new(registered);

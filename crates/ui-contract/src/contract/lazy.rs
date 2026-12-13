@@ -84,8 +84,15 @@ impl Lazy {
         }
     }
 
-    fn grid_width_track(&self, ctx: &egui::Context, env: &Env, sizing: bool, view: Option<lazy::View>) -> Option<lazy::GridWidthTrack> {
-        if sizing && self.culls && view.is_some() { crate::layout::body::grid_width_track(ctx, env) } else { None }
+    fn grid_run(&self, ctx: &egui::Context, env: &Env, (sizing, real): (bool, bool), view: Option<lazy::View>) -> Option<lazy::GridRun> {
+        let grid = env.grid.filter(|_| self.culls && view.is_some())?;
+        if real {
+            Some(lazy::GridRun::Layout(grid))
+        } else if sizing {
+            crate::layout::body::grid_width_track(ctx, env).map(|track| lazy::GridRun::Width { track, least: env.least })
+        } else {
+            None
+        }
     }
 
     /// The one runner of a `Lazy` child and a memoized view (`MemoView`), named `name` in the count trials: runs `add`,
@@ -124,7 +131,7 @@ impl Lazy {
         // holds, so a line of another height runs it.
         let (row, wrap_line) = if memo { (centered_grid_row(ui, &env), crate::layout::view_line(ui, &env, id)) } else { (None, None) };
         let owner = view.map(|view| view.owner);
-        let grid_track = self.grid_width_track(&ctx, &env, sizing, view);
+        let grid = self.grid_run(&ctx, &env, (sizing, real), view);
         // A run around this one that is replayed later keeps the child's entry.
         replay::journal(&ctx, || (owner, id), |ctx, &(owner, id)| lazy::keep(ctx, owner, id));
         let mut planned_wrap = None;
@@ -147,10 +154,10 @@ impl Lazy {
                     down_by(ui, bounds, (height - centered.height) / 2.0).intersects(view.rect.intersect(clip))
                 })
             };
-            match lazy::decide(&ctx, id, &view, at, sizing, estimate, wrapping_line_visible) {
+            let decision = lazy::decide(&ctx, id, &view, at, sizing, estimate, wrapping_line_visible);
+            match grid_probe_decision(&ctx, (id, key), grid, decision) {
                 Decision::Run(planned) => planned_wrap = planned,
                 Decision::Skip(size) => {
-                    let size = grid_probe_size(&ctx, &env, (id, key), grid_track, size);
                     let (slot, reported) = skipped_slot(&ctx, id, size, wrap_line.and_then(|line| line.height).filter(|_| real));
                     let took = place_skipped(ui, &env, (id, memo), view_rect(ui, &env, available, slot), (size, reported.y));
                     if real {
@@ -297,7 +304,7 @@ impl Lazy {
             let registered = real.then(|| record.as_ref().map_or_else(|| focus::transcript(&ctx, mark), |record| record.focus.clone()));
             let measured =
                 lazy::Measured { size: rect.size(), key: stored_key, room: available, flow: place.flow, fills, content_fills, content_facts };
-            lazy::shown(&ctx, owner, id, sizing, (measured, handed), registered, grid_track.map(|track| (track, env.least)));
+            lazy::shown(&ctx, owner, id, sizing, (measured, handed), registered, grid);
         }
         if let Some(view) = view
             && real
@@ -348,12 +355,28 @@ fn replay_kept_run(
     }
 }
 
-/// A skipped Grid cell contributes its measured minimum width to a width probe. It also keeps
-/// that width as a floor in the ordinary sweep, so scrolling cannot drop a stack constraint.
-fn grid_probe_size(ctx: &egui::Context, env: &Env, (id, key): (egui::Id, Key), track: Option<lazy::GridWidthTrack>, size: Vec2) -> Vec2 {
-    let minimum = track.and_then(|track| lazy::grid_minimum(ctx, id, key, track));
-    let width = if env.least && env.grid.is_some() { minimum.unwrap_or(0.0) } else { minimum.map_or(size.x, |width| width.max(size.x)) };
-    Vec2::new(width, size.y)
+/// A skipped cell contributes its remembered minimum in an intrinsic Grid track. A least probe refreshes an
+/// obsolete minimum instead of dropping the constraint. Other layouts keep the child's ordinary extent.
+fn grid_probe_decision(ctx: &egui::Context, (id, key): (egui::Id, Key), grid: Option<lazy::GridRun>, decision: Decision) -> Decision {
+    let (Some(lazy::GridRun::Width { track, least }), Decision::Skip(size)) = (grid, decision) else { return decision };
+    let width = match lazy::grid_width(ctx, id, key, track, least) {
+        lazy::GridWidth::Unknown => {
+            if least {
+                0.0
+            } else {
+                size.x
+            }
+        }
+        lazy::GridWidth::Remembered(width) => {
+            if least {
+                width
+            } else {
+                size.x.max(width)
+            }
+        }
+        lazy::GridWidth::Refresh => return Decision::Run(None),
+    };
+    Decision::Skip(Vec2::new(width, size.y))
 }
 
 /// The extent a child out of view takes: `size`, or, in a real run on a wrapping row's line of `line_height`, the
