@@ -146,3 +146,47 @@ fn host_clipboard_unavailable_falls_back_to_request_paste() {
     assert_eq!(delivered[0].paste_at, Some(point));
     assert_eq!(delivered[0].pasted.as_ref().and_then(|content| content.text.as_deref()), Some("fallback"));
 }
+
+#[trial]
+fn direct_host_paste_clears_previous_pending_paste_request() {
+    use craft_platform::clipboard::{Clipboard, MemoryClipboard};
+    use craft_ui::runtime::commands::{ClipItem, ClipboardHandle};
+
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().clipboard(Clipboard::new(MemoryClipboard::default()))).expect("the runtime installs once");
+    let mut show = |_: &mut Ui| {};
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx);
+
+    ClipboardHandle::of(&frames.ctx).put(&[ClipItem::Text("".into())]);
+    let point_a = egui::pos2(10.0, 20.0);
+    let mut output = frames.ctx.run_ui(Default::default(), |ui| {
+        craft_ui::runtime::commands::request_paste_at(ui.ctx(), point_a);
+    });
+    output.textures_delta.clear();
+    let requested_egui = output.viewport_output.values().any(|vp| vp.commands.contains(&egui::ViewportCommand::RequestPaste));
+    assert!(requested_egui, "empty host clipboard should fall back to ViewportCommand::RequestPaste");
+
+    ClipboardHandle::of(&frames.ctx).put(&[ClipItem::Text("from host".into())]);
+    let point_b = egui::pos2(80.0, 120.0);
+    let mut output = frames.ctx.run_ui(Default::default(), |ui| {
+        craft_ui::runtime::commands::request_paste_at(ui.ctx(), point_b);
+    });
+    output.textures_delta.clear();
+    let requested_egui = output.viewport_output.values().any(|vp| vp.commands.contains(&egui::ViewportCommand::RequestPaste));
+    assert!(!requested_egui, "nonempty host clipboard should deliver directly without RequestPaste");
+
+    frames.idle(1, &mut show);
+    let delivered: Vec<_> = take_output(&frames.ctx).fired.into_iter().filter(|fired| fired.pasted.is_some()).collect();
+    assert_eq!(delivered.len(), 1, "expected one direct delivery: {delivered:?}");
+    assert_eq!(delivered[0].paste_at, Some(point_b));
+    assert_eq!(delivered[0].pasted.as_ref().and_then(|content| content.text.as_deref()), Some("from host"));
+
+    frames.frame(vec![Event::Paste("delayed".into())], &mut show);
+    let mut later = Vec::new();
+    for _ in 0..3 {
+        later.extend(take_output(&frames.ctx).fired.into_iter().filter(|fired| fired.pasted.is_some()));
+        frames.idle(1, &mut show);
+    }
+    assert!(later.iter().all(|fired| fired.paste_at != Some(point_a)), "delayed paste must not deliver to the superseded point: {later:?}");
+}
