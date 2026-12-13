@@ -112,11 +112,13 @@ impl<'a> BlendIfBar<'a> {
             }
             let named = |handle: &str| Label::from(craft_i18n::fmt(words.handle.as_str(), &[("handle", handle), ("layer", label.as_str())]));
             let ordered = |below, above| Order::between(below, above, 0.0);
+            // Each pair orders only within itself: the black handles may pass the white ones, as
+            // in Photoshop, where the two sliders move freely from 0 to 255.
             let thumbs = [
-                Thumb::new(named(words.black_low.as_str())).face(gray(BLACK_FACE)).split().order(ordered(None, Some(2))),
-                Thumb::new(named(words.black_high.as_str())).face(gray(BLACK_FACE)).order(ordered(Some(0), Some(2))),
-                Thumb::new(named(words.white_low.as_str())).face(gray(WHITE_FACE)).split().order(ordered(Some(1), None)),
-                Thumb::new(named(words.white_high.as_str())).face(gray(WHITE_FACE)).order(ordered(Some(1), None)),
+                Thumb::new(named(words.black_low.as_str())).face(gray(BLACK_FACE)).split().order(ordered(None, Some(1))),
+                Thumb::new(named(words.black_high.as_str())).face(gray(BLACK_FACE)).order(ordered(Some(0), None)),
+                Thumb::new(named(words.white_low.as_str())).face(gray(WHITE_FACE)).split().order(ordered(None, Some(3))),
+                Thumb::new(named(words.white_high.as_str())).face(gray(WHITE_FACE)).order(ordered(Some(2), None)),
             ];
             let ramp = [gray(0), gray(255)];
             let shown = ThumbRow::new(Bind::bound(&mut row), LEVELS)

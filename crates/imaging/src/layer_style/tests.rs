@@ -345,3 +345,12 @@ fn moving_at_the_end_of_a_kind_or_an_unknown_effect_changes_nothing() {
     assert!(!lone.move_instance(EffectId(1), -1) && !lone.move_instance(EffectId(1), 1));
     assert_eq!(lone.style, before, "an only effect of its kind moves nowhere");
 }
+
+// photocraft#23998: `ordered` keeps each Blend If pair in order and leaves the pairs free of
+// each other, as Photoshop's two sliders move freely over 0..255.
+#[trial]
+fn blend_if_ordered_keeps_each_pair_in_order_and_the_pairs_free() {
+    assert_eq!(BlendIfRange::ordered([100, 200, 50, 150]), BlendIfRange([100, 200, 50, 150]), "crossing pairs stay");
+    assert_eq!(BlendIfRange::ordered([200, 100, 150, 50]), BlendIfRange([200, 200, 150, 150]), "each high rises to its low");
+    assert_eq!(BlendIfRange::ordered([0, 0, 255, 255]), BlendIfRange::FULL);
+}

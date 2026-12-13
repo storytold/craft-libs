@@ -771,14 +771,19 @@ impl<'r, const N: usize> Layout<'r, N> {
     }
 
     /// `press` on a split thumb whose halves coincide, drawn as one triangle at `xs`, as a press on the half on the
-    /// side of the tip where `x` is: the low half toward the lower values. Other presses are as they are.
+    /// side of the tip where `x` is: the low half toward the lower values. The same for two thumbs that merely
+    /// sit on one level (`Press::Either` of non-partners, a Blend If black high on its white low): the half under
+    /// the pointer is the one taken, so dragging it either way keeps it, instead of the drag direction handing
+    /// the press to the other thumb. Other presses are as they are.
     fn side_of_tip(&self, press: Press, xs: &[f32; N], x: f32) -> Press {
         let pair = match press {
             Press::Either { first, last } => Some((first, last)),
             Press::Grab(i) | Press::Jump(i) => self.rules.partner(i).map(|j| (i.min(j), i.max(j))),
             Press::Span => None,
         };
-        let Some((low, high)) = pair.filter(|&(low, high)| self.rules.partner(low) == Some(high) && xs[low] == xs[high]) else {
+        let Some((low, high)) =
+            pair.filter(|&(low, high)| xs[low] == xs[high] && (self.rules.partner(low) == Some(high) || matches!(press, Press::Either { .. })))
+        else {
             return press;
         };
         let toward_low = if self.rtl { x > xs[low] } else { x <= xs[low] };

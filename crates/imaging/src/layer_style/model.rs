@@ -201,8 +201,9 @@ pub enum Knockout {
 }
 
 /// A Blend If slider's four handles in levels 0..=255: `[black low, black high, white low,
-/// white high]`, always ordered black low ≤ black high ≤ white low ≤ white high. A handle pair
-/// with equal halves shows as one handle; Alt-drag splits it.
+/// white high]`. Each pair is ordered on its own (black low ≤ black high, white low ≤ white
+/// high); the black pair may run past the white pair, as in Photoshop. A handle pair with equal
+/// halves shows as one handle; Alt-drag splits it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlendIfRange(pub [u8; 4]);
 
@@ -216,15 +217,11 @@ impl BlendIfRange {
     /// No blending range: `[0, 0, 255, 255]`.
     pub const FULL: BlendIfRange = BlendIfRange([0, 0, 255, 255]);
 
-    /// `values` made ordered: each value raised to at least the one before it (PhotoCraft's
-    /// `blend_quad` after reading).
-    // pc: crates/ui-egui/src/dialogs/layer_style.rs:1352-1365 `blend_quad`.
+    /// `values` made ordered within each pair: each high half raised to at least its low half
+    /// (the pairs themselves stay free of each other).
     pub fn ordered(values: [u8; 4]) -> BlendIfRange {
-        let mut q = values;
-        for i in 1..4 {
-            q[i] = q[i].max(q[i - 1]);
-        }
-        BlendIfRange(q)
+        let [lo_b, hi_b, lo_w, hi_w] = values;
+        BlendIfRange([lo_b, hi_b.max(lo_b), lo_w, hi_w.max(lo_w)])
     }
 }
 
