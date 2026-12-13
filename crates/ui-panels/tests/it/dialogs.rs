@@ -2595,6 +2595,89 @@ fn a_hosts_key_env_reaches_the_dialogs_of_that_key() {
     assert!(variants.contains(&craft_theme::Variant::PRIMARY), "the keyed dialog's Save is accented: {variants:?}");
 }
 
+/// An accepted opening that reads its environment during hidden confirmation, returning no answer until ready.
+struct ConfirmEnv<const N: usize> {
+    look: Option<&'static str>,
+    ready: Arc<AtomicBool>,
+}
+
+impl<const N: usize> StackDialog for ConfirmEnv<N> {
+    type Result = craft_ui::sections::DialogFooterLook;
+
+    fn id(&self) -> DialogId {
+        dialog_id("confirm-env")
+    }
+
+    fn look_key(&self) -> Option<&str> {
+        self.look
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        panic!("the earlier opening hides this dialog");
+    }
+
+    fn held_state(&self) -> Option<craft_ui::dialog::HeldOk> {
+        Some(craft_ui::dialog::HeldOk::Accepted)
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
+    }
+
+    fn confirm_in(&mut self, ui: &Ui) -> Option<Self::Result> {
+        self.ready.load(Ordering::Relaxed).then(|| craft_ui::runtime::env::Env::of(ui).get::<Self::Result>())
+    }
+}
+
+/// Hidden confirmation uses the look key, even when the dialog has no command key. Missing keys inherit the caller.
+#[trial]
+fn hidden_confirmation_inherits_its_key_env() {
+    use craft_ui::sections::DialogFooterLook;
+
+    for (look, expected) in [(Some("keyed"), DialogFooterLook::End), (Some("other"), DialogFooterLook::Start), (None, DialogFooterLook::Start)] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = running(&host);
+        fixture.root_value(DialogFooterLook::Start);
+        host.borrow_mut().key_env("keyed", |values| {
+            values.set(DialogFooterLook::End);
+        });
+        host.borrow_mut().open(Probe::<1>::new("confirm-env"));
+        host.borrow_mut().open(ConfirmEnv::<1> { look, ready: Arc::new(AtomicBool::new(true)) });
+        fixture.idle(1);
+        assert_eq!(host.borrow_mut().take::<ConfirmEnv<1>>(), Some(DialogResult::Ok(expected)), "look key: {look:?}");
+        assert!(host.borrow().is_open::<Probe<1>>(), "the earlier opening stays open");
+    }
+}
+
+/// A confirmation without an answer keeps its opening, allows other openings to finish, and retries in its own env.
+#[trial]
+fn hidden_confirmation_keeps_its_key_env_when_retried() {
+    use craft_ui::sections::DialogFooterLook;
+
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    fixture.root_value(DialogFooterLook::Start);
+    host.borrow_mut().key_env("keyed", |values| {
+        values.set(DialogFooterLook::End);
+    });
+    host.borrow_mut().open(Probe::<1>::new("confirm-env"));
+    let ready = Arc::new(AtomicBool::new(false));
+    host.borrow_mut().open(ConfirmEnv::<1> { look: Some("keyed"), ready: ready.clone() });
+    host.borrow_mut().open(ConfirmEnv::<2> { look: None, ready: Arc::new(AtomicBool::new(true)) });
+    fixture.idle(1);
+    assert_eq!(
+        host.borrow_mut().take::<ConfirmEnv<2>>(),
+        Some(DialogResult::Ok(DialogFooterLook::Start)),
+        "the keyed values do not reach another opening"
+    );
+    assert!(host.borrow().is_open::<ConfirmEnv<1>>(), "the unanswered opening stays open");
+    assert_eq!(host.borrow_mut().take::<ConfirmEnv<1>>(), None, "no answer was stored for the unfinished opening");
+    ready.store(true, Ordering::Relaxed);
+    fixture.idle(1);
+    assert_eq!(host.borrow_mut().take::<ConfirmEnv<1>>(), Some(DialogResult::Ok(DialogFooterLook::End)), "the retry uses the same keyed values");
+    assert!(!host.borrow().is_open::<ConfirmEnv<1>>());
+}
+
 /// The Data Recovery question answers no command: the control channel lists it with no key, as before apps could set
 /// its look apart. `key_env("recovery")` still reaches it through its look key, and without that call it keeps the
 /// root's look.
