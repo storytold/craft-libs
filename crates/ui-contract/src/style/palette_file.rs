@@ -205,7 +205,9 @@ pub fn apply<T: PaletteTokens>(tokens: &mut T, text: &str, pairs: &[ContrastPair
 /// A JSON value as a palette value, or `None` when it is neither a `#rrggbb[aa]` string nor a number.
 fn value_of(json: &Json) -> Option<Value> {
     match json {
-        Json::String(s) => Rgba::from_hex(s).map(Value::Color),
+        // Hex digits only: the byte parser also takes a sign (`#+5+5+5`), which the format does not allow.
+        Json::String(s) if s.strip_prefix('#').is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit())) => Rgba::from_hex(s).map(Value::Color),
+        Json::String(_) => None,
         Json::Number(n) => n.as_f64().filter(|n| n.is_finite()).map(Value::Number),
         _ => None,
     }

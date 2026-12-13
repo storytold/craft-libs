@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use craft_theme::{Rgba, contrast_ratio};
-use craft_ui::style::palette_file::{ContrastPair, PaletteTokens, PaletteWatcher, Set, Source, Value, WarningKind, apply};
+use craft_ui::style::palette_file::{ContrastPair, PaletteTokens, PaletteWatcher, Report, Set, Source, Value, WarningKind, apply};
 use craft_ui::testing::trial;
 
 /// A small token struct of the kind an app owns.
@@ -90,6 +90,14 @@ fn palette_file_ignores_what_it_cannot_apply() {
     assert_eq!(tokens.radius, 2.0);
     assert_eq!(report.applied, ["radius"]);
     assert_eq!(report.warnings.len(), 2);
+    // A signed byte is not a hex digit, even where the byte parser would read it as one.
+    let (tokens, report) = applied(r##"{ "panel": "#+5+5+5" }"##);
+    assert_eq!(tokens.panel, Tokens::preset().panel);
+    assert_eq!(kind_of(&report, "panel"), Some(WarningKind::InvalidValue));
+}
+
+fn kind_of(report: &Report, key: &str) -> Option<WarningKind> {
+    report.warnings.iter().find(|w| w.key == key).map(|w| w.kind.clone())
 }
 
 /// A file that is not a JSON object is ignored whole.
