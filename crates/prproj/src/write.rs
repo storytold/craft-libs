@@ -44,6 +44,11 @@ pub struct Source {
 }
 
 impl Source {
+    /// Wrap already-expanded UTF-8 Premiere XML (for example a recovery sidecar).
+    pub fn from_xml(xml: String) -> Self {
+        Self { xml }
+    }
+
     /// UTF-8 `PremiereData` document.
     pub fn xml(&self) -> &str {
         &self.xml
