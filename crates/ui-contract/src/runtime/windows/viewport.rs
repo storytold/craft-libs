@@ -55,8 +55,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         }
     });
     let opened = PerViewport::<Record>::with(ctx, viewport, |record| record.seen.is_some());
-    let (size, pos, saved_maximized) =
-        saved_geometry(ctx, open, opened).map_or((open.size, None, false), |(size, pos, maximized)| (Some(size), pos, maximized));
+    let (size, pos, saved_maximized, saved_scale) =
+        saved_geometry(ctx, open, opened).map_or((open.size, None, false, 1.0), |(size, pos, maximized, scale)| (Some(size), pos, maximized, scale));
     let spec = open.spec;
     let user_moves_dialog = spec.kind == WindowKind::Dialog && open.position.is_none() && !open.moved_by_app;
     let pos = if user_moves_dialog && !opened && base_shell(ctx).window_positions() {
@@ -67,7 +67,11 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         let zoom = ctx.zoom_factor().max(f32::EPSILON);
         let to_current = owner.zoom.unwrap_or(zoom) / zoom;
         let owner_rect = owner.inner.or(owner.outer).map(|rect| Rect::from_min_max(rect.min * to_current, rect.max * to_current));
-        let display = super::host::monitor_of(ctx, &owner).map(|monitor| monitor.work_points_at(monitor.scale * zoom));
+        let (display, pos) = super::host::monitor_of(ctx, &owner).map_or((None, pos), |monitor| {
+            let scale = (monitor.scale * zoom).max(f32::EPSILON);
+            let to_owner = saved_scale.max(f32::EPSILON) * zoom / scale;
+            (Some(monitor.work_points_at(scale)), pos.map(|pos| pos * to_owner))
+        });
         dialog_position(owner_rect, display, size, pos)
     } else {
         pos.or(open.position)
@@ -577,9 +581,9 @@ pub(crate) fn restored_size(kind: WindowKind, saved: Vec2, limits: (Option<Vec2>
     size
 }
 
-/// Fits saved geometry to the current display layout once, before the viewport opens: the normal size, the position,
-/// and whether the window was maximized.
-fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Option<(Vec2, Option<Pos2>, bool)> {
+/// Fits saved geometry to the current display layout once, before the viewport opens. Returns the normal size, the
+/// position, whether the window was maximized, and the monitor scale used for the position.
+fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Option<(Vec2, Option<Pos2>, bool, f32)> {
     let saved = saved_placement(ctx, open.save?)?.repaired()?;
     let positions = base_shell(ctx).window_positions();
     // The store keeps points at zoom 1; the window is opened and placed in points at the interface zoom.
@@ -598,7 +602,7 @@ fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Optio
         place(Some(&saved), &monitors(ctx), None, &defaults)
     };
     let pos = placement.position().filter(|_| positions).map(|pos| Pos2::from(pos) / zoom);
-    Some((Vec2::from(placement.normal.size) / zoom, pos, placement.maximized))
+    Some((Vec2::from(placement.normal.size) / zoom, pos, placement.maximized, placement.scale))
 }
 
 /// Whether the OS asked the viewport of container `id` to close in this root frame; once.
