@@ -2543,6 +2543,21 @@ fn table_sizes_accept_positive_signs_and_auto_resets_the_cascade() {
 }
 
 #[test]
+fn table_sizes_ignore_css_whitespace_between_numbers_and_units() {
+    let [length, percent, attr] = &doc_tables(
+        "<table style='width:400PT;width:1 pt'><tr style='height:40pt;height:2 px'><td>a</td></tr></table>
+         <table style='width:40%;width:10 %'><tr><td>b</td></tr></table>
+         <table width='100 px' style='width:1 pt'><tr><td>c</td></tr></table>",
+    )[..] else {
+        panic!("expected three tables");
+    };
+    assert_eq!(length.props.width, Some(400.0));
+    assert_eq!(length.rows[0].props.height, Some(40.0));
+    assert_eq!(percent.props.width_pct, Some(40.0));
+    assert_eq!(attr.props.width, Some(75.0), "the legacy HTML attribute fallback is unchanged");
+}
+
+#[test]
 fn colgroups_row_heights_and_padding_compose_in_page_and_clipboard_import() {
     let html = r#"<style>td.has-padding { padding:8pt; font-family:"a;b" }</style>
         <table border=1 width="800" style="width:400pt">

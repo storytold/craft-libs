@@ -84,7 +84,7 @@ fn padding_len_pt(value: &str) -> Option<f32> {
 }
 
 /// A complete CSS number, with no whitespace before a unit or inside the coefficient.
-fn css_number(s: &str) -> Option<f64> {
+pub(super) fn css_number(s: &str) -> Option<f64> {
     let digit = |c: char| c.is_ascii_digit();
     let whole = s.strip_prefix(['+', '-']).unwrap_or(s);
     let rest = whole.trim_start_matches(digit);

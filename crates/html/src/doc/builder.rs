@@ -1,4 +1,6 @@
-use super::css::{apply_style, cell_padding, css_len_pt, split_css_declarations, strip_important, trim_css_whitespace, without_css_comments};
+use super::css::{
+    apply_style, cell_padding, css_len_pt, css_number, split_css_declarations, strip_important, trim_css_whitespace, without_css_comments,
+};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
@@ -148,10 +150,16 @@ fn size(css: &[String], attrs: &[(String, String)], prop: &str) -> Option<Size> 
             if value.eq_ignore_ascii_case("auto") {
                 return Some(None);
             }
-            if !value.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+')) {
-                return None;
+            if let Some(number) = value.strip_suffix('%') {
+                css_number(number)?;
+                return pct(value).map(Some);
             }
-            pct(value).or_else(|| css_len_pt(value).and_then(pt)).map(Some)
+            // The generic length converter accepts loosely spaced values. A CSS declaration
+            // must have a complete number immediately followed by its unit.
+            let value = value.to_ascii_lowercase();
+            let number = ["pt", "px", "rem", "em", "in", "cm", "mm"].into_iter().find_map(|unit| value.strip_suffix(unit)).unwrap_or(&value);
+            css_number(number)?;
+            css_len_pt(&value).and_then(pt).map(Some)
         })
         .last();
     from_css.unwrap_or_else(|| {
