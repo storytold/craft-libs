@@ -468,8 +468,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             && self.max_offset(rect.height()) <= 0.0
             && let Some(at) = revealing.filter(|&at| layout.shown(at))
         {
-            let offset = ScrollPos { x: self.offset_x, y: self.offset };
-            cx.core.reveal = Some(self.screen(&layout, rect, at, offset, rtl).intersect(rect));
+            // A row shown through a view's transform reveals where it shows, as in `page_reveal`, inside the rows' clip.
+            let row = self.screen(&layout, rect, at, ScrollPos { x: self.offset_x, y: self.offset }, rtl);
+            let row = self.xf.map_or(row, |map| Rect::from_two_pos(map.to_screen(row.min), map.to_screen(row.max)));
+            cx.core.reveal = Some(row.intersect(rect));
         }
         // The parts (the scroll bar's thumb among them) stand at the offset before the reveal moved it: the next pass
         // declares them where the rows now are, and a memoized view around the rows runs it instead of replaying this.

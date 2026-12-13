@@ -235,6 +235,12 @@ impl<'a> List<'a> {
         self
     }
 
+    /// The rows shown through `transform` on their own layer.
+    pub fn transformed(mut self, transform: craft_behavior::CanvasTransform) -> Self {
+        self.props = self.props.transform(transform);
+        self
+    }
+
     /// The end the offset follows, the end of the view short rows sit against, and whether a row's empty room lies
     /// before the first row inside the scroll range.
     pub fn placed(mut self, anchor: craft_ui::contract::ScrollAnchor, align: craft_ui::contract::ContentAlign, lead_room: bool) -> Self {
