@@ -833,6 +833,51 @@ fn a_spread_wrapping_row_reports_its_spread_line_as_its_first_line() {
     assert!((short.center().y - tall.center().y).abs() < SLACK, "the inner row's line is the outer row's line: {dump}");
 }
 
+/// A wrapping row placed at its end keeps on one line the children that fit it, whatever fractions their widths and
+/// the band have: the block it places them in is as wide as they measured, and rounding that width back out of the
+/// band does not leave the last child a hair short of room (photocraft#23800: a dialog footer's Export button went to a
+/// second line the footer does not show). Its end is the left edge from right to left.
+#[trial]
+fn an_end_placed_wrapping_row_keeps_children_that_fit_on_one_line() {
+    let mut wrapped = Vec::new();
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let widths = Rc::new(Cell::new((87.8_f32, 98.4_f32)));
+        let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+        let (asked, shown) = (Rc::clone(&widths), Rc::clone(&seen));
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |o| o.direction = Some(direction),
+                |ui| {
+                    let (first, second) = asked.get();
+                    let layout = BodyLayout::row().wrap(true).align(RowAlign::End);
+                    let inner = Panel::new()
+                        .layout(layout)
+                        .sizing(Sizing::FillWidth)
+                        .id_salt("end row")
+                        .show(ui, |ui, _| (Block::new(Vec2::new(first, 27.3)).show(ui).rect, Block::new(Vec2::new(second, 27.3)).show(ui).rect));
+                    if !is_measuring(ui.ctx()) {
+                        shown.set(inner.inner.unwrap_or((Rect::NOTHING, Rect::NOTHING)));
+                    }
+                },
+            )
+        });
+        for (first, second) in [(87.8, 98.4), (84.3, 93.1), (91.7, 102.9), (66.6, 133.3)] {
+            widths.set((first, second));
+            for step in 0..40 {
+                let band = 300.0 + step as f32 * 7.3;
+                fixture.room(Vec2::new(band, 200.0)).settle();
+                let (a, b) = seen.get();
+                assert!(a.width() > 0.0 && b.width() > 0.0, "the row showed its blocks in a band {band} wide: {a:?}, {b:?}");
+                if (a.center().y - b.center().y).abs() >= SLACK {
+                    wrapped.push(format!("{direction:?} {first} + {second} in {band}: {a:?}, {b:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrapped.is_empty(), "blocks that fit one line went on two: {wrapped:#?}");
+}
+
 /// An unwrapped row in a row sits on the outer row's line by its own line, whatever its alignment: a row that places
 /// its block from its start, at its end, centred or spread reports its line as its first line alike.
 #[trial]
