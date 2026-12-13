@@ -165,6 +165,12 @@ fn wheel_carry_adds_part_notches_into_whole_ones() {
     infinite.scroll.y = f32::INFINITY;
     assert_eq!(carry.carry(infinite, notch), infinite, "infinite scroll is returned unchanged");
     assert!(carry.is_empty(), "infinite scroll drops the part");
+    carry.carry(points(20.0), notch);
+    assert!(!carry.is_empty(), "half a notch is kept");
+    let mut nan = points(0.0);
+    nan.lines = Vec2::new(f32::NAN, 0.0);
+    carry.carry(nan, notch);
+    assert!(carry.is_empty(), "NaN lines with zero scroll drop the part");
     carry.carry(points(0.02), notch);
     assert!(!carry.is_empty(), "a tiny point share is kept");
 }

@@ -239,7 +239,7 @@ impl WheelCarry {
         let mut out = wheel;
         let axis = usize::from(wheel.scroll.y != 0.0);
         let (scroll, lines, notch) = (wheel.scroll[axis], wheel.lines[axis], notch[axis]);
-        if !scroll.is_finite() {
+        if !scroll.is_finite() || !lines.is_finite() {
             self.part = Vec2::ZERO;
             return wheel;
         }
