@@ -1106,6 +1106,29 @@ fn a_hovered_solid_bar_lights_its_thumb_between_the_grips_and_leaves_its_track_a
     }
 }
 
+/// Under an app's `ScrollBarSize::Slim` a docked bar is thinner than the standard one and its thumb still fills it, and
+/// a scroll area's bar, thinner yet, keeps its size.
+#[trial]
+fn a_slim_docked_bar_is_thinner_and_its_thumb_fills_it() {
+    use craft_theme::{Contrast, ControlSize, Mode, Variant};
+    use craft_ui::runtime::env::AppValues;
+    use craft_ui::style::{Flags, ScrollBarKind, ScrollBarSize, State, StateMix, StateSet};
+
+    let tokens = craft_ui::testing::style::tokens(Mode::Dark, Contrast::Standard);
+    let looks = |size: ScrollBarSize| {
+        let mut values = AppValues::default();
+        values.set(size);
+        craft_ui::testing::style::with_cx_values(&egui::Context::default(), &tokens, &values, Variant::SECONDARY, ControlSize::Md, |cx| {
+            (cx.scroll_bar_of(ScrollBarKind::Docked), cx.scroll_bar())
+        })
+    };
+    let ((docked, area), (slim, slim_area)) = (looks(ScrollBarSize::Standard), looks(ScrollBarSize::Slim));
+    assert!(slim.thickness < docked.thickness, "{} is thinner than {}", slim.thickness, docked.thickness);
+    let rest = StateSet::new(State::Rest, Flags::empty(), StateMix::REST);
+    assert!((rest.resolve(&slim.thumb_width) - slim.thickness).abs() < EPS, "the thumb fills the slim bar");
+    assert!((area.thickness - slim_area.thickness).abs() < EPS && area.thickness < slim.thickness, "a scroll area's bar keeps its size");
+}
+
 /// Every scroll bar rests as a thin line along its track's outer edge and shows its thumb across the whole track under
 /// the pointer, at the same place along the bar.
 #[trial]

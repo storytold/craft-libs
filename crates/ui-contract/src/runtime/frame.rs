@@ -531,6 +531,14 @@ pub(crate) fn root_input(ctx: &Context) -> RootInput {
         .unwrap_or_else(|| RootInput::of(&RootEnv::default()))
 }
 
+/// The command repeat override for the viewport receiving this pass's shortcuts.
+pub(crate) fn shortcut_repeat_ids(ctx: &Context, viewport: ViewportId) -> Option<Arc<[String]>> {
+    pass_state::with::<FrameState, _>(ctx, |state| {
+        let (target, ids) = state.input.as_ref()?.commands.shortcut_repeats.as_ref()?;
+        (*target == viewport).then(|| Arc::clone(ids))
+    })
+}
+
 /// The window in which the app's own egui code shows a modal this frame (`FrameInput::app_modal`), and the root frame
 /// that modal first showed in.
 pub(crate) fn app_modal(ctx: &Context) -> Option<(ViewportId, u64)> {
@@ -642,6 +650,13 @@ pub fn note_outer_edit(ctx: &Context, edit: OuterEdit) {
 /// Adds text to the next `FrameOutput`'s announcements.
 pub(crate) fn announce(ctx: &Context, text: String) {
     pass_state::with::<FrameState, _>(ctx, |state| state.output.announcements.push(text));
+}
+
+/// Notes that something in the running pass is still waiting on background work, so any enclosing `MemoView`
+/// reruns on the next pass without requesting a repaint itself.
+#[doc(hidden)]
+pub fn note_unsettled(ctx: &Context) {
+    crate::runtime::replay::note_unsettled(ctx);
 }
 
 /// Asks for another pass of the viewport the running pass belongs to. Asked in a memoized view's run, that view runs in
@@ -877,6 +892,8 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     if overlay::modal_elsewhere(ctx, viewport) {
         windows::follow_contact_under_modal(ctx, viewport, &events);
     }
+    let waiting = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.holds());
+    let quiet = !waiting && !events.iter().any(|arrived| raw_input::moves_keys(&arrived.event));
     // H3: the key stage strips what the runtime owns; egui decides on a repaint from the events left. The events sent
     // to the focus are counted first, before the IME and key stages take theirs.
     keys::count_sent(ctx, viewport, &events);
@@ -886,6 +903,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     if let Some(split) = split {
         ime::defer_after(ctx, viewport, split, taken, &mut later);
     }
+    // H3a: a held key whose release the window never received is released at the start of the next frame's events.
+    let lost = windows::lost_key_releases(ctx, viewport, quiet && later.is_empty());
+    let let_go = !lost.is_empty();
+    later.extend(lost);
     if !later.is_empty() {
         PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_ahead(later));
     }
@@ -894,7 +915,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     let absorbed = overlay::absorb_presses(ctx, input);
     // H4: release after an OS resize.
     let released = windows::input_hook(ctx, input);
-    if injected || held_back || stripped || absorbed || released {
+    if injected || held_back || stripped || let_go || absorbed || released {
         raw_input::request_repaint_of(ctx, viewport);
     }
 }

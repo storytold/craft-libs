@@ -153,7 +153,7 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
         q.push(format!("mcc{mcc}"));
     }
     if let Some(mnc) = get16(6).filter(|&v| v != 0) {
-        q.push(format!("mnc{}", if mnc == u16::MAX { 0 } else { mnc }));
+        q.push(format!("mnc{}", mnc));
     }
     let locale = locale_qualifier(r, off, size, get8);
     if !locale.is_empty() {
@@ -238,6 +238,7 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
     }
     match get8(13) {
         Some(1) => q.push("notouch".into()),
+        Some(2) => q.push("stylus".into()),
         Some(3) => q.push("finger".into()),
         _ => {}
     }
@@ -257,13 +258,21 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
         _ => {}
     }
     if let (Some(w), Some(h)) = (get16(20), get16(22))
-        && w != 0
-        && h != 0
+        && (w != 0 || h != 0)
     {
         q.push(format!("{w}x{h}"));
     }
-    if let Some(v) = get16(24).filter(|&v| v != 0) {
-        q.push(format!("v{v}"));
+    let sdk_version = get16(24).unwrap_or(0);
+    let minor_version = get16(26).unwrap_or(0);
+    // The version qualifier is keyed on the packed version word, not on
+    // sdkVersion alone: AOSP prints "v%d" (sdkVersion) and, when minorVersion
+    // is non-zero, appends ".%d" (minorVersion).
+    if (sdk_version as u32) | ((minor_version as u32) << 16) != 0 {
+        let mut v = format!("v{sdk_version}");
+        if minor_version != 0 {
+            v.push_str(&format!(".{minor_version}"));
+        }
+        q.push(v);
     }
     let s = if q.is_empty() { "default".to_string() } else { q.join("-") };
     (s, locale)
@@ -719,6 +728,66 @@ mod tests {
         let (q, l) = config_qualifiers(&Reader::new(&cfg), 0);
         assert_eq!(q, "es-rMX-land");
         assert_eq!(l, "es-rMX");
+    }
+    #[test]
+    fn version_qualifier_includes_minor_version() {
+        let mut cfg = [0u8; 64];
+        cfg[0] = 64;
+        cfg[24..26].copy_from_slice(&21u16.to_le_bytes());
+        cfg[26..28].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "v21.1");
+
+        let mut cfg = [0u8; 64];
+        cfg[0] = 64;
+        cfg[26..28].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "v0.1");
+    }
+
+    #[test]
+    fn touchscreen_stylus_is_rendered() {
+        let mut cfg = [0u8; 64];
+        cfg[0] = 64;
+        cfg[13] = 2;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "stylus");
+        // Neighbours keep their distinct qualifiers.
+        cfg[13] = 1;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "notouch");
+        cfg[13] = 3;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "finger");
+        cfg[13] = 0;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "default");
+    }
+
+    #[test]
+    fn zero_mnc_stored_as_max_is_not_rewritten() {
+        let mut cfg = vec![0u8; 64];
+        cfg[0] = 64;
+        cfg[4..6].copy_from_slice(&310u16.to_le_bytes());
+        cfg[6..8].copy_from_slice(&u16::MAX.to_le_bytes());
+        let (q, _) = config_qualifiers(&Reader::new(&cfg), 0);
+        assert!(q.split('-').any(|p| p == "mnc65535"), "got {q}");
+        assert!(!q.split('-').any(|p| p == "mnc0"), "got {q}");
+    }
+
+    #[test]
+    fn screen_size_qualifier_prints_when_only_one_dimension_set() {
+        // AOSP keys the screen-size qualifier off the packed screenSize word, so a
+        // configuration with only one of width/height set is still distinguishable.
+        let mut cfg = vec![0u8; 64];
+        cfg[0] = 64;
+        cfg[20..22].copy_from_slice(&480u16.to_le_bytes());
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "480x0");
+
+        let mut cfg = vec![0u8; 64];
+        cfg[0] = 64;
+        cfg[22..24].copy_from_slice(&320u16.to_le_bytes());
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "0x320");
+
+        // Both zero keeps the qualifier absent ("default").
+        let cfg = vec![0u8; 64];
+        let mut cfg = cfg;
+        cfg[0] = 64;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "default");
     }
 
     fn le_u16(v: &mut Vec<u8>, x: u16) {

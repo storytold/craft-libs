@@ -410,20 +410,26 @@ impl Default for Session {
 }
 
 impl Session {
-    /// Highest session version this build reads: the newest feature's version below. Newer
-    /// files get `SessionError::Version`, not a parse error.
+    /// Highest session version this build reads. Newer files get `SessionError::Version`,
+    /// not a parse error.
     pub const FORMAT_VERSION: u32 = Self::GROUP_DEFAULTS_FORMAT_VERSION;
 
     /// The version a session declares when nothing in it needs a newer reader.
     const BASE_FORMAT_VERSION: u32 = 1;
 
-    /// The first version that reads `Route::Instrument` (an instrument's auxiliary output bus).
-    const INSTRUMENT_ROUTE_FORMAT_VERSION: u32 = 2;
+    /// `Route::Instrument` (an instrument's auxiliary output bus) is unreadable to v1.
+    const INSTRUMENT_ROUTE_VERSION: u32 = 2;
 
-    /// The first version that reads session default group attributes
-    /// ([`Self::group_attribute_defaults`], [`Group::use_defaults`]). The one number to change
-    /// if another feature takes 3 first (craft-libs#7273); `FORMAT_VERSION` follows it.
-    const GROUP_DEFAULTS_FORMAT_VERSION: u32 = 3;
+    /// A source in `FileFormat::Mxf` is unreadable to v1 and v2.
+    const MXF_SOURCE_VERSION: u32 = 3;
+
+    /// A source linked in place (`SourceReference::external`). v1 and v2 readers ignore the
+    /// field and would drop it on save, so the file would reopen as managed media the host may
+    /// rewrite or move.
+    const EXTERNAL_SOURCE_VERSION: u32 = 3;
+
+    /// A reader through v3 otherwise drops the group-default relationship when it saves.
+    const GROUP_DEFAULTS_FORMAT_VERSION: u32 = 4;
 
     pub fn new(name: impl Into<String>, sample_rate: SampleRate) -> Self {
         let mut s = Session {
@@ -773,10 +779,17 @@ impl Session {
     /// with those defaults as its `attributes`, so a reader that ignores `use_defaults` links what
     /// this one does.
     pub fn to_json(&self) -> Result<String, SessionError> {
+        serde_json::to_string_pretty(&*self.as_saved()).map_err(|e| SessionError::Format(e.to_string()))
+    }
+
+    /// This session as it is written: borrowed when it already declares the version
+    /// [`Self::saved_format_version`] picks, otherwise a copy that declares it. Every writer
+    /// serializes this, so the version in the file is the one the content needs.
+    pub(crate) fn as_saved(&self) -> std::borrow::Cow<'_, Session> {
         let version = self.saved_format_version();
         let stale = |g: &Group| g.use_defaults && self.group_attribute_defaults.as_ref().is_some_and(|d| *d != g.attributes);
         if version == self.format_version && !self.groups.iter().any(stale) {
-            return serde_json::to_string_pretty(self).map_err(|e| SessionError::Format(e.to_string()));
+            return std::borrow::Cow::Borrowed(self);
         }
         let mut session = self.clone();
         session.format_version = version;
@@ -785,25 +798,20 @@ impl Session {
                 g.attributes.clone_from(defaults);
             }
         }
-        serde_json::to_string_pretty(&session).map_err(|e| SessionError::Format(e.to_string()))
+        std::borrow::Cow::Owned(session)
     }
 
-    /// The lowest format version that can read this document back, so an older reader refuses
-    /// a file it would misread with `SessionError::Version`:
-    /// - `Route::Instrument` writes an enum tag a v1 reader cannot parse (v2).
-    /// - Session default group attributes are fields a v2 reader would skip, and its next save
-    ///   would drop them, cutting every following group loose from the defaults (v3).
+    /// The lowest format version that can read this document back. Older readers cannot
+    /// parse instrument routes or MXF sources, and would drop source links or group defaults
+    /// when saving. Identities and digests keep the lower format version.
     fn saved_format_version(&self) -> u32 {
-        if self.uses_group_attribute_defaults() {
-            Self::GROUP_DEFAULTS_FORMAT_VERSION
-        } else if self.uses_instrument_routes() {
-            Self::INSTRUMENT_ROUTE_FORMAT_VERSION
-        } else {
-            Self::BASE_FORMAT_VERSION
-        }
+        let needs = |version: u32, used: bool| if used { version } else { Self::BASE_FORMAT_VERSION };
+        needs(Self::MXF_SOURCE_VERSION, self.sources.iter().any(|s| s.format == crate::FileFormat::Mxf))
+            .max(needs(Self::EXTERNAL_SOURCE_VERSION, self.sources.iter().any(|s| s.reference.external)))
+            .max(needs(Self::INSTRUMENT_ROUTE_VERSION, self.uses_instrument_routes()))
+            .max(needs(Self::GROUP_DEFAULTS_FORMAT_VERSION, self.uses_group_attribute_defaults()))
     }
 
-    /// Session default group attributes, or a group that follows them.
     fn uses_group_attribute_defaults(&self) -> bool {
         self.group_attribute_defaults.is_some() || self.groups.iter().any(|g| g.use_defaults)
     }
@@ -1296,7 +1304,7 @@ mod tests {
 
         let text = s.to_json().unwrap();
         let head: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(head["format_version"], serde_json::json!(2), "v2 so a v1 reader refuses by version");
+        assert_eq!(head["format_version"], serde_json::json!(Session::INSTRUMENT_ROUTE_VERSION), "v2 so a v1 reader refuses by version");
         let back = Session::from_json(&text).unwrap();
         assert_eq!(
             back.track(aux_track).map(|t| &t.mixer.input),
@@ -1350,7 +1358,7 @@ mod tests {
         let own = mix_group(&mut s, &["mute"], false);
         let text = s.to_json().unwrap();
         let head: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(head["format_version"], serde_json::json!(3), "readers up to v2 refuse it by version");
+        assert_eq!(head["format_version"], serde_json::json!(4), "readers up to v3 refuse it by version");
         let back = Session::from_json(&text).unwrap();
         assert_eq!(back.group_attribute_defaults, s.group_attribute_defaults);
         let follows = |id| back.groups.iter().find(|g| g.id == id).map(|g| g.use_defaults);
@@ -1379,20 +1387,20 @@ mod tests {
         assert_eq!(saved(&instrument), serde_json::json!(2), "instrument route only");
 
         let defaults = Session { group_attribute_defaults: Some(vec!["volume".into()]), ..Session::default() };
-        assert_eq!(saved(&defaults), serde_json::json!(3), "session defaults only");
+        assert_eq!(saved(&defaults), serde_json::json!(4), "session defaults only");
 
         let mut following = Session::default();
         mix_group(&mut following, &["volume"], true);
-        assert_eq!(saved(&following), serde_json::json!(3), "a following group only");
+        assert_eq!(saved(&following), serde_json::json!(4), "a following group only");
 
         instrument.group_attribute_defaults = Some(Vec::new());
-        assert_eq!(saved(&instrument), serde_json::json!(3), "defaults and instrument route");
+        assert_eq!(saved(&instrument), serde_json::json!(4), "defaults and instrument route");
 
         // Every group counts, not only the first.
         let mut later = Session::default();
         mix_group(&mut later, &["mute"], false);
         mix_group(&mut later, &["volume"], true);
-        assert_eq!(saved(&later), serde_json::json!(3), "a following group after a group of its own");
+        assert_eq!(saved(&later), serde_json::json!(4), "a following group after a group of its own");
     }
 
     /// A following group is written with the session defaults as its attributes, whatever its
@@ -1408,7 +1416,7 @@ mod tests {
         assert_eq!(attributes(own), Some(vec!["mute".to_string()]), "a group with its own set keeps it");
         assert_eq!(s.groups[0].attributes, ["volume"], "saving changes no group in the session");
 
-        // A session that is already v3 when read, whose defaults then change, writes the new set.
+        // A session that is already v4 when read, whose defaults then change, writes the new set.
         let mut reread = Session::from_json(&s.to_json().unwrap()).unwrap();
         reread.group_attribute_defaults = Some(vec!["mute".into()]);
         let again = Session::from_json(&reread.to_json().unwrap()).unwrap();
@@ -1422,12 +1430,12 @@ mod tests {
     /// The highest version this build reads is checked against literals, so raising the ceiling
     /// without a feature that needs it fails here.
     #[test]
-    fn this_build_reads_up_to_version_3_and_refuses_4() {
+    fn this_build_reads_up_to_version_4_and_refuses_5() {
         let mut v = serde_json::to_value(Session::default()).unwrap();
-        v["format_version"] = serde_json::json!(3);
-        assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(3));
         v["format_version"] = serde_json::json!(4);
-        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(4)));
+        assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(4));
+        v["format_version"] = serde_json::json!(5);
+        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(5)));
     }
 
     #[test]
@@ -1522,6 +1530,67 @@ mod tests {
     }
 
     #[test]
+    fn old_source_paths_and_managed_identities_round_trip() {
+        let mut session = Session::default();
+        let old = serde_json::json!({"id": 1, "name": "Dialogue", "path": "dialogue.wav",
+            "channels": 1, "frames": 240, "sample_rate": 48000, "format": "Wav"});
+        session.sources.push(serde_json::from_value(old).unwrap());
+        let legacy = session.to_json().unwrap();
+        assert!(!legacy.contains("media_identity"));
+        let mut loaded = Session::from_json(&legacy).unwrap();
+        assert_eq!(loaded.sources[0], session.sources[0]);
+        loaded.sources[0].media_identity = Some(crate::MediaIdentity::BroadcastWave(craft_audio::BwfUmid::from_material_uuid([0x37; 16])));
+        loaded.sources[0].original_media_identity = Some(crate::MediaIdentity::Mxf {
+            file_package_umid: [0x42; 32],
+            aaf_source_slot: Some(1),
+            mxf_track_id: Some(7),
+            material_package_umid: Some([0x39; 32]),
+        });
+        assert_eq!(Session::from_json(&loaded.to_json().unwrap()).unwrap().sources, loaded.sources);
+    }
+
+    /// A linked file's reference survives save and reopen, but the path resolved on open does
+    /// not: it belongs to this machine and this open.
+    #[test]
+    fn a_source_reference_is_saved_without_its_resolved_location() {
+        let mut session = Session::default();
+        let old = serde_json::json!({"id": 1, "name": "Dialogue", "path": "/Volumes/Stage/dialogue.wav",
+            "channels": 1, "frames": 240, "sample_rate": 48000, "format": "Wav"});
+        session.sources.push(serde_json::from_value(old).unwrap());
+        assert!(!session.to_json().unwrap().contains("\"reference\""), "a managed, unverified source writes nothing new");
+        let declared = |s: &Session| serde_json::from_str::<serde_json::Value>(&s.to_json().unwrap()).unwrap()["format_version"].as_u64();
+        session.sources[0].reference.digest = Some([0x5a; 32]);
+        assert_eq!(declared(&session), Some(u64::from(Session::BASE_FORMAT_VERSION)), "a digest alone stays readable by older builds");
+        let source = &mut session.sources[0];
+        source.reference.external = true;
+        source.reference.location = Some(Ok("/Volumes/Stage/dialogue.wav".into()));
+        let text = session.to_json().unwrap();
+        assert_eq!(declared(&session), Some(u64::from(Session::EXTERNAL_SOURCE_VERSION)), "an older build would drop the link on save");
+        let back = Session::from_json(&text).unwrap();
+        let reference = &back.sources[0].reference;
+        assert!(reference.external);
+        assert_eq!(reference.digest, session.sources[0].reference.digest);
+        assert_eq!(reference.location, None, "set again on each open, never read from the file");
+    }
+
+    /// `FileFormat::Mxf` is a tag v1 and v2 readers do not know, so a session holding an MXF
+    /// source declares the version that added it; one without stays readable by older builds.
+    #[test]
+    fn a_session_with_an_mxf_source_saves_as_the_version_that_reads_it() {
+        let mut session = Session::default();
+        let source = serde_json::json!({"id": 1, "name": "Boom", "path": "/Volumes/Stage/A001.mxf",
+            "channels": 1, "frames": 240, "sample_rate": 48000, "format": "Wav"});
+        session.sources.push(serde_json::from_value(source).unwrap());
+        let version = |s: &Session| serde_json::from_str::<serde_json::Value>(&s.to_json().unwrap()).unwrap()["format_version"].clone();
+        let before = version(&session);
+        session.sources[0].format = crate::FileFormat::Mxf;
+        let text = session.to_json().unwrap();
+        assert!(version(&session).as_u64() > before.as_u64(), "an MXF source needs a newer reader");
+        assert_eq!(version(&session), serde_json::json!(Session::FORMAT_VERSION));
+        assert_eq!(Session::from_json(&text).unwrap().sources, session.sources);
+    }
+
+    #[test]
     fn a_loaded_room_tone_must_play_a_listed_source() {
         let mut s = Session::default();
         let id = SourceId(s.alloc());
@@ -1533,6 +1602,9 @@ mod tests {
             frames: 1000,
             sample_rate: 48_000,
             format: crate::FileFormat::Wav,
+            media_identity: None,
+            original_media_identity: None,
+            reference: Default::default(),
             time_reference: 0,
             unsaved: false,
         });

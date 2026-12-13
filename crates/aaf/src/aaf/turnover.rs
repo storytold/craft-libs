@@ -226,7 +226,8 @@ fn primary_clock<'a>(slots: impl Iterator<Item = &'a Obj>) -> Result<Option<&'a 
 
 /// Read one composition, selected by SMPTE UMID URN when the AAF contains multiple choices.
 pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
-    let (root, essence) = store::read_turnover(bytes).map_err(bad)?;
+    let (mut root, essence) = store::read_turnover(bytes).map_err(bad)?;
+    super::classes::resolve(&mut root);
     let content = root.strong(pid::ROOT_HEADER).and_then(|h| h.strong(pid::CONTENT)).ok_or_else(|| bad("Missing content storage"))?;
     let mut mobs = HashMap::new();
     let mut choices = Vec::new();
