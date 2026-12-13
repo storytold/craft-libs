@@ -149,12 +149,20 @@ fn curves(r: &mut Reader, crvs: ObjId, budget: &mut OutlineBudget) -> Option<Pat
     budget.spend(r, count)?;
     // Only the second and third fields are read: never collect all of a shared curve's corner
     // fields, which would be repeated for every occurrence.
-    let corners = s.obj(crvs, b"CnrD").and_then(|c| {
+    let corner_fields = s.obj(crvs, b"CnrD").map(|c| {
         let mut fields = s.positional(c);
         fields.next();
-        let (indices, radii) = (fields.next(), fields.next());
-        corner_radii(indices, radii)
+        (fields.next(), fields.next())
     });
+    // Each visit of a shared curve scans both arrays: charge their lengths to the document's work
+    // first (the outline's own budget starts afresh for each node).
+    if let Some((indices, radii)) = corner_fields {
+        let slots = indices.and_then(Value::array_len).unwrap_or(0).saturating_add(radii.and_then(Value::array_len).unwrap_or(0));
+        if r.budget.spend(slots).is_err() {
+            budget.fail(r, "compound outlines exceeding the geometry work limit")?;
+        }
+    }
+    let corners = corner_fields.and_then(|(indices, radii)| corner_radii(indices, radii));
     let mut path = Path::default();
     let mut seen = 0usize;
     for index in 0..count {
