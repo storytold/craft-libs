@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
+
+- A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole
+  physical pixels. No line of the ring's color shows inside the outline round the open middle, the band is as thick on
+  each side as on the others, and the color reaches the well's rounded corners. Each outline is the whole pixels
+  `stroke.thin` covers, so at scale 1.5 it is one pixel wide. Moving a well does not change the thickness of its band.
+- `RingWell::new(draw, well)` gives the well, the band and the open middle a ring is drawn with, and
+  `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
+  pixels, is deprecated: read `RingWell::new(draw, well).band`.
+
 ### craft-color-ui, craft-ui-panels: the Color panel keeps its size in a flyout
 
 - The Recent Colors of a `FillStroke` `ColorPanel` in a dock flyout take the panel's width. They took the width of one
@@ -73,6 +83,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   was left out. A number too long for its step stacks its characters closer, down to 0.8 of their size, and is left out
   only where it still does not fit. The top ruler shortens the tick that a long number reaches in the same way.
 - `TickRank::length` gives the length of a tick of a rank in a strip of a given depth.
+
+### craft-ui-contract, craft-window: a menu over a floating panel shows above it
+
+- A menu, list, flyout or other popup of the main window or a document window that a palette-level window (a floating
+  panel) would cover is also shown in an OS window above the palettes, at the same place. The palettes under it stay
+  shown: they no longer hide while the popup is open. The popup's input, focus and keys stay in its own window, which
+  gets the pointer events of the one above the palettes. A tooltip of such a popup shows above it too. Where the app
+  cannot place a window (Wayland), or the window does not open, the palettes under a popup of the main window hide
+  as before. They still hide under a modal layer of the main window. While the app does not have the focus, the popup
+  shows in its own window alone. On Windows it also does while it fades.
+- A dialog in a window of its own opens hidden while a palette stands above the ordinary windows, and shows once the
+  palettes are lowered. Its window also comes in front of a palette that opens or is lowered after it.
+- `craft_window::native::Hits::activates` says whether a press activates the window (`WM_MOUSEACTIVATE`). It answers
+  `true` unless an implementation overrides it.
 
 ### craft-ui-contract: redrawn Zoom, rotate and Hand pointers
 
