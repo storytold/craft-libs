@@ -3306,6 +3306,7 @@ dependencies = [
 name = "craft-jsonrpc"
 version = "0.1.0"
 dependencies = [
+ "craft-control-protocol",
  "serde_json",
  "tokio",
 ]

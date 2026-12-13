@@ -45,6 +45,18 @@ pub fn reply_result(reply: &Value) -> Result<Value, String> {
     }
 }
 
+/// A successful reply, `{"ok": true, "result": result}`, which [`reply_result`] reads as
+/// `Ok(result)`. The server adds the request's `id`.
+pub fn ok_reply(result: Value) -> Value {
+    json!({"ok": true, "result": result})
+}
+
+/// A failed reply, `{"ok": false, "error": message}`, which [`reply_result`] reads as
+/// `Err(message)`. The server adds the request's `id` when it read one.
+pub fn error_reply(message: &str) -> Value {
+    json!({"ok": false, "error": message})
+}
+
 /// One parsed line.
 enum Line {
     Request {
@@ -264,7 +276,7 @@ fn serve<R: Read, W: Write>(
         if !admitted && expired(reader.get_ref()) {
             return;
         }
-        let _ = send(&mut out, &json!({"ok": false, "error": reject}));
+        let _ = send(&mut out, &error_reply(&reject));
         return;
     }
 }
@@ -377,6 +389,18 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({"id": 7, "token": null, "method": "status", "params": {"a": 1}}));
         assert_eq!(reply_result(&json!({"ok": true})).unwrap(), Value::Null);
         assert_eq!(reply_result(&json!({"ok": false, "error": "busy"})).unwrap_err(), "busy");
+    }
+    #[test]
+    fn reply_builders_match_what_clients_read() {
+        assert_eq!(ok_reply(json!([1, 2])), json!({"ok": true, "result": [1, 2]}));
+        assert_eq!(error_reply("busy"), json!({"ok": false, "error": "busy"}));
+        assert_eq!(reply_result(&ok_reply(json!({"a": 1}))).unwrap(), json!({"a": 1}));
+        assert_eq!(reply_result(&error_reply("busy")).unwrap_err(), "busy");
+        // A rejection is the same error reply, without an id.
+        let mut out = Vec::new();
+        serve_lines(&b"[]\n"[..], &mut out, "secret", 1024, |_, _| panic!("must not dispatch"));
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(reply, error_reply("not a control request (expected a JSON object); closing the connection"));
     }
     #[test]
     fn validates_session_token_shape() {

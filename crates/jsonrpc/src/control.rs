@@ -1,7 +1,10 @@
 //! Bounded compatibility framing for single-line `{id, method, params}` control requests.
 //! This is not JSON-RPC: replies use `{id, ok, result}` or `{id, ok, error}` and every
-//! request, including one without an id, receives a reply. Method routing stays with the caller.
-use serde_json::{Value, json};
+//! request, including one without an id, receives a reply. The replies are built with
+//! [`craft_control_protocol::ok_reply`] and [`craft_control_protocol::error_reply`], so
+//! [`craft_control_protocol::reply_result`] reads them. Method routing stays with the caller.
+use craft_control_protocol::{error_reply, ok_reply};
+use serde_json::Value;
 use std::fmt::Display;
 
 /// Process one bounded control line. Blank lines yield no response. Missing `params` becomes null;
@@ -24,13 +27,21 @@ pub fn process_line<E: Display>(line: &str, max_bytes: usize, dispatch: impl FnO
     };
     let params = value.get("params").cloned().unwrap_or(Value::Null);
     Some(match dispatch(method, &params) {
-        Ok(result) => json!({"id": id, "ok": true, "result": result}).to_string(),
+        Ok(result) => with_id(ok_reply(result), id),
         Err(e) => error(id, &e.to_string()),
     })
 }
 
 fn error(id: Option<Value>, message: &str) -> String {
-    json!({"id": id, "ok": false, "error": message}).to_string()
+    with_id(error_reply(message), id)
+}
+
+/// Add the request's `id` to `reply`, or a null `id` when the request had none, and encode it.
+fn with_id(mut reply: Value, id: Option<Value>) -> String {
+    if let Some(object) = reply.as_object_mut() {
+        object.insert("id".into(), id.unwrap_or(Value::Null));
+    }
+    reply.to_string()
 }
 
 #[cfg(test)]
@@ -53,5 +64,21 @@ mod tests {
             Ok(Value::Null)
         });
         assert!(!invoked.get());
+    }
+    #[test]
+    fn replies_are_control_protocol_replies() {
+        let call =
+            |method: &str, params: &Value| -> Result<Value, &'static str> { if method == "echo" { Ok(params.clone()) } else { Err("unknown") } };
+        let reply = |line: &str| serde_json::from_str::<Value>(&process_line(line, 100, call).unwrap()).unwrap();
+        let ok = reply(r#"{"id":"a","method":"echo","params":{"x":1}}"#);
+        let mut expected = ok_reply(serde_json::json!({"x": 1}));
+        expected.as_object_mut().unwrap().insert("id".into(), "a".into());
+        assert_eq!(ok, expected);
+        assert_eq!(craft_control_protocol::reply_result(&ok).unwrap(), serde_json::json!({"x": 1}));
+        let failed = reply(r#"{"id":2,"method":"nope"}"#);
+        let mut expected = error_reply("unknown");
+        expected.as_object_mut().unwrap().insert("id".into(), 2.into());
+        assert_eq!(failed, expected);
+        assert_eq!(craft_control_protocol::reply_result(&failed).unwrap_err(), "unknown");
     }
 }
