@@ -119,4 +119,9 @@ fn color_balance_preview_shortcut_does_not_reach_under_a_child_dialog() {
     f.key(Key::Escape, Modifiers::NONE).settle();
     f.key(Key::P, Modifiers::ALT).settle();
     assert!(!host.borrow().get::<Dialog>().unwrap().is_previewing(), "its key works again after the child closes");
+    let first = field(&f, "Cyan · Red");
+    f.click(&first).key(Key::F10, Modifiers::SHIFT).settle();
+    assert!(!craft_ui::runtime::overlay::open_popups(f.ctx()).is_empty(), "the field's ordinary edit popup is open");
+    f.key(Key::P, Modifiers::ALT).settle();
+    assert!(!host.borrow().get::<Dialog>().unwrap().is_previewing(), "a popup retains its keys instead of toggling the covered dialog");
 }

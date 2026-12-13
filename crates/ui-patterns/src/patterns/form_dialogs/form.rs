@@ -632,7 +632,10 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     if let Some(letter) = preview_key.and_then(|letter| Key::from_char(letter).map(|key| (letter, key))) {
                         // Match the footer buttons' scoped capture: do not read raw global key events or
                         // consume another modal's chord, and never toggle twice in a measuring/rerun pass.
-                        if crate::runtime::overlay::drawing_top_modal(ui.ctx()) && !crate::runtime::measure::active(ui.ctx()) && !ui.is_sizing_pass()
+                        if crate::runtime::overlay::drawing_top_modal(ui.ctx())
+                            && crate::runtime::overlay::open_popups(ui.ctx()).is_empty()
+                            && !crate::runtime::measure::active(ui.ctx())
+                            && !ui.is_sizing_pass()
                         {
                             let owner = ui.make_persistent_id("preview-access-key");
                             let chord = Chord::new(Mods::ALT, letter.1);
