@@ -190,3 +190,71 @@ fn direct_host_paste_clears_previous_pending_paste_request() {
     }
     assert!(later.iter().all(|fired| fired.paste_at != Some(point_a)), "delayed paste must not deliver to the superseded point: {later:?}");
 }
+
+#[trial]
+fn queued_host_pastes_deliver_between_passes_in_order_and_to_new_focus() {
+    use craft_behavior::{PartKey, PlainText, Sense};
+    use craft_platform::clipboard::{Clipboard, MemoryClipboard};
+    use craft_ui::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Input, MeasureCx, PartsCx, Props as _, Role, Show as _};
+    use craft_ui::primitives::{TextKey, TextOptions};
+    use craft_ui::runtime::commands::{ClipItem, ClipboardHandle, FireSource, fire};
+    use craft_ui::style::StyleCx;
+    use craft_ui_test_kit::contract::PlainStyle;
+
+    #[derive(craft_ui::contract::Component)]
+    struct Field<'a> {
+        #[common]
+        common: Common,
+        value: Bind<'a, String>,
+    }
+    impl Component for Field<'_> {
+        const ROLE: Role = Role::TEXT_INPUT;
+        const INPUT: Input = Input::Text;
+        type Style = PlainStyle;
+        type Output = EditResponse<String>;
+        fn style(_: &StyleCx<'_>, _: FieldStyleKey) -> PlainStyle {
+            PlainStyle::default()
+        }
+        fn sense(&self) -> Sense {
+            Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS
+        }
+        fn measure(&mut self, _: &MeasureCx<'_, Self>) -> egui::Vec2 {
+            egui::vec2(120.0, 24.0)
+        }
+        fn parts(&mut self, _: egui::Rect, cx: &mut PartsCx<'_, Self>) {
+            let shown = cx.value().cloned().unwrap_or_default();
+            cx.text(TextKey::<String>::new(PartKey::new("text")), cx.content_rect, &PlainText, &shown, &TextOptions::default());
+        }
+        fn bind(&mut self) -> Option<BindMut<'_, String>> {
+            Some(self.value.reborrow())
+        }
+        fn finish(self, cx: Cx<'_, Self>) -> EditResponse<String> {
+            cx.edit_response()
+        }
+    }
+
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().clipboard(Clipboard::new(MemoryClipboard::default()))).expect("install once");
+    let (a, b) = (std::cell::RefCell::new(String::new()), std::cell::RefCell::new(String::new()));
+    let mut show = |ui: &mut Ui| {
+        Field { common: Common::new(), value: Bind::bound(&mut a.borrow_mut()) }.label("A").id_salt("a").show(ui);
+        Field { common: Common::new(), value: Bind::bound(&mut b.borrow_mut()) }.label("B").id_salt("b").show(ui);
+    };
+    frames.idle(2, &mut show);
+    frames.frame(vec![craft_ui::testing::input::key_press(egui::Key::Tab, egui::Modifiers::NONE)], &mut show);
+    frames.idle(1, &mut show);
+
+    ClipboardHandle::of(&frames.ctx).put(&[ClipItem::Text("first".into())]);
+    assert!(fire(&frames.ctx, EditCommands::Paste, FireSource::Automation));
+    ClipboardHandle::of(&frames.ctx).put(&[ClipItem::Text("second".into())]);
+    assert!(fire(&frames.ctx, EditCommands::Paste, FireSource::Automation));
+    frames.idle(2, &mut show);
+    assert_eq!(*a.borrow(), "firstsecond");
+
+    ClipboardHandle::of(&frames.ctx).put(&[ClipItem::Text("moved".into())]);
+    assert!(fire(&frames.ctx, EditCommands::Paste, FireSource::Automation));
+    frames.frame(vec![craft_ui::testing::input::key_press(egui::Key::Tab, egui::Modifiers::NONE)], &mut show);
+    frames.idle(1, &mut show);
+    assert_eq!(*a.borrow(), "firstsecond");
+    assert_eq!(*b.borrow(), "moved");
+}
