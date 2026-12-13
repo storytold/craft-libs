@@ -2531,8 +2531,8 @@ fn table_sizes_accept_positive_signs_and_auto_resets_the_cascade() {
     let [signed, auto] = &doc_tables(
         "<style>.auto {width:400pt}</style><table width=100 style='width:+400pt'>\
          <tr height=50 style='height:+60pt'><td width=100 style='width:+30%'>a<td style='width:+70%'>b</table>\
-         <table class=auto width=100 style='width:auto'><tr height=80 style='height:50pt;height:auto'><td\
-         width=100 style='width:90pt;width:auto'>a<td style='width:30%'>b</table>",
+         <table class=auto width=100 style='width:auto'><tr height=80 style='height:50pt;height:auto'>\
+         <td width=100 style='width:90pt;width:auto'>a<td style='width:30%'>b</table>",
     )[..] else {
         panic!("expected both tables");
     };
