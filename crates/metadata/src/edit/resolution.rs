@@ -624,7 +624,11 @@ fn collect_description_attrs(
 /// Scan an XMP packet with `quick-xml` and `crate::xmp`'s namespace URI lookup, returning every
 /// TIFF resolution property (attribute or element form) in document order with its value byte span.
 fn scan_xmp_xml(xmp: &str) -> Option<Vec<XmpResMatch>> {
-    let mut reader = quick_xml::Reader::from_str(xmp);
+    // `quick-xml` strips a leading UTF-8 BOM without advancing `buffer_position()`; scan the
+    // BOM-free suffix and shift every span back into `xmp` so rewrites preserve leading BOMs.
+    let body = xmp.trim_start_matches('\u{feff}');
+    let bom_len = xmp.len() - body.len();
+    let mut reader = quick_xml::Reader::from_str(body);
     reader.config_mut().check_end_names = false;
     let mut stack: Vec<ScanElem> = Vec::new();
     let mut scopes: Vec<Vec<(String, String)>> = vec![vec![("xml".into(), "http://www.w3.org/XML/1998/namespace".into())]];
@@ -632,9 +636,9 @@ fn scan_xmp_xml(xmp: &str) -> Option<Vec<XmpResMatch>> {
     let mut opaque_budget = MAX_OPAQUE_NAME_BYTES;
     let mut out = Vec::new();
     loop {
-        let before = usize::try_from(reader.buffer_position()).ok()?;
+        let before = bom_len.checked_add(usize::try_from(reader.buffer_position()).ok()?)?;
         let ev = reader.read_event().ok()?;
-        let after = usize::try_from(reader.buffer_position()).ok()?;
+        let after = bom_len.checked_add(usize::try_from(reader.buffer_position()).ok()?)?;
         match ev {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 count += 1;
