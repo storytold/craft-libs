@@ -817,6 +817,7 @@ pub(crate) fn paint_face<C: Show>(
             muted: None,
             flags: crate::style::Flags::empty(),
             enabled: step1.enabled && source.enabled,
+            read_only: resolved.read_only,
             size: step1.size,
             selections: &[],
             fade: None,

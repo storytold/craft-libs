@@ -231,6 +231,12 @@ pub(crate) fn set_wheel_modifiers(ctx: &Context, zoom: egui::Modifiers, sideways
     });
 }
 
+/// The farthest a press may move and still be a click by egui's options (`InputOptions::max_click_dist`): egui's text
+/// widgets start selecting by drag past it.
+pub(crate) fn max_click_dist(ctx: &Context) -> f32 {
+    ctx.options(|options| options.input_options.max_click_dist)
+}
+
 /// Stops the pass's egui drag, so hover reaches other widgets again.
 pub(crate) fn stop_dragging(ctx: &Context) {
     ctx.stop_dragging();

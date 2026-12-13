@@ -968,14 +968,16 @@ pub(crate) struct Selectable<'a> {
     pub at: Pos2,
     pub run: &'a crate::primitives::TextRun<'a>,
     pub enabled: bool,
+    /// The component is enabled and not read-only: a primary click on the text activates it.
+    pub can_activate: bool,
     /// The text colour.
     pub ink: egui::Color32,
 }
 
 /// Shows `text` as a read-only selectable widget over its painted lines: the selection behind the characters, the copy
-/// command and the pointer's selecting, without a caret.
-pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
-    let Selectable { widget, owner, rect, layout, at, run, enabled, ink } = text;
+/// command and the pointer's selecting, without a caret. Returns the primary click reported in this pass, if any.
+pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate::runtime::pointer::SelectionClick> {
+    let Selectable { widget, owner, rect, layout, at, run, enabled, can_activate, ink } = text;
     let ctx = ui.ctx().clone();
     let multiline = run.wrap == crate::primitives::Wrap::Wrap;
     let keep = if multiline { KeepKeys::BlockArrows } else { KeepKeys::InlineArrows };
@@ -1029,6 +1031,8 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
     if crate::runtime::egui::access::enabled(&ctx, widget) {
         crate::runtime::egui::access::fold_widget(&ctx, widget, owner);
     }
+    let selection = text_edit::selection(&ctx, widget);
+    crate::runtime::pointer::text_click(&ctx, widget, ui.layer_id(), can_activate, selection)
 }
 
 /// The modifiers of the Enter chord that breaks the line under `submit_key`. egui inserts the line break itself before

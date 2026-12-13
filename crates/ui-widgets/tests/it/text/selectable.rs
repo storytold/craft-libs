@@ -13,7 +13,7 @@ use craft_ui::table::{MetadataGroup, MetadataRow, MetadataTable};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{SelectableText, TextField};
 use egui::{Event, Id, Key, Modifiers, Rect, Sense, Vec2, ViewportId};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 fn stop(fixture: &Fixture) -> Option<Id> {
@@ -51,6 +51,292 @@ fn tab_passes_over_read_only_text_and_a_press_selects_it_for_copy() {
 /// Where `text` was painted.
 fn painted(fixture: &Fixture, text: &str) -> Rect {
     fixture.texts().iter().find(|painted| painted.text == text).unwrap_or_else(|| panic!("{text:?} is painted")).rect
+}
+
+/// The text's `Response` reports a primary click where it went up, with the click's modifiers, and each click of a
+/// double click; a drag that selects and a secondary click report none.
+#[trial]
+fn selectable_text_response_reports_its_clicks_and_modifiers() {
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let seen = clicks.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let response = SelectableText::new("Length", "234 pt").show(ui);
+        if craft_ui::contract::clicked(&response) {
+            seen.borrow_mut().push((SelectableText::click_mods(&response).expect("release modifiers"), response.interact_pointer_pos_or_nan));
+        }
+    });
+    fixture.settle();
+    let at = painted(&fixture, "234 pt").center();
+    fixture.click_at(at);
+    assert_eq!(&*clicks.borrow(), &[(craft_keymap::Mods::NONE, at)]);
+    clicks.borrow_mut().clear();
+    fixture.advance(1.0);
+    let button = |pressed, modifiers| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers };
+    fixture.frame_through(vec![
+        button(true, Modifiers::NONE),
+        button(false, Modifiers::NONE),
+        button(true, Modifiers::NONE),
+        button(false, Modifiers::NONE),
+    ]);
+    assert_eq!(&*clicks.borrow(), &[(craft_keymap::Mods::NONE, at), (craft_keymap::Mods::NONE, at)]);
+    clicks.borrow_mut().clear();
+    fixture.advance(1.0);
+    fixture.frame_through(vec![button(true, Modifiers::SHIFT), button(false, Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)]);
+    assert_eq!(&*clicks.borrow(), &[(craft_keymap::Mods { shift: true, ..craft_keymap::Mods::NONE }, at)]);
+    clicks.borrow_mut().clear();
+    let rect = painted(&fixture, "234 pt");
+    fixture.drag_at(rect.left_center() + Vec2::new(1.0, 0.0), Vec2::new(rect.width() * 0.75, 0.0));
+    assert!(clicks.borrow().is_empty(), "a drag that selects is no click");
+    fixture.frame_through(vec![
+        Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE },
+        Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE },
+    ]);
+    assert!(clicks.borrow().is_empty(), "a secondary click is no click");
+}
+
+/// A press on the text held past egui's longest click and released where it went down is a click by the framework's
+/// rule; the click is where the primary button went up, even when a secondary button goes up later in the same frame.
+#[trial]
+fn selectable_text_clicks_by_the_framework_press_rule() {
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let seen = clicks.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let response = SelectableText::new("Length", "234 pt").show(ui);
+        if craft_ui::contract::clicked(&response) {
+            seen.borrow_mut().push((SelectableText::click_mods(&response).expect("release modifiers"), response.interact_pointer_pos_or_nan));
+        }
+    });
+    fixture.settle();
+    let rect = painted(&fixture, "234 pt");
+    let at = rect.center();
+    let event = |button, pressed, pos, modifiers| Event::PointerButton { pos, button, pressed, modifiers };
+    fixture.frame_through(vec![Event::PointerMoved(at)]);
+    fixture.frame_through(vec![event(egui::PointerButton::Primary, true, at, Modifiers::NONE)]);
+    fixture.advance(5.0);
+    fixture.frame_through(Vec::new());
+    fixture.frame_through(vec![event(egui::PointerButton::Primary, false, at, Modifiers::NONE)]);
+    assert_eq!(&*clicks.borrow(), &[(craft_keymap::Mods::NONE, at)], "a long press is still a click");
+    clicks.borrow_mut().clear();
+
+    fixture.advance(1.0);
+    let other = rect.left_center() + Vec2::new(1.0, 0.0);
+    fixture.frame_through(vec![event(egui::PointerButton::Primary, true, at, Modifiers::NONE)]);
+    fixture.frame_through(vec![
+        event(egui::PointerButton::Primary, false, at, Modifiers::NONE),
+        Event::PointerMoved(other),
+        event(egui::PointerButton::Secondary, true, other, Modifiers::SHIFT),
+        event(egui::PointerButton::Secondary, false, other, Modifiers::SHIFT),
+    ]);
+    assert_eq!(&*clicks.borrow(), &[(craft_keymap::Mods::NONE, at)], "the click is the primary release's");
+}
+
+/// A press that selects characters by moving within the slop, and a press the window's loss of focus cancels, report no
+/// click.
+#[trial]
+fn selectable_text_reports_no_click_for_a_selecting_or_cancelled_press() {
+    let clicks = Rc::new(Cell::new(0));
+    let seen = clicks.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let response = SelectableText::new("Number", "2345").show(ui);
+        if craft_ui::contract::clicked(&response) {
+            seen.set(seen.get() + 1);
+        }
+    });
+    fixture.settle();
+    // egui's text selection starts its drag sooner than the framework's slop turns a press into one.
+    fixture.ctx().options_mut(|options| options.input_options.max_click_dist = 0.5);
+    let rect = painted(&fixture, "2345");
+    let slop = craft_ui::runtime::pointer::frame(fixture.ctx()).slop;
+    // The digits are equally wide: the middle of the second one lies a digit and a half in.
+    let middle = rect.left_center() + Vec2::new(rect.width() * 1.5 / 4.0, 0.0);
+    let (from, to) = (middle - Vec2::new(slop * 0.25, 0.0), middle + Vec2::new(slop * 0.25, 0.0));
+    let event = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    fixture.frame_through(vec![Event::PointerMoved(from)]);
+    fixture.frame_through(vec![event(from, true)]);
+    fixture.frame_through(vec![Event::PointerMoved(to)]);
+    fixture.frame_through(vec![event(to, false)]);
+    assert_eq!(copy_all_selected(&mut fixture), ["3"], "the press selected a character");
+    assert_eq!(clicks.get(), 0, "a press that selects is no click");
+
+    fixture.advance(1.0);
+    let at = rect.center();
+    fixture.frame_through(vec![Event::PointerMoved(at)]);
+    fixture.frame_through(vec![event(at, true)]);
+    fixture.frame_through(vec![Event::WindowFocused(false)]);
+    fixture.frame_through(vec![Event::WindowFocused(true), event(at, false)]);
+    assert_eq!(clicks.get(), 0, "a cancelled press is no click");
+}
+
+/// A long press that crosses a character boundary within click slop selects a character without activating.
+#[trial]
+fn selectable_text_suppresses_a_long_press_that_extends_selection() {
+    let clicked = Rc::new(Cell::new(false));
+    let seen = clicked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let response = SelectableText::new("Number", "2345").mono().show(ui);
+        seen.set(seen.get() || craft_ui::contract::clicked(&response));
+    });
+    fixture.settle();
+    let slop = craft_ui::runtime::pointer::frame(fixture.ctx()).slop;
+    fixture.ctx().options_mut(|options| options.input_options.max_click_dist = slop);
+    let rect = painted(&fixture, "2345");
+    let middle = rect.left_center() + Vec2::new(rect.width() * 1.5 / 4.0, 0.0);
+    let offset = Vec2::new(slop.min(rect.width() / 4.0) * 0.25, 0.0);
+    let (from, to) = (middle - offset, middle + offset);
+    fixture.frame_through(vec![Event::PointerMoved(from), primary(from, true, Modifiers::NONE)]);
+    fixture.advance(5.0);
+    fixture.frame_through(vec![Event::PointerMoved(to)]);
+    fixture.frame_through(vec![primary(to, false, Modifiers::NONE)]);
+    assert_eq!(copy_all_selected(&mut fixture), ["3"]);
+    assert!(!clicked.get(), "the long press extended the selection");
+}
+
+/// When the second press shares the first release's pass, the second click reports its own release modifiers.
+#[trial]
+fn selectable_text_deferred_click_keeps_release_modifiers() {
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let seen = clicks.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let response = SelectableText::new("Length", "234 pt").show(ui);
+        if craft_ui::contract::clicked(&response) {
+            let frame = craft_ui::runtime::pointer::frame(ui.ctx());
+            seen.borrow_mut().push((SelectableText::click_mods(&response), frame.release, frame.mods));
+        }
+    });
+    fixture.settle();
+    let at = painted(&fixture, "234 pt").center();
+    fixture.frame_through(vec![Event::PointerMoved(at)]);
+    fixture.frame(vec![primary(at, true, Modifiers::NONE)]);
+    fixture.frame_through(vec![
+        primary(at, false, Modifiers::NONE),
+        primary(at, true, Modifiers::NONE),
+        primary(at, false, Modifiers::SHIFT),
+        Event::ModifiersChanged(Modifiers::NONE),
+    ]);
+    let shift = craft_keymap::Mods { shift: true, ..craft_keymap::Mods::NONE };
+    let none = craft_keymap::Mods::NONE;
+    assert_eq!(&*clicks.borrow(), &[(Some(none), Some(craft_behavior::PointerButton::Primary), none), (Some(shift), None, none)]);
+}
+
+/// A widget that disappears for a pass cannot activate when it reappears under the release.
+#[trial]
+fn selectable_text_cancels_an_undrawn_press() {
+    let visible = Rc::new(Cell::new(true));
+    let show = visible.clone();
+    let clicked = Rc::new(Cell::new(false));
+    let seen = clicked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        if show.get() {
+            let response = SelectableText::new("Length", "234 pt").show(ui);
+            seen.set(seen.get() || craft_ui::contract::clicked(&response));
+        }
+    });
+    fixture.settle();
+    let at = painted(&fixture, "234 pt").center();
+    fixture.frame_through(vec![Event::PointerMoved(at), primary(at, true, Modifiers::NONE)]);
+    visible.set(false);
+    fixture.frame(Vec::new());
+    assert_eq!(fixture.passes(), 1);
+    visible.set(true);
+    fixture.frame_through(vec![primary(at, false, Modifiers::NONE)]);
+    assert!(!clicked.get(), "the widget was absent while the button was down");
+}
+
+/// Activation requires an enabled, writable component throughout the press. Read-only text still selects and copies.
+#[trial]
+fn selectable_text_cancels_activation_when_disabled_or_read_only() {
+    for unavailable in [(true, true), (false, false)] {
+        let state = Rc::new(Cell::new((true, false)));
+        let props = state.clone();
+        let clicked = Rc::new(Cell::new(false));
+        let seen = clicked.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let (enabled, read_only) = props.get();
+            let response = SelectableText::new("Length", "234 pt").enabled(enabled).read_only(read_only).show(ui);
+            seen.set(seen.get() || craft_ui::contract::clicked(&response));
+        });
+        fixture.settle();
+        let at = painted(&fixture, "234 pt").center();
+        fixture.frame_through(vec![Event::PointerMoved(at)]);
+        state.set(unavailable);
+        fixture.frame_through(vec![primary(at, true, Modifiers::NONE)]);
+        state.set((true, false));
+        fixture.frame_through(vec![primary(at, false, Modifiers::NONE)]);
+        assert!(!clicked.get(), "the press began while activation was unavailable: {unavailable:?}");
+
+        fixture.advance(1.0);
+        fixture.frame_through(vec![primary(at, true, Modifiers::NONE)]);
+        state.set(unavailable);
+        fixture.frame_through(Vec::new());
+        state.set((true, false));
+        fixture.frame_through(vec![primary(at, false, Modifiers::NONE)]);
+        assert!(!clicked.get(), "activation became unavailable during the press: {unavailable:?}");
+
+        state.set(unavailable);
+        fixture.advance(1.0);
+        fixture.click_at(at);
+        assert!(!clicked.get());
+        if unavailable.0 {
+            assert_eq!(copy_all(&mut fixture), ["234 pt"]);
+        }
+    }
+}
+
+/// A primary button event at `pos` with its own modifiers.
+fn primary(pos: egui::Pos2, pressed: bool, modifiers: Modifiers) -> Event {
+    Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers }
+}
+
+/// Copy in the focused text, without selecting first.
+fn copy_all_selected(fixture: &mut Fixture) -> Vec<String> {
+    fixture.frame(vec![Event::Copy]);
+    fixture.copied().to_vec()
+}
+
+/// On a zoomed layer the click is reported in the layer's space, inside the text's own rect.
+#[trial]
+fn selectable_text_click_is_in_its_layer_space() {
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let shown = Rc::new(Cell::new(Rect::NOTHING));
+    let (seen, placed) = (clicks.clone(), shown.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let id = Id::unique("zoomed-selectable");
+        ui.ctx().set_transform_layer(egui::LayerId::new(egui::Order::Foreground, id), egui::emath::TSTransform::from_scaling(2.0));
+        egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(egui::Pos2::new(10.0, 10.0)).show(ui.ctx(), |ui| {
+            let response = SelectableText::new("Length", "234 pt").show(ui);
+            placed.set(response.rect);
+            if craft_ui::contract::clicked(&response) {
+                seen.borrow_mut().push(response.interact_pointer_pos_or_nan);
+            }
+        });
+    });
+    fixture.settle();
+    let rect = shown.get();
+    fixture.click_at((rect.center().to_vec2() * 2.0).to_pos2());
+    assert_eq!(&*clicks.borrow(), &[rect.center()], "the screen point is mapped into the layer, inside {rect:?}");
+}
+
+/// Read-only text, set on the text or inherited from its scope, reports no click and still selects and copies.
+#[trial]
+fn read_only_selectable_text_keeps_selection_without_reporting_activation() {
+    for inherited in [false, true] {
+        let clicked = Rc::new(Cell::new(false));
+        let seen = clicked.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            craft_ui::runtime::env::with_env(
+                ui,
+                |scope| scope.read_only = Some(inherited),
+                |ui| {
+                    let response = SelectableText::new("Length", "234 pt").read_only(!inherited).show(ui);
+                    seen.set(seen.get() || craft_ui::contract::clicked(&response));
+                },
+            );
+        });
+        fixture.settle();
+        fixture.click_at(painted(&fixture, "234 pt").center());
+        assert!(!clicked.get(), "inherited read-only: {inherited}");
+        assert_eq!(copy_all(&mut fixture), ["234 pt"]);
+    }
 }
 
 /// Select All then Copy in the focused text.

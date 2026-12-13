@@ -89,6 +89,11 @@ impl<'a> SelectableText<'a> {
         self
     }
 
+    /// Returns the primary click's release modifiers from the response returned by `show` in the running pass.
+    pub fn click_mods(response: &Response) -> Option<craft_keymap::Mods> {
+        crate::contract::selection_click_of(response, TEXT).map(|click| click.mods)
+    }
+
     /// One line cut with an ellipsis at its end; while the text is cut the whole text is the tooltip, and selection and
     /// copy act on the whole text. Every kind that cuts (`Middle`, `Start`, `Path` too) cuts at the end: the press that
     /// focuses the text lands on the cut line, whose characters before the ellipsis are the whole text's only when the
@@ -183,6 +188,12 @@ impl Component for SelectableText<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
-        cx.response.clone()
+        let mut response = cx.response.clone();
+        let click = cx.selection_click(TEXT).filter(|_| cx.resolved.enabled && !cx.resolved.read_only);
+        response.flags.set(egui::response::Flags::CLICKED, click.is_some());
+        if let Some(click) = click {
+            response.interact_pointer_pos_or_nan = click.pos;
+        }
+        response
     }
 }
