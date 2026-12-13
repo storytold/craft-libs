@@ -7,9 +7,9 @@ use std::rc::Rc;
 use craft_behavior::{EditEvent, Mixed, Selection};
 use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup, SwatchNote, read_swatches};
 use craft_color_ui::ui::{
-    ColorPanel, ColorPanelLayout, ColorPanelMode, ColorPanelShown, ColorPanelState, HarmonyPanel, HarmonyPanelState, HarmonyPicked, HarmonyWheel,
-    PaletteCell, PanelTarget, PickedColor, SwatchEdit, SwatchKey, SwatchLibrary, SwatchPalette, SwatchesCommand, SwatchesMenu, SwatchesPanel,
-    SwatchesState, SwatchesWords, Well, swatch_rows,
+    ColorPanel, ColorPanelLayout, ColorPanelMode, ColorPanelRamp, ColorPanelShown, ColorPanelState, HarmonyPanel, HarmonyPanelState, HarmonyPicked,
+    HarmonyWheel, PaletteCell, PanelTarget, PickedColor, SwatchEdit, SwatchKey, SwatchLibrary, SwatchPalette, SwatchesCommand, SwatchesMenu,
+    SwatchesPanel, SwatchesState, SwatchesWords, Well, swatch_rows,
 };
 use craft_host::target::Os;
 use craft_theme::{ColorModel as _, FloatRgbModel, HsbModel, ModelValues, RgbModel, Srgba};
@@ -2185,6 +2185,47 @@ fn a_swatches_popover_with_columns_is_as_tall_as_its_swatches() {
     assert!((heights[0] - heights[1]).abs() < 1.0, "a taller window leaves the popover's height alone: {heights:?}");
 }
 
+/// With the host's tools at the start, the panel shows them, the view buttons at the end of the same row, the host's
+/// band under that row and the swatches under the band, in either reading direction, and the band's controls work.
+#[trial]
+fn a_host_band_stands_between_the_toolbar_and_the_swatches() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let groups = vec![SwatchGroup { name: String::new(), entries: vec![SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]))] }];
+        let clicks = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&clicks);
+        let mut state = SwatchesState::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED)
+                .search(false)
+                .tools(|ui| {
+                    Button::new("Host Tool").show(ui);
+                })
+                .tools_at_start(true)
+                .band(|ui| {
+                    if Button::new("Host Band").show(ui).clicked() {
+                        counted.set(counted.get() + 1);
+                    }
+                })
+                .show(ui);
+        });
+        fixture.direction(direction).room(Vec2::new(320.0, 300.0)).settle();
+        let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows")).rect;
+        let (tool, grid, list, band, red) = (rect("Host Tool"), rect("Grid View"), rect("List View"), rect("Host Band"), rect("Red, #ff0000"));
+        assert!(tool.y_range().contains(grid.center().y), "{direction:?}: the view buttons share the tool's row: {tool:?}, {grid:?}");
+        assert!(band.top() >= tool.bottom().max(grid.bottom()), "{direction:?}: the band {band:?} is under the toolbar");
+        assert!(red.top() >= band.bottom(), "{direction:?}: the swatches {red:?} are under the band {band:?}");
+        let follows = |next: egui::Rect, first: egui::Rect| match direction {
+            Direction::Rtl => next.right() <= first.left(),
+            _ => next.left() >= first.right(),
+        };
+        let after = follows(grid, tool) && follows(list, grid);
+        assert!(after, "{direction:?}: the tool leads and the view buttons follow: {tool:?}, {grid:?}, {list:?}");
+        let target = fixture.by_label("Host Band").expect("the band's button");
+        fixture.click(&target).settle();
+        assert_eq!(clicks.get(), 1, "{direction:?}: a click on the band reaches the host once");
+    }
+}
+
 #[trial]
 fn opt_in_reports_only_rejected_swatch_and_group_renames() {
     use craft_ui::patterns::presets::{PresetEvent, PresetView};
@@ -2489,5 +2530,100 @@ fn the_info_panel_shows_memory_sizes_only_for_a_document_that_supplies_them() {
             fixture.texts().iter().map(|run| run.text.as_str()).filter(|text| text.starts_with("Doc:") || *text == "No document").collect();
         assert_eq!(lines, [expected]);
         assert!(fixture.by_label(expected).is_some(), "the readout is available to assistive technology");
+    }
+}
+
+/// The fixture of [`marking_panel`] with the panel state and the two wells it writes.
+type MarkingPanel = (Fixture, Rc<Cell<ColorPanelState>>, Rc<Cell<[Srgba; 2]>>);
+
+/// The Color panel on a state and two wells the test can change; each pick lands in the well it is for, as a host
+/// sets it.
+fn marking_panel(start: ColorPanelState) -> MarkingPanel {
+    let state = Rc::new(Cell::new(start));
+    let wells = Rc::new(Cell::new([RED, BLUE]));
+    let (s, w) = (state.clone(), wells.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = s.get();
+        let shown = ColorPanel::new(Bind::bound(&mut current), w.get()).show(ui);
+        s.set(current);
+        for (target, event) in &shown.edits {
+            if let Some(picked) = event.value() {
+                let mut now = w.get();
+                now[usize::from(*target == PanelTarget::Background)] = picked.color;
+                w.set(now);
+            }
+        }
+    });
+    fixture.room(COLOR_ROOM).settle();
+    (fixture, state, wells)
+}
+
+/// Whether the frame marks `point` with a ring.
+fn ring_at(fixture: &mut Fixture, point: egui::Pos2) -> bool {
+    flat(fixture.frame_shapes()).iter().any(|shape| matches!(shape, egui::Shape::Circle(circle) if circle.center.distance(point) < 0.5))
+}
+
+/// The point at the cells (`x`, `y`) of a ramp's 48 by 8 grid, off the cells' centres where the focused bar's cursor
+/// is marked.
+fn ramp_point(bar: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
+    bar.lerp_inside(Vec2::new((x + 0.1) / 48.0, (y + 0.1) / 8.0))
+}
+
+/// A ramp pick stays marked after its release (photocraft#10508), an Alt pick also after Alt is released; another
+/// colour, the web-safe ramp or the next ramp drops the mark.
+#[trial]
+fn a_ramp_pick_stays_marked_while_its_colour_is_current() {
+    let (mut fixture, state, wells) = marking_panel(ColorPanelState { mode: ColorPanelMode::RgbSliders, ..Default::default() });
+    let bar = fixture.by_label("Color Ramp").expect("the ramp").rect;
+    let point = ramp_point(bar, 14.0, 2.0);
+    fixture.click_at(point).settle();
+    assert_ne!(wells.get()[0], RED, "the ramp picked the foreground");
+    assert!(ring_at(&mut fixture, point), "the pick is marked after the release");
+
+    wells.set([Srgba::rgb(0.2, 0.3, 0.4), BLUE]);
+    fixture.settle();
+    assert!(!ring_at(&mut fixture, point), "another foreground drops the mark");
+    fixture.click_at(point).settle();
+    assert!(ring_at(&mut fixture, point), "a new pick is marked");
+    state.set(ColorPanelState { web_safe_ramp: true, ..state.get() });
+    fixture.settle();
+    assert!(!ring_at(&mut fixture, point), "the web-safe ramp drops the mark");
+    state.set(ColorPanelState { web_safe_ramp: false, ..state.get() });
+    fixture.settle();
+
+    let (foreground, background) = (wells.get()[0], wells.get()[1]);
+    let alt_point = ramp_point(bar, 6.0, 5.0);
+    fixture.hold(Modifiers::ALT).click_at(alt_point);
+    fixture.hold(Modifiers::NONE).settle();
+    assert_eq!(wells.get()[0], foreground, "Alt keeps the foreground");
+    assert_ne!(wells.get()[1], background, "Alt picks the background");
+    assert!(ring_at(&mut fixture, alt_point), "the background pick stays marked after Alt is released");
+    assert!(!ring_at(&mut fixture, point), "the older foreground pick is not marked");
+
+    let (colors, ramp) = (wells.get(), state.get().ramp);
+    fixture.hold(Modifiers::SHIFT).click_at(alt_point);
+    fixture.hold(Modifiers::NONE).settle();
+    assert_ne!(state.get().ramp, ramp, "Shift cycles the ramp");
+    assert_eq!(wells.get(), colors, "Shift picks nothing");
+    assert!(!ring_at(&mut fixture, alt_point), "the next ramp has no mark of the last one's pick");
+}
+
+/// On the Current Colors ramp a held drag marks where it is; after the release the picked colour is an end of the
+/// ramp, and the mark moves there: the left end for the foreground, the right end for an Alt pick.
+#[trial]
+fn a_current_colors_pick_is_marked_at_the_end_it_moved() {
+    for alt in [false, true] {
+        let start = ColorPanelState { mode: ColorPanelMode::RgbSliders, ramp: ColorPanelRamp::CurrentColors, ..Default::default() };
+        let (mut fixture, _, _) = marking_panel(start);
+        let bar = fixture.by_label("Color Ramp").expect("the ramp").rect;
+        let (from, picked) = (bar.center(), ramp_point(bar, 12.0, 3.0));
+        fixture.hold(if alt { Modifiers::ALT } else { Modifiers::NONE });
+        fixture.drag_hold_at(from, picked - from);
+        assert!(ring_at(&mut fixture, picked), "Alt {alt}: the held drag is marked on the ramp it began on");
+        fixture.release_at(picked);
+        fixture.hold(Modifiers::NONE).settle();
+        let end = egui::pos2(if alt { bar.right() } else { bar.left() }, picked.y);
+        assert!(ring_at(&mut fixture, end), "Alt {alt}: the picked colour is marked at the end it moved");
+        assert!(!ring_at(&mut fixture, picked), "Alt {alt}: the drag's point no longer shows the picked colour");
     }
 }

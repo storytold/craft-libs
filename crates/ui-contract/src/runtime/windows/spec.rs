@@ -16,7 +16,10 @@ pub enum WindowLevel {
     /// A palette: above the app's other windows while the app is active, an ordinary window while an app-modal layer
     /// in another window blocks it, and an ordinary window (behind other apps' windows on Windows) once none of the
     /// app's windows has focus, so it stays shown without covering other apps or the modal. Hidden while the main
-    /// window is minimized, except on macOS, where the app stays active and its palettes stay.
+    /// window is minimized, except on macOS, where the app stays active and its palettes stay. A palette other than a
+    /// document window also hides while the main window shows an app-modal layer, or a popup over the palette's window;
+    /// a document window stays shown, and stands as an ordinary window under the modal like any palette, so the modal
+    /// is not covered.
     Palette,
     /// Above every other window.
     AlwaysOnTop,

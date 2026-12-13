@@ -549,6 +549,29 @@ fn a_startup_modal_waits_for_the_open_dialogs_and_opens_in_stage_order() {
     assert!(host.borrow().is_open::<Probe<4>>(), "the update opens after the warning");
 }
 
+/// A modeless dialog does not hold back the startup queue: a queued modal opens beside it, and one queued behind a
+/// modal opens when that modal closes while the modeless dialog stays open.
+#[trial]
+fn a_startup_modal_opens_beside_a_modeless_dialog() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    host.borrow_mut().open(Tool { modeless: true });
+    host.borrow_mut().enqueue(StartupStage::Warning, Probe::<3>::new("warning"));
+    fixture.idle(3);
+    {
+        let host = host.borrow();
+        assert!(host.is_open::<Tool>() && host.is_open::<Probe<3>>(), "the warning opens beside the modeless dialog");
+    }
+
+    host.borrow_mut().enqueue(StartupStage::Update, Probe::<4>::new("update"));
+    fixture.idle(3);
+    assert!(!host.borrow().is_open::<Probe<4>>(), "the update waits while the warning is open");
+    host.borrow_mut().get_mut::<Probe<3>>().expect("open").finish = Some(DialogResult::Ok(3));
+    fixture.idle(3);
+    let host = host.borrow();
+    assert!(host.is_open::<Tool>() && host.is_open::<Probe<4>>(), "the update opens once the warning closes");
+}
+
 /// The platform's chords answer Don't Save on the unsaved-changes question and the app sees no press: Cmd+D on
 /// macOS, Ctrl+D or Alt with the button's letter ("Don't Save" takes D) on Windows and Linux. macOS has no Alt chord.
 #[trial]
@@ -2206,6 +2229,33 @@ fn a_band_header_is_tighter_than_the_ruled_one() {
     assert!((band_title.height() - title.height()).abs() < 0.5, "the title rows are as high: {band_title:?} against {title:?}");
     assert!(band_gap < ruled_gap, "the body stands nearer the top: {band_gap} against {ruled_gap}");
     assert!(band_title.center().y < band_body.top(), "the title stands over the body: {band_title:?} {band_body:?}");
+}
+
+/// PhotoCraft's flat title strip (`DialogHeaderLook::Flat`): the title nearer the dialog's top than under the ruled
+/// row, on the close square's centre line, and the close square in the top end corner, while the body stays put.
+#[trial]
+fn a_flat_header_sets_the_close_square_in_the_corner() {
+    let (dialog, title, body) = header_rects(None);
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Paste Attributes").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+            Text::new("Video Attributes").show(ui);
+        });
+    });
+    fixture.root_value(craft_ui::dialog::DialogHeaderLook::Flat);
+    fixture.settle();
+    let flat_dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    let flat_title = fixture.by_role(craft_ui::contract::Role::HEADING).first().map(|d| d.rect).expect("the title is shown");
+    let flat_body = fixture.by_label("Video Attributes").expect("the body text").rect;
+    let close = fixture.by_label("Close").expect("the close square").rect;
+    assert!(flat_title.top() - flat_dialog.top() < title.top() - dialog.top(), "the title stands nearer the top: {flat_title:?} against {title:?}");
+    assert!((close.center().y - flat_title.center().y).abs() < 1.0, "the title is on the close square's centre line: {flat_title:?} {close:?}");
+    assert!(
+        close.top() - flat_dialog.top() < 1.5 && flat_dialog.right() - close.right() < 1.5,
+        "the close square is in the corner: {close:?} in {flat_dialog:?}"
+    );
+    assert!((close.width() - close.height()).abs() < 0.5, "the close square is square: {close:?}");
+    assert!(flat_body.top() - flat_dialog.top() <= body.top() - dialog.top() + 0.5, "the body stays put: {flat_body:?} against {body:?}");
 }
 
 /// The rects of a Save / Don't Save / Cancel dialog's buttons on Linux and the dialog's, with the app's
