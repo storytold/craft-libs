@@ -150,6 +150,24 @@ fn a_fractional_size_fits_inside_the_narrow_edit_panel() {
     assert!((wider.width() - field.width()).abs() < 1.0, "a wider panel should give its extra room to the family name");
 }
 
+/// The largest fractional size in a compact 187-point panel still paints every digit before the
+/// unit: the fixed size column widens past three integer digits instead of clipping the value.
+#[trial]
+fn the_largest_fractional_size_fits_the_compact_edit_panel() {
+    let character = CharacterValues { size: Some(1295.5), ..CharacterValues::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        FormatText::new("Format text", &character, &ParagraphValues::default(), &[]).show(ui);
+    });
+    fixture.room(egui::vec2(187.0, 600.0)).density(craft_theme::Size::Compact).idle(10);
+    let field = fixture.by_label("Font size").expect("font size is shown").rect;
+    // The decimal separator is the locale's ("." or ","), so the run is found by its digits.
+    let value = fixture.texts().iter().find(|run| run.text.starts_with("1295")).expect("the full size is painted");
+
+    let unit = fixture.texts().iter().find(|run| run.text == "pt" && field.contains(run.rect.center())).expect("the unit is in the field");
+    assert!(value.clip.expand(0.5).contains_rect(value.rect) && field.contains_rect(value.rect), "the value is not clipped: {value:?} in {field:?}");
+    assert!(value.rect.right() <= unit.rect.left() && !value.elided, "every digit stands before the unit: {value:?}, unit at {:?}", unit.rect);
+}
+
 /// Both numeric fields must fit the sidebar, including the trailing button that opens the scale presets.
 #[trial]
 fn horizontal_scale_presets_fit_the_edit_sidebar() {
