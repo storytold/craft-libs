@@ -637,8 +637,7 @@ impl DialogHost {
                 }
                 continue;
             };
-            self.remove_tree(id);
-            let mut dialog = self.open.remove(at);
+            let mut dialog = self.remove_at(at);
             crate::runtime::overlay::end_stack_dialog(&ctx, id);
             self.store_result(&mut dialog, result);
             self.cancel_orphans(Some(&ctx));
@@ -648,10 +647,16 @@ impl DialogHost {
         }
     }
 
-    /// Takes `id` and the dialogs opened over it off the stack; [`cancel_orphans`](DialogHost::cancel_orphans) then
-    /// closes the ones over it.
-    fn remove_tree(&mut self, id: DialogId) {
-        self.stack.remove_tree(id);
+    /// Takes the open dialog at `at` off the host, and its id and the dialogs opened over it off the stack;
+    /// [`cancel_orphans`](DialogHost::cancel_orphans) then closes the ones over it. The stack holds one entry per id,
+    /// so while another open dialog has the same id, the entry and the dialogs over it stay for that dialog.
+    fn remove_at(&mut self, at: usize) -> OpenedDialog {
+        let dialog = self.open.remove(at);
+        let id = dialog.id();
+        if !self.open.iter().any(|open| open.id() == id) {
+            self.stack.remove_tree(id);
+        }
+        dialog
     }
 
     /// The result of the last `D` that finished or was cancelled, once. `None` when no result
@@ -744,8 +749,7 @@ impl DialogHost {
         }
         let Some(result) = self.open[at].confirm_erased(ctx) else { return false };
         let id = self.open[at].id();
-        self.remove_tree(id);
-        let mut dialog = self.open.remove(at);
+        let mut dialog = self.remove_at(at);
         crate::runtime::overlay::end_stack_dialog(ctx, id);
         self.store_result(&mut dialog, result);
         self.cancel_orphans(Some(ctx));
@@ -789,8 +793,7 @@ impl DialogHost {
 
     fn cancel_at(&mut self, ctx: &Context, at: usize) -> bool {
         let id = self.open[at].id();
-        self.remove_tree(id);
-        let mut dialog = self.open.remove(at);
+        let mut dialog = self.remove_at(at);
         crate::runtime::overlay::end_stack_dialog(ctx, id);
         dialog.release(ctx);
         let result = dialog.cancelled();
@@ -970,8 +973,7 @@ impl DialogHost {
         let (type_id, instance) = (dialog.result_type(), dialog.instance());
         self.results.retain(|stored| stored.type_id != type_id || stored.instance != instance);
         if let Some(at) = self.open.iter().position(|open| open.result_type() == type_id && open.instance() == instance) {
-            self.remove_tree(self.open[at].id());
-            let mut old = self.open.remove(at);
+            let mut old = self.remove_at(at);
             let result = old.cancelled();
             self.store_result(&mut old, result);
             self.replaced.push(old);

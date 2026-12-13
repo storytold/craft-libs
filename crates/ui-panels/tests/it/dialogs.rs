@@ -110,6 +110,37 @@ fn a_parent_with_an_open_child_refuses_confirm() {
     assert_eq!(host.take::<Probe<1>>(), Some(DialogResult::Ok(1)));
 }
 
+/// Two dialogs of different types open under one id: closing one leaves the other open, on the stack and answering
+/// by the id, whether the first was cancelled, confirmed, finished in a pass or replaced by another of its type.
+#[trial]
+fn closing_one_of_two_dialogs_that_share_an_id_leaves_the_other_open() {
+    let mut frames = Frames::new();
+    for way in 0..4 {
+        let mut host = DialogHost::new();
+        let id = host.open(Probe::<1>::new("shared"));
+        assert_eq!(host.open(Probe::<2>::new("shared")), id);
+        run(&mut host, &mut frames);
+        match way {
+            0 => assert!(host.cancel_by_id(&frames.ctx, id)),
+            1 => assert!(host.confirm_by_id(&frames.ctx, id)),
+            2 => {
+                host.get_mut::<Probe<1>>().unwrap().finish = Some(DialogResult::Cancel);
+                run(&mut host, &mut frames);
+            }
+            _ => {
+                host.open(Probe::<1>::new("shared"));
+                assert!(host.cancel::<Probe<1>>(&frames.ctx));
+            }
+        }
+        assert!(!host.is_open::<Probe<1>>(), "way {way}");
+        assert!(host.is_open::<Probe<2>>() && host.stack().contains(id), "the other dialog stays open (way {way})");
+        assert_eq!(host.take::<Probe<2>>(), None, "way {way}");
+        assert!(host.cancel_by_id(&frames.ctx, id), "the other dialog still answers by the id (way {way})");
+        assert!(host.is_empty() && host.stack().is_empty(), "way {way}");
+        assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel), "way {way}");
+    }
+}
+
 /// A dialog holding requests for its app, which never finishes by itself.
 struct Emitter {
     actions: Vec<serde_json::Value>,
