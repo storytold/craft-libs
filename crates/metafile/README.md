@@ -212,7 +212,7 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 |---|---|---|
 | Items in a picture (CGM: 2^20, see its table) | 200,000 | The parse stops. |
 | Bytes of path points and pixels kept (pattern brushes, clip paths, EMF+ objects with the nested pictures they hold, and EMF+ clips included) | 256 MiB | The parse stops; an EMF+ object past it is not stored. |
-| Points in one path bracket; points in one record | 2,000,000 | The bracket stops growing; the record is left out. |
+| Points in one path bracket; points in one record | 2,000,000 | The bracket stops growing and sets `truncated` if an operation is discarded. An oversized record is left out. |
 | Object table slots | 4,096 | The object is not stored. |
 | `SAVEDC` depth | 1,024 | The parse stops. |
 | Clip paths nested on one device context | 32 | The parse stops. |

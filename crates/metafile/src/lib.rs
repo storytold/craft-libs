@@ -86,10 +86,10 @@ pub struct Picture {
     /// is kept). A caller can tell its user that part of the file was not read. An EMF+ metafile
     /// image adds the records skipped inside it once, the first time it is drawn.
     pub skipped_records: u32,
-    /// The parse stopped at one of the reader's limits (items, bytes kept, `SAVEDC` depth, clip
-    /// paths; see the README) before the end of the file, or a metafile image drawn inside it did:
-    /// the picture holds what came before. The limits that cut one path, string, region or dash
-    /// pattern short do not set it.
+    /// The reader returned partial artwork after reaching a limit, such as the item budget,
+    /// clip depth or the number of operations in a path bracket. Truncation reported by a nested
+    /// metafile also sets this flag. Some other per-record limits can still shorten data without
+    /// setting it (see the README).
     pub truncated: bool,
     /// Granular reason why decoding halted early, distinguishing premature EOF from safety budget exhaustion.
     pub truncation_reason: Option<TruncationReason>,
