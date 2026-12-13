@@ -1471,9 +1471,6 @@ fn follow_overlays(ctx: &Context) {
         _ => PalettesYield { all: true, popups: Vec::new() },
     };
     if shared(ctx, |shared| std::mem::replace(&mut shared.palettes_yield, shows.clone()) != shows) {
-        if os_of(ctx) == Os::Windows && !shows.all && !shows.popups.is_empty() {
-            viewport::yield_to_new_popups(ctx);
-        }
         ctx.request_repaint();
     }
 }

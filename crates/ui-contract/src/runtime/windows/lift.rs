@@ -6,7 +6,7 @@
 use super::host::desktop_scale_of;
 use super::native::{WindowAction, act};
 use super::shell::{base_shell, os_of};
-use super::viewport::{ViewportOpen, show_viewport, take_close_request};
+use super::viewport::{ViewportOpen, show_viewport, take_close_request, yield_to_inline_popup};
 use super::{FOCUS_HANDOFF_WAIT, Record, WindowHost, WindowLevel, WindowSpec, app_away, is_document, opens_over, shared};
 use crate::runtime::egui::{areas, files, input as raw_input, pass, viewports};
 use crate::runtime::frame::{PerViewport, WindowInput, window_input};
@@ -384,6 +384,11 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     // An opening or translucent popup stays in its owner on Windows, where it can blend with the
     // background. Overlapping palettes yield while the popup opens, and ignore an exiting popup.
     if windows && (open.fading || open.opacity < 1.0) {
+        if owner == ViewportId::ROOT && open.takes_pointer {
+            for palette in palettes.iter().filter(|palette| palette.place.is_none_or(|place| place.intersects(placed))) {
+                yield_to_inline_popup(ctx, palette.window);
+            }
+        }
         return;
     }
     let id = sub(open.id, "lifted");

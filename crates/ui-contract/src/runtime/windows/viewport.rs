@@ -307,26 +307,20 @@ fn set_popup_opacity(ctx: &Context, viewport: ViewportId, yields: bool) -> bool 
     yields
 }
 
-/// Yield in the opening pass even when a palette drew earlier in the frame than the popup it overlaps.
-pub(super) fn yield_to_new_popups(ctx: &Context) {
-    let windows = shared(ctx, |shared| shared.shown.clone());
-    for viewport in windows {
-        if !yields_to_root_layers(ctx, viewport) {
-            continue;
-        }
-        let passes_pointer = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
-            (!record.is_hidden() && !record.awaiting_first_paint).then_some(record.passes_pointer)
-        })
-        .flatten();
-        let Some(passes_pointer) = passes_pointer else { continue };
-        if passes_pointer || !set_popup_opacity(ctx, viewport, true) {
-            PerViewport::<Record>::with(ctx, viewport, |record| {
-                record.hidden = true;
-                record.focus_back = None;
-                record.in_front_since = None;
-            });
-            viewports::set_visible(ctx, viewport, false);
-        }
+/// Yield to an inline opening fade in the pass that paints the popup.
+pub(super) fn yield_to_inline_popup(ctx: &Context, viewport: ViewportId) {
+    let passes_pointer = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
+        (!record.is_hidden() && !record.awaiting_first_paint).then_some(record.passes_pointer)
+    })
+    .flatten();
+    let Some(passes_pointer) = passes_pointer else { return };
+    if passes_pointer || !set_popup_opacity(ctx, viewport, true) {
+        PerViewport::<Record>::with(ctx, viewport, |record| {
+            record.hidden = true;
+            record.focus_back = None;
+            record.in_front_since = None;
+        });
+        viewports::set_visible(ctx, viewport, false);
     }
 }
 
