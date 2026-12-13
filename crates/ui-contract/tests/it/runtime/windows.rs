@@ -4211,8 +4211,10 @@ fn a_root_menu_under_a_palette_shows_above_it() {
 /// An opaque menu keeps its paint in both windows.
 #[trial]
 fn a_translucent_menu_above_a_palette_paints_once_after_its_first_lifted_frame() {
+    // Windows keeps a translucent popup in its owner, so the lifted window is the other systems' behaviour.
+    let shell = ShellInfo::default().os(Os::Linux).backend(Backend::X11).caps(Caps::native(Os::Linux));
     for opacity in [0.5, 1.0] {
-        let bed = MenuUnderPalette::in_windows(on_x11());
+        let bed = MenuUnderPalette::in_windows(Windows::with(InstallSpec::new(shell.clone(), Arc::new(FakeSystem::new()))));
         bed.windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
         bed.opacity.set(opacity);
         bed.palette.set(Rect::from_min_size(Pos2::new(80.0, 0.0) + MenuUnderPalette::ORIGIN, Vec2::splat(300.0)));
