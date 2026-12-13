@@ -162,6 +162,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   The optional loopback TCP port has the same fix, also on Windows.
 - A connection that waits for input no longer keeps its thread busy on those systems.
 
+### craft-ipc: shutdown does not wait for a peer that reads a large reply slowly
+
+- On a local socket or the loopback TCP port, the server writes a reply, an event or a bulk frame in chunks of at most
+  64 KiB and stops between chunks once `Server::shutdown` or drop has set its stop flag. Before, a peer that kept
+  reading a little of a large reply (a frame can be 256 MiB) held its connection thread, and shutdown joined that
+  thread, until the last byte was sent. Windows pipe writes already end within their own write limit.
+
 ### craft-pathops adds checked Boolean operations
 
 - `try_boolean_checked` returns an error when winding checks cannot verify the result or precision cleanup removes a contour.
