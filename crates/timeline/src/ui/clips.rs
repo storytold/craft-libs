@@ -1106,8 +1106,8 @@ impl<'a> ClipLane<'a> {
     /// that parts the clips takes the transition off the cut. `None` when the clips that meet there are not both in the
     /// lane.
     fn cut_grab(&self, info: &TransitionInfo, zone: PartKey, after: bool, mods: craft_keymap::Mods) -> Option<Grab> {
-        let left = self.clips.iter().find(|clip| clip.range.end() == info.cut)?.id;
-        let right = self.clips.iter().find(|clip| clip.range.start == info.cut)?.id;
+        let left = self.clips.iter().find(|clip| clip.range.duration > Tick::ZERO && clip.range.end() == info.cut)?.id;
+        let right = self.clips.iter().find(|clip| clip.id != left && clip.range.duration > Tick::ZERO && clip.range.start == info.cut)?.id;
         let side = || match self.tool {
             TimelineTool::Ripple => TrimKind::Ripple,
             TimelineTool::Rolling => TrimKind::Roll,

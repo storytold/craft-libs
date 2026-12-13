@@ -189,10 +189,10 @@ fn lane_with_a_transition() -> (Fixture, Rc<RefCell<Vec<craft_behavior::Selectio
 
 /// A lane of two clips that meet at 5 s under a transition, unless `gone` takes the transition off, and its clip edits.
 fn cut_under_a_transition(gone: &Rc<Cell<bool>>) -> (Fixture, Kept<EditEvent<ClipEdit>>) {
-    transition_fixture(gone, true)
+    transition_fixture(gone, 1.0, 5.0, 2)
 }
 
-fn transition_fixture(gone: &Rc<Cell<bool>>, paired: bool) -> (Fixture, Kept<EditEvent<ClipEdit>>) {
+fn transition_fixture(gone: &Rc<Cell<bool>>, start: f64, end: f64, right: u64) -> (Fixture, Kept<EditEvent<ClipEdit>>) {
     let edits: Kept<EditEvent<ClipEdit>> = Rc::default();
     let (seen, gone) = (edits.clone(), gone.clone());
     let mut fixture = Fixture::new(move |ui| {
@@ -203,7 +203,7 @@ fn transition_fixture(gone: &Rc<Cell<bool>>, paired: bool) -> (Fixture, Kept<Edi
             name: "Clip",
             ..Default::default()
         };
-        let clips = [clip(1, 1.0, if paired { 5.0 } else { 4.0 }), clip(2, 5.0, 9.0)];
+        let clips = [clip(1, start, end), clip(right, 5.0, 9.0)];
         let transitions = [TransitionInfo::new(1, TimeRange::from_bounds(seconds(4.0), seconds(6.0)), seconds(5.0)).name("Dissolve")];
         let shown: &[TransitionInfo] = if gone.get() { &[] } else { &transitions };
         let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
@@ -291,8 +291,8 @@ fn a_command_drag_on_the_cut_under_a_transition_trims_one_clip() {
 /// The span and its two ends remain available when the clips no longer meet.
 #[trial]
 fn transition_cut_buttons_require_a_pair() {
-    for (paired, expected) in [(true, 6), (false, 3)] {
-        let (fixture, _) = transition_fixture(&Rc::default(), paired);
+    for (start, end, right, expected) in [(1.0, 5.0, 2, 6), (1.0, 4.0, 2, 3), (5.0, 5.0, 2, 3), (1.0, 5.0, 1, 3)] {
+        let (fixture, _) = transition_fixture(&Rc::default(), start, end, right);
         let tree = fixture.tree();
         assert_eq!(tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("Dissolve")).count(), expected);
     }
