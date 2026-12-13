@@ -471,8 +471,9 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                 let VanishingPointWorkspace { editor, session, settings, hand, zoom, checkerboard, navigation, strip, .. } = &mut *work;
                 let (checkerboard, navigation, strip) = (*checkerboard, *navigation, *strip);
                 let pass = editor.pass(&ctx, session, settings, scene, source);
-                let paste = source.paste().filter(|_| !strokes || source.stamp_preview().is_none()).zip(pass.paste_placement());
-                let can_scale_paste = paste.is_some();
+                let placement = pass.paste_placement();
+                let paste = source.paste().filter(|_| !strokes || source.stamp_preview().is_none()).zip(placement);
+                let can_scale_paste = placement.is_some();
 
                 let shown = Row::new()
                     .fill()
