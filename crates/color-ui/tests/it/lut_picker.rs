@@ -56,3 +56,30 @@ fn escape_on_the_open_list_reports_the_cancel_of_a_previewed_pick() {
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert!(events.borrow().iter().any(|e| matches!(e, EditEvent::Cancel { reason: CancelReason::Escape, .. })), "Escape cancels it");
 }
+
+/// Load 3D LUT… picked after a key previewed another LUT keeps the value: the preview's gesture ends, and the file is
+/// still asked for.
+#[trial]
+fn load_after_a_previewed_pick_ends_the_preview_and_asks_for_the_file() {
+    let files = Arc::new(ScriptedFiles::held());
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let recorded = Rc::clone(&events);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = LutPicker::new(Bind::given(LutChoice::None)).show(ui);
+        recorded.borrow_mut().extend(out.edit.events.iter().cloned());
+    });
+    fixture.host(Arc::new(Host::builder(AppInfo { id: "test", name: "Test", version: "1.0" }).files(files.clone()).build()));
+    fixture.room(vec2(400.0, 300.0)).settle();
+
+    let select = fixture.by_label("3D LUT File").expect("the select");
+    fixture.click(&select);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    let row = fixture.by_label("Load 3D LUT…").expect("the open list has the Load row");
+    fixture.click(&row);
+    fixture.settle().idle(2);
+
+    assert_eq!(files.requests().len(), 1, "the file is asked for");
+    let events = events.borrow();
+    assert!(events.iter().any(|e| matches!(e, EditEvent::Begin { .. })), "the key began a preview");
+    assert!(events.iter().any(|e| matches!(e, EditEvent::Cancel { .. })), "Load ends it");
+}
