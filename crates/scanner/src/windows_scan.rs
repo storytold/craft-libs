@@ -330,7 +330,7 @@ impl WindowsScanner {
     pub fn prepare(&self, settings: Settings) -> Result<WindowsJob, ScanError> {
         // A job configures and submits under the device's lease; trying these settings changes the same driver
         // object, so it is refused while a job holds the device. The hold ends here, not with the job returned.
-        let _hold = guard::hold(&self.key)?;
+        let _hold = hold_for_settings(&self.key)?;
         // Either source may scan an automatic job, so the driver must take these settings on both.
         let sources = match settings.source.feeder_part() {
             Some(feeder) => vec![feeder, Source::Glass],
@@ -722,6 +722,13 @@ fn watch_on(
             Err(e)
         }
     }
+}
+
+/// Hold the device named `key` while changing its settings. An unwatched job that has ended is released first: an
+/// app prepares before it acquires, so waiting for `acquire` to look in would leave the device refused for good.
+fn hold_for_settings(key: &str) -> Result<guard::Hold, ScanError> {
+    look_in_on_unwatched();
+    guard::hold(key)
 }
 
 /// Release each unwatched job that has ended or passed its watch limit; the rest keep the device.
@@ -1133,6 +1140,25 @@ mod tests {
         watch_on(std::thread::Builder::new(), pending, status, Duration::ZERO).unwrap();
         let initialized = reads.recv_timeout(Duration::from_secs(10)).expect("the watch read the status");
         assert!(initialized, "the watcher called the Windows Runtime without initializing it");
+    }
+
+    #[test]
+    fn preparing_a_scan_releases_an_unwatched_job_that_has_ended() {
+        // A job no watcher could take holds the device. The app's next step is `prepare`, before any `acquire`.
+        let key = format!("windows-test-{}", line!());
+        let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder: None, lease: Some(guard::lease(&key).unwrap()) }));
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let status: JobStatus = {
+            let done = done.clone();
+            Arc::new(move || Ok(if done.load(Ordering::Acquire) { AsyncStatus::Completed } else { AsyncStatus::Started }))
+        };
+        let refused = std::thread::Builder::new().stack_size(usize::MAX / 2);
+        assert!(watch_on(refused, pending, status, Duration::ZERO).is_err(), "the watcher's thread was refused");
+        // While the job runs, its settings are not changed beside it.
+        assert!(hold_for_settings(&key).is_err_and(|e| e.kind() == ErrorKind::Busy));
+        // Once it has ended, preparing the next scan releases it and may change the settings.
+        done.store(true, Ordering::Release);
+        assert!(hold_for_settings(&key).is_ok(), "an ended job kept the device from being prepared");
     }
 
     #[test]
