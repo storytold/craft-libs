@@ -27,7 +27,7 @@
 //!   `log_side_offset`, `lin_side_slope`, `lin_side_offset`, also accepted in camel case), `CDLTransform` (`slope`, `offset`,
 //!   `power`, `sat`, `style`, unclamped by default in v2), `RangeTransform` (`min_in_value` with
 //!   `min_out_value`, `max_in_value` with `max_out_value`, or both pairs; a single pair must have
-//!   equal values; clamping unless `style: noClamp`), `AllocationTransform`
+//!   equal values, two pairs different input values; clamping unless `style: noClamp`), `AllocationTransform`
 //!   (`allocation: uniform | lg2`, `vars`), `ColorSpaceTransform` (`src`, `dst`, `data_bypass`),
 //!   `LookTransform` (`src`, `dst`, `looks`), `DisplayViewTransform` (`src`, `display`, `view`,
 //!   `looks_bypass`, `data_bypass`), `BuiltinTransform` (the styles [`builtin`] lists) and
@@ -639,10 +639,11 @@ pub struct RangeXf {
 
 impl RangeXf {
     /// Whether a config may state these bounds: each one with its input / output partner, at
-    /// least one pair, and the same value on both sides when there is only one pair.
+    /// least one pair, the same value on both sides when there is only one pair, and an input
+    /// range that is not empty when there are both.
     fn has_valid_bounds(&self) -> bool {
         match (self.min_in.zip(self.min_out), self.max_in.zip(self.max_out)) {
-            (Some(_), Some(_)) => true,
+            (Some((a0, _)), Some((a1, _))) => (a1 - a0).abs() > 1e-12,
             (Some((a, b)), None) => a == b && self.max_in.is_none() && self.max_out.is_none(),
             (None, Some((a, b))) => a == b && self.min_in.is_none() && self.min_out.is_none(),
             (None, None) => false,
@@ -692,6 +693,26 @@ fn vec3_of(y: Option<&Yaml>, d: f64) -> [f64; 3] {
         [] => [d; 3],
         [a] | [a, _] => [*a; 3],
         [a, b, c, ..] => [*a, *b, *c],
+    }
+}
+
+/// Like [`vec3_of`], but `None` when the value is there and any entry is not a finite number
+/// (or there is none), instead of leaving that entry out and moving the later ones up.
+fn checked_vec3_of(y: Option<&Yaml>, d: f64) -> Option<[f64; 3]> {
+    fn entries(y: &Yaml) -> Option<Vec<f64>> {
+        let num = |y: &Yaml| y.f().filter(|v| v.is_finite());
+        match y {
+            Yaml::Seq(v) => v.iter().map(num).collect(),
+            Yaml::Str(_) => num(y).map(|v| vec![v]),
+            Yaml::Tagged(_, v) => entries(v),
+            _ => None,
+        }
+    }
+    let Some(y) = y else { return Some([d; 3]) };
+    match entries(y)?.as_slice() {
+        [] => None,
+        [a] | [a, _] => Some([*a; 3]),
+        [a, b, c, ..] => Some([*a, *b, *c]),
     }
 }
 
@@ -831,7 +852,10 @@ impl<F: FileTransform> Xf<F> {
                 let xf = F::load(&src, dir, search);
                 Xf::File { src, xf, interp, ccc }
             }
-            "ExponentTransform" => Xf::Exponent(vec3_of(body.get("value"), 1.0)),
+            "ExponentTransform" => match checked_vec3_of(body.get("value"), 1.0) {
+                Some(value) => Xf::Exponent(value),
+                None => return Xf::Unsupported("ExponentTransform (invalid value)".into()),
+            },
             "ExponentWithLinearTransform" => Xf::ExponentLinear {
                 gamma: vec3_of(body.get("gamma"), 1.0),
                 offset: vec3_of(body.get("offset"), 0.0),
@@ -871,13 +895,14 @@ impl<F: FileTransform> Xf<F> {
                 }
             }
             "RangeTransform" => {
-                let range = RangeXf {
-                    min_in: body.get("min_in_value").and_then(Yaml::f),
-                    max_in: body.get("max_in_value").and_then(Yaml::f),
-                    min_out: body.get("min_out_value").and_then(Yaml::f),
-                    max_out: body.get("max_out_value").and_then(Yaml::f),
-                    clamp: !body.text("style").eq_ignore_ascii_case("noclamp"),
-                };
+                // `Some(None)`: the key is there but its value is not a finite number.
+                let bound = |key: &str| body.get(key).map(|y| y.f().filter(|v| v.is_finite()));
+                let bounds = ["min_in_value", "max_in_value", "min_out_value", "max_out_value"].map(bound);
+                if bounds.iter().any(|b| matches!(b, Some(None))) {
+                    return Xf::Unsupported("RangeTransform (invalid bound value)".into());
+                }
+                let [min_in, max_in, min_out, max_out] = bounds.map(Option::flatten);
+                let range = RangeXf { min_in, max_in, min_out, max_out, clamp: !body.text("style").eq_ignore_ascii_case("noclamp") };
                 if range.has_valid_bounds() { Xf::Range(range) } else { Xf::Unsupported("RangeTransform (invalid bounds)".into()) }
             }
             // Uniform: the `vars` range onto 0..1; lg2: its log₂ (after adding the optional
@@ -922,7 +947,20 @@ impl<F: FileTransform> Xf<F> {
                 data_bypass: body.flag("data_bypass", true),
             })),
             "GroupTransform" => {
-                Xf::Group(body.get("children").map(|c| c.seq().iter().map(|t| Xf::from_yaml(t, dir, search, v2)).collect()).unwrap_or_default())
+                // A missing `children` is an empty group; one that is not a list is malformed.
+                fn list(y: &Yaml) -> Option<&[Yaml]> {
+                    match y {
+                        Yaml::Seq(v) => Some(v),
+                        Yaml::Tagged(_, v) => list(v),
+                        _ => None,
+                    }
+                }
+                let children = match body.get("children").map(list) {
+                    None => &[][..],
+                    Some(Some(c)) => c,
+                    Some(None) => return Xf::Unsupported("GroupTransform (children is not a list)".into()),
+                };
+                Xf::Group(children.iter().map(|t| Xf::from_yaml(t, dir, search, v2)).collect())
             }
             other => Xf::Unsupported(other.to_string()),
         };

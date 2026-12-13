@@ -375,6 +375,11 @@ fn invalid_range_bounds_are_reported() {
         "min_in_value: 0, min_out_value: 0.1",
         "max_in_value: 1, max_out_value: 2",
         "min_in_value: 0, direction: inverse",
+        "min_in_value: 0, min_out_value: 0, max_in_value: oops",
+        "min_in_value: 0, min_out_value: 0, max_out_value: []",
+        "min_in_value: NaN, min_out_value: NaN",
+        "min_in_value: 0, max_in_value: inf, min_out_value: 0, max_out_value: 1",
+        "min_in_value: 0.5, max_in_value: 0.5, min_out_value: 0, max_out_value: 1",
     ] {
         let path = range_path(body);
         assert!(!path.unsupported_list().is_empty(), "{body}");
@@ -393,6 +398,43 @@ fn paired_range_bounds_clamp_and_remap() {
         let path = range_path(body);
         assert!(path.unsupported_list().is_empty(), "{body}");
         assert_eq!(path.apply([-0.5, 0.5, 1.5], false), expected, "{body}");
+    }
+}
+
+fn transform_path(xf: &str) -> Xf {
+    let text = format!("colorspaces: [{{name: lin}}, {{name: test, to_reference: {xf}}}]");
+    let cfg = Config::<NoFiles>::parse(&text, Path::new(".")).unwrap();
+    cfg.path(cfg.space("test").unwrap(), cfg.space("lin").unwrap())
+}
+
+#[test]
+fn exponent_values_keep_their_channels() {
+    for (body, expected) in [("", [0.5, 0.5, 0.5]), ("value: 2", [0.25, 0.25, 0.25]), ("value: [1, 2, 3, 1]", [0.5, 0.25, 0.125])] {
+        let path = transform_path(&format!("!<ExponentTransform> {{{body}}}"));
+        assert!(path.unsupported_list().is_empty(), "{body}");
+        assert!(close(path.apply([0.5; 3], false), expected, 1e-12), "{body}");
+    }
+    for body in ["value: oops", "value: []", "value: [1, oops, 3, 1]", "value: [1, NaN, 3, 1]", "value: [2, 2, 2, inf]"] {
+        let path = transform_path(&format!("!<ExponentTransform> {{{body}}}"));
+        assert!(!path.unsupported_list().is_empty(), "{body}");
+        assert_eq!(path.apply([0.5; 3], false), [0.5; 3], "{body}");
+    }
+}
+
+#[test]
+fn group_children_must_be_a_list() {
+    for body in ["", "children: []"] {
+        let path = transform_path(&format!("!<GroupTransform> {{{body}}}"));
+        assert!(path.unsupported_list().is_empty(), "{body}");
+        assert_eq!(path.apply([0.5; 3], false), [0.5; 3], "{body}");
+    }
+    let path = transform_path("!<GroupTransform> {children: [!<ExponentTransform> {value: 2}]}");
+    assert!(path.unsupported_list().is_empty());
+    assert!(close(path.apply([0.5; 3], false), [0.25; 3], 1e-12));
+    for body in ["children: oops", "children: {a: b}", "children: !<ExponentTransform> {value: 2}"] {
+        let path = transform_path(&format!("!<GroupTransform> {{{body}}}"));
+        assert!(!path.unsupported_list().is_empty(), "{body}");
+        assert_eq!(path.apply([0.5; 3], false), [0.5; 3], "{body}");
     }
 }
 
