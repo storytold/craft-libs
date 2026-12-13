@@ -442,7 +442,6 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
 
     /// An optional Alt access key for the Preview checkbox. Only the drawing top modal captures it;
     /// nested dialogs and popups retain their own keys. None preserves the existing behavior.
-    #[must_use]
     pub fn preview_key(mut self, key: Option<char>) -> Self {
         self.preview_key = key;
         self

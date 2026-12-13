@@ -199,7 +199,9 @@ impl<'a> ColorBalanceEditor<'a> {
             for (i, (key, name, stops)) in rows.into_iter().enumerate() {
                 let field = AdjustField::new(key, name.clone(), -100.0..=100.0, 0.0).track(super::super::AdjustTrack::Colors(stops.to_vec()));
                 if context.is_dialog() {
-                    let mut slider = SliderField::new(name.clone(), Bind::given(shifts[i].max(-100.0).min(100.0)).reset(0.0), -100.0..=100.0)
+                    // Keep the existing lower-bound fallback for a hostile NaN value.
+                    let displayed = if shifts[i].is_nan() { -100.0 } else { shifts[i].clamp(-100.0, 100.0) };
+                    let mut slider = SliderField::new(name.clone(), Bind::given(displayed).reset(0.0), -100.0..=100.0)
                         .id_salt(key)
                         .step(1.0)
                         .wheel_step(1.0)
