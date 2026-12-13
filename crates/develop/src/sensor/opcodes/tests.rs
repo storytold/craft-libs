@@ -125,7 +125,7 @@ fn assert_bad_pixels_capped(op: Opcode) {
     let mut buf = vec![0.0f32; w * h];
     buf[..w].fill(500.0);
     buf[(h - 1) * w..].fill(900.0);
-    apply_list_capped(&[op], &mut buf, w, h, 1, None, 65535.0, 256);
+    apply_list_capped(&[op], &mut buf, w, h, 1, None, 65535.0, 256, |_, _, _| {});
     assert!(buf[w..2 * w].iter().all(|&v| v == 500.0), "row 1 (within the cap) not repaired: {:?}", &buf[w..w + 4]);
     let past = &buf[(h - 2) * w..(h - 1) * w];
     assert!(past.iter().all(|&v| v == 0.0), "a row past the cap was rewritten: {:?}", &past[..4]);
