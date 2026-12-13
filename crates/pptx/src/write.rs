@@ -545,18 +545,26 @@ fn valid_date_time(s: &str) -> bool {
         [] | [b'Z'] => true,
         [b'+' | b'-', h1, h2, b':', m1, m2] => {
             [h1, h2, m1, m2].iter().all(|b| b.is_ascii_digit())
-                && rest[1..3].parse::<u32>().is_ok_and(|h| h <= 14)
-                && rest[4..6].parse::<u32>().is_ok_and(|m| m <= 59)
+                && match (rest[1..3].parse::<u32>(), rest[4..6].parse::<u32>()) {
+                    // `±14:00` is the widest offset XML Schema allows.
+                    (Ok(h), Ok(m)) => m <= 59 && (h < 14 || (h == 14 && m == 0)),
+                    _ => false,
+                }
         }
         _ => false,
     };
     if !zone_ok {
         return false;
     }
-    match s.get(11..19) {
-        Some("24:00:00") => fraction_zero && valid_date(&format!("{}00:00:00", &s[..11])),
-        _ => valid_date(&s[..19]),
-    }
+    // `valid_date` checks the ranges; chrono checks the day is in its month (no February 31).
+    let n = |r: std::ops::Range<usize>| s[r].parse().ok();
+    let in_calendar = matches!((n(0..4), n(5..7), n(8..10)), (Some(y), Some(m), Some(d))
+        if chrono::NaiveDate::from_ymd_opt(y as i32, m, d).is_some());
+    in_calendar
+        && match s.get(11..19) {
+            Some("24:00:00") => fraction_zero && valid_date(&format!("{}00:00:00", &s[..11])),
+            _ => valid_date(&s[..19]),
+        }
 }
 
 /// A copy of the presentation with every slide pointing at a layout that exists.
