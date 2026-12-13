@@ -424,8 +424,7 @@ impl Start {
         // load an untested OpenGL driver into the window process on retry.
         #[cfg(all(windows, not(target_arch = "x86")))]
         if next == Mode::OpenGl
-            && let Some(args) = &self.child_args
-            && let Err(reason) = probe::check_opengl(args)
+            && let Err(reason) = probe::check_opengl(self.child_args.as_deref())
         {
             self.add_failure(next, &reason);
             let Some(next) = next_untried(LADDER, next, &tried) else { return false };

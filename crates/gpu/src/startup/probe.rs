@@ -373,8 +373,9 @@ fn display_drivers() -> String {
 }
 
 /// Write [`TEST_FILE`] for a start in `mode` that begins now and is open until it paints or ends.
-fn open_record(dir: &Path, mode: Mode, drivers: &str, version: &str) {
-    let r = Record { version: version.to_string(), mode, drivers: drivers.to_string(), started: unix_now(), open: true };
+fn open_record(start: &Start, drivers: &str) {
+    let Some(dir) = start.folder() else { return };
+    let r = Record { version: start.version.to_string(), mode: start.mode(), drivers: drivers.to_string(), started: unix_now(), open: true };
     let path = dir.join(TEST_FILE);
     if let Err(e) = write_atomic(&path, &record_json(&r)) {
         log::warn!("can't write {}: {e}", path.display());
@@ -411,23 +412,32 @@ pub fn choose(start: &mut Start, forced: bool, _log: Option<&Path>, child_args: 
     {
         start.child_args = Some(child_args.to_vec());
     }
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(e) => {
-            log::warn!("no graphics test start: {e}");
-            return Ok(());
-        }
-    };
     // A panic relaunch passes the next mode via --graphics. It is still an
     // automatic attempt: let a failed GL child continue to software.
     #[cfg(all(windows, not(target_arch = "x86")))]
     let forced = forced && !(start.mode() == Mode::OpenGl && std::env::var_os("CRAFT_GRAPHICS_RELAUNCHED").is_some());
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            log::warn!("no graphics test start: {e}");
+            #[cfg(all(windows, not(target_arch = "x86")))]
+            if start.mode() == Mode::OpenGl {
+                let reason = outcome_text(&Outcome::NotRun(e.to_string()));
+                if !forced && start.step_down(&reason) {
+                    return Ok(());
+                }
+                return Err(vec![(Mode::OpenGl, reason)]);
+            }
+            return Ok(());
+        }
+    };
     choose_with(start, forced, &exe, &display_drivers(), |exe, mode| run_test(child_command(exe, mode, child_args), TIMEOUT))
 }
 
 /// Guard a window retry that wasn't reached by the original test child.
 #[cfg(all(windows, not(target_arch = "x86")))]
-pub(super) fn check_opengl(args: &[OsString]) -> Result<(), String> {
+pub(super) fn check_opengl(args: Option<&[OsString]>) -> Result<(), String> {
+    let args = args.ok_or_else(|| "no graphics test configured for OpenGL".to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     match run_test(child_command(&exe, Mode::OpenGl, args), TIMEOUT) {
         Outcome::Passed(_) => Ok(()),
@@ -452,12 +462,16 @@ pub(super) fn choose_with(
     drivers: &str,
     test: impl Fn(&Path, Mode) -> Outcome,
 ) -> Result<(), Vec<(Mode, String)>> {
-    let Some(dir) = start.folder().map(Path::to_path_buf) else { return Ok(()) };
-    let drivers = drivers.to_string();
-    let record = read_small(&dir.join(TEST_FILE)).and_then(|t| parse_record(&t));
-    let needed = need(record.as_ref(), start.mode(), start.version, &drivers, unix_now());
+    let record = match start.folder() {
+        Some(dir) => read_small(&dir.join(TEST_FILE)).and_then(|t| parse_record(&t)),
+        // A missing data folder prevents caching, but GL still needs a child test.
+        #[cfg(all(windows, not(target_arch = "x86")))]
+        None if start.mode() == Mode::OpenGl => None,
+        None => return Ok(()),
+    };
+    let needed = need(record.as_ref(), start.mode(), start.version, drivers, unix_now());
     if needed == Need::No {
-        open_record(&dir, start.mode(), &drivers, start.version);
+        open_record(start, drivers);
         return Ok(());
     }
     // FilmCraft passes forced=true for every --graphics value. "default"
@@ -470,19 +484,12 @@ pub(super) fn choose_with(
         start.add_failure(start.mode(), hung);
     }
     let modes = candidates(LADDER, start.mode(), skip_current, forced);
-    let result = test_modes(exe, start, &modes, &dir, &drivers, test);
+    let result = test_modes(exe, start, &modes, drivers, test);
     result.map_err(|()| start.failed().to_vec())
 }
 
 /// Test `modes` in order with `test` and start in the first that passes; `Err` when none did.
-pub(super) fn test_modes(
-    exe: &Path,
-    start: &mut Start,
-    modes: &[Mode],
-    dir: &Path,
-    drivers: &str,
-    test: impl Fn(&Path, Mode) -> Outcome,
-) -> Result<(), ()> {
+pub(super) fn test_modes(exe: &Path, start: &mut Start, modes: &[Mode], drivers: &str, test: impl Fn(&Path, Mode) -> Outcome) -> Result<(), ()> {
     for &mode in modes {
         log::info!("graphics test start: {}", mode.name());
         let outcome = test(exe, mode);
@@ -516,7 +523,7 @@ pub(super) fn test_modes(
             );
             start.switch_to(mode);
         }
-        open_record(dir, mode, drivers, start.version);
+        open_record(start, drivers);
         return Ok(());
     }
     Err(())

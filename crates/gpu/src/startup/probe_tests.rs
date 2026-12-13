@@ -179,7 +179,7 @@ fn a_hung_mode_moves_on_to_one_that_passes_and_the_record_closes_when_the_start_
     let mut start = Start::begin_at(Some(&dir), false, None, NOW, 7, env!("CARGO_PKG_VERSION"));
     let first = start.mode();
     let modes = candidates(LADDER, first, false, false);
-    let passed = test_modes(Path::new("app"), &mut start, &modes, &dir, "GPU 1.0", |_, mode| {
+    let passed = test_modes(Path::new("app"), &mut start, &modes, "GPU 1.0", |_, mode| {
         if mode == first {
             Outcome::Hung(Report { stage: Some("device".to_string()), ..Report::default() }, 25)
         } else {
@@ -208,7 +208,7 @@ fn a_test_start_that_cannot_run_starts_as_before() {
     let dir = temp_dir("not-run");
     let mut start = Start::begin_at(Some(&dir), false, None, NOW, 9, env!("CARGO_PKG_VERSION"));
     let first = start.mode();
-    let result = test_modes(Path::new("app"), &mut start, &[first], &dir, "", |_, _| Outcome::NotRun("access denied".to_string()));
+    let result = test_modes(Path::new("app"), &mut start, &[first], "", |_, _| Outcome::NotRun("access denied".to_string()));
     assert_eq!(result, Ok(()));
     assert_eq!(start.mode(), first);
     assert!(start.failed().is_empty());
@@ -323,6 +323,36 @@ fn a_start_that_hung_in_its_window_moves_on_from_its_mode() {
     }
     start.finish();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(all(windows, not(target_arch = "x86")))]
+#[test]
+fn opengl_without_a_data_folder_still_needs_a_passing_child() {
+    let exe = Path::new("app");
+    let mut forced = Start::begin_at(None, false, Some(Mode::OpenGl), NOW, 21, V);
+    let (seen, test) = counting(|_| Outcome::NotRun("access denied".into()));
+    assert!(choose_with(&mut forced, true, exe, "", test).is_err());
+    assert_eq!(*seen.borrow(), [Mode::OpenGl]);
+    assert_eq!(forced.failed()[0].0, Mode::OpenGl);
+
+    let mut ok = Start::begin_at(None, false, Some(Mode::OpenGl), NOW, 22, V);
+    let (seen, test) = counting(|_| Outcome::Passed(Report::default()));
+    assert_eq!(choose_with(&mut ok, true, exe, "", test), Ok(()));
+    assert_eq!(*seen.borrow(), [Mode::OpenGl]);
+    assert_eq!(ok.mode(), Mode::OpenGl);
+}
+
+#[cfg(all(windows, not(target_arch = "x86")))]
+#[test]
+fn automatic_opengl_without_a_data_folder_recovers_after_a_driver_crash() {
+    let mut start = Start::begin_at(None, false, Some(Mode::OpenGl), NOW, 24, V);
+    let (seen, test) = counting(|mode| match mode {
+        Mode::OpenGl => Outcome::Died(Report::default(), Some(-1)),
+        _ => Outcome::Passed(Report::default()),
+    });
+    assert_eq!(choose_with(&mut start, false, Path::new("app"), "", test), Ok(()));
+    assert_eq!(*seen.borrow(), [Mode::OpenGl, Mode::Software]);
+    assert_eq!(start.mode(), Mode::Software);
 }
 
 #[cfg(all(windows, not(target_arch = "x86")))]
