@@ -2679,6 +2679,12 @@ fn multibyte_character_sets_decode_as_runs() {
     };
     assert_eq!(named("ＭＳ ゴシック").warnings, Vec::<Warning>::new());
     assert_eq!(named("Gothic").warnings, Vec::<Warning>::new());
+    // A character the code page lacks is written as `?`, not as a character reference.
+    let synth::Node::Chunk(_, record) = synth::font_record(v, 9, 128, "A😀ゴB") else { unreachable!() };
+    let mut want = b"A?".to_vec();
+    want.extend(encoding_rs::SHIFT_JIS.encode("ゴ").0.iter());
+    want.extend(b"B\0");
+    assert!(record.ends_with(&want), "{record:?}");
 }
 
 /// Underline in a character style and script position in a paragraph font entry are reported

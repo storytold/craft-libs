@@ -675,7 +675,18 @@ pub fn font_record(v: V, id: u16, charset: u16, name: &str) -> Node {
         match crate::text::multibyte_page(charset).and_then(craft_codepage::multibyte_encoding_name) {
             Some(label) => {
                 let encoding = encoding_rs::Encoding::for_label(label.as_bytes()).unwrap_or(encoding_rs::WINDOWS_1252);
-                b.extend(encoding.encode(name).0.iter().copied().chain([0]));
+                // `Encoding::encode` would write a character the code page lacks as an HTML
+                // character reference (`&#128512;`), so each character is encoded on its own.
+                for c in name.chars() {
+                    let mut one = [0; 4];
+                    let (bytes, _, unmappable) = encoding.encode(c.encode_utf8(&mut one));
+                    if unmappable {
+                        b.push(b'?');
+                    } else {
+                        b.extend(bytes.iter());
+                    }
+                }
+                b.push(0);
             }
             None => {
                 let byte = |c: char| (1..=u8::MAX).find(|&x| crate::text::byte_char(charset, x) == c).unwrap_or(b'?');
