@@ -1057,6 +1057,10 @@ pub(crate) mod service_tests {
     use super::*;
     use crate::Request;
 
+    fn scratch_dir(tag: &str) -> craft_testkit::TempDir {
+        craft_testkit::TempDir::new(tag).expect("scratch dir")
+    }
+
     struct NoWindow;
 
     impl HasWindowHandle for NoWindow {
@@ -1341,8 +1345,8 @@ pub(crate) mod service_tests {
     // asked about is not asked again.
     #[trial]
     fn a_replace_the_panel_did_not_ask_about_is_asked_here() {
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-replace-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-replace");
+        let dir = scratch.path();
         std::fs::write(dir.join("Photo.png"), b"old").expect("existing file");
         let typed = |name: &str| Answer::Saved { path: dir.join(name), filter: None };
         let typed_as_png = Answer::Saved { path: dir.join("Photo"), filter: Some(0) };
@@ -1372,15 +1376,14 @@ pub(crate) mod service_tests {
             "the picked type's rename names an existing file: asked, and the type is kept"
         );
         assert_eq!(log.borrow().len(), 5, "the save panel, then the question");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // A save is a ticketed pick that writes: the answer names the written file once; a target
     // that cannot be written answers `Failed`, which names no path.
     #[trial]
     fn a_save_writes_the_bytes_once_and_answers_by_ticket() {
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-save-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-save");
+        let dir = scratch.path();
         let written = dir.join("Notes.txt");
         let unwritable = dir.join("missing").join("Notes.txt");
         let typed = |path: &PathBuf| Answer::Saved { path: path.clone(), filter: None };
@@ -1400,16 +1403,15 @@ pub(crate) mod service_tests {
         assert!(matches!(picked, Picked::Failed(_)), "{picked:?}");
         assert_eq!(picked.first_path(), None);
         assert!(!unwritable.exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // A forced `Saved` answer writes the save's bytes without opening a panel or replace question.
+    // A forced `Saved` answer to an existing path writes the save's bytes without a panel or replace question.
     // An Open or Folder pick gets the path from a forced `Saved` answer. A forced `Paths` answer
-    // to a save returns `Paths` and writes nothing.
+    // to a save returns `Paths` and writes nothing. A failed write reports failure without a path.
     #[trial]
     fn a_forced_save_answer_writes_the_save_and_an_open_pick_gets_its_path() {
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-forced-save-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-forced-save");
+        let dir = scratch.path();
         let written = dir.join("Out.txt");
         std::fs::write(&written, b"existing").expect("existing file");
         let (service, mut panels, log) = service_with(vec![]);
@@ -1422,7 +1424,7 @@ pub(crate) mod service_tests {
         assert_eq!(std::fs::read(&written).expect("the save wrote the file"), b"replacement");
         assert!(log.borrow().is_empty());
 
-        for request in [PickRequest::open("document"), PickRequest::folder("export")] {
+        for request in [PickRequest::open("document"), PickRequest::open_many("document"), PickRequest::folder("export")] {
             assert_eq!(service.answer_next(save_answer.clone()), Ok(()));
             let picked = service.pick(request);
             panels.pump(NONE);
@@ -1437,7 +1439,16 @@ pub(crate) mod service_tests {
         assert_eq!(answered(&service, paths), Picked::Paths(vec![settled.clone()]));
         assert!(!other.exists());
         assert!(!settled.exists());
-        let _ = std::fs::remove_dir_all(&dir);
+
+        let unwritable = dir.join("missing").join("Out.txt");
+        assert_eq!(service.answer_next(Picked::Saved { path: unwritable.clone(), file_type: None }), Ok(()));
+        let failed = service.save(PickRequest::save("export"), b"lost".to_vec());
+        panels.pump(NONE);
+        let failure = answered(&service, failed);
+        assert!(matches!(failure, Picked::Failed(_)), "{failure:?}");
+        assert!(failure.first_path().is_none());
+        assert!(!unwritable.exists());
+        assert!(log.borrow().is_empty(), "forced answers never opened a panel");
     }
 
     // A closed document forgets its save: the portal Save on screen is cancelled, and the answer it
@@ -1445,7 +1456,8 @@ pub(crate) mod service_tests {
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
     #[trial]
     fn forgetting_a_pending_save_cancels_its_panel() {
-        let late = std::env::temp_dir().join(format!("craft-dialogs-forgotten-{}.txt", std::process::id()));
+        let scratch = scratch_dir("craft-dialogs-forgotten");
+        let late = scratch.path().join("late.txt");
         let (service, mut panels) = FileService::new(Wake::none());
         panels.backend_problem = || None;
         let cancel = crate::portal::Cancel::default();
@@ -1559,8 +1571,8 @@ pub(crate) mod service_tests {
     // letter case apart) or a renamed one (on one that does not). A new name is still lowercased.
     #[trial]
     fn an_existing_file_keeps_its_extension_spelling() {
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-existing-case-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-existing-case");
+        let dir = scratch.path();
         std::fs::write(dir.join("PHOTO.PNG"), b"old").expect("existing file");
         let typed = |name: &str| Answer::Saved { path: dir.join(name), filter: None };
         let (service, mut panels, log) = service_with(vec![typed("PHOTO.PNG"), typed("Other.PNG")]);
@@ -1570,7 +1582,6 @@ pub(crate) mod service_tests {
         assert_eq!(saved_as(&service, &mut panels, lowercase), saved("PHOTO.PNG"), "the existing file is replaced");
         assert_eq!(log.borrow().len(), 1, "no second question: the panel asked about this file");
         assert_eq!(saved_as(&service, &mut panels, lowercase), saved("Other.png"), "a new file is lowercased");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // The rename rule: the picked type decides a bare name's extension, and a typed extension wins
@@ -1638,8 +1649,8 @@ pub(crate) mod service_tests {
         assert!(service.take_answer(first).is_none(), "the forgotten answer is dropped");
         assert_eq!(answered(&service, second), Picked::Cancelled);
 
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-pending-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-pending");
+        let dir = scratch.path();
         std::fs::write(dir.join("Photo.png"), b"old").expect("existing file");
         let (service, mut panels) = FileService::new(Wake::none());
         panels.backend_problem = || None;
@@ -1660,23 +1671,19 @@ pub(crate) mod service_tests {
         assert_eq!((asked.request.kind, asked.sheet), (PickKind::Save, cfg!(target_os = "macos")), "a Save is a sheet on macOS only");
         assert!(service.pending_pick().is_none(), "answered");
         assert_eq!(answered(&service, id), Picked::Cancelled);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // `FileService::exists` checks the real file system, so batch writers on desktop see files already on disk.
     #[trial]
     fn exists_checks_the_file_system() {
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-exists-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-exists");
+        let dir = scratch.path();
         let present = dir.join("present.pdf");
         let missing = dir.join("missing.pdf");
-        let _ = std::fs::remove_file(&present);
-        let _ = std::fs::remove_file(&missing);
         let (service, _panels) = FileService::new(Wake::none());
         assert!(!service.exists(&present));
         assert_eq!(service.write(&present, b"data", WriteIntent::SaveAs), Ok(false));
         assert!(service.exists(&present));
         assert!(!service.exists(&missing));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
