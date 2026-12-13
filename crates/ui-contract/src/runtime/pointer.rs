@@ -1908,7 +1908,7 @@ struct TextClick {
     machine: PressMachine<Id>,
     /// The selection set on press, usually a collapsed caret.
     initial_selection: Option<(usize, usize)>,
-    /// Whether the press extended the selection after it began.
+    /// Whether the press extended the selection on press or while held.
     selected: bool,
     /// The modifiers of a deferred release that can still click.
     held_mods: Option<Mods>,
@@ -1917,10 +1917,17 @@ struct TextClick {
 }
 
 /// Steps the widget's primary press once per pass. A release within slop can click at any duration. Extending the
-/// selection during a single press cancels the click. The press also ends if activation becomes unavailable, the
-/// window loses focus, or the widget is absent for a pass.
-/// The `selection` contains the caret and anchor character indices, in that order, after the widget runs.
-pub(crate) fn text_click(ctx: &Context, widget: Id, layer: Layer, can_activate: bool, selection: Option<(usize, usize)>) -> Option<SelectionClick> {
+/// selection on a single or Shift press, or during any held press, cancels the click. The press also ends if activation
+/// becomes unavailable, the window loses focus, or the widget is absent for a pass.
+/// The selections contain the caret and anchor character indices, in that order, before and after the widget runs.
+pub(crate) fn text_click(
+    ctx: &Context,
+    widget: Id,
+    layer: Layer,
+    can_activate: bool,
+    selection_before: Option<(usize, usize)>,
+    selection: Option<(usize, usize)>,
+) -> Option<SelectionClick> {
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
     if !can_activate {
@@ -1935,6 +1942,7 @@ pub(crate) fn text_click(ctx: &Context, widget: Id, layer: Layer, can_activate: 
     // egui's text widget selects by drag once a press moves past egui's click distance: past the lesser of the two, a
     // press selects and does not click.
     let slop = frame.slop.min(crate::runtime::egui::input::max_click_dist(ctx));
+    let extends_on_press = crate::runtime::egui::input::extends_selection_on_press(ctx);
     let release_mods = frame.release_mods.of(PointerButton::Primary).filter(|_| frame.releases.iter().any(|up| up.button == PointerButton::Primary));
     let layer_map = areas::layer_map(ctx, layer);
     let cancel = cancel_of_pass(ctx);
@@ -1952,9 +1960,9 @@ pub(crate) fn text_click(ctx: &Context, widget: Id, layer: Layer, can_activate: 
         state.pass = Some(pass_nr);
         let start = state.machine.start();
         let was_held = state.machine.release_held();
-        // A new primary press is the pass's last pointer event. Its selection belongs to that press, even if the
+        // The selection belongs to the pass's new primary press, if any, even if the
         // previous press released in this pass.
-        if !was_held && primary.is_none() && start.is_some_and(|press| press.clicks == 1) {
+        if !was_held && primary.is_none() && start.is_some() {
             state.selected |= selection != state.initial_selection && selection.is_some_and(|(caret, anchor)| caret != anchor);
         }
         let reported_mods = if was_held { state.held_mods } else { release_mods.filter(|_| !state.selected) };
@@ -1964,7 +1972,11 @@ pub(crate) fn text_click(ctx: &Context, widget: Id, layer: Layer, can_activate: 
         let new_press = state.machine.start() != start;
         if new_press {
             state.initial_selection = selection;
-            state.selected = false;
+            // A single or Shift press can extend an existing selection immediately. Other multiple presses
+            // establish their word or line selection as the baseline; extending it later still cancels the click.
+            state.selected = primary.is_some_and(|press| press.clicks == 1 || extends_on_press)
+                && selection != selection_before
+                && selection.is_some_and(|(caret, anchor)| caret != anchor);
         }
         let release_held = state.machine.release_held();
         if !release_held || !was_held || new_press {

@@ -217,6 +217,125 @@ fn selectable_text_suppresses_a_long_press_that_extends_selection() {
     assert!(!clicked.get(), "the long press extended the selection");
 }
 
+/// Extending a double-click word selection within screen-space slop suppresses activation even after a long hold.
+#[trial]
+fn selectable_text_suppresses_extension_after_a_double_press() {
+    for extend in [false, true] {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let id = Id::unique("small-selectable");
+            ui.ctx().set_transform_layer(egui::LayerId::new(egui::Order::Foreground, id), egui::emath::TSTransform::from_scaling(0.1));
+            egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(egui::Pos2::new(10.0, 10.0)).show(ui.ctx(), |ui| {
+                let response = SelectableText::new("Number", "2 3 4").mono().show(ui);
+                if craft_ui::contract::clicked(&response) {
+                    seen.set(seen.get() + 1);
+                }
+            });
+        });
+        fixture.settle();
+        let rect = painted(&fixture, "2 3 4");
+        let from = rect.left_center() + Vec2::new(rect.width() * 0.02, 0.0);
+        let to = if extend { from + Vec2::new(rect.width() * 0.4, 0.0) } else { from };
+        assert!(from.distance(to) < craft_ui::runtime::pointer::frame(fixture.ctx()).slop);
+        fixture.click_at(from);
+        assert_eq!(clicks.replace(0), 1);
+        fixture.frame_through(vec![primary(from, true, Modifiers::NONE)]);
+        fixture.advance(5.0);
+        fixture.frame_through(vec![Event::PointerMoved(to)]);
+        fixture.frame_through(vec![primary(to, false, Modifiers::NONE)]);
+        assert_eq!(copy_all_selected(&mut fixture), [if extend { "2 3" } else { "2" }]);
+        assert_eq!(clicks.get(), usize::from(!extend), "extended: {extend}");
+    }
+}
+
+/// Shift selection must not activate, whether its release is immediate or deferred, including a bound command.
+#[trial]
+fn selectable_text_suppresses_shift_selection_on_press() {
+    for bound in [false, true] {
+        for immediate in [false, true] {
+            const OPEN: &str = "trial.open_from_selection";
+            let clicks = Rc::new(Cell::new(0));
+            let seen = clicks.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let text = SelectableText::new("Number", "2345").mono();
+                let response = if bound { text.command(OPEN).show(ui) } else { text.show(ui) };
+                if craft_ui::contract::clicked(&response) {
+                    seen.set(seen.get() + 1);
+                }
+            });
+            let catalog = AppCatalog::new(vec![CommandDef::new(OPEN, "Open from Selection", Scope::app())], 1).expect("catalog");
+            fixture.commands(CommandInput::new().catalog(catalog)).settle();
+            let rect = painted(&fixture, "2345");
+            let from = rect.left_center() + Vec2::new(1.0, 0.0);
+            let to = rect.right_center() - Vec2::new(1.0, 0.0);
+            fixture.click_at(from);
+            clicks.set(0);
+            take_output(fixture.ctx());
+            fixture.advance(1.0);
+            fixture.hold(Modifiers::SHIFT);
+            fixture.click_at(from);
+            assert_eq!(clicks.replace(0), usize::from(!bound), "an unchanged Shift caret still clicks");
+            assert_eq!(take_output(fixture.ctx()).fired.len(), usize::from(bound));
+            fixture.advance(1.0);
+            let mut events = vec![Event::PointerMoved(to), primary(to, true, Modifiers::SHIFT)];
+            if immediate {
+                events.push(primary(to, false, Modifiers::SHIFT));
+            }
+            fixture.frame_through(events);
+            if !immediate {
+                fixture.frame_through(vec![primary(to, false, Modifiers::SHIFT)]);
+            }
+            fixture.hold(Modifiers::NONE);
+            assert_eq!(copy_all_selected(&mut fixture), ["2345"]);
+            assert_eq!(clicks.get(), 0, "Shift selection must not click");
+            assert!(take_output(fixture.ctx()).fired.is_empty(), "Shift selection must not fire a command");
+
+            // Collapsing the selection with an ordinary press still activates.
+            fixture.advance(1.0);
+            fixture.click_at(from);
+            assert_eq!(clicks.get(), usize::from(!bound));
+            assert_eq!(take_output(fixture.ctx()).fired.len(), usize::from(bound));
+        }
+    }
+}
+
+/// Repeated Shift presses extend the caret selection by words and lines without activating the component.
+#[trial]
+fn selectable_text_suppresses_shift_word_and_line_extension_on_press() {
+    for bound in [false, true] {
+        const OPEN: &str = "trial.open_from_extended_selection";
+        let clicked = Rc::new(Cell::new(false));
+        let seen = clicked.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let text = SelectableText::new("Number", "2345 6789").mono();
+            let response = if bound { text.command(OPEN).show(ui) } else { text.show(ui) };
+            seen.set(seen.get() || craft_ui::contract::clicked(&response));
+        });
+        let catalog = AppCatalog::new(vec![CommandDef::new(OPEN, "Open from Extended Selection", Scope::app())], 1).expect("catalog");
+        fixture.commands(CommandInput::new().catalog(catalog)).settle();
+        let rect = painted(&fixture, "2345 6789");
+        let from = rect.left_center() + Vec2::new(1.0, 0.0);
+        let to = rect.left_center() + Vec2::new(rect.width() * 2.0 / 9.0, 0.0);
+        fixture.click_at(from);
+        clicked.set(false);
+        take_output(fixture.ctx());
+        fixture.advance(1.0);
+        fixture.hold(Modifiers::SHIFT);
+        for expected in ["23", "2345", "2345 6789"] {
+            fixture.click_at(to);
+            assert_eq!(copy_all_selected(&mut fixture), [expected]);
+            assert!(!clicked.get(), "extending the selection to {expected:?} must not click");
+            assert!(take_output(fixture.ctx()).fired.is_empty(), "extending the selection must not fire a command");
+        }
+        // Repeating the line selection without changing it still activates.
+        fixture.click_at(to);
+        assert_eq!(copy_all_selected(&mut fixture), ["2345 6789"]);
+        assert_eq!(clicked.get(), !bound);
+        assert_eq!(take_output(fixture.ctx()).fired.len(), usize::from(bound));
+    }
+}
+
 /// When the second press shares the first release's pass, the second click reports its own release modifiers.
 #[trial]
 fn selectable_text_deferred_click_keeps_release_modifiers() {

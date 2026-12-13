@@ -1002,6 +1002,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate
         cut.set_clip_rect(rect.intersect(cut.clip_rect()));
         cut
     });
+    let selection_before = text_edit::selection(&ctx, widget);
     text_edit::show(
         cut.as_mut().unwrap_or(&mut *ui),
         &env,
@@ -1045,7 +1046,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate
         crate::runtime::egui::access::fold_widget(&ctx, widget, owner);
     }
     let selection = text_edit::selection(&ctx, widget);
-    crate::runtime::pointer::text_click(&ctx, widget, ui.layer_id(), can_activate, selection)
+    crate::runtime::pointer::text_click(&ctx, widget, ui.layer_id(), can_activate, selection_before, selection)
 }
 
 /// The modifiers of the Enter chord that breaks the line under `submit_key`. egui inserts the line break itself before
