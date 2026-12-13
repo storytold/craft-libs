@@ -196,6 +196,8 @@ pub(crate) struct Record {
     /// The held keys the system reported down during their hold, each with the quiet frames in a row since in which it
     /// reported the key up ([`lost_key_releases`]).
     keys_seen_down: Vec<(egui::Key, u8)>,
+    /// The frame whose first pass last read the held keys, so a discard pass of the same frame counts no second frame.
+    keys_read_frame: Option<u64>,
     /// The touch contact egui turns into the pointer and its primary press, while it is down. The system's mouse
     /// button state does not show that press.
     touch: Option<egui::TouchId>,
@@ -430,8 +432,13 @@ const KEY_POLL_SECONDS: f64 = 0.1;
 /// row that were `quiet`: no key event or focus change arrived in them and no event waits. Any other frame starts the
 /// count over, and so does one whose window input is dropped. Its release takes the path of a real one; a real one that
 /// still arrives after it finds no held key. Nothing is let go where the system does not tell or while injected input
-/// holds the key. Runs after the key stage and reads the keys it holds.
+/// holds the key. Runs after the key stage and reads the keys it holds, once a frame: a discard pass of the same frame
+/// reads nothing.
 pub(crate) fn lost_key_releases(ctx: &Context, viewport: ViewportId, quiet: bool) -> Vec<raw_input::Arrived> {
+    let frame = pass::frame_nr(ctx, viewport);
+    if PerViewport::<Record>::with(ctx, viewport, |record| record.keys_read_frame.replace(frame) == Some(frame)) {
+        return Vec::new();
+    }
     let before = PerViewport::<Record>::with(ctx, viewport, |record| std::mem::take(&mut record.keys_seen_down));
     let Some(system) = shared(ctx, |shared| shared.system.clone()) else { return Vec::new() };
     let quiet = quiet && crate::runtime::frame::window_input(ctx) == crate::runtime::frame::WindowInput::Live;

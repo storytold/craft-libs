@@ -2914,6 +2914,8 @@ struct HeldKeys {
     windows: Windows,
     /// Shows a modal layer in another window, which blocks the root.
     modal: Cell<bool>,
+    /// Discards the first pass of the next frame, so egui runs it again.
+    discard: Cell<bool>,
     /// The keys down in egui and in the key stage after the last frame.
     egui: RefCell<Vec<egui::Key>>,
     stage: RefCell<Vec<Key>>,
@@ -2925,8 +2927,15 @@ impl HeldKeys {
     fn new() -> HeldKeys {
         let system = Arc::new(FakeSystem::new());
         let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
-        let keys =
-            HeldKeys { system, windows, modal: Cell::default(), egui: RefCell::default(), stage: RefCell::default(), releases: RefCell::default() };
+        let keys = HeldKeys {
+            system,
+            windows,
+            modal: Cell::default(),
+            discard: Cell::default(),
+            egui: RefCell::default(),
+            stage: RefCell::default(),
+            releases: RefCell::default(),
+        };
         keys.frame(vec![]);
         keys
     }
@@ -2947,6 +2956,9 @@ impl HeldKeys {
                     let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
                     Modal { common: Common::new(), props }.id_salt("modal").show(cui, |_, _| {});
                 });
+            }
+            if self.discard.take() {
+                craft_ui::runtime::frame::discard_pass(ui.ctx(), "the trial runs the pass again");
             }
         };
         self.windows.frame(events, vec![], show).root_repaint
@@ -2999,7 +3011,10 @@ fn a_key_whose_release_is_lost_is_let_go() {
     assert!(keys.quiet(4) > poll, "no key is held any more");
     assert_eq!(*keys.releases.borrow(), [egui::Key::Space], "one release");
 
-    // The next press is a hold of its own, and its release the only one.
+    // The real release arrives after all and finds no held key. The next press is a hold of its own.
+    keys.frame(vec![key_release(egui::Key::Space)]);
+    assert!(!keys.down(egui::Key::Space));
+    keys.releases.borrow_mut().clear();
     keys.press(egui::Key::Space, &["Space"]);
     keys.quiet(3);
     assert!(keys.down(egui::Key::Space));
@@ -3008,7 +3023,7 @@ fn a_key_whose_release_is_lost_is_let_go() {
     keys.frame(vec![key_release(egui::Key::Space)]);
     keys.quiet(4);
     assert!(!keys.down(egui::Key::Space));
-    assert_eq!(*keys.releases.borrow(), [egui::Key::Space; 2], "a release that arrives late gets no second one");
+    assert_eq!(*keys.releases.borrow(), [egui::Key::Space], "a release that arrives before the second report is the only one");
 }
 
 /// Of two held keys the one the system reports up is let go, by its place on the keyboard: a German layout types Z
@@ -3054,6 +3069,30 @@ fn a_key_event_starts_the_lost_release_count_over() {
     keys.press(egui::Key::Space, &["Space"]);
     keys.quiet(4);
     assert!(keys.down(egui::Key::Space), "the release goes before the new press");
+}
+
+/// A frame egui runs twice, its first pass discarded, counts once: a quiet one moves the count on by one frame, and the
+/// rerun of a frame with a key event does not start a count of its own.
+#[trial]
+fn a_discarded_pass_counts_no_second_frame() {
+    for key_event in [false, true] {
+        let keys = HeldKeys::new();
+        keys.press(egui::Key::Space, &["Space"]);
+        keys.quiet(1);
+        keys.system.set_keys_held(Some(&[]));
+        keys.discard.set(true);
+        if key_event {
+            keys.frame(vec![key_press(egui::Key::A, egui::Modifiers::NONE), key_release(egui::Key::A)]);
+            keys.quiet(1);
+        } else {
+            keys.quiet(1);
+        }
+        // The second quiet frame finds the key up again; its release leads the frame after.
+        keys.quiet(1);
+        assert!(keys.down(egui::Key::Space), "key event: {key_event}: the release waits for the second quiet frame");
+        keys.quiet(1);
+        assert!(!keys.down(egui::Key::Space), "key event: {key_event}: Space is let go after two quiet frames");
+    }
 }
 
 /// Losing the focus lets every key go as before, with no release of the runtime's own after it.
