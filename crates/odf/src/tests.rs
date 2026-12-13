@@ -372,6 +372,82 @@ fn flat_split_resolves_office_names_and_keeps_foreign_markup_as_written() {
 }
 
 #[test]
+fn flat_round_trip_keeps_aliased_office_parts_and_inline_assets() {
+    let aliased = flat_doc(mime::TEXT)
+        .replace("xmlns:office=", "xmlns:o=")
+        .replace("<office:", "<o:")
+        .replace("</office:", "</o:")
+        .replace(" office:", " o:")
+        .replace("<o:meta>", "<o:settings/><o:font-face-decls><style:font-face style:name='AliasFont'/></o:font-face-decls><o:meta>");
+    let before = flat::split(aliased.as_bytes(), &Limits::DEFAULT).unwrap();
+    let package = flat::to_package(aliased.as_bytes(), mime::TEXT, &Limits::DEFAULT).unwrap();
+    let flat = flat::from_package(&package, &Limits::DEFAULT).unwrap();
+    let namespaces = [
+        ("office", crate::office::URI),
+        ("draw", "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"),
+        ("text", "urn:oasis:names:tc:opendocument:xmlns:text:1.0"),
+        ("math", "http://www.w3.org/1998/Math/MathML"),
+    ];
+    let canonical = craft_xml::Canonical::new(&namespaces);
+    let root = craft_xml::Options::canonical(&canonical).strict().parse(&flat).unwrap();
+    for name in ["meta", "settings", "font-face-decls", "styles", "automatic-styles", "master-styles"] {
+        assert!(root.child(&format!("office:{name}")).is_some(), "{name}");
+    }
+    let text = root.child("office:body").unwrap().child("office:text").unwrap();
+    let mut objects = text.children("text:p").filter_map(|p| p.child("draw:frame")?.child("draw:object"));
+    assert!(objects.next().unwrap().child("math:math").is_some());
+    let chart = objects.next().unwrap().child("office:document").unwrap();
+    assert_eq!(chart.attr("office:mimetype"), Some(mime::CHART));
+    assert!(chart.child("office:body").unwrap().child("office:chart").is_some());
+    assert!(objects.next().is_none());
+
+    let after = flat::split(&flat, &Limits::DEFAULT).unwrap();
+    assert_eq!(after.folders, before.folders);
+    assert_eq!(after.files.first(), before.files.first(), "the same inline PNG bytes survive");
+}
+
+#[test]
+fn flat_export_preserves_inherited_scopes_when_merging_package_parts() {
+    let office = crate::office::URI;
+    let content = format!(
+        r#"<o:document-content xmlns:o="{office}" xmlns="{office}" xmlns:office="urn:foreign" xmlns:p="urn:content">
+            <office:body><p:ignored/></office:body>
+            <automatic-styles xmlns:q="urn:content-wrapper" note="a > b"><p:rule/><q:local/></automatic-styles>
+            <body><text><p:kept/></text></body>
+        </o:document-content>"#
+    );
+    let styles = format!(
+        r#"<s:document-styles xmlns:s="{office}" xmlns:p="urn:styles">
+            <s:styles><p:kept/></s:styles>
+            <s:automatic-styles xmlns:q="urn:styles-wrapper"><p:rule/><q:local/><plain/></s:automatic-styles>
+        </s:document-styles>"#
+    );
+    let mut package = PackageWriter::new(mime::TEXT);
+    package.stored("content.xml", "text/xml", content.as_bytes());
+    package.stored("styles.xml", "text/xml", styles.as_bytes());
+    let flattened = flat::from_package(&package.finish().unwrap(), &Limits::DEFAULT).unwrap();
+    let namespaces = [
+        ("office", office),
+        ("foreign", "urn:foreign"),
+        ("content", "urn:content"),
+        ("styles", "urn:styles"),
+        ("content-local", "urn:content-wrapper"),
+        ("styles-local", "urn:styles-wrapper"),
+    ];
+    let canonical = craft_xml::Canonical::new(&namespaces);
+    let root = craft_xml::Options::canonical(&canonical).strict().parse(&flattened).unwrap();
+    let body = root.child("office:body").unwrap();
+    assert!(body.child("office:text").unwrap().child("content:kept").is_some());
+    assert!(root.child("foreign:body").is_none());
+    assert!(root.child("office:styles").unwrap().child("styles:kept").is_some());
+    let automatic = root.child("office:automatic-styles").unwrap();
+    for name in ["styles:rule", "styles-local:local", "plain", "content:rule", "content-local:local"] {
+        assert!(automatic.child(name).is_some(), "{name}");
+    }
+    assert!(automatic.child("office:plain").is_none());
+}
+
+#[test]
 fn flat_split_requires_the_body_and_root_to_close() {
     let prefix = format!("<office:document xmlns:office='{}'><office:meta/><office:body><office:text/>", crate::office::URI);
     let body_end = format!("{prefix}</office:body>");

@@ -20,14 +20,8 @@ const MAX_XML_DEPTH: usize = 512;
 const READ_LIMITS: craft_xml::Limits =
     craft_xml::Limits { max_input: usize::MAX, max_depth: MAX_XML_DEPTH, max_attrs: usize::MAX, ..craft_xml::Limits::DEFAULT };
 
-/// The top-level parts of a flat document, in the order a package's files take them.
-const META: &str = "office:meta";
-const SETTINGS: &str = "office:settings";
-const FONTS: &str = "office:font-face-decls";
-const STYLES: &str = "office:styles";
-const AUTOMATIC: &str = "office:automatic-styles";
-const MASTERS: &str = "office:master-styles";
-const BODY: &str = "office:body";
+/// The Office parts in flat document order.
+const PARTS: [&str; 7] = ["meta", "settings", "font-face-decls", "styles", "automatic-styles", "master-styles", "body"];
 
 /// Most pictures and formulas taken out of a flat document (hostile files).
 const MAX_INLINE: usize = 10_000;
@@ -329,6 +323,7 @@ pub fn to_package(bytes: &[u8], default_mime: &str, limits: &Limits) -> Result<V
 
 /// A package as a flat document: its files in one `office:document`, the automatic styles of
 /// its content and its styles together, pictures and embedded objects inline.
+/// Additional namespace declarations written while combining parts are bounded by `limits.max_total`.
 pub fn from_package(package: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
     let mut z = Package::open(package, limits)?;
     let manifest = z.manifest();
@@ -340,13 +335,19 @@ pub fn from_package(package: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
     let mut bytes_of = |name: &str| z.read(name).ok().flatten();
     let mut read = |name: &str| String::from_utf8_lossy(&bytes_of(name).unwrap_or_default()).into_owned();
     let (content, styles, meta, settings) = (read("content.xml"), read("styles.xml"), read("meta.xml"), read("settings.xml"));
-    let document = flat_document(&mime, &content, &styles, &meta, &settings);
-    let flat = inline_assets(&document, &mut bytes_of, &manifest);
+    let mut namespace_budget = limits.max_total;
+    let document = flat_document(&mime, &content, &styles, &meta, &settings, &mut namespace_budget)?;
+    let flat = inline_assets(&document, &mut bytes_of, &manifest, &mut namespace_budget)?;
     Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{flat}\n").into_bytes())
 }
 
 /// Replace package asset links in their actual namespace and leave the surrounding markup intact.
-fn inline_assets(xml: &str, bytes_of: &mut impl FnMut(&str) -> Option<Vec<u8>>, manifest: &crate::Manifest) -> String {
+fn inline_assets(
+    xml: &str,
+    bytes_of: &mut impl FnMut(&str) -> Option<Vec<u8>>,
+    manifest: &crate::Manifest,
+    namespace_budget: &mut u64,
+) -> Result<String, Error> {
     let mut reader = OfficeEvents::new(xml.as_bytes(), READ_LIMITS, None);
     let mut flat = String::with_capacity(xml.len());
     let mut copied = 0;
@@ -356,7 +357,7 @@ fn inline_assets(xml: &str, bytes_of: &mut impl FnMut(&str) -> Option<Vec<u8>>, 
             continue;
         }
         let Some((_, target)) = attrs.iter().find(|(key, _)| reader.xlink_attribute(key) == Some("href")) else { continue };
-        let Some(body) = asset_body(&name, target, &reader, bytes_of, manifest) else { continue };
+        let Some(body) = asset_body(&name, target, &reader, bytes_of, manifest, namespace_budget)? else { continue };
         let span = reader.span();
         let Some(before) = xml.get(copied..span.start) else { continue };
         let Some(tag) = xml.get(span.clone()) else { continue };
@@ -374,7 +375,7 @@ fn inline_assets(xml: &str, bytes_of: &mut impl FnMut(&str) -> Option<Vec<u8>>, 
         copied = span.end;
     }
     flat.push_str(xml.get(copied..).unwrap_or_default());
-    flat
+    Ok(flat)
 }
 
 fn asset_body(
@@ -383,80 +384,179 @@ fn asset_body(
     reader: &OfficeEvents<'_, '_>,
     bytes_of: &mut impl FnMut(&str) -> Option<Vec<u8>>,
     manifest: &crate::Manifest,
-) -> Option<String> {
+    namespace_budget: &mut u64,
+) -> Result<Option<String>, Error> {
     let path = target.trim_start_matches("./");
     let picture = path.starts_with("Pictures/") || path.starts_with("ObjectReplacements/");
     match name {
         "draw:image" if picture => {}
         "draw:object-ole" if target.starts_with("./Object ") => {}
-        "draw:object" if target.starts_with("./Object ") => return object_body(path, bytes_of, manifest),
-        _ => return None,
+        "draw:object" if target.starts_with("./Object ") => return object_body(path, bytes_of, manifest, namespace_budget),
+        _ => return Ok(None),
     }
-    let data = bytes_of(path)?;
+    let Some(data) = bytes_of(path) else { return Ok(None) };
     let decl = if reader.namespace("office") == Some(office::URI) { String::new() } else { format!(" xmlns:office=\"{}\"", office::URI) };
-    Some(format!("<office:binary-data{decl}>{}</office:binary-data>", STANDARD.encode(&data)))
+    Ok(Some(format!("<office:binary-data{decl}>{}</office:binary-data>", STANDARD.encode(&data))))
 }
 
-fn object_body(dir: &str, bytes_of: &mut impl FnMut(&str) -> Option<Vec<u8>>, manifest: &crate::Manifest) -> Option<String> {
+fn object_body(
+    dir: &str,
+    bytes_of: &mut impl FnMut(&str) -> Option<Vec<u8>>,
+    manifest: &crate::Manifest,
+    namespace_budget: &mut u64,
+) -> Result<Option<String>, Error> {
     let mut read = |name: &str| Some(String::from_utf8_lossy(&bytes_of(&format!("{dir}/{name}"))?).into_owned());
-    let content = read("content.xml")?;
+    let Some(content) = read("content.xml") else { return Ok(None) };
     // An embedded document holds its files together, and an equation holds its MathML.
-    if content.contains("<office:document-content") {
+    let mut reader = OfficeEvents::new(content.as_bytes(), READ_LIMITS, None);
+    if matches!(first_start(&mut reader), Ok(Some(Event::Start { name, .. })) if reader.element(&name) == Some("document-content")) {
         let mime = manifest.media_type(&format!("{dir}/")).unwrap_or(crate::mime::GRAPHICS);
         let (styles, meta, settings) = (read("styles.xml"), read("meta.xml"), read("settings.xml"));
-        Some(flat_document(mime, &content, &styles.unwrap_or_default(), &meta.unwrap_or_default(), &settings.unwrap_or_default()))
+        flat_document(mime, &content, &styles.unwrap_or_default(), &meta.unwrap_or_default(), &settings.unwrap_or_default(), namespace_budget)
+            .map(Some)
     } else {
-        Some(content.split_once("?>").map_or(content.as_str(), |(_, math)| math).trim().to_string())
+        Ok(Some(content.split_once("?>").map_or(content.as_str(), |(_, math)| math).trim().to_string()))
     }
 }
 
-/// Every namespace the parts declare (the settings' `config`, say), each prefix once.
-fn merged_namespaces(parts: &[&str]) -> String {
-    let mut declarations = Vec::new();
-    let mut prefixes = BTreeSet::new();
-    for part in parts {
-        let mut reader = OfficeEvents::new(part.as_bytes(), READ_LIMITS, None);
-        while let Ok(Some(event)) = reader.read() {
-            if let Event::Start { attrs, .. } = event {
-                for (name, value) in attrs {
-                    if office::declaration(&name).is_some() && prefixes.insert(name.clone()) {
-                        declarations.push(format!("{name}=\"{}\"", craft_xml::esc_attr(&value)));
+#[derive(Clone, Copy, Default)]
+struct FlatPart<'i> {
+    raw: &'i str,
+    inner: &'i str,
+}
+
+#[derive(Default)]
+struct ExportParts<'i> {
+    namespaces: BTreeMap<String, String>,
+    parts: [FlatPart<'i>; PARTS.len()],
+}
+
+fn first_start(reader: &mut OfficeEvents<'_, '_>) -> Result<Option<Event>, craft_xml::Error> {
+    while let Some(event) = reader.read()? {
+        if matches!(event, Event::Start { .. }) {
+            return Ok(Some(event));
+        }
+    }
+    Ok(None)
+}
+
+fn export_parts<'i>(xml: &'i str, root: &str) -> ExportParts<'i> {
+    let options = Options { limits: READ_LIMITS, strict_end_tags: true, ..Options::default() };
+    let mut reader = OfficeEvents::with_options(xml.as_bytes(), options, None);
+    let Ok(Some(Event::Start { name, .. })) = first_start(&mut reader) else { return ExportParts::default() };
+    if reader.element(&name) != Some(root) {
+        return ExportParts::default();
+    }
+    let namespaces = reader.bindings().clone();
+    let parts = read_flat_parts(xml, &mut reader, None::<fn(&str)>).unwrap_or_else(|_| {
+        // Keep the old best-effort export for malformed conventional package parts.
+        PARTS.map(|name| {
+            let raw = element(xml, &format!("office:{name}"));
+            FlatPart { raw, inner: inner(raw) }
+        })
+    });
+    ExportParts { namespaces, parts }
+}
+
+fn write_namespace(out: &mut String, prefix: &str, uri: &str) {
+    let uri = craft_xml::esc_attr(uri);
+    if prefix.is_empty() {
+        let _ = write!(out, " xmlns=\"{uri}\"");
+    } else {
+        let _ = write!(out, " xmlns:{prefix}=\"{uri}\"");
+    }
+}
+
+/// Move a fragment into the flat document, keeping any inherited bindings that would change.
+fn append_scoped(
+    out: &mut String,
+    xml: &str,
+    source: &BTreeMap<String, String>,
+    flat: &BTreeMap<String, String>,
+    namespace_budget: &mut u64,
+) -> Result<(), Error> {
+    let mut bindings: Vec<_> =
+        source.iter().filter(|(prefix, uri)| flat.get(*prefix) != Some(*uri)).map(|(prefix, uri)| (prefix.as_str(), uri.as_str())).collect();
+    if !source.contains_key("") && flat.get("").is_some_and(|uri| !uri.is_empty()) {
+        bindings.push(("", ""));
+    }
+    if bindings.is_empty() {
+        out.push_str(xml);
+        return Ok(());
+    }
+
+    let mut reader = OfficeEvents::new(xml.as_bytes(), READ_LIMITS, None);
+    let mut copied = 0;
+    while let Ok(Some(event)) = reader.read() {
+        if let Event::Start { name, .. } = event
+            && reader.depth() == 1
+        {
+            let name_end = reader.span().start + 1 + name.len();
+            if let Some(through_name) = xml.get(copied..name_end) {
+                out.push_str(through_name);
+                for &(prefix, uri) in &bindings {
+                    if !reader.bindings().contains_key(prefix) {
+                        let before = out.len();
+                        write_namespace(out, prefix, uri);
+                        // A binding on a removed wrapper can be repeated on many children.
+                        *namespace_budget = namespace_budget
+                            .checked_sub((out.len() - before) as u64)
+                            .ok_or(Error::Flat("too many bytes in relocated namespace declarations"))?;
                     }
                 }
-                break;
+                copied = name_end;
             }
         }
     }
-    declarations.join(" ")
-}
-
-/// What a flat document holds, from a package's parts in the order §3.1.2 gives them: one
-/// font declaration list and one automatic styles list for its content and its styles together.
-fn flat_parts(content: &str, styles: &str, meta: &str, settings: &str) -> String {
-    let both = |name: &str| {
-        let (a, b) = (element(styles, name), element(content, name));
-        if a.is_empty() && b.is_empty() { String::new() } else { format!("<{name}>{}{}</{name}>", inner(a), inner(b)) }
-    };
-    [
-        element(meta, META).to_string(),
-        element(settings, SETTINGS).to_string(),
-        both(FONTS),
-        element(styles, STYLES).to_string(),
-        both(AUTOMATIC),
-        element(styles, MASTERS).to_string(),
-        element(content, BODY).to_string(),
-    ]
-    .concat()
+    out.push_str(xml.get(copied..).unwrap_or_default());
+    Ok(())
 }
 
 /// A sub-document's parts as one `office:document` of media type `mime`.
-fn flat_document(mime: &str, content: &str, styles: &str, meta: &str, settings: &str) -> String {
-    format!(
-        "<office:document {} office:version=\"1.3\" office:mimetype=\"{}\">{}</office:document>",
-        merged_namespaces(&[content, styles, meta, settings]),
-        craft_xml::esc_attr(mime),
-        flat_parts(content, styles, meta, settings)
-    )
+fn flat_document(mime: &str, content: &str, styles: &str, meta: &str, settings: &str, namespace_budget: &mut u64) -> Result<String, Error> {
+    let content = export_parts(content, "document-content");
+    let styles = export_parts(styles, "document-styles");
+    let meta = export_parts(meta, "document-meta");
+    let settings = export_parts(settings, "document-settings");
+    let mut namespaces = BTreeMap::from([("office".to_string(), office::URI.to_string())]);
+    for source in [&content, &styles, &meta, &settings] {
+        for (prefix, uri) in &source.namespaces {
+            namespaces.entry(prefix.clone()).or_insert_with(|| uri.clone());
+        }
+    }
+    let mut out = String::from("<office:document");
+    for (prefix, uri) in &namespaces {
+        write_namespace(&mut out, prefix, uri);
+    }
+    let _ = write!(out, " office:version=\"1.3\" office:mimetype=\"{}\">", craft_xml::esc_attr(mime));
+    // Font declarations and automatic styles share one wrapper each. Their children still
+    // inherit the declarations from their original package part and wrapper.
+    for (index, (name, source)) in PARTS.iter().zip([&meta, &settings, &styles, &styles, &styles, &styles, &content]).enumerate() {
+        let part = source.parts[index];
+        match *name {
+            "font-face-decls" | "automatic-styles" => {
+                let from_content = content.parts[index];
+                if part.raw.is_empty() && from_content.raw.is_empty() {
+                    continue;
+                }
+                let _ = write!(out, "<office:{name}>");
+                for (part, root) in [(part, &source.namespaces), (from_content, &content.namespaces)] {
+                    if !part.inner.is_empty() {
+                        let mut inherited = root.clone();
+                        let mut reader = OfficeEvents::new(part.raw.as_bytes(), READ_LIMITS, None);
+                        if first_start(&mut reader).ok().flatten().is_some() {
+                            inherited.extend(reader.bindings().clone());
+                        }
+                        append_scoped(&mut out, part.inner, &inherited, &namespaces, namespace_budget)?;
+                    }
+                }
+                let _ = write!(out, "</office:{name}>");
+            }
+            _ => append_scoped(&mut out, part.raw, &source.namespaces, &namespaces, namespace_budget)?,
+        }
+    }
+    out.push_str("</office:document>");
+    Ok(out)
 }
 
 /// Split only the Office root's own parts. Copy each part from its original byte span
@@ -466,12 +566,8 @@ type PackageParts = (Option<String>, [String; 4]);
 fn package_parts(xml: &str, inherited: Option<&BTreeMap<String, String>>) -> Result<Option<PackageParts>, Error> {
     let options = Options { limits: READ_LIMITS, strict_end_tags: true, ..Options::default() };
     let mut reader = OfficeEvents::with_options(xml.as_bytes(), options, inherited);
-    let (name, attrs) = loop {
-        match reader.read().map_err(|_| Error::Flat("cannot read office:document root"))? {
-            Some(Event::Start { name, attrs }) => break (name, attrs),
-            Some(_) => {}
-            None => return Ok(None),
-        }
+    let Some(Event::Start { name, attrs }) = first_start(&mut reader).map_err(|_| Error::Flat("cannot read office:document root"))? else {
+        return Ok(None);
     };
     if reader.element(&name) != Some("document") {
         return Ok(None);
@@ -498,7 +594,8 @@ fn package_parts(xml: &str, inherited: Option<&BTreeMap<String, String>>) -> Res
     };
     remember(&name);
     let prefix = if prefix.is_empty() { String::new() } else { format!("{prefix}:") };
-    let [meta, settings, fonts, styles, automatic, masters, body] = read_flat_parts(xml, &mut reader, inherited.map(|_| remember))?;
+    let [meta, settings, fonts, styles, automatic, masters, body] =
+        read_flat_parts(xml, &mut reader, inherited.map(|_| remember))?.map(|part| part.raw);
     for prefix in used {
         let ns = if prefix.is_empty() { "xmlns".to_string() } else { format!("xmlns:{prefix}") };
         let _ = write!(root_attrs, " {ns}=\"{}\"", office::URI);
@@ -537,9 +634,12 @@ fn part_attributes(tag: &str, name: &str, omit: Option<&str>) -> Option<String> 
     Some(attrs.to_string())
 }
 
-fn read_flat_parts<'i>(xml: &'i str, reader: &mut OfficeEvents<'_, 'i>, mut visit: Option<impl FnMut(&str)>) -> Result<[&'i str; 7], Error> {
-    const PARTS: [&str; 7] = ["meta", "settings", "font-face-decls", "styles", "automatic-styles", "master-styles", "body"];
-    let mut parts = [""; PARTS.len()];
+fn read_flat_parts<'i>(
+    xml: &'i str,
+    reader: &mut OfficeEvents<'_, 'i>,
+    mut visit: Option<impl FnMut(&str)>,
+) -> Result<[FlatPart<'i>; PARTS.len()], Error> {
+    let mut parts = [FlatPart::default(); PARTS.len()];
     let mut open = None;
     while let Some(event) = reader.read().map_err(|_| Error::Flat("cannot read office:document parts"))? {
         match event {
@@ -551,14 +651,18 @@ fn read_flat_parts<'i>(xml: &'i str, reader: &mut OfficeEvents<'_, 'i>, mut visi
                     }
                 }
                 if reader.depth() == 2 {
-                    open = reader.element(&name).and_then(|local| PARTS.iter().position(|&p| p == local)).map(|i| (i, reader.span().start));
+                    open = reader.element(&name).and_then(|local| PARTS.iter().position(|&p| p == local)).map(|i| (i, reader.span()));
                 }
             }
             Event::End { .. } if reader.depth() == 2 => {
                 if let Some((i, start)) = open.take()
-                    && parts[i].is_empty()
+                    && parts[i].raw.is_empty()
                 {
-                    parts[i] = xml.get(start..reader.span().end).ok_or(Error::Flat("invalid office:document part span"))?;
+                    let end = reader.span();
+                    let raw = xml.get(start.start..end.end).ok_or(Error::Flat("invalid office:document part span"))?;
+                    let inner =
+                        if start == end { "" } else { xml.get(start.end..end.start).ok_or(Error::Flat("invalid office:document part span"))? };
+                    parts[i] = FlatPart { raw, inner };
                 }
             }
             Event::End { .. } if reader.depth() == 1 => return Ok(parts),
@@ -574,7 +678,19 @@ fn flat_part_reader_returns_xml_limit_errors() {
     let xml = format!("<office:document xmlns:office='{}'><office:body><office:text/></office:body></office:document>", office::URI);
     let mut reader = OfficeEvents::new(xml.as_bytes(), craft_xml::Limits { max_depth: 2, ..READ_LIMITS }, None);
     assert!(matches!(reader.read().unwrap(), Some(Event::Start { .. })));
-    assert_eq!(read_flat_parts(&xml, &mut reader, None::<fn(&str)>), Err(Error::Flat("cannot read office:document parts")));
+    assert!(matches!(read_flat_parts(&xml, &mut reader, None::<fn(&str)>), Err(Error::Flat("cannot read office:document parts"))));
+}
+
+#[cfg(test)]
+#[test]
+fn relocated_namespaces_respect_the_output_budget() {
+    let source = BTreeMap::from([("p".to_string(), "urn:source".to_string())]);
+    let mut out = String::new();
+    let mut budget = r#" xmlns:p="urn:source""#.len() as u64;
+    assert_eq!(
+        append_scoped(&mut out, "<p:first/><p:second/>", &source, &BTreeMap::new(), &mut budget),
+        Err(Error::Flat("too many bytes in relocated namespace declarations"))
+    );
 }
 
 #[cfg(test)]
