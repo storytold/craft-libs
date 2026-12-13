@@ -420,7 +420,15 @@ impl<'a> TransitionSpans<'a> {
     }
 
     /// Reports the visible transition and end parts under the host timeline's key.
-    pub(super) fn access(&self, access: &mut Access, row: Rect, axis: &TimeAxis, look: &ClipLook, panel_key: Option<&str>) {
+    pub(super) fn access(
+        &self,
+        access: &mut Access,
+        row: Rect,
+        axis: &TimeAxis,
+        look: &ClipLook,
+        panel_key: Option<&str>,
+        has_cut: impl Fn(&TransitionInfo) -> bool,
+    ) {
         for info in self.transitions {
             let rect = span_rect(info, row, axis);
             if info.copy {
@@ -437,7 +445,7 @@ impl<'a> TransitionSpans<'a> {
                 continue;
             }
             let Some(zone) = edge_zone(rect.width(), &look.zones) else { continue };
-            let zones = self.cut_tool.and_then(|tool| cut_zones(info, row, axis, look, tool));
+            let zones = self.cut_tool.filter(|_| has_cut(info)).and_then(|tool| cut_zones(info, row, axis, look, tool));
             let [(_, trim_out), (_, trim_on), (_, trim_in)] = zones.unwrap_or(CUT_ZONES.map(|key| (key, Rect::NOTHING)));
             let cut_x = axis.x_of(info.cut, row.left());
             let cut = Rect::from_min_max(pos2(cut_x - look.zones.roll, row.top()), pos2(cut_x + look.zones.roll, row.bottom()))
@@ -452,7 +460,7 @@ impl<'a> TransitionSpans<'a> {
                     ".cut",
                     if zones.is_some() {
                         trim_on
-                    } else if info.ends == TransitionEnds::Both {
+                    } else if self.cut_tool.is_none() && self.roll_enabled && info.ends == TransitionEnds::Both {
                         cut
                     } else {
                         Rect::NOTHING

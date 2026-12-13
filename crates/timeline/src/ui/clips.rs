@@ -1115,7 +1115,9 @@ impl<'a> ClipLane<'a> {
             _ if mods.cmd || self.no_modifier_trims => TrimKind::Ripple,
             _ => TrimKind::Trim,
         };
-        let alone = zone == TRANSITION_CUT && mods.alt && self.tool == TimelineTool::Selection && !self.no_modifier_trims;
+        let alone = zone == TRANSITION_CUT
+            && self.tool == TimelineTool::Selection
+            && (if mods.cmd { !mods.shift } else { mods.alt && !self.no_modifier_trims });
         let (clip, edge, kind, partner) = if zone == TRANSITION_TRIM_OUT || alone && !after {
             (left, ClipEdge::Out, side(), right)
         } else if zone == TRANSITION_TRIM_IN || alone {
@@ -1171,7 +1173,9 @@ impl<'a> ClipLane<'a> {
             }
         }
         if !self.locked {
-            self.spans().access(access, Self::transition_row(lane, look), axis, look, self.panel_key);
+            self.spans().access(access, Self::transition_row(lane, look), axis, look, self.panel_key, |info| {
+                self.cut_grab(info, TRANSITION_CUT, false, craft_keymap::Mods::default()).is_some()
+            });
         }
         if !self.locked && self.tool.works_lines() {
             for (owner, info, band) in self.value_lines(&geometry) {

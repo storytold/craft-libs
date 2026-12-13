@@ -189,6 +189,10 @@ fn lane_with_a_transition() -> (Fixture, Rc<RefCell<Vec<craft_behavior::Selectio
 
 /// A lane of two clips that meet at 5 s under a transition, unless `gone` takes the transition off, and its clip edits.
 fn cut_under_a_transition(gone: &Rc<Cell<bool>>) -> (Fixture, Kept<EditEvent<ClipEdit>>) {
+    transition_fixture(gone, true)
+}
+
+fn transition_fixture(gone: &Rc<Cell<bool>>, paired: bool) -> (Fixture, Kept<EditEvent<ClipEdit>>) {
     let edits: Kept<EditEvent<ClipEdit>> = Rc::default();
     let (seen, gone) = (edits.clone(), gone.clone());
     let mut fixture = Fixture::new(move |ui| {
@@ -199,7 +203,7 @@ fn cut_under_a_transition(gone: &Rc<Cell<bool>>) -> (Fixture, Kept<EditEvent<Cli
             name: "Clip",
             ..Default::default()
         };
-        let clips = [clip(1, 1.0, 5.0), clip(2, 5.0, 9.0)];
+        let clips = [clip(1, 1.0, if paired { 5.0 } else { 4.0 }), clip(2, 5.0, 9.0)];
         let transitions = [TransitionInfo::new(1, TimeRange::from_bounds(seconds(4.0), seconds(6.0)), seconds(5.0)).name("Dissolve")];
         let shown: &[TransitionInfo] = if gone.get() { &[] } else { &transitions };
         let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
@@ -262,6 +266,35 @@ fn an_alt_drag_on_the_cut_under_a_transition_trims_one_clip() {
         fixture.hold(egui::Modifiers::NONE).drag_at(at, vec2(30.0, 0.0));
         let made = edits.borrow().iter().filter(|event| matches!(event, EditEvent::Commit { after: ClipEdit::Roll { .. }, .. })).count();
         assert_eq!(made, 1, "without Alt the same drag rolls");
+    }
+}
+
+/// Command ripples on either side, and Command+Shift rolls.
+#[trial]
+fn a_command_drag_on_the_cut_under_a_transition_trims_one_clip() {
+    for (dx, clip, edge) in [(-1.0, ClipId(1), ClipEdge::Out), (1.0, ClipId(2), ClipEdge::In)] {
+        let (mut fixture, edits) = cut_under_a_transition(&Rc::default());
+        let span = fixture.by_label("Dissolve").expect("the transition is visible").rect;
+        let at = pos2(span.center().x + dx, span.bottom() - 2.0);
+        fixture.hold(egui::Modifiers::COMMAND).drag_at(at, vec2(30.0, 0.0));
+        let made = clip_edit(&edits);
+        assert!(
+            matches!(made, Some(ClipEdit::Trim { clip: trimmed, edge: at, kind: TrimKind::Ripple, delta, .. }) if trimmed == clip && at == edge && delta > Tick::ZERO),
+            "{dx} from the cut: {made:?}"
+        );
+        fixture.hold(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT).drag_at(at, vec2(30.0, 0.0));
+        let made = edits.borrow().iter().filter(|event| matches!(event, EditEvent::Commit { after: ClipEdit::Roll { .. }, .. })).count();
+        assert_eq!(made, 1, "with Command+Shift the same drag rolls");
+    }
+}
+
+/// The span and its two ends remain available when the clips no longer meet.
+#[trial]
+fn transition_cut_buttons_require_a_pair() {
+    for (paired, expected) in [(true, 6), (false, 3)] {
+        let (fixture, _) = transition_fixture(&Rc::default(), paired);
+        let tree = fixture.tree();
+        assert_eq!(tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("Dissolve")).count(), expected);
     }
 }
 
