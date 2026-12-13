@@ -211,13 +211,15 @@ fn set_opacity(ctx: &Context, viewport: ViewportId, opacity: f32) -> bool {
     if os_of(ctx) == Os::Windows && shared(ctx, |shared| shared.tracked_move == Some(viewport)) {
         return false;
     }
-    let before = PerViewport::<Record>::with(ctx, viewport, |record| record.opacity.replace(opacity));
+    let (before, yields) = PerViewport::<Record>::with(ctx, viewport, |record| (record.opacity.replace(opacity), record.opacity_yields_to_popup));
     if before != Some(opacity) {
         #[cfg(feature = "testing")]
         shared(ctx, |shared| shared.sent.push((viewport, WindowAction::SetOpacity(opacity))));
     }
-    let faded = opacity < 1.0 || before.is_some_and(|before| before < 1.0);
-    faded && native_of(ctx, viewport).is_some_and(|native| native.set_opacity(opacity))
+    let faded = yields || opacity < 1.0 || before.is_some_and(|before| before < 1.0);
+    let effective_opacity = if yields { 0.0 } else { opacity };
+    let applied = faded && native_of(ctx, viewport).is_some_and(|native| native.set_opacity(effective_opacity));
+    applied && effective_opacity == opacity
 }
 
 /// The OS window of `viewport`, found once its window exists: by its title among the thread's windows, when exactly
@@ -248,8 +250,12 @@ pub(super) fn route_hit_test(ctx: &Context, viewport: ViewportId) {
     if hit_sink_installed(ctx, viewport) || PerViewport::<Record>::with(ctx, viewport, |record| record.moved_by_app) {
         return;
     }
+    #[cfg(feature = "testing")]
+    PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.first_route_while_hidden.get_or_insert(record.awaiting_first_paint);
+    });
     let Some(native) = native_of(ctx, viewport) else { return };
-    let sink = HitSink::linked(ctx, viewport);
+    let sink = HitSink::linked(ctx, viewport, PerViewport::<Record>::with(ctx, viewport, |record| record.lifted));
     if native.route_hits(Arc::new(sink.clone())) {
         PerViewport::<Record>::with(ctx, viewport, |record| record.sink = Some(sink));
     }

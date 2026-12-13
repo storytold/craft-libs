@@ -71,6 +71,11 @@ impl HeldInput {
         self.events = events;
     }
 
+    /// The modal holds the interactions a preceding frame deferred, but the app must still see releases.
+    pub(crate) fn keep_under_external_modal(&mut self) {
+        self.events.retain(|event| kept_under_external_modal(&event.event));
+    }
+
     /// Gives the events this frame's input hook held the frame's input time `now`, which the begin hook reads.
     pub(crate) fn stamp(&mut self, now: f64) {
         for arrived in &mut self.events {
@@ -114,6 +119,22 @@ impl HeldInput {
             })
             .collect()
     }
+}
+
+/// A system modal consumes interactions. Position updates and releases keep the old input state from getting stuck.
+pub(crate) fn kept_under_external_modal(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::PointerMoved(_)
+            | Event::PointerGone
+            | Event::PointerButton { pressed: false, .. }
+            | Event::Touch { phase: TouchPhase::End | TouchPhase::Cancel, .. }
+            | Event::Key { pressed: false, .. }
+            | Event::ModifiersChanged(_)
+            | Event::WindowFocused(_)
+            | Event::ImeResetCompleted { .. }
+            | Event::ImeResetRetired { .. }
+    )
 }
 
 /// H0: this pass carries at most one pointer press, as its last pointer event. Events after the first press
@@ -167,6 +188,24 @@ pub(crate) fn withdraw(ctx: &Context, places: &[usize], texts: &[usize]) -> Vec<
         let mut gone = gone.into_iter();
         input.events.retain(|_| !gone.next().unwrap_or(false));
         open
+    })
+}
+
+/// `event`, reported by a window that shows a layer of another one, as that one's: at the same place, `by` away in its
+/// points after dividing positions by `ratio`. The keys go only with `keys`, while the reporting window has the focus;
+/// what is about the reporting window itself gives `None`.
+pub(crate) fn for_owner(event: Event, by: egui::Vec2, ratio: f32, keys: bool) -> Option<Event> {
+    Some(match event {
+        Event::PointerMoved(pos) => Event::PointerMoved(pos / ratio + by),
+        Event::MiddleClickPaste { pos, text } => Event::MiddleClickPaste { pos: pos / ratio + by, text },
+        Event::PointerButton { pos, button, pressed, modifiers } => Event::PointerButton { pos: pos / ratio + by, button, pressed, modifiers },
+        Event::Touch { device_id, id, phase, pos, force } => Event::Touch { device_id, id, phase, pos: pos / ratio + by, force },
+        Event::MouseWheel { unit: MouseWheelUnit::Point, delta, modifiers, phase, source } => {
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: delta / ratio, modifiers, phase, source }
+        }
+        Event::PointerGone | Event::MouseMoved(_) | Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_) => event,
+        Event::Key { .. } | Event::Text(_) | Event::Ime(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::ModifiersChanged(_) if keys => event,
+        _ => return None,
     })
 }
 
@@ -1217,9 +1256,15 @@ pub(crate) struct RawState {
 pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
     // This frame's `RootEnv`, which `set_input` stored before egui ran the input hook.
     let root = crate::runtime::frame::root_input(ctx);
+    let external_modal = crate::runtime::frame::external_modal_open(ctx);
     // Each pass's input folds its own steps: a later pass of the frame, whose input holds no events, reads none.
-    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| state.folded.clear());
-    if root.ctrl_wheel_pinch {
+    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
+        state.folded.clear();
+        if external_modal {
+            state.last_pinch = None;
+        }
+    });
+    if root.ctrl_wheel_pinch && !external_modal {
         fold_legacy_pinch(ctx, input);
     }
     let (pages, keys) = (root.alt_codes, root.alt_code_keys);
@@ -1290,6 +1335,12 @@ pub(crate) fn button_down(ctx: &Context) -> bool {
 /// Whether a pointer button went down in this pass and where the press held down began, while a button is down.
 pub(crate) fn held_press_read(ctx: &Context) -> (bool, Option<Pos2>) {
     ctx.input(|input| (input.pointer.any_pressed(), if input.pointer.any_down() { input.pointer.press_origin() } else { None }))
+}
+
+/// A point far enough from the held native press to end it without a click.
+pub(crate) fn cancelled_click_position(ctx: &Context, viewport: ViewportId) -> Option<Pos2> {
+    let distance = ctx.options(|options| options.input_options.max_click_dist) + 1.0;
+    ctx.input_for(viewport, |input| input.pointer.press_origin()).map(|origin| origin + egui::vec2(distance, 0.0))
 }
 
 /// A plain Left or Right arrow press reached egui this pass, with no modifier held.

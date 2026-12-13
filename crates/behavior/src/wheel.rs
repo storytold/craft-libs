@@ -725,7 +725,7 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
 /// vertical wheel sideways when its vertical owner is a scroll region. When the innermost open taker under `at` for the
 /// vertical share is a zoom zone, the share goes to the innermost open zoom taker enclosing it, with `Wheel::zooms`
 /// set; without one the zone is passed over. A vertical wheel goes to the innermost open sideways zone under `at` that
-/// takes it (`WheelTaker::sideways`: plain, or with Cmd or Ctrl) ahead of the scroll regions inside it, as its vertical
+/// takes it (`WheelTaker::sideways`: plain, or with Cmd or Ctrl; with Alt either) ahead of the scroll regions inside it, as its vertical
 /// share. The pinch, touch zoom and rotations travel only in the zoom share, which
 /// goes by position. Shares of one owner merge.
 ///
@@ -855,11 +855,14 @@ fn split_at<O: Copy + PartialEq>(
     // A sideways zone takes the vertical wheel it names (plain or Cmd/Ctrl) ahead of the scroll regions inside it (a
     // timeline whose wheel scrolls time over its panes), as its `scroll.y`; a value control inside it keeps its own
     // wheel. The other wheel passes the zone over, and the pane under the pointer takes it.
+    // With Alt, which zooms such a view, either zone takes it: a pane that can scroll would keep the zoom from it.
     let held_wheel = SidewaysWheel::of(wheel.mods);
+    let alt = wheel.mods.alt;
+    let is_zone = |t: &WheelTaker<O>| t.sideways.is_some_and(|zone| alt || zone == held_wheel);
     let sideways = (wheel.scroll.y != 0.0 && zone_view.is_none() && held_vertical.is_none())
-        .then(|| under.iter().copied().find(|t| free(t) && (t.sideways == Some(held_wheel) || (t.vertical && !t.scrolls))))
+        .then(|| under.iter().copied().find(|t| free(t) && (is_zone(t) || (t.vertical && !t.scrolls))))
         .flatten()
-        .filter(|t| t.sideways == Some(held_wheel))
+        .filter(|t| is_zone(t))
         .map(|t| t.owner);
     let vertical_taker = held_vertical.or_else(|| under.iter().copied().find(|t| t.vertical && free(t)));
     // Shift turns the vertical wheel sideways over a scroll region (Photoshop); a value control that takes the
@@ -948,6 +951,19 @@ mod tests {
             |y| split(&[outer, inner], at, wheel(0.0, y), WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0).first().map(|(o, _)| *o);
         assert_eq!(owner(7.0), Some(1), "no room toward positive: the outer takes it");
         assert_eq!(owner(-7.0), Some(2), "room toward negative: the inner keeps it");
+    }
+
+    /// Alt zooms the view a sideways zone stands for, so the zone takes that wheel whichever it names, ahead of a pane
+    /// inside it that could scroll.
+    #[test]
+    fn a_sideways_zone_takes_the_alt_wheel_over_a_pane_that_can_scroll() {
+        let room = WheelRoom::new(Vec2::splat(50.0), Vec2::splat(50.0));
+        let pane = WheelTaker::new(2u8, rect(100.0)).vertical(true).scrolls(true).room(room);
+        for (zone, plain, command) in [(SidewaysWheel::Command, 2, 1), (SidewaysWheel::Plain, 1, 2)] {
+            let view = WheelTaker::new(1u8, rect(200.0)).horizontal(true).vertical(true).zoom(true).sideways(Some(zone));
+            let owner = |mods| share_of(&[view, pane], pos2(10.0, 10.0), Wheel { mods, ..wheel(0.0, 7.0) }, None, None).0;
+            assert_eq!((owner(Mods::NONE), owner(Mods::CMD), owner(Mods::ALT)), (plain, command, 1), "{zone:?}");
+        }
     }
 
     #[test]
