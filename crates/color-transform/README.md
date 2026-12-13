@@ -5,7 +5,7 @@ temperature and tint, OkLab and OkLCh, monotone tone curves and 1D lookup tables
 mapping, and HLG to SDR conversion. It builds on [`craft-color`](../color), which holds the
 frame color tags, the Y'CbCr matrices and the sRGB, PQ and HLG transfer functions. It depends on
 `craft-color`, `craft-cms` and `serde`, contains no `unsafe` code, and builds for
-`wasm32-unknown-unknown`. The per-pixel functions take `f32` and do not allocate.
+`wasm32-unknown-unknown`. The per-pixel functions do not allocate.
 
 The matrix arithmetic comes from `craft_cms::math`. `Mat3` wraps its row-major `[[f64; 3]; 3]`
 and converts to and from it with `From`. `mul`, `apply` and `determinant` call `math::mul`,
@@ -77,6 +77,15 @@ License: MIT OR Apache-2.0.
   `Ootf::apply_inverse` read a NaN channel as 0 and an infinite one as the largest finite value,
   and their results are finite. `Ootf::inverse_exponent` is finite for any peak.
   `hlg_to_sdr` clamps the signal to 0..1, NaN to 0, so its result is finite and not below 0.
+
+## Camera log curves
+
+The `log` module contains [FilmCraft's camera log curves](https://github.com/storytold/filmcraft/blob/7fb9700f4e04fdb334c4006a14fac9f21000737a/crates/color/src/log.rs)
+and their reference tests. `LogCurve` encodes and decodes S-Log3, V-Log, Canon Log 2 and 3,
+LogC3 and C4, Apple Log, D-Log, F-Log and F-Log2. The formulas use `f64`, with scene-linear
+0.18 at 18% grey. The conversion helpers take `craft_color::Range` and convert between
+decoder-normalised values and each curve's domain, either full-scale code values or IRE.
+The module cites the manufacturer specifications alongside the formulas.
 
 ## Tests
 
