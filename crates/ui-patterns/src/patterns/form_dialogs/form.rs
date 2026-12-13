@@ -6,6 +6,8 @@ use super::dialog::{ResetFooter, ResetPick, accepts_button, extra_button};
 use super::host_requests::HostRequests;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, BodyCx, Props as _, Remember as _, Show as _, ShowContainer as _, pressed};
+use crate::display::Kbd;
+use crate::layout_components::Row;
 use crate::runtime::commands::Commands as _;
 use crate::runtime::requests::HostAnswer;
 
@@ -661,7 +663,19 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     if let Some(letter) = preview_key {
                         checkbox = checkbox.access_key(letter.to_ascii_uppercase());
                     }
-                    let shown = checkbox.show(ui);
+                    let shown = match preview_key.and_then(Key::from_char) {
+                        Some(key) => {
+                            Row::new()
+                                .show(ui, |ui, _| {
+                                    let shown = checkbox.show(ui);
+                                    // A separate native chord keeps Preview's translated accessible name intact.
+                                    Kbd::chord(Chord::new(Mods::ALT, key)).show(ui);
+                                    shown
+                                })
+                                .inner
+                        }
+                        None => checkbox.show(ui),
+                    };
                     if value != before {
                         match owner.as_mut() {
                             Some(bind) => {

@@ -124,6 +124,12 @@ fn color_balance_text_and_sample_hit_areas_select_tones_and_arrows_still_work() 
 #[trial]
 fn color_balance_side_actions_follow_the_editor_and_preview_is_a_scoped_access_key() {
     let (mut f, host) = start(true);
+    f.os(craft_host::target::Os::Windows).idle(2);
+    let _ = f.frame_shapes();
+    let hint = f.texts().iter().find(|text| text.text == "Alt+P").expect("the painted platform-formatted shortcut hint").rect;
+    let preview_bounds = f.by_label("Preview").unwrap().rect;
+    assert!(hint.left() > preview_bounds.right(), "the visible chord sits beside Preview");
+    assert!(hint.y_range().intersects(preview_bounds.y_range()), "the chord shares the Preview row");
     let first = field(&f, "Cyan · Red");
     let ok = f.by_label("OK").unwrap();
     let cancel = f.by_label("Cancel").unwrap();
@@ -156,6 +162,8 @@ fn color_balance_ok_escape_and_alt_reset_keep_the_normal_form_contract() {
 #[trial]
 fn a_host_without_the_preview_key_opt_in_keeps_its_existing_footer_and_keys() {
     let (mut f, host) = start(false);
+    let _ = f.frame_shapes();
+    assert!(!f.texts().iter().any(|text| text.text == "Alt+P"), "the default host adds no shortcut hint");
     let ok = f.by_label("OK").unwrap();
     let first = field(&f, "Cyan · Red");
     assert!(ok.rect.top() > first.rect.bottom(), "the default keeps footer actions");
