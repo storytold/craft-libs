@@ -181,12 +181,17 @@ pub fn decode_woff2(bytes: &[u8]) -> Result<Vec<u8>, Woff2DecodeError> {
     if private != 0 && private.checked_add(word(11)) != Some(bytes.len()) {
         return Err(Woff2DecodeError);
     }
-    let container = if metadata == 0 && private == 0 && !bytes.len().is_multiple_of(4) {
-        let mut padded = bytes.to_vec();
-        let length = bytes.len().checked_add(3).ok_or(Woff2DecodeError)? & !3;
-        padded.resize(length, 0);
-        padded[8..12].copy_from_slice(&u32::try_from(length).map_err(|_| Woff2DecodeError)?.to_be_bytes());
-        Cow::Owned(padded)
+    let pad_file = metadata == 0 && private == 0 && !bytes.len().is_multiple_of(4);
+    let nominal_size = u32::from_be_bytes(words[4]);
+    let container = if pad_file || nominal_size == 0 {
+        let mut normalized = bytes.to_vec();
+        if pad_file {
+            let length = bytes.len().checked_add(3).ok_or(Woff2DecodeError)? & !3;
+            normalized.resize(length, 0);
+            normalized[8..12].copy_from_slice(&u32::try_from(length).map_err(|_| Woff2DecodeError)?.to_be_bytes());
+        }
+        normalized[16..20].copy_from_slice(&nominal_size.max(1).to_be_bytes());
+        Cow::Owned(normalized)
     } else {
         Cow::Borrowed(bytes)
     };
