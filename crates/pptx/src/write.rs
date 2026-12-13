@@ -523,15 +523,25 @@ fn valid_date(s: &str) -> bool {
 }
 
 /// Whether `s` is a whole `xsd:dateTime` (`cp:lastPrinted`): a date and a time, not a date
-/// alone, where `24:00:00` ends the day as XML Schema allows.
+/// alone, read after the XML whitespace around it as XML Schema collapses it. `24:00:00` ends the
+/// day, as XML Schema allows, with no fraction of a second other than zeros.
 fn valid_date_time(s: &str) -> bool {
+    let s = s.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
     if s.as_bytes().get(10) != Some(&b'T') {
         return false;
     }
-    match s.get(11..19) {
-        Some("24:00:00") => valid_date(&format!("{}00:00:00{}", &s[..11], &s[19..])),
-        _ => valid_date(s),
+    if s.get(11..19) != Some("24:00:00") {
+        return valid_date(s);
     }
+    let mut zone = &s[19..];
+    if let Some(fraction) = zone.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 || fraction.bytes().take(digits).any(|b| b != b'0') {
+            return false;
+        }
+        zone = &fraction[digits..];
+    }
+    valid_date(&format!("{}00:00:00{zone}", &s[..11]))
 }
 
 /// A copy of the presentation with every slide pointing at a layout that exists.
