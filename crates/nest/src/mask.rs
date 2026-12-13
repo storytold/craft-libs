@@ -13,6 +13,7 @@ const MAX_WORK: usize = 16_000_000;
 
 /// Why the mask or placement could not be used.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Error {
     /// The dimensions are empty or exceed the supported grid size.
     Dimensions,
@@ -228,7 +229,16 @@ fn lateral_reach(clearance: f64, distance: usize, width: usize) -> Option<usize>
     // Work with a ratio so squaring the clearance cannot underflow or overflow.
     let ratio = edge_distance / clearance;
     let horizontal = clearance * (1.0 - ratio * ratio).sqrt();
-    Some(horizontal.ceil().max(1.0).min(width as f64) as usize)
+    let mut halo = horizontal.ceil().max(1.0).min(width as f64) as usize;
+    // Rounding the estimate can cross an integer boundary in either direction.
+    // Check actual cell-edge distances, keeping exact-clearance cells available.
+    while halo > 1 && ((halo - 1) as f64).hypot(edge_distance) >= clearance {
+        halo -= 1;
+    }
+    while halo < width && (halo as f64).hypot(edge_distance) < clearance {
+        halo += 1;
+    }
+    Some(halo)
 }
 
 fn set_range(row: &mut [u64], from: usize, to: usize) {
