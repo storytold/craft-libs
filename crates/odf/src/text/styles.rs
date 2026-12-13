@@ -1171,6 +1171,8 @@ pub(super) struct Styles {
     default_widows: Option<bool>,
     /// `text:number-lines` of `style:default-style` for paragraphs, if it states it.
     default_number_lines: Option<bool>,
+    /// The style each paragraph kind takes its look from ([`Self::kind_looks`]), found once.
+    kind_choice: std::sync::OnceLock<Vec<(Kind, String)>>,
     /// The text colour of `style:default-style` for paragraphs (`fo:color`), if it gives one.
     default_color: Option<craft_wordmodel::props::Rgb>,
     /// `style:default-style` for graphics: what every drawing shape's style falls back on.
@@ -1681,21 +1683,10 @@ impl Styles {
     /// next, over the whole chain but Standard (the document defaults). A style named for the
     /// kind wins over one only displayed so.
     pub(super) fn kind_looks(&self) -> Vec<(Kind, ParaLook)> {
-        let mut found: Vec<(Kind, bool, &str)> = Vec::new();
-        for (n, s) in self.map.iter().filter(|(_, s)| !s.auto) {
-            let own = kind_named(&n.to_ascii_lowercase().replace("_20_", " "));
-            let shown = s.display.as_deref().and_then(|d| kind_named(&d.to_ascii_lowercase()));
-            let Some((kind, canonical)) = own.map(|k| (k, true)).or(shown.map(|k| (k, false))) else { continue };
-            match found.iter_mut().find(|(k, ..)| *k == kind) {
-                Some(slot) if !slot.1 && canonical => *slot = (kind, canonical, n),
-                Some(slot) if slot.1 == canonical && n.as_str() < slot.2 => *slot = (kind, canonical, n),
-                Some(_) => {}
-                None => found.push((kind, canonical, n)),
-            }
-        }
-        found
-            .into_iter()
-            .map(|(kind, _, name)| {
+        self.kind_choices()
+            .iter()
+            .map(|(kind, name)| {
+                let kind = *kind;
                 let chain: Vec<_> = self.chain(name).into_iter().filter(|(n, _)| *n != "Standard").collect();
                 let mut fmt = Fmt::default();
                 let mut spacing = Spacing::default();
@@ -1710,6 +1701,31 @@ impl Styles {
                 (kind, ParaLook { kind, align, keep_next, fmt, spacing, contextual, number_lines, ..Default::default() })
             })
             .collect()
+    }
+
+    /// The style each paragraph kind takes its look from: the one named for the kind, else one
+    /// displayed so; of several alike, the first by name.
+    fn kind_choices(&self) -> &[(Kind, String)] {
+        self.kind_choice.get_or_init(|| {
+            let mut found: Vec<(Kind, bool, &str)> = Vec::new();
+            for (n, s) in self.map.iter().filter(|(_, s)| !s.auto) {
+                let own = kind_named(&n.to_ascii_lowercase().replace("_20_", " "));
+                let shown = s.display.as_deref().and_then(|d| kind_named(&d.to_ascii_lowercase()));
+                let Some((kind, canonical)) = own.map(|k| (k, true)).or(shown.map(|k| (k, false))) else { continue };
+                match found.iter_mut().find(|(k, ..)| *k == kind) {
+                    Some(slot) if !slot.1 && canonical => *slot = (kind, canonical, n),
+                    Some(slot) if slot.1 == canonical && n.as_str() < slot.2 => *slot = (kind, canonical, n),
+                    Some(_) => {}
+                    None => found.push((kind, canonical, n)),
+                }
+            }
+            found.into_iter().map(|(kind, _, n)| (kind, n.to_string())).collect()
+        })
+    }
+
+    /// `text:number-lines` over style `name`'s chain, Standard (the document's) aside.
+    fn chain_number_lines(&self, name: &str) -> Option<bool> {
+        self.chain(name).into_iter().filter(|(n, _)| *n != "Standard").find_map(|(_, s)| s.number_lines)
     }
 
     /// The custom style `odt` names (a common paragraph style other than Standard and the
@@ -1791,6 +1807,12 @@ impl Styles {
                 fmt.extra.get_or_insert_with(Default::default).lang_bidi = Some(l);
             }
         }
+        // And whether its lines are numbered, when Standard (the document's, as read) says
+        // otherwise than the default style.
+        let mut number_lines = s.number_lines;
+        if s.parent.is_none() && number_lines.is_none() && self.stated_number_lines() != self.default_number_lines {
+            number_lines = Some(self.default_number_lines.unwrap_or(true));
+        }
         let look = ParaLook {
             align: s.align,
             keep_next: s.keep_next == Some(true),
@@ -1800,7 +1822,7 @@ impl Styles {
             borders: s.para_borders.filter(|b| b.takes_room()),
             shading: s.para_shading.flatten(),
             contextual: s.contextual,
-            number_lines: s.number_lines,
+            number_lines,
             rtl: s.rtl,
             ..Default::default()
         };
@@ -1868,7 +1890,20 @@ impl Styles {
         let borders = own().find_map(|(_, s)| s.para_borders).filter(|b| b.takes_room());
         let shading = own().find_map(|(_, s)| s.para_shading).flatten();
         let contextual = own().find_map(|(_, s)| s.contextual);
-        let number_lines = own().find_map(|(_, s)| s.number_lines);
+        let mut number_lines = own().find_map(|(_, s)| s.number_lines);
+        // Of two styles shown as one kind (two Heading 1s), the kind's look is one's: the other
+        // keeps its own numbering where it differs.
+        if number_lines.is_none()
+            && named.is_none()
+            && outline.is_none()
+            && let Some((n, _)) = chain.get(kind_at)
+            && let Some((_, chosen)) = self.kind_choices().iter().find(|(k, c)| *k == kind && c.as_str() != *n)
+        {
+            let mine = self.chain_number_lines(n);
+            if mine != self.chain_number_lines(chosen) {
+                number_lines = Some(mine.or(self.stated_number_lines()).unwrap_or(true));
+            }
+        }
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
         let keep_lines = own().find_map(|(_, s)| s.keep_lines);

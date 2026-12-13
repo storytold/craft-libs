@@ -80,3 +80,41 @@ fn a_style_that_excludes_its_paragraphs_saves_so() {
     assert!(styles_of(&bytes).contains(r#"text:number-lines="false""#), "the style's exclusion is written");
     assert_eq!(excluded(&import(&bytes).unwrap()), [true]);
 }
+
+#[test]
+fn a_parentless_style_keeps_the_default_style_numbering_over_standard() {
+    let named = r#"<style:default-style style:family="paragraph"><style:paragraph-properties fo:orphans="2" fo:widows="2"/></style:default-style><style:style style:name="Standard" style:family="paragraph" style:class="text"><style:paragraph-properties text:number-lines="false"/></style:style><style:style style:name="Free" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/></style:style>"#;
+    let d = open("", named, r#"<text:p>Plain</text:p><text:p text:style-name="Free">Free</text:p>"#);
+    assert_eq!(excluded(&d), [true, false], "a style with no parent inherits the default style, not Standard");
+    assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [true, false], "and survives a save");
+}
+
+#[test]
+fn a_style_based_on_none_stays_numbered_when_normal_excludes() {
+    let mut d = Document::new();
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    if let Some(st) = styles.get_mut("Normal") {
+        st.para.suppress_line_numbers = Some(true);
+    }
+    styles.upsert(craft_wordmodel::styles::Style {
+        id: "Verse".into(),
+        name: "Verse".into(),
+        kind: craft_wordmodel::styles::StyleKind::Paragraph,
+        ..Default::default()
+    });
+    let mut verse = Paragraph::with_text("Verse", Default::default());
+    verse.props = ParaProps { style: Some("Verse".into()), ..Default::default() };
+    d.body = vec![para_block(Paragraph::with_text("Plain", Default::default())), para_block(verse)];
+    d.last_section.line_numbers = Some(LineNumbering { count_by: 1, ..LineNumbering::default() });
+    assert_eq!(excluded(&d), [true, false], "Normal's exclusion is not Verse's");
+    let back = import(&export_model(&d).unwrap()).unwrap();
+    assert_eq!(excluded(&back), [true, false], "and stays so after a save");
+}
+
+#[test]
+fn two_styles_shown_as_one_heading_keep_their_own_numbering() {
+    let named = r#"<style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph"><style:paragraph-properties text:number-lines="true"/></style:style><style:style style:name="Alt" style:display-name="Heading 1" style:family="paragraph"><style:paragraph-properties text:number-lines="false"/></style:style>"#;
+    let d = open("", named, r#"<text:p text:style-name="Heading_20_1">Numbered</text:p><text:p text:style-name="Alt">Skipped</text:p>"#);
+    assert_eq!(excluded(&d), [false, true], "Alt keeps its exclusion though Heading 1's look is Heading_20_1's");
+    assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [false, true], "and survives a save");
+}

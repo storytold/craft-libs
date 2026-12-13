@@ -159,7 +159,13 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
         if let Some(c) = pp.contextual_spacing {
             attrs.push_str(&format!(" style:contextual-spacing=\"{c}\""));
         }
-        if let Some(s) = pp.suppress_line_numbers {
+        // A style based on none is not on Normal, whose exclusion the default style carries: it
+        // says its own where they differ.
+        let suppress = pp.suppress_line_numbers.or_else(|| {
+            let own = doc.styles.default_para.suppress_line_numbers.unwrap_or(false);
+            (st.based_on.is_none() && own != doc.styles.resolve_para(&Default::default()).suppress_line_numbers).then_some(own)
+        });
+        if let Some(s) = suppress {
             attrs.push_str(&format!(" text:number-lines=\"{}\"", !s));
         }
         if pp.bidi == Some(true) {
