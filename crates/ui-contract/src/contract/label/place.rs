@@ -1,6 +1,6 @@
 //! Where the label and its control sit: the beside, above and after placements and the gap.
 
-use super::leaf::{LabelLeaf, colon};
+use super::leaf::{LabelLeaf, colon, reset_slot};
 use super::props::{
     CaptionAlign, CaptionColumn, FieldLayout, FormLabelColumn, InspectorLabelColumn, LabelGap, LabelKind, LabelScheme, UncaptionedRows,
 };
@@ -372,7 +372,7 @@ pub(crate) fn control_after(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Plac
         };
     }
     let reset = scope::last_reset(&ctx, input.scope);
-    let slot = if reset.is_some() && input.side.reset_dot { env.tokens.size.handle.sm } else { 0.0 };
+    let slot = reset_slot(env, input.side, reset.is_some());
     let mut leaf = LabelLeaf::new(input.side.kind.shown(input.text).clone(), slot);
     leaf.resettable = reset.is_some();
     leaf.after = input.side.layout == FieldLayout::After;

@@ -6,7 +6,7 @@ use crate::primitives::PartResult;
 use crate::runtime::drag::{self, DragPreview, DropTarget, DropZone, Typed, WindowDropTarget};
 use crate::runtime::egui::areas;
 use crate::runtime::{cursor, frame, pointer, wheel};
-use craft_behavior::{Cursor, CursorPriority, DropOperation, MultiTap, PartKey, PartRef, PressCancel, PressState, Wheel};
+use craft_behavior::{Cursor, CursorPriority, DropOperation, MultiTap, PartKey, PartRef, PressCancel, PressState, Wheel, WheelPhase};
 use egui::{Id, Pos2, Vec2};
 use std::any::{Any, TypeId};
 use std::ops::Range;
@@ -70,7 +70,14 @@ pub trait Pointer {
     /// For an arena root, the member activated this pass.
     fn activated_member(&self) -> Option<Id>;
     /// This pass's wheel share, once, with the pointer it came at (`Wheel::at`) in this component's egui layer space (8.3).
+    /// `None` for the notches left in a wheel gesture whose run Escape canceled or whose edit target switched; that
+    /// gesture's `End` or `Cancel` share still comes, with no scroll, zoom or rotation.
     fn take_wheel(&mut self) -> Option<Wheel>;
+    /// [`take_wheel`](Self::take_wheel) for a value control that steps once per notch: part notches carry across the
+    /// shares of a gesture ([`WheelCarry`](craft_behavior::nav::WheelCarry)), so the share comes with `lines` set to the
+    /// whole notches it completes, and without scroll when it completes none. Point and page scroll count in the
+    /// control's notch.
+    fn take_value_wheel(&mut self) -> Option<Wheel>;
     /// This pass's tap, once, when it lies in this component's rect and this component (an arena root with its members)
     /// wins a press there.
     fn take_multi_tap(&mut self) -> Option<MultiTap>;
@@ -174,7 +181,31 @@ impl Pointer for CxCore<'_> {
         if let (Some(at), Some(map)) = (wheel.at, areas::layer_map(&self.ctx, self.response.layer_id)) {
             wheel.at = Some(map.to_layer(at));
         }
+        if !self.wheel_blocked() {
+            return Some(wheel);
+        }
+        // The notches of a blocked gesture are taken and dropped, so they neither step the component nor scroll what
+        // holds it. The share that ends the gesture still comes, for a component that counts gestures, without the
+        // motion the runtime gathered into it.
+        if !matches!(wheel.phase, WheelPhase::End | WheelPhase::Cancel) {
+            return None;
+        }
+        wheel.gathered -= wheel.scroll;
+        wheel.zoom_gathered -= wheel.zoom_lines;
+        wheel.scroll = Vec2::ZERO;
+        wheel.lines = Vec2::ZERO;
+        wheel.zoom = 1.0;
+        wheel.zoom_lines = Vec2::ZERO;
+        wheel.touch_zoom = 1.0;
+        wheel.rotation = 0.0;
+        wheel.touch_rotation = 0.0;
+        wheel.touch_pan = Vec2::ZERO;
         Some(wheel)
+    }
+
+    fn take_value_wheel(&mut self) -> Option<Wheel> {
+        let wheel = self.take_wheel()?;
+        Some(wheel::carry(&self.ctx, self.id, wheel))
     }
 
     fn take_multi_tap(&mut self) -> Option<MultiTap> {
@@ -241,7 +272,8 @@ impl Pointer for CxCore<'_> {
         let op = drag::current_operation(&self.ctx, craft_behavior::CopyKeys::Alt);
         let drop = target.accept(&payload, op)?;
         let reach = drag::TargetReach { window: true, under_modal: target.under_modal() };
-        drag::register(&self.ctx, (self.id, ordinal), self.response.layer_id, target.mark(&drop), op, self.env.shared_tokens(), reach);
+        let shown = drag::Marked { mark: target.mark(&drop), beside: None };
+        drag::register(&self.ctx, (self.id, ordinal), self.response.layer_id, shown, op, self.env.shared_tokens(), reach);
         drag::take_drop(&self.ctx, self.id, ordinal, op, TypeId::of::<P>()).then_some(drop)
     }
 
@@ -306,6 +338,10 @@ impl<C: Component> Pointer for Cx<'_, C> {
 
     fn take_wheel(&mut self) -> Option<Wheel> {
         self.core.take_wheel()
+    }
+
+    fn take_value_wheel(&mut self) -> Option<Wheel> {
+        self.core.take_value_wheel()
     }
 
     fn take_multi_tap(&mut self) -> Option<MultiTap> {

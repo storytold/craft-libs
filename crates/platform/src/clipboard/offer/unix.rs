@@ -2,9 +2,9 @@
 //!
 //! Wayland when `WAYLAND_DISPLAY` is set and the compositor has a data-control protocol, else
 //! native Wayland `wl_data_device` when a Wayland display was attached (GNOME, KDE KWin, Niri,
-//! Flatpak), else X11: the order arboard picks its own backend in. On Wayland a write is one offer
-//! with SVG, PDF, the PNG of a bitmap, files and the owner marker in it; on X11 arboard owns the
-//! selection, and ownership is the selection owner being the window arboard set.
+//! Flatpak), else X11. On Wayland a write is one offer with SVG, PDF, the PNG of a bitmap, files
+//! and the owner marker in it. On X11 a native offer serves the primary content, with file paths
+//! prepared once, and the native reader compares copied content.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -21,7 +21,8 @@ use wl_clipboard_rs::copy::{self, MimeSource, Options, Source};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_types_ordered};
 
 use super::{Plan, Primary, arboard_write};
-use crate::clipboard::convert::uri_list;
+use crate::clipboard::convert::{FILE_LIST_BYTES, uri_list};
+use crate::clipboard::facade::hash_bytes;
 use crate::clipboard::reopen::{Asker, Reopen};
 use crate::clipboard::types::{
     BITMAP, ClipboardError, ClipboardImage, EMF, EPS, GNOME_COPIED_FILES, HTML, MATHML, PDF, PNG, PORTAL_FILE_TRANSFER, RGBA8, RTF, SVG, TEXT,
@@ -54,25 +55,109 @@ const MAX_PORTAL_KEY_BYTES: u64 = 1024;
 #[cfg(target_os = "linux")]
 static WAYLAND_DISPLAY: Mutex<Option<Weak<WaylandClipboard>>> = Mutex::new(None);
 
-/// How this process's last write can be recognised later.
-#[derive(Clone, Copy)]
+/// How this process's last write can be recognized later.
 enum Mark {
     /// Nothing this process wrote is on offer.
     Nothing,
     /// A write that carries no marker and recorded no selection owner, so ownership can't be told.
     Unmarked,
-    /// An X11 write; the window that owned the selection after it.
-    X11(u32),
+    /// The content fingerprint of an X11 write.
+    Content(X11Content),
+}
+
+enum X11Content {
+    Bytes { target: &'static str, hash: u64, limit: u64 },
+    Files(Vec<PathBuf>),
+    Image { hash: u64, width: u32, height: u32, limit: u64 },
+}
+
+impl X11Content {
+    fn written(plan: &Plan<'_>, primary: Primary, published_files: Option<Vec<PathBuf>>) -> Option<Self> {
+        match primary {
+            Primary::Rich => {
+                let (target, part) = match (&plan.html, &plan.text) {
+                    (Some(html), _) => (HTML, html),
+                    (_, Some(text)) => ("UTF8_STRING", text),
+                    _ => return None,
+                };
+                Some(Self::Bytes { target, hash: hash_bytes(part.text.as_bytes()), limit: part.text.len() as u64 })
+            }
+            Primary::Files => Some(Self::Files(published_files?)),
+            Primary::Picture => {
+                let pixels = &plan.picture.as_ref()?.pixels;
+                Some(Self::Image { hash: hash_bytes(&pixels.rgba), width: pixels.width, height: pixels.height, limit: pixels.rgba.len() as u64 })
+            }
+        }
+    }
+
+    fn matches(&self, cache: &mut Reopen<x11::Reader>) -> bool {
+        let (target, limit) = match self {
+            Self::Bytes { target, limit, .. } => (*target, *limit),
+            Self::Files(paths) => (URI_LIST, FILE_LIST_BYTES.max(x11_write::serialize(paths).len() as u64)),
+            Self::Image { limit, .. } => (PNG, limit.saturating_mul(2).saturating_add(4096)),
+        };
+        let Ok(Some(bytes)) = x11::read(cache, target, limit, x11::SYNC_PIECES_WAIT) else { return false };
+        self.accepts(&bytes)
+    }
+
+    fn accepts(&self, bytes: &[u8]) -> bool {
+        match self {
+            Self::Bytes { hash, .. } => hash_bytes(bytes) == *hash,
+            Self::Files(paths) => unix_uri_paths(bytes, paths.len()) == *paths,
+            Self::Image { hash, width, height, limit } => image_matches(bytes, *hash, *width, *height, *limit),
+        }
+    }
+}
+
+/// Decodes local file URIs for comparison without treating Unix filename bytes as UTF-8.
+fn unix_uri_paths(bytes: &[u8], expected: usize) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    bytes
+        .split(|&b| b == b'\n')
+        .filter_map(|line| {
+            let uri = std::str::from_utf8(line).ok()?;
+            let path = crate::clipboard::convert::file_uri_bytes(uri)?;
+            Some(PathBuf::from(std::ffi::OsString::from_vec(path)))
+        })
+        // One extra path proves a mismatch without allocating for the rest of an oversized list.
+        .take(expected.saturating_add(1))
+        .collect()
+}
+
+fn image_matches(bytes: &[u8], hash: u64, width: u32, height: u32, rgba_bytes: u64) -> bool {
+    use image::ImageDecoder;
+
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(width);
+    limits.max_image_height = Some(height);
+    limits.max_alloc = Some(rgba_bytes.saturating_mul(3).saturating_add(64 * 1024));
+    reader.limits(limits);
+    let Ok(decoder) = reader.into_decoder() else { return false };
+    if decoder.dimensions() != (width, height) {
+        return false;
+    }
+    let Ok(decoded) = image::DynamicImage::from_decoder(decoder) else { return false };
+    let pixels = decoded.into_rgba8();
+    pixels.width() == width && pixels.height() == height && pixels.as_raw().len() as u64 == rgba_bytes && hash_bytes(pixels.as_raw()) == hash
 }
 
 /// Whether an outage of the X11 connection for `TARGETS` has been logged and not yet followed by
 /// "available again".
 static X11_LOGGED: AtomicBool = AtomicBool::new(false);
+static X11_COMPARE_LOGGED: AtomicBool = AtomicBool::new(false);
+static X11_CONTENT_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// The cached X11 connection for `TARGETS` and the selection owner, the optional `wl_data_device`
-/// Wayland client, whether `data-control` was available, and how the last write can be recognised.
+/// This keeps separate X11 connections for `TARGETS`, paste targets and comparison, the optional Wayland
+/// `wl_data_device` client, whether `data-control` was available, and the last write's owner mark.
 pub(super) struct State {
+    _x11_client: x11_write::Client,
     x11: Reopen<x11::Targets>,
+    content: Reopen<x11::Reader>,
+    comparison: Reopen<x11::Reader>,
+    alternatives: std::collections::HashMap<String, Reopen<x11::Reader>>,
+    read_end: Option<Instant>,
+    first_target: Option<String>,
     mark: Mark,
     #[cfg(target_os = "linux")]
     wayland: Option<Arc<WaylandClipboard>>,
@@ -83,13 +168,52 @@ pub(super) struct State {
 impl State {
     pub(super) fn new() -> Self {
         Self {
+            _x11_client: x11_write::Client::new(),
             x11: Reopen::new(&X11_LOGGED).named("the X11 connection for the clipboard's formats"),
+            content: Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content"),
+            comparison: Reopen::new(&X11_COMPARE_LOGGED).named("the X11 connection for clipboard comparison"),
+            alternatives: std::collections::HashMap::new(),
+            read_end: None,
+            first_target: None,
             mark: Mark::Nothing,
             #[cfg(target_os = "linux")]
             wayland: None,
             data_control: None,
             deferred: false,
         }
+    }
+
+    pub(super) fn begin_read(&mut self) {
+        self.read_end = Some(Instant::now() + self.pieces_wait());
+    }
+
+    pub(super) fn end_read(&mut self) {
+        self.read_end = None;
+    }
+
+    fn read_content(&mut self, target: &str, limit: u64, wait: std::time::Duration) -> Result<Option<Vec<u8>>, ClipboardError> {
+        let end = self.read_end.unwrap_or_else(|| Instant::now() + wait);
+        if self.first_target.is_none() {
+            self.first_target = Some(target.to_owned());
+        }
+        let cache = if self.first_target.as_deref() == Some(target) {
+            &mut self.content
+        } else {
+            self.alternatives
+                .entry(target.to_owned())
+                .or_insert_with(|| Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content"))
+        };
+        x11::read_until(cache, target, limit, end)
+    }
+
+    fn content_targets(&mut self) -> (Vec<String>, bool) {
+        let end = self.read_end.unwrap_or_else(|| Instant::now() + self.pieces_wait());
+        if Instant::now() >= end {
+            return (Vec::new(), false);
+        }
+        x11::reopened(&mut self.x11, Asker::User, Instant::now, || x11::Targets::connect_until(end))
+            .map(|probe| probe.offered_and_cut_until(end))
+            .unwrap_or_default()
     }
 
     pub(super) fn set_deferred(&mut self, deferred: bool) {
@@ -163,13 +287,14 @@ impl State {
         self.mark = Mark::Nothing;
     }
 
-    /// The connection, opened again after a failure only once its wait is over: the paste probe
-    /// ([`probe_formats`]) waits the growing wait, a Copy or Paste a second at most.
+    /// The connection, opened again after a failure, or after a `TARGETS` request on it was lost,
+    /// only once its wait is over: the paste probe ([`probe_formats`]) waits the growing wait, a
+    /// Copy or Paste a second at most.
     fn targets_for(&mut self, asker: Asker) -> Option<&x11::Targets> {
-        let open = || x11::Targets::connect().ok_or_else(|| "no X11 display".to_string());
-        self.x11.get(asker, Instant::now, open, |_| "X11").map(|targets| &*targets)
+        x11::reopened(&mut self.x11, asker, Instant::now, x11::Targets::connect)
     }
 
+    #[cfg(test)]
     fn targets(&mut self) -> Option<&x11::Targets> {
         self.targets_for(Asker::User)
     }
@@ -357,7 +482,7 @@ fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<
     Ok(Some(out))
 }
 
-/// `pixels` as PNG bytes, for a Wayland offer whose copy gave its bitmap as pixels only.
+/// `pixels` as PNG bytes for a native clipboard offer.
 fn encode_png(pixels: &ClipboardImage) -> Result<Vec<u8>, ClipboardError> {
     let mut png = Vec::new();
     craft_png::write_8bit(&mut png, pixels.width, pixels.height, craft_png::Layout::Rgba, &pixels.rgba).map_err(|error| match error {
@@ -471,13 +596,50 @@ pub(super) fn try_wayland_write(state: &mut State, plan: &Plan<'_>, owner: &[u8]
     }
 }
 
+/// Publishes primary content through the shared X11 offer or the Wayland handle.
 pub(super) fn write_arboard(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>) -> Result<usize, ClipboardError> {
-    let wayland_data_control = data_control_types(state).is_some();
-    let (index, _) = arboard_write(handle, plan)?;
-    // On Wayland data-control arboard's offer carries no marker, and on X11 the owner may be
-    // unreadable: `owns` can't tell then, and the caller compares content.
-    let recorded = if wayland_data_control { None } else { state.targets().and_then(x11::Targets::owner) };
-    state.mark = recorded.map_or(Mark::Unmarked, Mark::X11);
+    let data_control = data_control_types(state).is_some();
+    if data_control {
+        let (index, _) = arboard_write(handle, plan)?;
+        state.mark = Mark::Unmarked;
+        return Ok(index);
+    }
+    let primary = plan.primary().ok_or(ClipboardError::NoFormat)?;
+    let mut published_files = None;
+    let (index, parts) = match primary {
+        Primary::Files => {
+            let files = plan.files.as_ref().ok_or(ClipboardError::NoFormat)?;
+            let paths: Vec<_> = files.paths.iter().filter_map(|path| path.canonicalize().ok()).collect();
+            if paths.is_empty() {
+                return Err(ClipboardError::NoFormat);
+            }
+            let bytes = x11_write::serialize(&paths);
+            published_files = Some(paths);
+            (files.index, vec![(URI_LIST, bytes)])
+        }
+        Primary::Rich => {
+            let mut parts = Vec::new();
+            if let Some(text) = &plan.text {
+                parts.push(("UTF8_STRING", text.text.as_bytes().to_vec()));
+            }
+            let index = if let Some(html) = &plan.html {
+                parts.push((HTML, html.text.as_bytes().to_vec()));
+                html.index
+            } else {
+                plan.text.as_ref().ok_or(ClipboardError::NoFormat)?.index
+            };
+            (index, parts)
+        }
+        Primary::Picture => {
+            let picture = plan.picture.as_ref().ok_or(ClipboardError::NoFormat)?;
+            (picture.index, vec![(PNG, encode_png(&picture.pixels)?)])
+        }
+    };
+    x11_write::NativeOffer::publish(parts).ok_or(ClipboardError::Unavailable)?;
+    state.mark = X11Content::written(plan, primary, published_files).map_or(Mark::Unmarked, Mark::Content);
+    if state.comparison.failed() {
+        state.comparison = Reopen::new(&X11_COMPARE_LOGGED).named("the X11 connection for clipboard comparison");
+    }
     Ok(index)
 }
 
@@ -566,7 +728,6 @@ pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result
     None
 }
 
-#[cfg(target_os = "linux")]
 pub(super) fn decode_image_bytes(bytes: &[u8], format: image::ImageFormat, limit: u64) -> Result<ClipboardImage, ClipboardError> {
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
@@ -642,9 +803,9 @@ pub(super) fn rtf(state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, Clip
         };
     }
     let pieces_wait = state.pieces_wait();
-    let offered = state.targets().map(x11::Targets::offered).unwrap_or_default();
+    let (offered, _) = state.content_targets();
     match rtf_target(&offered) {
-        Some(target) => x11::read(target, limit, pieces_wait),
+        Some(target) => state.read_content(target, limit, pieces_wait),
         None => Ok(None),
     }
 }
@@ -677,15 +838,15 @@ pub(super) fn file_list(state: &mut State, mime: &str, limit: u64) -> Result<Opt
         };
     }
     let pieces_wait = state.pieces_wait();
-    let (offered, cut) = state.targets().map(x11::Targets::offered_and_cut).unwrap_or_default();
+    let (offered, cut) = state.content_targets();
     match x11_file_list_target(&offered, cut, mime) {
-        Some(target) => x11::read(target, limit, pieces_wait),
+        Some(target) => state.read_content(target, limit, pieces_wait),
         None => Ok(None),
     }
 }
 
 /// The bytes of `mime` on offer, read by the name the source offers it under. On X11 that is the
-/// target name; a copy from this process there holds only arboard's targets.
+/// target name; a copy from this process there holds its writer's targets.
 pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     if let Some(types) = wayland_types(state) {
         return match offered_name(&types, mime).map(str::to_owned) {
@@ -694,9 +855,9 @@ pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Optio
         };
     }
     let pieces_wait = state.pieces_wait();
-    let offered = state.targets().map(x11::Targets::offered).unwrap_or_default();
+    let (offered, _) = state.content_targets();
     match offered_name(&offered, mime) {
-        Some(target) => x11::read(target, limit, pieces_wait),
+        Some(target) => state.read_content(target, limit, pieces_wait),
         None => Ok(None),
     }
 }
@@ -742,11 +903,9 @@ fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool
 }
 
 pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
-    if let Mark::X11(recorded) = state.mark {
-        let current = state.targets()?.owner();
-        return Some(current == Some(recorded));
-    }
-    if let Some(types) = wayland_types(state) {
+    if !matches!(state.mark, Mark::Content(_))
+        && let Some(types) = wayland_types(state)
+    {
         if matches!(state.mark, Mark::Unmarked) {
             return None;
         }
@@ -760,30 +919,40 @@ pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
             Err(_) => None,
         };
     }
-    let recorded = match state.mark {
-        Mark::Nothing => return Some(false),
-        Mark::Unmarked => return None,
-        Mark::X11(recorded) => recorded,
-    };
-    let current = state.targets()?.owner();
-    Some(current == Some(recorded))
+    match &state.mark {
+        Mark::Nothing => Some(false),
+        Mark::Unmarked => None,
+        Mark::Content(content) => Some(content.matches(&mut state.comparison)),
+    }
 }
+
+#[path = "unix_x11_write.rs"]
+mod x11_write;
+
+#[path = "unix_x11_wire.rs"]
+mod x11_wire;
 
 /// The X11 CLIPBOARD selection: its owner's `TARGETS` on a cached connection, and its content
 /// read into a property of a hidden window, neither of which arboard offers.
 mod x11 {
+    use std::cell::Cell;
     use std::time::{Duration, Instant};
 
     use x11rb::connection::Connection;
-    use x11rb::protocol::Event;
-    use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt, CreateWindowAux, EventMask, GetPropertyReply, Property, Window, WindowClass};
-    use x11rb::rust_connection::RustConnection;
+    use x11rb::errors::ReplyError;
+    use x11rb::protocol::xproto::{
+        Atom, AtomEnum, ConnectionExt, CreateWindowAux, EventMask, GetPropertyReply, PropMode, Property, Timestamp, Window, WindowClass,
+    };
+    use x11rb::protocol::{ErrorKind, Event};
+    use x11rb::wrapper::ConnectionExt as _;
     use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME, NONE};
 
+    use super::x11_wire;
+    use crate::clipboard::reopen::{Asker, Reopen};
     use crate::clipboard::types::ClipboardError;
 
     /// How long a `TARGETS` request waits for the owner. The probe's worker waits, not the UI.
-    const ANSWER_WAIT: Duration = Duration::from_millis(250);
+    pub(super) const ANSWER_WAIT: Duration = Duration::from_millis(250);
     /// How long a content read waits for the selection's owner to answer, and for each piece of a
     /// transfer sent in pieces.
     const READ_WAIT: Duration = Duration::from_secs(1);
@@ -794,40 +963,126 @@ mod x11 {
     /// Most targets looked at: a longer list is cut short, not refused.
     const MAX_TARGETS: u32 = super::MAX_TYPES as u32;
 
-    fn atom(conn: &RustConnection, name: &[u8]) -> Option<Atom> {
+    fn atom<C: Connection>(conn: &C, name: &[u8]) -> Option<Atom> {
         conn.intern_atom(false, name).ok()?.reply().ok().map(|reply| reply.atom)
     }
 
-    /// A connection and a window that receive the clipboard owner's `TARGETS` answer.
-    pub(super) struct Targets {
-        conn: RustConnection,
-        window: Window,
-        clipboard: Atom,
-        targets: Atom,
-        property: Atom,
+    /// Why a `TARGETS` request failed because of the connection.
+    const BROKEN: &str = "the X11 connection failed";
+
+    /// The atoms a `TARGETS` request names: the selection, the target, the property the answer
+    /// goes into, and the type of an answer sent in pieces.
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct Names {
+        pub(super) clipboard: Atom,
+        pub(super) targets: Atom,
+        pub(super) property: Atom,
+        pub(super) incr: Atom,
     }
 
-    impl Targets {
-        pub(super) fn connect() -> Option<Self> {
-            let (conn, screen) = RustConnection::connect(None).ok()?;
-            let root = conn.setup().roots.get(screen)?.root;
-            let window = conn.generate_id().ok()?;
-            conn.create_window(
-                COPY_DEPTH_FROM_PARENT,
-                window,
-                root,
-                0,
-                0,
-                1,
-                1,
-                0,
-                WindowClass::INPUT_OUTPUT,
-                0,
-                &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
-            )
-            .ok()?;
-            let (clipboard, targets, property) = (atom(&conn, b"CLIPBOARD")?, atom(&conn, b"TARGETS")?, atom(&conn, b"CRAFT_CLIPBOARD_TARGETS")?);
-            Some(Self { conn, window, clipboard, targets, property })
+    /// The fields of a `SelectionNotify` event that say which request it answers.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(super) struct Notify {
+        pub(super) requestor: Window,
+        pub(super) selection: Atom,
+        pub(super) target: Atom,
+        pub(super) property: Atom,
+        pub(super) time: Timestamp,
+        pub(super) sent: bool,
+    }
+
+    /// The next event on the connection.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(super) enum Polled {
+        Notify(Notify),
+        Other,
+        Empty,
+    }
+
+    /// The answer property as read: its type, format, atoms, and the bytes left unread.
+    #[derive(Clone, Debug)]
+    pub(super) struct AtomList {
+        pub(super) type_: Atom,
+        pub(super) format: u8,
+        pub(super) atoms: Vec<Atom>,
+        pub(super) bytes_after: u32,
+    }
+
+    /// The connection failed: a request could not be sent or its reply could not be read.
+    #[derive(Debug)]
+    pub(super) struct Broken;
+
+    /// The calls a [`Probe`] makes on an X11 connection.
+    pub(super) trait Wire {
+        /// The atoms the requests name.
+        fn names(&self) -> Names;
+        /// The window that owns the CLIPBOARD selection; `None` when nobody does.
+        fn owner(&self, end: Instant) -> Result<Option<Window>, Broken>;
+        /// A new hidden window to receive answers in.
+        fn create_requestor(&self) -> Result<Window, Broken>;
+        /// Destroys a window [`create_requestor`](Self::create_requestor) made.
+        fn destroy_requestor(&self, window: Window);
+        fn close(&self) {}
+        /// This deletes the answer property on `window` and asks the CLIPBOARD owner for its
+        /// `TARGETS` there. The result is the timestamp supplied with the request.
+        fn request(&self, window: Window, end: Instant, current_time: bool) -> Result<Timestamp, Broken>;
+        /// The next queued event, without waiting.
+        fn poll(&self) -> Result<Polled, Broken>;
+        /// This reads at most `max` 32-bit units of the answer property on `window`, requesting
+        /// `type_`. A complete matching property is deleted.
+        fn read(&self, window: Window, max: u32, type_: Atom) -> Result<AtomList, Broken>;
+        /// This returns the names of `atoms`, omitting invalid atoms and names that are not
+        /// UTF-8. Send and transport failures return [`Broken`].
+        fn atom_names(&self, atoms: &[Atom]) -> Result<Vec<String>, Broken>;
+        /// The current time.
+        fn now(&self) -> Instant;
+        /// A short wait before the next [`poll`](Self::poll) when none was queued.
+        fn pause(&self);
+    }
+
+    /// How a `TARGETS` request ended.
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub(super) enum Asked {
+        /// Nobody owns CLIPBOARD; no request was sent.
+        NoOwner,
+        /// The owner answered that it can't convert to `TARGETS`.
+        Refused,
+        /// The reply property has an invalid type or format.
+        Malformed,
+        /// The target names, and whether the answer held more than [`MAX_TARGETS`].
+        Answered(Vec<String>, bool),
+        /// No usable answer arrived: the owner didn't answer in time or sent its answer in
+        /// pieces, or the connection failed. The window the request named was destroyed.
+        Lost(&'static str),
+    }
+
+    /// How the last request on a [`Probe`] ended, for [`reopened`] to act on.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(super) enum Report {
+        /// The connection and the owner's answer worked as they should.
+        Healthy,
+        /// A request was lost at `at`, for the reason `why`. `healthy_first` is true when an
+        /// earlier request since the last report worked as it should.
+        Lost { at: Instant, why: &'static str, healthy_first: bool },
+    }
+
+    /// This asks the CLIPBOARD owner for its `TARGETS` on one connection. A hidden window receives
+    /// replies after the first request that has an owner. A refusal allows one `CURRENT_TIME`
+    /// fallback on a separate window. Completed conversions retain both windows, and a lost
+    /// request destroys both. Each reply must match the request's timestamp.
+    pub(super) struct Probe<W: Wire> {
+        wire: W,
+        requestor: Cell<Option<Window>>,
+        fallback: Cell<Option<Window>>,
+        report: Cell<Option<Report>>,
+    }
+
+    /// The probe on a real X11 connection.
+    pub(super) type Targets = Probe<X11>;
+
+    impl<W: Wire> Probe<W> {
+        pub(super) fn new(wire: W) -> Self {
+            Self { wire, requestor: Cell::new(None), fallback: Cell::new(None), report: Cell::new(None) }
         }
 
         /// The target names the CLIPBOARD owner offers; none when nobody owns it or answers.
@@ -838,59 +1093,346 @@ mod x11 {
         /// [`offered`](Self::offered), and whether the owner's reply held more targets than
         /// [`MAX_TARGETS`] (the property's `bytes_after`).
         pub(super) fn offered_and_cut(&self) -> (Vec<String>, bool) {
-            self.ask().unwrap_or_default()
+            match self.ask() {
+                Asked::Answered(names, cut) => (names, cut),
+                Asked::NoOwner | Asked::Refused | Asked::Malformed | Asked::Lost(_) => (Vec::new(), false),
+            }
         }
 
-        /// The window that owns the CLIPBOARD selection; `None` when nobody does.
-        pub(super) fn owner(&self) -> Option<Window> {
-            let reply = self.conn.get_selection_owner(self.clipboard).ok()?.reply().ok()?;
-            (reply.owner != NONE).then_some(reply.owner)
+        pub(super) fn offered_and_cut_until(&self, end: Instant) -> (Vec<String>, bool) {
+            match self.ask_until(end) {
+                Asked::Answered(names, cut) => (names, cut),
+                Asked::NoOwner | Asked::Refused | Asked::Malformed | Asked::Lost(_) => (Vec::new(), false),
+            }
         }
 
-        fn ask(&self) -> Option<(Vec<String>, bool)> {
-            self.conn.delete_property(self.window, self.property).ok()?;
-            self.conn.convert_selection(self.window, self.clipboard, self.targets, self.property, CURRENT_TIME).ok()?;
-            self.conn.flush().ok()?;
-            let end = Instant::now() + ANSWER_WAIT;
-            while Instant::now() < end {
-                match self.conn.poll_for_event().ok()? {
-                    Some(Event::SelectionNotify(event)) if event.requestor == self.window && event.selection == self.clipboard => {
-                        if event.property == NONE {
-                            return None;
-                        }
-                        let reply = self.conn.get_property(true, self.window, self.property, AtomEnum::ATOM, 0, MAX_TARGETS).ok()?.reply().ok()?;
-                        // The name requests go out together; their answers are collected after.
-                        let cookies: Vec<_> =
-                            reply.value32()?.take(MAX_TARGETS as usize).filter_map(|atom| self.conn.get_atom_name(atom).ok()).collect();
-                        let names = cookies
-                            .into_iter()
-                            .filter_map(|cookie| cookie.reply().ok())
-                            .filter_map(|name| String::from_utf8(name.name).ok())
-                            .collect();
-                        return Some((names, reply.bytes_after > 0));
+        /// Asks the owner for its `TARGETS` once, and records how it ended for [`reopened`].
+        pub(super) fn ask(&self) -> Asked {
+            self.ask_until(self.wire.now() + ANSWER_WAIT)
+        }
+
+        fn ask_until(&self, end: Instant) -> Asked {
+            let asked = self.query(end.min(self.wire.now() + ANSWER_WAIT));
+            match asked {
+                Asked::Lost(why) => self.lose(why),
+                Asked::NoOwner | Asked::Malformed => {}
+                Asked::Refused | Asked::Answered(..) => {
+                    if self.report.get().is_none() {
+                        self.report.set(Some(Report::Healthy));
                     }
-                    Some(_) => {}
-                    None => std::thread::sleep(Duration::from_millis(1)),
                 }
             }
-            None
+            asked
+        }
+
+        /// How the requests since the last call ended: [`Report::Lost`] when any was lost.
+        pub(super) fn take_report(&self) -> Option<Report> {
+            self.report.take()
+        }
+
+        /// The window answers are received in, made when there is none.
+        fn requestor(&self, fallback: bool) -> Result<Window, Broken> {
+            let slot = if fallback { &self.fallback } else { &self.requestor };
+            if let Some(window) = slot.get() {
+                return Ok(window);
+            }
+            let window = self.wire.create_requestor()?;
+            slot.set(Some(window));
+            Ok(window)
+        }
+
+        fn query(&self, end: Instant) -> Asked {
+            if self.wire.now() >= end {
+                return Asked::Lost("the read deadline expired");
+            }
+            let names = self.wire.names();
+            match self.wire.owner(end) {
+                Ok(Some(_)) => {}
+                Ok(None) => return Asked::NoOwner,
+                Err(Broken) => return Asked::Lost(BROKEN),
+            }
+            let mut retried = false;
+            'request: loop {
+                if self.wire.now() >= end {
+                    return Asked::Lost("the owner did not answer in time");
+                }
+                let Ok(window) = self.requestor(retried) else { return Asked::Lost(BROKEN) };
+                let Ok(time) = self.wire.request(window, end, retried) else { return Asked::Lost(BROKEN) };
+                while self.wire.now() < end {
+                    match self.wire.poll() {
+                        Err(Broken) => return Asked::Lost(BROKEN),
+                        Ok(Polled::Notify(notify))
+                            if notify.requestor == window
+                                && notify.selection == names.clipboard
+                                && notify.target == names.targets
+                                && notify.time == time =>
+                        {
+                            if notify.property == NONE {
+                                if !notify.sent {
+                                    return Asked::NoOwner;
+                                }
+                                if self.report.get().is_none() {
+                                    self.report.set(Some(Report::Healthy));
+                                }
+                                if !retried && self.wire.now() < end {
+                                    retried = true;
+                                    continue 'request;
+                                }
+                                return Asked::Refused;
+                            }
+                            if notify.property != names.property {
+                                continue;
+                            }
+                            let Ok(list) = self.wire.read(window, MAX_TARGETS, AtomEnum::ATOM.into()) else { return Asked::Lost(BROKEN) };
+                            if list.type_ == names.incr {
+                                // The owner goes on writing pieces into the property: stop using the window.
+                                return Asked::Lost("the owner sent its targets in pieces");
+                            }
+                            if list.type_ != Atom::from(AtomEnum::ATOM) || list.format != 32 {
+                                return Asked::Malformed;
+                            }
+                            let take = list.atoms.len().min(MAX_TARGETS as usize);
+                            let cut = list.bytes_after > 0 || list.atoms.len() > take;
+                            return match self.wire.atom_names(&list.atoms[..take]) {
+                                Ok(names) => Asked::Answered(names, cut),
+                                Err(Broken) => Asked::Lost(BROKEN),
+                            };
+                        }
+                        Ok(Polled::Empty) => self.wire.pause(),
+                        Ok(Polled::Notify(_) | Polled::Other) => {}
+                    }
+                }
+                return Asked::Lost("the owner did not answer in time");
+            }
+        }
+
+        /// Destroys the window a lost request named and records the loss.
+        fn lose(&self, why: &'static str) {
+            if let Some(window) = self.requestor.take() {
+                self.wire.destroy_requestor(window);
+            }
+            if let Some(window) = self.fallback.take() {
+                self.wire.destroy_requestor(window);
+            }
+            self.wire.close();
+            let healthy_first = match self.report.get() {
+                Some(Report::Healthy) => true,
+                Some(Report::Lost { healthy_first, .. }) => healthy_first,
+                None => false,
+            };
+            self.report.set(Some(Report::Lost { at: self.wire.now(), why, healthy_first }));
+        }
+    }
+
+    impl<W: Wire> Drop for Probe<W> {
+        fn drop(&mut self) {
+            if let Some(window) = self.requestor.take() {
+                self.wire.destroy_requestor(window);
+            }
+            if let Some(window) = self.fallback.take() {
+                self.wire.destroy_requestor(window);
+            }
+        }
+    }
+
+    /// The probe in `reopen`, opened with `open` as [`Reopen::get`] allows. A probe whose last
+    /// request was lost is dropped first, closing its connection, and opened again only after
+    /// the wait [`Reopen::retire`] sets; one that answered resets that wait.
+    pub(super) fn reopened<W: Wire>(
+        reopen: &mut Reopen<Probe<W>>,
+        asker: Asker,
+        now: impl Fn() -> Instant,
+        open: impl FnOnce() -> Option<Probe<W>>,
+    ) -> Option<&Probe<W>> {
+        match reopen.opened().and_then(|probe| probe.take_report()) {
+            Some(Report::Lost { at, why, healthy_first }) => {
+                if healthy_first {
+                    reopen.healthy();
+                }
+                reopen.retire(at, why);
+            }
+            Some(Report::Healthy) => reopen.healthy(),
+            None => {}
+        }
+        reopen.get(asker, now, || open().ok_or_else(|| "no X11 display".to_string()), |_| "X11").map(|probe| &*probe)
+    }
+
+    /// An X11 connection for [`Probe`].
+    pub(super) struct X11 {
+        conn: x11_wire::Connection,
+        root: Window,
+        names: Names,
+        last_time: Cell<Option<Timestamp>>,
+    }
+
+    impl Probe<X11> {
+        /// A probe on a new connection to the display; no window is made until a request needs one.
+        pub(super) fn connect() -> Option<Self> {
+            Self::connect_until(Instant::now() + ANSWER_WAIT)
+        }
+
+        pub(super) fn connect_until(end: Instant) -> Option<Self> {
+            let (conn, screen, property) = x11_wire::connect(end.min(Instant::now() + ANSWER_WAIT))?;
+            let root = conn.setup().roots.get(screen)?.root;
+            let names = Names {
+                clipboard: atom(&conn, b"CLIPBOARD")?,
+                targets: atom(&conn, b"TARGETS")?,
+                property: atom(&conn, property.as_bytes())?,
+                incr: atom(&conn, b"INCR")?,
+            };
+            Some(Self::new(X11 { conn, root, names, last_time: Cell::new(None) }))
+        }
+    }
+
+    impl X11 {
+        fn request_time(&self, window: Window, end: Instant) -> Result<Timestamp, Broken> {
+            while Instant::now() < end {
+                let cookie =
+                    self.conn.change_property8(PropMode::REPLACE, window, self.names.property, AtomEnum::INTEGER, &[0]).map_err(|_| Broken)?;
+                let sequence = cookie.sequence_number() as u16;
+                drop(cookie);
+                self.conn.flush().map_err(|_| Broken)?;
+                loop {
+                    if Instant::now() >= end {
+                        return Err(Broken);
+                    }
+                    match self.conn.poll_for_event().map_err(|_| Broken)? {
+                        Some(Event::Error(error)) if error.sequence == sequence => return Err(Broken),
+                        Some(Event::PropertyNotify(event))
+                            if event.window == window
+                                && event.atom == self.names.property
+                                && event.state == Property::NEW_VALUE
+                                && event.sequence == sequence =>
+                        {
+                            if event.time != CURRENT_TIME && self.last_time.get() != Some(event.time) {
+                                self.last_time.set(Some(event.time));
+                                return Ok(event.time);
+                            }
+                            self.pause();
+                            break;
+                        }
+                        Some(_) => {}
+                        None => self.pause(),
+                    }
+                }
+            }
+            Err(Broken)
+        }
+    }
+
+    impl Wire for X11 {
+        fn names(&self) -> Names {
+            self.names
+        }
+
+        fn owner(&self, end: Instant) -> Result<Option<Window>, Broken> {
+            self.conn.stream().deadline(end);
+            let reply = self.conn.get_selection_owner(self.names.clipboard).map_err(|_| Broken)?.reply().map_err(|_| Broken)?;
+            Ok((reply.owner != NONE).then_some(reply.owner))
+        }
+
+        fn create_requestor(&self) -> Result<Window, Broken> {
+            let setup = self.conn.setup();
+            let window = x11_wire::requestor_id(setup.resource_id_base, setup.resource_id_mask).ok_or(Broken)?;
+            self.conn
+                .create_window(
+                    COPY_DEPTH_FROM_PARENT,
+                    window,
+                    self.root,
+                    0,
+                    0,
+                    1,
+                    1,
+                    0,
+                    WindowClass::INPUT_OUTPUT,
+                    0,
+                    &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+                )
+                .map_err(|_| Broken)?;
+            Ok(window)
+        }
+
+        fn destroy_requestor(&self, window: Window) {
+            let _ = self.conn.destroy_window(window);
+            let _ = self.conn.flush();
+        }
+
+        fn close(&self) {
+            self.conn.stream().close();
+        }
+
+        fn request(&self, window: Window, end: Instant, current_time: bool) -> Result<Timestamp, Broken> {
+            self.conn.stream().deadline(end);
+            let time = if current_time { CURRENT_TIME } else { self.request_time(window, end)? };
+            self.conn.delete_property(window, self.names.property).map_err(|_| Broken)?;
+            self.conn.convert_selection(window, self.names.clipboard, self.names.targets, self.names.property, time).map_err(|_| Broken)?;
+            self.conn.flush().map_err(|_| Broken)?;
+            Ok(time)
+        }
+
+        fn poll(&self) -> Result<Polled, Broken> {
+            Ok(match self.conn.poll_for_event().map_err(|_| Broken)? {
+                Some(Event::SelectionNotify(event)) => Polled::Notify(Notify {
+                    requestor: event.requestor,
+                    selection: event.selection,
+                    target: event.target,
+                    property: event.property,
+                    time: event.time,
+                    sent: event.response_type & 0x80 != 0,
+                }),
+                Some(_) => Polled::Other,
+                None => Polled::Empty,
+            })
+        }
+
+        fn read(&self, window: Window, max: u32, type_: Atom) -> Result<AtomList, Broken> {
+            let reply = self.conn.get_property(true, window, self.names.property, type_, 0, max).map_err(|_| Broken)?.reply().map_err(|_| Broken)?;
+            let atoms = reply.value32().map(Iterator::collect).unwrap_or_default();
+            Ok(AtomList { type_: reply.type_, format: reply.format, atoms, bytes_after: reply.bytes_after })
+        }
+
+        fn atom_names(&self, atoms: &[Atom]) -> Result<Vec<String>, Broken> {
+            // The name requests go out together; their answers are collected after.
+            let cookies = atoms.iter().map(|&atom| self.conn.get_atom_name(atom)).collect::<Result<Vec<_>, _>>().map_err(|_| Broken)?;
+            let mut names = Vec::new();
+            for cookie in cookies {
+                let reply = match cookie.reply() {
+                    Ok(reply) => reply,
+                    Err(ReplyError::X11Error(error)) if error.error_kind == ErrorKind::Atom => continue,
+                    Err(_) => return Err(Broken),
+                };
+                if let Ok(name) = String::from_utf8(reply.name) {
+                    names.push(name);
+                }
+            }
+            Ok(names)
+        }
+
+        fn now(&self) -> Instant {
+            Instant::now()
+        }
+
+        fn pause(&self) {
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
     /// A hidden window the selection's owner writes a conversion into.
-    struct Reader {
-        conn: RustConnection,
+    pub(super) struct Reader {
+        conn: x11_wire::Connection,
         window: Window,
         clipboard: Atom,
         property: Atom,
         deadline: Instant,
+        completed: bool,
     }
 
     impl Reader {
-        fn new() -> Option<Self> {
-            let (conn, screen) = RustConnection::connect(None).ok()?;
+        fn new(end: Instant) -> Option<Self> {
+            let (conn, screen, property) = x11_wire::connect(end)?;
             let root = conn.setup().roots.get(screen)?.root;
-            let window = conn.generate_id().ok()?;
+            let setup = conn.setup();
+            let window = x11_wire::requestor_id(setup.resource_id_base, setup.resource_id_mask)?;
             conn.create_window(
                 COPY_DEPTH_FROM_PARENT,
                 window,
@@ -906,25 +1448,36 @@ mod x11 {
                 &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
             )
             .ok()?;
-            let (clipboard, property) = (atom(&conn, b"CLIPBOARD")?, atom(&conn, b"CRAFT_CLIPBOARD_PASTE")?);
-            Some(Self { conn, window, clipboard, property, deadline: Instant::now() + READ_WAIT })
+            let (clipboard, property) = (atom(&conn, b"CLIPBOARD")?, atom(&conn, property.as_bytes())?);
+            Some(Self { conn, window, clipboard, property, deadline: end, completed: false })
         }
 
         /// The selection converted to `target`, read as at most one unit past `cap` bytes so a
         /// larger value shows in its length or `bytes_after`; `None` when the owner refuses or
         /// doesn't answer in time.
-        fn convert(&self, target: Atom, cap: usize) -> Option<GetPropertyReply> {
+        fn convert(&mut self, target: Atom, cap: usize) -> Option<GetPropertyReply> {
+            let end = self.deadline.min(Instant::now() + READ_WAIT);
+            self.conn.stream().deadline(end);
             self.conn.convert_selection(self.window, self.clipboard, target, self.property, CURRENT_TIME).ok()?;
             self.conn.flush().ok()?;
             loop {
                 // Checked every time round, so a stream of other events can't keep us here.
-                if Instant::now() >= self.deadline {
+                if Instant::now() >= end {
                     return None;
                 }
                 match self.conn.poll_for_event().ok()? {
-                    Some(Event::SelectionNotify(event)) if event.requestor == self.window => {
+                    Some(Event::SelectionNotify(event))
+                        if event.requestor == self.window
+                            && event.selection == self.clipboard
+                            && event.target == target
+                            && event.time == CURRENT_TIME =>
+                    {
                         if event.property == NONE {
+                            self.completed = true;
                             return None;
+                        }
+                        if event.property != self.property {
+                            continue;
                         }
                         break;
                     }
@@ -940,20 +1493,15 @@ mod x11 {
         /// The pieces of an INCR transfer, at most `cap` bytes in all. Deleting the INCR property
         /// ([`convert`](Self::convert) reads it with delete) asks the owner for the first piece, and
         /// deleting each piece asks for the next; an empty piece ends the transfer. `Ok(None)` when
-        /// the owner stops sending or exceeds `pieces_wait`.
-        fn pieces(&self, cap: usize, limit: u64, pieces_wait: Duration) -> Result<Option<Vec<u8>>, ClipboardError> {
-            let mut out = Vec::new();
-            let end = Instant::now() + pieces_wait;
-            loop {
-                if Instant::now() >= end {
-                    log::debug!("the clipboard owner took too long sending its content in pieces");
-                    return Ok(None);
-                }
+        /// the owner stops sending or exceeds the read's total deadline.
+        fn pieces(&self, cap: usize, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+            collect_pieces(cap, limit, self.deadline, Instant::now, |remaining, end| {
                 let wait = end.min(Instant::now() + READ_WAIT);
+                self.conn.stream().deadline(wait);
                 loop {
                     if Instant::now() >= wait {
                         log::debug!("the clipboard owner stopped sending its content in pieces");
-                        return Ok(None);
+                        return None;
                     }
                     match self.conn.poll_for_event() {
                         Ok(Some(Event::PropertyNotify(event)))
@@ -963,21 +1511,67 @@ mod x11 {
                         }
                         Ok(Some(_)) => {}
                         Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-                        Err(_) => return Ok(None),
+                        Err(_) => return None,
                     }
                 }
                 // In 32-bit units, one past what still fits, so a larger piece shows in `bytes_after`.
-                let units = u32::try_from(cap.saturating_sub(out.len()) / 4 + 1).unwrap_or(u32::MAX);
-                let Some(reply) =
-                    self.conn.get_property(true, self.window, self.property, AtomEnum::ANY, 0, units).ok().and_then(|cookie| cookie.reply().ok())
-                else {
+                let units = u32::try_from(remaining / 4 + 1).unwrap_or(u32::MAX);
+                self.conn.get_property(true, self.window, self.property, AtomEnum::ANY, 0, units).ok()?.reply().ok()
+            })
+        }
+
+        fn read(&mut self, target: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ClipboardError> {
+            self.completed = false;
+            self.deadline = end;
+            self.conn.stream().deadline(end);
+            let cap = usize::try_from(limit).unwrap_or(usize::MAX);
+            let (Some(target), Some(incr)) = (atom(&self.conn, target.as_bytes()), atom(&self.conn, b"INCR")) else { return Ok(None) };
+            let Some(reply) = self.convert(target, cap) else { return Ok(None) };
+            if Instant::now() >= end {
+                return Ok(None);
+            }
+            if reply.type_ == incr {
+                if reply.format != 32 {
                     return Ok(None);
-                };
-                match super::add_piece(&mut out, &reply.value, usize::try_from(reply.bytes_after).unwrap_or(usize::MAX), cap) {
-                    super::Piece::More => {}
-                    super::Piece::Done => return Ok(Some(out)),
-                    super::Piece::TooLarge => return Err(ClipboardError::TooLarge { limit }),
                 }
+                let result = self.pieces(cap, limit);
+                self.completed = matches!(result, Ok(Some(_)));
+                return result;
+            }
+            if reply.format != 8 {
+                return Ok(None);
+            }
+            self.completed = reply.bytes_after == 0;
+            if !super::complete(reply.value.len(), usize::try_from(reply.bytes_after).unwrap_or(usize::MAX), cap) {
+                return Err(ClipboardError::TooLarge { limit });
+            }
+            Ok(Some(reply.value))
+        }
+    }
+
+    pub(super) fn collect_pieces(
+        cap: usize,
+        limit: u64,
+        end: Instant,
+        now: impl Fn() -> Instant,
+        mut next: impl FnMut(usize, Instant) -> Option<GetPropertyReply>,
+    ) -> Result<Option<Vec<u8>>, ClipboardError> {
+        let mut out = Vec::new();
+        loop {
+            if now() >= end {
+                return Ok(None);
+            }
+            let Some(reply) = next(cap.saturating_sub(out.len()), end) else { return Ok(None) };
+            if now() >= end {
+                return Ok(None);
+            }
+            if reply.format != 8 {
+                return Ok(None);
+            }
+            match super::add_piece(&mut out, &reply.value, usize::try_from(reply.bytes_after).unwrap_or(usize::MAX), cap) {
+                super::Piece::More => {}
+                super::Piece::Done => return Ok(Some(out)),
+                super::Piece::TooLarge => return Err(ClipboardError::TooLarge { limit }),
             }
         }
     }
@@ -991,17 +1585,31 @@ mod x11 {
 
     /// The CLIPBOARD selection as `target`, at most `limit` bytes. Copies too large to send at
     /// once arrive in pieces (INCR), read as [`Reader::pieces`] says within `pieces_wait`.
-    pub(super) fn read(target: &str, limit: u64, pieces_wait: Duration) -> Result<Option<Vec<u8>>, ClipboardError> {
-        let cap = usize::try_from(limit).unwrap_or(usize::MAX);
-        let Some(reader) = Reader::new() else { return Ok(None) };
-        let (Some(target), Some(incr)) = (atom(&reader.conn, target.as_bytes()), atom(&reader.conn, b"INCR")) else { return Ok(None) };
-        let Some(reply) = reader.convert(target, cap) else { return Ok(None) };
-        if reply.type_ == incr {
-            return reader.pieces(cap, limit, pieces_wait);
+    pub(super) fn read(cache: &mut Reopen<Reader>, target: &str, limit: u64, pieces_wait: Duration) -> Result<Option<Vec<u8>>, ClipboardError> {
+        read_until(cache, target, limit, Instant::now() + pieces_wait)
+    }
+
+    pub(super) fn read_until(cache: &mut Reopen<Reader>, target: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ClipboardError> {
+        if Instant::now() >= end {
+            return Ok(None);
         }
-        if !super::complete(reply.value.len(), usize::try_from(reply.bytes_after).unwrap_or(usize::MAX), cap) {
-            return Err(ClipboardError::TooLarge { limit });
+        let (result, completed) =
+            match cache.get(Asker::User, Instant::now, || Reader::new(end).ok_or_else(|| "no X11 display".to_string()), |_| "X11") {
+                Some(reader) => {
+                    let result = reader.read(target, limit, end);
+                    (result, reader.completed)
+                }
+                None => return Ok(None),
+            };
+        if completed {
+            cache.healthy();
+        } else {
+            cache.retire(Instant::now(), "the content read did not complete");
         }
-        Ok(Some(reply.value))
+        result
     }
 }
+
+#[cfg(test)]
+#[path = "unix_x11_tests.rs"]
+mod x11_tests;

@@ -747,3 +747,102 @@ fn an_access_click_on_a_settled_tabs_close_button_closes_it() {
     fixture.access(AccessActionKind::Click, &close).settle();
     assert_eq!(closed.get(), Some(key), "the access click closes the tab");
 }
+
+// A panel that hides its lone tab shows the host's header items and its body without it; with another panel in the group
+// its tab shows, as the two are told apart by it.
+#[trial]
+fn a_lone_panel_can_show_no_tab() {
+    let shown = |hide: bool, others: &'static [&'static str]| {
+        let mut panels = vec![PanelTitle::new(PanelKey::new(1), "Timeline").hide_lone_tab(hide)];
+        panels.extend(others.iter().enumerate().map(|(i, name)| PanelTitle::new(PanelKey::of(&(i + 2)), *name)));
+        let mut fixture = Fixture::new(move |ui| {
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).extra(|ui, _| {
+                Button::new("Sequence 01").show(ui);
+            });
+            group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 200.0)), |ui, _| {
+                Button::new("Body button").show(ui);
+            });
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Sequence 01").is_some() && fixture.by_label("Body button").is_some(), "the rest of the group shows");
+        let tree = fixture.tree();
+        let tab = fixture.by_role(craft_ui::contract::Role::TAB).into_iter().find(|tab| tree.name_of(tab.node) == Some("Timeline"));
+        (tab.is_some(), tab.is_some_and(|tab| fixture.tree().selected_of(tab.node) == Some(true)))
+    };
+    assert!(shown(false, &[]).1, "a lone panel shows its tab");
+    assert!(!shown(true, &[]).0, "the hidden Timeline tab is absent, not merely unselected");
+    assert!(shown(true, &["Project"]).1, "beside another panel it shows its tab");
+}
+
+/// A column's clip limits both drops and pointer lookup, and lifting it leaves the next column unrestricted.
+#[trial]
+fn scrolled_group_targets_stay_inside_the_column_view() {
+    use craft_behavior::DockSide;
+    use craft_ui::docking::{DockSpot, DockTargets};
+    use std::cell::RefCell;
+    let dock = egui::Id::unique("clipped column targets");
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&answers);
+    let tabs = tabs_of(&[1], &["Clipped"]);
+    let other = tabs_of(&[2], &["Unclipped"]);
+    let probes = [Pos2::new(50.0, 90.0), Pos2::new(50.0, 160.0), Pos2::new(50.0, 250.0), Pos2::new(300.0, 250.0)];
+    let mut fixture = Fixture::new(move |ui| {
+        *seen.borrow_mut() = probes
+            .iter()
+            .map(|at| (DockTargets::<usize>::resolve(ui.ctx(), dock, *at).is_some(), DockTargets::<usize>::panel_at(ui.ctx(), dock, *at)))
+            .collect();
+        DockTargets::<usize>::register_clip(ui.ctx(), dock, Some(Rect::from_min_max(Pos2::new(10.0, 120.0), Pos2::new(210.0, 200.0))));
+        let rect = Rect::from_min_size(Pos2::new(10.0, 60.0), Vec2::new(200.0, 240.0));
+        DockTargets::<usize>::register(ui.ctx(), dock, DockSpot::Edge(DockSide::Start), rect);
+        DockGroup::new(1usize, Titles::from_content(tabs.clone()), PanelKey::of(&1usize)).members(&[1usize]).dock(dock).show_at(ui, rect, |_, _| ());
+        // A second group lies wholly below the viewport.
+        DockGroup::new(3usize, Titles::from_content(tabs_of(&[3], &["Hidden"])), PanelKey::of(&3usize)).members(&[3usize]).dock(dock).show_at(
+            ui,
+            Rect::from_min_size(Pos2::new(10.0, 220.0), Vec2::new(200.0, 80.0)),
+            |_, _| (),
+        );
+        DockTargets::<usize>::register_clip(ui.ctx(), dock, None);
+        let rect = Rect::from_min_size(Pos2::new(240.0, 60.0), Vec2::new(200.0, 240.0));
+        DockTargets::<usize>::register(ui.ctx(), dock, DockSpot::Edge(DockSide::End), rect);
+        DockGroup::new(2usize, Titles::from_content(other.clone()), PanelKey::of(&2usize)).members(&[2usize]).dock(dock).show_at(ui, rect, |_, _| ());
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    assert_eq!(*answers.borrow(), vec![(false, None), (true, Some(1)), (false, None), (true, Some(2))]);
+}
+
+/// Adjoining icon columns share a union only over shared height, and a clip limits where a column counts.
+#[trial]
+fn adjoining_icon_columns_merge_only_with_shared_height_inside_the_clip() {
+    use craft_ui::docking::DockTargets;
+    use std::cell::RefCell;
+    let dock = egui::Id::unique("adjoining icon columns");
+    let unit = egui::Style::default().spacing.interact_size.x;
+    let rect = |left, top, right, bottom| Rect::from_min_max(Pos2::new(left * unit, top * unit), Pos2::new(right * unit, bottom * unit));
+    let (first, second, below, across) = (rect(1.0, 1.0, 2.0, 4.0), rect(2.0, 1.0, 3.0, 4.0), rect(1.0, 4.0, 2.0, 6.0), rect(8.0, 1.0, 9.0, 4.0));
+    let (clipped, clip, outside) = (rect(4.0, 0.0, 5.0, 6.0), rect(4.0, 2.0, 5.0, 3.0), rect(4.0, 4.0, 5.0, 5.0));
+    let probes = [
+        first.center(),
+        second.center(),
+        below.center(),
+        across.center(),
+        clip.center(),
+        Pos2::new(clipped.center().x, first.top()),
+        outside.center(),
+    ];
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&answers);
+    let mut fixture = Fixture::new(move |ui| {
+        *seen.borrow_mut() = probes.iter().map(|at| DockTargets::<usize>::icons_at(ui.ctx(), dock, *at)).collect();
+        for column in [first, second, below, across] {
+            DockTargets::<usize>::register_icons(ui.ctx(), dock, column);
+        }
+        DockTargets::<usize>::register_clip(ui.ctx(), dock, Some(clip));
+        for column in [clipped, outside] {
+            DockTargets::<usize>::register_icons(ui.ctx(), dock, column);
+        }
+        DockTargets::<usize>::register_clip(ui.ctx(), dock, None);
+    });
+    fixture.room(Vec2::new(unit * 10.0, unit * 8.0)).settle();
+    let joined = first.union(second);
+    assert_eq!(*answers.borrow(), vec![Some(joined), Some(joined), Some(below), Some(across), Some(clip), None, None]);
+}

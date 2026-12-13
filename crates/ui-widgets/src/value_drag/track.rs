@@ -406,8 +406,10 @@ pub(crate) struct MarkInk {
     pub role: TypeRole,
 }
 
-/// Paints the ticks, the marks and the labels under the groove of `along`, the labels kept inside `whole`.
+/// Paints the ticks, the marks and the labels under the groove of `along`, the labels kept inside `whole`. The groove
+/// is the slider's line: a row label beside it lines up with the groove, not with a mark's label.
 pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scale: &Scale, along: Along, whole: Rect, ink: &MarkInk) {
+    draw.line_center(along.area.center().y);
     if along.axis == Axis::Y {
         // The ticks and labels stand beside the track, clear of the thumb that rides across it (a fader's cap), so the
         // thumb never covers a label.

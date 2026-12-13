@@ -577,8 +577,7 @@ fn show_recent_brushes_hides_the_row() {
     assert!(fixture.by_label("Recent brushes").is_none(), "the row is gone");
 }
 
-/// App rows belong to the visible compact head, not only to its measuring run: they show and their controls edit the
-/// app's values.
+/// App rows belong to the visible compact header, not only its discarded measurement pass.
 #[trial]
 fn compact_app_rows_replay_measurement_and_commit_visible_values() {
     use craft_ui::contract::Show as _;
@@ -610,16 +609,25 @@ fn compact_app_rows_replay_measurement_and_commit_visible_values() {
     fixture.click(&field);
     fixture.settle();
     assert!(fixture.by_label("Size").is_some(), "the built-in head is visible");
-    assert!(calls.borrow().iter().any(|trace| trace.contains(&true)), "the head was measured: {:?}", calls.borrow());
-    assert!(fixture.by_label("Tolerance").is_some(), "the app row survives the head's measuring run: {:?}", calls.borrow());
+    assert!(calls.borrow().iter().any(|trace| trace.contains(&true)), "the actual header was measured: {:?}", calls.borrow());
+    assert!(fixture.by_label("Tolerance").is_some(), "the custom row survives header measurement: {:?}", calls.borrow());
+    assert!(
+        calls.borrow().iter().any(|trace| trace
+            .iter()
+            .position(|&sizing| sizing)
+            .zip(trace.iter().rposition(|&sizing| !sizing))
+            .is_some_and(|(measure, visible)| measure < visible)),
+        "one callback instance runs for measurement and the later visible header: {:?}",
+        calls.borrow()
+    );
     let slider = fixture
         .by_role(Role::SLIDER)
         .into_iter()
         .find(|target| fixture.tree().name_of(target.node) == Some("Tolerance"))
-        .expect("the app row's slider is accessible");
+        .expect("the actual app-row slider is accessible");
     fixture.click_at(slider.rect.left_center() + Vec2::new(slider.rect.width() * 0.8, 0.0));
     fixture.settle();
-    assert!(host.borrow().2 > 50.0, "the visible control commits to the app's value: {}", host.borrow().2);
+    assert!(host.borrow().2 > 50.0, "the visible control commits to the app's borrowed value: {}", host.borrow().2);
 }
 
 /// A Brushes panel over two presets with or without the Brush Settings button; the host keeps the panel's picks.
