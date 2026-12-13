@@ -227,6 +227,24 @@ fn a_typed_name_picks_no_style_and_a_row_clicked_under_a_query_does() {
     assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("Regular".to_owned()))], "the clicked row picks its first style");
 }
 
+/// Enter on a typed name stays a typed name while a pointer button is held outside the rows (here in the field): only
+/// a press on a row makes the pick a row pick.
+#[trial]
+fn a_typed_name_committed_while_the_pointer_is_held_in_the_field_picks_no_style() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Inter");
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.press(&field);
+    fx.key(Key::Enter, Modifiers::NONE);
+    fx.release(&field);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), None)], "the typed name picks the family without a style");
+}
+
 /// A query typed and then deleted leaves no typed name: Enter on the lead family row is a row pick, the family in
 /// its first listed style, as when no query was typed.
 #[trial]
