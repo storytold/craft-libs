@@ -171,15 +171,19 @@ struct LineDrag {
     over: bool,
 }
 
-/// Ends the drag of a line that runs in the lane, if one does: its owner and the `Cancel` that puts back the edit it
-/// began from. The press may still be down and come back to the line, so the slot keeps it as over.
-pub(super) fn cancel_drag<C: Component>(cx: &mut Cx<'_, C>, reason: PressCancel) -> Option<(LineOwner, EditEvent<ValueLineEdit>)> {
-    let drag = cx.press_slot::<LineDrag>().as_mut().filter(|drag| !drag.over)?;
+/// Ends the drag that runs in the lane when its line is none of `lines`, the ones the lane works in this pass: the
+/// release of its press would not reach it. Gives its owner and the `Cancel` that puts back the edit it began from. The
+/// press may still be down and come back to the line, so the slot keeps it as over.
+pub(super) fn cancel_lost_drag<C: Component>(
+    cx: &mut Cx<'_, C>,
+    mut lines: impl Iterator<Item = LineOwner>,
+) -> Option<(LineOwner, EditEvent<ValueLineEdit>)> {
+    let drag = cx.press_slot::<LineDrag>().as_mut().filter(|drag| !drag.over && lines.all(|line| line != drag.owner))?;
     drag.over = true;
-    Some((drag.owner, EditEvent::cancel(drag.id, reason.into(), Some(Mixed::Same(drag.rest.clone())))))
+    Some((drag.owner, EditEvent::cancel(drag.id, PressCancel::Disabled.into(), Some(Mixed::Same(drag.rest.clone())))))
 }
 
-/// Whether `press` is the one whose line drag [`cancel_drag`] ended.
+/// Whether `press` is the one whose line drag [`cancel_lost_drag`] ended.
 fn press_is_over<C: Component>(cx: &mut Cx<'_, C>, press: PressPhase) -> bool {
     let start = press.start();
     cx.press_slot::<LineDrag>().as_ref().is_some_and(|drag| drag.over && start == Some(drag.press))

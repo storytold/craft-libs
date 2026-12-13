@@ -1113,6 +1113,7 @@ impl<'a> ClipLane<'a> {
     pub(super) fn lane_update<C: Component>(&mut self, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut Cx<'_, C>) -> ClipLaneEvents {
         let mut events = ClipLaneEvents::default();
         if !self.editing {
+            events.line = value_line::cancel_lost_drag(cx, std::iter::empty());
             return events;
         }
         let geometry = self.geometry(axis, lane, look);
@@ -1167,14 +1168,12 @@ impl<'a> ClipLane<'a> {
 
     /// The value lines' edits, key menus and passed clicks: a line's edit is the lane's `line` event with its owner, a
     /// key's menu its [`ContextTarget::Key`], and a click the line did not use is the lane's own click pick on what lies
-    /// under the line. On a locked lane, and with a tool that works no lines, a drag that runs ends as cancelled.
+    /// under the line. A drag whose line is not worked any more (the lane locked, the tool changed, the host gives no such
+    /// line) ends as cancelled.
     fn run_lines<C: Component>(&self, cx: &mut Cx<'_, C>, axis: &TimeAxis, look: &ClipLook, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
-        if self.locked || !self.tool.works_lines() {
-            // The lines have no parts now, so the release of a drag that runs would not reach it.
-            events.line = value_line::cancel_drag(cx, PressCancel::Disabled);
-            return;
-        }
-        for (owner, info, band) in self.value_lines(geometry) {
+        let lines = if self.locked || !self.tool.works_lines() { Vec::new() } else { self.value_lines(geometry) };
+        events.line = value_line::cancel_lost_drag(cx, lines.iter().map(|line| line.0));
+        for (owner, info, band) in lines {
             let line = ValueLine::new(owner, info, band).update(axis, &look.lines, self.tool == TimelineTool::Pen, cx);
             if events.line.is_none() {
                 events.line = line.edit.map(|edit| (owner, edit));
