@@ -92,6 +92,7 @@ struct Sequence {
     refused: Vec<ClipId>,
     tool: TimelineTool,
     no_modifier_trims: bool,
+    cut_controls: bool,
     /// Whether the panes take drops of items and of files, with a bin's item to drag shown over the panel.
     drops: bool,
     /// Whether an item dragged over a row previews a transition's span over its time, not a placeholder.
@@ -233,6 +234,7 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
             .drag_source(Item(ITEM), DragPreview::frame(Vec2::splat(ITEM_PREVIEW), None))
             .show(ui);
     }
+    let cut_controls = sequence.cut_controls;
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
     let (switch_parts, places) = (sequence.switch_parts.clone(), sequence.places.clone());
     let (lead, span_drops, snap) = (sequence.lead, sequence.span_drops, sequence.snap);
@@ -242,6 +244,7 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
         .snap(snap)
         .tool(tool)
         .no_modifier_trims(no_modifier_trims)
+        .cut_controls(cut_controls)
         .switch_parts(switch_parts);
     if let Some(faces) = faces {
         timeline = timeline.content(move |_, face, _, clip| faces.borrow_mut().push((clip.id, face.clone())));
@@ -333,6 +336,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         refused: Vec::new(),
         tool: TimelineTool::Selection,
         no_modifier_trims: false,
+        cut_controls: false,
         drops: false,
         span_drops: false,
         faces: None,
@@ -1078,11 +1082,27 @@ fn each_tool_starts_its_trim_at_an_edge() {
     }
 }
 
+/// Hosts that haven't opted in keep a one-sided Selection trim even at a shared edge.
+#[trial]
+fn a_plain_cut_drag_stays_one_sided_by_default() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0)), (ClipId(3), V1, span(6.0, 10.0))]);
+    let at = panel.at(V1, 6.0) - Vec2::new(ON_CUT, 0.0);
+    panel.fixture.frame(vec![moved(at)]);
+    panel.fixture.frame(Vec::new());
+    assert_eq!(panel.fixture.cursor_icon(), CursorIcon::ResizeHorizontal);
+    panel.fixture.drag_hold_at(at, Vec2::new(-TRIM_TRAVEL, 0.0));
+    assert_eq!(panel.fixture.cursor_icon(), CursorIcon::ResizeHorizontal);
+    let got = panel.clip_events().iter().find_map(|event| event.value().and_then(started));
+    assert_eq!(got, Some(Started::Trim(TrimKind::Trim)));
+}
+
 /// The Selection tool's pointer shows which side of a cut a press trims, and on the cut itself that it rolls both, with no transition
 /// there, on video and audio; a running trim keeps it off the edge. The other tools show one pointer at every edge.
 #[trial]
 fn the_cursor_over_an_edge_shows_the_side_it_trims() {
     let mut panel = panel();
+    panel.set(|sequence| sequence.cut_controls = true);
     let (trims_out, trims_in, rolls) = (CursorIcon::ResizeWest, CursorIcon::ResizeEast, CursorIcon::ResizeHorizontal);
     let resizes = rolls;
     for track in [V1, A1] {
@@ -1124,8 +1144,10 @@ fn the_cursor_over_an_edge_shows_the_side_it_trims() {
 #[trial]
 fn a_click_on_a_cut_picks_both_sides() {
     let mut panel = panel();
+    panel.set(|sequence| sequence.cut_controls = true);
     panel.set(|sequence| sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0)), (ClipId(3), V1, span(6.0, 10.0))]);
     let cut = panel.at(V1, 6.0);
+    assert!(matches!(context_at(&mut panel, cut - Vec2::new(ON_CUT, 0.0)), Some(ContextTarget::Edge { kind: TrimKind::Roll, .. })));
     for (dx, want) in [(-ON_CUT, TrimKind::Roll), (ON_CUT, TrimKind::Roll), (-BESIDE_CUT, TrimKind::Trim), (BESIDE_CUT, TrimKind::Trim)] {
         panel.clear();
         panel.fixture.click_at(cut + Vec2::new(dx, 0.0));
@@ -1293,7 +1315,7 @@ fn a_secondary_click_in_a_narrow_gap_targets_the_gap() {
         (TimelineTool::Rolling, false, Modifiers::NONE, cut, (ClipEdge::Out, TrimKind::Roll)),
         (TimelineTool::Rolling, false, Modifiers::NONE, lone, (ClipEdge::In, TrimKind::Trim)),
         (TimelineTool::Ripple, false, Modifiers::NONE, lone, (ClipEdge::In, TrimKind::Ripple)),
-        (TimelineTool::Selection, false, Modifiers::NONE, cut, (ClipEdge::Out, TrimKind::Roll)),
+        (TimelineTool::Selection, false, Modifiers::NONE, cut, (ClipEdge::Out, TrimKind::Trim)),
         (TimelineTool::Slip, false, command_shift, cut, (ClipEdge::Out, TrimKind::Trim)),
         (TimelineTool::Slip, true, Modifiers::NONE, cut, (ClipEdge::Out, TrimKind::Roll)),
         (TimelineTool::Slip, true, Modifiers::NONE, lone, (ClipEdge::In, TrimKind::Ripple)),
@@ -1750,6 +1772,7 @@ fn an_apps_transition_painter_replaces_the_panels_box() {
 #[trial]
 fn a_selection_roll_moves_the_transition_with_the_clip_pair() {
     let mut panel = panel();
+    panel.set(|sequence| sequence.cut_controls = true);
     let places = Places::default();
     panel.set(|sequence| {
         sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0)), (ClipId(3), V1, span(6.0, 10.0))];
@@ -1788,8 +1811,6 @@ fn a_transition_roll_preview_tracks_the_pointer_after_host_feedback() {
     let mut panel = panel();
     let places = Places::default();
     panel.set(|sequence| {
-        // Exercise TransitionEdit::Roll directly. Selection now routes a cut to ClipEdit::Roll.
-        sequence.tool = TimelineTool::Slip;
         sequence.transitions = vec![craft_timeline::ui::TransitionInfo::new(1, span(4.0, 8.0), secs(6.0))];
         sequence.places = Some(places.clone());
     });

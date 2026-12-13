@@ -304,6 +304,10 @@ pub struct Timeline<'a, M: TimelineModel> {
     /// Whether Linked Selection is on, for its toggle's look; the app owns the setting.
     #[prop]
     linked_selection: bool,
+    /// Opt into directional edge cursors, Selection rolls at shared cuts, and clip trims under
+    /// transitions. Off by default. Does not enable ripple trims away from cuts.
+    #[prop]
+    cut_controls: bool,
     /// Allow the Selection tool to choose Roll and Ripple trims without a modifier key.
     #[prop]
     no_modifier_trims: bool,
@@ -398,6 +402,7 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             tool: TimelineTool::Selection,
             snap: true,
             linked_selection: true,
+            cut_controls: false,
             no_modifier_trims: false,
             follow: FollowMode::Page,
             playing: false,
@@ -795,6 +800,7 @@ struct Panes<'p, 'a> {
     selection: &'p [ClipId],
     targets: Option<&'p SnapTargets>,
     tool: TimelineTool,
+    cut_controls: bool,
     no_modifier_trims: bool,
     content: Option<&'p ClipContent<'a>>,
     transition_content: Option<&'p TransitionContent<'a>>,
@@ -867,6 +873,7 @@ impl Panes<'_, '_> {
             let lane = ClipLane::new(&self.clips[index])
                 .track(track.id)
                 .tool(self.tool)
+                .cut_controls(self.cut_controls)
                 .no_modifier_trims(self.no_modifier_trims)
                 .snap(self.targets)
                 .locked(track.locked.unwrap_or(false))
@@ -1189,6 +1196,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             tool,
             snap,
             linked_selection,
+            cut_controls,
             no_modifier_trims,
             follow,
             playing,
@@ -1275,6 +1283,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 selection: &selection,
                 targets: targets.as_ref(),
                 tool,
+                cut_controls,
                 no_modifier_trims,
                 content: content.as_ref(),
                 transition_content: transition_content.as_ref(),

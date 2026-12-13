@@ -223,7 +223,7 @@ pub struct TransitionSpanEvents {
 
 /// The one span part for [`ClipLane`] and [`TransitionLane`], drawn below the row's top inset: end
 /// zones resize, the middle slides, and the cut with its zone rolls the cut inside [`TransitionInfo::roll`]. In a
-/// [`ClipLane`] whose tool trims, the zone is the lane's own: it rolls the cut on it, and trims the clip on either side
+/// [`ClipLane`] with cut controls enabled whose tool trims, the zone is the lane's own: it rolls the cut on it, and trims the clip on either side
 /// of it ([`TRANSITION_TRIM_OUT`], [`TRANSITION_TRIM_IN`]).
 pub struct TransitionSpans<'a> {
     transitions: &'a [TransitionInfo],
@@ -312,7 +312,7 @@ pub(super) fn cut_zones(info: &TransitionInfo, row: Rect, axis: &TimeAxis, look:
 }
 
 /// The tool trims the clips at a transition's cut, so the lane works the zones there.
-fn trims_cut(tool: TimelineTool) -> bool {
+pub(super) fn trims_cut(tool: TimelineTool) -> bool {
     matches!(tool, TimelineTool::Selection | TimelineTool::Ripple | TimelineTool::Rolling)
 }
 

@@ -208,7 +208,7 @@ fn transition_fixture(gone: &Rc<Cell<bool>>, start: f64, end: f64, right: u64) -
         let shown: &[TransitionInfo] = if gone.get() { &[] } else { &transitions };
         let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
         TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0)).strip().show(ui, |ui, _| {
-            seen.borrow_mut().extend(craft_timeline::ui::ClipLane::new(&clips).transitions(shown).show(ui).edit);
+            seen.borrow_mut().extend(craft_timeline::ui::ClipLane::new(&clips).cut_controls(true).transitions(shown).show(ui).edit);
         });
     });
     fixture.room(vec2(900.0, 160.0)).settle();

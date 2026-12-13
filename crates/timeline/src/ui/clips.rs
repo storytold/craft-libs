@@ -270,6 +270,38 @@ pub fn edge_trim(
     Some(if kind == TrimKind::Roll && !has_partner { TrimKind::Trim } else { kind })
 }
 
+/// The clip edge and trim under an opted-in transition cut. Hosts that expose a
+/// hit probe can pass the winning part key and whether the pointer is at or after
+/// the cut. Other tools keep their transition gesture.
+pub fn transition_cut_trim(
+    tool: TimelineTool,
+    zone: PartKey,
+    after: bool,
+    mods: craft_keymap::Mods,
+    no_modifier_trims: bool,
+) -> Option<(ClipEdge, TrimKind)> {
+    if !super::transition::trims_cut(tool) {
+        return None;
+    }
+    let side = || match tool {
+        TimelineTool::Ripple => TrimKind::Ripple,
+        TimelineTool::Rolling => TrimKind::Roll,
+        _ if mods.cmd && mods.shift => TrimKind::Roll,
+        _ if mods.cmd || no_modifier_trims => TrimKind::Ripple,
+        _ => TrimKind::Trim,
+    };
+    let alone = zone == TRANSITION_CUT && tool == TimelineTool::Selection && (if mods.cmd { !mods.shift } else { mods.alt && !no_modifier_trims });
+    if zone == TRANSITION_TRIM_OUT || alone && !after {
+        Some((ClipEdge::Out, side()))
+    } else if zone == TRANSITION_TRIM_IN || alone {
+        Some((ClipEdge::In, side()))
+    } else if zone == TRANSITION_CUT {
+        Some((ClipEdge::Out, TrimKind::Roll))
+    } else {
+        None
+    }
+}
+
 /// How a video clip's thumbnails are laid out (Premiere's Video Thumbnails display setting). The variant names are the
 /// names an app's saved settings hold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -737,7 +769,7 @@ pub enum ClipFill {
 /// - Draws each [`ClipInfo`] as a block: label colour, name, a selected outline, dimmed when disabled; the app paints
 ///   the content through [`content`](Self::content) before the outline.
 /// - A press with the [`TimelineTool`] on an edge ([`edge_at`] with the look's edge and roll zones) starts a trim of the
-///   kind the tool and modifiers give (the Selection tool rolls the cut where two clips touch, and trims one of them
+///   kind the tool and modifiers give (with cut controls enabled the Selection tool rolls the cut where two clips touch, and trims one of them
 ///   beside it or with Alt held); on a body it moves (Selection), slips or slides; the Razor cuts at the
 ///   pointer (snapped to frames). The drag is the host's gesture of [`ClipEdit`]; moves snap to the
 ///   [`snap`](Self::snap) targets within the snap reach ([`snap_time_except`]). Esc during the drag cancels it, and the
@@ -775,6 +807,11 @@ pub struct ClipLane<'a> {
     #[prop]
     track: Option<TrackId>,
     tool: TimelineTool,
+    /// Opt into directional edge cursors and plain Selection rolls at shared cuts.
+    /// Selection, Ripple and Rolling then edit the clips under transition cuts.
+    /// Off by default, so a transition keeps its own roll gesture.
+    #[prop]
+    cut_controls: bool,
     /// Premiere's Trim setting "Allow Selection tool to choose Roll and Ripple trims without modifier key".
     #[prop]
     no_modifier_trims: bool,
@@ -904,6 +941,7 @@ impl<'a> ClipLane<'a> {
             copies,
             track: None,
             tool: TimelineTool::Selection,
+            cut_controls: false,
             no_modifier_trims: false,
             snap: None,
             locked: false,
@@ -955,8 +993,8 @@ impl<'a> ClipLane<'a> {
             axis,
             lane,
             zones: look.zones,
+            cuts_roll: self.cut_controls && self.tool == TimelineTool::Selection && !self.edges_inside,
             no_modifier_trims: self.no_modifier_trims,
-            cuts_roll: self.tool == TimelineTool::Selection && !self.edges_inside,
             tool: self.tool,
             snap: self.snap,
             tolerance: look.snap_reach,
@@ -984,7 +1022,8 @@ impl<'a> ClipLane<'a> {
 
     /// The transition spans, with the lane's snap targets.
     fn spans(&self) -> TransitionSpans<'a> {
-        TransitionSpans::new(self.transitions).snap(self.snap).content(self.transition_content.clone()).cut_tool(self.tool)
+        let spans = TransitionSpans::new(self.transitions).snap(self.snap).content(self.transition_content.clone());
+        if self.cut_controls { spans.cut_tool(self.tool) } else { spans }
     }
 
     /// The transition occupies the lower part of a clip row, leaving the name and edge-grab band above it.
@@ -1080,7 +1119,9 @@ impl<'a> ClipLane<'a> {
         if !self.transitions.is_empty() {
             let row = Self::transition_row(lane, look);
             self.spans().parts(row, axis, look, cx);
-            self.cut_parts(row, axis, look, cx);
+            if self.cut_controls {
+                self.cut_parts(row, axis, look, cx);
+            }
         }
     }
 
@@ -1111,27 +1152,10 @@ impl<'a> ClipLane<'a> {
     /// that parts the clips takes the transition off the cut. `None` when the clips that meet there are not both in the
     /// lane.
     fn cut_grab(&self, info: &TransitionInfo, zone: PartKey, after: bool, mods: craft_keymap::Mods) -> Option<Grab> {
+        let (edge, kind) = transition_cut_trim(self.tool, zone, after, mods, self.no_modifier_trims)?;
         let left = self.clips.iter().find(|clip| clip.range.duration > Tick::ZERO && clip.range.end() == info.cut)?.id;
         let right = self.clips.iter().find(|clip| clip.id != left && clip.range.duration > Tick::ZERO && clip.range.start == info.cut)?.id;
-        let side = || match self.tool {
-            TimelineTool::Ripple => TrimKind::Ripple,
-            TimelineTool::Rolling => TrimKind::Roll,
-            _ if mods.cmd && mods.shift => TrimKind::Roll,
-            _ if mods.cmd || self.no_modifier_trims => TrimKind::Ripple,
-            _ => TrimKind::Trim,
-        };
-        let alone = zone == TRANSITION_CUT
-            && self.tool == TimelineTool::Selection
-            && (if mods.cmd { !mods.shift } else { mods.alt && !self.no_modifier_trims });
-        let (clip, edge, kind, partner) = if zone == TRANSITION_TRIM_OUT || alone && !after {
-            (left, ClipEdge::Out, side(), right)
-        } else if zone == TRANSITION_TRIM_IN || alone {
-            (right, ClipEdge::In, side(), left)
-        } else if zone == TRANSITION_CUT {
-            (left, ClipEdge::Out, TrimKind::Roll, right)
-        } else {
-            return None;
-        };
+        let (clip, partner) = if edge == ClipEdge::Out { (left, right) } else { (right, left) };
         Some(Grab::Edge { clip, edge, kind, partner: Some(partner) })
     }
 
@@ -1225,7 +1249,7 @@ impl<'a> ClipLane<'a> {
             pressing = Some((None, result.press));
         }
         // A press on a transition's cut is one on the clips that meet there.
-        let cut_press = if self.locked || pressing.is_some() { None } else { self.cut_press(cx, &geometry) };
+        let cut_press = if !self.cut_controls || self.locked || pressing.is_some() { None } else { self.cut_press(cx, &geometry) };
         match pressing {
             Some((clip, press)) => self.run_press(cx, &geometry, clip, None, press, &mut events),
             None if cut_press.is_some() => {
@@ -1248,7 +1272,9 @@ impl<'a> ClipLane<'a> {
             }
             self.run_lines(cx, axis, look, &geometry, &mut events);
         }
-        self.edge_cursors(cx, &geometry);
+        if self.cut_controls {
+            self.edge_cursors(cx, &geometry);
+        }
         self.run_picks(cx, &geometry, &mut events);
         self.run_marquee(cx, &geometry, &mut events);
         self.run_context(cx, &geometry, &mut events);
@@ -1427,7 +1453,8 @@ impl<'a> ClipLane<'a> {
                 _ => Vec::new(),
             };
             let held = geometry.clips.iter().map(|info| Held { id: info.id, range: info.range, source: info.source }).collect();
-            let cursor = grab.cursor(self.tool);
+            let cursor =
+                if !self.cut_controls && matches!(grab, Grab::Edge { .. }) { Some(CursorIcon::ResizeHorizontal) } else { grab.cursor(self.tool) };
             *cx.press_slot::<Pressed>() = Some(Pressed { grab, cut: cut.map(|cut| cut.zone), cursor, from, moving, linked: !mods.alt, held });
         }
         let Some(pressed) = cx.press_slot::<Pressed>().clone() else { return };
@@ -1797,6 +1824,9 @@ impl<'a> ClipLane<'a> {
                 }
             }
         }
+        if !self.cut_controls {
+            return;
+        }
         for info in self.transitions.iter().filter(|info| !info.copy) {
             for key in CUT_ZONES {
                 let Some(result) = cx.part_if_declared(key.at(info.id)) else { continue };
@@ -2128,8 +2158,8 @@ impl Lane<'_> {
 
     /// Whether the Selection tool rolls and ripples with no modifier where the pointer hit an edge: as the host asks, and
     /// on a cut between two clips, close enough to it to roll it.
-    fn no_modifier(&self, hit: &EdgeHit) -> bool {
-        self.no_modifier_trims || (self.cuts_roll && hit.distance <= self.zones.roll && self.partner(hit.clip, hit.edge).is_some())
+    fn no_modifier(&self, hit: &EdgeHit, has_partner: bool) -> bool {
+        self.no_modifier_trims || (self.cuts_roll && has_partner && hit.distance <= self.zones.roll)
     }
 
     /// Whether `pos` is after the time `cut`.
@@ -2147,7 +2177,7 @@ impl Lane<'_> {
         }
         let partner = self.partner(hit.clip, hit.edge);
         // With Alt held the edge trims alone, also on a cut.
-        let no_modifier = if mods.alt { self.no_modifier_trims } else { self.no_modifier(&hit) };
+        let no_modifier = if mods.alt { self.no_modifier_trims } else { self.no_modifier(&hit, partner.is_some()) };
         let trim = edge_trim(self.tool, mods.cmd, mods.shift, no_modifier, hit.distance, partner.is_some(), &self.zones);
         match trim {
             Some(_) if !self.tool.trims_edge(hit.edge) => Grab::Body(hit.clip),
@@ -2173,7 +2203,7 @@ impl Lane<'_> {
                 TimelineTool::Rolling | TimelineTool::Ripple => self.tool,
                 _ => TimelineTool::Selection,
             };
-            let no_modifier = self.no_modifier(&hit);
+            let no_modifier = self.no_modifier(&hit, partner.is_some());
             let kind = edge_trim(tool, false, false, no_modifier, hit.distance, partner.is_some(), &self.zones).unwrap_or(TrimKind::Trim);
             let rect = self.body(info).unwrap_or(self.lane);
             return Some((ContextTarget::Edge { clip: hit.clip, edge: hit.edge, kind }, rect, pointer));
