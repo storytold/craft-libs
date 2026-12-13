@@ -153,8 +153,6 @@ pub(crate) struct Flow {
 /// The line of a wrapping row a memoized view goes on.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ViewLine {
-    /// The view whose content takes the line: its direct children are counted for it (`lazy::ContentFacts`).
-    pub view: Id,
     /// The line's height, while every direct child stayed on the content's first line (`lazy::content_facts`);
     /// `None` otherwise and before a pass planned the line.
     pub height: Option<f32>,
@@ -323,6 +321,8 @@ pub struct Scoped {
     /// direct children take the height while all stay on their first line, at its middle when they are one line, as
     /// they do shown in the row without the view (`layout::place_in_cell`, `layout::view_line`).
     pub(crate) view_line: Option<ViewLine>,
+    /// The memoized view whose direct children are allocated in this room.
+    pub(crate) memo_child_owner: Option<Id>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
     pub(crate) after_rule: bool,
@@ -699,6 +699,7 @@ impl Scoped {
         self.view_flow = None;
         self.view_cell = None;
         self.view_line = None;
+        self.memo_child_owner = None;
         self.column_row = false;
         self.fill_body = None;
         self.fill_share = None;
@@ -785,6 +786,7 @@ impl Scoped {
         self.view_flow = flow;
         self.view_cell = cell;
         self.view_line = wrap_line;
+        self.memo_child_owner = Some(view);
         self.stack_gap = flow.zip(gap);
         self.fill_view = shares.map(|axis| (view, axis));
         if shares.is_some() {
@@ -1068,6 +1070,7 @@ impl Env {
                 view_flow: None,
                 view_cell: None,
                 view_line: None,
+                memo_child_owner: None,
                 after_rule: false,
                 column_row: false,
                 bracket: None,

@@ -2520,6 +2520,10 @@ impl StackDialog for HostedParamDialog {
         self.instance
     }
 
+    fn confirms_accepted(&self) -> bool {
+        true
+    }
+
     fn held_state(&self) -> Option<HeldOk> {
         self.held.state()
     }
