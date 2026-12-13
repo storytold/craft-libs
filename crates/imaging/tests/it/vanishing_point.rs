@@ -259,20 +259,22 @@ fn skewed_plane() -> VanishingPlane {
     VanishingPlane::new([[300.0, 250.0], [500.0, 250.0], [520.0, 350.0], [280.0, 350.0]])
 }
 
+fn paste_settings() -> VanishingPointSettings {
+    serde_json::from_value(serde_json::json!({"paste": true})).expect("paste settings with defaults")
+}
+
 #[trial]
 fn scale_paste_keeps_its_opposite_corner_and_metric_aspect_and_is_one_cancellable_edit() {
     let mut held = VanishingPointSession::default();
     held.planes.push(skewed_plane());
-    let mut held_settings = VanishingPointSettings::default();
-    held_settings.paste = true;
+    let held_settings = paste_settings();
     let (mut without_clipboard, _) = open_with_clipboard(VanishingTool::EditPlane, held, Vec::new(), LIMITS, false, held_settings);
     without_clipboard.key(Key::T, Modifiers::COMMAND).settle();
     assert!(without_clipboard.by_label("Scale Paste").is_none(), "no resize handle appears without a clipboard image");
 
     let mut invalid = VanishingPointSession::default();
     invalid.planes.push(skewed_plane());
-    let mut invalid_settings = VanishingPointSettings::default();
-    invalid_settings.paste = true;
+    let invalid_settings = paste_settings();
     let (mut invalid_plane, _) = open_with_clipboard(VanishingTool::EditPlane, invalid, vec![PlaneCheck::Invalid], LIMITS, true, invalid_settings);
     invalid_plane.key(Key::T, Modifiers::COMMAND).settle();
     assert!(invalid_plane.by_label("Scale Paste").is_none(), "an invalid perspective plane does not expose the resize handle");
@@ -280,8 +282,7 @@ fn scale_paste_keeps_its_opposite_corner_and_metric_aspect_and_is_one_cancellabl
     let mut input = VanishingPointSession::default();
     input.planes.push(skewed_plane());
     input.paste = craft_imaging::ui::vanishing_point::PasteImage::new([0.25, 0.25], 0.5);
-    let mut settings = VanishingPointSettings::default();
-    settings.paste = true;
+    let settings = paste_settings();
     let (mut fixture, app) = open_with_clipboard(VanishingTool::EditPlane, input, Vec::new(), LIMITS, true, settings);
     fixture.key(Key::T, Modifiers::COMMAND).settle();
 
@@ -310,7 +311,7 @@ fn scale_paste_keeps_its_opposite_corner_and_metric_aspect_and_is_one_cancellabl
     assert!((resized.width - target_width).abs() < 0.01, "the skewed plane's projected diagonal sets the metric width: {resized:?}");
     assert_eq!(resized.at, anchor, "the opposite corner stays fixed");
     let seen = phases(&app);
-    assert_eq!((seen.get(0).copied(), seen.last().copied()), (Some("paste begin"), Some("paste commit")), "one edit wraps the drag: {seen:?}");
+    assert_eq!((seen.first().copied(), seen.last().copied()), (Some("paste begin"), Some("paste commit")), "one edit wraps the drag: {seen:?}");
 
     fixture.key(Key::Z, Modifiers::COMMAND).settle();
     assert_eq!(session(&app).paste, before, "one undo restores the original paste");

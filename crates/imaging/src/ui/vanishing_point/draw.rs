@@ -151,7 +151,7 @@ pub(super) fn paint(
 
     if let Some((frame, placed)) = snap.scale_paste {
         let corner = frame.apply(Point::new(placed.x1, placed.y1));
-        let square = PaintShape::Rect(Rect::from_center_size(screen([corner.x, corner.y]), Vec2::splat(16.0)), CornerRadius::ZERO);
+        let square = PaintShape::Rect(Rect::from_center_size(screen([corner.x, corner.y]), Vec2::splat(style.handle.side)), CornerRadius::ZERO);
         draw.fill(&square, style.valid);
         draw.stroke(&square, StrokeWidth::Thick, style.ink);
     }

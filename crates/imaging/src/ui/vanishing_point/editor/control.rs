@@ -151,7 +151,7 @@ impl Component for VanishingPlanes<'_> {
         if let Some((frame, placed)) = snap.scale_paste {
             let corner = frame.apply(craft_behavior::kurbo::Point::new(placed.x1, placed.y1));
             let centre = space.view.to_screen(corner);
-            cx.part(SCALE_PASTE.at(0), HitShape::Rect(Rect::from_center_size(centre, Vec2::splat(24.0))))
+            cx.part(SCALE_PASTE.at(0), HitShape::Rect(Rect::from_center_size(centre, Vec2::splat(cx.style.reach))))
                 .sense(Sense::DRAG)
                 .priority(HitPriority::new(HitLevel::Handle, u8::MAX))
                 .cursor(CursorIcon::ResizeNwSe);
