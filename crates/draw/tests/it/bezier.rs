@@ -235,6 +235,7 @@ struct State {
     body_drag: bool,
     pressed_empty: bool,
     constrain: bool,
+    hidden_anchor_move: bool,
     rotation: f64,
     flip: bool,
     /// The canvas shows a document and keeps the view it reports, so page keys move it.
@@ -321,6 +322,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         body_drag: false,
         pressed_empty: false,
         constrain: false,
+        hidden_anchor_move: false,
         rotation: 0.0,
         flip: false,
         pans,
@@ -398,7 +400,8 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 .anchors(st.anchors)
                 .segment_mark(st.segment_mark)
                 .body_drag(st.body_drag)
-                .constrain_path_dragging(st.constrain);
+                .constrain_path_dragging(st.constrain)
+                .hidden_anchor_move(st.hidden_anchor_move);
             let output = match st.anchor_reach_px {
                 Some(px) => overlay.anchor_reach_px(px),
                 None => overlay,
@@ -3185,4 +3188,106 @@ fn handle_lines_lie_under_the_anchor_marks() {
         let first_mark = *marks.first().unwrap_or_else(|| panic!("{what} is painted"));
         assert!(first_mark > last_line, "{what} (from triangle {first_mark}) is painted over every handle line (the last at {last_line})");
     }
+}
+
+// The host opt-in uses the existing view mapping at 100%, with hidden hit targets still present.
+#[trial]
+fn convert_hidden_anchor_move_reveals_then_converts_the_next_drag() {
+    let mut h = two_paths();
+    h.update(|st| {
+        st.tool = BezierTool::Convert;
+        st.hidden_anchor_move = true;
+        st.selection = sel(2, &[]).shown(Some(Vec::new()));
+    });
+    let at = h.screen(p(140.0, 200.0));
+    h.drag(at, vec2(60.0, 25.0));
+    {
+        let st = h.state.borrow();
+        assert_eq!(st.paths[1].subpaths[0].knots[1], Knot::corner(p(200.0, 225.0)));
+        assert_eq!(st.selection, sel(2, &[(0, 1)]));
+        assert!(matches!(st.changes.last(), Some(PathEdit::MoveAnchors { .. })));
+        assert_eq!(st.seen.iter().filter(|s| **s == Seen::Commit).count(), 1);
+    }
+    let at = h.screen(p(200.0, 225.0));
+    h.drag(at, vec2(40.0, -30.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::Convert { out: Some(_), .. })));
+    let st = h.state.borrow();
+    assert_eq!(st.paths[1].subpaths[0].knots[1].anchor, p(200.0, 225.0));
+    assert!(st.paths[1].subpaths[0].knots[1].smooth);
+}
+
+#[trial]
+fn convert_hidden_anchor_click_still_converts_and_empty_click_only_hides() {
+    let mut h = two_paths();
+    h.update(|st| {
+        st.tool = BezierTool::Convert;
+        st.hidden_anchor_move = true;
+        st.selection = sel(2, &[]).shown(Some(Vec::new()));
+    });
+    let at = h.screen(p(140.0, 200.0));
+    h.press_at(at);
+    h.release_at(at);
+    assert!(matches!(h.last_change(), Some(PathEdit::Convert { out: None, .. })));
+    let before = h.state.borrow().paths.clone();
+    let events = h.state.borrow().seen.len();
+    let empty = h.screen(p(350.0, 280.0));
+    h.press_at(empty);
+    h.release_at(empty);
+    let st = h.state.borrow();
+    assert_eq!(st.selection, sel(2, &[]).shown(Some(Vec::new())));
+    assert_eq!(st.paths, before);
+    assert_eq!(st.seen.len(), events);
+}
+
+#[trial]
+fn convert_hidden_anchor_move_is_opt_in_and_preserves_open_and_modified_drags() {
+    for (enabled, path, knot, at, mods) in [
+        (false, 2, kr(1), p(140.0, 200.0), egui::Modifiers::NONE),
+        (true, 1, kr(0), p(60.0, 60.0), egui::Modifiers::NONE),
+        (true, 2, kr(1), p(140.0, 200.0), egui::Modifiers::ALT),
+        (true, 2, kr(1), p(140.0, 200.0), egui::Modifiers::SHIFT),
+    ] {
+        let mut h = two_paths();
+        h.update(|st| {
+            st.tool = BezierTool::Convert;
+            st.hidden_anchor_move = enabled;
+            st.selection = sel(path, &[]).shown(Some(Vec::new()));
+        });
+        h.fixture.hold(mods);
+        let at = h.screen(at);
+        h.drag(at, vec2(60.0, 25.0));
+        assert!(matches!(h.last_change(), Some(PathEdit::Convert { knot: k, out: Some(_), .. }) if k == knot));
+    }
+}
+
+#[trial]
+fn convert_hidden_anchor_move_keeps_space_and_empty_drag_or_modified_click() {
+    let mut h = two_paths();
+    h.update(|st| {
+        st.tool = BezierTool::Convert;
+        st.hidden_anchor_move = true;
+        st.selection = sel(2, &[(0, 1)]);
+    });
+    let before = h.state.borrow().selection.clone();
+    let empty = h.screen(p(350.0, 280.0));
+    h.drag(empty, vec2(20.0, 0.0));
+    assert_eq!(h.state.borrow().selection, before);
+    h.fixture.hold(egui::Modifiers::SHIFT);
+    h.press_at(empty);
+    h.release_at(empty);
+    assert_eq!(h.state.borrow().selection, before);
+    h.fixture.hold(egui::Modifiers::NONE);
+    h.update(|st| st.selection = sel(2, &[]).shown(Some(Vec::new())));
+    let at = h.screen(p(140.0, 200.0));
+    h.press_at(at);
+    h.fixture.frame(vec![egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: Some(egui::Key::Space),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    h.move_to(at + vec2(60.0, 25.0));
+    h.release_at(at + vec2(60.0, 25.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::Convert { out: Some(_), .. })));
 }
