@@ -17,6 +17,7 @@
 mod allocation;
 pub mod apng;
 pub mod bmp_probe;
+pub mod cache;
 pub mod cicp;
 mod codecs;
 #[cfg(feature = "cms")]
@@ -617,21 +618,7 @@ pub fn decode_deep_exr(bytes: &[u8], limits: &Limits) -> Result<DeepImage, Codec
 /// [`fidelity_warnings_with`] reports; fatal conditions (unsupported
 /// format, oversize image) return an error.
 pub fn encode(image: &Image, format: Format, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
-    if !caps(format).write {
-        return Err(match format {
-            Format::Jxl if !cfg!(feature = "jxl-encode") => CodecError::feature_missing(format, "jxl-encode"),
-            _ => unavailable(format, "encoding is not available in this build"),
-        });
-    }
-    if image.width() == 0 || image.height() == 0 {
-        return Err(CodecError::InvalidImage("cannot encode an empty image".into()));
-    }
-    if let Some((mw, mh)) = format.max_dimensions()
-        && (image.width() > mw || image.height() > mh)
-    {
-        return Err(CodecError::encode(format, format!("dimensions exceed {mw}x{mh}")));
-    }
-    let plan = fidelity::plan(image, format, opts);
+    let plan = encode_plan(image, format, opts)?;
     match format {
         Format::Png => png::encode(image, plan, opts),
         Format::Jpeg => jpeg::encode(image, plan, opts),
@@ -660,5 +647,116 @@ pub fn encode(image: &Image, format: Format, opts: &EncodeOptions) -> Result<Vec
             bytes
         }),
         Format::Gif | Format::Tga | Format::Ico | Format::Qoi | Format::Hdr | Format::Avif => via_image::encode(format, image, plan, opts),
+    }
+}
+
+fn encode_plan(image: &Image, format: Format, opts: &EncodeOptions) -> Result<fidelity::Plan, CodecError> {
+    if !caps(format).write {
+        return Err(match format {
+            Format::Jxl if !cfg!(feature = "jxl-encode") => CodecError::feature_missing(format, "jxl-encode"),
+            _ => unavailable(format, "encoding is not available in this build"),
+        });
+    }
+    if image.width() == 0 || image.height() == 0 {
+        return Err(CodecError::InvalidImage("cannot encode an empty image".into()));
+    }
+    if let Some((mw, mh)) = format.max_dimensions()
+        && (image.width() > mw || image.height() > mh)
+    {
+        return Err(CodecError::encode(format, format!("dimensions exceed {mw}x{mh}")));
+    }
+    Ok(fidelity::plan(image, format, opts))
+}
+
+/// Encode into an open sink. PNG writes row bands directly. Other codecs use their existing
+/// buffered encoders when their format needs a seekable sink or has no streaming implementation.
+pub fn encode_to<W: std::io::Write + ?Sized>(out: &mut W, image: &Image, format: Format, opts: &EncodeOptions) -> Result<(), CodecError> {
+    if format == Format::Png {
+        return png::encode_to(out, image, encode_plan(image, format, opts)?, opts);
+    }
+    out.write_all(&encode(image, format, opts)?).map_err(|e| CodecError::encode(format, e))
+}
+
+/// A seekable file or cursor also lets OpenEXR backpatch offsets directly into the destination.
+pub fn encode_to_seekable(
+    out: &mut (impl std::io::Write + std::io::Seek),
+    image: &Image,
+    format: Format,
+    opts: &EncodeOptions,
+) -> Result<(), CodecError> {
+    #[cfg(feature = "exr")]
+    if format == Format::OpenExr {
+        return exr::encode_to(out, image, encode_plan(image, format, opts)?, opts);
+    }
+    encode_to(out, image, format, opts)
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::*;
+    use std::io::{self, Cursor, Write};
+    struct Refuse(usize);
+    impl Write for Refuse {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            if self.0 == 0 {
+                return Err(io::Error::other("destination full"));
+            }
+            let n = self.0.min(b.len());
+            self.0 -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn png_writer_preserves_samples_and_metadata_after_a_partial_sink_failure() {
+        let mut im = Image::from_raw(
+            257,
+            515,
+            ChannelLayout::Rgb,
+            SampleType::U16,
+            (0..257 * 515 * 3).flat_map(|i| (i as u16).wrapping_mul(193).to_ne_bytes()).collect(),
+        )
+        .unwrap();
+        im.meta.dpi = Some((150.0, 200.0));
+        im.meta.text.push(("Author".into(), "Test fixture".into()));
+        let opts = EncodeOptions::default();
+        assert!(encode_to(&mut Refuse(123), &im, Format::Png, &opts).is_err());
+        for interlaced in [false, true] {
+            let opts = EncodeOptions { png_interlaced: interlaced, ..Default::default() };
+            let mut output = Vec::new();
+            encode_to(&mut output, &im, Format::Png, &opts).unwrap();
+            let decoded = decode(&output).unwrap();
+            assert_eq!(decoded, decode(&encode(&im, Format::Png, &opts).unwrap()).unwrap());
+            assert_eq!(decoded.data(), im.data());
+        }
+    }
+    #[cfg(feature = "exr")]
+    #[test]
+    fn seekable_exr_preserves_float_planes_and_chromaticities() {
+        let image = Image::from_raw(
+            32,
+            17,
+            ChannelLayout::Rgb,
+            SampleType::F32,
+            (0..32 * 17 * 3).flat_map(|i| ((i as f32 - 100.0) / 5.5).to_ne_bytes()).collect(),
+        )
+        .unwrap();
+        let opts = EncodeOptions { exr_chromaticities: Some([[0.64, 0.33], [0.30, 0.60], [0.15, 0.06], [0.3127, 0.3290]]), ..Default::default() };
+        let reference = encode(&image, Format::OpenExr, &opts).unwrap();
+        let mut short = vec![0; reference.len() / 2];
+        assert!(encode_to_seekable(&mut Cursor::new(short.as_mut_slice()), &image, Format::OpenExr, &opts).is_err());
+        let mut out = Cursor::new(Vec::new());
+        out.write_all(b"prefix").unwrap();
+        encode_to_seekable(&mut out, &image, Format::OpenExr, &opts).unwrap();
+        let end = out.position() as usize;
+        out.write_all(b"suffix").unwrap();
+        let bytes = out.into_inner();
+        assert!(bytes.starts_with(b"prefix"));
+        assert_eq!(&bytes[end..], b"suffix");
+        assert_eq!(decode(&bytes[6..end]).unwrap(), decode(&reference).unwrap());
+        assert_eq!(&bytes[6..14], &reference[..8]);
+        assert!(bytes[6..end].windows(b"chromaticities".len()).any(|v| v == b"chromaticities"));
     }
 }

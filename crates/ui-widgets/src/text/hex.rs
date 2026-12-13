@@ -213,6 +213,10 @@ impl Codec for HexCodec {
         !self.is_shorthand(digits)
     }
 
+    fn is_blank(&self, text: &str) -> bool {
+        Self::digits_of(text).is_empty()
+    }
+
     fn filter(&self, c: char) -> bool {
         c == '#' || c.is_ascii_hexdigit()
     }

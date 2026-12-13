@@ -729,3 +729,183 @@ fn a_bar_that_keeps_its_popups_below_opens_them_under_its_bottom_edge() {
     let (leading, trailing, bottom) = list_tops();
     assert!(leading >= bottom && trailing >= bottom, "the lists open under the bar's bottom {bottom}: {leading}, {trailing}");
 }
+
+/// What a document tab strip with one tab did in a window: the window commands each gesture sent, the strip's events,
+/// what the window's hit test answers at the strip's empty room and at its tab, and whether the OS may move the window
+/// with the pointer over each.
+struct StripRun {
+    sent: Vec<Vec<ViewportCommand>>,
+    events: Vec<craft_ui::tabs::DocumentTabsEvent<usize>>,
+    room_hit: Option<craft_ui::runtime::windows::WindowHit>,
+    tab_hit: Option<craft_ui::runtime::windows::WindowHit>,
+    room_movable: bool,
+    tab_movable: bool,
+}
+
+/// Where a run's strip stands.
+#[derive(Clone, Copy)]
+enum StripAt {
+    /// Alone in the window.
+    Alone,
+    /// The leading content of the window's title bar, in a frame the app draws.
+    Bar,
+    /// The leading content of the title bar of an embedded shell.
+    EmbeddedBar,
+    /// A popover opened from the leading content of the window's title bar, in a frame the app draws.
+    BarPopover,
+    /// The leading content of the window's title bar, in a frame the OS draws.
+    NativeBar,
+    /// The leading content of the window's title bar, in a window whose hit test the platform answers (a sink
+    /// installed).
+    SinkBar,
+}
+
+/// Runs a document tab strip at `at`; `gestures` gets the tab's centre and a point of the empty room past it.
+fn strip_run(at: StripAt, gestures: impl Fn(Pos2, Pos2) -> Vec<Vec<Vec<Event>>>) -> StripRun {
+    use craft_ui::runtime::windows::WindowHost;
+    use craft_ui::shell::title_bar::window_movable;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    use std::cell::RefCell;
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let frame = match at {
+        StripAt::NativeBar => Frame::Native,
+        _ => Frame::Integrated(Captions { family: CaptionFamily::Windows, layout }),
+    };
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let shell = ShellInfo::default();
+    let shell = match at {
+        StripAt::SinkBar => shell.clone().caps(shell.caps.union(craft_host::target::Caps::OS_RESIZES_UNDECORATED)),
+        _ => shell,
+    };
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop }));
+    let _sink = matches!(at, StripAt::SinkBar).then(|| WindowHost::of(&windows.ctx).install_hit_sink(ViewportId::ROOT));
+    let (strip, events) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()));
+    let tabs = [DocumentTab::new(0_usize, "Landscape.psd")];
+    let show_strip = |ui: &mut Ui| {
+        let shown = DocumentTabs::new("Documents", &tabs).reorderable(true).tear_off(true).selected(0).show(ui);
+        strip.set(shown.response.rect);
+        events.borrow_mut().extend(shown.events);
+    };
+    let show_bar = |ui: &mut Ui| {
+        let _ = TitleBar::new().show_fitted(
+            ui,
+            |ui, _| match at {
+                StripAt::BarPopover => {
+                    use craft_ui::contract::{Bind, ShowContainer as _};
+                    use craft_ui::popover::Popover;
+                    let _ = Popover::new("Documents", Bind::given(true)).at_point(Pos2::new(40.0, 120.0)).show(ui, |ui, _| {
+                        ui.set_min_width(320.0);
+                        show_strip(ui);
+                    });
+                }
+                _ => show_strip(ui),
+            },
+            |_, _| {},
+        );
+    };
+    let frame = |events: Vec<Event>| {
+        windows.frame(events, vec![], |ui| match at {
+            StripAt::Alone => show_strip(ui),
+            StripAt::EmbeddedBar => {
+                let _ = AppShell::embedded(WindowKey::new("preview")).title_bar(|_| None, |ui, _, _: &mut ()| show_bar(ui)).show(ui, &mut ());
+            }
+            StripAt::Bar | StripAt::BarPopover | StripAt::NativeBar | StripAt::SinkBar => show_bar(ui),
+        })
+    };
+    frame(vec![]);
+    let settled = frame(vec![]);
+    let tree = &settled.trees.iter().rev().find(|(viewport, _)| *viewport == ViewportId::ROOT).expect("the root pass ran").1;
+    let tab = tree.with_role(Role::TAB).into_iter().find_map(|key| tree.bounds_of(key)).expect("the strip shows its tab");
+    let strip = strip.get();
+    assert!(strip.contains_rect(tab) && tab.right() < strip.right(), "the tab {tab:?} leaves room in the strip {strip:?}");
+    let room = Pos2::new((tab.right() + strip.right()) / 2.0, tab.center().y);
+    let regions = WindowHost::of(&windows.ctx).caption_regions(ViewportId::ROOT);
+    let (room_hit, tab_hit) = (regions.as_ref().and_then(|r| r.hit(room)), regions.as_ref().and_then(|r| r.hit(tab.center())));
+    let movable_at = |point: Pos2| {
+        frame(vec![moved(point)]);
+        frame(vec![]);
+        window_movable(&windows.ctx)
+    };
+    let (room_movable, tab_movable) = (movable_at(room), movable_at(tab.center()));
+    events.borrow_mut().clear();
+    let sent = gestures(tab.center(), room)
+        .into_iter()
+        .map(|steps| {
+            steps
+                .into_iter()
+                .flat_map(|events| frame(events).commands)
+                .map(|(_, command)| command)
+                .filter(|command| matches!(command, ViewportCommand::StartDrag | ViewportCommand::Maximized(_) | ViewportCommand::OuterPosition(_)))
+                .collect()
+        })
+        .collect();
+    StripRun { sent, events: events.into_inner(), room_hit, tab_hit, room_movable, tab_movable }
+}
+
+/// A press-drag from `at` to 40 points along, and a double click at `at`.
+fn drag_and_double(at: Pos2) -> [Vec<Vec<Event>>; 2] {
+    let to = at + vec2(40.0, 0.0);
+    [
+        vec![vec![moved(at)], vec![press(at)], vec![moved(to)], vec![release(to)], vec![]],
+        vec![vec![moved(at)], vec![press(at)], vec![release(at)], vec![press(at)], vec![release(at)], vec![]],
+    ]
+}
+
+/// A document tab strip in a window's title bar leaves the room past its tabs to the bar: the window's hit test
+/// answers it as a drag area while the tab stays the app's, the OS may move the window from it, a drag there moves the
+/// window and a double click there maximizes it, as on the rest of the bar. The tab itself still drags as a tab and does
+/// not move the window. The room used to be the strip's own, so a press there neither moved the window nor reached the
+/// bar.
+#[trial]
+fn the_empty_room_of_a_tab_strip_in_the_title_bar_moves_the_window() {
+    let run = strip_run(StripAt::Bar, |tab, room| {
+        let [room_drag, room_double] = drag_and_double(room);
+        let [tab_drag, _] = drag_and_double(tab);
+        vec![room_drag, room_double, tab_drag]
+    });
+    use craft_ui::runtime::windows::WindowHit;
+    assert_eq!(run.room_hit, Some(WindowHit::Move), "the empty room is a drag area of the window");
+    assert_eq!(run.tab_hit, None, "the tab stays the app's");
+    assert!(run.room_movable && !run.tab_movable, "the OS may move the window from the empty room only: {}, {}", run.room_movable, run.tab_movable);
+    let [room_drag, room_double, tab_drag] = &run.sent[..] else { panic!("three gestures ran: {:?}", run.sent) };
+    assert!(room_drag.contains(&ViewportCommand::StartDrag), "a drag of the empty room moves the window: {room_drag:?}");
+    assert!(room_double.contains(&ViewportCommand::Maximized(true)), "a double click on the empty room maximizes the window: {room_double:?}");
+    assert!(tab_drag.is_empty(), "a drag of the tab does not move the window: {tab_drag:?}");
+    use craft_ui::tabs::DocumentTabsEvent;
+    assert!(run.events.contains(&DocumentTabsEvent::DragStarted(0)), "the tab drags as a tab: {:?}", run.events);
+    assert!(!run.events.contains(&DocumentTabsEvent::EmptyDoubleClick), "the bar takes the double click: {:?}", run.events);
+}
+
+/// Where the platform answers the hit test (Windows, a sink installed), the empty room of a tab strip in the title bar
+/// is a drag area of the sink, and the platform moves the window and acts on the double click: the app sends neither a
+/// move nor a maximize of its own, and the strip reports no `EmptyDoubleClick`.
+#[trial]
+fn the_platform_moves_the_window_from_the_empty_room_where_it_answers_the_hit_test() {
+    use craft_ui::runtime::windows::WindowHit;
+    use craft_ui::tabs::DocumentTabsEvent;
+    let run = strip_run(StripAt::SinkBar, |_, room| drag_and_double(room).into());
+    assert_eq!(run.room_hit, Some(WindowHit::Move), "the empty room is a drag area for the sink");
+    assert_eq!(run.tab_hit, None, "the tab stays the app's");
+    assert!(run.sent.iter().all(Vec::is_empty), "the platform moves the window, not the app: {:?}", run.sent);
+    assert!(!run.events.contains(&DocumentTabsEvent::EmptyDoubleClick), "the double click is the window's: {:?}", run.events);
+}
+
+/// Outside a title bar, in the title bar of an embedded shell that acts on no window, in a popover opened from the
+/// title bar, and in a bar under a frame the OS draws, whose bar moves nothing, the strip's empty room stays the
+/// strip's: no drag area, no window command, and a double click there is the strip's `EmptyDoubleClick`.
+#[trial]
+fn the_empty_room_of_a_tab_strip_off_a_window_band_stays_the_strips() {
+    use craft_ui::tabs::DocumentTabsEvent;
+    let cases = [
+        (StripAt::Alone, "a strip outside a title bar"),
+        (StripAt::EmbeddedBar, "a strip in an embedded shell's bar"),
+        (StripAt::BarPopover, "a strip in a popover opened from the bar"),
+        (StripAt::NativeBar, "a strip in a bar under the OS's frame"),
+    ];
+    for (at, what) in cases {
+        let run = strip_run(at, |_, room| drag_and_double(room).into());
+        assert_eq!(run.room_hit, None, "{what}: the empty room is no drag area");
+        assert!(run.sent.iter().all(Vec::is_empty), "{what}: the room sends no window command: {:?}", run.sent);
+        assert!(run.events.contains(&DocumentTabsEvent::EmptyDoubleClick), "{what}: the strip reports the double click: {:?}", run.events);
+    }
+}
