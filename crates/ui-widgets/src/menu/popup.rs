@@ -567,8 +567,8 @@ impl Component for Menu<'_> {
             level.run(row);
             frame::request_repaint(&cx.core.ctx);
         }
-        // The rows run after this. Read the move event so that entry with no previous position lights the row too.
-        if crate::runtime::pointer::with_pass_pointer(&cx.core.ctx, |pointer| pointer.moved) {
+        // The rows run after this. Follow entry and changed positions, preserving keyboard selection on repeated moves.
+        if crate::runtime::pointer::position_changed(&cx.core.ctx) {
             let ctx = cx.core.ctx.clone();
             level.follow_pointer(|row| crate::runtime::pointer::hovers(&ctx, row));
         }
