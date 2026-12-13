@@ -2533,3 +2533,18 @@ fn a_table_cell_is_saved_with_its_table_styles_spacing() {
     assert!(!body.contains("\\sa0\\") && body.contains("\\sa"), "{body}");
     assert_ne!(cell, body);
 }
+
+#[test]
+fn current_exact_spacing_below_one_point_roundtrips() {
+    use craft_wordmodel::props::LineSpacing;
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+    let mut d = Document::new();
+    let mut p = Paragraph::with_text("tight", CharProps::default());
+    p.props.line_spacing = Some(LineSpacing::Exactly(0.8));
+    d.body = vec![para_block(p)];
+    let rtf = export(&d);
+    assert!(rtf.contains("\\sl-16\\slmult0"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let para = back.body[0].as_para().unwrap();
+    assert_eq!(para.props.line_spacing, Some(LineSpacing::Exactly(0.8)));
+}

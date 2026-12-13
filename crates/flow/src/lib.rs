@@ -407,4 +407,58 @@ mod tests {
         assert_eq!((item.left, item.right, item.first), (None, None, None), "a list item's indents are the list's");
         assert!(item.after.is_some());
     }
+
+    #[test]
+    fn table_char_unit_indent_uses_table_font_size() {
+        use craft_wordmodel::props::CharProps;
+        use craft_wordmodel::styles::{Style, StyleKind};
+        let plain = |t: &str| Paragraph::with_text(t, CharProps::default());
+        let mut doc = Document::new();
+        {
+            let styles = std::sync::Arc::make_mut(&mut doc.styles);
+            styles.default_chr.size = Some(12.0);
+            if let Some(normal) = styles.styles.iter_mut().find(|s| s.id == "Normal") {
+                normal.chr.size = None;
+            }
+            if let Some(grid) = styles.styles.iter_mut().find(|s| s.id == "TableGrid") {
+                grid.chr.size = Some(24.0);
+            }
+            styles.styles.push(Style {
+                id: "Style16".into(),
+                name: "Style16".into(),
+                kind: StyleKind::Paragraph,
+                based_on: Some("Normal".into()),
+                chr: CharProps { size: Some(16.0), ..Default::default() },
+                ..Default::default()
+            });
+        }
+        let mut inherited = plain("inherited");
+        inherited.props.indent_left_chars = Some(2.0);
+        let mut styled = plain("styled").styled("Style16");
+        styled.props.indent_left_chars = Some(2.0);
+        let mut marked = plain("marked");
+        marked.props.indent_left_chars = Some(2.0);
+        marked.mark.size = Some(10.0);
+        let mut points = plain("points");
+        points.props.indent_left = Some(18.0);
+        let mut table = Table::new(1, 1, 200.0);
+        table.props.style = Some("TableGrid".into());
+        table.rows[0].cells[0].blocks = vec![para_block(inherited), para_block(styled), para_block(marked), para_block(points)];
+        doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+        for paras in [false, true] {
+            let flow = from_doc_with(&doc, FlowOpts { spacing: true, paras, ..Default::default() });
+            let Some(FBlock::Table(t)) = flow.blocks.first() else { panic!("no table") };
+            let left_of = |text: &str| {
+                t.rows[0][0].blocks.iter().find_map(|b| match b {
+                    FBlock::Para(p) if p.text() == text => p.spacing.left,
+                    _ => None,
+                })
+            };
+            assert_eq!(left_of("inherited"), Some(48.0), "table font size (paras={paras})");
+            assert_eq!(left_of("styled"), Some(32.0), "paragraph style overrides table font (paras={paras})");
+            assert_eq!(left_of("marked"), Some(20.0), "direct mark overrides table font (paras={paras})");
+            assert_eq!(left_of("points"), Some(18.0), "point indent unchanged (paras={paras})");
+        }
+    }
 }
