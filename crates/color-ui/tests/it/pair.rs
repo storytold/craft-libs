@@ -579,33 +579,59 @@ fn a_ring_well_of_no_color_or_a_gradient_is_outlined() {
     }
 }
 
-/// A round ring well's open middle is filled with corners concentric with the well's, so the fill follows the
-/// outlines round the hole: with No Color in the Stroke ring of Adwaita's round wells, the hole's fill is rounded by
-/// the well's radius less the band.
+/// A round ring well's hole fill meets the innermost outline's inside edge with rounded, concentric corners, at
+/// whole and fractional UI scales.
 #[trial]
 fn a_round_ring_well_fills_its_hole_with_concentric_corners() {
+    for pixels_per_point in [1.0, 1.1, 1.3, 1.7] {
+        round_ring_well_fills_its_hole_with_concentric_corners(pixels_per_point);
+    }
+}
+
+fn round_ring_well_fills_its_hole_with_concentric_corners(pixels_per_point: f32) {
     use craft_color_ui::ui::Paint;
-    use craft_ui::choice::ring_band;
-    use craft_ui::style::UiTokens;
     let mut fixture = Fixture::new(move |ui| {
         let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::paint("Stroke", Mixed::Same(Paint::None)).ring(true)];
         SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
     });
-    fixture.theme_id(ThemeId::parse("craft.adwaita").expect("a theme id")).room(vec2(200.0, 200.0)).settle();
+    fixture.theme_id(ThemeId::parse("craft.adwaita").expect("a theme id")).pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
     let stroke = fixture.by_label("Stroke").expect("the Stroke well").rect;
-    let band = ring_band(stroke);
-    let expected = UiTokens::corner((f32::from(UiTokens::corner(stroke.width() / 2.0).nw) - band).max(0.0));
-    let fills: Vec<egui::epaint::RectShape> = flat(fixture.frame_shapes())
-        .into_iter()
+    let shapes = flat(fixture.frame_shapes());
+    // The hole's fill is the only fill around the well's center that is narrower than the well.
+    let fill = shapes
+        .iter()
         .filter_map(|shape| match shape {
             egui::Shape::Rect(rect) if rect.fill.a() > 0 => Some(rect),
             _ => None,
         })
-        .filter(|rect| rect.rect.center().distance(stroke.center()) < 0.5 && (rect.rect.width() - stroke.shrink(band).width()).abs() < 0.5)
-        .collect();
-    assert!(!fills.is_empty(), "the Stroke well's open middle is filled");
-    for fill in &fills {
-        assert_eq!(fill.corner_radius, expected, "the hole's fill {:?} has corners concentric with the well {stroke:?}", fill.rect);
+        .find(|rect| rect.rect.center().distance(stroke.center()) < 1.0 && rect.rect.width() < stroke.width() * 0.75)
+        .expect("the Stroke well's open middle is filled");
+    let outline = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 => Some(rect),
+            _ => None,
+        })
+        .filter(|rect| rect.rect.center().distance(fill.rect.center()) < 0.5)
+        .min_by(|a, b| a.rect.width().total_cmp(&b.rect.width()))
+        .expect("the Stroke well's hole has an outline");
+    assert!(outline.rect.contains_rect(fill.rect), "the innermost outline {:?} encloses the fill {:?}", outline.rect, fill.rect);
+    let inside = outline.rect.shrink(outline.stroke.width);
+    assert!(
+        (inside.min - fill.rect.min).abs().max_elem() < 0.01 && (inside.max - fill.rect.max).abs().max_elem() < 0.01,
+        "the outline's inside edge {inside:?} meets the fill {:?}",
+        fill.rect
+    );
+    let corners = |radius: egui::CornerRadius| [radius.nw, radius.ne, radius.sw, radius.se];
+    for (fill_corner, outline_corner) in corners(fill.corner_radius).into_iter().zip(corners(outline.corner_radius)) {
+        assert!(fill_corner > 0, "each fill corner is rounded: {:?}", fill.corner_radius);
+        assert!(
+            (f32::from(fill_corner) + outline.stroke.width - f32::from(outline_corner)).abs() <= 1.0,
+            "the fill's corners {:?} are concentric with the outline's {:?} at stroke width {}",
+            fill.corner_radius,
+            outline.corner_radius,
+            outline.stroke.width
+        );
     }
 }
 
