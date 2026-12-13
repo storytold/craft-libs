@@ -215,6 +215,49 @@ fn transition_fixture(gone: &Rc<Cell<bool>>, start: f64, end: f64, right: u64) -
     (fixture, edits)
 }
 
+#[trial]
+fn transition_ends_and_active_rolls_keep_their_gestures() {
+    use craft_timeline::ui::{ClipLane, TimelineTool};
+    for (start, end, dx) in [(5.0, 7.0, -78.0), (3.0, 5.0, 78.0), (4.0, 6.0, 0.0)] {
+        let edits: Kept<EditEvent<TransitionEdit>> = Rc::default();
+        let tool = Rc::new(Cell::new(if dx == 0.0 { TimelineTool::Slip } else { TimelineTool::Selection }));
+        let (seen, current) = (edits.clone(), tool.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let clip = |id, a, b| ClipInfo {
+                id: ClipId(id),
+                track: TrackId(1),
+                range: TimeRange::from_bounds(seconds(a), seconds(b)),
+                name: "Clip",
+                ..Default::default()
+            };
+            let clips = [clip(1, 1.0, 5.0), clip(2, 5.0, 9.0)];
+            let transitions = [TransitionInfo::new(1, TimeRange::from_bounds(seconds(start), seconds(end)), seconds(5.0)).name("Dissolve")];
+            let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+            TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0)).strip().show(ui, |ui, _| {
+                let out = ClipLane::new(&clips).tool(current.get()).cut_controls(true).transitions(&transitions).show(ui);
+                assert!(out.edit.is_none());
+                seen.borrow_mut().extend(out.events.transitions.edit);
+            });
+        });
+        fixture.room(vec2(900.0, 160.0)).settle();
+        let span = fixture.by_label("Dissolve").unwrap().rect;
+        let at = pos2(span.center().x + dx, span.bottom() - 2.0);
+        let motion = vec2(if dx < 0.0 { -30.0 } else { 30.0 }, 0.0);
+        fixture.drag_hold_at(at, motion);
+        tool.set(TimelineTool::Selection);
+        fixture.settle();
+        fixture.release_at(at + motion);
+        let events = edits.borrow();
+        let begin = events.iter().find(|e| matches!(e, EditEvent::Begin { .. })).expect("transition began");
+        assert!(
+            events.iter().any(|e| e.id() == begin.id()
+                && matches!(e, EditEvent::Commit { after, .. }
+            if matches!(after, TransitionEdit::Roll { .. }) == (dx == 0.0))),
+            "{dx}: {events:?}"
+        );
+    }
+}
+
 /// The edit a drag of clips left.
 fn clip_edit(edits: &Kept<EditEvent<ClipEdit>>) -> Option<ClipEdit> {
     edits.borrow().iter().find_map(|event| match event {

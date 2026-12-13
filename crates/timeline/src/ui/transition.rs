@@ -303,7 +303,8 @@ pub(super) fn cut_zones(info: &TransitionInfo, row: Rect, axis: &TimeAxis, look:
         TimelineTool::Ripple => (0.0, 0.0),
         _ => (look.zones.roll.min(before / 2.0), look.zones.roll.min(after / 2.0)),
     };
-    let zone = |from: f32, to: f32| Rect::from_min_max(pos2(x + from, row.top()), pos2(x + to, row.bottom())).intersect(row);
+    let interior = Rect::from_min_max(pos2(rect.left() + end, row.top()), pos2(rect.right() - end, row.bottom())).intersect(row);
+    let zone = |from: f32, to: f32| Rect::from_min_max(pos2(x + from, row.top()), pos2(x + to, row.bottom())).intersect(interior);
     Some([
         (TRANSITION_TRIM_OUT, zone(-before, -roll_before)),
         (TRANSITION_CUT, zone(-roll_before, roll_after)),
@@ -552,7 +553,8 @@ impl<'a> TransitionSpans<'a> {
                     _ => grab,
                 };
                 // The lane runs the drags of its own zones as clip edits.
-                let lanes = self.cut_tool.is_some() && grab == Grab::Cut;
+                // Changing tools mid-drag must still deliver the terminal event to the original owner.
+                let lanes = self.cut_tool.is_some() && grab == Grab::Cut && cx.press_slot::<Drag>().is_none();
                 match press.phase {
                     phase if lanes && !matches!(phase, PressPhase::Release { click: true, .. }) => {}
                     PressPhase::DragStart { .. } => {
