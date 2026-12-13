@@ -4276,6 +4276,34 @@ fn a_mixed_dpi_lift_uses_the_owners_coordinates_for_wheel_and_file_input() {
     }
 }
 
+/// Moving away after a file drop must leave its target on the lifted row.
+#[trial]
+fn a_lifted_file_drop_keeps_its_position_after_the_pointer_moves() {
+    let system = Arc::new(FakeSystem::new());
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let bed = MenuUnderPalette::in_windows(Windows::with(InstallSpec::new(shell, system.clone())));
+    bed.open.set(true);
+    for _ in 0..5 {
+        bed.frame(vec![]);
+    }
+    let window = bed.window();
+    let row = bed.row.borrow().rect.center();
+    let drop_at = row + MenuUnderPalette::ORIGIN;
+    system.set_pointer(Some([drop_at.x, drop_at.y]));
+    bed.frame_with_files(vec![], Some(window), vec![], vec!["image.png".to_owned()]);
+
+    let outside = Pos2::new(450.0, 350.0);
+    assert!(!bed.row.borrow().rect.contains(outside));
+    let pointer_at = outside + MenuUnderPalette::ORIGIN;
+    system.set_pointer(Some([pointer_at.x, pointer_at.y]));
+    bed.frame(vec![moved(outside)]);
+    for _ in 0..3 {
+        bed.frame(vec![]);
+    }
+    assert_eq!(bed.pointer.get(), Some(outside), "the owner still sees the newer pointer movement");
+    assert_eq!(*bed.files.borrow(), [vec!["image.png".to_owned()]], "the drop reaches the original row once");
+}
+
 /// A menu row that accepts files at the pointer's place in the owner's points.
 struct MenuFiles(Rect);
 
