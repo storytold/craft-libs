@@ -8,8 +8,8 @@ use super::local_tone::{LocalTone, WORK_SIDE};
 use super::spatial::{Clarity, Dehaze, Detail, Texture};
 use super::types::VignetteStyle as StoredStyle;
 use super::{
-    CameraRaw, DevelopInputs, Encoding, Wheel, calibration_neutral, curve_lut, grade_neutral, hsl_neutral, hsv_to_rgb, is_linear, luma,
-    parametric_lut, white_balance_gains, whites_blacks,
+    BalanceStep, CameraRaw, DevelopInputs, Encoding, Wheel, calibration_neutral, curve_lut, grade_neutral, hsl_neutral, hsv_to_rgb, is_linear, luma,
+    parametric_lut, white_balance, whites_blacks,
 };
 
 pub use whites_blacks::Model as WhitesBlacksModel;
@@ -19,14 +19,17 @@ pub const CURVE_LUT: usize = 1024;
 /// Samples of a Whites or Blacks curve row: grey levels 0, 1/32, …, 1.
 pub const WB_STEPS: usize = whites_blacks::STEPS;
 
-/// White balance and exposure: channel gains in linear light, when the stage is on.
+/// Exposure: one gain for every channel in linear light, when Exposure is set. Temperature and
+/// Tint are measured curves (see [`white_balance_steps`]).
 pub(crate) fn gains(p: &CameraRaw) -> Option<[f32; 3]> {
-    if p.temperature == 0.0 && p.tint == 0.0 && p.exposure == 0.0 {
-        return None;
-    }
-    let g = white_balance_gains(p.temperature, p.tint);
-    let norm = luma(g);
-    Some(g.map(|v| v / norm * 2f32.powf(p.exposure)))
+    (p.exposure != 0.0).then(|| [2f32.powf(p.exposure); 3])
+}
+
+/// Temperature then Tint for another implementation of the per-pixel stages: each a curve per
+/// channel and a colour correction (empty when both are 0). [`per_pixel`] returns `None` while
+/// either is set, so a caller that does not read these steps develops on the CPU.
+pub fn white_balance_steps(p: &CameraRaw) -> Vec<BalanceStep> {
+    white_balance::steps(p.temperature, p.tint)
 }
 
 /// Contrast's strength, when Contrast is set (with or without Texture and Clarity).
@@ -162,7 +165,8 @@ impl Grain {
 /// Develop's per-pixel stages for one image and settings, in order. `None` stages are off.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PerPixel {
-    /// 1. White balance and exposure gains in linear light (sRGB-decoded values).
+    /// 1. Exposure's gains in linear light (sRGB-decoded values). Temperature and Tint are not
+    ///    here: [`per_pixel`] is `None` while either is set.
     pub gains: Option<[f32; 3]>,
     /// 2. Dehaze.
     pub dehaze: Option<Dehaze>,
@@ -225,21 +229,23 @@ pub fn white_black_points(px: &[[f32; 4]], w: usize, h: usize, p: &CameraRaw, in
         return None;
     }
     let enc = Encoding::of(inputs.encoding_gamma);
-    let (g, k_con) = (gains(p), contrast(p));
+    let (stage_one, k_con) = (super::StageOne::new(p, enc), contrast(p));
     Some(super::luminance_points(px, w, h, enc, |_, _, q| {
-        let q = g.map_or(q, |g| super::balance(q, g));
+        let q = stage_one.as_ref().map_or(q, |s| s.apply(q));
         k_con.map_or(q, |k| super::contrast(q, k))
     }))
 }
 
-/// Develop's stages for settings without Calibration, on a `w × h` image; `points` are the image's
-/// [`white_black_points`]. `None` when `p` needs Calibration (these stages don't run it), Shadows
-/// or Highlights on a frame wider than the filter's working copy (the
-/// develop then filters a reduced copy) or only 2 pixels on its short side, or Whites or Blacks
-/// without a spatial stage and without `points`. The points themselves leave Calibration out, so a
+/// Develop's stages for settings without Calibration, Temperature or Tint, on a `w × h` image;
+/// `points` are the image's [`white_black_points`]. `None` when `p` needs Calibration, Temperature
+/// or Tint (these stages don't run them; see [`white_balance_steps`]), Shadows or Highlights on a
+/// frame wider than the filter's working copy (the develop then filters a reduced copy) or only 2
+/// pixels on its short side, or Whites or Blacks without a spatial stage and without `points`. The points themselves leave Calibration out, so a
 /// caller may cache them across Calibration changes.
 pub fn per_pixel(p: &CameraRaw, inputs: &DevelopInputs, w: usize, h: usize, float: bool, points: Option<(f32, f32)>) -> Option<PerPixel> {
-    if !calibration_neutral(p) {
+    // Calibration, and Temperature or Tint (measured curves, see [`white_balance_steps`]), run on
+    // the CPU.
+    if !calibration_neutral(p) || white_balance::active(p.temperature, p.tint) {
         return None;
     }
     // The develop leaves frames under 2 pixels on a side alone.
@@ -275,7 +281,7 @@ pub fn per_pixel(p: &CameraRaw, inputs: &DevelopInputs, w: usize, h: usize, floa
         contrast: contrast(p),
         whites_blacks,
         measure_whites_blacks,
-        encoding: Encoding::of(inputs.encoding_gamma).0,
+        encoding: Encoding::of(inputs.encoding_gamma).gamma(),
         presence: (p.vibrance != 0.0 || p.saturation != 0.0).then_some([p.vibrance / 100.0, p.saturation / 100.0]),
         parametric: parametric_on.then(|| parametric_lut(p, CURVE_LUT)),
         point: [pts(&p.point_curve), pts(&p.point_curve_red), pts(&p.point_curve_green), pts(&p.point_curve_blue)],
