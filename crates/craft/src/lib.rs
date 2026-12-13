@@ -207,6 +207,8 @@ pub use craft_image_codecs as image_codecs;
 pub use craft_imaging as imaging;
 #[cfg(feature = "indd")]
 pub use craft_indd as indd;
+#[cfg(feature = "insv")]
+pub use craft_insv as insv;
 #[cfg(feature = "ipc")]
 pub use craft_ipc as ipc;
 #[cfg(feature = "ipp")]

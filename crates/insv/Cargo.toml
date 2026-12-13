@@ -4,6 +4,7 @@ description = "Clean-room Insta360 INSV trailer demuxer (metadata and lens calib
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 
 [lints]

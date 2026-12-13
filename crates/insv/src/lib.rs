@@ -260,8 +260,10 @@ pub fn parse(src: &dyn ByteSource) -> Result<Option<Meta>> {
         return Ok(None);
     }
     let meta_pos = len - meta_size;
-    let Some(info) = info_payload(src, meta_pos, len)? else {
-        return Ok(None);
+    let info = match info_payload(src, meta_pos, len) {
+        Ok(Some(info)) => info,
+        Ok(None) | Err(Error::Invalid(_)) => return Ok(None),
+        Err(err) => return Err(err),
     };
     Ok(Some(meta_from_protobuf(&info)))
 }
@@ -321,7 +323,7 @@ fn index_payload(src: &dyn ByteSource, meta_pos: u64) -> Result<Option<Vec<u8>>>
         if hdr[1] == 0 {
             let idx = read(src, payload, size)?;
             for e in idx.as_chunks::<10>().0 {
-                if e[0] == 1 {
+                if e[0] == 1 && e[1] == 1 {
                     let (sz, off) = (i32_at(e, 2), i32_at(e, 6));
                     let (Some(sz), Some(off)) = (usize::try_from(sz).ok(), u64::try_from(off).ok()) else {
                         continue;
@@ -559,6 +561,16 @@ mod tests {
         let meta_size = (b.len() - meta_start as usize + 72) as i32;
         b.extend_from_slice(&head(meta_size, 3));
         b
+    }
+
+    #[test]
+    fn unsupported_indexed_info_and_oversized_payload_are_not_matches() {
+        let mut b = file_with(&pb_str(2, "Insta360 X4"));
+        let entry = b.len() - HEADER_SIZE as usize - 6 - 10;
+        b[entry + 1] = 2;
+        assert!(matches!(parse(&b), Ok(None)));
+        let oversized = file_with(&vec![0; 4 * 1024 * 1024 + 1]);
+        assert!(matches!(parse(&oversized), Ok(None)));
     }
 
     #[test]
