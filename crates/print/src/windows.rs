@@ -14,6 +14,8 @@
 
 use std::borrow::Cow;
 use std::io::Write as _;
+use std::os::windows::process::CommandExt as _;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use winprint::printer::{DxgiPrintContextError, GdiPdfPrinter, GdiPdfPrinterError, JobStatus, PrinterDevice, WinPdfPrinter, WinPdfPrinterError};
@@ -22,6 +24,7 @@ use winprint::ticket::{
     FeatureOptionPack as _, FeatureOptionPackWithPredefined as _, PageMediaSize, PrintCapabilities, PrintTicket, PrintTicketBuilder,
 };
 
+use crate::postscript;
 use crate::sheets::{self, Fit, SAME};
 use crate::submission::{Failure, JobId, NativeStatus, Outcome, Receipt};
 use crate::ticket::{self, Paper};
@@ -569,6 +572,100 @@ fn imageable_margin(device: &PrinterDevice, ticket: &PrintTicket) -> f64 {
 
 /// Sample only the queue already selected for this submission. The same device supplies the
 /// ticket and receives every copy, even if the Windows default printer changes meanwhile.
+/// Ghostscript's console program: the newest installed under `%ProgramFiles%\gs`, where its
+/// installer puts it.
+fn ghostscript() -> Option<PathBuf> {
+    let root = std::env::var_os("ProgramFiles")?;
+    let folders = std::fs::read_dir(Path::new(&root).join("gs")).ok()?.filter_map(|e| e.ok().map(|e| e.path()));
+    postscript::newest_ghostscript(folders, Path::is_file)
+}
+
+/// A job ready for the PostScript route ([`postscript`]).
+struct PostScriptRoute {
+    settings: rgb::DevMode,
+    /// Each sheet's EPS, in order.
+    eps: Vec<Vec<u8>>,
+    /// Where each sheet goes on the paper ([`postscript::sheet_box`]).
+    rect: (f64, f64, f64, f64),
+}
+
+/// Prepares the PostScript route for `pdf`, whose `count` sheets are each `sheet` points:
+/// `Ok(None)` when it doesn't apply (no Ghostscript, a driver that doesn't take PostScript,
+/// settings that don't convert, Ghostscript failing or too slow, EPS past the transport's limits),
+/// and the job goes to XPS. Runs before anything is sent; a job cancelled meanwhile stops
+/// Ghostscript and returns the cancellation. The driver gets the validated ticket's settings as
+/// its DEVMODE and makes the copies.
+#[allow(clippy::too_many_arguments)]
+fn postscript_route(
+    device: &PrinterDevice,
+    ticket: &PrintTicket,
+    job: &Job,
+    pdf: &[u8],
+    dir: &Path,
+    sheet: (f64, f64),
+    count: usize,
+    cancel: &Cancel,
+) -> Result<Option<PostScriptRoute>, Error> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Some(program) = ghostscript() else { return Ok(None) };
+    let skip = |why: String| {
+        log::info!("Printing through XPS, not PostScript: {why}");
+        Ok(None)
+    };
+    let converted = {
+        let _provider = print_ticket_provider();
+        ticket.to_dev_mode(device)
+    };
+    let Some(settings) = converted.ok().and_then(crate::whole_dev_mode).and_then(|b| rgb::DevMode::from_bytes(b).ok()) else {
+        return skip("the job's settings did not convert to a DEVMODE".into());
+    };
+    match rgb::postscript_passthrough(device.name(), Some(&settings)) {
+        Ok(true) => {}
+        Ok(false) => return Ok(None),
+        Err(e) => return skip(format!("the driver could not be asked whether it takes PostScript: {e}")),
+    }
+    let input = dir.join("postscript-input.pdf");
+    if let Err(e) = std::fs::write(&input, pdf) {
+        return skip(format!("the job could not be written for Ghostscript: {e}"));
+    }
+    let spawned = std::process::Command::new(&program)
+        .args(postscript::ghostscript_args(&input, &dir.join("sheet-%d.eps"), job.grayscale))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    let waited = spawned.map(|mut child| postscript::wait(&mut child, postscript::GHOSTSCRIPT_TIMEOUT, || cancel.check_cancelled().is_err()));
+    let _ = std::fs::remove_file(&input);
+    match waited {
+        Ok(postscript::Waited::Exited(status)) if status.success() => {}
+        Ok(postscript::Waited::Exited(status)) => return skip(format!("Ghostscript failed ({status})")),
+        Ok(postscript::Waited::TimedOut) => return skip("Ghostscript took too long and was stopped".into()),
+        Ok(postscript::Waited::Cancelled) => return cancel.check_cancelled().map(|()| None),
+        Ok(postscript::Waited::Failed(e)) | Err(e) => return skip(format!("Ghostscript could not run: {e}")),
+    }
+    let files: Vec<PathBuf> = (1..=count).map(|i| dir.join(format!("sheet-{i}.eps"))).collect();
+    if dir.join(format!("sheet-{}.eps", count + 1)).exists() {
+        return skip("Ghostscript wrote more sheets than the job has".into());
+    }
+    let sizes: Result<Vec<u64>, _> = files.iter().map(|f| std::fs::metadata(f).map(|m| m.len())).collect();
+    match sizes {
+        Ok(sizes) if postscript::within_limits(&sizes, rgb::MAX_EPS_BYTES, rgb::MAX_POSTSCRIPT_JOB_BYTES) => {}
+        Ok(_) => return skip("the PostScript is larger than the transport takes".into()),
+        Err(e) => return skip(format!("Ghostscript wrote fewer sheets than the job has: {e}")),
+    }
+    let eps = match files.iter().map(std::fs::read).collect::<Result<Vec<_>, _>>() {
+        Ok(eps) => eps,
+        Err(e) => return skip(format!("the PostScript could not be read: {e}")),
+    };
+    let paper = match rgb::page(device.name(), Some(&settings)) {
+        Ok(page) => page.paper,
+        Err(e) => return skip(format!("the paper could not be read from the driver: {e}")),
+    };
+    let rect = postscript::sheet_box(paper, sheet, job.scaling == Scaling::Exact);
+    Ok(Some(PostScriptRoute { settings, eps, rect }))
+}
+
 fn job_with_queue_default<'a>(device: &PrinterDevice, job: &'a Job) -> std::borrow::Cow<'a, Job> {
     crate::dev_mode::with_queue_duplex(job, device.name(), || rgb::default_settings(device.name()).map_err(spool_error), || two_sided(device))
 }
@@ -692,6 +789,14 @@ pub(crate) fn submit_observing(
         if updated.is_none() && !edits.is_empty() {
             updated = Some(read.update(&edits)?);
         }
+        // The PostScript route, prepared (Ghostscript run) while the job can still be cancelled.
+        // Only a job sent as one job on the XPS route, whose driver then makes the copies.
+        let postscript = match path.parent() {
+            Some(dir) if route == Route::Xps && repeat.is_none() && jobs == 1 => {
+                postscript_route(&device, &ticket, job, updated.as_deref().unwrap_or(pdf), dir, paper, count, cancel)?
+            }
+            _ => None,
+        };
         let tiled_pdf = crate::image_tiles::spool_copy(updated.as_deref().unwrap_or(pdf), cancel)?;
         let spool_pdf = crate::font_names::spool_copy(&tiled_pdf);
         // The last point before anything reaches the spooler. Until then the job may wait on a
@@ -705,6 +810,16 @@ pub(crate) fn submit_observing(
         hold(job, HELD_CONVERSION_TITLE);
         ticket.to_dev_mode(&device).map_err(spool_error)?;
         cancel.start_sending()?;
+        if let Some(ps) = postscript {
+            drop(first.take());
+            let target = rgb::PostScriptJob { printer: device.name(), settings: Some(&ps.settings), title: &job.title, output_file: None };
+            let sheets: Vec<_> = ps.eps.iter().map(|eps| rgb::PostScriptSheet { eps, size: paper, rect: ps.rect }).collect();
+            rgb::print_postscript(&target, &sheets, &mut |done| {
+                let _ = sender.send((done, count));
+            })
+            .map_err(|e| Failure::unknown(format!("the PostScript job failed: {e}")))?;
+            return Ok((None, 1, neutral_content_only, None, true));
+        }
         // Written once sending: a cancelled job leaves no copy of the document behind.
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(written)?;
         file.write_all(&spool_pdf).map_err(written)?;
@@ -789,10 +904,10 @@ pub(crate) fn submit_observing(
                 accepted = latest.or(accepted);
             }
         }
-        Ok((repeat, jobs, neutral_content_only, accepted))
+        Ok((repeat, jobs, neutral_content_only, accepted, false))
     });
     drop(dir);
-    let (repeat, jobs, neutral_content_only, accepted) = result?;
+    let (repeat, jobs, neutral_content_only, accepted, postscript) = result?;
     let mut message = match (repeat, jobs) {
         (Some(repeat), _) => {
             let order = if repeat.collate { "collated" } else { "uncollated" };
@@ -803,6 +918,9 @@ pub(crate) fn submit_observing(
     };
     if route == Route::Gdi {
         message.push_str(" as bitmaps through GDI");
+    }
+    if postscript {
+        message.push_str(" as PostScript through the driver");
     }
     if neutral_content_only {
         message.push_str(" in grayscale; the driver kept color mode, so monochrome toner and charging are not guaranteed");

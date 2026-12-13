@@ -3,8 +3,10 @@
 //! `lp` with the job options (copies, collation, duplex, colour). On Windows the printers come
 //! from the spooler and jobs are drawn by the in-box `Windows.Data.Pdf` into the XPS print API
 //! with the options as a PrintTicket, all in this process (`windows.rs`): no PowerShell or other
-//! program is started, so printing works where scripts are locked down. Other platforms report
-//! that printing isn't available yet; the print-ready PDF can still be saved.
+//! program is started, so printing works where scripts are locked down — except an installed
+//! Ghostscript, which turns the sheets into PostScript for a PostScript driver so their colours
+//! print as they are (`postscript.rs`); without it the job prints as before. Other platforms
+//! report that printing isn't available yet; the print-ready PDF can still be saved.
 #![warn(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -28,6 +30,8 @@ pub mod spool;
 pub mod submission;
 
 pub(crate) mod dev_mode;
+#[cfg(any(test, windows))]
+pub(crate) mod postscript;
 #[cfg(any(test, windows))]
 pub(crate) mod progress;
 #[cfg(any(test, windows))]
