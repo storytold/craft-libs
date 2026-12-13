@@ -776,7 +776,7 @@ impl Document {
                 trailer = Some((r, d));
             }
         }
-        for at in xref_streams {
+        for &at in &xref_streams {
             if trailer.as_ref().is_some_and(|((level, p), _)| *level == 2 && *p > at) {
                 continue;
             }
@@ -788,28 +788,37 @@ impl Document {
                 trailer = Some((r, s.dict));
             }
         }
-        // Object bodies that are dictionaries with a /Root: each `/Root` in the file, in the
-        // object whose header comes last before it.
-        let mut root_from = 0;
-        let mut bodies_with_root = Vec::new();
-        while let Some(p) = find(&data, b"/Root", root_from, data.len()) {
-            root_from = p + 5;
-            let header = headers.partition_point(|h| h.3 <= p);
-            if let Some(at) = header.checked_sub(1).and_then(|i| headers.get(i)).and_then(|h| usize::try_from(h.1).ok())
-                && bodies_with_root.last() != Some(&at)
-            {
-                bodies_with_root.push(at);
-            }
-        }
+        // The last `trailer` dictionary or cross-reference stream that carries /Encrypt: a body
+        // chosen below names the root, but the file is still encrypted as that trailer says.
+        let encrypted_by = self.last_trailer_with_encrypt(&data, &xref_streams);
+        let bodies_with_root = bodies_naming_root(&data, &headers);
+        let mut body_won = false;
         for at in bodies_with_root {
             if trailer.as_ref().is_some_and(|((level, p), _)| *level == 2 && *p > at) {
                 continue;
             }
-            if let Ok((_, Object::Dict(d))) = parse_indirect_shared(&data, at, &|_| None, &self.endstreams)
-                && let Some(r) = rank(at, &d)
+            let dict = match parse_indirect_shared(&data, at, &|_| None, &self.endstreams) {
+                Ok((_, Object::Dict(d))) => d,
+                Ok((_, Object::Stream(s))) => s.dict,
+                _ => continue,
+            };
+            if let Some(r) = rank(at, &dict)
                 && trailer.as_ref().is_none_or(|(best, _)| r > *best)
             {
-                trailer = Some((r, d));
+                trailer = Some((r, dict));
+                body_won = true;
+            }
+        }
+        // A body that names the root does not make the file unencrypted: it keeps the /Encrypt
+        // and /ID of the last trailer that has them, so the document still authenticates.
+        if body_won
+            && let (Some((_, t)), Some(enc)) = (trailer.as_mut(), encrypted_by)
+            && !t.contains(b"Encrypt")
+        {
+            for k in [&b"Encrypt"[..], b"ID"] {
+                if let Some(v) = enc.get(k) {
+                    t.set(k.to_vec(), v.clone());
+                }
             }
         }
         let trailer = match trailer {
@@ -858,6 +867,31 @@ impl Document {
             ));
         }
         Ok(())
+    }
+
+    /// The last `trailer` dictionary or cross-reference stream dictionary (at one of
+    /// `xref_streams`) in `data` that carries /Encrypt.
+    fn last_trailer_with_encrypt(&self, data: &Arc<Vec<u8>>, xref_streams: &[usize]) -> Option<Dict> {
+        let mut from = 0;
+        let mut last: Option<(usize, Dict)> = None;
+        while let Some(p) = find(data, b"trailer", from, data.len()) {
+            from = p + 7;
+            if let Ok(Object::Dict(d)) = Lexer::new(data, from).object()
+                && d.contains(b"Encrypt")
+            {
+                last = Some((p, d));
+            }
+        }
+        for &at in xref_streams {
+            if let Ok((_, Object::Stream(s))) = parse_indirect_shared(data, at, &|_| None, &self.endstreams)
+                && s.dict.name(b"Type") == Some(b"XRef")
+                && s.dict.contains(b"Encrypt")
+                && last.as_ref().is_none_or(|(p, _)| *p < at)
+            {
+                last = Some((at, s.dict));
+            }
+        }
+        last.map(|(_, d)| d)
     }
 
     /// For the numbers whose headers carry more than one generation (`shared`: per number, the
@@ -984,6 +1018,54 @@ fn refs_reached(o: &Object, queue: &mut Vec<ObjRef>) {
         }
         other => collect_refs(other, &mut |r| queue.push(r)),
     }
+}
+
+/// The offsets of the object headers whose bodies hold a name that reads `Root` once its `#xx`
+/// escapes are decoded (as the renderer reads names): for each such name in `data`, the object
+/// whose header (of `headers`, in file order) comes last before it.
+fn bodies_naming_root(data: &[u8], headers: &[(u32, u64, u16, usize, i32)]) -> Vec<usize> {
+    let mut bodies = Vec::new();
+    let mut slash = 0;
+    while let Some(i) = data[slash..].iter().position(|&b| b == b'/') {
+        let p = slash + i;
+        slash = p + 1;
+        let token_end = data[slash..].iter().position(|&b| is_whitespace(b) || b"()<>[]{}/%".contains(&b)).map_or(data.len(), |n| slash + n);
+        if !names_root(&data[slash..token_end]) {
+            continue;
+        }
+        let header = headers.partition_point(|h| h.3 <= p);
+        if let Some(at) = header.checked_sub(1).and_then(|i| headers.get(i)).and_then(|h| usize::try_from(h.1).ok())
+            && bodies.last() != Some(&at)
+        {
+            bodies.push(at);
+        }
+    }
+    bodies
+}
+
+/// Whether a name token (the bytes after `/`) reads `Root` once its `#xx` escapes are decoded.
+fn names_root(token: &[u8]) -> bool {
+    if token == b"Root" {
+        return true;
+    }
+    if !token.contains(&b'#') || token.len() > 16 {
+        return false;
+    }
+    let mut decoded = Vec::with_capacity(4);
+    let mut i = 0;
+    while i < token.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if token[i] == b'#'
+            && let (Some(h), Some(l)) = (token.get(i + 1).copied().and_then(hex), token.get(i + 2).copied().and_then(hex))
+        {
+            decoded.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            decoded.push(token[i]);
+            i += 1;
+        }
+    }
+    decoded == b"Root"
 }
 
 /// For a classic table at `at` whose first subsection is `0 N` and opens with an in-use row

@@ -738,6 +738,10 @@ fn a_rebuilt_index_roots_the_document_where_the_renderer_does() {
         ("", ""),
         // An earlier object names catalog 1; the `trailer` after it names catalog 10.
         ("20 0 obj\n<< /Root 1 0 R >>\nendobj\n", "trailer\n<< /Size 30 /Root 10 0 R >>\n"),
+        // The later object spells the key with an escape, `/R#6fot`, which reads `/Root`.
+        ("trailer\n<< /Size 30 /Root 1 0 R >>\n", "20 0 obj\n<< /R#6fot 10 0 R >>\nendobj\n"),
+        // The later object is a stream (not a cross-reference stream) whose dictionary names it.
+        ("trailer\n<< /Size 30 /Root 1 0 R >>\n", "20 0 obj\n<< /Root 10 0 R /Length 2 >>\nstream\nab\nendstream\nendobj\n"),
     ] {
         let bytes = two_page_trees(between, after);
         assert_eq!(pages_drawn_by_renderer(bytes.clone()), [COVER], "{between:?} {after:?}");
