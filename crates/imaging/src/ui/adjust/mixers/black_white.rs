@@ -1,12 +1,14 @@
 //! Black & White: its value and editor.
 
-use craft_theme::Srgba;
+use craft_theme::{Hsb, Srgba};
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Checkbox, Swatch};
 use craft_ui::contract::{Bind, EditResponse, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::layout_components::Row;
+use craft_ui::runtime::env::with_env;
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::requests::ColorRequest;
+use craft_ui::style::DataColor;
 use egui::Ui;
 
 use crate::ui::adjust::sliders::{Run, editor_group, lifted, read, words};
@@ -91,6 +93,8 @@ impl std::ops::Deref for BlackWhiteOutput {
 ///   reset restores that row's default.
 /// - Tint is a check box with a well that asks for a colour through [`BlackWhiteOutput::pick_color`]; the well is
 ///   off while Tint is.
+/// - Hue and Saturation show the tint's encoded-sRGB HSB components, rounded to whole degrees/percent.
+///   Edits preserve its brightness and alpha; both rows are disabled while Tint is off.
 /// - Auto reports `auto`; Default sets the six default weights as one `Set`.
 #[must_use = "show the editor with `show`"]
 #[derive(Pattern)]
@@ -145,6 +149,27 @@ impl<'a> BlackWhiteEditor<'a> {
             if reset {
                 run.set(cx, &words.default_button, BlackWhite { weights: BlackWhite::DEFAULT_WEIGHTS, ..now });
             }
+            let hsb = now.tint_color.to_hsb();
+            let hue = AdjustField::new("tintHue", words.hue.clone(), 0.0..=359.0, 42.0)
+                .unit_kind(UnitKind::Degrees)
+                .track(AdjustTrack::Colors(crate::ui::adjust::hue_saturation::hue_stops(7)));
+            let saturation = AdjustField::new("tintSaturation", words.saturation.clone(), 0.0..=100.0, 20.0)
+                .unit_kind(UnitKind::Percent)
+                .track(AdjustTrack::Colors([0.0, 1.0].map(|s| DataColor::new(Srgba::from_hsb(Hsb { s, ..hsb }).into())).to_vec()));
+            with_env(
+                ui,
+                |scope| scope.enabled = Some(now.tint),
+                |ui| {
+                    run.slider_row(ui, cx, &hue, f64::from(hsb.h).round().clamp(0.0, 359.0), |now, h| {
+                        let hsb = now.tint_color.to_hsb();
+                        BlackWhite { tint_color: Srgba::from_hsb(Hsb { h: h as f32, ..hsb }).with_alpha(now.tint_color.a), ..*now }
+                    });
+                    run.slider_row(ui, cx, &saturation, f64::from(hsb.s * 100.0).round(), |now, s| {
+                        let hsb = now.tint_color.to_hsb();
+                        BlackWhite { tint_color: Srgba::from_hsb(Hsb { s: (s / 100.0) as f32, ..hsb }).with_alpha(now.tint_color.a), ..*now }
+                    });
+                },
+            );
             cx.memory::<BlackWhiteMemory>().began = run.began();
             out = Some((run.finish(), pick_color, auto));
         });
