@@ -251,3 +251,49 @@ fn pyramid_levels_and_bigtiff_follow_the_order() {
         }
     }
 }
+
+/// Every directory of a BigTIFF, and every LONG8 value stored outside one, starts on an 8-byte
+/// boundary, as BigTIFF readers expect, after the rewrite too.
+#[test]
+fn a_rewritten_bigtiff_keeps_directories_and_long8_values_on_8_bytes() {
+    // An odd width gives strips of odd sizes, so nothing lands on 8 bytes by chance.
+    let img = synth(301, 201, ChannelLayout::Rgb, SampleType::U8, 5, 0.3);
+    // Only the rewritten files: the machine's own order, interleaved, is the `tiff` encoder's
+    // output as it is.
+    let rewritten =
+        ORDERS.into_iter().filter(|&(order, pixels)| pixels == TiffPixelOrder::PerChannel || order.is_little() != tiff_writes_little_endian());
+    for (order, pixels) in rewritten {
+        for compression in COMPRESSIONS {
+            let case = format!("{order:?} {pixels:?} {compression:?}");
+            let o = EncodeOptions { tiff_bigtiff: true, tiff_pyramid: true, ..opts(order, pixels, compression) };
+            let b = encode(&img, Format::Tiff, &o).unwrap();
+            let little = b.starts_with(b"II");
+            let u16_at = |at: usize| {
+                let v: [u8; 2] = b[at..at + 2].try_into().unwrap();
+                if little { u16::from_le_bytes(v) } else { u16::from_be_bytes(v) }
+            };
+            let u64_at = |at: usize| {
+                let v: [u8; 8] = b[at..at + 8].try_into().unwrap();
+                (if little { u64::from_le_bytes(v) } else { u64::from_be_bytes(v) }) as usize
+            };
+            assert_eq!(u16_at(2), 43, "{case}");
+            let mut dirs = 0;
+            let mut at = u64_at(8);
+            while at != 0 {
+                assert_eq!(at % 8, 0, "{case}: directory at {at}");
+                let entries = u64_at(at);
+                for i in 0..entries {
+                    let e = at + 8 + i * 20;
+                    let (ty, count) = (u16_at(e + 2), u64_at(e + 4));
+                    if ty == 16 && count > 1 {
+                        let value = u64_at(e + 12);
+                        assert_eq!(value % 8, 0, "{case}: tag {} values at {value}", u16_at(e));
+                    }
+                }
+                dirs += 1;
+                at = u64_at(at + 8 + entries * 20);
+            }
+            assert!(dirs > 1, "{case}: the pyramid has levels");
+        }
+    }
+}

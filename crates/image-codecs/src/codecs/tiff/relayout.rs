@@ -109,11 +109,12 @@ impl Out {
         self.buf.len() as u64
     }
 
-    /// Values and directories start on a word boundary (TIFF 6.0 §2).
+    /// Values and directories start on a word boundary (TIFF 6.0 §2); in a BigTIFF, on an 8-byte
+    /// one, as its directories and LONG8 values are aligned.
     fn align(&mut self) {
-        if self.buf.len() % 2 == 1 {
-            self.buf.push(0);
-        }
+        let to = if self.big { 8 } else { 2 };
+        let pad = (to - self.buf.len() % to) % to;
+        self.buf.extend(std::iter::repeat_n(0u8, pad));
     }
 
     /// Overwrites the offset field at `at` (written as 0 by [`Self::word`]) with `v`.
