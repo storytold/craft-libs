@@ -2431,8 +2431,8 @@ fn selected_info_readouts_replace_both_pointer_and_sampler_colors() {
         };
         let pointers = pair(Some("50%"), Some("50%"));
         let samplers = [
-            InfoSamplerRows { number: 4, position: ["11", "12"].map(Label::from), colors: pair(Some("100%"), Some("100%")) },
-            InfoSamplerRows { number: 7, position: ["21", "22"].map(Label::from), colors: pair(None, None) },
+            InfoSamplerRows::new(4, ["11", "12"].map(Label::from), pair(Some("100%"), Some("100%"))),
+            InfoSamplerRows::new(7, ["21", "22"].map(Label::from), pair(None, None)),
         ];
         let legacy = [(SamplerReadout::from_values(9, [1, 2], [5; 3], [0; 4]), ["1", "2"].map(Label::from))];
         let readings = InfoReadings::new().document(Some([32, 48])).measure(Some(InfoMeasure::line("30°", "10 px"))).samplers(&legacy);
@@ -2466,7 +2466,7 @@ fn info_tool_measurements_only_override_the_pointer_readouts() {
     ] {
         let mut fixture = Fixture::new(move |ui| {
             let rows = |v| InfoColorRows::Columns([vec![(Label::from("Opacity"), Some(Label::from(v)))], vec![]]);
-            let sampler = InfoSamplerRows { number: 8, position: ["4", "8"].map(Label::from), colors: rows("61%") };
+            let sampler = InfoSamplerRows::new(8, ["4", "8"].map(Label::from), rows("61%"));
             let readings = InfoReadings::new()
                 .document(Some([32, 48]))
                 .document_sizes(Some(InfoDocumentSizes::new("3 KB", "6 KB")))
@@ -2496,8 +2496,7 @@ fn stacked_info_readouts_keep_named_channels_and_units_in_order() {
         let channel = |value| vec![(Label::from(SPOT), Some(Label::from(value))), (Label::from("Alpha"), Some(Label::from("9%")))];
         let hue = |value| vec![(Label::from("H"), Some(Label::from(value)))];
         let pointer = InfoColorRows::Stacked([channel("37%"), hue("210°")]);
-        let sampler =
-            InfoSamplerRows { number: 3, position: ["8", "9"].map(Label::from), colors: InfoColorRows::Stacked([hue("42°"), channel("81%")]) };
+        let sampler = InfoSamplerRows::new(3, ["8", "9"].map(Label::from), InfoColorRows::Stacked([hue("42°"), channel("81%")]));
         let readings = InfoReadings::new().document(Some([320, 240]));
         let _ = InfoPanel::new("Info", &readings).color_rows(&pointer, &[sampler]).show(ui);
     });

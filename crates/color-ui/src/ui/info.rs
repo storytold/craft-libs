@@ -107,6 +107,7 @@ pub enum InfoColorRows {
 
 /// A numbered sampler and its position stay with their readouts even when a colour is missing.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct InfoSamplerRows {
     /// The visible sampler number.
     pub number: usize,
@@ -114,6 +115,13 @@ pub struct InfoSamplerRows {
     pub position: [Label; 2],
     /// The two readouts for this point.
     pub colors: InfoColorRows,
+}
+
+impl InfoSamplerRows {
+    /// Keep the host's sampler number and ruler coordinates with both readouts, even when a value is missing.
+    pub const fn new(number: usize, position: [Label; 2], colors: InfoColorRows) -> Self {
+        Self { number, position, colors }
+    }
 }
 
 /// A tool's measure, with its values formatted by the app.
