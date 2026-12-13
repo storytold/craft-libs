@@ -100,10 +100,12 @@ mod tests {
         for mode in [Mode::Default, Mode::Dx12, Mode::OpenGl] {
             let mut setup = WgpuSetupCreateNew::without_display_handle();
             configure(&mut setup, mode, None);
-            assert_eq!(setup.instance_descriptor.backends.contains(Backends::GL), mode == Mode::OpenGl);
-            if mode == Mode::OpenGl {
-                assert_eq!(setup.instance_descriptor.backends, Backends::GL);
-            }
+            let expected = match mode {
+                Mode::Default => Backends::VULKAN | Backends::DX12,
+                Mode::Dx12 => Backends::DX12,
+                _ => Backends::GL,
+            };
+            assert_eq!(setup.instance_descriptor.backends, expected);
             assert!(setup.native_adapter_selector.is_some());
         }
         let mut warp = AdapterInfo::new(DeviceType::Cpu, Backend::Dx12);

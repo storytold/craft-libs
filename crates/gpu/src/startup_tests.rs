@@ -24,7 +24,8 @@ fn no_mode_validates_indirect_calls() {
 fn fallback_modes_leave_out_the_crashing_backends() {
     let mut dx = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     apply(&mut dx, Mode::Dx12);
-    assert!(!dx.instance_descriptor.backends.intersects(Backends::GL | Backends::VULKAN));
+    let expected = if cfg!(all(windows, not(target_arch = "x86"))) { Backends::from_env().unwrap_or(Backends::DX12) } else { Backends::DX12 };
+    assert_eq!(dx.instance_descriptor.backends, expected);
     let mut soft = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     apply(&mut soft, Mode::Software);
     if cfg!(windows) {
