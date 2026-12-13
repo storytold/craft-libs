@@ -608,6 +608,19 @@ fn completed_after(spool: &Path, kept: &[std::ffi::OsString], completed: u32) ->
     Ok(paths.into_iter().filter(|path| path.file_name().is_none_or(|name| !kept.iter().any(|k| k == name))).collect())
 }
 
+/// Read `paths` one at a time after the files already kept: a file that cannot be read is left out, so the files after
+/// it are still read, each within the same limits. The first failure is returned once every file was tried.
+fn read_each(paths: Vec<std::path::PathBuf>, root: &Path, scan: &mut WindowsScan) -> Result<(), ScanError> {
+    let mut first = Ok(());
+    for path in paths {
+        let kept: Vec<_> = scan.files.iter().map(|(name, _)| Ok(root.join(name))).collect();
+        if let Err(error) = read_files(kept.into_iter().chain([Ok(path)]), root, scan) {
+            first = first.and(Err(error));
+        }
+    }
+    first
+}
+
 fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, String>>, root: &Path, scan: &mut WindowsScan) -> Result<(), ScanError> {
     let order: Vec<_> = scan.files.iter().map(|(name, _)| name.clone()).collect();
     let mut remaining = 512u64 * 1024 * 1024 - scan.files.iter().map(|(_, data)| data.len() as u64).sum::<u64>();
@@ -704,7 +717,7 @@ impl WindowsScan {
         self.failure = Some(error.kind());
         self.warning = Some(match recovery {
             Ok(()) => error.to_string(),
-            Err(detail) => format!("{error}. {detail}"),
+            Err(detail) => crate::error::joined(error.message(), detail.message()),
         });
     }
 
@@ -735,12 +748,17 @@ fn lost(
 ) -> Result<WindowsScan, ScanError> {
     // The completed files are held before the stop, as the driver may remove its files once cancelled; where links
     // cannot be made, they are read before it, as on the ordinary stop (`stop_keeping_completed`).
-    let (held, read_first) = match hold(root, completed()) {
-        Ok(held) => (Some(held), Ok(())),
-        Err(_) => (
-            None,
-            completed_paths(root, completed()).map_err(ScanError::from).and_then(|paths| read_files(paths.into_iter().map(Ok), root, &mut scan)),
-        ),
+    // The names of the files listed as completed before the stop, whether or not they could be read: they count
+    // toward the completed total when the files the stop completed are chosen.
+    let (held, read_first, listed) = match hold(root, completed()) {
+        Ok(held) => (Some(held), Ok(()), Vec::new()),
+        Err(_) => match completed_paths(root, completed()) {
+            Ok(paths) => {
+                let listed = paths.iter().filter_map(|path| path.file_name().map(std::ffi::OsStr::to_os_string)).collect();
+                (None, read_each(paths, root, &mut scan), listed)
+            }
+            Err(error) => (None, Err(ScanError::from(error)), Vec::new()),
+        },
     };
     let confirmed = stop();
     let reason = describe(error);
@@ -754,15 +772,12 @@ fn lost(
         None => {
             // The pages read before the stop keep their place; those the device finished during it follow, even when
             // the read before the stop failed. Its reason is kept, and a different one from the later read is added.
-            let saved: Vec<std::ffi::OsString> = scan.files.iter().map(|(name, _)| name.into()).collect();
-            let after = completed_after(root, &saved, completed())
-                .map_err(ScanError::from)
-                .and_then(|more| read_files(saved.iter().map(|name| Ok(root.join(name))).chain(more.into_iter().map(Ok)), root, &mut scan));
+            let after = completed_after(root, &listed, completed()).map_err(ScanError::from).and_then(|more| read_each(more, root, &mut scan));
             let recovery = match (read_first, after) {
                 (Ok(()), after) => after,
                 (Err(first), Ok(())) => Err(first),
                 (Err(first), Err(later)) if later.message() == first.message() => Err(first),
-                (Err(first), Err(later)) => Err(ScanError::new(first.kind(), format!("{} {}", first.message(), later.message()))),
+                (Err(first), Err(later)) => Err(ScanError::new(first.kind(), crate::error::joined(first.message(), later.message()))),
             };
             scan.failed_with(&error, recovery);
         }
@@ -2007,6 +2022,88 @@ mod tests {
         assert_eq!(kept.files, [("page-2.png".to_owned(), vec![4, 5, 6])]);
         let warning = kept.warning.unwrap_or_default();
         assert!(warning.contains("data limit"), "the first page's failure is not said: {warning}");
+    }
+
+    /// A spool file holding `bytes`, or `len` zero bytes when `bytes` is empty, created `second` seconds into the
+    /// scan, so the order the driver completed the files in does not rest on how fast the test wrote them.
+    fn spool_file(root: &Path, name: &str, bytes: &[u8], len: u64, second: u64) {
+        use std::os::windows::fs::FileTimesExt;
+        let path = root.join(name);
+        fs::write(&path, bytes).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        if bytes.is_empty() {
+            file.set_len(len).unwrap();
+        }
+        let start = std::time::SystemTime::now() - Duration::from_secs(600);
+        file.set_times(fs::FileTimes::new().set_created(start + Duration::from_secs(second))).unwrap();
+    }
+
+    fn feeder_scan() -> WindowsScan {
+        WindowsScan { files: Vec::new(), pdf: false, dpi: 300.0, deskew: Deskew::Unavailable, source: Source::Feeder, warning: None, failure: None }
+    }
+
+    #[test]
+    fn a_completed_file_that_could_not_be_read_still_counts_when_the_stops_files_are_chosen() {
+        let offline = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // A first page over the per-file limit. The stop removes it and the device completes a second page; a third,
+        // still being written, is in the spool too.
+        spool_file(&root, "page-1.png", &[], 129 * 1024 * 1024, 0);
+        let no_links = |_: &Path, _: u32| Err::<HeldFiles, _>("hard links are not supported".to_owned());
+        let completed = std::cell::Cell::new(1);
+        let stop = || {
+            fs::remove_file(root.join("page-1.png")).unwrap();
+            spool_file(&root, "page-2.png", &[4, 5, 6], 0, 1);
+            spool_file(&root, "page-3.png", &[7], 0, 2);
+            completed.set(2);
+            true
+        };
+        let kept = lost(feeder_scan(), &root, no_links, || completed.get(), &offline, stop, |_| {}).expect("the completed page is kept");
+        assert_eq!(kept.files, [("page-2.png".to_owned(), vec![4, 5, 6])], "an unfinished file was taken for a completed one");
+    }
+
+    #[test]
+    fn a_completed_file_that_cannot_be_read_does_not_keep_the_files_after_it_from_being_recovered() {
+        let offline = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // A first page over the per-file limit and a second one that reads, both completed before the stop; the stop
+        // leaves both in the spool, and the device completes a third page.
+        spool_file(&root, "page-1.png", &[], 129 * 1024 * 1024, 0);
+        spool_file(&root, "page-2.png", &[1, 2, 3], 0, 1);
+        let no_links = |_: &Path, _: u32| Err::<HeldFiles, _>("hard links are not supported".to_owned());
+        let completed = std::cell::Cell::new(2);
+        let stop = || {
+            spool_file(&root, "page-3.png", &[4, 5, 6], 0, 2);
+            completed.set(3);
+            true
+        };
+        let kept = lost(feeder_scan(), &root, no_links, || completed.get(), &offline, stop, |_| {}).expect("the readable pages are kept");
+        let names: Vec<_> = kept.files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["page-2.png", "page-3.png"], "a page after the unreadable one was dropped");
+        let warning = kept.warning.unwrap_or_default();
+        assert!(warning.contains("data limit"), "the unreadable page's failure is not said: {warning}");
+    }
+
+    #[test]
+    fn a_failed_scans_warning_joins_its_reason_and_the_recovery_detail_as_two_sentences() {
+        let scan = || WindowsScan {
+            files: Vec::new(),
+            pdf: false,
+            dpi: 300.0,
+            deskew: Deskew::Unavailable,
+            source: Source::Feeder,
+            warning: None,
+            failure: None,
+        };
+        let detail = || Err(ScanError::new(ErrorKind::Limit, "The scan reached the data limit."));
+        for reason in ["The scanner is not connected or is turned off.", "The scanner is not connected or is turned off"] {
+            let mut failed = scan();
+            failed.failed_with(&ScanError::new(ErrorKind::Offline, reason), detail());
+            let warning = failed.warning.unwrap_or_default();
+            assert!(warning.contains("turned off. The scan reached"), "the two sentences are not joined by one period: {warning}");
+        }
     }
 
     #[test]

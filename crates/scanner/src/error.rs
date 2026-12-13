@@ -60,6 +60,12 @@ impl ScanError {
     }
 }
 
+/// Two messages as one text: `first` gets a closing period only when it does not already end a sentence.
+pub(crate) fn joined(first: &str, then: &str) -> String {
+    let first = first.trim_end();
+    if first.ends_with(['.', '!', '?']) { format!("{first} {then}") } else { format!("{first}. {then}") }
+}
+
 impl fmt::Display for ScanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)

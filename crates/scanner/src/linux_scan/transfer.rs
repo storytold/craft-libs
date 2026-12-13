@@ -44,7 +44,7 @@ pub struct SaneScan {
 impl SaneScan {
     fn warn(&mut self, message: String) {
         self.warning = Some(match self.warning.take() {
-            Some(reason) => format!("{reason}. {message}"),
+            Some(reason) => crate::error::joined(&reason, &message),
             None => message,
         });
     }
@@ -874,6 +874,17 @@ mod tests {
         assert_eq!(scan.warning.as_deref(), Some("Scan cancelled."));
         let pid = fs::read_to_string(&helper_pid).expect("the helper started").trim().to_owned();
         assert!(!super::super::process::tests::still_runs(&pid), "helper {pid} still runs after a cancelled scan");
+    }
+
+    #[test]
+    fn a_second_warning_follows_the_first_as_its_own_sentence() {
+        for first in ["Scan cancelled.", "Scan cancelled"] {
+            let mut scan =
+                SaneScan { files: Vec::new(), dpi: 300.0, warning: Some(first.into()), deskew: Deskew::Unavailable, source: Source::Feeder };
+            scan.warn("The driver kept straightening on.".into());
+            let warning = scan.warning.unwrap_or_default();
+            assert!(warning.contains("cancelled. The driver"), "the two warnings are not joined by one period: {warning}");
+        }
     }
 
     #[test]

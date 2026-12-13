@@ -665,8 +665,10 @@ Breaking (migrate as shown):
 - An automatic eSCL scan whose feeder is emptied after the status read scans the glass under the same job lease.
   This covers both a feeder job the scanner refuses and one it takes and then finds empty before a first page,
   once that job's release is confirmed. A resting or busy scanner is not asked its status first, and a scan
-  cancelled before it starts asks nothing. A cancel heard once after an empty feeder's job is released both keeps
-  the glass job from starting and is reported. A feeder job that counted scanned images but sent none, or that fails
+  cancelled before it starts asks nothing. A cancel heard once, by any check of the scan, the release monitor's
+  and the background status reads' included, counts for the rest of it: after a feeder refusal or an empty feeder's
+  release it both keeps the glass job from starting and is reported. A document request that fails after documents
+  arrived names the scanner's answer in `warning`. A feeder job that counted scanned images but sent none, or that fails
   while still processing, is an error, not an empty feeder, so no glass job follows it; an image only the background
   status read heard counts too, and a scan that kept a PDF before a later page failed is not said to have sent no
   document. Neither is a job creation the scanner did not confirm, such as a redirect, or a
@@ -687,8 +689,10 @@ Breaking (migrate as shown):
   image count counts. With it unknown, a count that may mean every page or one document missing keeps the PDFs and
   says in `warning` that the scan could not be confirmed complete; a cancel at the end adds to that warning
   rather than replacing it. A count of documents is checked with or without a PDF inspector. Only the finished job's
-  own count confirms what arrived; a count read while the job was still processing does not. A finished job that
-  gives no count, after a larger one was heard while it ran, says that pages may be missing.
+  own count confirms what arrived; a count read while the job was still processing does not. A count heard while
+  the job ran, by the background status reads too, that is larger than what arrived and than the finished job's own
+  count says that pages may be missing, however the transfer ended; more PDFs than it counted is no shortfall, and
+  with the unit unknown a count that only one reading leaves short is a warning.
 - `Capabilities::resolutions_complete` says whether `resolutions` is the whole offer. An automatic source compares
   every resolution range of the glass with the feeder's, within a bounded amount of work. Past that bound the list
   may be missing values, and this returns `false` instead of the list silently coming back short. A resolution list
@@ -722,7 +726,9 @@ Breaking (migrate as shown):
   bytes of a job that finished before its first progress sample. A job Windows loses track of on a volume without
   hard links has its completed pages read before it is stopped, and the pages finished during a stop are counted
   against the completed total, so an unfinished file is not taken for one. They are kept even when a page could not
-  be read before the stop, whose reason stays in `warning`.
+  be read before the stop, whose reason stays in `warning`; a completed file that cannot be read no longer keeps the
+  files after it from being read, and still counts when the files the stop completed are chosen. A warning that joins two messages, on Windows or
+  Linux, shows one period between them.
 - A SANE driver that cannot open a device another program took fails as `Busy`. Resolution axes that share a
   grid but none of its offered values still offer resolutions both accept. A read-only deskew option is never sent,
   but is read back, so a driver that keeps straightening on reports `Deskew::StillOn`, and one that reads on when
