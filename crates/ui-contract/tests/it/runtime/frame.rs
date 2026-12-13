@@ -59,6 +59,32 @@ fn one_press_per_pass_and_a_discard_pass_gets_no_held_events() {
     assert_eq!(run(&mut frames, vec![], false), vec![Vec::<&str>::new()]);
 }
 
+/// The system's modal takes new input and any interaction a previous frame deferred. Key and pointer releases
+/// still reach the app, and closing the modal never replays the buttons that were pressed while it was open.
+#[trial]
+fn an_external_modal_discards_new_and_deferred_input() {
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+
+    let mut frames = Frames::new();
+    let mut run = |open, events| {
+        set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(open));
+        let mut seen = Vec::new();
+        frames.frame_without_input(events, |ui| {
+            seen = kinds(&ui.input(|i| i.events.clone()));
+        });
+        seen
+    };
+    assert_eq!(run(false, vec![press(true), press(false), press(true)]), ["press"]);
+    assert_eq!(
+        run(true, vec![Event::PointerMoved(AT), Event::Text("held by the dialog".to_owned()), Event::Zoom(1.1), press(true)]),
+        ["release", "move"],
+        "only release and position updates reach the app"
+    );
+    assert!(run(false, vec![]).is_empty(), "the modal's presses and text are never delivered later");
+    assert_eq!(run(false, vec![press(true)]), ["press"], "normal input resumes when the dialog closes");
+}
+
 /// Pass-local state: inside a pass the pipeline looks up no service in context data per run, and each run reaches the
 /// pass state and the pass's facts through its component tree's binding, so a settled pass of forty command-bound
 /// leaves (each registers the command it shows, a per-viewport record) makes as many lookups and unbound reads as one

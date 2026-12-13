@@ -71,6 +71,11 @@ impl HeldInput {
         self.events = events;
     }
 
+    /// The modal holds the interactions a preceding frame deferred, but the app must still see releases.
+    pub(crate) fn keep_under_external_modal(&mut self) {
+        self.events.retain(|event| kept_under_external_modal(&event.event));
+    }
+
     /// Gives the events this frame's input hook held the frame's input time `now`, which the begin hook reads.
     pub(crate) fn stamp(&mut self, now: f64) {
         for arrived in &mut self.events {
@@ -115,6 +120,22 @@ impl HeldInput {
             })
             .collect()
     }
+}
+
+/// A system modal consumes interactions. Position updates and releases keep the old input state from getting stuck.
+pub(crate) fn kept_under_external_modal(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::PointerMoved(_)
+            | Event::PointerGone
+            | Event::PointerButton { pressed: false, .. }
+            | Event::Key { pressed: false, .. }
+            | Event::ModifiersChanged(_)
+            | Event::WindowFocused(_)
+            | Event::Ime(egui::ImeEvent::Disabled)
+            | Event::ImeResetCompleted { .. }
+            | Event::ImeResetRetired { .. }
+    )
 }
 
 /// H0: this pass carries at most one pointer press, as its last pointer event. Events after the first press
