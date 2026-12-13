@@ -720,7 +720,11 @@ mod tests {
         let messages = received.clone();
         let save = Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |event: web_sys::CustomEvent| {
             let message = event.detail();
-            messages.borrow_mut().push((get(&message, "saveAs").as_bool(), get(&message, "export").as_bool()));
+            messages.borrow_mut().push((
+                get(&message, "name").as_string().unwrap(),
+                get(&message, "saveAs").as_bool(),
+                get(&message, "export").as_bool(),
+            ));
         });
         canvas.add_event_listener_with_callback("copy-test:save", save.as_ref().unchecked_ref()).unwrap();
         let announce = |fields: &[(&str, JsValue)]| {
@@ -737,7 +741,14 @@ mod tests {
         assert_eq!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy), Some(Ok(())));
         announce(&[("handoff", true.into())]);
         assert!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy).is_none());
-        assert_eq!(*received.borrow(), [(Some(false), Some(false)), (Some(true), Some(false)), (Some(false), Some(true))]);
+        assert_eq!(
+            *received.borrow(),
+            [
+                ("original.pdf".into(), Some(false), Some(false)),
+                ("new.pdf".into(), Some(true), Some(false)),
+                ("copy.pdf".into(), Some(false), Some(true)),
+            ]
+        );
         canvas.remove_event_listener_with_callback("copy-test:save", save.as_ref().unchecked_ref()).unwrap();
         CONNECTED.with(|connected| connected.borrow_mut().take());
     }
