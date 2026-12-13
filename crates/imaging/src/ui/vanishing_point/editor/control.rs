@@ -3,13 +3,14 @@
 //! drags that slide an edge, tear a plane off or set a torn plane's depth.
 
 use craft_behavior::{
-    CancelReason, CursorIcon, HitLevel, HitPriority, HitShape, NavShape, PartKey, PointerButton, PressPhase, PressState, Roving, Sense,
+    AccessAction, CancelReason, CursorIcon, HitLevel, HitPriority, HitShape, NavShape, PartKey, PointerButton, PressPhase, PressState, Roving, Sense,
 };
 use craft_ui::canvas::{NUDGE, NUDGE_FAR, canvas_space};
 use craft_ui::contract::{
-    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, Styled as _,
-    WordSetCx as _,
+    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Numeric, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role,
+    Styled as _, WordSetCx as _,
 };
+use craft_ui::primitives::{ContentPainterCx, FocusKind, FocusRing, PaintShape};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
@@ -152,9 +153,11 @@ impl Component for VanishingPlanes<'_> {
             let corner = frame.apply(craft_behavior::kurbo::Point::new(placed.x1, placed.y1));
             let centre = space.view.to_screen(corner);
             cx.part(SCALE_PASTE.at(0), HitShape::Rect(Rect::from_center_size(centre, Vec2::splat(cx.style.reach))))
-                .sense(Sense::DRAG)
+                .sense(Sense::DRAG | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Handle, u8::MAX))
-                .cursor(CursorIcon::ResizeNwSe);
+                .cursor(CursorIcon::ResizeNwSe)
+                .focusable()
+                .nudges();
         }
         cx.roving(Roving::new(NavShape::Flat).page(Some(1)));
     }
@@ -182,7 +185,19 @@ impl Component for VanishingPlanes<'_> {
             }
         }
         let focused = cx.active_part().filter(|part| part.key == CORNER).and_then(|part| part.index).map(|index| index as usize);
-        let nudge = focused.and_then(|_| cx.intents().take_nudge());
+        let scale_focused = cx.active_part().is_some_and(|part| part.key == SCALE_PASTE);
+        let nudge = (focused.is_some() || scale_focused).then(|| cx.intents().take_nudge()).flatten();
+        let mut scale_adjustments = Vec::new();
+        while let Some(request) = cx.intents().take_access_where(|request| {
+            request.target == Some(SCALE_PASTE.at(0)) && matches!(request.action, AccessAction::Increment | AccessAction::Decrement)
+        }) {
+            match request.action {
+                AccessAction::Increment => scale_adjustments.push(0.01),
+                AccessAction::Decrement => scale_adjustments.push(-0.01),
+                _ => {}
+            }
+        }
+        let set_width = cx.intents().take_set_value_at(SCALE_PASTE.at(0)).filter(|value| value.is_finite());
         self.pass.with(&mut |work| {
             if let Some(press) = scale_press {
                 match press.phase {
@@ -231,6 +246,26 @@ impl Component for VanishingPlanes<'_> {
                     work.gesture = None;
                 }
             }
+            if scale_focused {
+                if let Some((direction, mods)) = nudge {
+                    let step = if mods.shift { 10.0 } else { 1.0 };
+                    let width = work.session.paste.width + f64::from(direction.x + direction.y) * step / 100.0;
+                    work.gesture = Some(next_gesture_id(work.ctx));
+                    work.set_paste_width(width, &words);
+                    work.gesture = None;
+                }
+            }
+            if let Some(value) = set_width {
+                work.gesture = Some(next_gesture_id(work.ctx));
+                work.set_paste_width(value / 100.0, &words);
+                work.gesture = None;
+            }
+            for amount in &scale_adjustments {
+                let width = work.session.paste.width + amount;
+                work.gesture = Some(next_gesture_id(work.ctx));
+                work.set_paste_width(width, &words);
+                work.gesture = None;
+            }
         });
     }
 
@@ -245,6 +280,14 @@ impl Component for VanishingPlanes<'_> {
             if cx.part_if_declared(part).is_some() { cx.resolve_part(part, fill) } else { cx.resolve(fill) }
         };
         draw::paint(&draw, &space.view, &snap, cx.style, &node);
+        if cx.focus_visible() && cx.active_part().is_some_and(|part| part.key == SCALE_PASTE) {
+            let Some((frame, placed)) = snap.scale_paste else { return };
+            let corner = frame.apply(craft_behavior::kurbo::Point::new(placed.x1, placed.y1));
+            let centre = space.view.to_screen(corner);
+            let painter = ui.content_painter(cx);
+            let footprint = PaintShape::Rect(Rect::from_center_size(centre, Vec2::splat(cx.style.reach)), egui::CornerRadius::ZERO);
+            painter.painter.extend(FocusRing::shapes(&cx.style.focus, FocusKind::Halo, &footprint, painter.pixels_per_point()));
+        }
     }
 
     /// A group named by the words, and one node per corner named by its plane and place, valued by its position.
@@ -281,9 +324,10 @@ impl Component for VanishingPlanes<'_> {
         }
         if snap.scale_paste.is_some() {
             let scale_words = cx.words::<ScalePasteWords>();
-            let node = access.node(SCALE_PASTE.at(0), Role::GRAPHICS_OBJECT);
+            let node = access.node(SCALE_PASTE.at(0), Role::SLIDER);
             node.name = Name::Text(scale_words.scale_paste.as_str().to_owned());
             node.description = Some(format!("{}: {:.0}%", words.width.as_str(), snap.paste_width * 100.0));
+            node.numeric = Some(Numeric::new(snap.paste_width * 100.0, 1.0..=1000.0).step(1.0));
         }
     }
 

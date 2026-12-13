@@ -2,7 +2,7 @@
 
 use craft_behavior::Metrics;
 use craft_theme::variant::Tone;
-use craft_ui::style::{ComponentStyle, HandleLook, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, FocusLook, HandleLook, StyleColor, StyleCx};
 
 /// How much of the plane's colour the grid lines keep: they run across the picture, so they are fainter than the
 /// outline.
@@ -24,6 +24,8 @@ pub struct VanishingPointStyle {
     pub(super) slop: f32,
     /// The length of the source cross's arms, from its centre.
     pub(super) arm: f32,
+    /// The keyboard focus ring around a focused resize handle.
+    pub(super) focus: FocusLook,
     pub(super) valid: StyleColor,
     pub(super) questionable: StyleColor,
     pub(super) invalid: StyleColor,
@@ -47,6 +49,7 @@ impl VanishingPointStyle {
             reach: hit.target,
             slop: hit.slop,
             arm: size.handle.md,
+            focus: cx.focus_look(),
             valid: cx.color(colors.accent.solid),
             questionable: cx.tone(Tone::Warn),
             invalid: cx.tone(Tone::Bad),

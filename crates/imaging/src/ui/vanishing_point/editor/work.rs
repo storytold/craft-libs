@@ -499,4 +499,25 @@ impl Work<'_> {
             None,
         )));
     }
+
+    /// Sets Scale Paste's width as one undoable adjustment, preserving the placement anchor.
+    pub fn set_paste_width(&mut self, width: f64, words: &VanishingPointWords) {
+        if !self.editor.scale_paste || self.gesture.is_none() || self.editor.drag.is_some() || !width.is_finite() {
+            return;
+        }
+        let Some(plane) = self.paste_plane().filter(|_| self.paste_placement().is_some()) else { return };
+        let before = self.session.paste;
+        let width = width.clamp(*PASTE_WIDTH.start() / 100.0, *PASTE_WIDTH.end() / 100.0);
+        if width == before.width {
+            return;
+        }
+        self.editor.selected = Some(plane);
+        self.session.paste.width = width;
+        self.editor.events.push(VanishingPointEvent::Paste(EditEvent::set(
+            Mixed::Same(before),
+            self.session.paste,
+            label(words.paste_width_step.as_str()),
+            None,
+        )));
+    }
 }

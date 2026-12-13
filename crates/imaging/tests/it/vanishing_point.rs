@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use craft_behavior::geometry::quad::Homography;
 use craft_behavior::kurbo::Point;
-use craft_behavior::{EditEvent, PixelSize};
+use craft_behavior::{EditEvent, PartKey, PixelSize};
 use craft_imaging::ui::vanishing_point::{
     PlaneCheck, PlaneEdge, StampLimits, TornPlane, VanishingPlane, VanishingPointCommand, VanishingPointEvent, VanishingPointOpen,
     VanishingPointSession, VanishingPointSettings, VanishingPointSource, VanishingPointWorkspace, VanishingPreviewRequest, VanishingScene,
@@ -20,7 +20,7 @@ use craft_ui::contract::Job;
 use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace, HostedWorkspace};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::testing::{AccessActionKind, Fixture, pointer, trial};
 use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Vec2};
 
 /// The layer's size in document pixels.
@@ -325,6 +325,44 @@ fn scale_paste_keeps_its_opposite_corner_and_metric_aspect_and_is_one_cancellabl
     fixture.frame(vec![pointer::moved(handle + Vec2::new(50.0, 35.0))]);
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(session(&app).paste, current, "cancel restores the committed paste");
+}
+
+/// Scale Paste is keyboard reachable and adjustable: arrow and screen-reader increments change the same width
+/// setting as the options field, while preserving the fixed top-left anchor and allowing Tab to leave the stop.
+#[trial]
+fn scale_paste_resize_handle_is_focusable_and_keyboard_adjustable() {
+    let mut input = VanishingPointSession::default();
+    input.planes.push(skewed_plane());
+    input.paste = craft_imaging::ui::vanishing_point::PasteImage::new([0.25, 0.25], 0.5);
+    let (mut fixture, app) = open_with_clipboard(VanishingTool::EditPlane, input, Vec::new(), LIMITS, true, paste_settings());
+    fixture.key(Key::T, Modifiers::COMMAND).settle();
+
+    let handle = fixture.by_label("Scale Paste").expect("the valid paste has a named resize handle");
+    assert!(
+        fixture.by_role(Role::SLIDER).iter().any(|node| fixture.tree().name_of(node.node) == Some("Scale Paste")),
+        "the handle is an adjustable access node"
+    );
+    fixture.access(AccessActionKind::Focus, &handle).settle();
+    assert_eq!(fixture.focused_stop().and_then(|(_, part)| part).map(|part| part.key), Some(PartKey::new("scale-paste")));
+
+    let before = session(&app).paste;
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    let nudged = session(&app).paste;
+    assert!(nudged.width > before.width, "Right increases the paste width");
+    assert_eq!(nudged.at, before.at, "resizing preserves the top-left anchor");
+
+    fixture.access(AccessActionKind::Increment, &handle).settle();
+    assert!(session(&app).paste.width > nudged.width, "the accessibility increment adjusts the same width");
+    fixture.access(AccessActionKind::SetValue(75.0), &handle).settle();
+    assert!((session(&app).paste.width - 0.75).abs() < f64::EPSILON, "the accessible slider can set the width");
+    assert_eq!(session(&app).paste.at, before.at, "setting width preserves the same anchor");
+
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_ne!(
+        fixture.focused_stop().and_then(|(_, part)| part).map(|part| part.key),
+        Some(PartKey::new("scale-paste")),
+        "Tab leaves the resize stop"
+    );
 }
 
 fn session(app: &Rc<RefCell<App>>) -> VanishingPointSession {
