@@ -1153,14 +1153,12 @@ impl<'a> ClipLane<'a> {
                 events.step = Some(LaneStep::Cancel(PressCancel::Removed));
             }
         }
-        if !self.locked {
-            if !self.transitions.is_empty() {
-                events.transitions = self.spans().update(Self::transition_row(lane, look), axis, look, cx);
-                // A span's own secondary click (`TransitionSpanEvents::context`) opens the transition's menu.
-                events.context = events.transitions.context.map(|(id, rect, pointer)| (ContextTarget::Transition(id), rect, pointer));
-            }
-            self.run_lines(cx, axis, look, &geometry, &mut events);
+        if !self.locked && !self.transitions.is_empty() {
+            events.transitions = self.spans().update(Self::transition_row(lane, look), axis, look, cx);
+            // A span's own secondary click (`TransitionSpanEvents::context`) opens the transition's menu.
+            events.context = events.transitions.context.map(|(id, rect, pointer)| (ContextTarget::Transition(id), rect, pointer));
         }
+        self.run_lines(cx, axis, look, &geometry, &mut events);
         self.run_picks(cx, &geometry, &mut events);
         self.run_marquee(cx, &geometry, &mut events);
         self.run_context(cx, &geometry, &mut events);
@@ -1169,11 +1167,11 @@ impl<'a> ClipLane<'a> {
 
     /// The value lines' edits, key menus and passed clicks: a line's edit is the lane's `line` event with its owner, a
     /// key's menu its [`ContextTarget::Key`], and a click the line did not use is the lane's own click pick on what lies
-    /// under the line.
+    /// under the line. On a locked lane, and with a tool that works no lines, a drag that runs ends as cancelled.
     fn run_lines<C: Component>(&self, cx: &mut Cx<'_, C>, axis: &TimeAxis, look: &ClipLook, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
-        if !self.tool.works_lines() {
+        if self.locked || !self.tool.works_lines() {
             // The lines have no parts now, so the release of a drag that runs would not reach it.
-            events.line = value_line::cancel_drag(cx, PressCancel::Removed);
+            events.line = value_line::cancel_drag(cx, PressCancel::Disabled);
             return;
         }
         for (owner, info, band) in self.value_lines(geometry) {

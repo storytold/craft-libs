@@ -36,6 +36,7 @@ struct Model {
     over: Option<(f64, f64)>,
     /// A third clip, without a line, listed after the second, over this time.
     next: Option<(f64, f64)>,
+    locked: bool,
 }
 
 impl Model {
@@ -74,7 +75,7 @@ impl TimelineModel for Model {
             height: self.height,
             depth: 0,
             label: None,
-            locked: Some(false),
+            locked: Some(self.locked),
             targeted: None,
             sync_lock: None,
             enabled: None,
@@ -128,6 +129,7 @@ fn panel() -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
         height: None,
         over: None,
         next: None,
+        locked: false,
     };
     model.redraw();
     let model = Rc::new(RefCell::new(model));
@@ -577,6 +579,54 @@ fn a_level_drag_is_cancelled_when_the_tool_changes_to_one_that_works_no_lines() 
         assert!(committed(&seen.borrow()).is_none(), "and commits nothing");
         seen.borrow_mut().edits.clear();
         seen.borrow_mut().tool = TimelineTool::Selection;
+        fixture.settle();
+        fixture.click_at(from);
+        assert!(line_events(&seen.borrow()).is_empty(), "a still click after the drag by {by:?} changes no level");
+    }
+}
+
+/// The press whose drag a change of tool cancelled does nothing more, also when a tool that works the lines is back
+/// before its release; the next press drags as ever.
+#[trial]
+fn a_press_whose_level_drag_was_cancelled_changes_nothing_when_the_tool_comes_back() {
+    for back in [TimelineTool::Selection, TimelineTool::Pen] {
+        for by in [vec2(0.0, -3.0), vec2(0.0, -12.0)] {
+            let (mut fixture, _, seen) = panel();
+            let from = Place::of(&fixture).at(4.0);
+            fixture.drag_hold_at(from, by);
+            seen.borrow_mut().tool = TimelineTool::Hand;
+            fixture.settle();
+            seen.borrow_mut().edits.clear();
+            seen.borrow_mut().tool = back;
+            fixture.settle();
+            fixture.frame(vec![pointer::moved(from + by * 1.2)]);
+            fixture.release_at(from + by * 1.2);
+            assert!(seen.borrow().edits.is_empty(), "{back:?}, {by:?}: {:?}", seen.borrow().edits);
+            seen.borrow_mut().tool = TimelineTool::Selection;
+            fixture.settle();
+            fixture.drag_hold_at(from, by);
+            fixture.release_at(from + by);
+            assert!(committed(&seen.borrow()).is_some(), "{back:?}, {by:?}: the next press drags the level");
+        }
+    }
+}
+
+#[trial]
+fn a_level_drag_is_cancelled_when_its_track_locks() {
+    for by in [vec2(0.0, -3.0), vec2(0.0, -12.0)] {
+        let (mut fixture, model, seen) = panel();
+        let from = Place::of(&fixture).at(4.0);
+        fixture.drag_hold_at(from, by);
+        assert!(level(&seen.borrow()).is_some(), "premise: the drag by {by:?} runs");
+        seen.borrow_mut().edits.clear();
+        model.borrow_mut().locked = true;
+        fixture.settle();
+        fixture.release_at(from + by);
+        let cancels = line_events(&seen.borrow()).iter().filter(|(_, event)| matches!(event, EditEvent::Cancel { .. })).count();
+        assert_eq!(cancels, 1, "the drag by {by:?} is cancelled once");
+        assert!(committed(&seen.borrow()).is_none(), "and commits nothing");
+        seen.borrow_mut().edits.clear();
+        model.borrow_mut().locked = false;
         fixture.settle();
         fixture.click_at(from);
         assert!(line_events(&seen.borrow()).is_empty(), "a still click after the drag by {by:?} changes no level");
