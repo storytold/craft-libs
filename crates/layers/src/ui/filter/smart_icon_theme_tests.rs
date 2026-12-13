@@ -7,7 +7,7 @@ use craft_layers::ui::options::LayersSettings;
 use craft_layers::ui::panel::LayersPanel;
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, ThumbBadge};
 use craft_theme::{Contrast, Mode};
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, ThemeScope, Tracked};
+use craft_ui::contract::{Bind, ShowContainer as _, ThemeScope, Tracked};
 use craft_ui::layout_components::Stack;
 use craft_ui::list::ThumbSize;
 use craft_ui::runtime::env::Env;
