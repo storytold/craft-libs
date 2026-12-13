@@ -590,6 +590,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         record.synthesized_releases.clear();
         // A lost primary release already ends the press.
         let release = record.buttons_down.contains(&primary) && !lost.contains(&primary) && ((undecorated && resized) || handed_off) && !os_released;
+        let original_events = input.events.len();
         if !lost.is_empty() {
             let at = input
                 .events
@@ -614,6 +615,16 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         if release {
             raw_input::push_release(input, primary, record.last_pos.unwrap_or(Pos2::ZERO));
             record.synthesized_releases.push(primary);
+        }
+        if cancel_press
+            && let Some(last_pointer) = input.events[..original_events].iter().rposition(|event| {
+                matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::PointerGone)
+            })
+            && matches!(input.events[last_pointer], egui::Event::PointerGone)
+        {
+            // End the press before the pointer leaves. A release after a leave puts egui's pointer back in the owner.
+            let synthetic_events = input.events.len() - original_events;
+            input.events[last_pointer..].rotate_right(synthetic_events);
         }
         raw_input::follow_buttons(&input.events, &mut record.buttons_down, &mut record.last_pos);
         // The pointer contact holds only a primary press that reached the window: a release of the press ends the
