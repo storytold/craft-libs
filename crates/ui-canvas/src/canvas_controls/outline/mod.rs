@@ -263,7 +263,7 @@ fn outline_style(cx: &StyleCx<'_>, tone: Option<Tone>) -> OutlineStyle {
 /// The runs of `path` on the screen under `view`, curves flattened: the vertices and whether the run closes. Runs
 /// of one point are dropped. The outline widgets and a tool that paints its own path share this flattening.
 pub fn path_runs(view: &CanvasView, path: &BezPath) -> Vec<(Vec<Pos2>, bool)> {
-    let screen = view.affine() * path.clone();
+    let affine = view.affine();
     let mut out = Vec::new();
     let mut points = Vec::new();
     let end = |out: &mut Vec<_>, points: &mut Vec<Pos2>, closed: bool| {
@@ -273,7 +273,7 @@ pub fn path_runs(view: &CanvasView, path: &BezPath) -> Vec<(Vec<Pos2>, bool)> {
         }
     };
     let (mut start, mut current) = (kurbo::Point::ZERO, kurbo::Point::ZERO);
-    for element in screen.elements().iter().copied() {
+    for element in path.elements().iter().map(|&element| affine * element) {
         match element {
             PathEl::MoveTo(p) => {
                 end(&mut out, &mut points, false);
@@ -295,6 +295,10 @@ pub fn path_runs(view: &CanvasView, path: &BezPath) -> Vec<(Vec<Pos2>, bool)> {
                     if to.is_finite() {
                         points.push(pos2(to.x as f32, to.y as f32));
                     }
+                    continue;
+                }
+                if matches!(segment, PathEl::LineTo(_)) {
+                    points.push(pos2(to.x as f32, to.y as f32));
                     continue;
                 }
                 let extent = hull.iter().fold(Rect::from_points(hull[0], hull[0]), |r, p| r.union_pt(*p));
@@ -357,13 +361,13 @@ fn exceeds_miter_limit(points: &[Pos2]) -> bool {
     previous.dot(first) < min_cos
 }
 
-/// The start point and every point of one drawing segment.
-fn segment_hull(from: kurbo::Point, segment: PathEl) -> Vec<kurbo::Point> {
+/// The start and control points of a drawing segment, repeating its end to fill the array.
+fn segment_hull(from: kurbo::Point, segment: PathEl) -> [kurbo::Point; 4] {
     match segment {
-        PathEl::LineTo(p) => vec![from, p],
-        PathEl::QuadTo(a, p) => vec![from, a, p],
-        PathEl::CurveTo(a, b, p) => vec![from, a, b, p],
-        PathEl::MoveTo(_) | PathEl::ClosePath => vec![from],
+        PathEl::LineTo(p) => [from, p, p, p],
+        PathEl::QuadTo(a, p) => [from, a, p, p],
+        PathEl::CurveTo(a, b, p) => [from, a, b, p],
+        PathEl::MoveTo(_) | PathEl::ClosePath => [from; 4],
     }
 }
 
