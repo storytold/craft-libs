@@ -87,6 +87,8 @@ fn a_saved_dialog_that_reopens_past_its_display_edge_moves_back_onto_it() {
     assert_eq!(place(vec2(600.0, 480.0), pos2(-700.0, 700.0)), Some(pos2(-700.0, 420.0)));
     // A dialog larger than the display keeps its top-left corner on the display.
     assert_eq!(place(vec2(1800.0, 1000.0), pos2(-1000.0, 100.0)), Some(pos2(-1600.0, 0.0)));
+    // A dialog that only touches the display's edge opens over its owner.
+    assert_eq!(place(vec2(600.0, 480.0), pos2(0.0, 120.0)), Some(pos2(-1300.0, 190.0)));
 }
 
 #[cfg(feature = "suite")]

@@ -534,14 +534,14 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
     }
 }
 
-/// On first open put an unplaced dialog on its owner's display (the part of it windows may use) and keep its saved
-/// spot on that display. A saved dialog that lies partly off the display, as when it reopens larger at a larger
-/// interface scale, moves just far enough to show the whole dialog, or its top-left corner when the dialog is larger
-/// than the display. A saved dialog that lies wholly off the display opens over its owner.
+/// On first open, place an unplaced dialog over its owner. Use the display's work area if the platform reports one,
+/// or the whole display otherwise. Keep a saved spot within those bounds. If only part of the saved dialog overlaps
+/// those bounds, move it just far enough to show the whole dialog, or its top-left corner if the dialog is too large.
+/// A saved dialog with no visible overlap opens over its owner.
 pub(crate) fn dialog_position(owner: Option<Rect>, display: Option<Rect>, size: Option<Vec2>, saved: Option<Pos2>) -> Option<Pos2> {
     let (Some(owner), Some(size)) = (owner, size) else { return saved };
     let on_display = |at: Pos2, screen: Rect| at.clamp(screen.min, screen.min.max(screen.max - size));
-    if let Some(p) = saved.filter(|p| display.is_none_or(|screen| Rect::from_min_size(*p, size).intersects(screen))) {
+    if let Some(p) = saved.filter(|p| display.is_none_or(|screen| Rect::from_min_size(*p, size).intersect(screen).is_positive())) {
         return Some(display.map_or(p, |screen| on_display(p, screen)));
     }
     let at = owner.center() - size * 0.5;
