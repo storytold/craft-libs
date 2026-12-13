@@ -16,8 +16,7 @@ fn start(opt_in: bool) -> (Fixture, Rc<RefCell<DialogHost>>) {
     let shown = host.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
     fixture.room(Vec2::new(1200.0, 900.0));
-    let mut value = ColorBalance::default();
-    value.midtones = [31.0, -24.0, 0.0];
+    let value = ColorBalance { midtones: [31.0, -24.0, 0.0], ..Default::default() };
     let dialog = Dialog::new("balance-layout", "Color Balance", value, |ui, value, cx| {
         ColorBalanceEditor::new("Color Balance", Bind::bound(value)).context(cx.context).show(ui);
         None
