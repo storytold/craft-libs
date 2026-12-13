@@ -4,8 +4,9 @@
 use super::memory::Service;
 use super::pass;
 use crate::runtime::drag::OsFile;
-use egui::{Context, DroppedFileHandle, ViewportId};
-use std::collections::HashMap;
+use crate::runtime::frame::PerViewport;
+use egui::{Context, DroppedFileHandle, Pos2, ViewportId};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 /// What the OS reported for the running pass.
@@ -15,14 +16,32 @@ pub(crate) struct Seen {
     /// The files dropped on the window this pass. Their media type is empty: egui reports it only while the files hover,
     /// and the drag step carries it over. A file without a path carries its bytes.
     pub dropped: Vec<OsFile>,
+    /// Where the window received these files, in the owner's points.
+    pub dropped_at: Option<Pos2>,
     /// Files dropped on the window are still being read: the drop happened, and its files arrive whole in a later pass.
     pub reading: bool,
+    /// Another drop is queued for a later pass.
+    pub pending: bool,
+}
+
+#[derive(Default)]
+struct Drops(VecDeque<(Option<Pos2>, Vec<DroppedFileHandle>)>);
+impl crate::runtime::frame::Stored for Drops {}
+
+/// Retain each lifted drop as one batch in the owner's points, in arrival order.
+pub(crate) fn note_lifted_drop(ctx: &Context, owner: ViewportId, at: Pos2, files: Vec<DroppedFileHandle>) {
+    PerViewport::<Drops>::with(ctx, owner, |drops| drops.0.push_back((Some(at), files)));
 }
 
 /// The dropped files of each viewport whose bytes are read after the drop: the web reads a pathless file only
 /// asynchronously. Each drop is delivered whole, once its last read ends.
 #[derive(Default)]
-struct Inbox(HashMap<ViewportId, Reads>);
+struct Inbox(HashMap<ViewportId, Reads>, bool);
+
+/// Sets the drop policy on the same service that holds pending reads.
+pub(crate) fn install(ctx: &Context, by_reference: bool) {
+    Service::<Inbox>::run(ctx, |inbox| inbox.1 = by_reference);
+}
 
 /// The reads of one viewport's drop.
 #[derive(Default)]
@@ -31,6 +50,8 @@ struct Reads {
     open: usize,
     /// The drop's files read so far, and those it had at hand, in the order the OS listed them.
     files: Vec<OsFile>,
+    /// Where the window received this batch before its contents were read.
+    at: Option<Pos2>,
 }
 
 /// Opens `count` reads of files dropped on `viewport`, in the pass of the drop: the drop waits for them.
@@ -52,22 +73,24 @@ pub(crate) fn post(ctx: &Context, viewport: ViewportId, file: Option<OsFile>) {
 }
 
 /// The files of `viewport`'s drop once its last read ended, taken; and whether a read is still open.
-fn take_read(ctx: &Context, viewport: ViewportId) -> (Vec<OsFile>, bool) {
+fn take_read(ctx: &Context, viewport: ViewportId, can_take: bool) -> (Vec<OsFile>, bool, Option<Pos2>) {
     Service::<Inbox>::run(ctx, |inbox| {
-        let Some(reads) = inbox.0.get_mut(&viewport) else { return (Vec::new(), false) };
-        if reads.open > 0 {
-            return (Vec::new(), true);
+        let Some(reads) = inbox.0.get(&viewport) else { return (Vec::new(), false, None) };
+        if reads.open > 0 || !can_take {
+            return (Vec::new(), true, None);
         }
-        let files = inbox.0.remove(&viewport).map(|reads| reads.files).unwrap_or_default();
-        (files, false)
+        let reads = inbox.0.remove(&viewport).unwrap_or_default();
+        (reads.files, false, reads.at)
     })
 }
 
 /// The hovered and dropped files of the running pass. egui hands a frame's dropped files to its first pass only, so a
 /// second pass of the frame sees none, and the inbox is drained by the pass that finds its drop complete.
-pub(crate) fn seen(ctx: &Context) -> Seen {
+pub(crate) fn seen(ctx: &Context, position: Option<Pos2>, can_take: bool) -> Seen {
     let viewport = pass::current_viewport(ctx);
-    let (hovered, dropped) = ctx.input(|input| {
+    #[cfg(target_arch = "wasm32")]
+    let by_reference = Service::<Inbox>::run(ctx, |inbox| inbox.1);
+    let (hovered, direct) = ctx.input(|input| {
         let hovered = input
             .raw
             .hovered_files
@@ -77,13 +100,34 @@ pub(crate) fn seen(ctx: &Context) -> Seen {
                 path: file.path.clone(),
                 mime: file.mime.clone(),
                 bytes: None,
+                handle: None,
             })
             .collect::<Vec<_>>();
         (hovered, input.raw.dropped_files.clone())
     });
-    let mut at_hand = Vec::new();
+    let (mut at_hand, mut reading, read_at) = take_read(ctx, viewport, can_take);
+    let discard = crate::runtime::frame::window_input(ctx) == crate::runtime::frame::WindowInput::Dropped;
+    let ((at, dropped), pending) = PerViewport::<Drops>::with(ctx, viewport, |drops| {
+        if discard {
+            drops.0.clear();
+        }
+        if !direct.is_empty() {
+            drops.0.push_back((position, direct));
+        }
+        let drop = (can_take && !reading && at_hand.is_empty()).then(|| drops.0.pop_front()).flatten().unwrap_or_default();
+        (drop, !drops.0.is_empty())
+    });
     let mut later = Vec::new();
     for file in dropped {
+        #[cfg(target_arch = "wasm32")]
+        if by_reference
+            && !file.path().is_absolute()
+            && let Some(web_file) = file.web_file()
+        {
+            let handle = craft_platform::browser_files::keep_file(web_file.clone());
+            at_hand.push(OsFile { name: handle.name.clone(), path: None, mime: String::new(), bytes: None, handle: Some(handle) });
+            continue;
+        }
         match at_once(&file) {
             Some(os) => at_hand.push(os),
             None => later.push(file),
@@ -91,16 +135,20 @@ pub(crate) fn seen(ctx: &Context) -> Seen {
     }
     if !later.is_empty() {
         // The drop arrives whole: the files at hand wait in the inbox for those still being read.
-        Service::<Inbox>::run(ctx, |inbox| inbox.0.entry(viewport).or_default().files.append(&mut at_hand));
+        Service::<Inbox>::run(ctx, |inbox| {
+            let reads = inbox.0.entry(viewport).or_default();
+            reads.at = at;
+            reads.files.append(&mut at_hand);
+        });
         read_later(ctx, viewport, later);
+        reading = true;
     }
-    let (read, reading) = take_read(ctx, viewport);
-    at_hand.extend(read);
     // The app reads the drop after this pass's components ran: the focused field's typed text commits first.
     if !at_hand.is_empty() {
         crate::runtime::focus::commit_focused(ctx);
     }
-    Seen { hovered, dropped: at_hand, reading }
+    let dropped_at = if at_hand.is_empty() { None } else { read_at.or(at) };
+    Seen { hovered, dropped: at_hand, dropped_at, reading, pending }
 }
 
 /// `file` as the drop delivers it at once: its path when that is absolute, or else its bytes. A browser hands a file
@@ -110,12 +158,12 @@ fn at_once(file: &DroppedFileHandle) -> Option<OsFile> {
     let path = file.path();
     let name = name_of(path);
     if path.is_absolute() {
-        return Some(OsFile { name, path: Some(path.to_path_buf()), mime: String::new(), bytes: None });
+        return Some(OsFile { name, path: Some(path.to_path_buf()), mime: String::new(), bytes: None, handle: None });
     }
     let bytes = bytes_now(file)?;
     // A relative path whose bytes cannot be read is all the drop has: it is passed on, and opening it reports why it fails.
     let path = (bytes.is_none() && !path.as_os_str().is_empty()).then(|| path.to_path_buf());
-    Some(OsFile { name, path, mime: String::new(), bytes })
+    Some(OsFile { name, path, mime: String::new(), bytes, handle: None })
 }
 
 /// The bytes of a pathless dropped file, read now; none inside when the read fails.
@@ -139,7 +187,7 @@ fn read_later(ctx: &Context, viewport: ViewportId, files: Vec<DroppedFileHandle>
         wasm_bindgen_futures::spawn_local(async move {
             let name = name_of(file.path());
             let file = match file.bytes_async().await {
-                Ok(bytes) => Some(OsFile { name, path: None, mime: String::new(), bytes: Some(bytes.into()) }),
+                Ok(bytes) => Some(OsFile { name, path: None, mime: String::new(), bytes: Some(bytes.into()), handle: None }),
                 Err(error) => {
                     log::warn!("couldn't read dropped file {name}: {error}");
                     None

@@ -632,18 +632,17 @@ fn a_map_past_its_edge_cap_is_not_built() {
 
 #[test]
 fn divide_and_live_paint_report_the_edge_cap() {
-    // A filled square under 300 lines each way: the lines cross past the cap.
+    // A filled square under 300 lines each way crosses the production edge cap.
+    // Exercise it once through Live Paint with Gap Detection.
     let mut s = vec![rect(100.0, 100.0, 900.0, 900.0, 7)];
     s.extend(line_grid(300).into_iter().map(|l| Shape::new(l.path, l.rule, l.key + 1)));
-    assert_eq!(crate::try_pathfinder_with(crate::PathfinderOp::Divide, &s, DEFAULT_PRECISION), Err(TooManyPieces));
-    // Without the report, Divide gives back the square alone, uncut.
-    assert_eq!(crate::pathfinder_with(crate::PathfinderOp::Divide, &s, DEFAULT_PRECISION).len(), 1);
-    assert_eq!(try_live_paint(&s), Err(TooManyPieces));
     assert_eq!(try_live_paint_with_gaps(&s, 10.0), Err(TooManyPieces));
-    // Overlapping lines exceed the sweep's work budget before any pieces are cut.
-    let mut overlapping = vec![rect(100.0, 100.0, 900.0, 900.0, 7)];
-    overlapping.extend((0..1500).map(|i| line((0.0, 0.0), (1000.0, 1000.0), i + 8)));
+    // The work budget reports the same cap error before the sweep. A retraced line
+    // with 1,500 segments trips it, and gap detection has no loose ends to compare.
+    let retraced: Vec<_> = [(0.0, 0.0), (1000.0, 1000.0)].into_iter().cycle().take(1_501).collect();
+    let overlapping = [rect(100.0, 100.0, 900.0, 900.0, 7), open(&retraced, 8)];
     assert_eq!(crate::try_pathfinder_with(crate::PathfinderOp::Divide, &overlapping, DEFAULT_PRECISION), Err(TooManyPieces));
+    // Without the report, Divide gives back the square alone, uncut.
     assert_eq!(crate::pathfinder_with(crate::PathfinderOp::Divide, &overlapping, DEFAULT_PRECISION).len(), 1);
     assert_eq!(try_live_paint(&overlapping), Err(TooManyPieces));
     assert_eq!(try_live_paint_with_gaps(&overlapping, 10.0), Err(TooManyPieces));

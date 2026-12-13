@@ -52,8 +52,10 @@ use std::sync::Arc;
 ///   fill it, a least measure, the axes a scroll leaves unbounded, a beside label's cell, whether its leaves fit the
 ///   room, whether it starts that body's flow and the gap a `Stack` body leaves before it), compared for every view and
 ///   for each kind of run on its own;
-/// - what the scope around it hands down beyond those (enabled, read-only, size, ink, the command chain, motion, every
-///   app value, and the rest of `Scoped::scope_key`), in the key;
+/// - what the scope around it hands down beyond those (enabled, read-only, size, ink, the command chain, motion,
+///   eagerly keyed app values, and the rest of `Scoped::memo_scope_key`), in the key. Resize geometry enters the key
+///   when a real or sizing run read the corresponding value. Discovered reads complete the stored geometry key
+///   without retaking the props key. Absent reads are retained too, so installing a value runs its readers;
 /// - the framework inputs it reads outside its props (`runtime::inputs`: the modifiers, the pointer, the keys held, the
 ///   window facts, the keyboard layout, the keymap, a drag, the focus, the open layers, the requests to collections,
 ///   the scroll view of a nested `Lazy`): a change of one runs only the views that read it;
@@ -65,7 +67,9 @@ use std::sync::Arc;
 /// Its key is also its content's version: a container inside measures under it, so a run with a new key measures its
 /// bodies afresh, in the first pass, instead of taking what they measured under the last key. A run with the same key
 /// (input reached it) takes those measures. A key that holds an input it cannot follow (`changes_every_pass`) gives
-/// no version: the containers inside measure as outside any view.
+/// no version: the containers inside measure as outside any view. A view whose content changes its values every pass
+/// in a layout that stays (a bar's live number fields during a drag) gives its own content version instead
+/// ([`layout_version`](Self::layout_version)).
 ///
 /// Its content is a layout room of its own, as a pane's is: the flow of the body around it (a column's sweep, a grid's
 /// cursor) does not reach in, so the room it is given reaches it only through its place. Its direct children go on with
@@ -121,6 +125,8 @@ pub struct MemoView<P, R> {
     lazy: Lazy,
     props: P,
     show: fn(&mut P, &mut Ui) -> R,
+    /// The content version the bodies inside measure under, in place of the key ([`layout_version`](Self::layout_version)).
+    layout: Option<u64>,
 }
 
 impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoView<P, R> {
@@ -129,7 +135,17 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
     /// outside every scroll area. A second view with its id in one pass is reported (a debug assertion, as for other
     /// duplicate ids).
     pub fn new(id: impl Hash, props: P, show: fn(&mut P, &mut Ui) -> R) -> MemoView<P, R> {
-        MemoView { lazy: Lazy::new(id, 0.0), props, show }
+        MemoView { lazy: Lazy::new(id, 0.0), props, show, layout: None }
+    }
+
+    /// The bodies inside measure under `version` instead of the view's key: a run with a new key and the same
+    /// `version` takes what they measured in the last run instead of measuring them again first. It is for content
+    /// whose values change while its layout stays, as a bar's live number fields during a drag: `version` holds what
+    /// decides the layout (which controls show, and how), not the values. When a run with the same `version` lays out
+    /// differently after all, its real run finds that and asks for the frame's discard pass, which measures it again.
+    pub fn layout_version(mut self, version: u64) -> Self {
+        self.layout = Some(version);
+        self
     }
 
     /// Shows the view in a scroll area as outside one: out of view it still runs or replays, its focus stops and
@@ -150,7 +166,7 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
     }
 
     fn show_in_tree(self, ui: &mut Ui) -> Option<R> {
-        let MemoView { lazy, mut props, show } = self;
+        let MemoView { lazy, mut props, show, layout } = self;
         let ctx = ui.ctx().clone();
         // In the counting sweep of a shrinking row the view reports what it takes in no room, as a leaf there does. Once
         // the row knows the share of its children that fill it, those in the view measure in the room their share
@@ -165,25 +181,35 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
             (env, None)
         };
         let id = lazy.id(ui, &env);
-        let (key, follows) = Self::key(&ctx, &env, &props, show);
+        let (key, geometry, follows) = Self::key(&ctx, &env, id, &props, show);
         let on_line = super::lazy::children_on_line(&ctx, &env, id, ui.is_sizing_pass());
         let wrap_line = crate::layout::view_line(ui, &env, id);
-        let shown = lazy.run_keyed((ui, env.clone()), std::any::type_name::<P>(), crate::runtime::lazy::Key::Memo(key), |ui, run| {
+        let cell = crate::layout::view_cell(ui, &env, id);
+        let shown = lazy.run_keyed((ui, env.clone()), std::any::type_name::<P>(), crate::runtime::lazy::Key::Memo(key, geometry), |ui, run| {
             // The content is a layout room of its own: the flow of the body around it does not reach in. It keeps how
             // that body sizes from its content, whether its leaves fit their room and which axis it shares among the
             // children that fill it (`Scoped::start_view_room`), so the view takes what its content used there, as the
             // same content shown without the view would.
             // Its direct children go on with the flow the view stands in (`layout::open_view_flow`), and take the width
-            // of the `Grid` cell it takes (`layout::view_cell_width`). While all stay on their first line they also take
-            // the height of the wrapping row's line it goes on (`layout::view_line`).
-            // Its key is its content's version: a body inside measures under it (`Scoped::view_version`).
+            // of the `Grid` cell it takes (`layout::view_cell`). A filling child also takes the settled grid row.
+            // While the children stay on their first line they take the wrapping row's line height (`layout::view_line`).
+            // Its key is its content's version, or the layout version it was given: a body inside measures under it
+            // (`Scoped::view_version`).
             let flow = crate::layout::open_view_flow(&ctx, &env, id);
-            let cell = crate::layout::view_cell_width(&ctx, &env, id);
             let installed = Env::install_for(
                 ui,
                 env.derive_local(|scoped| {
                     scoped.start_view_room(id, (flow, cell, wrap_line), crate::layout::view_fill_axis(&ctx, &env), on_line);
-                    scoped.view_version = follows.then_some(key);
+                    scoped.view_version = match layout {
+                        Some(layout) => Some(u128::from(layout)),
+                        None if env.values.has_read_keys() => {
+                            let mut version = MemoKey::of_view(&ctx);
+                            version.write(&key.to_le_bytes());
+                            env.values.read_key(&mut version, None);
+                            (follows && version.follows()).then(|| version.finish())
+                        }
+                        None => follows.then_some(key),
+                    };
                 }),
             );
             let out = show(&mut props, ui);
@@ -209,21 +235,27 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
     }
 
     /// The key of `props` shown through `show` in the scope `env`: the props type, the `fn`'s address, the props' inputs
-    /// and what the scope hands down beyond its style inputs (`Scoped::scope_key`). Two `fn`s the compiler merged into
-    /// one address differ in their props type or show the same. The flag says whether the key follows every input it
-    /// holds (`MemoKey::follows`).
-    fn key(ctx: &egui::Context, env: &Env, props: &P, show: fn(&mut P, &mut Ui) -> R) -> (u128, bool) {
+    /// and what the scope hands down beyond its style inputs (`Scoped::memo_scope_key`), with a separate key for
+    /// geometry its kept runs read. Two `fn`s the compiler merged into one address differ in their props type or show
+    /// the same. Returns those two keys and whether both follow every input they hold (`MemoKey::follows`).
+    fn key(ctx: &egui::Context, env: &Env, id: egui::Id, props: &P, show: fn(&mut P, &mut Ui) -> R) -> (u128, u128, bool) {
         let mut key = MemoKey::of_view(ctx);
         key.feed_hash(&P::identity());
         key.write(&(show as usize).to_le_bytes());
         // A run inside an inspected region records the steps that a replay adds to the region.
         key.write(&[u8::from(crate::runtime::inspect::recording(ctx))]);
-        let (scope, scope_follows) = env.scope_key(ctx);
+        let (scope, scope_follows) = env.memo_scope_key(ctx);
         key.write(&scope.to_le_bytes());
+        let reads = crate::runtime::lazy::app_value_reads(ctx, id);
+        let mut geometry = MemoKey::of_view(ctx);
+        if env.values.has_read_keys() {
+            env.values.read_key(&mut geometry, Some(&reads));
+        }
+        crate::runtime::replay::note_app_values(ctx, &reads);
         props.key(&mut key);
         #[cfg(feature = "testing")]
-        crate::runtime::measure::count_memo_key_bytes(ctx, key.bytes());
-        (key.finish(), scope_follows && key.follows())
+        crate::runtime::measure::count_memo_key_bytes(ctx, key.bytes() + geometry.bytes());
+        (key.finish(), geometry.finish(), scope_follows && key.follows() && geometry.follows())
     }
 }
 

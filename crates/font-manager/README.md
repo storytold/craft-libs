@@ -91,6 +91,8 @@ panel.ui(ui);
 | `settings()` | The panel's `FontsPanelSettings`: the sample text, preset and size, and whether the downloads note was closed. The panel reads them from the Host's `fonts_panel` section on its first frame and writes the section when they change; without a Host they stay in memory |
 | `downloads_allowed()`, `set_downloads_allowed(on)` | The download consent, for a host's settings page. It is the font store's own setting, shared by every Craft app |
 | `use_default_filters(language)` | Starts the catalogue on sans-serif families in the host's interface language (English when the index has none for it). Called once, after building the panel |
+| `source_counts()` | Every source of the catalogue (`SourceCount`: ID, name, families, installed families), whatever the filters, for a host that lists the sources |
+| `set_source(id)`, `set_show_filter(filter)` | The Source filter (a source ID, or `None` for every source) and the Show filter (`ShowFilter::All`, `Installed`, `NotInstalled`), for a host that opens the catalogue on one source. The panel's own filters show the choice; `source()` and `show_filter()` read it |
 | `with_previews(previews)` | The preview service's client (craft-font-store's `preview::Previews`), for a host that builds its own (native only) |
 | `reload_preview_settings()` | Reads the preview service and the previews setting again, after a host's settings page changed them. The panel also reads them when it first shows and when its window regains focus |
 | `loading_previews()` | Whether previews are being fetched |
