@@ -357,6 +357,28 @@ impl LinkedSize {
         self.ppi
     }
 
+    /// Fits the opening aspect inside a fixed pixel box without rotating it. The two sides round
+    /// from the same scale; the returned fractional pixels can retain an exact physical paper size.
+    /// Resample-off and invalid/empty sources are refused without changing the model.
+    pub(crate) fn fit_inside(&mut self, bounds: [f64; 2]) -> Option<[f64; 2]> {
+        if !self.resampling
+            || self.original.width == 0
+            || self.original.height == 0
+            || bounds.iter().any(|side| !side.is_finite() || *side <= 0.0 || *side > MAX_DOCUMENT_SIDE)
+        {
+            return None;
+        }
+        let width = f64::from(self.original.width);
+        let height = f64::from(self.original.height);
+        let scale = (bounds[0] / width).min(bounds[1] / height);
+        let fitted = [width * scale, height * scale];
+        self.current = PixelSize::new(clamp_pixels(fitted[0], self.original.width), clamp_pixels(fitted[1], self.original.height));
+        self.lock = true;
+        self.typed = None;
+        self.paper = None;
+        Some(fitted)
+    }
+
     /// Puts back the opening size and resolution.
     pub fn reset(&mut self) {
         self.current = self.original;
