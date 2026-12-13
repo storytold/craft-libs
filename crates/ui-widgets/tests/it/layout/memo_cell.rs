@@ -244,7 +244,10 @@ fn a_partly_clipped_centered_fill_does_not_become_the_scroll_anchor() {
     assert!(fill.top() < view.top() && fill.bottom() > view.top());
     assert!(next.top() > view.top() && next.bottom() < view.bottom());
     let (_, after, _) = show(&mut frames, 300.0, vec![]);
-    assert!(after.is_some_and(|after| (after.top() - next.top()).abs() <= SLACK), "the first fully visible child stays in place: {next:?} then {after:?}");
+    assert!(
+        after.is_some_and(|after| (after.top() - next.top()).abs() <= SLACK),
+        "the first fully visible child stays in place: {next:?} then {after:?}"
+    );
 }
 
 /// Where a line of text lands in `around`, beside a stack of four lines, in `direction`, in the last of four frames:
