@@ -353,6 +353,11 @@ impl SvgIcon {
         Some(SvgIcon { entry, set: tokens.icons(), mirrored, stroke: stroke(tokens, side) })
     }
 
+    /// The icon for a square `factor` times the side it was made for: its stroke stays the same share of the side.
+    pub(crate) fn scaled(self, factor: f32) -> SvgIcon {
+        SvgIcon { stroke: self.stroke * factor, ..self }
+    }
+
     /// The drawing's working point (a pen's nib) in the 24-unit icon box, as painted: flipped across the box when the
     /// icon is mirrored. `None` for an icon the manifest names no tip for in this set.
     pub(crate) fn tip(&self) -> Option<Vec2> {

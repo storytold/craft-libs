@@ -1,0 +1,449 @@
+#![cfg(target_arch = "wasm32")]
+//! A browser integration drives the settled runtime's real DOM mirror and AccessKit action input.
+use craft_ui_contract::testing::Frames;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
+wasm_bindgen_test_configure!(run_in_browser);
+
+#[wasm_bindgen_test]
+fn a_browser_accessibility_activation_updates_the_same_egui_control_and_closes_cleanly() {
+    let doc = web_sys::window().unwrap().document().unwrap();
+    let canvas = doc.create_element("canvas").unwrap().dyn_into::<web_sys::HtmlCanvasElement>().unwrap();
+    doc.body().unwrap().append_child(&canvas).unwrap();
+    let mut frames = Frames::new();
+    frames.frame(vec![], |ui| {
+        ui.label("Runtime without a registered canvas");
+    });
+    assert!(doc.query_selector("[data-craft-accessibility]").unwrap().is_none(), "a browser runtime must not adopt the only canvas by default");
+    assert!(craft_ui_contract::runtime::egui::plugin::attach_accessibility_canvas(&frames.ctx, &canvas));
+    let mut count = 0;
+    let mut render = |frames: &mut Frames| {
+        frames.frame(vec![], |ui| {
+            if ui.button("Inspect graph").clicked() {
+                count += 1;
+            }
+            ui.label(if count == 0 { "Waiting for inspection" } else { "Graph inspected" });
+        });
+    };
+    render(&mut frames);
+    let root = canvas.next_element_sibling().unwrap();
+    let button = root.query_selector("[role=button][aria-label='Inspect graph']").unwrap().unwrap();
+    button.dyn_ref::<web_sys::HtmlElement>().unwrap().click();
+    render(&mut frames);
+    render(&mut frames);
+    assert_eq!(count, 1);
+    assert!(root.text_content().unwrap().contains("Graph inspected"));
+    assert_eq!(root.query_selector("[role=button]").unwrap(), Some(button));
+    frames.ctx.on_exit();
+    assert!(!root.is_connected());
+    canvas.remove();
+}
+
+fn mirror() -> (web_sys::HtmlCanvasElement, Frames) {
+    let doc = web_sys::window().unwrap().document().unwrap();
+    let canvas = doc.create_element("canvas").unwrap().dyn_into::<web_sys::HtmlCanvasElement>().unwrap();
+    doc.body().unwrap().append_child(&canvas).unwrap();
+    let frames = Frames::new();
+    assert!(craft_ui_contract::runtime::egui::plugin::attach_accessibility_canvas(&frames.ctx, &canvas));
+    (canvas, frames)
+}
+
+#[wasm_bindgen_test]
+fn moving_a_control_preserves_its_dom_text_until_the_accessible_label_changes() {
+    use accesskit::{Affine, Rect, Role};
+
+    let (canvas, mut frames) = mirror();
+    let render = |frames: &mut Frames, x: f64, scale: Option<f64>, label: &str| {
+        frames.frame(vec![], |ui| {
+            let parent = ui.allocate_response(egui::vec2(120.0, 24.0), egui::Sense::hover()).id;
+            let id = parent.with("moving control");
+            ui.ctx().register_accesskit_parent(id, parent);
+            ui.ctx().accesskit_node_builder(id, |node| {
+                node.set_role(Role::Button);
+                node.set_label(label);
+                node.set_bounds(Rect::new(x, 0.0, x + 120.0, 24.0));
+                if let Some(scale) = scale {
+                    node.set_transform(Affine::scale(scale));
+                }
+            });
+        });
+    };
+    render(&mut frames, 0.0, None, "Inspect");
+    let root = canvas.next_element_sibling().unwrap();
+    let control = root.query_selector("[aria-label='Inspect']").unwrap().unwrap();
+    let text = control.first_child().unwrap();
+    for (x, scale) in [(10.0, None), (10.0, Some(2.0)), (20.0, None)] {
+        render(&mut frames, x, scale, "Inspect");
+        assert_eq!(control.first_child().as_ref(), Some(&text), "geometry alone rewrote accessible text");
+    }
+
+    render(&mut frames, 30.0, None, "Inspected");
+    assert_eq!(root.query_selector("[aria-label='Inspected']").unwrap().as_ref(), Some(&control));
+    assert_eq!(control.text_content().as_deref(), Some("Inspected"));
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn numeric_inputs_step_from_the_endpoint_while_retaining_its_spoken_range() {
+    use accesskit::{Action, ActionData, Role};
+    let (canvas, mut frames) = mirror();
+    let mut endpoint = 20.0;
+    for role in [Role::Slider, Role::SpinButton] {
+        let render = |frames: &mut Frames, endpoint: &mut f64| {
+            frames.frame(vec![], |ui| {
+                let control = ui.allocate_response(egui::vec2(100.0, 24.0), egui::Sense::click());
+                ui.input(|input| {
+                    for request in input.accesskit_action_requests(control.id, Action::SetValue) {
+                        if let Some(ActionData::NumericValue(value)) = request.data {
+                            *endpoint = value;
+                        }
+                    }
+                });
+                ui.ctx().accesskit_node_builder(control.id, |node| {
+                    node.set_role(role);
+                    node.set_label("Lower endpoint");
+                    node.set_value("20 to 70");
+                    node.set_numeric_value(*endpoint);
+                    node.set_min_numeric_value(0.0);
+                    node.set_max_numeric_value(100.0);
+                    node.set_numeric_value_step(1.0);
+                    node.add_action(Action::SetValue);
+                });
+            });
+        };
+        render(&mut frames, &mut endpoint);
+        let root = canvas.next_element_sibling().unwrap();
+        let input = root.query_selector("input[aria-label='Lower endpoint']").unwrap().unwrap().dyn_into::<web_sys::HtmlInputElement>().unwrap();
+        assert_eq!(input.get_attribute("aria-valuetext").as_deref(), Some("20 to 70"));
+        assert_eq!(input.value_as_number(), endpoint);
+
+        let next = endpoint + 1.0;
+        input.set_value_as_number(input.value_as_number() + 1.0);
+        let event = web_sys::Event::new("input").unwrap();
+        event.init_event_with_bubbles("input", true);
+        input.dispatch_event(&event).unwrap();
+        render(&mut frames, &mut endpoint);
+        assert_eq!(endpoint, next);
+    }
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn fractional_sliders_and_partial_number_edits_preserve_the_control_value() {
+    let (canvas, mut frames) = mirror();
+    let (mut fraction, mut number) = (0.5, 7.5);
+    let render = |frames: &mut Frames, fraction: &mut f64, number: &mut f64| {
+        frames.frame(vec![], |ui| {
+            ui.add(egui::Slider::new(fraction, 0.0..=1.0).show_value(false));
+            ui.add(egui::DragValue::new(number));
+        });
+    };
+    render(&mut frames, &mut fraction, &mut number);
+    let root = canvas.next_element_sibling().unwrap();
+    let input = |selector| root.query_selector(selector).unwrap().unwrap().dyn_into::<web_sys::HtmlInputElement>().unwrap();
+    let slider = input("input[type=range]");
+    let field = input("input[type=number]");
+    assert_eq!(slider.value_as_number(), fraction);
+    let edit = |input: &web_sys::HtmlInputElement, value: &str| {
+        input.set_value(value);
+        let event = web_sys::Event::new("input").unwrap();
+        event.init_event_with_bubbles("input", true);
+        input.dispatch_event(&event).unwrap();
+    };
+    edit(&slider, "0.375");
+    edit(&field, "");
+    render(&mut frames, &mut fraction, &mut number);
+    assert_eq!((fraction, number), (0.375, 7.5));
+    edit(&field, "-2.25");
+    render(&mut frames, &mut fraction, &mut number);
+    assert_eq!(number, -2.25);
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn reordering_a_retained_row_preserves_browser_focus_without_taking_external_focus() {
+    let (canvas, mut frames) = mirror();
+    let render = |frames: &mut Frames, order: [&str; 2]| {
+        frames.frame(vec![], |ui| {
+            for row in order {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(120.0, 24.0), egui::Sense::hover());
+                let response = ui.interact(rect, ui.make_persistent_id(row), egui::Sense::click());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, row));
+                if row == "Selected row" {
+                    response.request_focus();
+                }
+            }
+        });
+    };
+    render(&mut frames, ["Other row", "Selected row"]);
+    let doc = canvas.owner_document().unwrap();
+    let root = canvas.next_element_sibling().unwrap();
+    let selected = root.query_selector("[aria-label='Selected row']").unwrap().unwrap();
+    selected.dyn_ref::<web_sys::HtmlElement>().unwrap().focus().unwrap();
+
+    render(&mut frames, ["Selected row", "Other row"]);
+    assert_eq!(doc.active_element().as_ref(), Some(&selected));
+    assert_eq!(selected.next_element_sibling().unwrap().get_attribute("aria-label").as_deref(), Some("Other row"));
+
+    canvas.set_tab_index(0);
+    canvas.focus().unwrap();
+    render(&mut frames, ["Other row", "Selected row"]);
+    assert_eq!(doc.active_element().as_ref(), Some(canvas.as_ref()));
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn replacing_a_control_keeps_its_live_sibling_and_drops_the_removed_subtree() {
+    use accesskit::Role;
+    let (canvas, mut frames) = mirror();
+    let render = |frames: &mut Frames, role, show_details| {
+        frames.frame(vec![], |ui| {
+            ui.button("Stable sibling").clicked();
+            let control = ui.allocate_response(egui::vec2(100.0, 24.0), egui::Sense::click());
+            ui.ctx().accesskit_node_builder(control.id, |n| {
+                n.set_role(role);
+                n.set_label("Replaced control");
+                n.set_numeric_value(0.5);
+            });
+            if show_details {
+                ui.group(|ui| {
+                    ui.button("Removed child").clicked();
+                });
+            }
+        });
+    };
+    let root = canvas.next_element_sibling().unwrap();
+    let control = || root.query_selector("[aria-label='Replaced control']").unwrap().unwrap();
+    render(&mut frames, Role::Button, true);
+    let stable = root.query_selector("[aria-label='Stable sibling']").unwrap().unwrap();
+    let old = control();
+    let removed = root.query_selector("[aria-label='Removed child']").unwrap().unwrap();
+    render(&mut frames, Role::Slider, false);
+    assert!(!old.is_connected() && !removed.is_connected());
+    assert!(control().dyn_ref::<web_sys::HtmlInputElement>().is_some());
+    assert_eq!(root.query_selector("[aria-label='Stable sibling']").unwrap(), Some(stable));
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn multiline_selection_round_trips_between_run_characters_and_browser_utf16() {
+    use accesskit::{Action, ActionData, Role, TextPosition, TextSelection};
+    let (canvas, mut frames) = mirror();
+    let a = egui::Id::unique("run-a");
+    let b = egui::Id::unique("run-b");
+    let end = |id: egui::Id, character_index| TextPosition { node: id.accesskit_id(), character_index };
+    let mut selected = TextSelection { anchor: end(b, 1), focus: end(a, 1) };
+    let render = |frames: &mut Frames, selected: &mut TextSelection| {
+        frames.frame(vec![], |ui| {
+            let owner = ui.allocate_response(egui::vec2(100.0, 30.0), egui::Sense::click()).id;
+            ui.input(|i| {
+                for r in i.accesskit_action_requests(owner, Action::SetTextSelection) {
+                    if let Some(ActionData::SetTextSelection(s)) = r.data {
+                        *selected = s;
+                    }
+                }
+            });
+            ui.ctx().accesskit_node_builder(owner, |n| {
+                n.set_role(Role::MultilineTextInput);
+                n.set_label("Notes");
+                n.set_value("a🌲b\ncd");
+                n.set_text_selection(*selected);
+                n.add_action(Action::SetTextSelection);
+            });
+            for (id, text) in [(a, "a🌲b"), (b, "cd")] {
+                ui.ctx().register_accesskit_parent(id, owner);
+                ui.ctx().accesskit_node_builder(id, |n| {
+                    n.set_role(Role::TextRun);
+                    n.set_value(text);
+                    n.set_character_lengths(text.chars().map(|c| c.len_utf8() as u8).collect::<Vec<_>>());
+                });
+            }
+        });
+    };
+    render(&mut frames, &mut selected);
+    let root = canvas.next_element_sibling().unwrap();
+    let area = root.query_selector("textarea[aria-label=Notes]").unwrap().unwrap().dyn_into::<web_sys::HtmlTextAreaElement>().unwrap();
+    assert_eq!((area.selection_start().unwrap(), area.selection_end().unwrap()), (Some(1), Some(6)));
+    assert_eq!(area.selection_direction().unwrap().as_deref(), Some("backward"));
+    area.set_selection_range_with_direction(3, 7, "forward").unwrap();
+    let select = web_sys::Event::new("select").unwrap();
+    select.init_event_with_bubbles("select", true);
+    area.dispatch_event(&select).unwrap();
+    render(&mut frames, &mut selected);
+    assert_eq!(selected, TextSelection { anchor: end(a, 2), focus: end(b, 2) });
+    // Two edits arrive between frames; the last one returns to the previous tree selection.
+    area.set_selection_range_with_direction(1, 1, "forward").unwrap();
+    area.dispatch_event(&select).unwrap();
+    area.set_selection_range_with_direction(3, 7, "forward").unwrap();
+    area.dispatch_event(&select).unwrap();
+    render(&mut frames, &mut selected);
+    assert_eq!(selected, TextSelection { anchor: end(a, 2), focus: end(b, 2) });
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn hidden_editors_are_inert_and_disclosure_uses_its_keyboard_action() {
+    use accesskit::{Action, Role};
+    let (canvas, mut frames) = mirror();
+    let mut expanded = false;
+    let render = |frames: &mut Frames, expanded: &mut bool| {
+        frames.frame(vec![], |ui| {
+            let root = ui.allocate_response(egui::vec2(100.0, 24.0), egui::Sense::click()).id;
+            ui.input(|i| {
+                if i.accesskit_action_requests(root, Action::Expand).next().is_some() {
+                    *expanded = true;
+                }
+                if i.accesskit_action_requests(root, Action::Collapse).next().is_some() {
+                    *expanded = false;
+                }
+            });
+            ui.ctx().accesskit_node_builder(root, |n| {
+                n.set_label("Details");
+                n.set_role(Role::DisclosureTriangle);
+                n.set_expanded(*expanded);
+                n.remove_action(Action::Click);
+                n.add_action(if *expanded { Action::Collapse } else { Action::Expand });
+            });
+            let hidden = ui.allocate_response(egui::vec2(100.0, 24.0), egui::Sense::focusable_noninteractive()).id;
+            ui.ctx().accesskit_node_builder(hidden, |n| {
+                n.set_hidden();
+                n.set_role(Role::TextInput);
+                n.set_label("Folded editor");
+                n.add_action(Action::Focus);
+            });
+        });
+    };
+    render(&mut frames, &mut expanded);
+    let root = canvas.next_element_sibling().unwrap();
+    let hidden = root.query_selector("input[aria-label='Folded editor']").unwrap().unwrap();
+    hidden.dyn_ref::<web_sys::HtmlElement>().unwrap().focus().unwrap();
+    assert_ne!(canvas.owner_document().unwrap().active_element(), Some(hidden));
+    let disclosure = root.query_selector("[aria-label=Details]").unwrap().unwrap();
+    for (key, expected) in [("Enter", true), (" ", false)] {
+        let init = web_sys::KeyboardEventInit::new();
+        init.set_key(key);
+        init.set_bubbles(true);
+        init.set_cancelable(true);
+        let event = web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &init).unwrap();
+        disclosure.dispatch_event(&event).unwrap();
+        render(&mut frames, &mut expanded);
+        assert_eq!(expanded, expected);
+    }
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn reversed_parent_edges_move_the_original_dom_elements() {
+    use accesskit::Role;
+    let (canvas, mut frames) = mirror();
+    let render = |frames: &mut Frames, reverse: bool| {
+        frames.frame(vec![], |ui| {
+            let root = ui.allocate_response(egui::vec2(100.0, 24.0), egui::Sense::hover()).id;
+            let (a, b) = (root.with("A"), root.with("B"));
+            let (outer, inner) = if reverse { (b, a) } else { (a, b) };
+            ui.ctx().register_accesskit_parent(outer, root);
+            ui.ctx().register_accesskit_parent(inner, outer);
+            for id in [outer, inner] {
+                let name = if id == a { "A" } else { "B" };
+                ui.ctx().accesskit_node_builder(id, |n| {
+                    n.set_role(Role::Group);
+                    n.set_label(name);
+                });
+            }
+        });
+    };
+    render(&mut frames, false);
+    let root = canvas.next_element_sibling().unwrap();
+    let a = root.query_selector("[aria-label=A]").unwrap().unwrap();
+    let b = root.query_selector("[aria-label=B]").unwrap().unwrap();
+    assert_eq!(b.parent_element().as_ref(), Some(&a));
+    render(&mut frames, true);
+    assert_eq!(a.parent_element().as_ref(), Some(&b));
+    assert!(root.contains(Some(&a)) && root.contains(Some(&b)));
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn password_drafts_survive_repaints_and_clear_on_blur() {
+    let (canvas, mut frames) = mirror();
+    let mut password = String::from("old");
+    let render = |frames: &mut Frames, password: &mut String| {
+        frames.frame(vec![], |ui| {
+            ui.add(egui::TextEdit::singleline(password).password(true));
+        });
+    };
+    render(&mut frames, &mut password);
+    let root = canvas.next_element_sibling().unwrap();
+    let input = root.query_selector("input[type=password]").unwrap().unwrap().dyn_into::<web_sys::HtmlInputElement>().unwrap();
+    assert!(input.value().is_empty());
+    input.focus().unwrap();
+    for c in ['a', 'b'] {
+        input.set_value(&format!("{}{c}", input.value()));
+        let event = web_sys::Event::new("input").unwrap();
+        event.init_event_with_bubbles("input", true);
+        input.dispatch_event(&event).unwrap();
+        render(&mut frames, &mut password);
+        render(&mut frames, &mut password);
+        assert_eq!(input.value(), password);
+    }
+    assert_eq!(password, "ab");
+    input.blur().unwrap();
+    assert!(input.value().is_empty());
+    render(&mut frames, &mut password);
+    assert_eq!(password, "ab");
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn mirror_keys_reach_the_app_while_browser_editing_and_tab_stay_native() {
+    let (canvas, mut frames) = mirror();
+    let mut text = String::new();
+    let mut events = Vec::new();
+    let mut dialog = true;
+    let mut render = |frames: &mut Frames| {
+        frames.frame(vec![], |ui| {
+            ui.text_edit_singleline(&mut text);
+            ui.input_mut(|i| {
+                events.extend(i.events.iter().filter_map(|e| match e {
+                    egui::Event::Key { key, pressed, modifiers, .. } => Some((*key, *pressed, modifiers.command)),
+                    _ => None,
+                }));
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                    dialog = false;
+                }
+            });
+        });
+    };
+    render(&mut frames);
+    let input = canvas.next_element_sibling().unwrap().query_selector("input").unwrap().unwrap();
+    input.dyn_ref::<web_sys::HtmlElement>().unwrap().focus().unwrap();
+    for (name, ctrl, owned) in [("a", false, false), ("a", true, false), ("Tab", false, false), ("s", true, true), ("Escape", false, true)] {
+        for kind in ["keydown", "keyup"] {
+            let init = web_sys::KeyboardEventInit::new();
+            init.set_key(name);
+            init.set_ctrl_key(ctrl);
+            init.set_bubbles(true);
+            init.set_cancelable(true);
+            let event = web_sys::KeyboardEvent::new_with_keyboard_event_init_dict(kind, &init).unwrap();
+            input.dispatch_event(&event).unwrap();
+            assert_eq!(event.default_prevented(), owned);
+            render(&mut frames);
+        }
+    }
+    assert!(!dialog);
+    assert_eq!(
+        events,
+        [(egui::Key::S, true, true), (egui::Key::S, false, true), (egui::Key::Escape, true, false), (egui::Key::Escape, false, false)]
+    );
+    frames.ctx.on_exit();
+    canvas.remove();
+}

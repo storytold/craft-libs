@@ -114,6 +114,8 @@ pub(crate) struct FocusedRecord {
     pub(crate) menu: Option<Id>,
     /// The focused stop switches pages with Ctrl+Tab.
     pub(crate) pages: bool,
+    /// The focused stop reads what is typed: a text field, or a component with type-ahead or digits.
+    pub(crate) typed: bool,
     /// The component that registered as the window's menu bar (`register_menu_bar`) in the last pass: it takes the
     /// menu-bar keys, and its state-dependent claims (the letters keytips badges take) hold beside the focused one's.
     pub(crate) menu_bar: Option<Id>,
@@ -243,6 +245,9 @@ pub(crate) struct State {
     pub(super) entered: bool,
     /// A component asked for the focus in the running pass (`request`), as an editor that appears under a press does.
     pub(super) asked: bool,
+    /// The last key or pointer press was a key, an app command's included.
+    pub(super) keyed: bool,
+    /// The focused stop shows its ring.
     pub(crate) visible: bool,
     pub(crate) record: FocusedRecord,
     pub(super) menu_bar: Option<Id>,
@@ -810,6 +815,21 @@ pub(crate) fn end_body(ctx: &Context, container: Id) {
         {
             let at = state.stops.len();
             state.body_end.entry(scope).or_insert(at);
+        }
+    });
+}
+
+/// Whether a container marked the body of the innermost open scope (`begin_body`).
+pub(crate) fn has_body_mark(ctx: &Context) -> bool {
+    with(ctx, |state| state.open.last().is_some_and(|(scope, _)| state.body_from.contains_key(scope)))
+}
+
+/// Removes the body mark of the innermost open scope and the end of that body: the next `begin_body` marks its body.
+pub(crate) fn clear_body_mark(ctx: &Context) {
+    with(ctx, |state| {
+        if let Some((scope, _)) = state.open.last().copied() {
+            state.body_from.remove(&scope);
+            state.body_end.remove(&scope);
         }
     });
 }
@@ -1418,9 +1438,13 @@ pub(crate) fn tabbed_off(ctx: &Context, widget: Id) -> Option<bool> {
     with(ctx, |state| state.press.tabbed_from.filter(|(from, _)| *from == widget).map(|(_, forward)| forward))
 }
 
-/// Sets modality: keyboard use shows focus rings, a pointer press hides them.
-pub(crate) fn set_visible(ctx: &Context, viewport: ViewportId, visible: bool) {
-    with_viewport(ctx, viewport, |state| state.visible = visible);
+/// Sets modality: whether the keyboard was used last (`keyed`), and whether the focus ring shows, unchanged with `None`.
+/// Keyboard use shows it and a pointer press hides it; an app command's key leaves it as it is.
+pub(crate) fn set_modality(ctx: &Context, viewport: ViewportId, keyed: bool, visible: Option<bool>) {
+    with_viewport(ctx, viewport, |state| {
+        state.keyed = keyed;
+        state.visible = visible.unwrap_or(state.visible);
+    });
 }
 
 /// What the input hook may read: the viewport's focus record from its last end hook.
