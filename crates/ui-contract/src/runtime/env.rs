@@ -56,7 +56,7 @@ pub(crate) use tokens::TokenInputs;
 #[cfg(feature = "testing")]
 pub(crate) use tokens::root_token_resolves;
 use tokens::tokens_for;
-pub use values::{AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, RowPressed, Scale, WheelSpeed};
+pub use values::{AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, PopupRegion, RowPressed, Scale, WheelSpeed};
 pub use view::EnvView;
 
 /// The inherited context of a `Ui`: one `Arc` clone per read.
@@ -151,8 +151,6 @@ pub(crate) struct Flow {
 /// The line of a wrapping row a memoized view goes on.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ViewLine {
-    /// The view whose content takes the line: its direct children are counted for it (`lazy::ContentFacts`).
-    pub view: Id,
     /// The line's height, while every direct child stayed on the content's first line (`lazy::content_facts`);
     /// `None` otherwise and before a pass planned the line.
     pub height: Option<f32>,
@@ -305,6 +303,8 @@ pub struct Scoped {
     /// direct children take the height while all stay on their first line, at its middle when they are one line, as
     /// they do shown in the row without the view (`layout::place_in_cell`, `layout::view_line`).
     pub(crate) view_line: Option<ViewLine>,
+    /// The memoized view whose direct children are allocated in this room.
+    pub(crate) memo_child_owner: Option<Id>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
     pub(crate) after_rule: bool,
@@ -426,7 +426,7 @@ pub struct Inherited {
     pub(crate) tab_toggles_chrome: bool,
     /// `RootEnv::escape_leaves_fields`.
     pub(crate) escape_leaves_fields: bool,
-    /// `RootEnv::shortcuts_repeat`: the key stage reads only it, so no view's key covers it.
+    /// `RootEnv::shortcuts_repeat`: the default used when command dispatch has no viewport override.
     pub(crate) shortcuts_repeat: bool,
     /// `RootEnv::cursor_follows_zoom`: painted cursor images follow the interface zoom.
     pub(crate) cursor_follows_zoom: bool,
@@ -619,7 +619,8 @@ impl Scoped {
     }
 
     /// Starts a layer from its opener's scope: the inherited group stays, the layer-local fields start fresh, and the
-    /// layer is no line of a bar it was opened from. A layer's content measures and runs in this.
+    /// layer is no line of a bar it was opened from and does not stand on the move band of a title bar it was opened
+    /// from (`OnMoveBand`). A layer's content measures and runs in this.
     ///
     /// A layer's controls stand at the opener's size, unless the app starts every layer at the root size
     /// ([`LayerSize::Root`]): then a menu or a pick list opened from a status bar's small controls has the rows of
@@ -661,6 +662,7 @@ impl Scoped {
         self.surface = SurfaceKind::Background;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
+        self.inherited_mut().values.set(windows::OnMoveBand(false));
     }
 
     /// Ends the layout room of the enclosing body: its flow grid and content column. The axes the body sizes from its
@@ -679,6 +681,7 @@ impl Scoped {
         self.view_flow = None;
         self.view_cell = None;
         self.view_line = None;
+        self.memo_child_owner = None;
         self.column_row = false;
         self.fill_body = None;
         self.fill_share = None;
@@ -765,6 +768,7 @@ impl Scoped {
         self.view_flow = flow;
         self.view_cell = cell;
         self.view_line = wrap_line;
+        self.memo_child_owner = Some(view);
         self.stack_gap = flow.zip(gap);
         self.fill_view = shares.map(|axis| (view, axis));
         if shares.is_some() {
@@ -814,9 +818,9 @@ impl Scoped {
     /// the flow facts, which its place compares): the scope's state (enabled, read-only, size, glyphs, ink, surface,
     /// wheel and a bar's area, directions), the containers around it (arena, roving group, view scale, collection item and row, inside
     /// label, footer slot, line length, scroll owner), the command chain, motion, the host's formats and date, and every
-    /// app value. Computed once per scope, on the first view that asks; the bytes it fed are counted then. The flag says
-    /// whether the key follows every input it holds (`MemoKey::follows`).
-    pub(crate) fn scope_key(&self, ctx: &Context) -> (u128, bool) {
+    /// eagerly keyed app value. Computed and counted once per scope. The flag says whether the key follows every
+    /// input it holds (`MemoKey::follows`).
+    pub(crate) fn memo_scope_key(&self, ctx: &Context) -> (u128, bool) {
         *self.scope_key.get_or_init(|| {
             use crate::contract::{MemoKey, MemoProps as _};
             let mut key = MemoKey::of_view(ctx);
@@ -852,6 +856,19 @@ impl Scoped {
             let _ = value_bytes;
             (key.finish(), key.follows())
         })
+    }
+
+    /// A key for caches that follow the whole scope, including inherited geometry.
+    pub(crate) fn scope_key(&self, ctx: &Context) -> (u128, bool) {
+        let (scope, follows) = self.memo_scope_key(ctx);
+        crate::runtime::replay::note_app_values(ctx, &AppValues::read_types());
+        if !self.values.has_read_keys() {
+            return (scope, follows);
+        }
+        let mut key = crate::contract::MemoKey::of_view(ctx);
+        key.write(&scope.to_le_bytes());
+        self.values.read_key(&mut key, None);
+        (key.finish(), follows && key.follows())
     }
 
     /// The flow facts of the enclosing body a memoized view shown in this scope is laid out by (`Flow`), without where
@@ -1034,6 +1051,7 @@ impl Env {
                 view_flow: None,
                 view_cell: None,
                 view_line: None,
+                memo_child_owner: None,
                 after_rule: false,
                 column_row: false,
                 bracket: None,
@@ -1131,7 +1149,7 @@ impl Env {
 
     /// A clone of the innermost app value, else `T::root()`. Large values hold an `Arc`.
     pub fn get<T: EnvValue>(&self) -> T {
-        self.values.get::<T>()
+        self.view().get::<T>()
     }
 
     /// The inherited group only; layer-local fields start fresh where the capture is installed.

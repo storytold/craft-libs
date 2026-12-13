@@ -63,6 +63,34 @@ pub(super) struct LayerMemory {
     family_closed: bool,
     /// The layer's focus scope has run in a pass that showed it: the scope takes its initial focus once per appearance.
     scope_entered: bool,
+    /// Where a centered float opened; `None` before sizing or while anchored or explicitly placed.
+    opened_at: Option<OpenedAt>,
+}
+
+/// The opening top edge a centered float returns to when its content fits below it.
+#[derive(Clone, Copy)]
+struct OpenedAt {
+    top: f32,
+    /// The rect the float was centered in.
+    region: Rect,
+    /// The root frame that decided `top`: its passes still settle the float's size.
+    frame: u64,
+}
+
+impl LayerMemory {
+    /// The top edge of a centered float whose size centers it at `centered` in `region`: the one it opened at, so a
+    /// row that appears in it or goes moves no control above that row unless keeping it inside requires it. A changed
+    /// region centers the float again, and so do the passes of the frame it opened in.
+    pub(super) fn kept_top(&mut self, ctx: &Context, region: Rect, centered: f32) -> f32 {
+        let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+        let opened = self.opened_at.filter(|opened| opened.region == region && opened.frame != frame);
+        self.opened_at.insert(opened.unwrap_or(OpenedAt { top: centered, region, frame })).top
+    }
+
+    /// Explicit placement ends the prior centering, so an automatically placed float centers afresh.
+    pub(super) fn forget_top(&mut self) {
+        self.opened_at = None;
+    }
 }
 
 pub(super) fn memory_slot(id: Id) -> Id {
@@ -165,7 +193,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         Some(size) => Some(egui::vec2(size.x.max(min_width), size.y)),
         None => areas::layer_rect(ctx, area).map(|rect| rect.size()),
     };
-    let mut placed = placement(ctx, layer, covers, size, bounds, anchor);
+    let mut placed = placement(ctx, layer, covers, size, bounds, anchor, &mut memory);
     let nudge = Nudge::of(ctx, layer, appears);
     if let Some(nudge) = &nudge {
         placed.at += nudge.offset();
@@ -235,6 +263,12 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         if let Some(region) = layer.region {
             ui.set_clip_rect(ui.clip_rect().intersect(region));
         }
+        // A layer clipped to its bounds keeps everything it paints inside them, its surface's shadow included.
+        let limit = overlay.bounds.filter(|_| overlay.clip_to_bounds);
+        if let Some(own) = limit {
+            ui.set_clip_rect(ui.clip_rect().intersect(own));
+        }
+        let _surface_limit = crate::primitives::limit_surfaces(ctx, ui.layer_id(), limit);
         areas::fade(ui, layer.fade * overlay.opacity);
         // The layer is not inside its opener's arena, roving group, scroll, row or label scope: its content starts
         // from the opener's inherited env with the layer-local fields fresh, and outside the opener's scopes.
@@ -342,7 +376,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     let anchor = anchor_rect(ctx, layer, bounds, &mut memory);
     let min_width = overlay.least_width(anchor.width());
     let measured = layer.size.map(|size| egui::vec2(size.x.max(min_width), size.y));
-    let unplaced = placement(ctx, layer, covers, measured, bounds, anchor);
+    let unplaced = placement(ctx, layer, covers, measured, bounds, anchor, &mut memory);
     // A popup a host's dialog shows is a child of the layer the dialog was opened from, as in `host`.
     let adopted = overlay::adopted_parent(ctx, overlay.rank);
     let parent = adopted.or_else(|| overlay::drawing_parent(ctx));
@@ -364,7 +398,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
         shown = Some(show_in_popup(ui, layer, &unplaced, PopupFacts { min_width, scope, adopted }, &mut memory, &mut *body));
     });
     let (size, dismissed) = shown.unwrap_or((measured.unwrap_or_default(), None));
-    let placed = if known.is_some() { unplaced } else { placement(ctx, layer, covers, Some(size), bounds, anchor) };
+    let placed = if known.is_some() { unplaced } else { placement(ctx, layer, covers, Some(size), bounds, anchor, &mut memory) };
     let rect = Rect::from_min_size(placed.at, size);
     if known.is_none() {
         windows::place_popup(ctx, layer.id, rect.translate(popup.origin.to_vec2()));
@@ -450,6 +484,12 @@ fn show_in_popup(
         crate::runtime::pointer::passive_layer(&ctx, areas::layer_of(tier, area));
     }
     let shown = areas::show_layer(&ctx, &spec, |ui| {
+        // The bounds, in the opener's space, moved into the popup window, whose top left is the layer's place.
+        let limit = overlay.bounds.filter(|_| overlay.clip_to_bounds).map(|own| own.translate(window.min - placed.at));
+        if let Some(own) = limit {
+            ui.set_clip_rect(ui.clip_rect().intersect(own));
+        }
+        let _surface_limit = crate::primitives::limit_surfaces(&ctx, ui.layer_id(), limit);
         areas::fade(ui, layer.fade * overlay.opacity);
         let installed = Env::install_for(ui, env.clone());
         let real = !ui.is_sizing_pass();

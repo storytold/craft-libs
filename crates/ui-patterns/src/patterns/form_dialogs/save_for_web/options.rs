@@ -37,6 +37,15 @@ use craft_theme::{Rgba, Srgba};
 use egui::Ui;
 use std::ops::RangeInclusive;
 
+// Keep file-action words separate so existing exhaustive SaveForWebWords literals remain valid.
+craft_ui::words! {
+    /// The optional color table file actions.
+    struct TableFileWords {
+        save_table: "saveForWeb.saveTable" = "Save Color Table…";
+        load_table: "saveForWeb.loadTable" = "Load Color Table…";
+    }
+}
+
 /// The range of a percent slider.
 const PERCENT: RangeInclusive<f64> = 0.0..=100.0;
 /// The range of Quality.
@@ -102,6 +111,8 @@ pub(super) struct Kit<'k> {
     pub(super) document: &'k WebDocument,
     /// "Optimize to File Size…" shows.
     pub(super) optimize: bool,
+    /// The table menu has Save Color Table… and Load Color Table….
+    pub(super) table_files: bool,
     /// The document has slices: the Slices choice shows.
     pub(super) has_slices: bool,
 }
@@ -295,6 +306,9 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             }
             if let Some(on) = check(ui, &words.transparency, "transparency", options.transparency) {
                 options.transparency = on;
+            }
+            if options.transparency {
+                transparency_dither_rows(ui, words, options);
             }
             if let Some(on) = check(ui, &words.interlaced, "interlaced", options.interlaced) {
                 options.interlaced = on;
@@ -496,6 +510,14 @@ fn color_table_section(ui: &mut Ui, kit: &Kit<'_>, live: &mut Live, asked: &mut 
                 if MenuItem::new(words.delete_color.clone()).enabled(!selected.is_empty()).show(ui).ran {
                     asked.table.push(ColorTableEvent { edit: ColorTableEdit::Delete, colors: selected.clone() });
                 }
+                if kit.table_files {
+                    let file_words = Env::of(ui).words::<TableFileWords>();
+                    for (label, edit) in [(&file_words.save_table, ColorTableEdit::Save), (&file_words.load_table, ColorTableEdit::Load)] {
+                        if MenuItem::new(label.clone()).show(ui).ran {
+                            asked.table.push(ColorTableEvent { edit, colors: Vec::new() });
+                        }
+                    }
+                }
             });
         });
     });
@@ -553,6 +575,27 @@ fn dither_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpti
             options.dither = dither;
         }
     });
+}
+
+/// GIF and PNG-8 with Transparency: the Transparency Dither list and, for Diffusion, its amount.
+fn transparency_dither_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions) {
+    let entries = [
+        Entry::new(Dither::None, words.no_transparency_dither.clone()),
+        Entry::new(Dither::Diffusion, words.diffusion.clone()),
+        Entry::new(Dither::Pattern, words.pattern.clone()),
+        Entry::new(Dither::Noise, words.noise.clone()),
+    ];
+    row(ui, &words.transparency_dither, "transparency-dither", |ui| {
+        let select = Select::new(words.transparency_dither.clone(), Bind::given(options.transparency_dither), &entries);
+        if let Some(dither) = select.show(ui).value().cloned() {
+            options.transparency_dither = dither;
+        }
+    });
+    if options.transparency_dither == Dither::Diffusion
+        && let Some(amount) = slider(ui, &words.transparency_amount, "transparency-amount", options.transparency_dither_amount, PERCENT, true)
+    {
+        options.transparency_dither_amount = amount;
+    }
 }
 
 /// The Matte button, which asks the app's colour picker, and the matte as hexadecimal text.

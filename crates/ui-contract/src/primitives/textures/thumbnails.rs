@@ -68,7 +68,7 @@ impl ThumbRequest {
 }
 
 /// The request's region as hashable bits.
-fn region_bits(region: Option<Rect>) -> Option<[u32; 4]> {
+pub(super) fn region_bits(region: Option<Rect>) -> Option<[u32; 4]> {
     region.map(|r| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()])
 }
 
@@ -498,7 +498,7 @@ impl<K: TextureKey> Thumbnails<K> {
 
     /// Keeps only the pictures whose key `keep` accepts (the open documents changed).
     pub fn retain(&self, ctx: &Context, keep: impl FnMut(&K) -> bool) {
-        self.loader.cache().retain(ctx, keep);
+        self.loader.retain(ctx, keep);
     }
 
     /// The store under the thumbnails, for `forget`, `clear` and `statistics`.

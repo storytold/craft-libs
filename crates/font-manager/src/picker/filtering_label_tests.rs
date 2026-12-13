@@ -2,7 +2,7 @@
 use craft_ui::runtime::env::{Label, WordTemplate};
 use craft_ui::testing::{Fixture, Room, trial};
 
-use super::{FamilySet, FontClass, FontFilters, FontPickerWords, FontScript};
+use super::{FamilySet, FontCase, FontClass, FontFilters, FontPickerWords, FontProperties, FontScript, Grade};
 
 fn summary(filters: &FontFilters, words: &FontPickerWords) -> Option<String> {
     super::filtering_label(filters, &[], words).map(|label| label.as_str().to_owned())
@@ -43,12 +43,24 @@ fn the_summary_uses_translated_names_and_the_filtering_template() {
     assert_eq!(summary(&filters, &words).as_deref(), Some("Filtres actifs : Avec empattements, Polices variables, Favoris"));
 }
 
+#[trial]
+fn chosen_appearance_properties_are_named_after_the_other_filters() {
+    let words = FontPickerWords::default();
+    let properties =
+        FontProperties { weight: Some(Grade::Low), height: Some(Grade::High), case: Some(FontCase::CapsOnly), ..FontProperties::default() };
+    let filters = FontFilters { properties: properties.clone(), ..FontFilters::default() };
+    assert_eq!(summary(&filters, &words).as_deref(), Some("Filtering Weight: Light, Height: High, Case: Caps Only"));
+    let filters = FontFilters { favorites: true, properties, ..FontFilters::default() };
+    let named = summary(&filters, &words);
+    assert!(named.as_deref().is_some_and(|named| named.starts_with("Filtering Favorites, Weight: Light")), "{named:?}");
+}
+
 fn bar(mut filters: FontFilters, mut hidden: bool, host_sets: bool) -> Fixture {
     let words = FontPickerWords::default();
     let mut fixture = Fixture::new(move |ui| {
         let sets = [FamilySet::new("document", "Document", &[]), FamilySet::new("disabled", "Disabled", &[]).enabled(false)];
         super::filter_bar(ui, &mut filters, &mut hidden, "Inter", &[], &words);
-        super::filter_summary(ui, &filters, if host_sets { &sets } else { &[] }, &words);
+        super::filter_summary(ui, &filters, if host_sets { &sets } else { &[] }, (&words, 24.0));
     });
     fixture.in_room(Room::Window).settle();
     fixture

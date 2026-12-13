@@ -497,6 +497,10 @@ pub struct FlowOpts {
     /// background colour the other formats write, for the formats that have one of their own
     /// (HTML's `<mark>`).
     pub highlights: bool,
+    /// The numbering instance of each list paragraph ([`ListInfo::num`]), which
+    /// [`ListLabels`](crate::ListLabels) needs to write the labels as the document's numbering
+    /// shows them.
+    pub numbering: bool,
 }
 
 /// Base text size (points) a phonetic guide falls back to when the source states none: the
@@ -544,13 +548,18 @@ pub struct ListInfo {
     /// of one list share its number, wherever they are, and a different number starts another
     /// list. 0: not stated (consecutive items form one list).
     pub list: u32,
+    /// The numbering instance (`w:num`) the paragraph's list belongs to, when
+    /// [`FlowOpts::numbering`] asks for it: [`ListLabels`](crate::ListLabels) counts the labels
+    /// as the document's numbering does by it. 0: not kept, or a source that states none (a
+    /// format with no numbering instances, such as ODT).
+    pub num: u32,
     /// How the paragraph's level shows its number or bullet, when the source says.
     pub label: Option<Label>,
 }
 
 impl Default for ListInfo {
     fn default() -> Self {
-        ListInfo { ordered: false, level: 0, start: 1, list: 0, label: None }
+        ListInfo { ordered: false, level: 0, start: 1, list: 0, num: 0, label: None }
     }
 }
 
@@ -1018,6 +1027,9 @@ pub struct TableExtra {
     /// ODT's `table:table-header-rows`). Its header cells (`FCell::header`) may be more: a
     /// table style's header row is one too.
     pub header_rows: usize,
+    /// Its columns run right to left: the first stands at the right edge (Word's
+    /// `w:bidiVisual`, ODT's `style:writing-mode="rl-tb"` on the table, RTF's `\taprtl`).
+    pub rtl: bool,
 }
 
 impl FTable {

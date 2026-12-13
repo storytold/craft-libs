@@ -6,8 +6,9 @@ mod parse;
 
 use super::fields::{DialogFields, FieldValue};
 use crate::contract::Tooltip;
+use crate::list::ThumbAspect;
 use crate::patterns::blend_keys::BlendKeyEntry;
-use crate::primitives::IconSpec;
+use crate::primitives::{ContentPainterCx, IconSpec};
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, ListingRequest, PathKind};
 use crate::text::StepArrows;
@@ -15,7 +16,7 @@ use crate::value_drag::SliderScale;
 use craft_behavior::{CancelReason, EditEvent, EditEvents, GestureId, GesturePhase, IconId, NumberCodec};
 use craft_host::PickRequest;
 use craft_theme::Srgba;
-use egui::{Response, Ui};
+use egui::{Rect, Response, Ui};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -613,6 +614,8 @@ pub(crate) struct RowOptions {
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
     pub(crate) popup_slider: bool,
+    /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
+    pub(crate) step_from_typed: bool,
     randomize: bool,
     eyedropper: bool,
     eyedropper_armed: bool,
@@ -667,6 +670,8 @@ pub(crate) struct RowOptions {
     option_descriptions: Vec<(String, Label)>,
     /// The icon of a choice row's option, by option id ([`Param::option_icon`]).
     option_icons: Vec<(String, IconSpec<'static>)>,
+    /// The painter of a choice row's option pictures and their shape ([`Param::option_pictures`]).
+    option_pictures: Option<OptionPictures>,
     /// The row's select has a search field.
     searchable: bool,
     /// The row's open list shows every option down to the screen's edge (`Select::lists_every_option`).
@@ -702,6 +707,8 @@ pub(crate) struct RowOptions {
     step_arrows: Option<StepArrows>,
     /// A number row takes whole numbers only ([`Param::whole_only`]).
     whole_only: bool,
+    /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
+    refuse_typed_decimal: bool,
     numeric_only: bool,
     clamp_display: bool,
     alert_decimals: Option<usize>,
@@ -782,6 +789,11 @@ impl RowOptions {
     /// Whether a number row takes whole numbers only.
     pub(crate) fn whole_only(&self) -> bool {
         self.whole_only
+    }
+
+    /// Whether a number row ignores a typed decimal separator.
+    pub(crate) fn refuses_typed_decimal(&self) -> bool {
+        self.refuse_typed_decimal
     }
 
     /// Whether a number row writes every decimal of its step, zeros included.
@@ -890,6 +902,29 @@ struct ChangeHook(ChangeRule);
 impl PartialEq for ChangeHook {
     fn eq(&self, other: &Self) -> bool {
         std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+type PaintOption = dyn Fn(&str, &ContentPainterCx, Rect) + Send + Sync;
+
+/// The pictures of a choice row's options ([`Param::option_pictures`]). Equal only to a clone of itself.
+#[derive(Clone)]
+pub(crate) struct OptionPictures {
+    /// The width of each picture as a multiple of its height.
+    pub(crate) aspect: ThumbAspect,
+    /// Paints the picture of the option with the id into the rect.
+    pub(crate) paint: Arc<PaintOption>,
+}
+
+impl fmt::Debug for OptionPictures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OptionPictures").field("aspect", &self.aspect).finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for OptionPictures {
+    fn eq(&self, other: &Self) -> bool {
+        self.aspect == other.aspect && Arc::ptr_eq(&self.paint, &other.paint)
     }
 }
 
@@ -1017,10 +1052,23 @@ impl Param {
         self
     }
 
-    /// Shows `icon` before the label of the choice option `id`. The icon does not change the option's stored value.
+    /// Shows `icon` before the label of the choice option `id`. The icon does not change the option's stored value. A row
+    /// with [pictures](Param::option_pictures) shows them instead.
     #[must_use]
     pub fn option_icon(mut self, id: impl Into<String>, icon: impl Into<IconSpec<'static>>) -> Self {
         keyed_value(&mut self.options.get_or_insert_default().option_icons, id.into(), icon.into());
+        self
+    }
+
+    /// Draws a picture before the label of every option of a choice row, in the open list and on the closed field, as
+    /// wide as `aspect` makes it. `paint` gets the option's id and the rect to paint into, and leaves the rect empty for
+    /// an id it has no picture for (the row also asks for a current value the list lacks). It runs in every pass that
+    /// shows the picture, so a costly one is kept in a texture store. The pictures change neither the options' names nor
+    /// the stored value. They take the place of the row's [option icons](Param::option_icon). A second call replaces the
+    /// first.
+    #[must_use]
+    pub fn option_pictures(mut self, aspect: ThumbAspect, paint: impl Fn(&str, &ContentPainterCx, Rect) + Send + Sync + 'static) -> Self {
+        self.options.get_or_insert_default().option_pictures = Some(OptionPictures { aspect, paint: Arc::new(paint) });
         self
     }
 
@@ -1064,8 +1112,11 @@ impl Param {
         self.options.as_deref()?.option_descriptions.iter().find(|(held, _)| held == id).map(|(_, text)| text)
     }
 
+    /// The icon of the option `id` of a choice row ([`option_icon`](Param::option_icon)); a row with
+    /// [pictures](Param::option_pictures) shows them instead.
     pub(crate) fn icon_of_option(&self, id: &str) -> Option<&IconSpec<'static>> {
-        self.options.as_deref()?.option_icons.iter().find(|(held, _)| held == id).map(|(_, icon)| icon)
+        let options = self.options.as_deref().filter(|options| options.option_pictures.is_none())?;
+        options.option_icons.iter().find(|(held, _)| held == id).map(|(_, icon)| icon)
     }
 
     /// Why the option `id` is disabled, while it is ([`disabled_option`](Param::disabled_option)).
@@ -1335,7 +1386,7 @@ impl Param {
         self
     }
 
-    /// Sets the `Number` row's codec.
+    /// Sets the codec of a `Number` row, or of a `Range` row with a popup slider.
     #[must_use]
     pub fn codec(mut self, codec: NumberCodec) -> Self {
         self.options.get_or_insert_default().codec = Some(codec);
@@ -1378,6 +1429,22 @@ impl Param {
     #[must_use]
     pub fn whole_only(mut self) -> Self {
         self.options.get_or_insert_default().whole_only = true;
+        self
+    }
+
+    /// A number row (and a range row with a popup slider) ignores a typed ".", "," or the Arabic decimal separator
+    /// (`NumberField::refuse_typed_decimal`).
+    /// A pasted fraction keeps its separator, so with [`Param::whole_only`] it still rounds on commit with the range
+    /// alert. Not implied by `whole_only`: a whole-only row without this takes the typed separator and rounds it. It
+    /// applies to a plain number row, one shown in a shared unit ([`Param::number_in_units`]), a row with a unit
+    /// menu of its own ([`Param::number_with_units`], through `UnitSelect::refuse_typed_decimal`) and a range row with a
+    /// popup slider; a range row without a popup slider (a `SliderField`) does not take it. A unit-menu row refuses the
+    /// typed separator but still ignores [`Param::whole_only`], so a pasted fraction there is not rounded, and a popup
+    /// range row does not wire `whole_only` either, so the rounding of a pasted fraction above holds for plain and
+    /// shared-unit number rows only.
+    #[must_use]
+    pub fn refuse_typed_decimal(mut self) -> Self {
+        self.options.get_or_insert_default().refuse_typed_decimal = true;
         self
     }
 
@@ -1595,6 +1662,15 @@ impl Param {
     #[must_use]
     pub fn popup_slider(mut self) -> Self {
         self.options.get_or_insert_default().popup_slider = true;
+        self
+    }
+
+    /// On a [`popup_slider`](Param::popup_slider) row, Up and Down pressed over typed, uncommitted text step from the
+    /// typed number (from blank for an empty field, from the applied value for text that is no number), and the whole
+    /// text is selected after each step, as `NumberField::step_from_typed`; other rows are unchanged.
+    #[must_use]
+    pub fn step_from_typed(mut self) -> Self {
+        self.options.get_or_insert_default().step_from_typed = true;
         self
     }
 
@@ -2064,6 +2140,11 @@ impl RowOptions {
     /// Whether a choice row's select has a search field.
     pub(crate) fn searchable(&self) -> bool {
         self.searchable
+    }
+
+    /// The pictures of a choice row's options, if it has them.
+    pub(crate) fn option_pictures(&self) -> Option<&OptionPictures> {
+        self.option_pictures.as_ref()
     }
 
     /// Whether a choice row's open list shows every option.

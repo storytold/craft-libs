@@ -2,6 +2,17 @@
 
 use super::{Borders, Cell, FTable};
 
+/// Swaps a cell's left and right padding and borders: between the page's sides (as ODF gives
+/// them) and a right-to-left table's own, where left is the side its text starts on.
+pub(in crate::text) fn mirror_sides(c: &mut Cell) {
+    if let Some(m) = c.margins.as_mut() {
+        m.swap(1, 3);
+    }
+    if let Some(b) = c.borders.as_mut() {
+        std::mem::swap(&mut b.left, &mut b.right);
+    }
+}
+
 /// Give each edge two cells share the line either cell draws: LibreOffice gives a shared edge to
 /// one of them only (the left cell's right side is `none`, the right cell's left side draws it),
 /// while WordCraft's cells each draw their own four sides. The cell below is the one in the next
@@ -135,6 +146,11 @@ impl TableB {
             }
         };
         let mut rows = self.rows;
+        // ODF gives a cell's padding and borders by the page's sides; a right-to-left table's
+        // cells have theirs by its direction (left is where its text starts, at the right).
+        if self.extra.rtl {
+            rows.iter_mut().flatten().for_each(mirror_sides);
+        }
         share_edges(&mut rows);
         // A table whose cells all say "no line" draws none.
         let stated = rows.iter().flatten().filter(|c| !c.covered).all(|c| c.borders.is_some());

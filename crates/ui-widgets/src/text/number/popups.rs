@@ -75,8 +75,20 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let restores = self.popup_slider_escape == PopupSliderEscape::Restore;
         // With `PopupSliderEscape::Restore`, Enter closes the slider as a press outside does, keeping the value.
         let overlay = if restores { Overlay::popover().dismiss(Dismiss::new().focus_left(true).enter(true)) } else { Overlay::popover() };
+        // A restoring slider's pointer lands on the commit decimals the field rounds its value to, so the value the field
+        // gives back is the one the drag proposed and the drag runs on; off that grid the slider would take the rounded
+        // value for the host changing it under the drag and end the drag after its first step. A step whose stops all
+        // lie on that grid keeps snapping the pointer to the step instead.
+        let grid = places
+            .filter(|_| restores)
+            .map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))))
+            .filter(|grid| step.is_none_or(|step| !stops_on_grid(step, range, *grid)));
         let edit = ui.show(popup, overlay, |ui, _| {
             let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
+            let slider = match grid {
+                Some(grid) => slider.pointer_model_step(grid),
+                None => slider,
+            };
             match step {
                 Some(step) => slider.step(step).show(ui),
                 None => slider.show(ui),
@@ -136,6 +148,51 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 struct Presets<'a> {
     rows: &'a [Entry<NumberPick>],
     labels: &'a [Label],
+}
+
+/// Whether every value a slider stepping by `step` over `range` lands on passes for a multiple of `grid`: the step is
+/// a usable one at least a grid wide, and the farthest such a value can lie from the grid passes for no distance at
+/// all. That distance adds up the ends' distance from the grid, the step's, once for each stop of the range, and the
+/// window near a stop in which the step snapping keeps a value as it is. The stops near zero count as the snapping
+/// computes them from the range's start, with their own rounding: a stop far from zero has a tolerance that grows with
+/// its size, so only the stops within the reach of that rounding can lie further from the grid than passes for none.
+fn stops_on_grid(step: f64, range: &RangeInclusive<f64>, grid: f64) -> bool {
+    // How near a stop, in steps, `craft_behavior::snap_to_step` keeps a value as it is.
+    const NEAR_STOP: f64 = 1e-9;
+    if !(step.is_finite() && step > 0.0 && grid.is_finite() && grid > 0.0) || (step / grid).round() < 1.0 {
+        return false;
+    }
+    let off = |value: f64| {
+        let ticks = value / grid;
+        (ticks - ticks.round()).abs() * grid
+    };
+    let stops = ((range.end() - range.start()).abs() / step).max(1.0);
+    // The stops near zero, as `snap_to_step` computes them from the range's lower end. Its rounding is a few units in
+    // the last place of that end, and scatters over the stops: a stop passes for one on the grid within `same_in_f32`
+    // of its own size, so every stop within the size where that tolerance, `f32`'s epsilon times the size, falls below
+    // the rounding is checked, not only the two nearest zero. A window of more stops than a pass over is worth keeps
+    // the grid.
+    const WINDOW_STOPS: f64 = 10_000.0;
+    let (low, high) = (range.start().min(*range.end()), range.start().max(*range.end()));
+    if !(low.is_finite() && high.is_finite()) {
+        return false;
+    }
+    let reach = 1.0 + 2.0 * low.abs() * (f64::EPSILON / f64::from(f32::EPSILON));
+    let first = ((-reach - low) / step).floor().max(0.0);
+    let last = ((reach - low) / step).ceil().min(((high - low) / step).ceil());
+    // A range and step whose count of steps overflows leave a window that is no number: it keeps the grid too.
+    let window = last - first + 1.0;
+    if window.is_nan() || window > WINDOW_STOPS {
+        return false;
+    }
+    let mut near_zero = 0.0f64;
+    let mut count = first;
+    while count <= last {
+        near_zero = near_zero.max(off((low + count * step).clamp(low, high)));
+        count += 1.0;
+    }
+    let farthest = off(*range.start()).max(off(*range.end())).max(near_zero) + off(step) * stops + NEAR_STOP * step;
+    craft_behavior::same_in_f32(0.0, farthest)
 }
 
 impl DisplayOrder<usize> for Presets<'_> {

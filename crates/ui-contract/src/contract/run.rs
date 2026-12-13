@@ -540,6 +540,8 @@ pub(crate) trait Erased {
     fn peek_value(&mut self, ctx: &Context, id: Id, command: Option<&ResolvedCommand>) -> bool;
     fn bind_key(&mut self, id: Id) -> Option<BindKey>;
     fn fills(&self) -> Option<craft_behavior::Axis>;
+    /// `Component::fill_most` under the component's style.
+    fn fill_most(&self) -> Option<f32>;
     fn height_follows_width(&self) -> bool;
     fn cut_first(&self) -> bool;
     /// What `C::measure` gives for the shown value.
@@ -888,7 +890,12 @@ fn sense_root(ui: &Ui, member: Option<crate::runtime::env::ArenaId>, spec: RootS
 fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), env: &Env, size: Vec2, inert: bool, rtl: bool) -> (Rect, bool) {
     let (ctx, id) = (ui.ctx().clone(), p.resolved.id);
     if p.dropped {
-        return (Rect::from_min_size(ui.cursor().min, Vec2::ZERO), false);
+        // The cursor's min is infinite on the axis a right-to-left or bottom-up layout grows along.
+        let rect = match at {
+            ShowAt::Rect(rect) => rect,
+            ShowAt::Flow => Rect::from_min_size(ui.next_widget_position(), Vec2::ZERO),
+        };
+        return (rect, false);
     }
     let first = |height: f32| p.p.first_line(&ctx, id, height);
     // In a content-sized column a fill-width child takes its measured width in the flow and shows across the width
@@ -2020,6 +2027,10 @@ fn measure_step(
     // A component on a layer or in a window of its own takes no room in the parent's flow: the parent neither sizes it
     // nor counts it among the children that share its room. Its host sizes it in its own `Ui`.
     let size = if t.in_flow() { t.sized(ui, &begun.place, id, size) } else { size };
+    let size = match t.fill_most().filter(|most| placed && fills_height && size.y > *most) {
+        Some(most) => Vec2::new(size.x, most.max(measured.y)),
+        None => size,
+    };
     // A leaf whose height follows its width and that fills the width its body gives it is as tall as its content at
     // that width (a square well), not at the width it measured at before the body knew its share. One that fills both
     // axes takes its height from the fill.
@@ -2155,9 +2166,11 @@ fn finish_passes(run: &mut Pass<'_, '_, '_>, host: &dyn Host, begun: &Begun) -> 
         steps::before_finish(e.core(), activated, injected, changed);
         // A control painting text through its faces (a select, a segmented control) reports that baseline too.
         let core = e.core_ref();
-        let baseline = core.paint.borrow().baseline;
-        if !run.dropped && (baseline.is_some() || begun.shape == ShapeKind::Leaf) {
-            scope::record_line(&begun.ctx, core.rect, baseline);
+        let paint = core.paint.borrow();
+        let (baseline, center) = (paint.baseline, paint.line_center);
+        drop(paint);
+        if !run.dropped && (baseline.is_some() || center.is_some() || begun.shape == ShapeKind::Leaf) {
+            scope::record_line(&begun.ctx, core.rect, baseline, center);
         }
     }
     real
