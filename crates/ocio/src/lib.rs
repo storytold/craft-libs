@@ -103,6 +103,9 @@ pub const MAX_NAMED_DEPTH: usize = 16;
 /// Most steps one conversion has.
 pub const MAX_OPS: usize = 4096;
 
+/// How the report of a file the host did not load begins (see [`Xf::needs_refused_file`]).
+const NOT_LOADED: &str = "FileTransform (could not load ";
+
 // ---------------------------------------------------------------- YAML subset
 
 /// A parsed YAML node.
@@ -919,8 +922,8 @@ impl<F: FileTransform> Xf<F> {
                 let xf = match F::load_file(&src, dir, search) {
                     FileLoad::Loaded(xf) => Some(xf),
                     FileLoad::Missing => None,
-                    FileLoad::Refused(why) if why.is_empty() => return Xf::Unsupported(format!("FileTransform (could not load `{src}`)")),
-                    FileLoad::Refused(why) => return Xf::Unsupported(format!("FileTransform (could not load `{src}`: {why})")),
+                    FileLoad::Refused(why) if why.is_empty() => return Xf::Unsupported(format!("{NOT_LOADED}`{src}`)")),
+                    FileLoad::Refused(why) => return Xf::Unsupported(format!("{NOT_LOADED}`{src}`: {why})")),
                 };
                 Xf::File { src, xf, interp, ccc }
             }
@@ -1114,6 +1117,17 @@ impl<F: FileTransform> Xf<F> {
             Xf::File { xf: None, .. } => true,
             Xf::Inverse(x) => x.needs_missing_file(),
             Xf::Group(v) => v.iter().any(Xf::needs_missing_file),
+            _ => false,
+        }
+    }
+
+    /// Whether a step needs a file the host did not load ([`FileLoad::Refused`], or `None`
+    /// from [`FileTransform::load`]).
+    fn needs_refused_file(&self) -> bool {
+        match self {
+            Xf::Unsupported(why) => why.starts_with(NOT_LOADED),
+            Xf::Inverse(x) => x.needs_refused_file(),
+            Xf::Group(v) => v.iter().any(Xf::needs_refused_file),
             _ => false,
         }
     }
@@ -1607,7 +1621,10 @@ impl<'c, F: FileTransform> Build<'c, F> {
                 selected.reverse();
             }
             let end = self.sequence(cur, &selected, depth);
-            if self.full || !self.out[start..].iter().any(Xf::needs_missing_file) {
+            // A refusal is never a reason to fall back, also next to a missing file: the
+            // alternative stays and both are reported.
+            let steps = &self.out[start..];
+            if self.full || !steps.iter().any(Xf::needs_missing_file) || steps.iter().any(Xf::needs_refused_file) {
                 return end;
             }
             let steps = self.out.split_off(start);

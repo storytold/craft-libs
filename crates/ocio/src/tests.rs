@@ -189,6 +189,30 @@ fn refused_and_legacy_look_files_do_not_fall_back() {
 }
 
 #[test]
+fn refused_look_file_next_to_a_missing_one_does_not_fall_back() {
+    let cfg = Config::<Outcomes>::parse(
+        r#"
+colorspaces:
+  - {name: lin}
+  - {name: graded, to_reference: !<LookTransform> {src: lin, dst: lin, looks: 'shot, contrast | neutral'}}
+  - {name: back, from_reference: !<LookTransform> {src: lin, dst: lin, looks: 'shot, contrast | neutral'}}
+looks:
+  - !<Look> {name: shot, process_space: lin, transform: !<GroupTransform> {children: [!<MatrixTransform> {offset: [0.1,0.1,0.1,0]}, !<FileTransform> {src: missing.cube}, !<FileTransform> {src: refused.cube}]}}
+  - !<Look> {name: contrast, process_space: lin, transform: !<ExponentTransform> {value: 2}}
+  - !<Look> {name: neutral, process_space: lin, transform: !<ExponentTransform> {value: 3}}
+"#,
+        Path::new("."),
+    )
+    .unwrap();
+    for (space, expected) in [("graded", 0.36), ("back", 0.5f64.sqrt() - 0.1)] {
+        let (report, colour) = graded(&cfg, space);
+        assert!(report.iter().any(|r| r.contains("missing.cube")), "{space}: {report:?}");
+        assert!(report.iter().any(|r| r.contains("refused.cube") && r.contains("outside the project")), "{space}: {report:?}");
+        assert!(close(colour, [expected; 3], 1e-12), "{space}: {colour:?}");
+    }
+}
+
+#[test]
 fn cdl_reads_xml_text_without_treating_processing_instructions_as_grades() {
     let values = parse_cdl_xml(
         r#"<?note <ColorCorrection id="skip"/> ?>
