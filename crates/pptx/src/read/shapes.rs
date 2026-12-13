@@ -135,18 +135,20 @@ pub(super) fn wraps_control(ac: &El) -> bool {
     ac.elements().any(|branch| matches!(branch.local(), "Choice" | "Fallback") && branch.child(Local("control")).is_some())
 }
 
-/// The `p:control` elements of `p:controls`, preferring fallback controls over a supported
-/// choice so the reader keeps any inert previews. An unreadable wrapper counts as omitted.
+/// The `p:control` elements of `p:controls`. Keep a fallback picture when present, or a
+/// picture from the first supported choice. An unreadable wrapper counts as omitted.
 fn control_elements<'a>(controls: &'a El, omitted: &mut bool) -> Vec<&'a El> {
+    let has_picture = |branch: &El| branch.children(Local("control")).any(|control| control.child(Local("pic")).is_some());
     let mut out = vec![];
     for e in controls.elements() {
         match e.local() {
             "control" => out.push(e),
             "AlternateContent" => {
-                let branch = e
-                    .children(Local("Fallback"))
-                    .find(|b| b.child(Local("control")).is_some())
-                    .or_else(|| e.children(Local("Choice")).find(|b| xmlx::supports_mc_choice(b)));
+                let fallback = e.children(Local("Fallback")).find(|b| b.child(Local("control")).is_some());
+                let branch = fallback.filter(|b| has_picture(b)).or_else(|| {
+                    let choice = e.children(Local("Choice")).find(|b| xmlx::supports_mc_choice(b));
+                    choice.filter(|b| has_picture(b)).or(fallback).or(choice)
+                });
                 let count = out.len();
                 if let Some(branch) = branch {
                     out.extend(branch.children(Local("control")));
@@ -979,6 +981,38 @@ mod tests {
         let shapes = controls(&mut imp, &part, &mut ctx, &doc.root);
         assert_eq!(shapes.len(), 1, "the control with a preview is imported once");
         assert!(imp.warnings.iter().any(|w| w.contains("without a preview picture")), "{:?}", imp.warnings);
+    }
+
+    #[test]
+    fn a_bare_control_fallback_keeps_the_first_supported_picture() {
+        const SLIDE: &str = "ppt/slides/slide1.xml";
+        // Hand-authored passive markup with no embedded payloads or relationships.
+        let xml = br#"<p:controls xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+            xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" xmlns:future="urn:example:future">
+            <mc:AlternateContent>
+                <mc:Choice Requires="future"><p:control name="Unsupported"><p:pic/></p:control></mc:Choice>
+                <mc:Choice Requires="p14"><p:control name="First supported picture"><p:pic/></p:control></mc:Choice>
+                <mc:Choice Requires="p14"><p:control name="Later supported picture"><p:pic/></p:control></mc:Choice>
+                <mc:Fallback><p:control name="Bare fallback of pictured choice"/></mc:Fallback>
+            </mc:AlternateContent>
+            <mc:AlternateContent>
+                <mc:Choice Requires="p14"><p:control name="First supported bare choice"/></mc:Choice>
+                <mc:Choice Requires="p14"><p:control name="Later picture for bare choice"><p:pic/></p:control></mc:Choice>
+                <mc:Fallback><p:control name="Bare fallback of bare choice"/></mc:Fallback>
+            </mc:AlternateContent>
+        </p:controls>"#;
+        let mut package = craft_opc::PackageOut::default();
+        package.xml_part(SLIDE, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml", xml.to_vec());
+        let pkg = crate::package::Package::open(&package.finish().unwrap()).unwrap();
+        let doc = super::super::load(&pkg, SLIDE).unwrap();
+        let mut omitted = false;
+        let selected = control_elements(&doc.root, &mut omitted);
+        let [pictured, bare] = selected.as_slice() else { panic!("expected two controls, got {}", selected.len()) };
+        assert_eq!(pictured.attr_local("name"), Some("First supported picture"));
+        assert!(pictured.child(Local("pic")).is_some());
+        assert_eq!(bare.attr_local("name"), Some("Bare fallback of bare choice"));
+        assert!(bare.child(Local("pic")).is_none());
     }
 
     #[test]
