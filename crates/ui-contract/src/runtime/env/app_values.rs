@@ -105,12 +105,9 @@ impl AppValues {
             None => entries.style.remove(&TypeId::of::<T>()),
         };
         entries.map.insert(TypeId::of::<T>(), Arc::new(value));
-        let is_read = Self::read_types().contains(&TypeId::of::<T>());
-        let keyers = if is_read { &mut entries.read_keyers } else { &mut entries.keyers };
+        let keyers = if Self::read_types().contains(&TypeId::of::<T>()) { &mut entries.read_keyers } else { &mut entries.keyers };
         keyers.insert(TypeId::of::<T>(), keyer::<T>);
-        if !is_read {
-            entries.levelled_keyers.insert(TypeId::of::<T>(), levelled_keyer::<T>);
-        }
+        entries.levelled_keyers.insert(TypeId::of::<T>(), levelled_keyer::<T>);
         entries.rehash();
         self
     }
