@@ -4,12 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-media: a length-prefixed sample's NAL units one at a time
+### craft-media, craft-video: a length-prefixed sample's NAL units one at a time
 
 - `bitstream::length_prefixed_nal_units` walks the NAL units of an AVCC/HVCC sample one at a time, by the rules of
   `length_prefixed_nals`, without listing them. A list takes 16 bytes a unit, so for a damaged sample of empty units
   (a run of zeros) it is up to 16 times the sample's size. `length_prefixed_nals` collects the walk and returns what
   it returned before.
+- The H.264 and HEVC decoders walk a length-prefixed sample instead of listing its NAL units: once to check its
+  framing, so a sample cut short is still an error that starts no picture, then again to decode it.
 
 ### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
 

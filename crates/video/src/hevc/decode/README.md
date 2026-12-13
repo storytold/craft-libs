@@ -96,6 +96,10 @@ per-picture size cap applies as well.
 VPS, SPS, PPS and prefix / suffix SEI, and each NAL header must agree with its array's type. A
 record that carries a picture slice is an error and starts no picture.
 
+`decode` checks the framing of a whole length-prefixed sample before it handles any of its NAL
+units, so a sample cut short is an error and starts no picture. It then walks the units again
+instead of listing them.
+
 ## Tests
 
 `cargo test -p craft-video --features hevc-decode,threads` (fixtures are generated on first use into `target/fixtures/hevc/`
