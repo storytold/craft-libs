@@ -258,12 +258,49 @@ fn stops_between(c: CubicBez, t0: f64, t1: f64, size: f64) -> bool {
     // Divide before forming coefficients or dot products to avoid overflow and underflow.
     // In these units the speed threshold is STOP_SHARE, independent of coordinate scale.
     let d = kurbo::QuadBez::new((d.p0.to_vec2() / size).to_point(), (d.p1.to_vec2() / size).to_point(), (d.p2.to_vec2() / size).to_point());
+    let slow = |t: f64| d.eval(t).to_vec2().hypot() <= STOP_SHARE;
+    if slow(t0) || slow(t1) {
+        return true;
+    }
     // The derivative in powers of t: a·t² + b·t + q0.
     let (q0, q1, q2) = (d.p0.to_vec2(), d.p1.to_vec2(), d.p2.to_vec2());
     let (a, b) = (q0 - q1 * 2.0 + q2, (q1 - q0) * 2.0);
-    // Stationary speeds occur where the derivative is perpendicular to its derivative, 2a·t + b.
-    let roots = kurbo::common::solve_cubic(b.dot(q0), b.hypot2() + 2.0 * a.dot(q0), 3.0 * a.dot(b), 2.0 * a.hypot2());
-    [t0, t1].into_iter().chain(roots.into_iter().filter(|t| *t >= t0 - 1e-9 && *t <= t1 + 1e-9)).any(|t| d.eval(t).to_vec2().hypot() <= STOP_SHARE)
+    // Stationary speeds occur where the derivative is perpendicular to its derivative, 2a·t + b:
+    // at the roots of g(t) = g0 + g1·t + g2·t² + g3·t³.
+    let (g0, g1, g2, g3) = (b.dot(q0), b.hypot2() + 2.0 * a.dot(q0), 3.0 * a.dot(b), 2.0 * a.hypot2());
+    let g = |t: f64| ((g3 * t + g2) * t + g1) * t + g0;
+    // g is monotonic between the roots of its derivative, so each piece of the interval between
+    // them holds at most one root of g. Bisection finds it even when g is nearly of lower degree,
+    // where a closed-form cubic solve can return a root far from the true one.
+    let mut cuts = kurbo::common::solve_quadratic(g1, 2.0 * g2, 3.0 * g3);
+    cuts.retain(|t| *t > t0 && *t < t1);
+    cuts.sort_by(f64::total_cmp);
+    let mut lo = t0;
+    for hi in cuts.into_iter().chain([t1]) {
+        if slow(hi) {
+            return true;
+        }
+        let (mut l, mut h) = (lo, hi);
+        let rising = g(l) < 0.0;
+        if rising != (g(h) < 0.0) {
+            for _ in 0..64 {
+                let m = 0.5 * (l + h);
+                if m <= l || m >= h {
+                    break;
+                }
+                if (g(m) < 0.0) == rising {
+                    l = m;
+                } else {
+                    h = m;
+                }
+            }
+            if slow(l) || slow(h) {
+                return true;
+            }
+        }
+        lo = hi;
+    }
+    false
 }
 
 /// The curvature comb of `sp`: `samples` teeth on each segment (at least 2), evenly spaced in `t`
@@ -649,6 +686,22 @@ mod tests {
             }
             let arch = curve(0.5);
             assert!(!stops_between(arch, 0.0, 1.0, polygon(arch)), "rounded turn, size {size}");
+        }
+    }
+
+    /// A stop is found when the speed polynomial is nearly of lower degree, and only inside the interval.
+    #[test]
+    fn stop_detection_handles_nearly_lower_degree_speed() {
+        for nudge in [0.0, 1e-12, -1e-12, 1e-9] {
+            let c = CubicBez::new((0.0, 0.0), (100.0, 100.0), (50.0, 50.0), (-150.0 + nudge, -150.0));
+            let size = [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2].into_iter().map(|v| v.x.hypot(v.y)).sum();
+            assert!(stops_between(c, 0.0, 1.0, size), "nudge {nudge}");
+            assert!(stops_between(c, 0.3, 0.4, size), "nudge {nudge}");
+            assert!(!stops_between(c, 0.0, 0.3, size), "nudge {nudge}: the stop is at t = 1/3");
+            assert!(!stops_between(c, 0.4, 1.0, size), "nudge {nudge}: the stop is at t = 1/3");
+            let sp = SubPath::new(vec![Anchor::with_handles(c.p0, c.p0, c.p1), Anchor::with_handles(c.p3, c.p2, c.p3)], false);
+            let teeth = curvature_comb(&sp, 2, 1.0, MAX_COMB_TEETH);
+            assert_eq!(teeth.iter().map(|t| t.start).collect::<Vec<_>>(), [true, true], "nudge {nudge}: {teeth:?}");
         }
     }
 
