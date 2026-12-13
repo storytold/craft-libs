@@ -103,16 +103,58 @@ fn notch_then_escape<const COMMITS: bool>() -> (String, String, Vec<WheelPhase>,
     (escaped, ended, phases, escape_events)
 }
 
+/// An Escape that comes in the pass a fresh wheel gesture opens, after the gap that ends the run's gesture, cancels the
+/// run and blocks only the run's gesture: the fresh gesture's notch begins the next run.
+#[trial]
+fn an_escape_in_the_pass_a_new_wheel_gesture_opens_leaves_that_gesture_its_run() {
+    let value = Rc::new(RefCell::new(String::from("a")));
+    let phases = Rc::new(RefCell::new(Vec::new()));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let at = Rc::new(Cell::new(Pos2::ZERO));
+    let (shown, seen, reported, place) = (value.clone(), phases.clone(), events.clone(), at.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let response =
+            Notched::<false> { common: Common::new(), value: Bind::bound(&mut *held), phases: &seen, at: &place }.id_salt("notched").show(ui);
+        reported.borrow_mut().extend(response.events);
+    });
+    let mut root = RootEnv::new();
+    root.escape_leaves_fields = true;
+    fixture.root(root).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.frame(vec![moved(at.get())]);
+    fixture.frame(vec![wheel_lines(1.0)]);
+    assert_eq!(*value.borrow(), "ax", "premise: the focused field takes the notch");
+    phases.borrow_mut().clear();
+    events.borrow_mut().clear();
+    fixture.advance(GESTURE_GAP * 2.0);
+    let escape = |pressed| egui::Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    fixture.frame(vec![escape(true), wheel_lines(1.0)]);
+    fixture.frame(vec![escape(false)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { reason: CancelReason::Escape, .. })),
+        "Escape cancels the run: {:?}",
+        events.borrow()
+    );
+    assert_eq!(*value.borrow(), "ax", "the fresh gesture's notch steps the value put back: {:?}", phases.borrow());
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { after, .. } if after == "ax")),
+        "the fresh gesture's end commits its run: {:?}",
+        events.borrow()
+    );
+}
+
 #[trial]
 fn an_idle_parts_escape_ends_the_wheel_run_as_the_component_says() {
     let (escaped, ended, phases, events) = notch_then_escape::<false>();
-    assert_eq!((escaped.as_str(), ended.as_str()), ("a", "a"), "a cancelled run puts the value back and stays ended");
+    assert_eq!((escaped.as_str(), ended.as_str()), ("a", "a"), "a canceled run puts the value back and stays ended");
     assert_eq!(phases, [WheelPhase::End], "of the blocked gesture only its end reaches the component");
     assert!(
         events.iter().any(|event| matches!(event, EditEvent::Cancel { reason: CancelReason::Escape, .. })),
         "Escape reports the cancellation immediately"
     );
-    assert!(!events.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "Escape does not commit a cancelled run");
+    assert!(!events.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "Escape does not commit a canceled run");
 
     let (escaped, _, _, events) = notch_then_escape::<true>();
     assert_eq!(escaped, "ax", "a component that commits on Escape keeps the notch");

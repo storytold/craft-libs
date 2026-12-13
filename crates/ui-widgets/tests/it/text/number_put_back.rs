@@ -65,7 +65,7 @@ fn escape_during_a_wheel_run_puts_the_value_back() {
                 event,
                 EditEvent::Cancel { reason: CancelReason::Escape, before: Some(Mixed::Same(Some(before))), .. } if *before == START
             )),
-            "leaves {leaves}: the run is cancelled with the value from before it: {:?}",
+            "leaves {leaves}: the run is canceled with the value from before it: {:?}",
             seen.borrow()
         );
         assert_eq!(fixture.focused().is_none(), leaves, "leaves {leaves}: Escape gives up the focus only when asked");
@@ -85,7 +85,7 @@ fn escape_during_a_wheel_run_puts_the_value_back() {
     }
 }
 
-/// Momentum that resumes a trackpad swipe after Escape cancelled its run changes nothing.
+/// Momentum that resumes a trackpad swipe after Escape canceled its run changes nothing.
 #[trial]
 fn momentum_after_escape_changes_nothing() {
     let swipe = |dy: f32, phase: TouchPhase, source: MouseWheelSource| Event::MouseWheel {

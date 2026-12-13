@@ -70,7 +70,8 @@ pub trait Pointer {
     /// For an arena root, the member activated this pass.
     fn activated_member(&self) -> Option<Id>;
     /// This pass's wheel share, once, with the pointer it came at (`Wheel::at`) in this component's egui layer space (8.3).
-    /// `None` for the notches left in a wheel gesture whose run Escape cancelled or whose edit target switched.
+    /// `None` for the notches left in a wheel gesture whose run Escape canceled or whose edit target switched; that
+    /// gesture's `End` or `Cancel` share still comes, with no scroll, zoom or rotation.
     fn take_wheel(&mut self) -> Option<Wheel>;
     /// This pass's tap, once, when it lies in this component's rect and this component (an arena root with its members)
     /// wins a press there.
@@ -175,10 +176,26 @@ impl Pointer for CxCore<'_> {
         if let (Some(at), Some(map)) = (wheel.at, areas::layer_map(&self.ctx, self.response.layer_id)) {
             wheel.at = Some(map.to_layer(at));
         }
+        if !self.wheel_blocked() {
+            return Some(wheel);
+        }
         // The notches of a blocked gesture are taken and dropped, so they neither step the component nor scroll what
-        // holds it. The share that ends the gesture still comes, for a component that counts gestures.
-        let ends = matches!(wheel.phase, WheelPhase::End | WheelPhase::Cancel);
-        (ends || !self.wheel_blocked()).then_some(wheel)
+        // holds it. The share that ends the gesture still comes, for a component that counts gestures, without the
+        // motion the runtime gathered into it.
+        if !matches!(wheel.phase, WheelPhase::End | WheelPhase::Cancel) {
+            return None;
+        }
+        wheel.gathered -= wheel.scroll;
+        wheel.zoom_gathered -= wheel.zoom_lines;
+        wheel.scroll = Vec2::ZERO;
+        wheel.lines = Vec2::ZERO;
+        wheel.zoom = 1.0;
+        wheel.zoom_lines = Vec2::ZERO;
+        wheel.touch_zoom = 1.0;
+        wheel.rotation = 0.0;
+        wheel.touch_rotation = 0.0;
+        wheel.touch_pan = Vec2::ZERO;
+        Some(wheel)
     }
 
     fn take_multi_tap(&mut self) -> Option<MultiTap> {

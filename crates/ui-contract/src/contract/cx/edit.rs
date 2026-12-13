@@ -14,13 +14,23 @@ use std::sync::Arc;
 #[derive(Clone, Default)]
 struct WheelBlocked(Option<u64>);
 
+/// The number of the wheel gesture whose notch last proposed the running wheel run.
+#[derive(Clone, Default)]
+struct WheelRunGesture(Option<u64>);
+
 impl CxCore<'_> {
-    /// Blocks the rest of the wheel gesture this component owns, so its later shares, momentum included, begin no run:
-    /// the edit target switched, or Escape cancelled the run.
+    /// Blocks the rest of the wheel gesture this component owns when its edit target switches, so the gesture's later
+    /// shares, momentum included, begin no run on the new target.
     pub(crate) fn block_wheel_run(&mut self) {
         if let Some(gesture) = crate::runtime::wheel::owned_gesture(&self.ctx, self.id) {
-            *self.memory.shown::<WheelBlocked>(sub(self.id, "wheel_blocked")) = WheelBlocked(Some(gesture));
+            self.block_wheel_gesture(gesture);
         }
+    }
+
+    /// Blocks the rest of wheel gesture `gesture`, so its later shares, momentum included, begin no run. A block of a
+    /// gesture the wheel service has already closed ends at the next share and leaves the gesture that follows alone.
+    fn block_wheel_gesture(&mut self, gesture: u64) {
+        *self.memory.shown::<WheelBlocked>(sub(self.id, "wheel_blocked")) = WheelBlocked(Some(gesture));
     }
 
     /// Whether this pass's wheel share belongs to a gesture an edit-target switch or an Escape blocked. The block ends
@@ -311,9 +321,13 @@ impl<V: Value> ValueCx<'_, '_, V> {
         }
         let ended = slot.ended(dead);
         let running = std::mem::replace(slot, ended);
-        // As a press's gesture stays cancelled until the release, a wheel run Escape ended stays so for its gesture.
+        // As a press's gesture stays canceled until the release, a wheel run Escape ended stays so for the wheel gesture
+        // that ran it. A gesture that opened since, in the pass the Escape came in, is not blocked.
         if running.wheel && reason == CancelReason::Escape {
-            self.core.block_wheel_run();
+            let id = sub(self.core.id, "wheel_run_gesture");
+            if let Some(gesture) = self.core.memory.recall::<WheelRunGesture>(id).0 {
+                self.core.block_wheel_gesture(gesture);
+            }
         }
         let restored = running.before.clone().filter(|_| !reason.document_moved());
         self.events.push(EditEvent::cancel(running.id, reason, restored.clone()));
@@ -472,6 +486,8 @@ impl<C: Component> Cx<'_, C> {
             let slot = self.gesture_slot();
             if slot.is_running() && !pressed {
                 slot.wheel = true;
+                let gesture = crate::runtime::wheel::gesture_serial(&self.core.ctx);
+                *self.core.memory.shown::<WheelRunGesture>(sub(self.core.id, "wheel_run_gesture")) = WheelRunGesture(Some(gesture));
             }
         }
         if phase == WheelPhase::End && self.in_wheel_run() {
