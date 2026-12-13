@@ -1279,6 +1279,230 @@ fn a_narrowed_memoized_block_is_visible_when_only_its_new_line_is_in_view() {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CenteringContent {
+    Block,
+    Multiline,
+    Mixed,
+    Nested,
+}
+
+fn scrolled_gridless_centering(
+    frames: &mut Frames,
+    choices: (bool, CenteringContent, bool, f32),
+    events: Vec<egui::Event>,
+) -> (Option<Rect>, Rect, Rect) {
+    scrolled_gridless_centering_clipped(frames, choices, None, events)
+}
+
+fn scrolled_gridless_centering_clipped(
+    frames: &mut Frames,
+    (wrap, content, warm, height): (bool, CenteringContent, bool, f32),
+    clip_right: Option<f32>,
+    events: Vec<egui::Event>,
+) -> (Option<Rect>, Rect, Rect) {
+    fn contents(content: &mut u32, ui: &mut Ui) -> Rect {
+        if *content == CenteringContent::Block as u32 {
+            return Block::new(Vec2::new(100.0, 20.0)).show(ui).rect;
+        }
+        if *content == CenteringContent::Nested as u32 {
+            return MemoView::new("nested centered control", 100, block_of).show(ui).unwrap_or(Rect::NOTHING);
+        }
+        let multiline = Stack::new()
+            .show(ui, |ui, _| {
+                Text::new("Upper line").show(ui);
+                Text::new("Lower line").show(ui);
+            })
+            .output
+            .rect;
+        if *content == CenteringContent::Mixed as u32 { Block::new(Vec2::new(100.0, 20.0)).show(ui).rect } else { multiline }
+    }
+
+    let mut seen = (None, Rect::NOTHING, Rect::NOTHING);
+    frames.frame(events, |ui| {
+        in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+            if let Some(right) = clip_right {
+                let mut clip = ui.clip_rect();
+                clip.max.x = clip.max.x.min(right);
+                ui.set_clip_rect(clip);
+            }
+            Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
+                seen.2 = cx.rect;
+                Row::new().wrap(wrap).fill_width().show(ui, |ui, _| {
+                    // Give the unmeasured nested view a first position inside the viewport.
+                    let lead_width = if content == CenteringContent::Nested && warm { 100.0 } else { 300.0 };
+                    Block::new(Vec2::new(lead_width, 20.0)).show(ui);
+                    let view = MemoView::new("child that can move to a wrapping line", content as u32, contents);
+                    seen.0 = if warm { view.shown_out_of_view().show(ui) } else { view.show(ui) };
+                    seen.1 = Block::new(Vec2::new(100.0, height)).show(ui).rect;
+                });
+                Block::new(Vec2::new(100.0, 1000.0)).show(ui);
+            });
+        });
+    });
+    seen
+}
+
+#[trial]
+fn a_naturally_measured_memoized_child_centers_into_view_on_its_first_wrapped_line() {
+    let mut frames = Frames::new();
+    let short = (false, CenteringContent::Block, true, 20.0);
+    for _ in 0..4 {
+        scrolled_gridless_centering(&mut frames, short, vec![]);
+    }
+    let view = scrolled_gridless_centering(&mut frames, short, vec![]).2;
+    scrolled_gridless_centering(&mut frames, short, vec![pointer::moved(view.center())]);
+    scrolled_gridless_centering(&mut frames, (false, CenteringContent::Block, false, 20.0), vec![pointer::wheel(-200.0)]);
+    for _ in 0..3 {
+        scrolled_gridless_centering(&mut frames, (false, CenteringContent::Block, false, 20.0), vec![]);
+    }
+    let (child, row, view) = scrolled_gridless_centering(&mut frames, (true, CenteringContent::Block, false, 400.0), vec![]);
+    assert!(row.top() < view.top() && view.contains(row.center()), "{row:?} in {view:?}");
+    let child = child.expect("the previously natural child appears on its first centered line");
+    assert!(child.intersects(view) && (child.center().y - row.center().y).abs() <= SLACK, "{child:?} and {row:?}");
+}
+
+#[trial]
+fn a_mixed_or_nested_memoized_view_shows_its_centered_control() {
+    for content in [CenteringContent::Mixed, CenteringContent::Nested] {
+        let mut frames = Frames::new();
+        let short = (true, content, true, 72.0);
+        for _ in 0..4 {
+            scrolled_gridless_centering(&mut frames, short, vec![]);
+        }
+        let (control, _, view) = scrolled_gridless_centering(&mut frames, short, vec![]);
+        assert!(control.is_some_and(|control| control.intersect(view).is_positive()), "{content:?} is visible before scrolling");
+        scrolled_gridless_centering(&mut frames, short, vec![pointer::moved(view.center())]);
+        let culled = (true, content, false, 72.0);
+        scrolled_gridless_centering(&mut frames, culled, vec![pointer::wheel(-200.0)]);
+        for _ in 0..3 {
+            scrolled_gridless_centering(&mut frames, culled, vec![]);
+        }
+        let tall = (true, content, false, 400.0);
+        let (control, row, view) = scrolled_gridless_centering(&mut frames, tall, vec![]);
+        assert!(row.top() + 56.0 < view.top() && view.contains(row.center()), "{row:?} in {view:?}");
+        let control = control.expect("the centered control is visible");
+        assert!(control.intersects(view) && (control.center().y - row.center().y).abs() <= SLACK, "{control:?} and {row:?}");
+    }
+}
+
+#[trial]
+fn a_memoized_view_stays_culled_when_its_centered_control_is_outside_the_horizontal_clip() {
+    let mut frames = Frames::new();
+    let warm = (true, CenteringContent::Mixed, true, 72.0);
+    for _ in 0..4 {
+        scrolled_gridless_centering(&mut frames, warm, vec![]);
+    }
+    let (control, _, view) = scrolled_gridless_centering(&mut frames, warm, vec![]);
+    let control = control.expect("the control is measured before scrolling");
+    let clip_right = 45.0;
+    assert!(control.left() > clip_right, "the horizontal clip excludes the centered control: {control:?}");
+    scrolled_gridless_centering(&mut frames, warm, vec![pointer::moved(view.center())]);
+    let short = (true, CenteringContent::Mixed, false, 72.0);
+    scrolled_gridless_centering(&mut frames, short, vec![pointer::wheel(-200.0)]);
+    for _ in 0..3 {
+        scrolled_gridless_centering(&mut frames, short, vec![]);
+    }
+    let tall = (true, CenteringContent::Mixed, false, 400.0);
+    let (control, row, view) = scrolled_gridless_centering_clipped(&mut frames, tall, Some(clip_right), vec![]);
+    assert!(row.top() + 56.0 < view.top() && view.y_range().contains(row.center().y));
+    assert!(control.is_none(), "the empty space left of the centered control does not wake the memoized view: {control:?}");
+}
+
+#[trial]
+fn a_top_aligned_memoized_multiline_child_stays_culled_when_only_the_lines_middle_is_visible() {
+    let mut frames = Frames::new();
+    let short = (true, CenteringContent::Multiline, true, 72.0);
+    for _ in 0..4 {
+        scrolled_gridless_centering(&mut frames, short, vec![]);
+    }
+    let view = scrolled_gridless_centering(&mut frames, short, vec![]).2;
+    scrolled_gridless_centering(&mut frames, short, vec![pointer::moved(view.center())]);
+    scrolled_gridless_centering(&mut frames, (true, CenteringContent::Multiline, false, 72.0), vec![pointer::wheel(-200.0)]);
+    for _ in 0..3 {
+        scrolled_gridless_centering(&mut frames, (true, CenteringContent::Multiline, false, 72.0), vec![]);
+    }
+    let (child, row, view) = scrolled_gridless_centering(&mut frames, (true, CenteringContent::Multiline, false, 400.0), vec![]);
+    assert!(row.top() + 60.0 < view.top() && view.contains(row.center()), "{row:?} in {view:?}");
+    assert!(child.is_none(), "multiline content stays above the visible portion: {child:?}");
+}
+
+fn scrolled_wrapping_line(
+    frames: &mut Frames,
+    (width, height, memo): (u32, f32, bool),
+    warm: bool,
+    events: Vec<egui::Event>,
+) -> (Option<Rect>, Rect, Rect) {
+    let mut seen = (None, Rect::NOTHING, Rect::NOTHING);
+    frames.frame(events, |ui| {
+        in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+            Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
+                seen.2 = cx.rect;
+                Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                    let _ = Block::new(Vec2::new(300.0, 20.0)).show(ui);
+                    seen.0 = if memo {
+                        let view = MemoView::new("short block on second line", width, block_of);
+                        if warm { view.shown_out_of_view().show(ui) } else { view.show(ui) }
+                    } else {
+                        Some(Block::new(Vec2::new(width as f32, 20.0)).show(ui).rect)
+                    };
+                    seen.1 = Block::new(Vec2::new(100.0, height)).show(ui).rect;
+                });
+                let _ = Block::new(Vec2::new(100.0, 1000.0)).show(ui);
+            });
+        });
+    });
+    seen
+}
+
+fn hide_the_short_wrapping_line(frames: &mut Frames, memo: bool) {
+    let short = (100, 20.0, memo);
+    for _ in 0..4 {
+        scrolled_wrapping_line(frames, short, true, vec![]);
+    }
+    let view = scrolled_wrapping_line(frames, short, false, vec![]).2;
+    scrolled_wrapping_line(frames, short, false, vec![pointer::moved(view.center())]);
+    scrolled_wrapping_line(frames, short, false, vec![pointer::wheel(-200.0)]);
+    let mut seen = (None, Rect::NOTHING, Rect::NOTHING);
+    for _ in 0..3 {
+        seen = scrolled_wrapping_line(frames, short, false, vec![]);
+    }
+    assert!(seen.1.bottom() < seen.2.top(), "the short line is above the viewport: {seen:?}");
+    if memo {
+        assert!(seen.0.is_none(), "the short child is out of view: {seen:?}");
+    }
+}
+
+/// A short memoized child runs when a taller sibling centers it in view while its line's top stays above the viewport.
+#[trial]
+fn a_memoized_child_runs_when_its_wrapped_lines_height_reaches_into_view() {
+    let mut frames = Frames::new();
+    hide_the_short_wrapping_line(&mut frames, true);
+    for frame in 0..3 {
+        let (child, tall, view) = scrolled_wrapping_line(&mut frames, (100, 400.0, true), false, vec![]);
+        assert!(tall.top() < view.top() && view.contains(tall.center()), "frame {frame}: the line's middle is visible: {tall:?} {view:?}");
+        let child = child.expect("the child centered in view runs or replays");
+        assert!(child.intersects(view), "frame {frame}: the child reaches into view: {child:?} {view:?}");
+        assert!((child.center().y - tall.center().y).abs() <= SLACK, "frame {frame}: the child is centered on its line: {child:?} {tall:?}");
+    }
+}
+
+#[trial]
+fn a_memoized_child_widening_as_it_returns_to_view_reflows_its_wrapping_row_on_repaint() {
+    let sibling = |width, memo| {
+        let mut frames = Frames::new();
+        hide_the_short_wrapping_line(&mut frames, memo);
+        // The widening is measured on the replacement pass or on the next repaint.
+        scrolled_wrapping_line(&mut frames, (width, 400.0, memo), false, vec![]);
+        scrolled_wrapping_line(&mut frames, (width, 400.0, memo), false, vec![]).1
+    };
+    let narrow = sibling(100, false);
+    let wide = sibling(240, false);
+    assert!(wide.top() > narrow.top() + SLACK, "the wide direct child wraps its sibling onto a new line");
+    let memoized = sibling(240, true);
+    assert!((memoized.top() - wide.top()).abs() <= SLACK, "the sibling follows the wider child: {memoized:?} {wide:?}");
+}
+
 /// The memoized block `height` tall, its taller sibling and the viewport in a wrapping row under `scroll`.
 /// `warm` places the block even outside the viewport, to establish its extent before it grows.
 fn growing_wrapping_block(frames: &mut Frames, scroll: Scroll, height: u32, warm: bool, events: Vec<egui::Event>) -> (Option<Rect>, Rect, Rect) {

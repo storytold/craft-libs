@@ -73,6 +73,11 @@ pub trait Pointer {
     /// `None` for the notches left in a wheel gesture whose run Escape canceled or whose edit target switched; that
     /// gesture's `End` or `Cancel` share still comes, with no scroll, zoom or rotation.
     fn take_wheel(&mut self) -> Option<Wheel>;
+    /// [`take_wheel`](Self::take_wheel) for a value control that steps once per notch: part notches carry across the
+    /// shares of a gesture ([`WheelCarry`](craft_behavior::nav::WheelCarry)), so the share comes with `lines` set to the
+    /// whole notches it completes, and without scroll when it completes none. Point and page scroll count in the
+    /// control's notch.
+    fn take_value_wheel(&mut self) -> Option<Wheel>;
     /// This pass's tap, once, when it lies in this component's rect and this component (an arena root with its members)
     /// wins a press there.
     fn take_multi_tap(&mut self) -> Option<MultiTap>;
@@ -198,6 +203,11 @@ impl Pointer for CxCore<'_> {
         Some(wheel)
     }
 
+    fn take_value_wheel(&mut self) -> Option<Wheel> {
+        let wheel = self.take_wheel()?;
+        Some(wheel::carry(&self.ctx, self.id, wheel))
+    }
+
     fn take_multi_tap(&mut self) -> Option<MultiTap> {
         let map = areas::layer_map(&self.ctx, self.response.layer_id);
         let to_layer = |at: Pos2| map.as_ref().map_or(at, |map| map.to_layer(at));
@@ -262,7 +272,8 @@ impl Pointer for CxCore<'_> {
         let op = drag::current_operation(&self.ctx, craft_behavior::CopyKeys::Alt);
         let drop = target.accept(&payload, op)?;
         let reach = drag::TargetReach { window: true, under_modal: target.under_modal() };
-        drag::register(&self.ctx, (self.id, ordinal), self.response.layer_id, target.mark(&drop), op, self.env.shared_tokens(), reach);
+        let shown = drag::Marked { mark: target.mark(&drop), beside: None };
+        drag::register(&self.ctx, (self.id, ordinal), self.response.layer_id, shown, op, self.env.shared_tokens(), reach);
         drag::take_drop(&self.ctx, self.id, ordinal, op, TypeId::of::<P>()).then_some(drop)
     }
 
@@ -327,6 +338,10 @@ impl<C: Component> Pointer for Cx<'_, C> {
 
     fn take_wheel(&mut self) -> Option<Wheel> {
         self.core.take_wheel()
+    }
+
+    fn take_value_wheel(&mut self) -> Option<Wheel> {
+        self.core.take_value_wheel()
     }
 
     fn take_multi_tap(&mut self) -> Option<MultiTap> {

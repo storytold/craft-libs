@@ -18,7 +18,7 @@ use crate::contract::{
     WordSetCx as _,
 };
 use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow};
-use crate::primitives::{IconSpec, TextRun};
+use crate::primitives::TextRun;
 use crate::runtime::env::{Env, EnvValue, Label, with_env};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::memory::sub;
@@ -747,14 +747,16 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
                 began = true;
             }
         }
-        for (at, (group, panel, cell)) in plan.cells.iter().enumerate() {
+        for (at, (group, panel, _)) in plan.cells.iter().enumerate() {
             let named = cx.part_if_declared(NAME.at(at as u64)).is_some_and(|name| dragging(name.press.phase));
             if (dragging(cx.part(CELL.at(at as u64)).press.phase) || named)
                 && let Some(panel) = self.panel(*group, *panel)
             {
                 let label = Label::from((self.spec)(panel).label.as_str().to_owned());
-                if panels == 1 {
-                    start_icon_drag(cx, DragUnit::Panel(panel.clone()), PanelKey::of(panel), cell.size(), label);
+                // The whole strip floats, its grip and its name with the icon.
+                let strip = plan.groups.iter().find(|(at, _)| at == group).filter(|_| panels == 1);
+                if let Some((_, strip)) = strip {
+                    start_icon_drag(cx, DragUnit::Panel(panel.clone()), PanelKey::of(panel), strip.size(), label);
                 } else {
                     start_group_drag(cx, DragUnit::Panel(panel.clone()), PanelKey::of(panel), None, Some(label));
                 }
@@ -828,7 +830,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         for (at, &cell) in flat.iter().enumerate() {
             let Some(panel) = self.panel(cell.0, cell.1) else { continue };
             let spec = (self.spec)(panel);
-            let icon: IconSpec<'static> = spec.icon.unwrap_or_else(|| IconSpec::initial(spec.label.as_str()));
+            let icon = spec.column_icon();
             let selected = self.shows_selected(at, cell);
             if let Some(name) = self.laid.as_ref().and_then(|plan| plan.names.get(at)) {
                 let style = &cx.style;
@@ -1011,10 +1013,11 @@ impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
     /// column's two edges (a new column beside it), the seam on the separator between two icon groups (a new group
     /// between them), the top of the first group and the bottom of the last down to the column's foot (a new group
     /// above or below), and the cells of each icon group (join its tabs). A floating column registers no edge bands:
-    /// nothing goes beside it.
+    /// nothing goes beside it. The column's rect keeps a drag's name off the icons.
     fn register(&self, ctx: &egui::Context, rect: Rect, rtl: bool, plan: &Plan, sizes: &IconicSizes) {
         let anchor = |group: usize| self.column.groups.get(group).and_then(|group| group.panels.first());
         let Some(first) = anchor(0) else { return };
+        DockTargets::<P>::register_icons(ctx, self.dock, rect);
         if self.bar == ColumnBar::Own {
             register_edges(ctx, self.dock, first, rect, rtl, &sizes.column);
         }

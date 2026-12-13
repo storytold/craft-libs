@@ -518,11 +518,13 @@ pub struct DockTargets<P> {
     groups: Vec<ShownGroup<P>>,
     /// The view the spots registered now take drops in ([`Self::register_clip`]): a scrolled column's.
     clip: Option<Rect>,
+    /// The columns that show icons, which a drag's name stays off ([`Self::register_icons`]).
+    icons: Vec<Rect>,
 }
 
 impl<P> Default for DockTargets<P> {
     fn default() -> Self {
-        DockTargets { targets: Vec::new(), room: None, groups: Vec::new(), clip: None }
+        DockTargets { targets: Vec::new(), room: None, groups: Vec::new(), clip: None, icons: Vec::new() }
     }
 }
 
@@ -656,6 +658,31 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
         Self::with_pass(ctx, |pass| pass.before.iter().find(|(id, _)| *id == dock).and_then(|(_, targets)| targets.at(at))).flatten()
     }
 
+    /// The union of the column of icons of the dock `dock` that `at` lies on and every adjoining registered column,
+    /// transitively, by the previous pass's registrations ([`Self::register_icons`]). A column adjoins when the horizontal
+    /// room between it and the union is less than the width of the column under `at` and they share some height;
+    /// columns across the canvas or below the union stay separate. Returns `None` outside a pass and off every such column.
+    pub fn icons_at(ctx: &Context, dock: Id, at: Pos2) -> Option<Rect> {
+        Self::with_pass(ctx, |pass| {
+            let (_, targets) = pass.before.iter().find(|(id, _)| *id == dock)?;
+            let column = targets.icons.iter().copied().find(|column| column.contains(at))?;
+            let (mut clear, width) = (column, column.width());
+            loop {
+                let before = clear;
+                for column in &targets.icons {
+                    let room = (column.left() - clear.right()).max(clear.left() - column.right());
+                    if room < width && column.top() < clear.bottom() && clear.top() < column.bottom() {
+                        clear = clear.union(*column);
+                    }
+                }
+                if clear == before {
+                    break Some(clear);
+                }
+            }
+        })
+        .flatten()
+    }
+
     /// The active panel of the group registered on the top layer at `at`, from the registry `resolve` reads; layer-aware,
     /// so a floating group wins over a docked one under it.
     ///
@@ -759,6 +786,22 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
         }
         Self::journal(ctx, || (dock, room), |ctx, &(dock, room)| Self::register_room(ctx, dock, room));
         Self::with_dock(ctx, dock, |targets| targets.room = Some(room));
+    }
+
+    /// Registers `column`, the rect of a column of the dock `dock` that shows icons (a collapsed column, a tool rail): a
+    /// drag over it shows its panel's icon and name beside the union of adjoining columns instead of inside the mark,
+    /// over the icons. The active clip limits the registered rect; an empty or non-finite result registers nothing.
+    pub fn register_icons(ctx: &Context, dock: Id, column: Rect) {
+        if !crate::runtime::measure::effect(ctx, "dock::register_target") {
+            return;
+        }
+        Self::journal(ctx, || (dock, column), |ctx, &(dock, column)| Self::register_icons(ctx, dock, column));
+        Self::with_dock(ctx, dock, |targets| {
+            let column = targets.clip.map_or(column, |clip| column.intersect(clip));
+            if column.is_finite() && column.is_positive() {
+                targets.icons.push(column);
+            }
+        });
     }
 
     /// Registers `clip`, the view the spots and groups of the dock `dock` registered after it take drops and the
