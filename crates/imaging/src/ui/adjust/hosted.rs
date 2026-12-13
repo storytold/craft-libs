@@ -3,10 +3,11 @@
 use craft_behavior::{GestureId, Value};
 use craft_ui::contract::{Bind, Sampler as _};
 use craft_ui::dialog::{
-    DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field,
+    ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field,
 };
 use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::runtime::env::Label;
+use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::memory::SaveKey;
 use egui::{Context, Ui};
 use serde::Serialize;
@@ -112,6 +113,9 @@ pub struct HostedAdjustDialog<V, E = ()> {
     comparing: bool,
     context: AdjustContext,
     resizable: bool,
+    button_place: ButtonPlace,
+    initial_focus: Initial,
+    preview_key: Option<char>,
     remember: Option<SaveKey>,
     canvas: Option<egui::Id>,
     reset_with: Option<ResetWith<V>>,
@@ -154,6 +158,9 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
             comparing: false,
             context: AdjustContext::dialog(true),
             resizable: false,
+            button_place: ButtonPlace::Foot,
+            initial_focus: Initial::FirstField,
+            preview_key: None,
             remember: None,
             canvas: None,
             reset_with: None,
@@ -202,6 +209,29 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
     #[must_use]
     pub fn resizable(mut self, on: bool) -> Self {
         self.resizable = on;
+        self
+    }
+
+    /// Places the existing OK, Cancel and Preview controls beside the editor when `Side`.
+    /// Other hosts retain the footer layout.
+    #[must_use]
+    pub fn button_place(mut self, place: ButtonPlace) -> Self {
+        self.button_place = place;
+        self
+    }
+
+    /// The dialog's opening focus policy; the normal environment-sensitive first field by default.
+    #[must_use]
+    pub fn initial_focus(mut self, initial: Initial) -> Self {
+        self.initial_focus = initial;
+        self
+    }
+
+    /// An optional Alt access key for Preview while this dialog is the top modal.
+    /// Without this opt-in Preview keeps its existing pointer and focused-key behavior.
+    #[must_use]
+    pub fn preview_key(mut self, key: char) -> Self {
+        self.preview_key = Some(key);
         self
     }
 
@@ -332,6 +362,9 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             comparing,
             context,
             resizable,
+            button_place,
+            initial_focus,
+            preview_key,
             remember,
             editor,
             asks,
@@ -353,6 +386,9 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
         let form = FormDialog::new(title.clone(), Bind::bound(value))
             .opened(Bind::bound(open))
             .preview(Some(Bind::bound(&mut *preview)))
+            .button_place(*button_place)
+            .initial_focus(*initial_focus)
+            .preview_key(*preview_key)
             .opening(opening.clone())
             .shaped(move |dialog| {
                 let dialog = dialog.resizable(resizable);

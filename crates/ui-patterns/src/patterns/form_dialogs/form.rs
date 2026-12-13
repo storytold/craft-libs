@@ -22,6 +22,7 @@ use crate::sections::{DialogRole, FooterButton};
 use craft_behavior::edit_history::EditHistory;
 use craft_behavior::{CancelReason, EditEvent, Mixed, Value};
 
+use craft_keymap::{Chord, Key, Mods};
 use egui::{Response, Ui};
 
 use std::cell::{Cell, RefCell};
@@ -225,6 +226,7 @@ pub struct FormDialog<'a, V: Value + Default> {
     footer_extra: Option<FooterExtraFn<'a>>,
     /// The Preview check box when shown, over its owner's bind or (`None`) the footer's memory.
     preview: Option<Option<Bind<'a, bool>>>,
+    preview_key: Option<char>,
     extra_buttons: Vec<FooterButton>,
     shaped: Option<Box<dyn FnOnce(Dialog<'a>) -> Dialog<'a> + 'a>>,
     answers: Vec<HostAnswer>,
@@ -266,6 +268,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             button_place: ButtonPlace::Foot,
             footer_extra: None,
             preview: None,
+            preview_key: None,
             extra_buttons: Vec::new(),
             shaped: None,
             answers: Vec::new(),
@@ -435,6 +438,14 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
+    /// An optional Alt access key for the Preview checkbox. Only the drawing top modal captures it;
+    /// nested dialogs and popups retain their own keys. None preserves the existing behavior.
+    #[must_use]
+    pub fn preview_key(mut self, key: Option<char>) -> Self {
+        self.preview_key = key;
+        self
+    }
+
     /// Where the buttons stand (`Dialog::button_place`): across the foot by default; `ButtonPlace::Side` puts them in a
     /// column beside the body, with the Preview check box and the footer controls under them, as Photoshop's
     /// button-column dialogs.
@@ -513,6 +524,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             button_place,
             footer_extra,
             preview,
+            preview_key,
             extra_buttons,
             shaped,
             mut answers,
@@ -617,7 +629,36 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                         None => !cx.memory::<PreviewOff>().0,
                     };
                     let mut value = before;
-                    let shown = Checkbox::new(Bind::bound(&mut value)).label(label.clone()).show(ui);
+                    if let Some(letter) = preview_key.and_then(|letter| Key::from_char(letter).map(|key| (letter, key))) {
+                        // Match the footer buttons' scoped capture: do not read raw global key events or
+                        // consume another modal's chord, and never toggle twice in a measuring/rerun pass.
+                        if crate::runtime::overlay::drawing_top_modal(ui.ctx()) && !crate::runtime::measure::active(ui.ctx()) && !ui.is_sizing_pass()
+                        {
+                            let owner = ui.make_persistent_id("preview-access-key");
+                            let chord = Chord::new(Mods::ALT, letter.1);
+                            crate::runtime::keys::capture(ui.ctx(), owner, chord);
+                            if crate::runtime::keys::take_claimed(ui.ctx(), owner, chord) {
+                                value = !value;
+                                // Reuse the existing translated On/Off words, rather than introducing another
+                                // catalogue or separate Preview-state phrases. Both word sets live in this crate.
+                                let env = Env::of(ui);
+                                let states = env.words::<super::pdf_export::PdfExportWords>();
+                                let state = if value { &states.on } else { &states.off };
+                                let caption = env.words::<CommonWords>().caption.fill(&[("caption", label.as_str())]);
+                                crate::runtime::access::announce(
+                                    ui.ctx(),
+                                    format!("{caption} {}", state.as_str()),
+                                    crate::runtime::access::Politeness::Polite,
+                                );
+                            }
+                        }
+                    }
+                    // Build after the shortcut changes `value`, so the checkbox and host agree this pass.
+                    let mut checkbox = Checkbox::new(Bind::bound(&mut value)).label(label.clone());
+                    if let Some(letter) = preview_key {
+                        checkbox = checkbox.access_key(letter.to_ascii_uppercase());
+                    }
+                    let shown = checkbox.show(ui);
                     if value != before {
                         match owner.as_mut() {
                             Some(bind) => {

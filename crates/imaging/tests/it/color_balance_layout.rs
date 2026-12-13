@@ -1,0 +1,122 @@
+//! #14392: PhotoCraft's tone samples and signed controls, with opt-in hosted keyboard policy.
+use craft_imaging::ui::adjust::{ColorBalance, ColorBalanceEditor, HostedAdjustDialog};
+use craft_ui::testing::access::name;
+use craft_ui::{
+    contract::{Bind, Role},
+    dialog::{ButtonPlace, DialogHost, DialogResult},
+    runtime::focus::Initial,
+    testing::{Fixture, Target, trial},
+};
+use egui::{Key, Modifiers, Vec2};
+use std::{cell::RefCell, rc::Rc};
+
+type Dialog = HostedAdjustDialog<ColorBalance>;
+fn start(opt_in: bool) -> (Fixture, Rc<RefCell<DialogHost>>) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1200.0, 900.0));
+    let mut value = ColorBalance::default();
+    value.midtones = [31.0, -24.0, 0.0];
+    let dialog = Dialog::new("balance-layout", "Color Balance", value, |ui, value, cx| {
+        ColorBalanceEditor::new("Color Balance", Bind::bound(value)).context(cx.context).show(ui);
+        None
+    });
+    let dialog = if opt_in { dialog.button_place(ButtonPlace::Side).initial_focus(Initial::Field).preview_key('P') } else { dialog };
+    host.borrow_mut().open(dialog);
+    fixture.idle(10);
+    (fixture, host)
+}
+fn field(f: &Fixture, label: &str) -> Target {
+    f.by_role(Role::SPIN_BUTTON).into_iter().find(|node| name(f.tree(), node.node) == Some(label)).expect("the translated number field")
+}
+fn value(host: &Rc<RefCell<DialogHost>>) -> ColorBalance {
+    *host.borrow().get::<Dialog>().unwrap().value()
+}
+
+#[trial]
+fn color_balance_signed_fields_and_initial_selection_replace_the_opening_value() {
+    let (mut f, host) = start(true);
+    let first = field(&f, "Cyan · Red");
+    assert_eq!(f.tree().focused_key(), first.node, "the actual editable field owns opening focus");
+    assert_eq!(f.tree().value_of(first.node), Some("+31"));
+    assert_eq!(f.tree().value_of(field(&f, "Magenta · Green").node), Some("-24"));
+    assert_eq!(f.tree().value_of(field(&f, "Yellow · Blue").node), Some("0"));
+    f.type_text("7").key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(value(&host).midtones[0], 7.0, "typing replaces the selected opening number");
+    assert_eq!(f.tree().value_of(field(&f, "Cyan · Red").node), Some("+7"));
+}
+
+#[trial]
+fn color_balance_text_and_sample_hit_areas_select_tones_and_arrows_still_work() {
+    let (mut f, host) = start(true);
+    let shadow = f.by_label("Shadows").unwrap();
+    f.click_at(egui::pos2(shadow.rect.right() - shadow.rect.height() / 3.0, shadow.rect.center().y)).settle();
+    assert_eq!(f.tree().value_of(field(&f, "Cyan · Red").node), Some("0"));
+    let field = field(&f, "Cyan · Red");
+    f.click(&field).type_text("-9").key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(value(&host).shadows[0], -9.0, "label selection edits shadows only");
+    assert_eq!(value(&host).midtones[0], 31.0);
+    let highlights = f.by_label("Highlights").unwrap();
+    f.click_at(egui::pos2(highlights.rect.left() + highlights.rect.height() * 1.5, highlights.rect.center().y)).settle();
+    assert_eq!(f.tree().toggled_of(f.by_label("Highlights").unwrap().node), Some(craft_behavior::Mixed::Same(true)));
+    f.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(f.tree().toggled_of(f.by_label("Midtones").unwrap().node), Some(craft_behavior::Mixed::Same(true)));
+}
+
+#[trial]
+fn color_balance_side_actions_follow_the_editor_and_preview_is_a_scoped_access_key() {
+    let (mut f, host) = start(true);
+    let first = field(&f, "Cyan · Red");
+    let ok = f.by_label("OK").unwrap();
+    let cancel = f.by_label("Cancel").unwrap();
+    let preview = f.by_label("Preview").unwrap();
+    assert!(ok.rect.left() > first.rect.right(), "actions occupy their own side column");
+    assert!(cancel.rect.center().y > ok.rect.center().y && preview.rect.center().y > cancel.rect.center().y);
+    assert_eq!(f.tree().access_key_of(preview.node), Some('P'));
+    f.key(Key::P, Modifiers::ALT).settle();
+    assert!(!host.borrow().get::<Dialog>().unwrap().is_previewing());
+    assert_eq!(value(&host).midtones[0], 31.0, "the preview key doesn't edit the selected number");
+    f.key(Key::P, Modifiers::ALT).settle();
+    assert!(host.borrow().get::<Dialog>().unwrap().is_previewing());
+}
+
+#[trial]
+fn color_balance_ok_escape_and_alt_reset_keep_the_normal_form_contract() {
+    let (mut f, host) = start(true);
+    f.type_text("8").key(Key::Tab, Modifiers::NONE).settle();
+    f.hold(Modifiers::ALT).idle(2);
+    let reset = f.by_label("Reset").unwrap();
+    f.click(&reset).hold(Modifiers::NONE).settle();
+    assert_eq!(value(&host).midtones, [31.0, -24.0, 0.0], "generic hosted Reset restores its opening value");
+    f.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(matches!(host.borrow_mut().take::<Dialog>(), Some(DialogResult::Ok(_))));
+    let (mut f, host) = start(true);
+    f.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(host.borrow_mut().take::<Dialog>(), Some(DialogResult::Cancel));
+}
+
+#[trial]
+fn a_host_without_the_preview_key_opt_in_keeps_its_existing_footer_and_keys() {
+    let (mut f, host) = start(false);
+    let ok = f.by_label("OK").unwrap();
+    let first = field(&f, "Cyan · Red");
+    assert!(ok.rect.top() > first.rect.bottom(), "the default keeps footer actions");
+    f.key(Key::P, Modifiers::ALT).settle();
+    assert!(host.borrow().get::<Dialog>().unwrap().is_previewing());
+}
+
+#[trial]
+fn color_balance_preview_shortcut_does_not_reach_under_a_child_dialog() {
+    use craft_imaging::ui::adjust::{BrightnessContrast, BrightnessContrastEditor};
+    let (mut f, host) = start(true);
+    host.borrow_mut().open(HostedAdjustDialog::new("child-balance-test", "Other adjustment", BrightnessContrast::default(), |ui, value, cx| {
+        BrightnessContrastEditor::new("Other adjustment", Bind::bound(value)).context(cx.context).show(ui);
+        None::<()>
+    }));
+    f.idle(8).key(Key::P, Modifiers::ALT).settle();
+    assert!(host.borrow().get::<Dialog>().unwrap().is_previewing(), "the lower Color Balance ignores keys in the child modal");
+    f.key(Key::Escape, Modifiers::NONE).settle();
+    f.key(Key::P, Modifiers::ALT).settle();
+    assert!(!host.borrow().get::<Dialog>().unwrap().is_previewing(), "its key works again after the child closes");
+}
