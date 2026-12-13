@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-color: one reading of the H.273 matrix and primaries codes
+
+- `Matrix::nearest_from_code` and `Primaries::nearest_from_code` give the value to decode a picture's ITU-T H.273
+  code with, and whether it only approximates the code, so that every reader decodes a file alike. Matrix code 10
+  (BT.2020 constant luminance) reads as `Matrix::Bt2020Ncl` and primaries code 11 (DCI-P3) as `Primaries::P3D65`,
+  both marked approximated. Primaries code 7 (SMPTE 240M) reads as `None`, as the apps' readers take it. Every
+  other code reads as `from_code` reads it, exactly. `Matrix::from_code` and `Primaries::from_code` are unchanged
+  (storytold/craft-libs#8488).
+
 ### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
 
 - A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole
