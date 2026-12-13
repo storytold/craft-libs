@@ -313,7 +313,10 @@ const PALETTES_LOWER_WITHIN: u64 = 4;
 fn palette_on_top(ctx: &Context, viewport: ViewportId) -> bool {
     let on_top = |window: ViewportId| {
         PerViewport::<Record>::with_existing(ctx, window, |record| {
-            record.level == Some(WindowLevel::Palette) && !record.is_hidden() && !record.lifted && record.stood_at == Some(egui::WindowLevel::AlwaysOnTop)
+            record.level == Some(WindowLevel::Palette)
+                && !record.is_hidden()
+                && !record.lifted
+                && record.stood_at == Some(egui::WindowLevel::AlwaysOnTop)
         })
         .unwrap_or(false)
     };

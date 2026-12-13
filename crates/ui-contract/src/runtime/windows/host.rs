@@ -487,8 +487,10 @@ impl WindowHost {
         let mut under: Vec<(ViewportId, WindowFacts)> = viewports::reported(&self.ctx)
             .into_iter()
             .filter(|(viewport, _)| {
-                !PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| record.is_hidden() || record.awaiting_first_paint || record.lifted)
-                    .unwrap_or(false)
+                !PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| {
+                    record.is_hidden() || record.awaiting_first_paint || record.lifted
+                })
+                .unwrap_or(false)
             })
             .filter_map(|(viewport, _)| self.facts(viewport).map(|facts| (viewport, facts)))
             .filter(|(_, facts)| facts.state != WindowState::Minimized && facts.outer.unwrap_or(facts.inner).contains(at))
