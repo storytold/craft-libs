@@ -12,20 +12,20 @@ use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::patterns::presets::{PresetPicker, PresetRow, PresetState};
+use craft_ui::patterns::presets::{PresetPicker, PresetSource, PresetState};
 use craft_ui::pickers::Select;
-use craft_ui::runtime::env::{Label, UnitKind, Units};
+use craft_ui::runtime::env::{Env, Label, UnitKind, Units, WheelScope, with_env};
 use craft_ui::runtime::requests::ColorRequest;
-use craft_ui::text::NumberField;
+use craft_ui::sections::{HeaderStrength, Section};
+use craft_ui::text::{NumberField, RangeAlert};
 use craft_ui::value_drag::AngleDial;
 use egui::Ui;
 
 use super::blending::BlendingOp;
-use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, ContourWords, SharedSampler, contour_rows};
+use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, ContourSampler, contour_source};
 use super::labels::LayerStyleWords;
 use crate::layer_style::{
-    Contour, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, StyleParams,
-    StyleValue,
+    Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, StyleParams, StyleValue,
 };
 
 /// The angle field shows whole degrees.
@@ -36,12 +36,6 @@ const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
 /// What a part of the dialog did to the style: the operation an event replays on the style it started from.
 #[derive(Clone, Debug)]
 pub(super) enum StyleOp {
-    /// [`LayerStyleDraft::toggle`].
-    Toggle(EffectId),
-    /// [`LayerStyleDraft::add_instance`] from `defaults`.
-    Add { kind: EffectKind, defaults: StyleParams },
-    /// [`LayerStyleDraft::remove_instance`].
-    Remove(EffectId),
     /// A page field: [`LayerStyleDraft::set_param`] of `key` of instance `id`.
     Param { id: EffectId, key: String, value: StyleValue },
     /// A Blending Options control.
@@ -52,11 +46,6 @@ pub(super) enum StyleOp {
 pub(super) fn apply_op(op: &StyleOp, style: &LayerStyle) -> Option<LayerStyle> {
     let mut draft = LayerStyleDraft::new(style.clone());
     match op {
-        StyleOp::Toggle(id) => draft.toggle(*id),
-        StyleOp::Add { kind, defaults } => {
-            draft.add_instance(*kind, defaults);
-        }
-        StyleOp::Remove(id) => draft.remove_instance(*id),
         StyleOp::Param { id, key, value } => draft.set_param(*id, key, value.clone()),
         StyleOp::Blending(op) => op.apply(&mut draft.style.blending),
     }
@@ -86,12 +75,11 @@ pub(super) struct PageInput<'a> {
     pub instance: &'a EffectInstance,
     pub style: &'a LayerStyle,
     pub blend_modes: &'a [Entry<String>],
-    pub patterns: &'a [PresetRow<String>],
+    pub patterns: &'a PresetSource<'a, String>,
     pub user_contours: &'a [Contour],
-    pub sampler: Option<&'a SharedSampler>,
+    pub sampler: Option<ContourSampler>,
     pub gradient_presets: &'a [(String, GradientStops)],
     pub words: &'a LayerStyleWords,
-    pub contour_words: &'a ContourWords,
     pub units: &'a Units,
 }
 
@@ -114,6 +102,8 @@ pub(super) struct PageOutput {
     /// A value the page shows from a default the instance lacks (a Pattern page with an empty value shows the first
     /// pattern): the parameter's key and the value. It is not an edit.
     pub fill_default: Option<(String, StyleValue)>,
+    /// A clamped numeric input and the editing stop to restore after the alert.
+    pub range_alert: Option<(RangeAlert, egui::Id)>,
 }
 
 /// Draws the page body: each field of `input.spec` in order, showing the spec's defaults under the instance's values
@@ -134,6 +124,8 @@ pub(super) struct PageOutput {
 ///   `fill_default`, not as an edit.
 /// - `Contour`: a [`ContourField`] with the Anti-aliased check of the field's `anti_alias` key.
 /// - `Check`: a `Checkbox`.
+/// - `Heading`: a fixed caption `Section` titled with the row's label, holding the rows up to the next heading; rows
+///   before the first heading stand on the page.
 ///
 /// Under the fields, Make Default and Reset to Default at the trailing end. A value of the wrong type for its field
 /// (only reachable when the host builds a bad draft) shows one line, [`LayerStyleWords::invalid_value`] naming the
@@ -150,8 +142,17 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
             return;
         }
         let shown = input.instance.params.over(&input.spec.defaults);
-        for field in &input.spec.fields {
+        let is_heading = |field: &EffectField| matches!(field.kind, FieldKind::Heading);
+        let mut runs = input.spec.fields.split(is_heading);
+        for field in runs.next().unwrap_or_default() {
             field_row(ui, input, field, &shown, &mut out);
+        }
+        for (heading, rows) in input.spec.fields.iter().filter(|field| is_heading(field)).zip(runs) {
+            Section::fixed(field_label(input, heading)).strength(HeaderStrength::Caption).id_salt(heading.key.as_ref()).show(ui, |ui, _| {
+                for field in rows {
+                    field_row(ui, input, field, &shown, &mut out);
+                }
+            });
         }
         Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
             if clicked(&Button::new(input.words.reset_to_default.clone()).id_salt("reset").show(ui)) {
@@ -210,6 +211,10 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             });
             if let Some(slider) = slider.inner {
                 push_edit(&mut out.edit, style_edit(&slider, input.style, |v| param(StyleValue::Number(v.round()))));
+                if let Some(alert) = slider.out_of_range {
+                    // In the inline SliderField, the number editor is the `field` child, after the track.
+                    out.range_alert = Some((alert, slider.edit.response.id.with("field")));
+                }
             }
         }
         FieldKind::Angle => {
@@ -225,8 +230,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                                 .unit_kind(UnitKind::Degrees)
                                 .range(ANGLE_RANGE)
                                 .id_salt("field")
-                                .show(ui)
-                                .edit;
+                                .show(ui);
                             (dial, number)
                         })
                         .inner
@@ -235,7 +239,10 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .flatten();
             if let Some((dial, number)) = edits {
                 push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
-                push_edit(&mut out.edit, style_edit(&number.map(|v| v.unwrap_or(value)), input.style, |v| param(StyleValue::Number(*v))));
+                if let Some(alert) = number.out_of_range {
+                    out.range_alert = Some((alert, number.edit.response.id));
+                }
+                push_edit(&mut out.edit, style_edit(&number.edit.map(|v| v.unwrap_or(value)), input.style, |v| param(StyleValue::Number(*v))));
             }
         }
         FieldKind::Color => {
@@ -256,7 +263,9 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             if !entries.iter().any(|entry| entry.value().is_some_and(|value| value == current)) {
                 entries.push(Entry::new(current.to_owned(), current.to_owned()));
             }
-            if let Some(response) = pick(ui, key, &label, current, &entries) {
+            // The wheel over the dropdown steps the mode without a click first, as Photoshop's does.
+            let picked = with_env(ui, |scope| scope.wheel = Some(WheelScope::Free), |ui| pick(ui, key, &label, current, &entries));
+            if let Some(response) = picked {
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
         }
@@ -329,7 +338,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
         }
         FieldKind::Pattern => {
             let stored = text_of(shown.get(key)).filter(|t| !t.is_empty());
-            let first = input.patterns.iter().find(|row| !row.is_group()).map(|row| row.key.clone());
+            let first = input.patterns.rows(ui.ctx(), &Env::of(ui)).iter().find(|row| !row.is_group()).map(|row| row.key.clone());
             let current = stored.map(str::to_owned).or(first.clone());
             let picker = Field::new(label.clone())
                 .id_salt(key)
@@ -351,7 +360,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let before = anti_alias.as_deref().map(|k| shown.bool(k).unwrap_or(false));
             let mut checked = before;
             let presets = Contour::presets();
-            let rows = contour_rows(&presets, input.user_contours, input.contour_words, input.sampler.cloned());
+            let rows = contour_source(&presets, input.user_contours, input.sampler);
             // A field with no visible label (Emboss's contour under its check box) is still named for assistive tech.
             let name = if label.as_str().is_empty() {
                 words.field("contour").cloned().unwrap_or_else(|| Label::from(field.key.to_string()))
@@ -362,7 +371,8 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .id_salt(key)
                 .show(ui, |ui, _| {
                     let mut field = ContourField::new(name.clone(), Bind::given(contour.clone()), &rows, Bind::<PresetState<ContourKey>>::kept())
-                        .user(input.user_contours);
+                        .user(input.user_contours)
+                        .sampler(input.sampler);
                     if anti_alias.is_some() {
                         field = field.anti_alias(Bind::bound(&mut checked));
                     }
@@ -386,6 +396,8 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let check = Checkbox::new(Bind::given(shown.bool(key).unwrap_or(false))).label(label.clone()).id_salt(key).show(ui);
             push_edit(&mut out.edit, style_edit(&check, input.style, |v| param(StyleValue::Bool(*v))));
         }
+        // `effect_page` draws a heading as the title of its group.
+        FieldKind::Heading => {}
     }
 }
 
@@ -406,5 +418,6 @@ fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s E
             wrong(&field.key, |v| matches!(v, StyleValue::Contour(_)))
                 || anti_alias.as_deref().is_some_and(|k| wrong(k, |v| matches!(v, StyleValue::Bool(_))))
         }
+        FieldKind::Heading => false,
     })
 }

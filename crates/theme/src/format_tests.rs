@@ -185,3 +185,20 @@ fn reference_cycles_are_errors() {
     let e = errors(&with_light(json!({ "text.muted": "{text.muted}" })));
     assert_eq!(e.len(), 1, "{e:?}");
 }
+
+/// Theme files written when `shape.grip` and `shape.locator` were theme values still load: the keys are unknown keys of
+/// `shape`, which the file keeps when it is written back, and the theme resolves as without them.
+#[test]
+fn old_shape_grip_and_locator_keys_load_and_are_kept() {
+    let appearance = super::semantic_tests::app(Mode::Dark, Contrast::Standard);
+    let plain = parse_value(&full()).unwrap();
+    let mut v = full();
+    v["shape"]["grip"] = json!({ "mark": "bar", "count": 3, "length": 18, "width": 3 });
+    v["shape"]["locator"] = json!({ "cell": 9, "square": 5 });
+    let file = parse_value(&v).unwrap();
+    assert_eq!(file.theme, plain.theme, "the two keys set nothing");
+    assert_eq!(crate::resolve(&file.theme, appearance, None).tokens, crate::resolve(&plain.theme, appearance, None).tokens);
+    let written: Value = serde_json::from_str(&format::write(&file).unwrap()).unwrap();
+    assert_eq!(written.pointer("/shape/grip"), v.pointer("/shape/grip"), "the grip key stays");
+    assert_eq!(written.pointer("/shape/locator"), v.pointer("/shape/locator"), "the locator key stays");
+}

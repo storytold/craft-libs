@@ -8,6 +8,8 @@ use craft_ui::contract::{
     Bind, CanvasGesture, Common, Component, Cx, MeasureCx, Overlay, OverlayUi, Overlays as _, Pointer as _, Props as _, Role, Sampler as _,
     Show as _, Trigger,
 };
+use craft_ui::runtime::commands::{self, CommandRef};
+use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::sampler;
 use craft_ui::style::StyleCx;
@@ -18,9 +20,13 @@ use craft_ui::testing::{Frames, trial};
 use craft_ui::text::NumberField;
 use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 
 const OPENER: Rect = Rect { min: Pos2::new(600.0, 100.0), max: Pos2::new(680.0, 120.0) };
 const CANVAS: Rect = Rect { min: Pos2::new(20.0, 20.0), max: Pos2::new(320.0, 260.0) };
+/// A holder's rect inside the canvas, and the command it holds.
+const HELD: Rect = Rect { min: Pos2::new(40.0, 40.0), max: Pos2::new(60.0, 60.0) };
+const HELD_COMMAND: &str = "test.held";
 
 /// What the dialog's body asks of the canvas.
 #[derive(Clone, Copy, PartialEq)]
@@ -148,9 +154,70 @@ impl Component for Dialog<'_> {
             }
             let leaf = Leaf::new(&scene.leaf, Vec2::new(80.0, 30.0)).id_salt("armer").show(ui);
             scene.armer_id.set(leaf.id);
+            if let Some(arm) = scene.child.get() {
+                ChildDialog { common: Common::new(), scene, canvas, arm }.id_salt("child").show(ui);
+            }
         });
         if shown.is_some() {
             self.scene.dialog.shown.set(true);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A button inside the dialog that opens a second modal dialog over it, as a color row opens a Color Picker; the
+/// child's body asks `arm` of the canvas.
+#[derive(Component)]
+#[component(overlay)]
+struct ChildDialog<'a> {
+    #[common]
+    common: Common,
+    scene: &'a Scene,
+    canvas: Id,
+    arm: Arm,
+}
+
+impl Component for ChildDialog<'_> {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: ChildDialogStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(80.0, 20.0)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::FOCUS
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let popup = cx.popup("popup");
+        popup.trigger(Trigger::Manual, cx);
+        if self.scene.child_open.get() {
+            popup.open(cx);
+        }
+    }
+
+    fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+        let popup = cx.popup("popup");
+        let (scene, canvas, arm) = (self.scene, self.canvas, self.arm);
+        let shown = ui.show(popup, Overlay::modal(), |ui, body| {
+            match arm {
+                Arm::Nothing => {}
+                Arm::View => body.keep_view_open(canvas),
+                Arm::Gesture(gesture) => body.pass_canvas_gesture(canvas, gesture),
+            }
+            Leaf::new(&scene.child_leaf, Vec2::new(80.0, 30.0)).id_salt("child leaf").show(ui);
+        });
+        if shown.is_some() {
+            scene.child_dialog.shown.set(true);
         }
     }
 
@@ -173,6 +240,11 @@ struct Scene {
     /// The value of a number field the dialog shows first, so it takes the dialog's first focus.
     field: RefCell<Option<Option<f64>>>,
     dialog: Opened,
+    /// What a second modal dialog, opened from inside the first, asks of the canvas; `None` shows no opener for it.
+    child: Cell<Option<Arm>>,
+    child_open: Cell<bool>,
+    child_leaf: RefCell<Seen>,
+    child_dialog: Opened,
 }
 
 impl Scene {
@@ -187,13 +259,20 @@ impl Scene {
             tool: Cell::new(None),
             field: RefCell::new(None),
             dialog: Opened::default(),
+            child: Cell::new(None),
+            child_open: Cell::new(false),
+            child_leaf: RefCell::default(),
+            child_dialog: Opened::default(),
         }
     }
 
     fn show(&self, ui: &mut Ui) {
         self.dialog.shown.set(false);
+        self.child_dialog.shown.set(false);
         let canvas = self.canvas.borrow().id.unwrap_or(Id::NULL);
         let shown = Surface { common: Common::new(), took: &self.canvas, outside: self.outside.get() }.id_salt("canvas").show_at(ui, CANVAS);
+        // A holder on the canvas's layer, inside the canvas, as a tool slot drawn on the canvas holds its command.
+        commands::holds(ui.ctx(), shown.layer_id, HELD, &Arc::from([CommandRef::new(HELD_COMMAND)]), Label::from("Slot"));
         // The host's entry for its running tool, as `ToolHost::run` calls it each pass.
         if let Some(gesture) = self.tool.get() {
             sampler::pass_tool_gesture(ui.ctx(), shown.id, gesture);
@@ -218,6 +297,23 @@ impl Scene {
         self.open.set(false);
         self.settle(frames, 30);
         assert!(self.dialog.shown.get(), "the dialog shows");
+    }
+
+    /// Opens the second dialog from inside the open one and settles it.
+    fn open_child(&self, frames: &mut Frames) {
+        self.child_open.set(true);
+        self.frame(frames, vec![]);
+        self.child_open.set(false);
+        self.settle(frames, 30);
+        assert!(self.dialog.shown.get() && self.child_dialog.shown.get(), "both dialogs show");
+    }
+
+    /// The filled rects painted over the canvas at `at` in a frame: the scrims of the dialogs' covers there. The canvas
+    /// paints nothing of its own and the dialogs stand clear of `at`, so the count is the scrims, whatever color the
+    /// test theme gives them.
+    fn scrims_at(&self, frames: &mut Frames, at: Pos2) -> usize {
+        let shapes = frames.frame_shapes(|ui: &mut Ui| self.show(ui));
+        shapes.iter().filter(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.rect.contains(at))).count()
     }
 
     fn forget_canvas(&self) {
@@ -306,6 +402,39 @@ fn a_kept_view_passes_the_wheel_and_the_middle_pan_and_blocks_the_primary_press(
     scene.frame(&mut frames, vec![middle(CANVAS.center(), false)]);
     scene.settle(&mut frames, 2);
     assert!(scene.canvas.borrow().wheels == 0 && !scene.took(PointerButton::Middle), "the canvas is blocked");
+}
+
+/// A modal opened from a dialog that keeps the canvas, and keeping the same canvas (a Color Picker opened from a color
+/// row), leaves the canvas clear of both covers: no scrim dims it, and the wheel and the middle pan reach it. Once the
+/// child keeps nothing, the canvas is dimmed and blocked again.
+#[trial]
+fn a_modal_over_a_dialog_that_keeps_the_same_canvas_leaves_it_clear_of_both_covers() {
+    let mut frames = Frames::new();
+    let scene = Scene::new(Arm::View);
+    scene.child.set(Some(Arm::View));
+    scene.open_dialog(&mut frames);
+    scene.open_child(&mut frames);
+    let spot = CANVAS.min + Vec2::new(30.0, 30.0);
+    assert_eq!(scene.scrims_at(&mut frames, spot), 0, "neither dialog's scrim dims the canvas");
+    scene.frame(&mut frames, vec![moved(spot)]);
+    scene.frame(&mut frames, vec![wheel(-40.0)]);
+    scene.settle(&mut frames, 2);
+    assert!(scene.canvas.borrow().wheels > 0, "the wheel reached the canvas under both dialogs");
+    scene.drag_with(&mut frames, egui::PointerButton::Middle, Modifiers::NONE, spot, Vec2::new(40.0, 10.0));
+    assert!(scene.took(PointerButton::Middle) && scene.dragged_canvas(), "the middle-button pan reached the canvas");
+    assert!(scene.dialog.shown.get() && scene.child_dialog.shown.get(), "both dialogs stay open");
+    let held = CommandRef::new(HELD_COMMAND);
+    assert!(commands::shown(&frames.ctx, &held).is_some(), "a holder inside the clear canvas is shown");
+    // A child that keeps nothing (an alert) dims and blocks the canvas, though the dialog under it keeps it.
+    scene.child.set(Some(Arm::Nothing));
+    scene.settle(&mut frames, 3);
+    scene.forget_canvas();
+    assert!(scene.scrims_at(&mut frames, spot) > 0, "a scrim dims the canvas");
+    assert!(commands::shown(&frames.ctx, &held).is_none(), "the dialog's cover hides the holder again");
+    scene.frame(&mut frames, vec![moved(spot)]);
+    scene.frame(&mut frames, vec![wheel(-40.0)]);
+    scene.settle(&mut frames, 2);
+    assert_eq!(scene.canvas.borrow().wheels, 0, "the wheel stays blocked");
 }
 
 /// A focused field in the dialog takes the wheel wherever the pointer is in the dialog, but over the canvas the dialog
@@ -421,4 +550,37 @@ fn a_press_under_a_modal_starts_nothing_on_the_canvas() {
     scene.drag(&mut frames, CANVAS.center(), Vec2::new(40.0, 10.0));
     assert!(!scene.took(PointerButton::Primary), "the press stays blocked while the dialog is open");
     assert!(scene.dialog.shown.get(), "the presses leave the dialog open");
+}
+
+/// A press on the canvas a modal dialog keeps open for its gesture is the canvas's (a colour sampled): it does not
+/// nudge the dialog, which stays where it is. A press beside both the dialog and the canvas still nudges it.
+#[trial]
+fn a_press_the_kept_canvas_takes_does_not_nudge_the_dialog() {
+    use craft_ui::testing::snapshot::layer_rects;
+    let mut frames = Frames::new();
+    frames.root(craft_ui::runtime::env::RootEnv::default().motion(craft_behavior::MotionMode::Full));
+    let scene = Scene::new(Arm::Gesture(CanvasGesture::PRIMARY));
+    scene.open_dialog(&mut frames);
+    let rest = layer_rects(&frames.ctx);
+    assert_eq!(rest.len(), 1, "the dialog's layer shows: {rest:?}");
+    let press = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    // A press and release at `at`, then a few frames; whether the dialog's layer moved from its rest meanwhile.
+    let moved_by_press = |frames: &mut Frames, at: Pos2| {
+        let mut moved_away = false;
+        for events in [vec![moved(at)], vec![press(at, true)], vec![press(at, false)], vec![], vec![], vec![]] {
+            scene.frame(frames, events);
+            moved_away |= layer_rects(&frames.ctx) != rest;
+        }
+        scene.settle(frames, 20);
+        moved_away
+    };
+
+    assert!(!moved_by_press(&mut frames, CANVAS.center()), "a press the canvas takes does not nudge the dialog");
+    assert!(scene.took(PointerButton::Primary), "the press reached the canvas");
+    scene.assert_dialog_holds(&frames);
+
+    let beside = Pos2::new(760.0, 560.0);
+    assert!(!CANVAS.contains(beside) && !OPENER.contains(beside) && !rest[0].contains(beside), "the point lies beside dialog and canvas");
+    assert!(moved_by_press(&mut frames, beside), "a press beside the dialog and the canvas nudges it");
+    assert!(scene.dialog.shown.get(), "the press beside leaves the dialog open");
 }

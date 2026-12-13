@@ -21,6 +21,12 @@ fn tab_selected(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tab::new("Photo").position(SetPosition::new(1).of(3)).selected(true).icon(IconId::new("image")).modified().show(ui).into()
 }
 
+/// A marked tab: the marker dot after the modified mark, a panel whose content has something new.
+#[story(Tab<'static>, covers = [], drive = Drive::Never)]
+fn tab_marked(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tab::new("Comments").position(SetPosition::new(2).of(3)).detail("3").modified().marked(true).show(ui).into()
+}
+
 #[story(Tab<'static>, covers = [], drive = Drive::Never)]
 fn tab_opening(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tab::new("Opening").position(SetPosition::new(1).of(3)).progress(0.4).close_label("Cancel opening").show(ui).into()
@@ -34,6 +40,12 @@ fn tab_panel(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(Tab<'static>, covers = [], drive = Drive::Never)]
 fn tab_text(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tab::new("General").position(SetPosition::new(1).of(3)).kind(TabKind::Text).selected(true).show(ui).into()
+}
+
+/// A shown filled tab (`DialogTabLook::Filled`): its label on the selection fill.
+#[story(Tab<'static>, covers = [], drive = Drive::Never)]
+fn tab_filled(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tab::new("General").position(SetPosition::new(1).of(3)).kind(TabKind::Filled).selected(true).show(ui).into()
 }
 
 /// A shown ribbon tab: its label in semibold and the accent text colour, with no underline of its own (the strip

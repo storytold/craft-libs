@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::{MAX_PPI, file_resolution, usable};
+#[cfg(feature = "webp")]
 use crate::{ChannelLayout, EncodeOptions, Format, Image, SampleType};
 
 /// A little- or big-endian classic TIFF whose IFD0 holds XResolution and YResolution
@@ -153,11 +154,13 @@ fn png_phys_in_metres_only_before_image_data() {
 
 /// What the probe reads is what a full decode reports, for each format the encoder writes with
 /// a resolution.
+#[cfg(feature = "webp")]
 #[test]
 fn agrees_with_decode_for_encoded_files() {
     let mut img = Image::from_raw(2, 1, ChannelLayout::Rgb, SampleType::U8, vec![10, 20, 30, 40, 50, 60]).unwrap();
     img.meta.dpi = Some((300.0, 150.0));
-    for format in [Format::Jpeg, Format::Png, Format::WebP, Format::Tiff] {
+    let formats = [Format::Jpeg, Format::Png, Format::WebP, Format::Tiff];
+    for format in formats.into_iter().filter(|f| !matches!(f, Format::Tiff) || cfg!(feature = "tiff")) {
         let bytes = crate::encode(&img, format, &EncodeOptions::default()).unwrap();
         let decoded = crate::decode_as(format, &bytes).unwrap().meta.dpi;
         assert_eq!(file_resolution(&bytes), decoded, "{format:?}");
@@ -165,6 +168,7 @@ fn agrees_with_decode_for_encoded_files() {
     }
 }
 
+#[cfg(feature = "webp")]
 #[test]
 fn webp_without_exif_has_none() {
     let img = Image::from_raw(1, 1, ChannelLayout::Rgb, SampleType::U8, vec![1, 2, 3]).unwrap();
@@ -300,4 +304,22 @@ fn png_zero_phys_leaves_the_exif_resolution() {
     assert_eq!(file_resolution(&png(std::slice::from_ref(&exif))), Some((600.0, 600.0)));
     assert_eq!(file_resolution(&png(&[zero(0, 0), exif.clone()])), Some((600.0, 600.0)));
     assert_eq!(file_resolution(&png(&[zero(11_811, 0), exif])), Some((600.0, 600.0)));
+}
+
+#[test]
+fn png_pixels_per_meter_preserves_raw_values_and_shared_chunk_limit() {
+    assert_eq!(crate::png_probe::pixels_per_meter(&png(&[phys(1181, 2362, 1)])), Some((1181, 2362)));
+    assert_eq!(crate::png_probe::pixels_per_meter(&png(&[phys(1181, 1181, 0)])), None);
+    assert_eq!(crate::png_probe::pixels_per_meter(&png(&[phys(0, 1181, 1)])), None);
+    assert_eq!(crate::png_probe::pixels_per_meter(b"not a png"), None);
+    assert_eq!(crate::png_probe::pixels_per_meter(&png(&[png_chunk(b"IDAT", &[]), phys(1181, 1181, 1)])), None);
+
+    let text = png_chunk(b"tEXt", b"k\x00v");
+    let mut at_limit = vec![text.clone(); super::MAX_CHUNKS - 2];
+    at_limit.push(phys(1181, 1181, 1));
+    assert_eq!(crate::png_probe::pixels_per_meter(&png(&at_limit)), Some((1181, 1181)));
+
+    let mut past_limit = vec![text; super::MAX_CHUNKS - 1];
+    past_limit.push(phys(1181, 1181, 1));
+    assert_eq!(crate::png_probe::pixels_per_meter(&png(&past_limit)), None);
 }

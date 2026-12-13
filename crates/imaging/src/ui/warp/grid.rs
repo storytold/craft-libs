@@ -60,6 +60,8 @@ pub struct WarpRule<'a>(WarpRuleFn<'a>);
 
 impl<'a> WarpRule<'a> {
     /// The rule `rule`: the mesh an edit makes of the mesh at the press.
+    /// For a group move, each point edit receives the same starting mesh. The grid adds
+    /// the resulting point displacements together and skips results that change the topology.
     pub fn new(rule: impl Fn(&WarpMesh, &WarpEdit) -> WarpMesh + 'a) -> Self {
         WarpRule(Box::new(rule))
     }
@@ -90,6 +92,7 @@ pub struct WarpGridStyle {
 enum Target {
     Point(usize),
     Surface(f64, f64),
+    Marquee,
     /// A split: the insert happens at the release.
     Split,
 }
@@ -100,13 +103,20 @@ struct Press {
     mesh: WarpMesh,
     target: Target,
     began: bool,
+    toggle_on_click: bool,
     /// A quick split: no tool was set at the press.
     quick: bool,
 }
 
 impl Default for Press {
     fn default() -> Self {
-        Press { mesh: WarpMesh { us: Vec::new(), vs: Vec::new(), points: Vec::new() }, target: Target::Split, began: false, quick: false }
+        Press {
+            mesh: WarpMesh { us: Vec::new(), vs: Vec::new(), points: Vec::new() },
+            target: Target::Split,
+            began: false,
+            toggle_on_click: false,
+            quick: false,
+        }
     }
 }
 
@@ -114,10 +124,34 @@ impl Default for Press {
 #[derive(Clone, Default)]
 struct Slot {
     picked: Option<usize>,
+    selected_anchors: Vec<usize>,
+    knots: (Vec<f64>, Vec<f64>),
     /// The anchor or handle being dragged.
     dragging: Option<usize>,
     hover: Option<Pos2>,
     preview: Option<SplitAt>,
+    marquee: Option<Rect>,
+}
+
+impl Slot {
+    fn toggle_anchor(&mut self, index: usize) {
+        if let Some(position) = self.selected_anchors.iter().position(|&selected| selected == index) {
+            self.selected_anchors.remove(position);
+        } else {
+            self.selected_anchors.push(index);
+        }
+    }
+
+    fn pick_for_drag(&mut self, mesh: &WarpMesh, index: usize) {
+        if !self.selected_anchors.contains(&index) {
+            self.selected_anchors.clear();
+            if mesh.anchor_of(index) == Some(index) {
+                self.selected_anchors.push(index);
+            }
+        }
+        self.picked = Some(index);
+        self.dragging = Some(index);
+    }
 }
 
 #[derive(Default)]
@@ -134,11 +168,14 @@ struct Report {
 ///   lines. Anchors always show; a handle and its arm only near the pointer, while its anchor or one of
 ///   its handles is dragged, or while one of its anchor's parts is picked and the grid has the keyboard.
 /// - Pointer: the nearest anchor or handle within the hit reach drags that point; elsewhere on the
-///   surface the press pulls it. One drag is one gesture; Esc cancels it.
+///   surface the press pulls it. Shift-click toggles anchors, and Shift-drag from the surface adds
+///   anchors inside the rectangle to the selection. Dragging a selected
+///   anchor moves that selection. One drag is one gesture; Esc cancels it.
 /// - Split: with a [`split`](Self::split) tool set, a hover over the surface previews the new lines and a
 ///   click inserts them. With no tool, Alt or Ctrl at the press is a quick split chosen by the pointer.
 /// - Keyboard: one Tab stop. Page Down and Page Up pick the next and previous point (anchors row by row,
-///   each followed by its handles), Home and End the first and last; the arrows move the picked point.
+///   each followed by its handles), Home and End the first and last; the arrows move the selected anchors
+///   or the picked point. With no split tool, Enter toggles the focused anchor in the selection.
 ///   With a split tool set, Enter splits the picked anchor's patch in the middle.
 /// - Nothing mirrors in a right-to-left interface: the mesh is the document's.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -194,6 +231,22 @@ impl<'a> WarpGrid<'a> {
         }
     }
 
+    fn move_point_or_group(&self, mesh: &WarpMesh, index: usize, by: craft_behavior::kurbo::Vec2, group: &[usize]) -> WarpMesh {
+        if group.len() < 2 {
+            return self.apply(mesh, &WarpEdit::Point { index, by });
+        }
+        let mut moved = mesh.clone();
+        for &index in group {
+            let result = self.apply(mesh, &WarpEdit::Point { index, by });
+            if result.us == mesh.us && result.vs == mesh.vs && result.points.len() == mesh.points.len() {
+                for ((point, &after), &before) in moved.points.iter_mut().zip(&result.points).zip(&mesh.points) {
+                    *point += after - before;
+                }
+            }
+        }
+        moved
+    }
+
     fn surface_params(&self, mesh: &WarpMesh, p: Point) -> Option<(f64, f64)> {
         match &self.surface {
             Some(surface) => (surface.0)(p),
@@ -212,26 +265,34 @@ impl<'a> WarpGrid<'a> {
         match press.phase {
             PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                 let splitting = self.split.is_some() || press.mods.alt || press.mods.cmd;
+                let toggle_on_click = !splitting && press.mods.shift && point.is_some_and(|index| mesh.anchor_of(index) == Some(index));
                 let target = if splitting {
                     Some(Target::Split)
                 } else if let Some(index) = point {
                     Some(Target::Point(index))
+                } else if press.mods.shift {
+                    Some(Target::Marquee)
                 } else {
                     self.surface_params(mesh, view.to_doc(start.origin)).map(|(s, t)| Target::Surface(s, t))
                 };
                 if let Some(Target::Point(index)) = target {
-                    let slot = cx.memory::<Slot>();
-                    slot.picked = Some(index);
-                    slot.dragging = Some(index);
+                    if !toggle_on_click {
+                        cx.memory::<Slot>().pick_for_drag(mesh, index);
+                    }
+                } else if !matches!(target, Some(Target::Marquee)) {
+                    cx.memory::<Slot>().selected_anchors.clear();
                 }
-                *cx.press_slot::<Press>() = target.map(|target| Press { mesh: mesh.clone(), target, began: false, quick: self.split.is_none() });
+                *cx.press_slot::<Press>() =
+                    target.map(|target| Press { mesh: mesh.clone(), target, began: false, toggle_on_click, quick: self.split.is_none() });
             }
             PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } if start.button == PointerButton::Primary => {
                 let Some(mut held) = cx.press_slot::<Press>().clone() else { return };
                 // The host replaced the mesh under the press (a split, a style pick). A begun press was cancelled by the
                 // framework (`HostChanged`); this only drops the press.
                 if mesh.us != held.mesh.us || mesh.vs != held.mesh.vs {
-                    cx.memory::<Slot>().dragging = None;
+                    let slot = cx.memory::<Slot>();
+                    slot.dragging = None;
+                    slot.marquee = None;
                     *cx.press_slot::<Press>() = None;
                     return;
                 }
@@ -239,20 +300,53 @@ impl<'a> WarpGrid<'a> {
                 let edit = match held.target {
                     Target::Point(index) => WarpEdit::Point { index, by },
                     Target::Surface(s, t) => WarpEdit::Surface { s, t, by },
+                    Target::Marquee => {
+                        cx.memory::<Slot>().marquee = Some(Rect::from_two_pos(start.origin, pos));
+                        return;
+                    }
                     Target::Split => return,
                 };
                 if !held.began {
+                    if held.toggle_on_click
+                        && let Target::Point(index) = held.target
+                    {
+                        cx.memory::<Slot>().pick_for_drag(mesh, index);
+                    }
                     cx.begin();
                     held.began = true;
                     *cx.press_slot::<Press>() = Some(held.clone());
                 }
-                cx.propose(self.apply(&held.mesh, &edit));
+                let moved = match edit {
+                    WarpEdit::Point { index, by } => self.move_point_or_group(&held.mesh, index, by, &cx.memory::<Slot>().selected_anchors),
+                    _ => self.apply(&held.mesh, &edit),
+                };
+                cx.propose(moved);
                 self.report.edit = Some(edit);
             }
-            PressPhase::Release { start, pos, .. } if start.button == PointerButton::Primary => {
-                cx.memory::<Slot>().dragging = None;
+            PressPhase::Release { start, pos, click, .. } if start.button == PointerButton::Primary => {
+                let slot = cx.memory::<Slot>();
+                slot.dragging = None;
+                let marquee = slot.marquee.take();
                 let Some(held) = cx.press_slot::<Press>().take() else { return };
                 match held.target {
+                    Target::Point(index) if click && !held.began && held.toggle_on_click && mesh.us == held.mesh.us && mesh.vs == held.mesh.vs => {
+                        let slot = cx.memory::<Slot>();
+                        slot.picked = Some(index);
+                        slot.toggle_anchor(index);
+                    }
+                    Target::Marquee if marquee.is_some() && mesh.us == held.mesh.us && mesh.vs == held.mesh.vs => {
+                        let rect = Rect::from_two_pos(start.origin, pos);
+                        let selected = &mut cx.memory::<Slot>().selected_anchors;
+                        for anchor in mesh.anchors().filter(|&index| rect.contains(view.to_screen(mesh.points[index]))) {
+                            if !selected.contains(&anchor) {
+                                selected.push(anchor);
+                            }
+                        }
+                        if let Some(&index) = selected.first() {
+                            cx.memory::<Slot>().picked = Some(index);
+                            cx.focus_part(POINT.at(index as u64));
+                        }
+                    }
                     Target::Split => {
                         if let Some(at) = mesh.split_at(self.preset, self.bounds, self.split, held.quick, view.to_doc(pos)) {
                             let edit = at.edit();
@@ -271,7 +365,9 @@ impl<'a> WarpGrid<'a> {
 
     /// Ends the running press without a result: reports the cancel when the drag began and clears the press slot.
     fn end_press(cx: &mut Cx<'_, Self>) {
-        cx.memory::<Slot>().dragging = None;
+        let slot = cx.memory::<Slot>();
+        slot.dragging = None;
+        slot.marquee = None;
         if cx.press_slot::<Press>().take().is_some_and(|held| held.began) {
             cx.cancel(CancelReason::Escape);
         }
@@ -288,7 +384,11 @@ impl<'a> WarpGrid<'a> {
                 None => cx.part_if_declared(SURFACE),
             };
             let Some(result) = found else { continue };
-            let (hover_at, press) = (result.hover_pos, result.press);
+            let hover_at = match point {
+                Some(index) => cx.hover_pos(POINT.at(index as u64)),
+                None => cx.hover_pos(SURFACE),
+            };
+            let press = result.press;
             if hover.is_none()
                 && let Some(at) = hover_at
             {
@@ -324,15 +424,23 @@ impl<'a> WarpGrid<'a> {
     /// The keys of the picked point: the arrows move it, Enter splits its patch under a split tool.
     fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh) {
         let focused = cx.active_part().filter(|part| part.key == POINT).and_then(|part| part.index).map(|index| index as usize);
-        if let Some(index) = focused {
-            cx.memory::<Slot>().picked = Some(index);
-        }
         let Some(index) = focused else { return };
+        cx.memory::<Slot>().picked = Some(index);
+        if self.split.is_none()
+            && mesh.anchor_of(index) == Some(index)
+            && cx.intents().take(Intent::Submit)
+            && !cx.press_slot::<Press>().as_ref().is_some_and(|press| press.began)
+        {
+            cx.memory::<Slot>().toggle_anchor(index);
+        }
         if let Some((direction, mods)) = cx.intents().take_nudge() {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
             let by = space.view.unmap_vec(direction) * step;
+            let group = &cx.memory::<Slot>().selected_anchors;
+            let group = if group.contains(&index) { group.as_slice() } else { &[] };
             let edit = WarpEdit::Point { index, by };
-            cx.set(self.apply(mesh, &edit));
+            let moved = self.move_point_or_group(mesh, index, by, group);
+            cx.set(moved);
             self.report.edit = Some(edit);
         }
         if let Some(tool) = self.split
@@ -345,6 +453,7 @@ impl<'a> WarpGrid<'a> {
             let (w, scale) = (mesh.width(), if thirds { 3 } else { 1 });
             let (row, column) = ((anchor / w / 3 * scale).min(base.rows() - 1), (anchor % w / 3 * scale).min(base.columns() - 1));
             let edit = WarpEdit::Split { split: tool, column, row, u: 0.5, v: 0.5, thirds };
+            cx.memory::<Slot>().selected_anchors.clear();
             cx.set(self.apply(mesh, &edit));
             self.report.edit = Some(edit);
         }
@@ -415,7 +524,7 @@ impl Component for WarpGrid<'_> {
             return;
         }
         let armed = self.split.is_some();
-        let sense = if armed { Sense::CLICK | Sense::TAKE_FOCUS } else { Sense::DRAG | Sense::TAKE_FOCUS };
+        let sense = if armed { Sense::CLICK | Sense::TAKE_FOCUS } else { Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS };
         for index in Self::points(mesh) {
             let at = space.view.to_screen(mesh.points[index]);
             let part = cx
@@ -445,6 +554,11 @@ impl Component for WarpGrid<'_> {
         let Some(mesh) = cx.value().filter(|mesh| mesh.is_valid()).cloned() else { return };
         if self.lines_only {
             return;
+        }
+        let slot = cx.memory::<Slot>();
+        if slot.knots.0 != mesh.us || slot.knots.1 != mesh.vs {
+            slot.selected_anchors.clear();
+            slot.knots = (mesh.us.clone(), mesh.vs.clone());
         }
         self.run_pointer(cx, &space, &mesh);
         self.run_keys(cx, &space, &mesh);
@@ -494,13 +608,22 @@ impl Component for WarpGrid<'_> {
         };
         for anchor in mesh.anchors() {
             let square = PaintShape::Rect(Rect::from_center_size(screen(anchor), Vec2::splat(style.anchor.side)), CornerRadius::ZERO);
-            draw.fill(&square, look(anchor, &style.anchor.fill));
+            let selected = slot.selected_anchors.contains(&anchor) || slot.marquee.is_some_and(|rect| rect.contains(screen(anchor)));
+            let fill = if selected { style.arm } else { look(anchor, &style.anchor.fill) };
+            draw.fill(&square, fill);
             draw.stroke(&square, StrokeWidth::Thin, style.anchor.stroke);
+            if selected {
+                let inset = PaintShape::Rect(Rect::from_center_size(screen(anchor), Vec2::splat(style.anchor.side * 0.5)), CornerRadius::ZERO);
+                draw.stroke(&inset, StrokeWidth::Hairline, style.anchor.stroke);
+            }
         }
         for index in ends {
             let circle = PaintShape::Circle(screen(index), style.end.side / 2.0);
             draw.fill(&circle, look(index, &style.end.fill));
             draw.stroke(&circle, StrokeWidth::Thin, style.end.stroke);
+        }
+        if let Some(rect) = slot.marquee {
+            draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Thin, style.line);
         }
         if let Some(at) = slot.preview {
             for line in at.lines(mesh) {
@@ -518,6 +641,7 @@ impl Component for WarpGrid<'_> {
         if self.lines_only || !mesh.is_valid() {
             return;
         }
+        let slot = cx.recall::<Slot>();
         let (rulers, units) = (space.rulers(), cx.env.units());
         let w = mesh.width();
         for anchor in mesh.anchors() {
@@ -538,6 +662,9 @@ impl Component for WarpGrid<'_> {
                 let node = access.node(POINT.at(index as u64), Role::GRAPHICS_OBJECT);
                 node.name = Name::Text(word.fill(&fields));
                 node.description = Some(value);
+                if index == anchor {
+                    node.flags.set(craft_ui::style::Flags::SELECTED, slot.selected_anchors.contains(&anchor));
+                }
             }
         }
     }

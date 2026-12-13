@@ -19,6 +19,37 @@ fn render(bytes: &[u8]) -> Pixels {
     Pixels { width: raster.width, height: raster.height, rgba: raster.bytes().to_vec() }
 }
 
+/// An axial shading fills a pattern cell even when the page is rendered smaller than the cell
+/// or the caller requests just a tile. The upper and lower corners show opposite gradient ends.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn shading_covers_pattern_cell_at_each_viewport_scale() {
+    let content = "/Pattern cs /P scn 5 6 150 108 re f";
+    let bytes = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 160 120] /Contents 4 0 R /Resources << /Pattern << /P 5 0 R >> >> >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 200 144] /XStep 200 /YStep 144\n\
+         /Matrix [.75 0 0 -.75 5 114] /Resources << /Shading << /S << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 0 144]\n\
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> /Extend [true true] >> >> >> /Length 5 >>\n\
+         stream\n/S sh\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    );
+    let pdf = open_slice(bytes.as_bytes(), None).unwrap();
+    for (scale, size, offset) in [(0.5, [80, 60], [0.0, 0.0]), (1.5, [180, 150], [30.0, 15.0])] {
+        let opts = Options { scale: [scale; 2], size: Some(size), offset, background: [255; 4], ..Default::default() };
+        let image = raster::render(&pdf.pages()[0], &RenderCache::new(), &Default::default(), &opts).unwrap();
+        for x in [size[0] / 10, size[0] * 9 / 10] {
+            for (y, upper) in [(size[1] / 10, true), (size[1] * 9 / 10, false)] {
+                let i = ((y * image.width + x) * 4) as usize;
+                let rgb = &image.bytes()[i..i + 3];
+                assert!(rgb[1] < 8 && if upper { rgb[0] > rgb[2] } else { rgb[2] > rgb[0] }, "{scale} ({x}, {y}): {rgb:?}");
+            }
+        }
+    }
+}
+
 // These frozen RGB8 values were computed outside the renderer in f64 from the
 // CIE Lab inverse, the full XYZ adaptation matrix B^-1 diag(B*D65 / B*white) B,
 // and the standard sRGB matrix/transfer function. No production helper is used.

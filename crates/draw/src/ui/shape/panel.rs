@@ -187,6 +187,8 @@ pub(super) struct NumberCell {
     pub range: RangeInclusive<f64>,
     lengths: Option<LengthUnits>,
     codec: NumberCodec,
+    /// An arrow step keeps the value's decimals ([`NumberField::step_keeps_decimals`]).
+    keeps_decimals: bool,
 }
 
 impl NumberCell {
@@ -231,6 +233,7 @@ impl NumberCell {
             range,
             lengths: Some(lengths),
             codec: NumberCodec::new(units.length_reader(lengths), decimals),
+            keeps_decimals: false,
         }
     }
 
@@ -244,7 +247,15 @@ impl NumberCell {
         value: impl Into<Option<f64>>,
         range: RangeInclusive<f64>,
     ) -> Self {
-        NumberCell { key, caption: caption.clone(), value: value.into(), range, lengths: None, codec: NumberCodec::new(units.reader(unit), decimals) }
+        NumberCell {
+            key,
+            caption: caption.clone(),
+            value: value.into(),
+            range,
+            lengths: None,
+            codec: NumberCodec::new(units.reader(unit), decimals),
+            keeps_decimals: false,
+        }
     }
 
     /// A plain whole number.
@@ -262,6 +273,13 @@ impl NumberCell {
         Self::plain(units, Some(UnitKind::Percent), 0, key, caption, value, range)
     }
 
+    /// An arrow step adds or takes away the step from the value as it is, keeping its decimals (2.5 up is 3.5): the
+    /// options bar's length cells.
+    pub fn step_keeps_decimals(mut self) -> Self {
+        self.keeps_decimals = true;
+        self
+    }
+
     /// The field over the cell's value.
     pub fn field(&self) -> NumberField<'static> {
         let value = Bind::given(self.value);
@@ -269,7 +287,8 @@ impl NumberCell {
             Some(lengths) => NumberField::length(self.caption.clone(), value, lengths),
             None => NumberField::new(self.caption.clone(), value),
         };
-        field.range(self.range.clone()).codec(self.codec.clone())
+        let field = field.range(self.range.clone()).codec(self.codec.clone());
+        if self.keeps_decimals { field.step_keeps_decimals() } else { field }
     }
 
     /// The edit of the field shown in `ui`, an emptied field as `None`, and the alert of a typed value that was
@@ -527,7 +546,7 @@ impl<'p, 'a> Cells<'p, 'a> {
 
 /// The side label of a cell shown by a short glyph (W, H) instead of its caption, which scrubs it.
 pub(super) fn glyph_side(glyph: &Label) -> SideLabel {
-    SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(glyph.clone()))).scrub(true)
+    SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::caption(glyph.clone()))).scrub(true)
 }
 
 /// The change a Sides value makes: a whole number of sides in range.

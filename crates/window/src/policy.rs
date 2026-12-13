@@ -15,6 +15,9 @@
 //! | Wayland without server-side decorations, not GNOME | `Integrated(Generic)` | `Native` |
 //! | Web | `Native` (no frame code runs) | `Native` |
 //!
+//! An app whose bar keeps one caption look everywhere asks for it with [`decide_for_family`]: its integrated frames
+//! then take that family and its order in place of the desktop's.
+//!
 //! A tool window (a palette, a native dock window) draws its own title row whatever the main window has
 //! ([`tool_frame`]): `Inset` with the traffic lights hidden on macOS, `Integrated` without caption buttons elsewhere.
 //!
@@ -96,13 +99,24 @@ pub struct MacInset {
     pub leading: f32,
     /// Distance from the window's top to the lights' vertical centre.
     pub centre_from_top: f32,
+    /// AppKit lays the lights out from the window's right edge (`windowTitlebarLayoutDirection` is right to left: a
+    /// right-to-left system language, whatever the app's own language). `leading` is then reserved at the right end.
+    pub lights_right: bool,
+}
+
+impl MacInset {
+    /// The inset with the lights at the right end when `right`.
+    pub fn with_lights_right(mut self, right: bool) -> Self {
+        self.lights_right = right;
+        self
+    }
 }
 
 impl Default for MacInset {
     /// The standard lights' geometry, for a window that does not exist yet and a macOS version
     /// that is not known; [`crate::mac::default_inset`] knows the versions.
     fn default() -> Self {
-        Self { leading: 78.0, centre_from_top: 14.0 }
+        Self { leading: 78.0, centre_from_top: 14.0, lights_right: false }
     }
 }
 
@@ -135,7 +149,10 @@ pub struct Decision {
 /// the desktop's own. A browser draws no frame code ([`Frame::Native`]). A tool window's frame is
 /// [`tool_frame`], whatever `pref` and `env` say.
 pub fn decide(os: Os, runtime: Runtime, backend: Backend, desktop: &Desktop, kind: WindowKind, pref: TitleBarPref, env: Option<&str>) -> Decision {
-    decide_with(&Inputs { os, runtime, backend, desktop, kind, pref, env, caption_style: None, caption_layout: None }, &layout::default_layout)
+    decide_with(
+        &Inputs { os, runtime, backend, desktop, kind, pref, env, caption_style: None, caption_layout: None, app_family: None },
+        &layout::default_layout,
+    )
 }
 
 /// What a decision reads.
@@ -151,12 +168,14 @@ struct Inputs<'a> {
     caption_style: Option<&'a str>,
     /// The caption layout override (`<PREFIX>_CAPTION_LAYOUT`).
     caption_layout: Option<&'a str>,
+    /// The app's own caption family ([`decide_for_family`]), in place of the desktop's.
+    app_family: Option<CaptionFamily>,
 }
 
 /// `layout` supplies the caption layout for a desktop kind; it is called only when the frame comes
 /// out integrated.
 fn decide_with(inputs: &Inputs<'_>, layout: &dyn Fn(DesktopKind) -> Layout) -> Decision {
-    let Inputs { os, runtime, backend, desktop, kind, pref, env, caption_style, caption_layout } = *inputs;
+    let Inputs { os, runtime, backend, desktop, kind, pref, env, caption_style, caption_layout, app_family } = *inputs;
     let overridden = crate::parse_override(env);
     if kind == WindowKind::Tool {
         return Decision { frame: tool_frame(os, runtime), overridden, desktop: desktop.clone() };
@@ -170,6 +189,13 @@ fn decide_with(inputs: &Inputs<'_>, layout: &dyn Fn(DesktopKind) -> Layout) -> D
     } else {
         Frame::Native
     };
+    // An app with one caption look of its own takes it, with that family's layout, wherever its bar has captions.
+    if let (Frame::Integrated(captions), Some(family)) = (&mut frame, app_family)
+        && captions.family != family
+    {
+        let kind = if family == CaptionFamily::Windows { DesktopKind::Other } else { desktop.kind };
+        *captions = Captions { family, layout: layout(kind) };
+    }
     // The overrides pick the look and order of the app's own caption buttons; an unknown family and a layout with no
     // usable button leave what the platform decided.
     if let Frame::Integrated(captions) = &mut frame {
@@ -240,8 +266,20 @@ pub fn decide_for(prefix: Prefix, backend: Backend, pref: TitleBarPref) -> Decis
     decide_for_kind(prefix, backend, WindowKind::Main, pref)
 }
 
+/// [`decide_for`] for an app whose bar keeps one caption look on every desktop: where the app draws its own captions
+/// (Windows and the Linux desktops), they are `family`'s, in that family's order, in place of the desktop's own (the
+/// Windows buttons on KDE too: FilmCraft's). macOS keeps its traffic lights; `<PREFIX>_CAPTION_STYLE` and
+/// `<PREFIX>_CAPTION_LAYOUT` still win.
+pub fn decide_for_family(prefix: Prefix, backend: Backend, pref: TitleBarPref, family: CaptionFamily) -> Decision {
+    decide_for_inputs(prefix, backend, WindowKind::Main, pref, Some(family))
+}
+
 /// [`decide_for`] for a window of `kind`.
 pub fn decide_for_kind(prefix: Prefix, backend: Backend, kind: WindowKind, pref: TitleBarPref) -> Decision {
+    decide_for_inputs(prefix, backend, kind, pref, None)
+}
+
+fn decide_for_inputs(prefix: Prefix, backend: Backend, kind: WindowKind, pref: TitleBarPref, app_family: Option<CaptionFamily>) -> Decision {
     let os = Os::current();
     let runtime = Runtime::current();
     let read = |own: String, shared: String| std::env::var(own).or_else(|_| std::env::var(shared)).ok();
@@ -261,6 +299,7 @@ pub fn decide_for_kind(prefix: Prefix, backend: Backend, kind: WindowKind, pref:
         env: env.as_deref(),
         caption_style: caption_style.as_deref(),
         caption_layout: caption_layout.as_deref(),
+        app_family,
     };
     decide_with(&inputs, &|kind| desktop_layout(os, kind))
 }
@@ -284,6 +323,21 @@ pub fn apply(builder: egui::ViewportBuilder, frame: &Frame) -> egui::ViewportBui
         Frame::Native => builder.with_decorations(true),
         Frame::Inset(_) => builder.with_decorations(true).with_fullsize_content_view(true).with_title_shown(false).with_titlebar_shown(false),
         Frame::Integrated(_) => builder.with_decorations(false),
+    }
+}
+
+/// The commands that move an open window from the frame `from` to `to`, the runtime twin of [`apply`]: `Native` to
+/// `Integrated` gives `Decorations(false)`, the reverse `Decorations(true)`, two `Integrated` or two equal frames
+/// `[]`. A change to or from `Inset` gives `None`, as egui has no runtime command for its builder-only settings.
+#[cfg(feature = "ui")]
+pub fn reframe(from: &Frame, to: &Frame) -> Option<Vec<egui::ViewportCommand>> {
+    match (from, to) {
+        // The full-size content view, hidden title and hidden title bar are set only through the builder.
+        (Frame::Inset(_), _) | (_, Frame::Inset(_)) => (from == to).then(Vec::new),
+        (Frame::Native, Frame::Integrated(_)) => Some(vec![egui::ViewportCommand::Decorations(false)]),
+        (Frame::Integrated(_), Frame::Native) => Some(vec![egui::ViewportCommand::Decorations(true)]),
+        // The caption buttons are the app's own drawing: no window command changes them.
+        (Frame::Native, Frame::Native) | (Frame::Integrated(_), Frame::Integrated(_)) => Some(Vec::new()),
     }
 }
 
@@ -314,8 +368,44 @@ mod tests {
             env: None,
             caption_style: style,
             caption_layout: layout,
+            app_family: None,
         };
         decide_with(&inputs, &layout::default_layout).frame
+    }
+
+    /// The frame an app with its own caption `family` gets on `os` and the desktop `kind`.
+    fn decided_with_family(os: Os, kind: DesktopKind, family: CaptionFamily, style: Option<&str>) -> Frame {
+        let desktop = Desktop { kind, ssd: None, gtk_theme: None, icon_theme: None };
+        let inputs = Inputs {
+            os,
+            runtime: Runtime::Native,
+            backend: Backend::Wayland,
+            desktop: &desktop,
+            kind: WindowKind::Main,
+            pref: TitleBarPref::Integrated,
+            env: None,
+            caption_style: style,
+            caption_layout: None,
+            app_family: Some(family),
+        };
+        decide_with(&inputs, &layout::default_layout).frame
+    }
+
+    #[test]
+    fn an_apps_own_caption_family_replaces_the_desktops_with_its_layout() {
+        for kind in [DesktopKind::Kde, DesktopKind::Gnome, DesktopKind::Other] {
+            let windows = captions(decided_with_family(Os::Linux, kind, CaptionFamily::Windows, None));
+            assert_eq!(windows.family, CaptionFamily::Windows, "the app's family on {kind:?}");
+            assert_eq!(windows.layout, Layout::default(), "minimize, maximize and close at the right on {kind:?}, not GNOME's Close alone");
+        }
+        let styled = captions(decided_with_family(Os::Linux, DesktopKind::Kde, CaptionFamily::Windows, Some("breeze")));
+        assert_eq!(styled.family, CaptionFamily::Breeze, "the family variable still wins");
+        assert_eq!(
+            decided_with_family(Os::Mac, DesktopKind::Other, CaptionFamily::Windows, None),
+            Frame::Inset(MacInset::default()),
+            "macOS keeps its lights"
+        );
+        assert_eq!(captions(decided_with_family(Os::Windows, DesktopKind::Other, CaptionFamily::Windows, None)).family, CaptionFamily::Windows);
     }
 
     fn captions(frame: Frame) -> Captions {
@@ -342,5 +432,25 @@ mod tests {
         assert_ne!(laid.layout, base.layout);
 
         assert_eq!(decided(TitleBarPref::System, Some("breeze"), Some("close:")), Frame::Native, "a native frame has no captions to change");
+    }
+
+    #[cfg(feature = "ui")]
+    #[test]
+    fn reframe_moves_an_open_window_between_native_and_integrated_and_refuses_inset() {
+        use egui::ViewportCommand::Decorations;
+        let integrated = decided(TitleBarPref::Integrated, None, None);
+        let restyled = decided(TitleBarPref::Integrated, Some("breeze"), Some("close:"));
+        let inset = Frame::Inset(MacInset::default());
+
+        assert_eq!(reframe(&Frame::Native, &integrated), Some(vec![Decorations(false)]), "the app's bar turns the OS frame off");
+        assert_eq!(reframe(&integrated, &Frame::Native), Some(vec![Decorations(true)]), "the system's bar turns it back on");
+        assert_eq!(reframe(&integrated, &restyled), Some(Vec::new()), "the caption buttons are the app's drawing");
+        assert_eq!(reframe(&Frame::Native, &Frame::Native), Some(Vec::new()));
+        assert_eq!(reframe(&inset, &inset), Some(Vec::new()), "an unchanged inset frame needs no command");
+
+        assert_eq!(reframe(&Frame::Native, &inset), None, "the inset frame is set only before the window opens");
+        assert_eq!(reframe(&inset, &Frame::Native), None);
+        assert_eq!(reframe(&inset, &integrated), None);
+        assert_eq!(reframe(&integrated, &inset), None);
     }
 }

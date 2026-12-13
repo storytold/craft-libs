@@ -362,7 +362,7 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
                 }
             });
         let form = match reset_with.as_deref() {
-            Some(target) => form.reset_with(target),
+            Some(target) => form.reset_with(|current, opened, _| target(current, opened)),
             None => form,
         };
         // A held OK files the value for the app; the form shows the app's refusal and closes with the accepted value.
@@ -404,6 +404,10 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             return None;
         }
         Some(self.value.clone())
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
     }
 
     fn held_state(&self) -> Option<HeldOk> {

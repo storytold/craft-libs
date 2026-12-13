@@ -2,12 +2,13 @@
 //! between the app and the pipeline.
 
 use crate::contract::{MemoKey, MemoProps};
+use crate::primitives::LineBreak;
 use crate::runtime::env::Message;
 use crate::runtime::memory::{MemoryStage, Savable, SaveKey, StageAccess};
 use crate::runtime::reads::{self, BindKey};
 use craft_behavior::{Applied, CanvasView, EditEvent, EditEvents, EditPolicy, Mixed, Value};
 use egui::Id;
-use egui::Response;
+use egui::{Response, Ui};
 use std::any::TypeId;
 use std::cell::Cell;
 use std::sync::Arc;
@@ -62,6 +63,14 @@ impl Outcome for Response {
 /// Whether `response` reports a click, by pointer or by keyboard activation.
 pub fn clicked(response: &Response) -> bool {
     crate::runtime::egui::response::clicked(response)
+}
+
+/// The `Response` of the component `id` in the running pass: its root's egui widget, or the response its arena gives a
+/// member of one (a component in a collection's rows or in an arena body, which registers no egui widget). A
+/// memoized view's replay shows its components again, so a host reads the response of a component a replayed view
+/// showed. `None` for an id no component showed in this pass or the last.
+pub fn response_of(ui: &Ui, id: Id) -> Option<Response> {
+    ui.ctx().read_response(id).or_else(|| crate::primitives::sensing::member_response(ui, id))
 }
 
 /// Whether a pointer press went down on `response`'s component and is still held.
@@ -623,6 +632,8 @@ fn write_tracked<T: Value>(event: &EditEvent<T>, count: &Cell<u64>, apply: impl 
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct EditResponse<T> {
+    /// A field reporting empty Backspace took Backspace with no text in this pass; carried by `map`.
+    pub empty_backspace: bool,
     /// The component's response.
     pub response: Response,
     /// The pass's events in order (`EditEvents`); empty when nothing was edited.
@@ -632,11 +643,21 @@ pub struct EditResponse<T> {
     /// The modifiers of the Enter that submitted the value (Shift+Enter, Cmd+Enter); none unless `submitted` came
     /// from a key.
     pub submit_mods: craft_keymap::Mods,
+    /// The modifiers held at the activation (click, Enter, Space) that applied this pass's value; a text Enter's stay
+    /// in `submit_mods`.
+    pub activation_mods: craft_keymap::Mods,
     /// Tab (`Some(true)`) or Shift+Tab (`Some(false)`) moved focus off the text part in this pass, which ended its
     /// edit; a list's rename continues on the next or previous row.
     pub left_by_tab: Option<bool>,
+    /// The text part lost key focus in this pass, with or without an edit: a click elsewhere, Tab, or an Escape that
+    /// keeps the text (`keep_on_escape`). It decides nothing; `submitted`, `escaped` and `left_by_tab` stay their own
+    /// facts. False for a component with no text part.
+    pub text_lost_focus: bool,
     /// The edit was abandoned with Escape.
     pub escaped: bool,
+    /// A text part's edit ended on text that does not parse, which the part let go of: focus left it, or Enter in a
+    /// field with `cancel_rejected_submit`. The part restores the value the edit started with.
+    pub rejected: bool,
     /// A text part holds text that does not parse: the value is the last one that did, and a form that commits the
     /// value refuses to until the text parses or is abandoned.
     pub unparsed: bool,
@@ -654,6 +675,9 @@ pub struct EditResponse<T> {
     pub tab: Option<bool>,
     /// The bound caret (byte offset) after the pass.
     pub caret: Option<usize>,
+    /// The line break a `LineBreaks::Host` text part reported in this pass and did not apply; `None` on every other
+    /// component.
+    pub line_break: Option<LineBreak>,
     /// The pointer's stay over the control.
     pub hover: Hover,
 }
@@ -675,18 +699,23 @@ pub struct Hover {
 impl<T> EditResponse<T> {
     pub(crate) fn new(response: Response, events: EditEvents<T>, validity: Validity<T>) -> Self {
         EditResponse {
+            empty_backspace: false,
             response,
             events,
             submitted: false,
             submit_mods: craft_keymap::Mods::NONE,
+            activation_mods: craft_keymap::Mods::NONE,
             left_by_tab: None,
+            text_lost_focus: false,
             escaped: false,
+            rejected: false,
             unparsed: false,
             validity,
             shown: None,
             value_text: None,
             tab: None,
             caret: None,
+            line_break: None,
             hover: Hover::default(),
         }
     }
@@ -697,18 +726,23 @@ impl<T> EditResponse<T> {
     /// its children.
     pub fn lifted(response: Response, events: EditEvents<T>, shown: Option<Mixed<Arc<T>>>) -> Self {
         EditResponse {
+            empty_backspace: false,
             response,
             events,
             submitted: false,
             submit_mods: craft_keymap::Mods::NONE,
+            activation_mods: craft_keymap::Mods::NONE,
             left_by_tab: None,
+            text_lost_focus: false,
             escaped: false,
+            rejected: false,
             unparsed: false,
             validity: Validity::Ok,
             shown,
             value_text: None,
             tab: None,
             caret: None,
+            line_break: None,
             hover: Hover::default(),
         }
     }
@@ -737,18 +771,23 @@ impl<T: Clone> EditResponse<T> {
             Mixed::Mixed => Mixed::Mixed,
         });
         EditResponse {
+            empty_backspace: self.empty_backspace,
             response: self.response,
             events: self.events.map(&f),
             submitted: self.submitted,
             submit_mods: self.submit_mods,
+            activation_mods: self.activation_mods,
             left_by_tab: self.left_by_tab,
+            text_lost_focus: self.text_lost_focus,
             escaped: self.escaped,
+            rejected: self.rejected,
             unparsed: self.unparsed,
             validity,
             shown,
             value_text: self.value_text,
             tab: self.tab,
             caret: self.caret,
+            line_break: self.line_break,
             hover: self.hover,
         }
     }
@@ -792,6 +831,12 @@ pub trait ItemOutput<E>: Outcome {
     /// The rect of the item's label, where a rename editor goes; `None` puts it over the whole row.
     fn label_rect(&self) -> Option<egui::Rect> {
         None
+    }
+
+    /// The rect of the item's painted name, as wide as the text: a double click on it renames, one in the blank space
+    /// after a short name does not. Defaults to the label rect.
+    fn name_rect(&self) -> Option<egui::Rect> {
+        self.label_rect()
     }
 }
 

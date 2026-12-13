@@ -282,7 +282,7 @@ pub(super) fn show_list(ui: &mut Ui, stack: &mut BodyCx<'_>, selected: &RefCell<
                 let _ = Text::new(comment).show(ui);
             });
         }
-        build_row(cx, item.at)
+        build_row(cx, item.at).cells(item.cells()).state(item.row.clone())
     });
 
     let mut steps = Steps::default();
@@ -310,7 +310,7 @@ fn map_events(cx: &ListCx<'_>, session: &mut Session, list: Vec<CollectionEvent<
     let mut label: Arc<str> = Arc::from("");
     for event in list {
         match event {
-            CollectionEvent::Selection(change) => {
+            CollectionEvent::Selection { change, .. } => {
                 let key = match change {
                     SelectionChange::Set(keys) => keys.last().copied(),
                     SelectionChange::Toggle(key) => Some(key),

@@ -4,6 +4,7 @@ use crate::contract::Mount;
 use crate::contract::cx::CxCore;
 use crate::runtime::commands::{self, FireSource};
 use crate::runtime::egui::response;
+use crate::runtime::pointer;
 use crate::runtime::{layout_memory, windows};
 use craft_behavior::{EditEvent, Mixed};
 use egui::{Context, Id, Response, Ui, Vec2};
@@ -21,9 +22,12 @@ pub(crate) fn before_finish(core: &mut CxCore<'_>, activated: bool, injected: Op
     if activated && let Some(command) = &core.command {
         match injected {
             Some(source) => {
-                commands::fire_resolved(&core.ctx, command, source);
+                commands::fire_resolved(&core.ctx, command, source, pointer::frame(&core.ctx).mods);
             }
-            None => commands::fire_bound(&core.ctx, command),
+            None => {
+                let mods = core.activation.map_or_else(|| pointer::frame(&core.ctx).mods, |activation| activation.mods);
+                commands::fire_bound(&core.ctx, command, mods);
+            }
         }
     }
 }
@@ -45,7 +49,9 @@ pub(crate) fn record_size(ctx: &Context, id: Id, real: Vec2) {
 /// A body in an OS window that has not reported its place records nothing, since it laid out in room the OS has not
 /// given; a content-sized window opens by this record once its content measured in it (`ViewportHost`).
 pub(crate) fn record_body_size(ctx: &Context, mount: &Mount, id: Id, took: Vec2) {
-    if matches!(mount, Mount::Viewport { .. }) && windows::unplaced(ctx, id) {
+    if let Mount::Viewport { spec, .. } = mount
+        && windows::unplaced(ctx, id, spec.as_ref())
+    {
         return;
     }
     record_size(ctx, id, took);
