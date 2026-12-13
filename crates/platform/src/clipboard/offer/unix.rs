@@ -156,7 +156,7 @@ pub(super) struct State {
     x11: Reopen<x11::Targets>,
     content: Reopen<x11::Reader>,
     comparison: Reopen<x11::Reader>,
-    alternatives: std::collections::HashMap<String, Reopen<x11::Reader>>,
+    alternatives: std::collections::VecDeque<(String, Reopen<x11::Reader>)>,
     read_end: Option<Instant>,
     first_target: Option<String>,
     mark: Mark,
@@ -173,7 +173,7 @@ impl State {
             x11: Reopen::new(&X11_LOGGED).named("the X11 connection for the clipboard's formats"),
             content: Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content"),
             comparison: Reopen::new(&X11_COMPARE_LOGGED).named("the X11 connection for clipboard comparison"),
-            alternatives: std::collections::HashMap::new(),
+            alternatives: std::collections::VecDeque::new(),
             read_end: None,
             first_target: None,
             mark: Mark::Nothing,
@@ -197,12 +197,25 @@ impl State {
         if self.first_target.is_none() {
             self.first_target = Some(target.to_owned());
         }
+        const MAX_ALTERNATIVE_READERS: usize = 16;
         let cache = if self.first_target.as_deref() == Some(target) {
             &mut self.content
+        } else if let Some(idx) = self.alternatives.iter().position(|(key, _)| key == target) {
+            if idx + 1 < self.alternatives.len()
+                && let Some(entry) = self.alternatives.remove(idx)
+            {
+                self.alternatives.push_back(entry);
+                &mut self.alternatives.back_mut().expect("just pushed").1
+            } else {
+                &mut self.alternatives[idx].1
+            }
         } else {
+            if self.alternatives.len() >= MAX_ALTERNATIVE_READERS {
+                self.alternatives.pop_front();
+            }
             self.alternatives
-                .entry(target.to_owned())
-                .or_insert_with(|| Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content"))
+                .push_back((target.to_owned(), Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content")));
+            &mut self.alternatives.back_mut().expect("just pushed").1
         };
         x11::read_until(cache, target, limit, end)
     }
@@ -380,6 +393,10 @@ pub(in crate::clipboard) struct Offered {
 }
 
 fn data_control_types(state: &mut State) -> Option<Vec<String>> {
+    data_control_types_with_limit(state, true)
+}
+
+fn data_control_types_with_limit(state: &mut State, truncate: bool) -> Option<Vec<String>> {
     std::env::var_os("WAYLAND_DISPLAY")?;
     if state.data_control == Some(false) {
         return None;
@@ -387,7 +404,7 @@ fn data_control_types(state: &mut State) -> Option<Vec<String>> {
     match get_mime_types_ordered(ClipboardType::Regular, Seat::Unspecified) {
         Ok(types) => {
             state.data_control = Some(true);
-            Some(limit_types(types))
+            Some(if truncate { limit_types(types) } else { types })
         }
         // Nothing is copied.
         Err(paste::Error::NoSeats | paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => {
@@ -407,13 +424,17 @@ fn data_control_types(state: &mut State) -> Option<Vec<String>> {
 }
 
 fn resolve_wayland(state: &mut State) -> Option<(WaylandBackend, Vec<String>)> {
-    if let Some(types) = data_control_types(state) {
+    resolve_wayland_with_limit(state, true)
+}
+
+fn resolve_wayland_with_limit(state: &mut State, truncate: bool) -> Option<(WaylandBackend, Vec<String>)> {
+    if let Some(types) = data_control_types_with_limit(state, truncate) {
         return Some((WaylandBackend::DataControl, types));
     }
     #[cfg(target_os = "linux")]
     if let Some(wl) = state.wayland_clipboard() {
         return match wl.formats() {
-            Ok(types) => Some((WaylandBackend::DataDevice(wl), limit_types(types))),
+            Ok(types) => Some((WaylandBackend::DataDevice(wl), if truncate { limit_types(types) } else { types })),
             Err(error) => {
                 log::debug!("Wayland wl_data_device formats failed: {error}");
                 None
@@ -439,6 +460,11 @@ pub(super) fn uses_data_device(state: &mut State) -> bool {
 /// or `wl_data_device` backend, where X11 answers.
 fn wayland_types(state: &mut State) -> Option<Vec<String>> {
     resolve_wayland(state).map(|(_, types)| types)
+}
+
+/// Unbounded Wayland offer MIME types for looking up an explicitly requested format.
+fn wayland_types_unbounded(state: &mut State) -> Option<Vec<String>> {
+    resolve_wayland_with_limit(state, false).map(|(_, types)| types)
 }
 
 /// The first [`MAX_TYPES`] of a Wayland offer's `types`, followed by the file-list and owner
@@ -547,7 +573,7 @@ pub(super) fn build_wayland_offer<'a>(
     let custom: WaylandOffer<'a> = plan
         .custom
         .iter()
-        .filter(|custom| !offer.iter().any(|&(mime, _)| mime.eq_ignore_ascii_case(custom.mime)))
+        .filter(|custom| !custom.mime.eq_ignore_ascii_case(OWNER_MIME) && !offer.iter().any(|&(mime, _)| mime.eq_ignore_ascii_case(custom.mime)))
         .map(|custom| (custom.mime, custom.data.to_vec()))
         .collect();
     offer.extend(custom);
@@ -862,7 +888,7 @@ pub(super) fn file_list(state: &mut State, mime: &str, limit: u64) -> Result<Opt
 /// The bytes of `mime` on offer, read by the name the source offers it under. On X11 that is the
 /// target name; a copy from this process there holds its writer's targets.
 pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    if let Some(types) = wayland_types(state) {
+    if let Some(types) = wayland_types_unbounded(state) {
         return match offered_name(&types, mime).map(str::to_owned) {
             Some(name) => wayland_read(state, &name, limit),
             None => Ok(None),

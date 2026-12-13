@@ -979,6 +979,44 @@ fn host_toolbar_tools_can_lead_the_view_controls_without_changing_the_default() 
     }
 }
 
+/// With the host's tools at the start, the search field stands between them and the view buttons and gives up its width
+/// first: in a narrow dock column the tools and both view buttons stay whole, and the field still filters.
+#[trial]
+fn leading_tools_and_view_buttons_stay_in_view_beside_the_search_field() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+
+    let mut fields = Vec::new();
+    for width in [480.0, 220.0] {
+        let room = vec2(width, 320.0);
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0), PresetRow::item(2, "Beta", 0)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PresetBrowser::new("Swatches", Bind::bound(&mut state), &rows)
+                .toolbar(true)
+                .tools_at_start(true)
+                .tools(|ui: &mut egui::Ui| {
+                    Button::new("Tool").show(ui);
+                })
+                .show(ui);
+        });
+        fixture.room(room).settle();
+        let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows at {width}")).rect;
+        let (tool, field, grid, list) = (rect("Tool"), rect("Search"), rect("Grid View"), rect("List View"));
+        assert!(
+            tool.right() <= field.left() && field.right() <= grid.left() && grid.right() <= list.left(),
+            "at {width}: {tool:?} {field:?} {grid:?} {list:?}"
+        );
+        assert!(tool.left() >= 0.0 && list.right() <= width, "at {width}: {tool:?} and {list:?} are whole");
+        fields.push(field.width());
+        let target = fixture.by_label("Search").expect("the search field");
+        fixture.click(&target).type_text("Bet").settle();
+        assert!(fixture.by_label("Alpha").is_none(), "at {width}: the field filters");
+        assert!(fixture.by_label("Beta").is_some(), "at {width}: the match stays");
+    }
+    assert!(fields[1] < fields[0], "the narrow browser shortens the field: {fields:?}");
+}
+
 /// The list of `look` over one group holding Alpha and Beta, with the browser's events.
 fn look_rig(look: PresetListStyle) -> (Fixture, Rc<RefCell<Vec<PresetEvent<u32>>>>) {
     let events = Rc::new(RefCell::new(Vec::new()));

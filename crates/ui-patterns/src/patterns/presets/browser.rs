@@ -442,8 +442,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// The host's controls at the reading end of the toolbar.
     #[prop(func = "FnMut(&mut Ui)")]
     tools: Option<BrowserTools<'a>>,
-    /// Places the host's tools at the reading start, with the search and view controls at the end.
-    /// Off by default, preserving the existing toolbar order.
+    /// Places the host's tools at the reading start, the search field after them and the view buttons at the end.
+    /// Where the browser is narrow the field gets shorter first; tools that still do not fit scroll, and the view
+    /// buttons stay in view. Off by default, preserving the existing toolbar order.
     #[prop]
     tools_at_start: bool,
     /// The host's content between the toolbar and the presets, whose events join the browser's.
@@ -1015,7 +1016,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 ];
                 let locked = view_lock.is_some();
                 let bar = Bar::new(Label::Empty, BarKind::Tool);
-                let mut controls = |ui: &mut Ui| {
+                let mut search_field = |ui: &mut Ui| {
                     if search {
                         let field = TextField::search(words.search.clone(), Bind::bound(&mut local.filter))
                             .placeholder(search_hint.clone().unwrap_or_else(|| words.search.clone()));
@@ -1027,18 +1028,31 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                         };
                         field.show(ui);
                     }
+                };
+                let mut view_buttons = |ui: &mut Ui| {
                     if !locked {
                         Segmented::new(words.view.clone(), Bind::bound(&mut local.view), &modes).show(ui);
                     }
                 };
-                if let Some(tools) = tools.as_mut() {
-                    if tools_at_start {
-                        let _ = bar.trailing(|ui, _| controls(ui)).show(ui, |ui, _| tools.show(ui));
-                    } else {
-                        let _ = bar.trailing(|ui, _| tools.show(ui)).show(ui, |ui, _| controls(ui));
+                match tools.as_mut() {
+                    // The search field is in the body with the host's tools, so a narrow browser shortens the field
+                    // before anything scrolls, and the view buttons stay at the end.
+                    Some(tools) if tools_at_start => {
+                        let _ = bar.trailing(|ui, _| view_buttons(ui)).show(ui, |ui, _| {
+                            tools.show(ui);
+                            search_field(ui);
+                        });
                     }
-                } else {
-                    let _ = bar.show(ui, |ui, _| controls(ui));
+                    tools => {
+                        let bar = match tools {
+                            Some(tools) => bar.trailing(|ui, _| tools.show(ui)),
+                            None => bar,
+                        };
+                        let _ = bar.show(ui, |ui, _| {
+                            search_field(ui);
+                            view_buttons(ui);
+                        });
+                    }
                 }
             }
             let search_edited = toolbar && search && local.filter != cx.keep::<BrowserMemory<K>>().before.filter;

@@ -21,7 +21,9 @@ use crate::runtime::reads::BindKey;
 use craft_behavior::layout_memory::{SizeTween, measure_tolerance, measured_change_asks_for_discard};
 use craft_behavior::{Axis, Proposal};
 use egui::{Context, Id, IdMap, IdSet, Vec2};
-use std::any::Any;
+use smallvec::SmallVec;
+use std::any::{Any, TypeId};
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
@@ -175,11 +177,11 @@ struct Transcript {
     real: Mutex<Option<IdMap<Vec2>>>,
 }
 
-/// The bindings a measuring run read (`note_measured_read`), and whether it read a framework input (`note_sensed`),
-/// behind boundaries too.
+/// The bindings, inherited geometry and framework inputs a measuring run read, behind boundaries too.
 #[derive(Default)]
 struct Read {
     bindings: HashSet<BindKey>,
+    app_values: AppValueReads,
     sensed: bool,
 }
 
@@ -190,6 +192,7 @@ impl Read {
         for item in items {
             if let Item::Body(_, nested) = item {
                 self.bindings.extend(nested.read.bindings.iter().copied());
+                extend_app_value_reads(&mut self.app_values, &nested.read.app_values);
                 self.sensed |= nested.read.sensed;
             }
         }
@@ -379,6 +382,8 @@ pub(crate) struct Entries {
     handed: IdMap<HandedAgain>,
     /// The leasts noted in each memoized view's sizing run open (`note_least`), innermost last.
     handing_least: Vec<Vec<(Id, Least)>>,
+    /// The geometry read in each open memoized view's sizing run, innermost last.
+    handing_app_values: Vec<AppValueReads>,
     /// This pass asked for the frame's discard pass; the end hook requests it.
     ask: bool,
     /// How many times a discard pass was asked, so a record open around the asking run notes it (`with`).
@@ -896,7 +901,30 @@ pub fn width(ctx: &Context, id: Id) -> Option<f32> {
 /// the call read): content outside the view reads them in the pass, so a sizing run that takes the view's kept
 /// measure in place of running hands them forward again ([`hand_forward_again`]).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Handed(Arc<[(Id, Recorded)]>, Arc<[(Id, Least)]>);
+pub(crate) struct Handed {
+    records: Arc<[(Id, Recorded)]>,
+    least: Arc<[(Id, Least)]>,
+    pub(crate) app_values: AppValueReads,
+}
+
+pub(crate) type AppValueReads = SmallVec<[TypeId; 2]>;
+
+/// Adds the types of geometry a run read.
+pub(crate) fn extend_app_value_reads(reads: &mut AppValueReads, extra: &[TypeId]) {
+    for &ty in extra {
+        if !reads.contains(&ty) {
+            reads.push(ty);
+        }
+    }
+}
+
+thread_local! {
+    static SIZING_HANDOFFS: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(crate) fn handing_app_values() -> bool {
+    SIZING_HANDOFFS.get() != 0
+}
 
 /// Runs `f`, a memoized view's sizing run, and returns what it handed forward, the hand-forwards of the views it shows
 /// included.
@@ -905,9 +933,20 @@ pub(crate) fn handing_forward<R>(ctx: &Context, f: impl FnOnce() -> R) -> (R, Ha
     with(ctx, &moment, |memory| {
         memory.handing.push(Vec::new());
         memory.handing_least.push(Vec::new());
+        memory.handing_app_values.push(AppValueReads::new());
     });
+    struct Handoff;
+    impl Drop for Handoff {
+        fn drop(&mut self) {
+            SIZING_HANDOFFS.set(SIZING_HANDOFFS.get() - 1);
+        }
+    }
+
+    SIZING_HANDOFFS.set(SIZING_HANDOFFS.get() + 1);
+    let handoff = Handoff;
     let out = f();
-    let (handed, least) = with(ctx, &moment, |memory| {
+    drop(handoff);
+    let (handed, least, app_values) = with(ctx, &moment, |memory| {
         let handed = memory.handing.pop().unwrap_or_default();
         if let Some(outer) = memory.handing.last_mut() {
             outer.extend(handed.iter().cloned());
@@ -916,24 +955,29 @@ pub(crate) fn handing_forward<R>(ctx: &Context, f: impl FnOnce() -> R) -> (R, Ha
         if let Some(outer) = memory.handing_least.last_mut() {
             outer.extend(least.iter().cloned());
         }
-        (handed, least)
+        let app_values = memory.handing_app_values.pop().unwrap_or_default();
+        if let Some(outer) = memory.handing_app_values.last_mut() {
+            extend_app_value_reads(outer, &app_values);
+        }
+        (handed, least, app_values)
     });
-    (out, Handed(handed.into(), least.into()))
+    (out, Handed { records: handed.into(), least: least.into(), app_values })
 }
 
 /// Hands forward again what a memoized view's sizing run handed forward (`handing_forward`), as that run did, and
 /// notes again the leasts of the filling leaves inside it in the body open around it (`note_least`): a second sweep
 /// that runs the view at a new share reads them there (`fill_least`).
 pub(crate) fn hand_forward_again(ctx: &Context, handed: &Handed) {
-    if !handed.1.is_empty() {
+    crate::runtime::replay::note_app_values(ctx, &handed.app_values);
+    if !handed.least.is_empty() {
         let moment = Moment::of(ctx);
         with(ctx, &moment, |memory| {
-            for (id, took) in handed.1.iter() {
+            for (id, took) in handed.least.iter() {
                 memory.note_least(*id, took.clone());
             }
         });
     }
-    for (id, recorded) in handed.0.iter() {
+    for (id, recorded) in handed.records.iter() {
         match recorded {
             Recorded::Text(text) => emit_text(ctx, *id, text.as_deref()),
             Recorded::Width(width) => emit_width(ctx, *id, *width),
@@ -1777,6 +1821,19 @@ fn note_open_reads(ctx: &Context, note: impl Fn(&mut Read)) {
     });
 }
 
+/// Keeps geometry dependencies from measuring runs even when the measurement is replayed.
+pub(crate) fn note_app_values(ctx: &Context, reads: &[TypeId]) {
+    let moment = Moment::of(ctx);
+    with(ctx, &moment, |memory| {
+        if let Some(handing) = memory.handing_app_values.last_mut() {
+            extend_app_value_reads(handing, reads);
+        }
+        if let Some(Open::Body { read, .. }) = memory.transcript() {
+            extend_app_value_reads(&mut read.app_values, reads);
+        }
+    });
+}
+
 /// Whether a read of `input` can see another value in a rerun of the same frame: every input but the keymap, the
 /// keyboard layout and the window facts, which stay for the frame.
 pub(crate) fn senses(input: Input) -> bool {
@@ -1947,8 +2004,8 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
             && (transcript.key.downcast_ref::<K>() == Some(key)
                 || memory.kept.get(&body).is_some_and(|kept| Arc::ptr_eq(&kept.transcript, &transcript) && under(kept)))
         {
-            memory.push(Item::Body(body, transcript));
-            return Some(Vec::new());
+            memory.push(Item::Body(body, transcript.clone()));
+            return Some((Vec::new(), transcript));
         }
         let kept = memory.kept.get_mut(&body)?;
         let settled = kept.moved.is_none_or(|frame| frame + 1 < moment.frame);
@@ -2020,10 +2077,11 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
             }
             open.extend(nested.into_iter().rev());
         }
-        memory.push(Item::Body(body, transcript));
-        Some(contributions)
+        memory.push(Item::Body(body, transcript.clone()));
+        Some((contributions, transcript))
     });
-    let Some(contributions) = replay else { return false };
+    let Some((contributions, transcript)) = replay else { return false };
+    crate::runtime::replay::note_app_values(ctx, &transcript.read.app_values);
     guard::emitting(|| {
         for contribution in contributions {
             contribution.apply(ctx);
@@ -2131,7 +2189,7 @@ pub fn forget_kept(ctx: &Context) {
 #[cfg(feature = "testing")]
 pub fn sizing_run_hands<R>(ctx: &Context, f: impl FnOnce() -> R) -> (R, Vec<Id>, Vec<(Id, Vec2)>) {
     let (out, handed) = handing_forward(ctx, f);
-    (out, handed.0.iter().map(|(id, _)| *id).collect(), handed.1.iter().map(|(id, (took, _))| (*id, *took)).collect())
+    (out, handed.records.iter().map(|(id, _)| *id).collect(), handed.least.iter().map(|(id, (took, _))| (*id, *took)).collect())
 }
 
 /// Notes `took` as the least of the leaf `id`, as a filling leaf that measured behind a memoized view's boundary does.

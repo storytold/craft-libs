@@ -1441,8 +1441,18 @@ pub struct FontPickerStyle {
     /// The list's sample height and family row height at each preview size, none first: the thumbnail sides
     /// (`size.thumb.*`) and the height of a list row holding one.
     pub(crate) samples: [Sample; 4],
-    /// The least width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds.
+    /// The width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds, with the
+    /// disclosure, the check and the format badge around it.
     pub(crate) name_column: f32,
+    /// The least the name column narrows to in a small window: `size.length.short` in place of the name.
+    pub(crate) least_name_column: f32,
+    /// The width of the list's star column: a toggle cell, a control and the inline gap.
+    pub(crate) star_column: f32,
+    /// The line the filter area keeps for what only an active filter shows, the toolbar's summary or the chip of Show
+    /// Similar Fonts: a control's height, which holds a line of text in every face and size.
+    pub(crate) kept_line: f32,
+    /// The gap between the menu's stacked rows: `space.gap.row`.
+    pub(crate) row_gap: f32,
 }
 
 /// The sample of a family row at one preview size: how high its band is, and how high the row holding it is.
@@ -1498,8 +1508,25 @@ impl Component for FontPicker<'_> {
             sample(ThumbSize::Large, thumb.lg),
         ];
         let warning = Stateful::new(warn).off(States::new(warn, warn, warn, off));
-        let name_column = cx.text_width(craft_theme::TypeRole::Body, NAME_SAMPLE);
-        FontPickerStyle { surface: cx.field(), metrics: field.metrics(), field, warning, samples, name_column }
+        let control = cx.control();
+        // Around the name: the row's padding, the disclosure and the check before it, and the format badge after it.
+        let badge = cx.text_width(craft_theme::TypeRole::Body, FontFormat::Variable.badge());
+        let around = 2.0 * (control.pad_x + control.icon + control.gap) + control.gap + badge;
+        let name_column = around + cx.text_width(craft_theme::TypeRole::Body, NAME_SAMPLE);
+        let least_name_column = around + cx.tokens.size.length.short;
+        let star_column = control.height + control.gap;
+        FontPickerStyle {
+            surface: cx.field(),
+            metrics: field.metrics(),
+            field,
+            warning,
+            samples,
+            name_column,
+            least_name_column,
+            star_column,
+            kept_line: control.height,
+            row_gap: cx.tokens.space.gap.row,
+        }
     }
 
     /// The wheel steps the family through the list.

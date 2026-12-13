@@ -38,7 +38,7 @@ pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
 pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
 pub use host::{KeyEquivalent, WindowFacts, WindowHost};
-pub(crate) use host::{clear_source_pointer, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
+pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
 #[cfg(windows)]
 #[doc(hidden)]
 pub use native::route_root;
@@ -127,8 +127,10 @@ pub(crate) struct Shared {
     had_documents: bool,
     /// Whether a windowless root still has to be asked to close for its last document window: a modal layer holds it.
     end_pending: bool,
-    /// Whether a palette window stood lowered under an app-modal layer in this frame.
-    lowered: bool,
+    /// The palette windows that stood lowered under an app-modal layer in this frame.
+    lowered: Vec<ViewportId>,
+    /// The palette windows that stood lowered in the last frame: a window not among them was lowered since.
+    stood_lowered: Vec<ViewportId>,
     /// Where the raise of the modal's window above the palettes it lowered stands.
     raise: Raise,
     /// The pass time at which the modal's window takes the keyboard from a window it blocks, until then.
@@ -191,6 +193,11 @@ pub(crate) struct Record {
     buttons_down: Vec<egui::PointerButton>,
     /// The buttons whose releases the input hook added to the pass's events because the platform sent none.
     synthesized_releases: Vec<egui::PointerButton>,
+    /// The held keys the system reported down during their hold, each with the quiet frames in a row since in which it
+    /// reported the key up ([`lost_key_releases`]).
+    keys_seen_down: Vec<(egui::Key, u8)>,
+    /// The frame whose first pass last read the held keys, so a discard pass of the same frame counts no second frame.
+    keys_read_frame: Option<u64>,
     /// The touch contact egui turns into the pointer and its primary press, while it is down. The system's mouse
     /// button state does not show that press.
     touch: Option<egui::TouchId>,
@@ -255,7 +262,8 @@ enum Raise {
     Waiting,
     /// A palette stood lowered in the last frame: the modal's window is raised in this one.
     Due,
-    /// The modal's window was raised.
+    /// The modal's window was raised. A palette lowered after the raise, as a window opened under the modal, makes it
+    /// due again.
     Done,
 }
 
@@ -411,6 +419,54 @@ pub(crate) fn let_go_at_touch_end(ctx: &Context, viewport: ViewportId, events: &
     })
 }
 
+/// The quiet frames in a row in which the system must report a held key up before [`lost_key_releases`] lets it go. The
+/// second gives a release that is on its way time to arrive.
+const KEY_UP_FRAMES: u8 = 2;
+
+/// The wait in seconds before the next pass of a window that holds a key, so the key is read while the window is idle.
+const KEY_POLL_SECONDS: f64 = 0.1;
+
+/// H3a: the releases, for the next frame, of the keys `viewport` holds that the system reports up. The window does not
+/// always receive a key's release (on macOS an input method can take it), and a held Space would keep a temporary Hand
+/// tool. A key is let go after the system reported it down during its hold and then up in [`KEY_UP_FRAMES`] frames in a
+/// row that were `quiet`: no key event or focus change arrived in them and no event waits. Any other frame starts the
+/// count over, and so does one whose window input is dropped. Its release takes the path of a real one; a real one that
+/// still arrives after it finds no held key. Nothing is let go where the system does not tell or while injected input
+/// holds the key. Runs after the key stage and reads the keys it holds, once a frame: a discard pass of the same frame
+/// reads nothing.
+pub(crate) fn lost_key_releases(ctx: &Context, viewport: ViewportId, quiet: bool) -> Vec<raw_input::Arrived> {
+    let frame = pass::frame_nr(ctx, viewport);
+    if PerViewport::<Record>::with(ctx, viewport, |record| record.keys_read_frame.replace(frame) == Some(frame)) {
+        return Vec::new();
+    }
+    let before = PerViewport::<Record>::with(ctx, viewport, |record| std::mem::take(&mut record.keys_seen_down));
+    let Some(system) = shared(ctx, |shared| shared.system.clone()) else { return Vec::new() };
+    let quiet = quiet && crate::runtime::frame::window_input(ctx) == crate::runtime::frame::WindowInput::Live;
+    let mut seen_down = Vec::new();
+    let mut lost = Vec::new();
+    for (held, typed) in crate::runtime::keys::pressed_in(ctx, viewport) {
+        let (key, typed) = (held.to_egui(), typed.map(craft_keymap::Key::to_egui));
+        if injected::held_key(ctx, viewport, typed.unwrap_or(key)) {
+            continue;
+        }
+        let Some(down) = system.key_held(key.name()) else { continue };
+        let up_frames = match before.iter().find(|(seen, _)| *seen == key) {
+            _ if down => 0,
+            Some((_, up_frames)) if quiet => up_frames + 1,
+            Some(_) => 0,
+            // The system may report every key up when it does not let the app read them.
+            None => continue,
+        };
+        if up_frames < KEY_UP_FRAMES {
+            seen_down.push((key, up_frames));
+        } else {
+            lost.push(raw_input::key_release(ctx, viewport, key, typed));
+        }
+    }
+    PerViewport::<Record>::with(ctx, viewport, |record| record.keys_seen_down = seen_down);
+    lost
+}
+
 /// The system's bit of an egui pointer button.
 fn held_of(button: egui::PointerButton) -> HeldButtons {
     match button {
@@ -514,7 +570,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         let resized =
             record.resizable != Some(false) && matches!((record.last_inner_size, size), (Some(before), Some(now)) if size_changed(before, now));
         record.last_inner_size = size.or(record.last_inner_size);
-        let handed_off = record.handoff.is_some_and(|handoff| handoff.released.is_none() && handoff.pass < pass) && !primary_held;
+        let handed_off = record.handoff.is_some_and(|handoff| handoff.released.is_none() && handoff.pass < pass) && (!primary_held || os_released);
         if handed_off {
             record.handoff = record.handoff.map(|handoff| HandOff { released: Some(pass), ..handoff });
         }
@@ -640,6 +696,9 @@ pub(crate) fn begin(ctx: &Context) {
         crate::runtime::access::announce(ctx, title, crate::runtime::access::Politeness::Polite);
     }
     reshow_cursor(ctx, viewport);
+    if PerViewport::<Record>::with(ctx, viewport, |record| !record.keys_seen_down.is_empty()) {
+        repaint::request_after(ctx, viewport, KEY_POLL_SECONDS);
+    }
     let gained_focus = facts.focused && had_focus_before == Some(false);
     if (overlay::take_dropped_press(ctx, viewport) || gained_focus)
         && let Some(modal) = blocking_modal(ctx)
@@ -1216,7 +1275,8 @@ fn flush_store(_ctx: &Context) {}
 /// of them reports that it has no focus: the batch that took focus from one window gave it to no other. A window
 /// with no facts yet is unknown, and the app is not away while one is.
 ///
-/// Once a palette has stood lowered under an app-modal layer, the modal's window is raised above it, once per modal.
+/// Once a palette has stood lowered under an app-modal layer, the modal's window is raised above it, once per modal
+/// and again for a palette lowered after the raise.
 /// A window that has the keyboard when a modal comes to block it drops the keys the modal needs, so the modal's window
 /// takes the keyboard from it ([`focus_modal`]).
 fn follow_activity(ctx: &Context) {
@@ -1254,6 +1314,9 @@ fn follow_activity(ctx: &Context) {
         .collect();
     let live: Vec<ViewportId> = viewports::reported(ctx).into_iter().map(|(viewport, _)| viewport).collect();
     let handoff = shared(ctx, |shared| {
+        if shared.tracked_move.is_some_and(|tracked| !windows.contains(&tracked)) {
+            shared.tracked_move = None;
+        }
         if !focused.is_empty() {
             shared.focus_handoff = None;
         }
@@ -1279,17 +1342,20 @@ fn follow_activity(ctx: &Context) {
         shared.stacking.extend(&focused);
         let app = AppState { away, modal, minimized };
         let lowered = std::mem::take(&mut shared.lowered);
+        let newly_lowered = lowered.iter().any(|viewport| !shared.stood_lowered.contains(viewport));
         let modal_changed = app.modal != shared.app.modal;
         if modal_changed {
             shared.modal_focus = app.modal.map(|_| now + MODAL_FOCUS_WAIT);
         }
         let (step, raise) = match shared.raise {
             _ if modal_changed => (Raise::Waiting, None),
-            Raise::Waiting if lowered => (Raise::Due, None),
+            Raise::Waiting if !lowered.is_empty() => (Raise::Due, None),
+            Raise::Done if newly_lowered => (Raise::Due, None),
             Raise::Due => (Raise::Done, app.modal),
             step => (step, None),
         };
         shared.raise = step;
+        shared.stood_lowered = lowered;
         let changed = std::mem::replace(&mut shared.app, app) != app;
         (changed || step == Raise::Due, raise)
     });

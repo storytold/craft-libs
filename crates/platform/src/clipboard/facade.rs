@@ -283,10 +283,10 @@ fn read_limit(limits: &ClipboardLimits, custom: u64, mimes: &[&str]) -> u64 {
     mimes
         .iter()
         .map(|mime| {
-            if is_text(mime) {
-                limits.text_bytes
-            } else if is_custom(mime) {
+            if is_custom(mime) {
                 custom
+            } else if is_text(mime) {
+                limits.text_bytes
             } else {
                 limits.image_bytes
             }

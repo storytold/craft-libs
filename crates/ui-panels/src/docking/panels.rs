@@ -12,8 +12,9 @@ use egui::{Context, Id, Pos2, Ui};
 use std::hash::Hash;
 
 /// What a dock reads of the host's panels: each panel's spec and permissions. The host keeps an implementation in a
-/// [`Tracked`] and gives the dock a reference to it; the dock reads it only when the `Tracked`'s revision or the
-/// workspace changed, and keeps what it read otherwise. A host changes a label or a limit by editing its spec model,
+/// [`Tracked`] and gives the dock a reference to it; the dock reads it only when the `Tracked`'s revision, the
+/// workspace, the lock or a least width it measured ([`PanelSpec::least_width_from_content`]) changed, and keeps what
+/// it read otherwise. A host changes a label or a limit by editing its spec model,
 /// which moves the revision. The model is plain data, so nothing it answers can change without that edit; a spec
 /// needs no style either (a tool rail's grid is [`DockGrid::rail`](super::DockGrid::rail), which the dock sizes).
 pub trait PanelSpecs<P>: PlainData {

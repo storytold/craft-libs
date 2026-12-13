@@ -167,7 +167,6 @@ impl WindowHost {
     /// `None` while AccessKit is off or before the viewport has run.
     pub fn access_tree(&self, viewport: ViewportId) -> Option<std::sync::Arc<crate::runtime::egui::access::AccessTree>> {
         crate::runtime::egui::access::settled_tree(&self.ctx, viewport)
-            .map(|update| std::sync::Arc::new(crate::runtime::egui::access::AccessTree::new(update)))
     }
 
     /// Queues the release of what `released` names, at `at` or where the injected pointer is: a button, a key,
@@ -649,6 +648,16 @@ pub(crate) fn system_primary_held(ctx: &Context) -> bool {
 /// move last put it. `None` once the move ends.
 pub(crate) fn note_moved_pointer(ctx: &Context, viewport: ViewportId, desktop: Option<Pos2>) {
     PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = desktop);
+}
+
+/// Ends a tracked OS move of `viewport`'s window ([`Shared::tracked_move`](super::Shared::tracked_move)) when the
+/// window's move gesture ends.
+pub(crate) fn end_tracked_move(ctx: &Context, viewport: ViewportId) {
+    shared(ctx, |shared| {
+        if shared.tracked_move == Some(viewport) {
+            shared.tracked_move = None;
+        }
+    });
 }
 
 /// Forgets the drag's pointer once the session ends.

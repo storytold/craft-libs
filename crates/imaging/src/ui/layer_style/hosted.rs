@@ -70,13 +70,14 @@ impl LayerStyleOutput {
 /// Paints the preview swatch beside the footer buttons from the draft.
 type PreviewPaint = dyn Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + Sync;
 
-/// The style of the preview swatch: a square as tall as a colour swatch.
+/// The style of the preview swatch: a square across the width of the button column, at least as tall as a colour
+/// swatch.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PreviewSwatchStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The side of the square.
+    /// The least side of the square.
     side: f32,
 }
 
@@ -120,7 +121,7 @@ impl Component for PreviewSwatch<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.side)
+        cx.picture_size(cx.style.side, f32::INFINITY, |width| width)
     }
 
     fn sense(&self) -> Sense {
@@ -419,12 +420,20 @@ impl StackDialog for HostedLayerStyle {
                     draft.style = style.clone();
                 }
                 if let Some((mut alert, field)) = out.range_alert.take() {
-                    // These effect fields commit whole numbers. Use the unadorned integer range in the notice.
+                    // These fields commit whole numbers. Use the unadorned integer range in the notice.
                     alert.whole = true;
                     alert.unit = None;
                     alert.unit_kind = None;
                     alert.decimals = 0..=0;
                     *range_alert = Some(HostedAlert::new(Alert::range(label.clone(), &alert, &Env::of(ui))));
+                    *alert_return = Some(field);
+                } else if let Some((mut alert, field)) = out.invalid_entry.take() {
+                    // Opacity, the one field that reports an emptied entry, takes whole percent.
+                    alert.whole = true;
+                    alert.unit = None;
+                    alert.unit_kind = None;
+                    alert.decimals = 0..=0;
+                    *range_alert = Some(HostedAlert::new(Alert::invalid_entry(label.clone(), &alert, &Env::of(ui))));
                     *alert_return = Some(field);
                 }
                 asks.extend(out.asks());

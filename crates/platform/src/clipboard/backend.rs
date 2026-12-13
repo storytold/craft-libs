@@ -62,7 +62,9 @@ pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
     loop {
         let rest = &mimes[start..];
         let Some(at) = rest.iter().position(|&mime| {
-            matches!(mime, BITMAP | RGBA8 | RTF | SVG | PDF | PNG | EMF | EPS) || (cfg!(all(unix, not(target_os = "macos"))) && mime == URI_LIST)
+            matches!(mime, BITMAP | RGBA8 | RTF | SVG | PDF | PNG | EMF | EPS)
+                || (cfg!(all(unix, not(target_os = "macos"))) && mime == URI_LIST)
+                || is_custom(mime)
         }) else {
             return Ok(read_now(backend.read(rest, limit)?));
         };
