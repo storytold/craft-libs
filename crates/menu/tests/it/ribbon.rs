@@ -21,7 +21,7 @@ use craft_ui::runtime::env::{Direction, Env, Label};
 use craft_ui::runtime::inspect::{Element, Recorded};
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::{Fixture, MemoRun, is_measuring, last_frame_memo_runs, last_pass_measuring_runs, trial};
+use craft_ui::testing::{Fixture, MemoRun, is_measuring, last_frame_memo_runs, last_pass_measuring_runs, pointer, trial};
 use craft_ui::text::NumberField;
 use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Ui, vec2};
 
@@ -740,6 +740,43 @@ fn a_tab_keeps_its_own_group_row_scroll_offset_when_it_is_picked_again() {
     let restored = fixture.by_label("First group").expect("the restored first group").rect.left();
     assert!((restored - scrolled).abs() < 0.5, "returning to the first tab restores its position");
     assert_eq!(Ribbon::<Tab>::scroll_position(fixture.ctx(), id, &Tab::One), offset, "the query follows the restored tab");
+}
+
+/// A scrolling group row takes the sideways wheel only over itself: a trackpad swipe below the ribbon, over whatever
+/// the window shows there, leaves the row where it was, while the same swipe over the row scrolls it.
+#[trial]
+fn a_scrolling_row_takes_the_sideways_wheel_only_over_itself() {
+    let id = Id::unique("ribbon.wheel_area_trial");
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().fit(RibbonFit::Scroll);
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).id(id).look(look).show(ui, |row, _| {
+            group(row, "wide", "Group", &WIDE);
+            group(row, "narrow", "Other", &["Only"]);
+        });
+    });
+    fixture.room(vec2(420.0, 600.0)).motion(MotionMode::Reduced).settle();
+    let position = |fixture: &Fixture| Ribbon::<usize>::scroll_position(fixture.ctx(), id, &0);
+    let start = position(&fixture);
+    let row = fixture.by_label("Alpha1").expect("the row's first button").rect;
+    let swipe = |at: Pos2| {
+        vec![
+            pointer::moved(at),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(-40.0, -2.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+        ]
+    };
+    let below = Pos2::new(210.0, 560.0);
+    assert!(below.y > row.bottom() + 100.0, "the point lies well below the ribbon");
+    fixture.frame(swipe(below)).idle(30);
+    assert_eq!(position(&fixture), start, "a swipe below the ribbon leaves its row alone");
+    fixture.frame(swipe(row.center())).idle(30);
+    assert!(position(&fixture).x > start.x, "the same swipe over the row scrolls it");
 }
 
 /// Presses and releases the secondary button at `at`, a frame each.
