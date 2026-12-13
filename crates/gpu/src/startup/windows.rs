@@ -54,8 +54,12 @@ fn hardware(info: &AdapterInfo) -> bool {
     }
     match info.device_type {
         DeviceType::DiscreteGpu | DeviceType::IntegratedGpu => true,
-        // wgpu's GL backend reports Other for many real GPUs, including GeForce and Radeon.
-        DeviceType::Other => ["intel", "nvidia", "geforce", "radeon", "amd ", "adreno"].iter().any(|s| name.contains(s)),
+        // GL reports many GPUs as Other. The renderer can omit the vendor
+        // (e.g. Quadro), so also use the AMD, NVIDIA and Intel PCI IDs.
+        DeviceType::Other => {
+            matches!(info.vendor, 0x1002 | 0x10de | 0x8086)
+                || ["intel", "nvidia", "geforce", "radeon", "amd ", "adreno"].iter().any(|s| name.contains(s))
+        }
         _ => false,
     }
 }
@@ -76,6 +80,12 @@ mod tests {
             info.name = name.to_string();
             assert!(hardware(&info), "{name}");
         }
+        info.name = "Quadro P2000/PCIe/SSE2".into();
+        info.vendor = 0x10de;
+        assert!(hardware(&info));
+        info.name = "llvmpipe".into();
+        assert!(!hardware(&info), "a hardware vendor ID must not override a software renderer");
+        info.name = "NVIDIA GeForce 8600 GT".into();
         info.device_type = DeviceType::Cpu;
         assert!(!hardware(&info));
         info.device_type = DeviceType::IntegratedGpu;
