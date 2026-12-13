@@ -43,8 +43,7 @@ pub fn bounds(ctx: &Context, id: Id) -> Option<egui::Rect> {
 /// that pass, so automation never gets a rect the tree hides. That order puts a transformed body's sublayer directly
 /// above the layer it is a sublayer of, so the body is judged as that layer, as [`hide_behind_modal`] judges it.
 fn behind_modal(ctx: &Context, viewport: ViewportId, layer: egui::LayerId) -> bool {
-    crate::runtime::frame::external_modal_open(ctx)
-        || (modal_open(ctx, viewport) && !ctx.memory(|memory| memory.is_above_modal_layer(layer)))
+    crate::runtime::frame::external_modal_open(ctx) || (modal_open(ctx, viewport) && !ctx.memory(|memory| memory.is_above_modal_layer(layer)))
 }
 
 /// Whether a modal is open in `viewport`, the running one: a framework modal layer, or a modal egui alone shows. The
