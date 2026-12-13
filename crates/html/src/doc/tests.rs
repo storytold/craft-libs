@@ -854,20 +854,26 @@ fn stylesheet_braces_inside_css_strings_and_urls_do_not_end_the_rule() {
 
     let doc = import_page(
         r#"<style>
-             td.quoted {font-family:"a/*}*/b"; color:red; padding:16pt}
-             td.url {background-image:url(icon{set}.png); color:blue; padding:12pt}
+             td.quoted-left {font-family:"a{b"; color:red; padding:16pt}
+             td.quoted-right {font-family:"a}b"; color:blue; padding:14pt}
+             td.url-left {background-image:url(icon{set}.png); color:purple; padding:12pt}
+             td.url-right {background-image:url(icon}set.png); color:orange; padding:10pt}
+             @media screen { td.nested {padding:99pt} }
              td.plain {color:green; padding:4pt}
            </style>
            <table><tr>
-             <td class="quoted">Quoted</td>
-             <td class="url">URL</td>
+             <td class="quoted-left">Quoted left</td>
+             <td class="quoted-right">Quoted right</td>
+             <td class="url-left">URL left</td>
+             <td class="url-right">URL right</td>
+             <td class="nested">Nested</td>
              <td class="plain">Plain</td>
            </tr></table>"#,
         &|_| None,
     );
     let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
     let margins: Vec<_> = table.rows[0].cells.iter().map(|cell| cell.props.margins).collect();
-    assert_eq!(margins, [Some([16.0; 4]), Some([12.0; 4]), Some([4.0; 4])]);
+    assert_eq!(margins, [Some([16.0; 4]), Some([14.0; 4]), Some([12.0; 4]), Some([10.0; 4]), None, Some([4.0; 4])]);
 }
 
 #[test]

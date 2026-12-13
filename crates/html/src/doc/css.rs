@@ -254,9 +254,9 @@ fn css_string_end(bytes: &[u8], quote: u8) -> usize {
 
 /// Find the next stylesheet block, ignoring braces escaped or contained in strings and functions.
 /// The second index is `None` for an unterminated block, which callers may handle as an EOF block.
-pub(super) fn next_css_block(css: &str) -> Option<(usize, Option<usize>)> {
+pub(super) fn next_css_block(css: &str) -> Option<(usize, Option<usize>, bool)> {
     let bytes = css.as_bytes();
-    let (mut open, mut depth, mut parens) = (None, 0usize, 0usize);
+    let (mut open, mut depth, mut parens, mut nested) = (None, 0usize, 0usize, false);
     let mut i = 0;
     while let Some(&byte) = bytes.get(i) {
         let after = &bytes[i + 1..];
@@ -272,19 +272,20 @@ pub(super) fn next_css_block(css: &str) -> Option<(usize, Option<usize>)> {
                     depth = 1;
                 } else {
                     depth += 1;
+                    nested = true;
                 }
             }
             b'}' if parens == 0 && open.is_some() => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some((open?, Some(i)));
+                    return Some((open?, Some(i), nested));
                 }
             }
             _ => {}
         }
         i += 1;
     }
-    open.map(|open| (open, None))
+    open.map(|open| (open, None, nested))
 }
 
 /// Split a declaration list at real separators, outside strings and function arguments.

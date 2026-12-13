@@ -461,7 +461,7 @@ pub(super) fn parse_sheet(css: &str, out: &mut Sheet) {
     // Keep comment boundaries within declarations and the old HTML style wrappers out.
     let text = without_css_comments(css, true).replace("<!--", " ").replace("-->", " ");
     let mut rest = text.as_str();
-    while let Some((open, block_end)) = next_css_block(rest) {
+    while let Some((open, block_end, has_nested_block)) = next_css_block(rest) {
         // A statement at-rule before it (`@charset "x";`, `@import url(a);`) isn't a selector.
         let selectors = rest.get(..open).unwrap_or("").rsplit(';').next().unwrap_or("").trim();
         let body = rest.get(open + 1..).unwrap_or("");
@@ -469,7 +469,7 @@ pub(super) fn parse_sheet(css: &str, out: &mut Sheet) {
         let end = block_end.map_or(body.len(), |end| end - open - 1);
         let decls = body.get(..end).unwrap_or("");
         rest = if block_end.is_some() { body.get(end + 1..).unwrap_or("") } else { "" };
-        if selectors.starts_with('@') || decls.contains('{') || decls.len() > MAX_RULE_CSS {
+        if selectors.starts_with('@') || has_nested_block || decls.len() > MAX_RULE_CSS {
             continue;
         }
         let (count, decls) = (split_css_declarations(decls).count(), Arc::<str>::from(decls));
