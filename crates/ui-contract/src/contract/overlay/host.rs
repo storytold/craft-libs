@@ -87,7 +87,7 @@ impl LayerMemory {
         self.opened_at.insert(opened.unwrap_or(OpenedAt { top: centered, region, frame })).top
     }
 
-    /// The layer hangs from an anchor in this pass: a float it becomes later centers afresh.
+    /// Explicit placement ends the prior centering, so an automatically placed float centers afresh.
     pub(super) fn forget_top(&mut self) {
         self.opened_at = None;
     }

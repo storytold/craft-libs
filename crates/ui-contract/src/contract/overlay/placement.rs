@@ -339,7 +339,9 @@ pub(super) fn placement(
         Place::Float(float) => {
             let kept = within_bounds(layer.overlay, bounds);
             let mut min = float.top_left_in(kept, size.unwrap_or_default());
-            if size.is_some() && float.is_centered() {
+            if !float.is_centered() {
+                memory.forget_top();
+            } else if size.is_some() {
                 min.y = memory.kept_top(ctx, kept, min.y);
             }
             let size = size.unwrap_or_default();
