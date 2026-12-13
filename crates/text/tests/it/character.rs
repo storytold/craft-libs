@@ -551,12 +551,14 @@ fn applied_leading_edit(
 }
 
 /// Typing a number over Auto leading and clearing it again proposes nothing for the blank: Enter on it commits no
-/// leading (the blank is no value, so the edit stays open to correct), and Escape then ends the gesture back at Auto,
-/// taking back the fixed leading the caller applied on the way. With a mixed size (the field reads "(Auto)") and with
-/// one size (it shows 36 × 120 % = 43.2).
+/// leading (the blank is no value, so the edit stays open to correct). The emptied field puts back the leading it showed
+/// before the typing, taking back the fixed leading the caller applied on the way, and Escape then ends the gesture at
+/// Auto.
+/// With a mixed size (the field reads "(Auto)") and with one size (it shows 36 × 120 % = 43.2).
 #[trial]
 fn a_cleared_edit_over_auto_leading_ends_back_at_auto() {
     use craft_behavior::EditEvent;
+    use craft_text::ui::character::CharacterChange;
     use egui::{Key, Modifiers};
 
     for size in [None, Some(36.0)] {
@@ -570,6 +572,13 @@ fn a_cleared_edit_over_auto_leading_ends_back_at_auto() {
             "{size:?}: the blank commits nothing: {events:?}"
         );
         assert!(matches!(events.last(), Some(EditEvent::Update { .. })), "{size:?}: the edit stays open on the blank: {events:?}");
+        let fixed =
+            |event: &EditEvent<CharacterChange>| matches!(event, EditEvent::Update { value: CharacterChange::Leading(Leading::Fixed(30.0)), .. });
+        assert!(events.iter().any(fixed), "{size:?}: the live update applied before the blank: {events:?}");
+        // The emptied field puts back what it showed before the typing: Auto over a mixed size, the 43.2 pt it shows for
+        // Auto at one 36 pt size (the same line spacing); the edit's before stays Auto, so Escape below ends at Auto.
+        let shown = if size.is_some() { Leading::Fixed(43.2) } else { Leading::Auto };
+        assert_eq!(held, shown, "{size:?}: the emptied field puts back the leading shown before the typing: {events:?}");
 
         let (events, held_after_escape) = applied_leading_edit(size, |fixture| {
             fixture.type_text("30").settle();
@@ -577,7 +586,6 @@ fn a_cleared_edit_over_auto_leading_ends_back_at_auto() {
             fixture.key(Key::Enter, Modifiers::NONE).settle();
             fixture.key(Key::Escape, Modifiers::NONE).settle();
         });
-        assert_eq!(held, Leading::Fixed(30.0), "{size:?}: the live update applied before the blank");
         assert!(matches!(events.last(), Some(EditEvent::Cancel { .. })), "{size:?}: Escape ends the gesture: {events:?}");
         assert_eq!(held_after_escape, Leading::Auto, "{size:?}: the leading is Auto again: {events:?}");
     }
