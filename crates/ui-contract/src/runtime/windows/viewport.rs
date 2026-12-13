@@ -124,7 +124,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     // its window shows.
     let yields = yields_to_root_layers(ctx, viewport);
     let yields_to_popup = standing.shown && yields && !shared(ctx, |shared| shared.palettes_yield.all);
-    let transparent = os == Os::Windows && set_popup_opacity(ctx, viewport, yields_to_popup);
+    // Windows already layers pointer-transparent windows. Setting their alpha here would leave those windows transparent
+    // after the handoff, because full opacity only removes the layered style the runtime added itself.
+    let transparent = os == Os::Windows && set_popup_opacity(ctx, viewport, yields_to_popup && !spec.passes_pointer);
     let hidden = !standing.shown || (yields && !transparent);
     let newly = PerViewport::<Record>::with(ctx, viewport, |record| {
         let before = std::mem::replace(&mut record.lowered, standing.lowered);
