@@ -75,6 +75,8 @@ struct Strip<'a> {
     alt_code_ended: bool,
     /// Whether the window's keymap binds a chord to a command that is enabled now (`commands::runs_now`).
     bound: &'a dyn Fn(&Chord) -> bool,
+    /// Whether the press can start an enabled Hold in the viewport's recorded scope.
+    hold_bound: &'a dyn Fn(&Layout, &KeyInput) -> bool,
     /// Whether an enabled command the app runs itself binds a chord (`commands::app_runs_now`).
     app_bound: &'a dyn Fn(&Chord) -> bool,
 }
@@ -138,13 +140,13 @@ fn clip_is_edit(mods: Mods) -> bool {
 
 impl Strip<'_> {
     /// Whether the text the platform sends with the press `input` stands for is a shortcut's own and belongs to no
-    /// field: Alt is held and the keymap binds the press to a command that is enabled, so it fires (S-L177). A platform
+    /// field: Alt is held and the keymap binds the press or a hold to an enabled command (S-L177). A platform
     /// sends its key's text with an Alt shortcut (Alt+Q on Linux). A bound Alt chord whose command is disabled does
     /// nothing, so its text is typed, as Word types Option+Shift+-'s em dash where Collapse does not apply. A plain key's
     /// text is typing, which a focused field or list takes before any shortcut (`route::holds_press`), and Cmd and Ctrl
     /// chords type nothing.
     fn shortcut_text(&self, input: &KeyInput) -> bool {
-        input.mods.alt && self.layout.candidates(input).iter().any(|chord| (self.bound)(chord))
+        input.mods.alt && (self.layout.candidates(input).iter().any(|chord| (self.bound)(chord)) || (self.hold_bound)(self.layout, input))
     }
 
     /// Whether the press `input` is the chord of an enabled command the app runs itself (`Dispatch::App`): the bar's access
@@ -872,6 +874,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     // S-L177: an Alt chord's text is withheld only when the press can run its command; a bound command that is
     // disabled (Word's Alt+Shift+- Collapse outside Outline) leaves the text typed (Option+Shift+- is an em dash).
     let bound = |chord: &Chord| commands::runs_now(ctx, viewport, chord);
+    let hold_bound = |layout: &Layout, input: &KeyInput| commands::hold_runs_now(ctx, viewport, layout, input);
     let app_bound = |chord: &Chord| commands::app_runs_now(ctx, viewport, chord);
     let press_captured = crate::runtime::pointer::press_captured_in(ctx, viewport) || crate::runtime::drag::running(ctx);
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
@@ -912,6 +915,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             in_menu: record.menu.is_some(),
             alt_code_ended,
             bound: &bound,
+            hold_bound: &hold_bound,
             app_bound: &app_bound,
         };
         let mut batch = Batch::default();
