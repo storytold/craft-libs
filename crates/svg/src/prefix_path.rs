@@ -391,7 +391,7 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
     let sign = if arc.large_arc == arc.sweep { -1.0 } else { 1.0 };
     let centre = Vec2::new(direction.y, -direction.x) * (sign * ((1.0 - half) * (1.0 + half)).sqrt());
     let start = direction * half - centre;
-    let start_angle = start.y.atan2(start.x);
+    let finish = -direction * half - centre;
     let short_turn = 2.0 * half.asin();
     let turn = if arc.large_arc { TAU - short_turn } else { short_turn };
     let sweep = if arc.sweep { turn } else { -turn };
@@ -399,6 +399,7 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
     let pieces = ((turn / FRAC_PI_2) - 8.0 * f64::EPSILON).ceil().clamp(1.0, 4.0) as u32;
     let step = sweep / f64::from(pieces);
     let handle = (4.0 / 3.0) * (step / 4.0).tan();
+    let rotation = Affine::rotate(step);
     let mid = Point::ZERO + (arc.from.to_vec2() * 0.5 + arc.to.to_vec2() * 0.5);
     let scaled_radius = |axis: f64, ratio: f64| {
         if ratio.is_normal() {
@@ -410,17 +411,24 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
     let axes = Affine::new([cos, sin, -sin, cos, 0.0, 0.0])
         * Affine::scale_non_uniform(scaled_radius(arc.radii.x, aspect.x), scaled_radius(arc.radii.y, aspect.y));
     let frame = Affine::translate(mid.to_vec2()) * axes * Affine::translate(centre);
-    let tangent = |angle: f64| (axes * Point::new(-angle.sin() * handle, angle.cos() * handle)).to_vec2();
+    // Absolute angles lose the tiny component of a shallow arc on a very long ellipse.
+    // Keep its endpoint directions and rotate directly to any intermediate endpoint.
+    let tangent = |radial: Vec2| (axes * Point::new(-radial.y * handle, radial.x * handle)).to_vec2();
     let mut previous = arc.from;
+    let mut radial = start;
     for piece in 1..=pieces {
-        let before = start_angle + f64::from(piece - 1) * step;
-        let after = start_angle + f64::from(piece) * step;
-        let end = if piece == pieces { arc.to } else { frame * Point::new(after.cos(), after.sin()) };
-        let cubic = PathEl::CurveTo(previous + tangent(before), end - tangent(after), end);
+        let (end, end_radial) = if piece == pieces {
+            (arc.to, finish)
+        } else {
+            let rotated = rotation * (Point::ZERO + radial);
+            (frame * rotated, rotated.to_vec2())
+        };
+        let cubic = PathEl::CurveTo(previous + tangent(radial), end - tangent(end_radial), end);
         if !push_element(path, cubic, limit) {
             return false;
         }
         previous = end;
+        radial = end_radial;
     }
     true
 }
