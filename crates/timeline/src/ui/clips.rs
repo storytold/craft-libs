@@ -347,6 +347,18 @@ impl<'a> ClipContent<'a> {
     }
 }
 
+/// How a clip's body stands off its lane, app-wide. An app sets it at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ClipEdges {
+    /// The body's fill alone, with the line at its start.
+    #[default]
+    Flush,
+    /// A thin light edge all around each clip, so a deep label colour lifts off a dark lane.
+    Lit,
+}
+
 /// The fills, strokes and sizes of a clip lane, built in the style hook of the row that hosts the lane.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -355,6 +367,8 @@ pub struct ClipLook {
     pub(super) outline: StyleColor,
     /// The line at a clip's start.
     separator: StyleColor,
+    /// The light edge around a clip ([`ClipEdges::Lit`]).
+    edge: Option<StyleColor>,
     /// The stripes of a locked track.
     hatch: StyleColor,
     /// The shade over a video editor's locked caption lane, at `Opacity::SPAN`: its captions stay readable under it.
@@ -440,6 +454,7 @@ impl ClipLook {
             // A video editor's is as light as the name: the accent would vanish on a clip of the accent's own hue.
             outline: cx.color(if video { tokens.color.text.on_strong } else { tokens.color.accent.solid }),
             separator: cx.color(tokens.color.surface.canvas),
+            edge: (cx.env::<ClipEdges>() == ClipEdges::Lit).then(|| cx.color(tokens.color.text.on_strong)),
             hatch: cx.color(tokens.color.text.faint),
             locked_shade: cx.color(tokens.color.surface.scrim),
             name: {
@@ -1521,6 +1536,9 @@ impl<'a> ClipLane<'a> {
                 }
                 if geometry.axis.x_of(clip.range.start, lane.left()) >= lane.left() {
                     draw.stroke(&PaintShape::Path(vec![body.left_top(), body.left_bottom()]), StrokeWidth::Hairline, look.separator);
+                }
+                if let Some(edge) = look.edge {
+                    draw.faded(Opacity::SPAN, |draw| draw.stroke(&PaintShape::Rect(*body, CornerRadius::ZERO), StrokeWidth::Hairline, edge));
                 }
                 if let Some(line) = face_lines[i] {
                     on_top.add(clip.range, line);

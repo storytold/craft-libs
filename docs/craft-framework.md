@@ -891,7 +891,7 @@ The library replaces upstream's `craft-ui` crate, and changes public items in `c
 
 | Area | State |
 | --- | --- |
-| Token model, seventeen built-in themes, store, bridge | built |
+| Token model, eighteen built-in themes, store, bridge | built |
 | Primitives, controls, composites, patterns | built |
 | Canvas shell, docking with iconic column and flyouts, title bar | built |
 | Dialog frame, prompts, full-window dialogs, preferences window, typed dialog stack | built |
@@ -958,7 +958,7 @@ UI scaling omits sizes that would shrink the window below the app's minimum on t
 
 ### Built-in themes
 
-Seventeen themes, 28 mode variants. The suite default is ArtCraft.
+Eighteen themes, 29 mode variants. The suite default is ArtCraft.
 
 | Theme | Modes | Look |
 | --- | --- | --- |
@@ -979,6 +979,7 @@ Seventeen themes, 28 mode variants. The suite default is ArtCraft.
 | Nord | dark | Cool arctic blue-greys, from a published palette |
 | One Dark | dark | Blue-grey with soft syntax colours, from a published palette
 | Gruvbox | light, dark | Warm browns and creams, from a published palette |
+| Charcoal | dark | One flat dark grey with near-black panel gaps and a blue accent |
 
 ### Generic or family placement
 
@@ -1675,7 +1676,7 @@ The theme model: colour, scale and token primitives, semantic tokens, contrast r
 | Module | Holds | State |
 | --- | --- | --- |
 | `app_sizes` | An app's size overrides (`sizes.json`) | exists |
-| `builtins` | The seventeen built-in themes | exists |
+| `builtins` | The eighteen built-in themes | exists |
 | `color`, `color_model` | sRGB, OKLab and OKLCH with gamut mapping; colour models a picker edits in; hex helpers | exists |
 | `contrast` | WCAG contrast and repair | exists |
 | `derive`, `ramp` | Seeds to ramps to tokens; 12-step ramps | exists |

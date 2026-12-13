@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use craft_behavior::{ColumnKey, EditEvent, IconId, SelectionChange};
 use craft_timeline::ui::{
-    ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool, TrackSwitch,
+    ClipEdges, ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool, TrackSwitch,
 };
 use craft_timeline::ui::{HeaderLayout, SwitchFaces, stack};
 use craft_timeline::{
@@ -355,6 +355,20 @@ fn named(tracks: &[(TrackId, TrackKind, &str)]) -> Vec<(TrackId, TrackKind, Stri
 /// V2 and V1 over A1.
 fn panel() -> Panel {
     panel_with(named(&[(V2, TrackKind::Video, "V2"), (V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1")]), None)
+}
+
+/// [`ClipEdges::Lit`] strokes a rect round every clip's body; the default strokes none.
+#[trial]
+fn lit_clip_edges_run_round_every_clip() {
+    let rects = |edges: ClipEdges| {
+        let mut panel = panel();
+        panel.fixture.root_value(edges);
+        panel.fixture.settle();
+        let shapes = panel.fixture.frame_shapes();
+        shapes.iter().filter(|shape| matches!(shape, egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.fill.a() == 0)).count()
+    };
+    let clips = panel().sequence.borrow().clips.len();
+    assert_eq!(rects(ClipEdges::Lit), rects(ClipEdges::Flush) + clips);
 }
 
 /// The key that names one node on screen, as its target.
