@@ -183,8 +183,8 @@ fn os_stacks<'a>(commands: impl IntoIterator<Item = (ViewportId, &'a ViewportCom
         for (id, command) in commands {
             let Some((_, window)) = windows.iter_mut().find(|(held, _)| *held == id) else { continue };
             match command {
-                ViewportCommand::Visible(shown) => window.visible = *shown,
-                ViewportCommand::WindowLevel(level) => window.level = *level,
+                ViewportCommand::Visible(shown) if window.visible != *shown => window.visible = *shown,
+                ViewportCommand::WindowLevel(level) if window.level != *level => window.level = *level,
                 _ => continue,
             }
             window.record_raise(*step);

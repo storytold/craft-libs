@@ -75,21 +75,26 @@ fn the_window_raised_last_is_in_front() {
     let kit = Windows::new();
     let top = || ViewportBuilder::default().with_always_on_top();
     let (a, b) = (ViewportId::from_hash_of("a"), ViewportId::from_hash_of("b"));
-    let raise = |raised: &[(ViewportId, WindowLevel)]| {
+    let raise = |commands: &[(ViewportId, ViewportCommand)]| {
         kit.frame(Vec::new(), Vec::new(), |ui| {
             for (name, builder) in [("a", top()), ("b", top())] {
                 ui.ctx().show_viewport_immediate(ViewportId::from_hash_of(name), builder, |_, _| {});
             }
-            for (window, level) in raised {
-                ui.ctx().send_viewport_cmd_to(*window, ViewportCommand::WindowLevel(*level));
+            for (window, command) in commands {
+                ui.ctx().send_viewport_cmd_to(*window, command.clone());
             }
         });
         (kit.in_front(a, b), kit.in_front(b, a))
     };
+    let set_level = |window, level| (window, ViewportCommand::WindowLevel(level));
+    let normal = |window| set_level(window, WindowLevel::Normal);
+    let topmost = |window| set_level(window, WindowLevel::AlwaysOnTop);
     assert_eq!(raise(&[]), (false, true), "b opened last");
-    assert_eq!(raise(&[(a, WindowLevel::AlwaysOnTop)]), (true, false), "a was raised");
-    assert_eq!(raise(&[(a, WindowLevel::Normal)]), (false, true), "a left the level");
-    assert_eq!(raise(&[(a, WindowLevel::AlwaysOnTop), (b, WindowLevel::AlwaysOnTop)]), (false, false), "one output raises both");
+    assert_eq!(raise(&[topmost(a)]), (false, true), "repeating the current level keeps the order");
+    assert_eq!(raise(&[(a, ViewportCommand::Visible(true))]), (false, true), "repeating current visibility keeps the order");
+    assert_eq!(raise(&[normal(a), topmost(a)]), (true, false), "a left and rejoined the level");
+    assert_eq!(raise(&[normal(a)]), (false, true), "a left the level");
+    assert_eq!(raise(&[topmost(a), normal(b), topmost(b)]), (false, false), "one output raises both");
 }
 
 #[test]
