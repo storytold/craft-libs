@@ -674,7 +674,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                                 })
                                 .inner
                         }
-                        None => checkbox.show(ui),
+                        None => Some(checkbox.show(ui)),
                     };
                     if value != before {
                         match owner.as_mut() {
@@ -686,7 +686,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     }
                     on.set(value);
                     // The box toggles at the release: while it is held it still shows its value.
-                    held.set(value && pressed(&shown.response));
+                    held.set(value && shown.as_ref().is_some_and(|shown| pressed(&shown.response)));
                 }
                 if let Some(extra) = extra.as_mut() {
                     extra(ui);
