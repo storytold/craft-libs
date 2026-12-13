@@ -192,6 +192,20 @@ pub(crate) enum Decision {
 /// room); the others keep a context that returns after a change of key or room.
 const MEASURES: usize = 4;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GridWidthTrack {
+    pub(crate) grid: Id,
+    pub(crate) column: usize,
+    pub(crate) columns: usize,
+}
+
+#[derive(Clone, Copy)]
+struct GridMinimum {
+    track: GridWidthTrack,
+    key: Key,
+    width: f32,
+}
+
 #[derive(Clone, Default)]
 struct Entry {
     /// The scroll area the child is kept under.
@@ -214,6 +228,8 @@ struct Entry {
     /// earlier pass does not hold. Each keeps what its run handed forward (`layout_memory::handing_forward`), which a
     /// replay hands forward again.
     measures: SmallVec<[(Measured, u64, Handed); MEASURES]>,
+    /// The minimum width a flexible Grid measured for this child in its original column.
+    grid_minimum: Option<GridMinimum>,
     /// What the child registered with the focus service in the last real run that showed it. Out of view the
     /// child registers it again in its place, so Tab and F6 reach its stops; it runs while one of them holds focus
     /// or a focus request asks to reveal one.
@@ -562,7 +578,7 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut Store, u64, u64) -> R) -> R {
 /// Runs `f` on the store as `with` does, for a write to the entry of the child `id`: inside a draft
 /// (`layout_memory::draft`) the entry as it was goes to the draft, so a measuring run taken back leaves the entry, its
 /// extents and this pass's decisions included, as it found it. It keeps the sizing measures the draft found
-/// (`Entry::measures`): they are facts of their inputs, not state of the pass.
+/// (`Entry::measures`) and Grid minimum widths: they are facts of their inputs, not state of the pass.
 fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) -> R {
     let drafting = layout_memory::drafting(ctx);
     let (out, before) = with(ctx, |store, pass_nr, frame| {
@@ -578,10 +594,14 @@ fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) ->
                     let now = store.entries.remove(&id);
                     let restored = match (before, now) {
                         (Some(entry), None) => Some(entry),
-                        (Some(entry), Some(now)) => Some(Entry { measures: now.measures, ..entry }),
-                        (None, Some(now)) if !now.measures.is_empty() => {
-                            Some(Entry { owner: now.owner, touched: now.touched, measures: now.measures, ..Entry::default() })
-                        }
+                        (Some(entry), Some(now)) => Some(Entry { measures: now.measures, grid_minimum: now.grid_minimum, ..entry }),
+                        (None, Some(now)) if !now.measures.is_empty() || now.grid_minimum.is_some() => Some(Entry {
+                            owner: now.owner,
+                            touched: now.touched,
+                            measures: now.measures,
+                            grid_minimum: now.grid_minimum,
+                            ..Entry::default()
+                        }),
                         (None, _) => None,
                     };
                     if let Some(entry) = restored {
@@ -634,10 +654,26 @@ pub(crate) fn measured_width(ctx: &Context, id: Id, key: Key, flow: Flow) -> Opt
     })
 }
 
+/// The minimum width already measured for this content in the Grid's corresponding track.
+pub(crate) fn grid_minimum(ctx: &Context, id: Id, key: Key, track: GridWidthTrack) -> Option<f32> {
+    with(ctx, |store, _, _| {
+        let minimum = store.entries.get(&id)?.grid_minimum?;
+        (minimum.key == key && minimum.track == track).then_some(minimum.width)
+    })
+}
+
 /// Records what a run that showed the child `id` found: what it measured in a run of this kind and, from a real run,
 /// what it registered with the focus service, and from a memoized view's sizing run what it handed forward. A sizing
 /// run also publishes its content facts for this pass's real run.
-pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (measured, handed): (Measured, Handed), registered: Option<Transcript>) {
+pub(crate) fn shown(
+    ctx: &Context,
+    owner: Option<Id>,
+    id: Id,
+    sizing: bool,
+    (measured, handed): (Measured, Handed),
+    registered: Option<Transcript>,
+    grid_track: Option<(GridWidthTrack, bool)>,
+) {
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(owner, id, frame);
         entry.sizes[usize::from(!sizing)] = Some(measured);
@@ -646,6 +682,13 @@ pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (mea
             entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
             if matches!(measured.key, Key::Memo(..)) {
                 entry.keep_measure(measured, handed, pass_nr);
+            }
+        }
+        if let Some((track, minimum)) = grid_track {
+            if minimum {
+                entry.grid_minimum = Some(GridMinimum { track, key: measured.key, width: measured.size.x });
+            } else if entry.grid_minimum.is_some_and(|cached| cached.key == measured.key && cached.track == track && cached.width > measured.size.x) {
+                entry.grid_minimum = None;
             }
         }
         if let Some(registered) = registered {

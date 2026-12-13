@@ -370,6 +370,73 @@ fn a_visible_lazy_cell_can_make_a_grid_stack_during_the_width_probe() {
     );
 }
 
+/// A wide cell can move out of the viewport when it makes the Grid stack. Scrolling past its old
+/// row must preserve the stacked layout until the cell comes into view at its new position.
+#[trial]
+fn a_wide_lazy_cell_stays_reachable_after_its_grid_stacks() {
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content; 3];
+    let first = Cell::new(Rect::NOTHING);
+    let second = Cell::new(Rect::NOTHING);
+    let wide = Cell::new(Rect::NOTHING);
+    let view = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("stacked_lazy_grid").show(ui, |ui, cx| {
+                if !ui.is_sizing_pass() {
+                    view.set(cx.rect);
+                    wide.set(Rect::NOTHING);
+                }
+                Grid::new(COLUMNS).show(ui, |ui, _| {
+                    for index in 0..12 {
+                        if index == 5 {
+                            craft_ui::contract::Lazy::new("wide", HUNDRED).show(ui, |ui| {
+                                let rect = Block::new(Vec2::new(VIEW.x * 0.7, HUNDRED)).show(ui).rect;
+                                if !ui.is_sizing_pass() {
+                                    wide.set(rect);
+                                }
+                            });
+                        } else {
+                            let rect = Block::new(Vec2::new(VIEW.x / 4.0, HUNDRED)).show(ui).rect;
+                            if !ui.is_sizing_pass() {
+                                match index {
+                                    0 => first.set(rect),
+                                    1 => second.set(rect),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    };
+    let stacked = || {
+        let (a, b) = (first.get(), second.get());
+        a.is_finite() && b.is_finite() && (a.left() - b.left()).abs() <= SAME && b.top() >= a.bottom()
+    };
+    let mut frames = Frames::new();
+    frames.frame(vec![], &mut show);
+    assert!(stacked(), "the wide cell makes the first two cells stack: {:?}, {:?}", first.get(), second.get());
+    assert!(!wide.get().is_finite(), "the wide cell does not run below the initial viewport");
+
+    let starting_top = first.get().top();
+    wheel_at(&mut frames, view.get().center(), -BIG_STEP - HUNDRED / 2.0, &mut show);
+    assert!(first.get().top() < starting_top, "the wheel moves the grid");
+    assert!(stacked(), "the grid stays stacked after scrolling past the old row: {:?}, {:?}", first.get(), second.get());
+    assert!(!wide.get().is_finite(), "the stacked row does not run while it is still below the viewport");
+
+    let mut reached = false;
+    for _ in 0..6 {
+        wheel_at(&mut frames, view.get().center(), -HUNDRED, &mut show);
+        assert!(stacked(), "the grid keeps the stacked rows: {:?}, {:?}", first.get(), second.get());
+        if wide.get().is_finite() && view.get().intersects(wide.get()) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "the wide cell runs in its stacked row as it scrolls into view");
+}
+
 /// Regression: a Lazy card that fills its grid cell took the cell the row's kept measure gave it, so content that grew
 /// inside it stayed clipped at the old row height. A change inside a Lazy reaches the bodies around it: the row grows
 /// to the card's new content in the frame of the change.

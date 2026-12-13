@@ -84,6 +84,10 @@ impl Lazy {
         }
     }
 
+    fn grid_width_track(&self, ctx: &egui::Context, env: &Env, sizing: bool, view: Option<lazy::View>) -> Option<lazy::GridWidthTrack> {
+        if sizing && self.culls && view.is_some() { crate::layout::body::grid_width_track(ctx, env) } else { None }
+    }
+
     /// The one runner of a `Lazy` child and a memoized view (`MemoView`), named `name` in the count trials: runs `add`,
     /// replays the kept run of a memoized view keyed `key`, or takes the extent of a child out of view. `env` is the
     /// env installed for `ui`.
@@ -120,6 +124,7 @@ impl Lazy {
         // holds, so a line of another height runs it.
         let (row, wrap_line) = if memo { (centered_grid_row(ui, &env), crate::layout::view_line(ui, &env, id)) } else { (None, None) };
         let owner = view.map(|view| view.owner);
+        let grid_track = self.grid_width_track(&ctx, &env, sizing, view);
         // A run around this one that is replayed later keeps the child's entry.
         replay::journal(&ctx, || (owner, id), |ctx, &(owner, id)| lazy::keep(ctx, owner, id));
         if let Some(view) = view.filter(|_| self.culls) {
@@ -131,7 +136,7 @@ impl Lazy {
                 crate::contract::queue_child_reveal(&ctx, view.owner, id);
             }
             if let Decision::Skip(size) = lazy::decide(&ctx, id, &view, at, sizing, estimate) {
-                let size = grid_probe_size(&ctx, &env, (id, key), size, || flow_around(&ctx, &env, memo, id, sizing));
+                let size = grid_probe_size(&ctx, &env, (id, key), grid_track, size, || flow_around(&ctx, &env, memo, id, sizing));
                 let (slot, reported) = skipped_slot(&ctx, id, size, wrap_line.and_then(|line| line.height).filter(|_| real));
                 let took = place_skipped(ui, &env, (id, memo), view_rect(ui, &env, available, slot), (size, reported.y));
                 if real {
@@ -262,7 +267,7 @@ impl Lazy {
             let registered = real.then(|| record.as_ref().map_or_else(|| focus::transcript(&ctx, mark), |record| record.focus.clone()));
             let measured =
                 lazy::Measured { size: rect.size(), key: stored_key, room: available, flow: place.flow, fills, content_fills, content_facts };
-            lazy::shown(&ctx, owner, id, sizing, (measured, handed), registered);
+            lazy::shown(&ctx, owner, id, sizing, (measured, handed), registered, grid_track.map(|track| (track, env.least)));
         }
         if let Some(view) = view
             && real
@@ -313,10 +318,23 @@ fn replay_kept_run(
     }
 }
 
-/// A normal Grid width may come from a wider wrapped layout. A skipped child contributes only a
-/// measure from the same minimum-width flow to a Grid width probe.
-fn grid_probe_size(ctx: &egui::Context, env: &Env, (id, key): (egui::Id, Key), size: Vec2, flow: impl FnOnce() -> Flow) -> Vec2 {
-    if env.least && env.grid.is_some() { Vec2::new(lazy::measured_width(ctx, id, key, flow()).unwrap_or(0.0), size.y) } else { size }
+/// A skipped Grid cell contributes its measured minimum width to a width probe. It also keeps
+/// that width as a floor in the ordinary sweep, so scrolling cannot drop a stack constraint.
+fn grid_probe_size(
+    ctx: &egui::Context,
+    env: &Env,
+    (id, key): (egui::Id, Key),
+    track: Option<lazy::GridWidthTrack>,
+    size: Vec2,
+    flow: impl FnOnce() -> Flow,
+) -> Vec2 {
+    let minimum = track.and_then(|track| lazy::grid_minimum(ctx, id, key, track));
+    let width = if env.least && env.grid.is_some() {
+        lazy::measured_width(ctx, id, key, flow()).or(minimum).unwrap_or(0.0)
+    } else {
+        minimum.map_or(size.x, |width| width.max(size.x))
+    };
+    Vec2::new(width, size.y)
 }
 
 /// The extent a child out of view takes: `size`, or, in a real run on a wrapping row's line of `line_height`, the

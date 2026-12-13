@@ -2202,6 +2202,17 @@ pub(crate) fn grid_cull_offset(ui: &Ui, env: &Env) -> f32 {
     })
 }
 
+/// The original Grid track a lazy cell is measuring before the final layout is chosen.
+pub(crate) fn grid_width_track(ctx: &egui::Context, env: &Env) -> Option<crate::runtime::lazy::GridWidthTrack> {
+    let grid = env.grid?;
+    pass_state::with::<Cursors, _>(ctx, |cursors| match cursors.0.get(&grid) {
+        Some(Cursor::Grid(cursor)) => {
+            cursor.intrinsic_width_cell().map(|(column, columns)| crate::runtime::lazy::GridWidthTrack { grid, column, columns })
+        }
+        _ => None,
+    })
+}
+
 /// The width a child placed under `env` takes alone in the `Row` body that places it: the room the row is offered,
 /// whatever its earlier children took, unbounded in a body that scrolls along x. `None` outside such a row.
 pub(crate) fn row_alone_room(env: &Env) -> Option<f32> {

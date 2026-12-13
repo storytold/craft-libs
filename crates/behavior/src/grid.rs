@@ -266,6 +266,13 @@ impl GridCursor {
         self.new_row_offset
     }
 
+    /// The next column and column count in either of a flexible Grid's width sweeps. The final
+    /// layout can use a single stacked column, which must not replace a width for the original columns.
+    pub fn intrinsic_width_cell(&self) -> Option<(usize, usize)> {
+        let columns = self.columns.len();
+        (columns > 1 && (self.alone || !self.cull_rows.is_empty())).then(|| (self.next % columns, columns))
+    }
+
     /// The column and row of the next cell, how far its column starts from the start edge and how far its row
     /// starts below the grid's top.
     fn next_place(&self) -> (usize, usize, f32, f32) {
