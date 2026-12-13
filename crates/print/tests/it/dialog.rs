@@ -1062,6 +1062,8 @@ fn print_hover_description_keeps_disabled_help_and_drops_collapsed_targets() {
         .expect("the disclosure's heading");
     fixture.click(&heading).settle();
     assert_eq!(fixture.tree().expanded_of(disclosure.node), Some(false), "heading click really collapses the section");
+    // Closing keeps the body visible through its normal animation; settle alone advances only four frames.
+    fixture.advance(1.0).settle();
     assert!(fixture.by_label("Registration target").is_none());
     fixture.frame(vec![pointer::moved(target.center())]);
     assert!(!description_paints(&fixture, HOVER_MARK), "collapsed source leaves no stale help");
