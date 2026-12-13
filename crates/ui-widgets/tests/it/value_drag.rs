@@ -1153,6 +1153,29 @@ fn a_wheel_gesture_that_leaves_a_free_control_does_not_step_it_on_coming_back() 
     assert_eq!(*pick.borrow(), stepped, "coming back over the select in the same gesture does not step it again");
 }
 
+/// Escape during a wheel run over a focused slider puts the value back; the notches left in that wheel gesture change
+/// nothing, and the next gesture steps the slider again.
+#[trial]
+fn escape_during_a_wheel_run_puts_the_sliders_value_back() {
+    use craft_behavior::GESTURE_GAP;
+    let slide = Rc::new(Slide::new(START));
+    let showing = slide.clone();
+    let mut fixture = Fixture::new(move |ui| showing.show(ui));
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.frame(vec![pointer::moved(FIELD.center())]);
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    assert_ne!(slide.value(), START, "the notch moved the value");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(slide.value(), START, "Escape puts the value back");
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(slide.value(), START, "the rest of the gesture changes nothing");
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_ne!(slide.value(), START, "the next gesture steps the slider");
+}
+
 /// A wheel notch down over a free select steps to the next entry, a notch up to the previous one, as over a combo box
 /// and a tab strip.
 #[trial]

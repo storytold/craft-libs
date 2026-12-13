@@ -411,6 +411,10 @@ impl<V: NumberValue> Codec for Ruled<V> {
         !self.snap && !self.defer_plain && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
     }
 
+    fn is_blank(&self, text: &str) -> bool {
+        self.unwritten(text).trim().is_empty()
+    }
+
     /// A waiting entry stays as typed, so the commit after a Tab or a held press still clamps it and reports the range.
     fn rewrites(&self, text: &str) -> bool {
         !self.waits(text)
