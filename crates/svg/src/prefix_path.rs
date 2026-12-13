@@ -366,12 +366,18 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
     // even for very small positive radii without dividing the chord by those radii.
     let radius = arc.radii.x.max(arc.radii.y);
     let aspect = Vec2::new(arc.radii.x / radius, arc.radii.y / radius);
-    // A zero ratio here is underflow of a positive radius. Divide by the original radius first
-    // on that axis. The largest radius exceeds one when the ratio underflows to zero, so an
-    // overflow in this alternative calculation also means the corrected radius cannot fit.
-    let chord_component = |coordinate, axis, ratio| if ratio == 0.0 { (coordinate / axis) * radius } else { coordinate / ratio };
+    // A positive radius can round to a subnormal or zero ratio. Use the original axis so
+    // that rounding does not get amplified into the chord. If the quotient is out of range,
+    // multiply first so a representable scaled component can still be recovered.
+    let chord_component = |coordinate: f64, axis: f64, ratio: f64| {
+        if ratio.is_normal() {
+            return coordinate / ratio;
+        }
+        let relative = coordinate / axis;
+        if relative.is_normal() { relative * radius } else { (coordinate * radius) / axis }
+    };
     let scaled_chord = Vec2::new(chord_component(local.x, arc.radii.x, aspect.x), chord_component(local.y, arc.radii.y, aspect.y));
-    let needed = scaled_chord.hypot();
+    let needed = scaled_chord.x.hypot(scaled_chord.y);
     if !needed.is_finite() {
         limit.exceeded = true;
         return false;
@@ -394,7 +400,13 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
     let step = sweep / f64::from(pieces);
     let handle = (4.0 / 3.0) * (step / 4.0).tan();
     let mid = Point::ZERO + (arc.from.to_vec2() * 0.5 + arc.to.to_vec2() * 0.5);
-    let scaled_radius = |axis, ratio| if ratio == 0.0 { axis * (scale / radius) } else { ratio * scale };
+    let scaled_radius = |axis: f64, ratio: f64| {
+        if ratio.is_normal() {
+            return ratio * scale;
+        }
+        let factor = scale / radius;
+        if factor.is_finite() { axis * factor } else { (axis * scale) / radius }
+    };
     let axes = Affine::new([cos, sin, -sin, cos, 0.0, 0.0])
         * Affine::scale_non_uniform(scaled_radius(arc.radii.x, aspect.x), scaled_radius(arc.radii.y, aspect.y));
     let frame = Affine::translate(mid.to_vec2()) * axes * Affine::translate(centre);
@@ -548,12 +560,17 @@ mod shared_boundary_tests {
 
     #[test]
     fn a_nonzero_subnormal_aspect_keeps_the_minor_diameter_arc_a_semicircle() {
-        let source = "M0 0 A1e-200 3e123 0 0 1 2e-200 0 L1 1";
-        let (path, limited) = parse_path_data_bounded(source, 4);
-        assert!(!limited);
-        assert!(matches!(path.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(_, _, half), PathEl::CurveTo(_, _, arc_end), PathEl::LineTo(line_end)]
-                if (half.x / 1e-200 - 1.0).abs() < 1e-14 && (half.y.abs() / 3e123 - 1.0).abs() < 1e-14
-                    && *arc_end == Point::new(2e-200, 0.0) && *line_end == Point::new(1.0, 1.0)), "{path:?}");
+        // The second ellipse needs its axes enlarged to span the chord. Its scale factor
+        // alone is not representable, but both of the enlarged radii are finite.
+        let enlarged_radius = (5e-15 * 1e-15) / f64::from_bits(1);
+        for (source, minor, major) in [("M0 0 A1e-200 3e123 0 0 1 2e-200 0 L1 1", 1e-200, 3e123),
+            ("M0 0 A5e-324 1e-15 0 0 1 1e-14 0 L1 1", 5e-15, enlarged_radius)] {
+            let (path, limited) = parse_path_data_bounded(source, 4);
+            assert!(!limited, "{source}");
+            assert!(matches!(path.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(_, _, half), PathEl::CurveTo(_, _, arc_end), PathEl::LineTo(line_end)]
+                    if (half.x / minor - 1.0).abs() < 1e-14 && (half.y.abs() / major - 1.0).abs() < 1e-14
+                        && *arc_end == Point::new(2.0 * minor, 0.0) && *line_end == Point::new(1.0, 1.0)), "{source}: {path:?}");
+        }
     }
 
     #[test]
