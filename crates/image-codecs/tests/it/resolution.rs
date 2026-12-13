@@ -403,6 +403,37 @@ fn jpeg_export_writes_one_resolution_everywhere() {
 }
 
 #[test]
+fn jpeg_aliased_xmp_keeps_precedence_and_rewrites_on_export() {
+    let aliased_xmp = concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<rdf:Description xmlns:t="http://ns.adobe.com/tiff/1.0/" t:XResolution="200/1" t:YResolution="200/1" t:ResolutionUnit="2"/>"#,
+        r#"</rdf:RDF></x:xmpmeta>"#,
+    );
+    let exif = exif_app1(&camera_exif(&LE)); // 300 dpi
+    // Precedence stays Photoshop ResolutionInfo > XMP (aliased) > EXIF > JFIF.
+    near(dpi_of(&jpeg_with(&[jfif(1, 72, 72), exif.clone(), xmp_app1(aliased_xmp)])), 200.0);
+    near(dpi_of(&jpeg_with(&[jfif(1, 72, 72), exif.clone(), xmp_app1(aliased_xmp), app13(&irb(600.0))])), 600.0);
+
+    // A foreign namespace bound to `tiff:` falls back to EXIF rather than shadowing it.
+    let foreign_xmp = concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<rdf:Description xmlns:tiff="http://example.com/not-tiff/" tiff:XResolution="200/1" tiff:YResolution="200/1"/>"#,
+        r#"</rdf:RDF></x:xmpmeta>"#,
+    );
+    near(dpi_of(&jpeg_with(&[jfif(1, 72, 72), exif.clone(), xmp_app1(foreign_xmp)])), 300.0);
+
+    // Changing PPI on export rewrites the aliased XMP packet so re-opening sees the new density.
+    let src = jpeg_with(&[jfif(1, 72, 72), exif, xmp_app1(aliased_xmp)]);
+    let mut img = decode(&src).unwrap();
+    near(img.meta.dpi, 200.0);
+    img.meta.dpi = Some((240.0, 240.0));
+    let out = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+    near(dpi_of(&out), 240.0);
+    let (_, x) = app_segments(&out).into_iter().find(|(m, p)| *m == 0xE1 && p.starts_with(b"http://ns.adobe.com/xap/1.0/\0")).unwrap();
+    near(xmp_resolution(std::str::from_utf8(&x).unwrap()), 240.0);
+}
+
+#[test]
 fn other_formats_take_the_exif_resolution_when_they_have_none() {
     let mut img = Image::from_raw(4, 4, ChannelLayout::Rgb, SampleType::U8, vec![90; 48]).unwrap();
     img.meta.exif = Some(camera_exif(&LE));
