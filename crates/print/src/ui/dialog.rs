@@ -13,7 +13,7 @@ use craft_ui::contract::{
 };
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
-use craft_ui::form::Field;
+use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout::{RowAlign, SectionGroup};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ListRow;
@@ -1373,20 +1373,24 @@ impl<'a> PrintDialog<'a> {
                             let mut preview =
                                 |ui: &mut Ui| preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, &mut moved, &mut stepped);
                             Stack::new().show(ui, |ui, _| {
-                                if let Some(presets) = &presets {
-                                    preset_row(ui, &words, presets, check_name.as_deref(), picker, &mut preset_events);
-                                }
-                                let panel = PrintPanel::new(settings.reborrowed(), printers)
-                                    .layout(PrintPanelLayout::PrinterOnly)
-                                    .driver(driver)
-                                    .discovering(discovering)
-                                    .busy(busy)
-                                    .show(ui);
-                                refresh |= panel.refresh;
-                                setup |= panel.settings_clicked;
-                                if !header.is_empty() {
-                                    param_rows(ui, form.requests(), &words.title, header, values);
-                                }
+                                FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
+                                    if let Some(presets) = &presets {
+                                        preset_row(ui, &words, presets, check_name.as_deref(), picker, &mut preset_events);
+                                    }
+                                    let panel = PrintPanel::new(settings.reborrowed(), printers)
+                                        .layout(PrintPanelLayout::PrinterOnly)
+                                        .driver(driver)
+                                        .discovering(discovering)
+                                        .busy(busy)
+                                        .joined(true)
+                                        .show(ui);
+                                    refresh |= panel.refresh;
+                                    setup |= panel.settings_clicked;
+                                    if !header.is_empty() {
+                                        let rows = ParamRows::new(words.title.clone(), header, Bind::bound(&mut *values)).joined(true);
+                                        form.requests().absorb(&mut rows.show(ui));
+                                    }
+                                });
                                 let current = read(&mut section_bind).filter(|title| titles.contains(title)).or_else(|| titles.first().cloned());
                                 let Some(current) = current else {
                                     preview(ui);

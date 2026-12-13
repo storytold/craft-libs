@@ -2,10 +2,10 @@
 
 use super::host::{Layer, LayerMemory, memory_slot};
 use super::opener::{Opening, opener_anchor};
-use super::place::{Anchor, OverlayFit, Place, ViewportShare};
+use super::place::{Anchor, FloatPlace, OverlayFit, Place, ViewportShare};
 use super::props::Overlay;
 use crate::runtime::egui::areas::{self};
-use crate::runtime::env::Env;
+use crate::runtime::env::{Env, PopupRegion};
 use crate::runtime::memory::MemoryStage;
 use crate::runtime::overlay::{self};
 use craft_behavior::OwnerClass;
@@ -92,26 +92,6 @@ fn stored_opening(ctx: &Context, id: Id) -> Option<Opening> {
     MemoryStage::peek::<LayerMemory>(ctx, memory_slot(id)).opening
 }
 
-/// The screen rect the popups opened in an env are contained in, and the popups opened from those: the menus of a menu
-/// bar stay below the bar ([`OverlayUi::contain_popups_below`](super::OverlayUi::contain_popups_below)). `None`, the
-/// root's, lets popups take the whole safe rect.
-#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
-#[non_exhaustive]
-pub struct PopupRegion(pub Option<Rect>);
-
-impl PopupRegion {
-    /// Popups contained in `region`; `None` lets them take the whole safe rect.
-    pub fn new(region: Option<Rect>) -> Self {
-        PopupRegion(region)
-    }
-}
-
-impl crate::runtime::env::EnvValue for PopupRegion {
-    fn root() -> Self {
-        PopupRegion(None)
-    }
-}
-
 /// The region a layer opened in `env` is contained in: for a modal or floating window layer the region of the
 /// embedded shell it is opened in (`AppShell::embedded`), for a popup the env's [`PopupRegion`]; `None` for a window's
 /// own layers and for toasts and tooltips, which may reach past it.
@@ -145,6 +125,11 @@ impl Overlay {
     pub(crate) fn opened_in(&self, env: &Env) -> Overlay {
         let shell = self.rank.is_modal() || matches!(self.rank, crate::runtime::overlay::Rank::Window);
         let mut overlay = if shell && region_for(env, self).is_some() { self.in_region() } else { self.clone() };
+        // Read the caller's current place before the host restores saved placement. A saved move alone must not
+        // lift the opening cap, and public field updates must behave like the place builder.
+        if matches!(self.place, Place::Float(FloatPlace { pos: Some(_), .. })) {
+            overlay.opening_height = None;
+        }
         // design: allow[style/token-read](an overlay has no style: the layer runtime turns its most-width role into points in the theme the layer opens in)
         overlay.most_points = overlay.most_width.map(|role| role.points(env.tokens.tokens()));
         overlay
@@ -156,6 +141,7 @@ impl Overlay {
         if let OverlayFit::ContentCapped(_) = overlay.fit {
             overlay.fit = OverlayFit::ContentCapped(ViewportShare::new(1.0, 1.0));
         }
+        overlay.opening_height = None;
         overlay
     }
 
@@ -238,7 +224,7 @@ pub(crate) fn measuring_room(
     let resolved = resolve_anchor(ctx, id, overlay, own, own_to_screen);
     let anchor = resolved_anchor(ctx, overlay, resolved, bounds, inset, &mut MemoryStage::peek::<LayerMemory>(ctx, memory_slot(id)).pointer_at);
     let kept = off_edge(overlay, kept_in(overlay, resolved, bounds, inset), anchor, inset);
-    Some(content_room(overlay, covers, bounds, kept, anchor, rtl))
+    Some(content_room(overlay, covers, bounds, kept, anchor, rtl, env.tokens.space.inset.screen))
 }
 
 /// The rect an anchored layer of `overlay` is placed in from the rect `bounds` it is kept in: for a layer that keeps
@@ -254,14 +240,14 @@ fn off_edge(overlay: &Overlay, bounds: Rect, anchor: Rect, inset: f32) -> Rect {
     if held.is_negative() { shrunk } else { shrunk.union(held) }
 }
 
-/// The most a layer's body may take: the fit's share of the safe rect `bounds`, at least as wide as the layer's
-/// least width, or the whole safe rect; for a float placed by its top share, no taller than the room below its top.
-fn cap(overlay: &Overlay, bounds: Rect, anchor: Rect) -> egui::Vec2 {
+/// The most a layer's body may take: the fit's share of the safe rect `bounds` (`Overlay::capped_size`, with the
+/// screen inset `gap`), at least as wide as the layer's least width, or the whole safe rect; for a float placed by its
+/// top share, no taller than the room below its top.
+fn cap(overlay: &Overlay, bounds: Rect, anchor: Rect, gap: f32) -> egui::Vec2 {
+    let cap = overlay.capped_size(bounds.size(), gap);
     let cap = match overlay.fit {
-        OverlayFit::ContentCapped(share) => {
-            egui::Vec2::new((bounds.width() * share.x).max(overlay.least_width(anchor.width())), overlay.capped_height(share.y, bounds.height()))
-        }
-        _ => bounds.size(),
+        OverlayFit::ContentCapped(_) => egui::Vec2::new(cap.x.max(overlay.least_width(anchor.width())), cap.y),
+        _ => cap,
     };
     // A layer that names its most width offers its body no more across, at least its least width.
     let cap = match overlay.most_points {
@@ -275,8 +261,8 @@ fn cap(overlay: &Overlay, bounds: Rect, anchor: Rect) -> egui::Vec2 {
 /// anchored layer the cap within the larger side of its anchor along the side's axis, inside `kept` (`kept_in`), or
 /// within `kept` for a layer that `covers` its anchor. Content measured in it fits wherever `placement` puts it: on its
 /// preferred side when it fits there, else on the larger side, or over the anchor.
-pub(crate) fn content_room(overlay: &Overlay, covers: bool, bounds: Rect, kept: Rect, anchor: Rect, rtl: bool) -> egui::Vec2 {
-    let cap = cap(overlay, bounds, anchor);
+pub(crate) fn content_room(overlay: &Overlay, covers: bool, bounds: Rect, kept: Rect, anchor: Rect, rtl: bool, gap: f32) -> egui::Vec2 {
+    let cap = cap(overlay, bounds, anchor, gap);
     let Place::Anchored { side, .. } = &overlay.place else { return cap.min(bounds.size()) };
     let request = PlaceRequest::new(anchor, cap, kept).side(*side).rtl(rtl).min_width(overlay.min_width).covers_anchor(covers);
     let on = |side: Side| craft_behavior::overlay::place(&request.kept(Some(side))).rect.size();
@@ -312,12 +298,13 @@ pub(super) struct Placed {
 /// side.
 pub(super) fn placement(ctx: &Context, layer: &Layer<'_>, covers: bool, size: Option<egui::Vec2>, bounds: Rect, anchor: Rect) -> Placed {
     let rtl = layer.env.layer_direction().is_rtl();
-    let cap = cap(layer.overlay, bounds, anchor);
+    let gap = layer.env.tokens.space.inset.screen;
+    let cap = cap(layer.overlay, bounds, anchor, gap);
     match &layer.overlay.place {
         Place::Anchored { side, align, flips_across, offset, clear, .. } => {
             let kept = off_edge(layer.overlay, layer_bounds(layer, bounds), anchor, layer.env.tokens.space.pad.regular);
             let Some(size) = size else {
-                let room = content_room(layer.overlay, covers, bounds, kept, anchor, rtl);
+                let room = content_room(layer.overlay, covers, bounds, kept, anchor, rtl, gap);
                 return Placed { at: anchor.left_bottom().clamp(kept.min, kept.max), side: None, asked: None, room };
             };
             // The side taken in an earlier pass is the preferred one while the layer stays open and asks for the same side:
