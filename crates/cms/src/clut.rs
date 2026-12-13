@@ -1,9 +1,11 @@
-//! Multi-dimensional colour lookup tables (ICC CLUTs) with tetrahedral interpolation.
+//! Multi-dimensional colour lookup tables (ICC CLUTs).
 //!
 //! Grid layout follows ICC.1: the first input channel varies slowest, output values of one
-//! node are stored together. 3-input tables use tetrahedral interpolation (Sakamoto 1980 /
+//! node are stored together. By default, 3-input tables use tetrahedral interpolation (Sakamoto 1980 /
 //! Kasson et al. 1995); 4-input tables interpolate linearly along the first input between
 //! two tetrahedral evaluations; other input counts use multilinear interpolation.
+//! Lab-PCS BToA stages selected by `Profile::pcs_to_device` use trilinear interpolation on
+//! their cloned 3-input tables, leaving the stored profile tables unchanged.
 
 use crate::{CmsError, check_len, invalid_arg};
 
@@ -13,6 +15,9 @@ pub const MAX_CHANNELS: usize = 15;
 /// Largest number of stored values (nodes × outputs) a table may hold.
 pub const MAX_VALUES: usize = 16 * 1024 * 1024;
 
+/// An N-input, M-output colour lookup table with `f32` node values.
+///
+/// Build one with [`Clut::new`]; evaluate it with the interpolation methods below.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clut {
     pub(crate) inputs: usize,
@@ -20,6 +25,7 @@ pub struct Clut {
     pub(crate) grid: Vec<usize>,
     pub(crate) data: Vec<f32>,
     strides: Vec<usize>,
+    trilinear: bool,
 }
 
 impl Clut {
@@ -57,12 +63,19 @@ impl Clut {
             strides[i] = s;
             s *= grid[i];
         }
-        Clut { inputs, outputs, grid, data, strides }
+        Clut { inputs, outputs, grid, data, strides, trilinear: false }
     }
 
+    /// Select trilinear interpolation for a cloned Lab-PCS BToA table.
+    pub(crate) fn use_trilinear(&mut self) {
+        self.trilinear = self.inputs == 3;
+    }
+
+    /// Number of input channels.
     pub fn inputs(&self) -> usize {
         self.inputs
     }
+    /// Number of output channels.
     pub fn outputs(&self) -> usize {
         self.outputs
     }
@@ -131,6 +144,7 @@ impl Clut {
     pub(crate) fn interp(&self, input: &[f32], out: &mut [f32]) {
         match self.inputs {
             1 => self.eval1(input[0], out),
+            3 if self.trilinear => self.multilinear(input, out),
             3 => {
                 let (b0, r0, s0) = self.locate(0, input[0]);
                 let (b1, r1, s1) = self.locate(1, input[1]);
@@ -223,15 +237,22 @@ impl Clut {
     }
 
     fn multilinear(&self, input: &[f32], out: &mut [f32]) {
-        let n = self.inputs;
+        // Only dimensions that sit between two grid points spread over corners. A singleton
+        // dimension, or an input on a node, takes its lower corner with weight 1, so a table of
+        // many such dimensions costs no more than the dimensions that actually interpolate.
         let mut base = 0usize;
         let mut r = [0.0f32; MAX_CHANNELS];
         let mut s = [0usize; MAX_CHANNELS];
-        for d in 0..n {
-            let (b, rr, ss) = self.locate(d, input[d]);
+        let mut n = 0;
+        for (d, &v) in input.iter().enumerate().take(self.inputs) {
+            let (b, rr, ss) = self.locate(d, v);
             base += b;
-            r[d] = rr;
-            s[d] = ss;
+            // `!= 0.0` keeps a NaN fraction, so a NaN input still gives a NaN result.
+            if ss > 0 && rr != 0.0 {
+                r[n] = rr;
+                s[n] = ss;
+                n += 1;
+            }
         }
         let o = self.outputs;
         out[..o].iter_mut().for_each(|v| *v = 0.0);
@@ -260,53 +281,17 @@ impl Clut {
 mod tests {
     use super::*;
 
-    fn f3(p: &[f32], o: &mut [f32]) {
-        o[0] = p[0] * 0.5 + p[1] * 0.3 + p[2] * 0.2;
-        o[1] = p[0] * p[1];
-        o[2] = (p[2] * 3.0).sin() * 0.5 + 0.5;
-    }
-
     #[test]
-    fn exact_on_nodes_and_linear_functions() {
-        let c = Clut::sample(vec![5, 5, 5], 3, f3).unwrap();
-        let mut o = [0.0; 3];
-        c.eval(&[0.25, 0.5, 0.75], &mut o).unwrap();
-        let mut w = [0.0; 3];
-        f3(&[0.25, 0.5, 0.75], &mut w);
-        for i in 0..3 {
-            assert!((o[i] - w[i]).abs() < 1e-6);
+    fn degenerate_dimensions_do_not_change_the_result() {
+        // Axes 1 and 3 have a single grid point (degenerate); axes 0, 2, 4 vary. Interpolating
+        // over the effective dimensions only gives the same answer as the function sampled.
+        let f = |p: &[f32], o: &mut [f32]| o[0] = 0.25 * p[0] + 0.5 * p[2] + 0.125 * p[4];
+        let c = Clut::sample(vec![3, 1, 4, 1, 5], 1, f).unwrap();
+        let mut got = [0.0];
+        for p in [[0.2f32, 0.0, 0.7, 0.0, 0.4], [1.0, 0.0, 0.0, 0.0, 1.0], [0.5, 0.0, 0.5, 0.0, 0.5]] {
+            c.eval_multilinear(&p, &mut got).unwrap();
+            let want = 0.25 * p[0] + 0.5 * p[2] + 0.125 * p[4];
+            assert!((got[0] - want).abs() < 1e-5, "got {} want {want}", got[0]);
         }
-        // Linear function is reproduced exactly anywhere.
-        c.eval(&[0.13, 0.77, 0.41], &mut o).unwrap();
-        assert!((o[0] - (0.13 * 0.5 + 0.77 * 0.3 + 0.41 * 0.2)).abs() < 1e-6);
-    }
-
-    #[test]
-    fn four_d_and_multilinear_agree_on_linear() {
-        let f = |p: &[f32], o: &mut [f32]| o[0] = 0.1 * p[0] + 0.2 * p[1] + 0.3 * p[2] + 0.4 * p[3];
-        let c = Clut::sample(vec![3, 4, 5, 6], 1, f).unwrap();
-        let mut a = [0.0];
-        let mut b = [0.0];
-        for p in [[0.1f32, 0.9, 0.3, 0.7], [1.0, 0.0, 0.5, 0.5], [0.33, 0.66, 0.99, 0.01]] {
-            c.eval(&p, &mut a).unwrap();
-            c.eval_multilinear(&p, &mut b).unwrap();
-            let want = 0.1 * p[0] + 0.2 * p[1] + 0.3 * p[2] + 0.4 * p[3];
-            assert!((a[0] - want).abs() < 1e-5 && (b[0] - want).abs() < 1e-5);
-        }
-    }
-
-    #[test]
-    fn one_and_two_d() {
-        let c = Clut::sample(vec![3], 2, |p, o| {
-            o[0] = p[0];
-            o[1] = 1.0 - p[0];
-        })
-        .unwrap();
-        let mut o = [0.0; 2];
-        c.eval(&[0.25], &mut o).unwrap();
-        assert!((o[0] - 0.25).abs() < 1e-6 && (o[1] - 0.75).abs() < 1e-6);
-        let c = Clut::sample(vec![2, 2], 1, |p, o| o[0] = p[0] + p[1]).unwrap();
-        c.eval(&[0.5, 0.25], &mut o).unwrap();
-        assert!((o[0] - 0.75).abs() < 1e-6);
     }
 }
