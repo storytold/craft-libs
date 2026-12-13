@@ -14,6 +14,7 @@ craft_ui::words! {
         tools: "liquify.tools" = "Tools";
         /// The side column's header (Photoshop heads Liquify's panel "Properties") and accessible name.
         properties: "liquify.properties" = "Properties";
+        affected_layers: "liquify.affectedLayers" = "Affected Layers";
         brush_options: "liquify.brushOptions" = "Brush Tool Options";
         size: "liquify.size" = "Size";
         density: "liquify.density" = "Density";
