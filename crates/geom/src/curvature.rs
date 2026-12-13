@@ -143,20 +143,39 @@ fn neighbor(sp: &SubPath, seg: usize, forward: bool) -> Option<(CubicBez, bool)>
 /// same within [`SMOOTH_TURN`]?
 fn smooth(sp: &SubPath, anchor: usize, skipped: bool, a: Vec2, b: Vec2) -> bool {
     let marked = !skipped && sp.anchors.get(anchor).is_some_and(|an| an.kind == AnchorKind::Smooth && an.has_in() && an.has_out());
-    let (la, lb) = (a.hypot(), b.hypot());
-    let ahead = la > 0.0 && lb > 0.0 && a.dot(b) > 0.0;
-    ahead && (marked || a.cross(b).abs() <= SMOOTH_TURN.sin() * la * lb)
+    if length(a) <= 0.0 || length(b) <= 0.0 {
+        return false;
+    }
+    let (a, b) = (unit(a), unit(b));
+    a.dot(b) > 0.0 && (marked || a.cross(b).abs() <= SMOOTH_TURN.sin())
+}
+
+/// The length of `v`, with no overflow or underflow from squaring its coordinates.
+fn length(v: Vec2) -> f64 {
+    v.x.hypot(v.y)
+}
+
+/// `v` scaled to length 1, with no overflow or underflow from squaring its coordinates. `v` must
+/// have a nonzero, finite length.
+fn unit(v: Vec2) -> Vec2 {
+    let v = v / v.x.abs().max(v.y.abs());
+    v / v.hypot()
+}
+
+/// The length of the control polygon of `c`, computed as [`length`] does.
+fn polygon_length(c: CubicBez) -> f64 {
+    [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2].into_iter().map(length).sum()
 }
 
 /// The direction a segment leaves its first anchor in: toward its first control point that is
 /// not on that anchor; zero for a segment with no length.
 fn start_direction(c: CubicBez) -> Vec2 {
-    [c.p1 - c.p0, c.p2 - c.p0, c.p3 - c.p0].into_iter().find(|v| v.hypot() > 0.0).unwrap_or_default()
+    [c.p1 - c.p0, c.p2 - c.p0, c.p3 - c.p0].into_iter().find(|v| length(*v) > 0.0).unwrap_or_default()
 }
 
 /// The direction a segment reaches its last anchor in, as [`start_direction`] finds it.
 fn end_direction(c: CubicBez) -> Vec2 {
-    [c.p3 - c.p2, c.p3 - c.p1, c.p3 - c.p0].into_iter().find(|v| v.hypot() > 0.0).unwrap_or_default()
+    [c.p3 - c.p2, c.p3 - c.p1, c.p3 - c.p0].into_iter().find(|v| length(*v) > 0.0).unwrap_or_default()
 }
 
 /// The center and radius of the circle of curvature of `c` at `t`.
@@ -242,10 +261,6 @@ pub const MAX_COMB_TEETH: usize = 20_000;
 /// Does the direction `next` head back against the direction `previous`? A right angle
 /// whose dot product rounds a little below zero does not count.
 fn turns_back(previous: Vec2, next: Vec2) -> bool {
-    let unit = |v: Vec2| {
-        let v = v / v.x.abs().max(v.y.abs());
-        v / v.hypot()
-    };
     unit(previous).dot(unit(next)) < -1e-9
 }
 
@@ -339,9 +354,9 @@ pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize
         }
         let (d1, d2) = (c.deriv(), c.deriv().deriv());
         // The control polygon's length sets what counts as no speed.
-        let size: f64 = [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2].into_iter().map(|v| v.x.hypot(v.y)).sum();
+        let size = polygon_length(c);
         let chord = c.p3 - c.p0;
-        let line = sp.segment_is_line(seg) && chord.hypot() > 0.0;
+        let line = sp.segment_is_line(seg) && length(chord) > 0.0;
         // The `t` of the segment's last curved tooth: a cusp between it and the next one starts a
         // new line through the tips.
         let mut previous_t: Option<f64> = None;
@@ -366,7 +381,7 @@ pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize
                 continue;
             }
             let (v, a) = (d1.eval(t).to_vec2(), d2.eval(t).to_vec2());
-            let speed = v.x.hypot(v.y);
+            let speed = length(v);
             if speed <= CUSP_SHARE * size || !speed.is_finite() {
                 start = true;
                 previous_direction = None;
@@ -424,14 +439,11 @@ pub fn comb_closes(sp: &SubPath, teeth: &[CombTooth]) -> bool {
         (Some(into), Some(out)) => {
             let (a, b) = (sp.segment(into), sp.segment(out));
             // A straight segment's chord, as `curvature_comb` uses it, when the chord has a length.
-            let chord = |i: usize, c: CubicBez| Some(c.p3 - c.p0).filter(|v| sp.segment_is_line(i) && v.hypot() > 0.0);
+            let chord = |i: usize, c: CubicBez| Some(c.p3 - c.p0).filter(|v| sp.segment_is_line(i) && length(*v) > 0.0);
             let a = chord(into, a).unwrap_or_else(|| end_direction(a));
             let b = chord(out, b).unwrap_or_else(|| start_direction(b));
             // Lines have a direction at their zero-speed ends; curved endpoints can be stops.
-            let stopped = |i, c: CubicBez, t| {
-                let size = [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2].into_iter().map(|v| v.x.hypot(v.y)).sum();
-                chord(i, c).is_none() && stops_between(c, t, t, size)
-            };
+            let stopped = |i, c: CubicBez, t| chord(i, c).is_none() && stops_between(c, t, t, polygon_length(c));
             !stopped(into, sp.segment(into), 1.0) && !stopped(out, sp.segment(out), 0.0) && !turns_back(a, b)
         }
         _ => false,
@@ -678,14 +690,13 @@ mod tests {
     fn stop_detection_is_independent_of_coordinate_scale() {
         for size in [1.0, 1e155, 1e-200] {
             let curve = |x| CubicBez::new((0.0, 0.0), (size, size), (x * size, size), (size, 0.0));
-            let polygon = |c: CubicBez| [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2].into_iter().map(|v| v.x.hypot(v.y)).sum();
             for x in [0.0, 0.0005] {
                 let cusp = curve(x);
-                assert!(stops_between(cusp, 0.0, 1.0, polygon(cusp)), "cusp {x}, size {size}");
-                assert!(!stops_between(cusp, 0.0, 0.25, polygon(cusp)), "stop outside interval, size {size}");
+                assert!(stops_between(cusp, 0.0, 1.0, polygon_length(cusp)), "cusp {x}, size {size}");
+                assert!(!stops_between(cusp, 0.0, 0.25, polygon_length(cusp)), "stop outside interval, size {size}");
             }
             let arch = curve(0.5);
-            assert!(!stops_between(arch, 0.0, 1.0, polygon(arch)), "rounded turn, size {size}");
+            assert!(!stops_between(arch, 0.0, 1.0, polygon_length(arch)), "rounded turn, size {size}");
         }
     }
 
@@ -694,7 +705,7 @@ mod tests {
     fn stop_detection_handles_nearly_lower_degree_speed() {
         for nudge in [0.0, 1e-12, -1e-12, 1e-9] {
             let c = CubicBez::new((0.0, 0.0), (100.0, 100.0), (50.0, 50.0), (-150.0 + nudge, -150.0));
-            let size = [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2].into_iter().map(|v| v.x.hypot(v.y)).sum();
+            let size = polygon_length(c);
             assert!(stops_between(c, 0.0, 1.0, size), "nudge {nudge}");
             assert!(stops_between(c, 0.3, 0.4, size), "nudge {nudge}");
             assert!(!stops_between(c, 0.0, 0.3, size), "nudge {nudge}: the stop is at t = 1/3");
@@ -714,8 +725,7 @@ mod tests {
             let sp = SubPath::new(vec![Anchor::with_handles(c.p0, c.p0, c.p1), Anchor::with_handles(c.p3, c.p2, c.p3)], false);
             let teeth = curvature_comb(&sp, 2, 1.0, MAX_COMB_TEETH);
             assert_eq!(teeth.iter().map(|t| t.start).collect::<Vec<_>>(), [true, true], "reverse {reverse}: {teeth:?}");
-            let size = [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2].into_iter().map(|v| v.x.hypot(v.y)).sum();
-            assert!(!stops_between(c, 0.25, 0.75, size), "the fast interior stays connected");
+            assert!(!stops_between(c, 0.25, 0.75, polygon_length(c)), "the fast interior stays connected");
         }
     }
 
@@ -750,6 +760,52 @@ mod tests {
             );
             let teeth = curvature_comb(&closed, 2, 1.0, MAX_COMB_TEETH);
             assert_eq!(comb_closes(&closed, &teeth), !slow_in && !slow_out, "a near-stop at the seam stays disconnected: {teeth:?}");
+        }
+    }
+
+    /// A closed comb closes at its seam, and a cusp at the seam keeps it open, at any coordinate scale.
+    #[test]
+    fn the_comb_closes_at_tiny_and_huge_scales() {
+        // Handles this small sit on their anchors, so tiny paths are made of straight segments.
+        for s in [1.0, 1e-170, 1e155] {
+            for back in [false, true] {
+                let third = if back { Point::new(2.0 * s, 0.0) } else { Point::new(0.0, s) };
+                let sp = SubPath::new(vec![Anchor::corner(Point::ORIGIN), Anchor::corner(Point::new(s, 0.0)), Anchor::corner(third)], true);
+                let teeth = curvature_comb(&sp, 2, s, MAX_COMB_TEETH);
+                assert_eq!(teeth.len(), 6, "size {s}, back {back}: {teeth:?}");
+                assert_eq!(comb_closes(&sp, &teeth), !back, "size {s}, back {back}: {teeth:?}");
+            }
+        }
+        for s in [1.0, 1e155] {
+            for cusp in [false, true] {
+                let back = if cusp { s } else { -s };
+                let sp = SubPath::new(
+                    vec![
+                        Anchor::with_handles(Point::ORIGIN, Point::new(back, 0.0), Point::new(s, 0.0)),
+                        Anchor::with_handles(Point::new(0.0, 2.0 * s), Point::new(s, 2.0 * s), Point::new(-s, 2.0 * s)),
+                    ],
+                    true,
+                );
+                let teeth = curvature_comb(&sp, 2, s, MAX_COMB_TEETH);
+                assert_eq!(teeth.len(), 4, "size {s}, cusp {cusp}: {teeth:?}");
+                assert_eq!(comb_closes(&sp, &teeth), !cusp, "size {s}, cusp {cusp}: {teeth:?}");
+            }
+        }
+    }
+
+    /// Directions at an anchor compare the same way at any coordinate scale.
+    #[test]
+    fn smooth_joins_are_independent_of_coordinate_scale() {
+        let sp = SubPath::new(vec![Anchor::corner(Point::ORIGIN), Anchor::corner(Point::new(1.0, 0.0))], false);
+        for s in [1.0, 1e-170, 1e155] {
+            let ahead = Vec2::new(s, 0.0);
+            assert!(smooth(&sp, 0, false, ahead, ahead), "straight on, size {s}");
+            assert!(smooth(&sp, 0, false, ahead, Vec2::new(s, s * 1e-3)), "within the smooth turn, size {s}");
+            assert!(!smooth(&sp, 0, false, ahead, Vec2::new(s, s * 0.1)), "a corner, size {s}");
+            assert!(!smooth(&sp, 0, false, ahead, -ahead), "turning back, size {s}");
+            assert!(!smooth(&sp, 0, false, ahead, Vec2::ZERO), "no direction, size {s}");
+            assert_ne!(start_direction(CubicBez::new(Point::ORIGIN, Point::ORIGIN, Point::new(s, 0.0), Point::new(s, s))), Vec2::ZERO, "size {s}");
+            assert_ne!(end_direction(CubicBez::new(Point::ORIGIN, Point::new(s, 0.0), Point::new(s, s), Point::new(s, s))), Vec2::ZERO, "size {s}");
         }
     }
 
